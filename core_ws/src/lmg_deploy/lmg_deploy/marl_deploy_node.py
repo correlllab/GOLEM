@@ -121,6 +121,7 @@ from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.livox_attitude import LivoxAttitude, in_imu_frame
 from lmg_deploy.livox_imu import LIVOX_IMU_FRAME, LivoxImu, livox_to_imu_rotation
 from lmg_deploy.networks import load_network
+from lmg_deploy.supermimic import EE_FRAMES, SuperMimicController
 from lmg_deploy.rotations import (
     imu_mount_quat,
     projected_gravity,
@@ -187,12 +188,15 @@ class MarlDeployNode(Node):
         if abs(1.0 / control_hz - float(cfg["control_dt"])) > 1e-6:
             raise ValueError(f"control_hz {control_hz} doesn't match the policy's control_dt {cfg['control_dt']}")
 
-        imu_frame = (cfg.get("imu") or {}).get("frame", DEFAULT_IMU_FRAME)
+        # A SuperMimic export (h12_train; supermimic.py) names its controller in the policy's yaml. Its
+        # export.yaml describes the IMU in words, so the frame is the yaml's imu_frame.
+        supermimic = cfg.get("controller") == "supermimic"
+        imu_frame = cfg["imu_frame"] if supermimic else (cfg.get("imu") or {}).get("frame", DEFAULT_IMU_FRAME)
         torch.set_num_threads(1)
         kin = ArmKinematics(
             self.get_parameter("urdf_path").value,
             joint_names=cfg["joint_names"],
-            ee_frames=cfg["arms"]["ee_frames"],
+            ee_frames=EE_FRAMES if supermimic else cfg["arms"]["ee_frames"],
             arm_joint_names=[cfg["joint_names"][ARM_START:ARM_START + 7], cfg["joint_names"][ARM_START + 7:]],
             extra_frames=list(dict.fromkeys([cfg["slam_frame"], LIVOX_IMU_FRAME, imu_frame])),
         )
@@ -213,11 +217,14 @@ class MarlDeployNode(Node):
         self._r_imu_livox = r_imu_livox
         self._odom_timeout = float(self.get_parameter("livox_odom_timeout").value)
         # The exported networks sit next to the config.
-        legs = load_network(os.path.join(cfg_dir, cfg["legs"]["policy"]),
-                            cfg["legs"]["num_obs"], cfg["legs"]["num_actions"])   # MLP or LSTM
-        arms = load_network(os.path.join(cfg_dir, cfg["arms"]["policy"]),
-                            cfg["arms"]["num_obs"], cfg["arms"]["num_actions"])
-        self.controller = MarlController(cfg, kin, legs, arms)
+        if supermimic:
+            self.controller = SuperMimicController(cfg, kin, cfg_dir)
+        else:
+            legs = load_network(os.path.join(cfg_dir, cfg["legs"]["policy"]),
+                                cfg["legs"]["num_obs"], cfg["legs"]["num_actions"])   # MLP or LSTM
+            arms = load_network(os.path.join(cfg_dir, cfg["arms"]["policy"]),
+                                cfg["arms"]["num_obs"], cfg["arms"]["num_actions"])
+            self.controller = MarlController(cfg, kin, legs, arms)
 
         self._lowstate: LowState | None = None
         self._lowstate_time: float | None = None   # monotonic receipt time

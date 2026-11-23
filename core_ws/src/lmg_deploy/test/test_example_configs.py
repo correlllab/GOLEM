@@ -5,6 +5,7 @@
 
 import os
 
+import pytest
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,6 +24,16 @@ def _load(*path):
         return yaml.safe_load(f)
 
 
+def _marl_policies():
+    """Return the shipped policies the examples document: MarlController's.
+
+    A SuperMimic policy (controller: supermimic) has its own keys, stated by its export.yaml and its yaml's
+    comments; test_supermimic.py covers it.
+    """
+    return [name for name in SHIPPED_POLICIES
+            if _load("policies", name, f"{name}.yaml").get("controller") != "supermimic"]
+
+
 def _keys(cfg, prefix=""):
     """Return cfg's dotted key paths; target_limits' joint names are values, not keys."""
     out = set()
@@ -37,14 +48,17 @@ def test_example_has_every_deploy_config_key():
     """example.yaml has the template's and every shipped deploy config's keys, plus the export keys the node reads."""
     example = _keys(_load("config", "example.yaml"))
     for path in (("config", "policy_template.yaml"), ("test", "data", "explicit500.yaml"),
-                 *(("policies", name, f"{name}.yaml") for name in SHIPPED_POLICIES)):
+                 *(("policies", name, f"{name}.yaml") for name in _marl_policies())):
         assert _keys(_load(*path)) <= example, path
     assert example == _keys(_load("config", "policy_template.yaml")) | EXPORT_KEYS_READ
 
 
 def test_example_export_has_the_exports_keys():
     """example.export.yaml has exactly the keys of the shipped policies' export.yaml files together."""
+    policies = _marl_policies()
+    if not policies:
+        pytest.skip("no shipped MarlController policy to compare with")
     shipped = set()
-    for name in SHIPPED_POLICIES:
+    for name in policies:
         shipped |= _keys(_load("policies", name, "export.yaml"))
     assert _keys(_load("config", "example.export.yaml")) == shipped

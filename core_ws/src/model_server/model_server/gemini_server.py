@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Serve custom_ros_messages/srv/GeminiQuery on `gemini_query`: image and/or prompt in, text out.
+Serve custom_ros_messages/srv/GeminiQuery on `gemini_query`: images and/or a prompt in, text out.
 
-The node calls GEMINI_MODEL with the API key from GEMINI_API_KEY (or
-GOOGLE_API_KEY), retrying up to GEMINI_MAX_RETRIES times, under a general
-spatial-reasoning system prompt (SYSTEM_INSTRUCTION). No response MIME type is
-forced, so each caller's prompt chooses the output format (plain text, JSON,
-coordinates).
+The node calls GEMINI_MODEL, or the request's own `model`, with the API key
+from GEMINI_API_KEY (or GOOGLE_API_KEY), retrying up to GEMINI_MAX_RETRIES
+times, under a general spatial-reasoning system prompt (SYSTEM_INSTRUCTION).
+Gemini receives the request's `image`, then its `prompt`, then each of its
+`images` after that image's caption (query_contents), so one call can compare
+several frames at full resolution. No response MIME type is forced, so each
+caller's prompt chooses the output format (plain text, JSON, coordinates).
 """
 import os
 import time
@@ -71,6 +73,45 @@ uncertain, still return your single most-likely answer (with a low confidence \
 score if the requested format includes one).
 - Keep responses minimal: return only what was asked for, and nothing else.
 """
+
+
+def query_contents(image, prompt, images, captions):
+    """
+    Return the Gemini contents of one request: image, prompt, then each caption and image.
+
+    `image` is a PIL image or None, `images` a list of PIL images and
+    `captions` either empty or one string per image (an empty string sends no
+    caption). Raises ValueError when `captions` has another length or the
+    request holds nothing to send.
+    """
+    if captions and len(captions) != len(images):
+        raise ValueError(
+            f"image_captions has {len(captions)} entries for {len(images)} images; "
+            "send none or one per image")
+    contents = []
+    if image is not None:
+        contents.append(image)
+    if prompt:
+        contents.append(prompt)
+    for i, extra in enumerate(images):
+        if captions and captions[i]:
+            contents.append(captions[i])
+        contents.append(extra)
+    if not contents:
+        raise ValueError("provide an image and/or a prompt")
+    return contents
+
+
+def config_for_other_models(config):
+    """
+    Return `config` for a request naming a model other than GEMINI_MODEL.
+
+    It keeps the system prompt, safety settings and temperature and drops the
+    thinking budget, so that model thinks by its own default:
+    GEMINI_THINKING_BUDGET is tuned for GEMINI_MODEL's box queries, and some
+    models refuse a budget of 0.
+    """
+    return config.model_copy(update={"thinking_config": None})
 
 
 def _wrap(text, width):
@@ -152,6 +193,7 @@ class GeminiServer(Node):
             thinking_config=types.ThinkingConfig(
                 thinking_budget=GEMINI_THINKING_BUDGET),
         )
+        self.override_config = config_for_other_models(self.gen_config)
         self.max_retries = GEMINI_MAX_RETRIES
 
         # calls are network-bound and stateless, so concurrent requests run in
@@ -170,39 +212,47 @@ class GeminiServer(Node):
         request, or GEMINI_MAX_RETRIES failed attempts.
         """
         t_start = time.monotonic()
+        model = request.model or self.model
+        config = self.gen_config if model == self.model else self.override_config
         rec = self.logger.start()
         rec.set(prompt=request.prompt, has_image=len(request.image.data) > 0,
-                model=self.model)
+                n_images=len(request.images), model=model)
         rec.save_text('prompt', request.prompt)
 
         has_image = len(request.image.data) > 0
         preview = (request.prompt or "")[:80].replace("\n", " ")
         self.get_logger().info(
-            f"request received: image={has_image} prompt={preview!r} "
-            f"(model={self.model})")
+            f"request received: image={has_image} images={len(request.images)} "
+            f"prompt={preview!r} (model={model})")
 
-        contents = []
         rgb = None
-        if has_image:
-            try:
+        extra = []
+        try:
+            if has_image:
                 rgb = self.bridge.compressed_imgmsg_to_cv2(request.image, desired_encoding="rgb8")
-                contents.append(Image.fromarray(rgb))
                 rec.save_image('input', rgb, rgb=True)
-            except Exception as e:
-                response.response = ""
-                response.success = False
-                response.message = f"failed to decode image: {e}"
-                self.get_logger().error(
-                    f"{response.message} (after {time.monotonic() - t_start:.2f}s)")
-                rec.finish(success=False, message=response.message)
-                return response
-        if request.prompt:
-            contents.append(request.prompt)
-
-        if not contents:
+            for i, msg in enumerate(request.images):
+                try:
+                    extra_rgb = self.bridge.compressed_imgmsg_to_cv2(msg, desired_encoding="rgb8")
+                except Exception as e:
+                    raise ValueError(f"images[{i}]: {e}") from e
+                extra.append(Image.fromarray(extra_rgb))
+        except Exception as e:
             response.response = ""
             response.success = False
-            response.message = "provide an image and/or a prompt"
+            response.message = f"failed to decode image: {e}"
+            self.get_logger().error(
+                f"{response.message} (after {time.monotonic() - t_start:.2f}s)")
+            rec.finish(success=False, message=response.message)
+            return response
+        try:
+            contents = query_contents(
+                Image.fromarray(rgb) if rgb is not None else None, request.prompt,
+                extra, list(request.image_captions))
+        except ValueError as e:
+            response.response = ""
+            response.success = False
+            response.message = str(e)
             self.get_logger().warn(response.message)
             rec.finish(success=False, message=response.message)
             return response
@@ -218,7 +268,7 @@ class GeminiServer(Node):
             t_call = time.monotonic()
             try:
                 raw = self.client.models.generate_content(
-                    model=self.model, contents=contents, config=self.gen_config,
+                    model=model, contents=contents, config=config,
                 )
                 wait = time.monotonic() - t_call
                 response.response = raw.text or ""

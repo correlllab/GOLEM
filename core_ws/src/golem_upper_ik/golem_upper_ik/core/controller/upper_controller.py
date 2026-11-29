@@ -81,17 +81,23 @@ BLOCK_BIAS = 0.01
 BLOCK_MOVE_RATIO = 0.5
 BLOCK_REST_SPEED = 0.05
 BLOCK_REST_TIME = 0.1
-# rad: SAFETY: how far a command may lead a joint the gate found blocked past its anchor, the
-# position it had when the gate flagged it, in the direction its hold pushed it (kp times this
-# is the press the command adds at the anchor). From the hold the gate flags it in to the end
-# of the next goal, every command that would press it further (a move, a stop, the hold) is
-# cut to the anchor plus this, so no caller presses a blocked arm harder by marching its target
-# into what holds it, and a flagged joint left under a steady load against its push rests at
-# an offset instead of following its own sag down. A command away from it is not touched,
-# and a goal that starts from the measured state ends the limit; a hold that flags the joint
-# again the same way keeps its anchor (and the limit through the goal after). The holds that
-# blocked in the H1-2 RoboCasa sim led by 20 to 60 mrad (a free-air hold's lead, its move's
-# lag, reached 77 mrad, but the gate never flagged one). Unmeasured on the real robots
+# rad: SAFETY: how far a command may lead a joint the gate found blocked past its anchor, in
+# the direction its hold pushed it (kp times this is the press the command adds at the
+# anchor). The anchor is the furthest the joint has been measured that way since the gate
+# flagged it (_advance_anchors): a joint that is truly held does not get further, so it stays
+# capped, while one the gate flagged in free air (in the H1-2 RoboCasa sim, a free elbow while
+# the robot walked) follows its cut command, moves the anchor on and reaches the goal, about
+# kp times this over its damping as fast. A joint that sags under a load against its push
+# leaves the anchor where it was, so it rests at an offset instead of following its own sag
+# down. The anchor follows the raw measured position: noise or vibration of amplitude A adds
+# at most kp * A to the press. From the hold the gate flags it in to the end of the next goal,
+# every command that would press it further (a move, a stop, the hold) is cut to the anchor
+# plus this, so no caller presses a blocked arm harder by marching its target into what holds
+# it; a hold keeps the target it was asked for and cuts it again every tick. A command away
+# from it is not touched, and a goal that starts from the measured state ends the limit; a hold
+# that flags the joint again the same way keeps its anchor (and the limit through the goal
+# after). The holds that blocked in the H1-2 RoboCasa sim led by 20 to 60 mrad (a free-air
+# hold's lead, its move's lag, reached 77 mrad). Unmeasured on the real robots
 BLOCK_LEAD = 0.01
 # rad: SAFETY: a joint within this of a clip limit, or past it, whose hold pushes it away from
 # that limit is never blocked or released: that bias holds it off golem_safety's estop range
@@ -304,6 +310,9 @@ class UpperController:
         # _lead_next holds the joints flagged in the current goal, which the next goal keeps
         self._lead = {}
         self._lead_next = {}
+        # rad per body joint: the last position command as asked, before _lead_limited cut it;
+        # a hold that follows holds toward it (init_steady_state). None before any command
+        self._asked = None
         # body joint ids whose torque bias the current goal changes, or None for every joint:
         # the hold integrates the bias and a move fades it on these alone, so every other
         # joint keeps its command, bias included, and stays where it is
@@ -571,6 +580,9 @@ class UpperController:
             offset = offset_then + faded
         q = self.low_cmd_handler.q_cmd.astype(np.float64)
         q[joint_ids] = measured[joint_ids] + offset
+        asked = q.copy() if self._asked is None else self._asked.copy()
+        asked[joint_ids] = q[joint_ids]
+        self._asked = asked
         q = self._lead_limited(q)
         self._bound_bias(q)
         tau = self.robot_model.dynamics.get_gravity_compensation(measured) + self._tau_bias
@@ -838,12 +850,21 @@ class UpperController:
         """Hold the last command with integral control from the next steady_state_step.
 
         The integration resumes from the current torque bias, so the hand-off from a move to
-        a hold is continuous.
+        a hold is continuous. A lead-limited joint is held toward the position its last command
+        asked for, cut again every tick (steady_state_step), so it reaches it once its anchor
+        lets it; while the follow gate is shut, every joint holds the gated command.
         """
         limits = self.config['limits']
         count = self.robot_model.num_motor
+        target = self.low_cmd_handler.q_cmd.astype(np.float64)
+        if self.low_cmd_handler.following and self._asked is not None and self._lead:
+            ids = sorted(self._lead)
+            target[ids] = self._asked[ids]
         self._steady = {
-            'q': self.low_cmd_handler.q_cmd.astype(np.float64),
+            # rad per body joint: the position the hold holds toward, and its command this
+            # tick, the target cut by _lead_limited
+            'target': target,
+            'q': self._lead_limited(target),
             'dq': np.zeros(count),
             'ki': np.asarray(self.config['gains']['ki'], dtype=np.float64),
             # SAFETY: the integral range (limits.integral, within the torque clip): the bias a
@@ -911,14 +932,15 @@ class UpperController:
                 self._blocked_release[int(joint)] = float(steady['bias_start'][joint])
                 sign = 1.0 if pushed[joint] > 0.0 else -1.0
                 anchor = float(q_state[joint])
-                # SAFETY: flagged again the same way, the joint keeps its anchor: a joint
-                # sagging under a load would otherwise move its anchor down by every hold
+                # SAFETY: flagged again the same way, the joint keeps its anchor if that is
+                # further: a joint sagging under a load would otherwise move its anchor down by
+                # every hold
                 kept = self._lead.get(int(joint))
                 if kept is not None and kept[0] == sign:
-                    anchor = kept[1]
+                    anchor = sign * max(sign * anchor, sign * kept[1])
                 self._lead[int(joint)] = self._lead_next[int(joint)] = (sign, anchor)
             # SAFETY: the hold presses no further than BLOCK_LEAD past the joint's anchor
-            steady['q'] = self._lead_limited(steady['q'])
+            steady['q'] = self._lead_limited(steady['target'])
             steady['blocked'] |= newly
             self._logger.info('The hold is blocked on ' + ', '.join(
                 f'{self.profile.body_joints[joint]} (bias {pushed[joint] * 1e3:+.1f} mrad over '
@@ -926,14 +948,30 @@ class UpperController:
                 + '; their bias stops integrating')
         return steady['blocked']
 
+    def _advance_anchors(self):
+        """Move each lead-limited joint's anchor to its measured position if that is further.
+
+        Further means in the direction its blocked hold pushed it, so an anchor never moves
+        back: a joint sagging against its push leaves it where it was.
+        """
+        measured = np.asarray(self.robot_model.state['q'], dtype=np.float64)
+        for joint, (sign, anchor) in self._lead.items():
+            q = float(measured[joint])
+            if np.isfinite(q) and sign * (q - anchor) > 0.0:
+                self._lead[joint] = (sign, q)
+                if self._lead_next.get(joint, (None,))[0] == sign:
+                    self._lead_next[joint] = (sign, q)
+
     def _lead_limited(self, q):
         """Return body command q with each lead-limited joint cut to BLOCK_LEAD past its anchor.
 
-        Only the direction its blocked hold pushed it is cut, and the result stays inside the
-        clip range.
+        The anchors are first moved on to the measured state (_advance_anchors). Only the
+        direction its blocked hold pushed it is cut, and the result stays inside the clip
+        range.
         """
         if not self._lead:
             return q
+        self._advance_anchors()
         q = np.array(q, dtype=np.float64)
         low, high = self._q_clip_limits[:, 0], self._q_clip_limits[:, 1]
         for joint, (sign, anchor) in self._lead.items():
@@ -977,7 +1015,10 @@ class UpperController:
     def steady_state_step(self, threshold=1e-3):
         """Command one integral-control tick of the hold; return whether it has converged.
 
-        Converged: every upper joint within threshold (rad) of its held command. A hold pinned
+        Converged: every upper joint within threshold (rad) of its held target. The command is
+        the target cut by _lead_limited, again every tick, so a lead-limited joint closes in on
+        its target as fast as its anchor moves on, and the integral, the motor torque and the
+        bias bound all count from the cut command. A hold pinned
         against a joint position limit cannot converge: the integral term is frozen,
         steady_state_limited_joints names the joints, and this returns False. With
         bias_joints set, only those joints' bias integrates, and no joint's grows while its
@@ -994,6 +1035,8 @@ class UpperController:
         if self._steady is None:
             self.init_steady_state()
         steady = self._steady
+        # SAFETY: the hold presses a lead-limited joint no further than BLOCK_LEAD past its anchor
+        steady['q'] = self._lead_limited(steady['target'])
         q_state = np.asarray(self.robot_model.state['q'], dtype=np.float64)
         tau_bias_increment = steady['ki'] * (steady['q'] - q_state) * self.dt
         if self.bias_joints is not None:
@@ -1029,7 +1072,7 @@ class UpperController:
         self.update_robot_model()
         if self.steady_state_limited_joints:
             return False
-        q_error = self._steady['q'] - self.robot_model.state['q']
+        q_error = self._steady['target'] - self.robot_model.state['q']
         return bool(np.max(np.abs(q_error[self.upper_ids])) < threshold)
 
     def _limit_joint_vel(self, vel):
@@ -1101,9 +1144,11 @@ class UpperController:
     def _apply_joint_position(self, q):
         """Command q with dq 0 and the gravity torque plus the bias, which fades by one step.
 
-        q is first lead-limited (_lead_limited), then the bias bounded for it (_bound_bias).
-        Only the bias_joints' bias fades, when the goal names them.
+        q is kept as asked (the next hold's target), then lead-limited (_lead_limited), then
+        the bias bounded for it (_bound_bias). Only the bias_joints' bias fades, when the goal
+        names them.
         """
+        self._asked = np.array(q, dtype=np.float64)
         q = self._lead_limited(q)
         self._bound_bias(q)
         tau = self.robot_model.dynamics.get_gravity_compensation(self.robot_model.state['q'])
@@ -1151,6 +1196,7 @@ class UpperController:
         self.ik_solver.configuration_reduced.update(q_cmd[self.robot_model.reduced_mask])
         if self._steady is not None:
             self._steady['q'] = q_cmd
+            self._steady['target'] = q_cmd.copy()
 
     def shutdown(self):
         """Send the shutdown command and stop publishing, then stop the planner and the state.

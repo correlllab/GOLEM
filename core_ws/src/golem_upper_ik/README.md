@@ -228,20 +228,27 @@ then moves only in the start-up step 4.
   added on ...`), before it takes the reference a cancel's stop uses. A free joint moves about
   its bias change over kp, so a hold in free air is not blocked. From the moment the gate
   flags a joint to the end of the next goal, no command (a move, a stop, the hold) leads it
-  further than `BLOCK_LEAD` (10 mrad) past its anchor, the position it had when the gate
-  flagged it, in the direction its hold pushed it: the hold's command is cut there at once,
-  and a later goal whose target lies inside what holds the joint commands it no further than
-  that (kp times that at the anchor; a joint pushed back from its anchor is pressed by kp
-  times its distance from the anchor plus that). A flagged joint left under a steady load
-  against its push rests at that limit less the load over kp rather than following its sag.
-  A command away from it is not cut, and a goal that starts from the measured state ends the
-  limit; a hold that flags the joint again the same way keeps its anchor
+  further than `BLOCK_LEAD` (10 mrad) past its anchor in the direction its hold pushed it.
+  The anchor is the furthest the joint has been measured that way since the gate flagged it:
+  the hold's command is cut there at once, and a later goal whose target lies inside what
+  holds the joint commands it no further than that (kp times that at the anchor; a joint
+  pushed back from its anchor is pressed by kp times its distance from the anchor plus that).
+  A joint the gate flagged in free air (in the H1-2 sim, an elbow while the robot walked)
+  follows its cut command, so its anchor moves on with it and it reaches the next goal, about
+  kp times `BLOCK_LEAD` over its damping as fast (the next hold's integral adds to that); a
+  hold holds toward the position its goal asked for and cuts it again every tick. A flagged
+  joint left under a steady load against its push leaves its anchor where it was and rests at
+  the limit less the load over kp rather than following its sag. The anchor follows the raw
+  measured position, so noise or vibration of amplitude A adds at most kp times A to the
+  press. A command away from it is not cut, and a goal that starts from the measured state
+  ends the limit; a hold that flags the joint again the same way keeps the further anchor
   (`core/controller/upper_controller.py` has the figures). The cut command is not checked
   for self-collision: the IK's barrier and the planner's waypoint check judge the command
   before the cut. In the H1-2 RoboCasa sim (forced contact corrections, the estop replay,
-  open floor and a payload stand-in) no command brought an elbow or wrist sphere closer than
-  56 mm to another sphere, and none closer than 96 mm while a joint was lead-limited (the
-  barrier keeps `d_min`, 20 mm); unmeasured on the G1 and the real robots.
+  open floor, a payload stand-in, and open floor with the gate made to flag free joints) no
+  command brought an elbow or wrist sphere closer than 56 mm to another sphere, and none
+  closer than 57 mm while a joint was lead-limited (the barrier keeps `d_min`, 20 mm);
+  unmeasured on the G1 and the real robots.
 - **The acceleration limit.** Every IK-stepped command (the start-up moves and direct goals)
   changes each IK joint's velocity by at most `ACCEL_LIMIT` (5 rad/s² of robot time,
   `core/controller/upper_controller.py`), from rest at its start to rest in the hold. Each

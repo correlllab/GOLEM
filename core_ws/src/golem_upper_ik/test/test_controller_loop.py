@@ -1375,14 +1375,17 @@ def test_a_saturated_hold_bleeds_its_bias(ros, models, robot):
 @pytest.mark.parametrize('robot', ROBOTS)
 @pytest.mark.parametrize('over', [0.5, 1.0, 3.0])
 def test_a_blocked_joint_that_then_carries_a_load_settles_at_an_offset(ros, models, robot, over):
-    """A blocked joint left under a load past its range rests at its anchor's limit less the load.
+    """A blocked joint left under a load past its range rests at a bounded offset, sagging no more.
 
     The left elbow, its command 20 mrad past an obstacle, is flagged at the obstacle (its
     anchor). The obstacle then gives way to a steady load of the integral range plus over times
     kp * BLOCK_LEAD against the push. The next goal, its bias released to 0, commands the elbow
     no further than the anchor plus BLOCK_LEAD, so it rests load / kp below that and stays there
-    instead of following its sag down; its hold builds the bias to the range without flagging the
-    elbow again, and the goal after commands it as asked.
+    instead of following its sag down (the anchor does not move back). Its hold builds the bias
+    to the range without flagging the elbow again: the elbow then rests over * BLOCK_LEAD below
+    its command, so at over 1 or more it stays at or below its anchor, and under 1 it moves the
+    anchor on until its command reaches the target, resting that far short of it. The goal after
+    commands it as asked.
     """
     from golem_upper_ik.core.controller.upper_controller import BLOCK_LEAD
     profile = profile_of(robot)
@@ -1429,6 +1432,11 @@ def test_a_blocked_joint_that_then_carries_a_load_settles_at_an_offset(ros, mode
         time.sleep(controller.dt)
     assert not controller._steady['blocked'][elbow]
     assert controller._tau_bias[elbow] == pytest.approx(limit, abs=1e-6)
+    sent = controller.low_cmd_handler.q_cmd[elbow]
+    settled = target[elbow] - over * BLOCK_LEAD if over < 1.0 else wall + (1.0 - over) * BLOCK_LEAD
+    assert rest - 1e-4 < settled <= target[elbow]
+    assert sent <= target[elbow] + 1e-5
+    assert wait_for(lambda: abs(robot_.measured()[elbow] - settled) < 1e-4, 1.0)
     controller.update_ik_solver()
     assert elbow not in controller._lead
     controller._apply_joint_position(target)
@@ -1461,3 +1469,78 @@ def test_the_anchor_holds_through_the_next_goal(ros, models, robot):
     assert commanded(wall + 0.05) == pytest.approx(wall + BLOCK_LEAD, abs=1e-5)
     controller.update_ik_solver()
     assert commanded(wall + 0.05) == pytest.approx(wall + 0.05, abs=1e-5)
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+@pytest.mark.parametrize('case', ['blocked', 'free', 'loaded'])
+def test_a_flagged_joint_reaches_the_next_goal_only_if_it_moves(ros, models, robot, case):
+    """A flagged joint's limit follows its progress: freed, it reaches its goal; held, it stays.
+
+    The left elbow, its command 20 mrad past an obstacle, is flagged at the obstacle. The next
+    goal asks for it 100 mrad past the obstacle, in the direction its hold pushed it, with a
+    move and then a hold. Still blocked, it is commanded no further than the anchor plus
+    BLOCK_LEAD throughout and stays at the obstacle. Freed, its anchor follows it and it reaches
+    the goal; freed under a load of 1.5 times kp * BLOCK_LEAD against the push (inside its
+    integral range), it rests that load over kp short of the cut command through the move,
+    below its anchor, and the hold's integral lifts it until it reaches the goal.
+    """
+    from golem_upper_ik.core.controller.upper_controller import BLOCK_LEAD
+    profile = profile_of(robot)
+    config = config_of(robot, CONFIGS[robot])
+    kp = np.asarray(config['gains']['kp'], dtype=np.float64)
+    elbow = profile.body_joints.index('left_elbow_joint')
+    q0 = body_pose(profile, 'prep' if robot == 'h12' else 'home')
+    robot_ = FollowingRobot(ros, profile, q0, '/lowcmd')
+    model = shared_model(ros, models, robot)
+    controller = build(ros, model, config, init=False)
+    assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
+    count = len(profile.body_joints)
+    obstacle = Obstacle(ros, robot_, controller, [elbow], [], np.zeros(count), kp)
+    wall = obstacle.q_blocked[0]
+    q = controller.low_cmd_handler.q_cmd.astype(np.float64)
+    q[elbow] += 0.02
+    controller._apply_joint_position(q)
+    controller.bias_joints = controller.arm_joint_ids(['left'])
+    controller.init_steady_state()
+    deadline = time.monotonic() + 4.0
+    while not controller._steady['blocked'][elbow] and time.monotonic() < deadline:
+        controller.steady_state_step()
+        time.sleep(controller.dt)
+    assert controller._steady['blocked'][elbow]
+    assert controller._lead[elbow][0] == 1.0
+    target = q.copy()
+    target[elbow] = wall + 0.1
+    # the next goal starts (its bias released) before the obstacle gives way
+    controller.update_ik_solver()
+    load = np.zeros(count)
+    if case != 'blocked':
+        obstacle.stop()
+        load[elbow] = 1.5 * kp[elbow] * BLOCK_LEAD if case == 'loaded' else 0.0
+        assert load[elbow] < config['limits']['integral_limits'][elbow]
+        Obstacle(ros, robot_, controller, [], [elbow], load, kp)
+        time.sleep(0.02)
+    sent = []
+    for _ in range(25):
+        controller._apply_joint_position(target)
+        sent.append(float(controller.low_cmd_handler.q_cmd[elbow]))
+        time.sleep(controller.dt)
+    if case == 'loaded':
+        # the move alone: the load holds the elbow below its anchor, which does not move
+        assert sent[-1] == pytest.approx(wall + BLOCK_LEAD, abs=1e-5)
+        assert wait_for(lambda: abs(robot_.measured()[elbow]
+                                    - (wall + BLOCK_LEAD - load[elbow] / kp[elbow])) < 1e-4, 1.0)
+    controller.init_steady_state()
+    for _ in range(int(3.0 / controller.dt)):
+        controller.steady_state_step()
+        sent.append(float(controller.low_cmd_handler.q_cmd[elbow]))
+        time.sleep(controller.dt)
+    if case == 'blocked':
+        assert max(sent) == pytest.approx(wall + BLOCK_LEAD, abs=1e-5)
+        assert robot_.measured()[elbow] == pytest.approx(wall, abs=1e-9)
+        assert controller._lead[elbow][1] == pytest.approx(wall, abs=1e-9)
+        return
+    assert sent[-1] == pytest.approx(target[elbow], abs=1e-5)
+    assert wait_for(lambda: abs(robot_.measured()[elbow] - target[elbow]) < 1e-3, 1.0)
+    assert controller._tau_bias[elbow] == pytest.approx(load[elbow],
+                                                        abs=0.05 * kp[elbow] * BLOCK_LEAD)
+    assert not controller._steady['blocked'][elbow]

@@ -36,8 +36,8 @@ from golem_upper_ik.core.robot_model import RobotModel
 from golem_upper_ik.core.ros_io import StaleStateError, StateSubscriber
 from golem_upper_ik.profile import RobotProfile
 
-__all__ = ['ACCEL_LIMIT', 'UpperController', 'accel_scale', 'ros_domain_id', 'step_bounds',
-           'stop_step']
+__all__ = ['ACCEL_LIMIT', 'UpperController', 'accel_scale', 'ros_domain_id',
+           'saturated_increment', 'step_bounds', 'stop_step']
 
 # The real robots' command bus; the staleness check runs only there, since the sims stamp
 # /lowstate's tick in sim steps, not in ms of the robot's clock
@@ -121,6 +121,21 @@ STOP_REFERENCE_MAX_SPEED = 0.05
 # (stop_joints) and a goal that restarts from the measured pose (_command_seed). Unmeasured on
 # the real robots
 ACCEL_LIMIT = 5.0
+
+
+def saturated_increment(increment, tau_motor, tau_limit):
+    """Return the hold's bias increment with each joint's dropped while its motor is saturated.
+
+    increment, tau_motor and tau_limit are per joint, N*m: the integral's step, the torque the
+    PD and the feed-forward ask of the motor, and the motor's torque limit. A joint whose
+    asked torque is at or past its limit keeps no increment that points the same way: the
+    motor cannot give more, and the integral would only wind up.
+    """
+    increment = np.array(increment, dtype=np.float64)
+    tau_motor = np.asarray(tau_motor, dtype=np.float64)
+    saturated = np.abs(tau_motor) >= np.asarray(tau_limit, dtype=np.float64)
+    increment[saturated & (np.sign(increment) == np.sign(tau_motor))] = 0.0
+    return increment
 
 
 def stop_step(remaining, change):
@@ -906,6 +921,16 @@ class UpperController:
                 q[joint] = min(max(limit, low[joint]), high[joint])
         return q
 
+    def _motor_torque(self, q_cmd, q_state, dq_state):
+        """Return the torque (N*m per body joint) the motors are asked for: kp e - kd dq + tau_ff.
+
+        tau_ff is the hold's feed-forward, the gravity torque at q_state plus the bias.
+        """
+        kd = np.asarray(self.config['gains']['kd'], dtype=np.float64)
+        tau_ff = self.robot_model.dynamics.get_gravity_compensation(q_state) + self._tau_bias
+        return (self._kp * (np.asarray(q_cmd, dtype=np.float64) - q_state) - kd * dq_state
+                + tau_ff)
+
     def _holds_off_a_clip(self, q, push):
         """Return, per joint, whether a bias change push holds q (rad) off a clip limit.
 
@@ -922,7 +947,9 @@ class UpperController:
         Converged: every upper joint within threshold (rad) of its held command. A hold pinned
         against a joint position limit cannot converge: the integral term is frozen,
         steady_state_limited_joints names the joints, and this returns False. With
-        bias_joints set, only those joints' bias integrates. A joint the hold finds blocked
+        bias_joints set, only those joints' bias integrates, and no joint's grows while its
+        motor is saturated the same way (saturated_increment: the PD plus the feed-forward at
+        or past the joint table's effort limit). A joint the hold finds blocked
         (_blocked_in_hold) stops integrating, and stays as it is, unconverged, not pinned: the
         goal runs to its timeout or its caller's cancel. Each joint's bias is then bounded
         toward its clip limits (_bound_bias), so a joint whose bias stops at the bound short
@@ -948,6 +975,10 @@ class UpperController:
         # integrates away from that clip again
         frozen = blocked & ~self._holds_off_a_clip(q_state, tau_bias_increment)
         tau_bias_increment[frozen] = 0.0
+        # SAFETY: no integral growth into a saturated motor (saturated_increment)
+        tau_bias_increment = saturated_increment(
+            tau_bias_increment, self._motor_torque(steady['q'], q_state, dq_state),
+            self.profile.tau_max)
         if not self.steady_state_limited_joints:
             self._tau_bias = np.clip(self._tau_bias + tau_bias_increment,
                                      -steady['tau_bias_limit'], steady['tau_bias_limit'])

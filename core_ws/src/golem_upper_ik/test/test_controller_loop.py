@@ -1294,3 +1294,31 @@ def test_the_hold_integral_stops_at_its_range(ros, models, robot):
     command = controller.low_cmd_handler.q_cmd.astype(np.float64)[elbow]
     assert wait_for(lambda: abs(robot_.measured()[elbow] - (command - limit / kp[elbow])) < 1e-3,
                     2.0)
+
+
+def test_a_saturated_motor_keeps_no_increment_that_pushes_it_further():
+    """saturated_increment drops a step into a saturated motor and keeps every other."""
+    from golem_upper_ik.core.controller.upper_controller import saturated_increment
+    limit = np.array([10.0, 10.0, 10.0, 10.0])
+    tau = np.array([10.0, -12.0, 10.0, 9.0])
+    increment = np.array([0.5, -0.5, -0.5, 0.5])
+    np.testing.assert_array_equal(saturated_increment(increment, tau, limit),
+                                  [0.0, 0.0, -0.5, 0.5])
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_hold_into_a_saturated_motor_does_not_integrate(ros, models, robot):
+    """A joint whose command leads an obstacle by 1.5 times its effort over kp never integrates.
+
+    The left shoulder pitch is held where its PD alone asks more than the joint table's effort
+    limit: its bias does not move over the hold (no flag of the blocked gate either), while the
+    free elbow under its load still integrates.
+    """
+    profile = profile_of(robot)
+    config = config_of(robot, CONFIGS[robot])
+    pitch = profile.body_joints.index('left_shoulder_pitch_joint')
+    push = 1.5 * profile.tau_max[pitch] / np.asarray(config['gains']['kp'])[pitch]
+    controller, _, _, (pitch, elbow), _, _, start = blocked_hold(ros, models, robot, push=push)
+    assert controller._tau_bias[pitch] == pytest.approx(start[pitch], abs=1e-9)
+    assert not controller._steady['blocked'][pitch]
+    assert abs(controller._tau_bias[elbow] - start[elbow]) > 0.0

@@ -17,7 +17,20 @@ from dataclasses import dataclass
 import numpy as np
 import pinocchio as pin
 
-__all__ = ['ArmSpheres', 'ObstacleChecker', 'ObstacleSettings', 'VoxelGrid']
+__all__ = ['ArmSpheres', 'DEFAULT_OBSTACLES', 'ObstacleChecker', 'ObstacleSettings',
+           'VoxelGrid', 'obstacles_text']
+
+# The clouds a plan keeps the arms off by default, each with the radius (m) around its points:
+# golem_slam's OctoMap centres (half its 0.10 m resolution, config/<robot>/octomap.yaml) and
+# the head RealSense's depth points, as they are.
+OCTOMAP_CLOUD = ('/octomap_point_cloud_centers', 0.05)
+HEAD_CAMERA_CLOUD = ('/realsense/head/depth/color/points', 0.0)
+DEFAULT_OBSTACLES = (OCTOMAP_CLOUD, HEAD_CAMERA_CLOUD)
+
+
+def obstacles_text(clouds) -> str:
+    """Return clouds ((topic, m), ...) as planner.launch.py's obstacles text."""
+    return ','.join(f'{topic}={inflation:g}' for topic, inflation in clouds)
 
 
 @dataclass(frozen=True)

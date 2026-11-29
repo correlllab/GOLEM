@@ -58,7 +58,7 @@ planner; the next request in the same range reuses them.
 
 ## Obstacles (`golem_ompl/voxel_obstacles.py`)
 
-With `obstacle_topics` set, every plan keeps the arms clear of the latest cloud on each of them
+Every plan keeps the arms clear of the latest cloud on each `obstacle_topics` topic
 (`sensor_msgs/PointCloud2`, any frame TF can place in `pelvis`). For each plan the node moves
 each cloud into the pelvis frame and `ObstacleChecker`:
 
@@ -81,7 +81,11 @@ cannot place refuses the request (`ERROR`, `obstacles: ...`), so a plan never ru
 it was configured with. Nothing sees what lies behind an obstacle or outside the sensors' view.
 
 `planner.launch.py`'s `obstacles` argument sets the topics and their inflations,
-`'<topic>=<m>,...'` (empty, the default: no obstacle check). No bringup passes any yet.
+`'<topic>=<m>,...'`, or `none`. Both default to the SLAM OctoMap's centres (inflated by half its
+0.10 m resolution) and the head camera's depth points (`voxel_obstacles.DEFAULT_OBSTACLES`).
+`golem_bringup`'s H1-2 bringups keep the default (`h12_control.launch.py`'s
+`planner_obstacles`), the Mac's pass the OctoMap alone (no cameras), and the G1's the OctoMap
+alone with `use_nav` (it has no head-camera cloud) and none without it.
 
 ## The node (`arm_planner_server`)
 

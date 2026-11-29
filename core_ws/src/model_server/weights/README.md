@@ -52,3 +52,16 @@ Layout:
 
     graspgen/release/gen/{config.yaml, epoch_736.pth}    generator
     graspgen/release/dis/{config.yaml, epoch_1056.pth}   discriminator
+
+## SigLIP — `siglip-base-patch16-256/`
+
+Image and text embedding model loaded by `embedding_server` (`SIGLIP_DIR`).
+Source (not gated): https://huggingface.co/google/siglip-base-patch16-256 (Apache-2.0).
+
+Optional: without this directory the server downloads the model into the
+HuggingFace cache on its first start, and the `ros` container's cache does not
+outlive the container. Not tracked in git; to keep a copy here:
+
+    cd core_ws/src/model_server/weights
+    huggingface-cli download google/siglip-base-patch16-256 --local-dir siglip-base-patch16-256
+

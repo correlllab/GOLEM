@@ -3,3 +3,6 @@
 
 # SAM3 checkpoint — too large for the repo; download it yourself (see README.md)
 sam3.pt
+
+# SigLIP local copy — optional, downloaded yourself (see README.md)
+siglip-base-patch16-256/

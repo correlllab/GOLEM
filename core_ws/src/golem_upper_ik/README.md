@@ -228,11 +228,20 @@ then moves only in the start-up step 4.
   added on ...`), before it takes the reference a cancel's stop uses. A free joint moves about
   its bias change over kp, so a hold in free air is not blocked. From the moment the gate
   flags a joint to the end of the next goal, no command (a move, a stop, the hold) leads it
-  further than `BLOCK_LEAD` (10 mrad) past its measured position in the direction its hold
-  pushed it: the hold's command is cut there at once, and a later goal whose target lies
-  inside what holds the joint presses it by at most kp times that. A command away from it is
-  not cut, and a goal that starts from the measured state ends the limit
-  (`core/controller/upper_controller.py` has the figures).
+  further than `BLOCK_LEAD` (10 mrad) past its anchor, the position it had when the gate
+  flagged it, in the direction its hold pushed it: the hold's command is cut there at once,
+  and a later goal whose target lies inside what holds the joint commands it no further than
+  that (kp times that at the anchor; a joint pushed back from its anchor is pressed by kp
+  times its distance from the anchor plus that). A flagged joint left under a steady load
+  against its push rests at that limit less the load over kp rather than following its sag.
+  A command away from it is not cut, and a goal that starts from the measured state ends the
+  limit; a hold that flags the joint again the same way keeps its anchor
+  (`core/controller/upper_controller.py` has the figures). The cut command is not checked
+  for self-collision: the IK's barrier and the planner's waypoint check judge the command
+  before the cut. In the H1-2 RoboCasa sim (forced contact corrections, the estop replay,
+  open floor and a payload stand-in) no command brought an elbow or wrist sphere closer than
+  56 mm to another sphere, and none closer than 96 mm while a joint was lead-limited (the
+  barrier keeps `d_min`, 20 mm); unmeasured on the G1 and the real robots.
 - **The acceleration limit.** Every IK-stepped command (the start-up moves and direct goals)
   changes each IK joint's velocity by at most `ACCEL_LIMIT` (5 rad/s² of robot time,
   `core/controller/upper_controller.py`), from rest at its start to rest in the hold. Each

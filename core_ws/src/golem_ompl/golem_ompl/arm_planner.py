@@ -12,8 +12,9 @@ It holds two RobotModels, as golem_upper_ik's controller and its planner held th
   golem_upper_ik's IK seeds in turn ('current', the measured arm angles, then the named
   configs, in two passes: IKSolver.solve_ik_reduced). A converged seed's solution is taken
   only once the planner finds a path to it; otherwise the next seed to converge is tried.
-- the planner's: ReducedJointPlanner checks limits, self-collision and the planner frames'
-  workspace bounds on it. Its reduced model and self-collision model keep the joints that do
+- the planner's: ReducedJointPlanner checks limits, self-collision, the planner frames'
+  workspace bounds and, when a plan is given an ObstacleChecker, the observed obstacles on it
+  (voxel_obstacles). Its reduced model and self-collision model keep the joints that do
   not plan locked at 0; the measured angles place them only for the workspace bounds.
 
 The planner settings are the controller config's planner section; a request sets the waypoint
@@ -28,6 +29,7 @@ import pinocchio as pin
 
 from golem_upper_ik.core.ik_solver import IKSolver
 from golem_ompl.reduced_joint_planner import PlannerConfig, ReducedJointPlanner
+from golem_ompl.voxel_obstacles import ArmSpheres, ObstacleChecker
 from golem_upper_ik.core.robot_model import FixedState, RobotModel
 from golem_upper_ik.profile import RobotProfile, robot_config
 
@@ -120,6 +122,8 @@ class ArmPlanner:
                                   d_min=controller['d_min'])
         self.plan_model = RobotModel(profile, q_limits=self.limits)
         self.planner = ReducedJointPlanner(self.plan_model, config=self.base_planner_config)
+        # the collision spheres the obstacle check places, built on its first use
+        self.spheres = None
 
         body = list(profile.body_joints)
         mask = self.ik_model.reduced_mask
@@ -188,17 +192,42 @@ class ArmPlanner:
                 joint_id = model.parents[joint_id]
         return mask
 
-    def plan_pose_goal(self, measured_q, start, targets, timing, ik_timeout=None, log=None):
+    def grasp_positions(self, measured_q, arm_q):
+        """Return both grasp frames' positions ((2, 3) m, pelvis frame) at arm_q (per IK joint)."""
+        body_q = np.asarray(measured_q, dtype=float).copy()
+        body_q[self.ik_model.reduced_mask] = arm_q
+        return np.array([self.plan_model.get_frame_transformation_body(frame, body_q)[:3, 3]
+                         for frame in self.grasp_frames.values()])
+
+    def obstacle_checker(self, sources, measured_q, start, goal_points, settings):
+        """Return an ObstacleChecker for one plan; None when sources is None (no check).
+
+        sources: [(name, (N, 3) points in the pelvis frame, inflation m)]; measured_q: rad per
+        body joint; start: rad per IK joint; goal_points: (P, 3) m, the grasp frames' goal
+        positions. The grasp frames at start and at goal_points are kept clear.
+        """
+        if sources is None:
+            return None
+        if self.spheres is None:
+            self.spheres = ArmSpheres(self.profile)
+        clear = list(self.grasp_positions(measured_q, start))
+        clear.extend(np.asarray(goal_points, dtype=float).reshape(-1, 3))
+        return ObstacleChecker(self.spheres, sources, measured_q, clear, settings)
+
+    def plan_pose_goal(self, measured_q, start, targets, timing, ik_timeout=None, log=None,
+                       obstacles=None):
         """Return an ArmPlan to an IK solution of targets ({arm: 4x4 in the pelvis frame}).
 
         measured_q: rad per body joint; start: rad per IK joint (the caller's last command);
         timing: (dt, frame_speed, max_acceleration, plan_timeout) as _set_timing takes them;
         ik_timeout: each seed's budget, s of steady time (None: controller.timeout). Only the
         joints that move the targets' grasp frames plan; the others stay at start. log(text),
-        when given, hears each converged seed the planner found no path to. NoSolutionFound
+        when given, hears each converged seed the planner found no path to. obstacles: an
+        ObstacleChecker (obstacle_checker) the path keeps clear of, or None. NoSolutionFound
         when an IK iteration has no QP solution.
         """
         self._set_timing(*timing)
+        self.planner.obstacles = obstacles
         self._set_measured(measured_q)
         ik_model, solver = self.ik_model, self.ik_solver
         # re-lock the frozen joints at their measured angles, so the IK's forward kinematics
@@ -231,13 +260,14 @@ class ArmPlanner:
             return ArmPlan('no_ik_solution', self._empty_path(), NO_IK_SOLUTION)
         return self._arm_plan(planned['result'], planned['seed'])
 
-    def plan_joint_goal(self, measured_q, start, goal, arms, timing):
+    def plan_joint_goal(self, measured_q, start, goal, arms, timing, obstacles=None):
         """Return an ArmPlan from start to goal (rad per IK joint) moving only arms.
 
-        measured_q: rad per body joint; the joints of the other arm stay at start. timing as
-        plan_pose_goal's.
+        measured_q: rad per body joint; the joints of the other arm stay at start. timing and
+        obstacles as plan_pose_goal's.
         """
         self._set_timing(*timing)
+        self.planner.obstacles = obstacles
         self._set_measured(measured_q)
         return self._arm_plan(self.planner.plan(start, goal, active_mask=self._arm_mask(arms)))
 
@@ -250,4 +280,3 @@ class ArmPlanner:
     def _empty_path(self):
         """Return a path with no waypoints."""
         return np.empty((0, len(self.arm_joints)))
-

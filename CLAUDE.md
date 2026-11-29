@@ -539,11 +539,16 @@ which `golem_upper_ik`'s `upper_ik.launch.py` applies (`upper_ik: not starting:
   `/left_grasp_frame_pose` (`frame_task_server` publishes it after its start-up moves),
   or `band.max_wait` (30 s) after the legs reached the pose: the policy must
   not run long under the sim's elastic band (about 1.5 s or more there, and
-  the robot stumbles at the release). The policy then starts, and the node
-  calls `/elastic_band/toggle` once: once `/left_grasp_frame_pose` has come, or
-  `band.max_wait` after the policy started; the reply is final. A false
-  heartbeat, or none for 0.5 s after the first, stops it for good in every
-  phase.
+  the robot stumbles at the release). Then, with `config/g1/sim.yaml`'s
+  `band.release_before_policy`, the node calls `/elastic_band/toggle` once while
+  the legs hold the pose, and starts the policy only on its success reply, which
+  the sim sends once the band has let go after its lowering: HOMIE never runs
+  under the band. A failed or `enabled` reply holds the pose under the band for
+  good and the policy never starts; with no reply it waits. (The H1-2's sim keeps
+  the other order: the policy starts, then the toggle once
+  `/left_grasp_frame_pose` has come or `band.max_wait` after the start.) The reply
+  is final. A false heartbeat, or none for 0.5 s after the first, stops it for
+  good in every phase.
 - After any estop, restart the whole bringup.
 
 ## 7. Skills (`golem_skills`) — the LLM-callable layer

@@ -25,7 +25,7 @@ SECTION_KEYS = {
     'startup': ('wait_for_confirm', 'ramp_seconds', 'settle_tolerance', 'settle_ticks',
                 'settle_max_ticks', 'steady_seconds', 'tick_rate', 'upper_fresh_seconds'),
     'heartbeat': ('timeout',),
-    'band': ('release', 'max_wait'),
+    'band': ('release', 'release_before_policy', 'max_wait'),
     'commands': ('timeout', 'vx', 'vy', 'yaw', 'accel', 'height_rate'),
     'faults': ('max_state_gap', 'max_latency'),
 }
@@ -65,6 +65,8 @@ class Band:
     """Hold whether the node releases the sim's elastic band and how long it waits."""
 
     release: bool
+    # ask for the release first and start the policy only once the band has let go
+    release_before_policy: bool
     max_wait: float  # s
 
 
@@ -146,6 +148,16 @@ def _check(raw, role: str | None) -> RunConfig:
         raise ValueError('faults.max_latency must be null in a sim run config (sim true): '
                          "a sim's tick counts sim time, and without use_sim_time the lag is "
                          f'measured against the steady clock; not {max_latency!r}')
+    band = raw['band']
+    release = flag('band.release', band['release'])
+    release_first = flag('band.release_before_policy', band['release_before_policy'])
+    if release_first and not release:
+        raise ValueError('band.release_before_policy needs band.release true: with no band to '
+                         'release, the policy would never start')
+    # the operator's confirm starts the policy, which this order hands to the band's reply
+    if release_first and flag('startup.wait_for_confirm', startup['wait_for_confirm']):
+        raise ValueError('band.release_before_policy needs startup.wait_for_confirm false: '
+                         "the policy then starts on the band's release, not on a confirm")
     return RunConfig(
         sim=sim,
         startup=Startup(
@@ -161,8 +173,9 @@ def _check(raw, role: str | None) -> RunConfig:
         ),
         heartbeat=Heartbeat(timeout=heartbeat_timeout),
         band=Band(
-            release=flag('band.release', raw['band']['release']),
-            max_wait=positive('band.max_wait', raw['band']['max_wait']),
+            release=release,
+            release_before_policy=release_first,
+            max_wait=positive('band.max_wait', band['max_wait']),
         ),
         commands=Commands(
             timeout=positive('commands.timeout', commands['timeout']),

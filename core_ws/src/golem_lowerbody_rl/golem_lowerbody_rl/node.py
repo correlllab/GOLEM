@@ -31,7 +31,8 @@ Interfaces:
 - pub /lowerbody/active_policy (std_msgs/String, latched): the policy's name while it
   drives the legs, otherwise "idle".
 - srv /lowerbody/confirm_engage (std_srvs/Trigger): the operator's go-ahead.
-- cli /elastic_band/toggle (std_srvs/Trigger): the sim's band, with band.release.
+- cli /elastic_band/toggle (std_srvs/Trigger): the sim's band, with band.release; with
+  band.release_before_policy before the policy starts, which waits for its release.
 
 Clocks: robot time times the state gaps, the commands, the readiness waits and the band:
 the node's clock (the sim's /clock) under use_sim_time, the steady clock otherwise. Under

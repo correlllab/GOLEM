@@ -87,3 +87,14 @@ def test_band_release_disabled_never_calls():
             assert band.poll(now, running_since, arm_pose_seen=True, service_ready=True) is None
     assert not band.released and not band.service_missing
     assert not band.result(True)
+
+
+def test_band_release_first_asks_once_when_the_policy_may_start():
+    """poll_first asks once the policy may start and the service is there, then never again."""
+    band = BandRelease(enabled=True, max_wait=MAX_WAIT)
+    assert not band.poll_first(False, True)
+    assert not band.poll_first(True, False) and band.service_missing
+    assert band.poll_first(True, True) and band.awaiting and band.called
+    assert not band.poll_first(True, True)
+    assert band.result(True) and band.released and not band.awaiting
+    assert not BandRelease(enabled=False, max_wait=MAX_WAIT).poll_first(True, True)

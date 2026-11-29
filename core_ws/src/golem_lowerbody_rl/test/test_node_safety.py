@@ -350,9 +350,10 @@ def test_g1_legs_start_behind_safety_node():
 
     golem_safety beats and streams zero gains; the node stays silent while the robot is
     tilted, pre-poses the legs from where they are once it is upright, holds the pre-pose
-    until the arm controller commands and is up, then runs HOMIE and
-    releases the band once. golem_safety engages each input on its own first command and
-    relays the node's legs with the policy's gains, stamped for the G1.
+    until the arm controller commands and is up, then releases the band once and runs
+    HOMIE on its release (the G1 sim's band.release_before_policy). golem_safety engages
+    each input on its own first command and relays the node's legs with the policy's gains,
+    stamped for the G1.
     """
     # the legs stand up to 0.2 rad from the pre-pose, spread: the ramp starts where they are
     legs = PREPOSE + np.linspace(-0.2, 0.2, len(LEG_SLOTS))
@@ -376,7 +377,7 @@ def test_g1_legs_start_behind_safety_node():
         assert rig.node.supervisor.phase is Phase.HOLDING
         assert rig.node.supervisor.wait_reason.startswith(UPPER_KIND)
 
-        # the arm controller commands and is up: HOMIE runs, the band goes
+        # the arm controller commands and is up: the band goes, then HOMIE runs
         rig.robot.arms = True
         rig.robot.arm_pose = True
         assert _wait(lambda: rig.node.supervisor.phase is Phase.RUNNING, START_TIMEOUT), (
@@ -411,11 +412,17 @@ def test_g1_legs_start_behind_safety_node():
         assert _is_off(msg.motor_cmd[12:])
     # one command per 20 ms of tick while running: HOMIE's 50 Hz
     assert 40.0 < rate < 55.0, f'{rate:.1f} Hz'
-    # the band was released once, because the arm controller is up
+    # the band was released once, before HOMIE started (the G1 sim's
+    # band.release_before_policy), and HOMIE started on its release
     calls = [m for _, _, m in records if m.startswith('releasing the elastic band: ')]
-    assert calls == ['releasing the elastic band: the policy runs and the arm controller is up '
-                     '(/left_grasp_frame_pose)']
+    assert calls == ['releasing the elastic band: the legs hold the pre-pose and the policy may '
+                     'start; it starts once the band has let go (band.release_before_policy)']
     assert len(toggles) == 1
+    order = [m for _, _, m in records
+             if m.startswith(('releasing the elastic band', 'elastic band released',
+                              'policy started'))]
+    assert [m.split(':')[0].split(' (')[0].split(' at ')[0] for m in order] == [
+        'releasing the elastic band', 'elastic band released', 'policy started'], order
 
     # golem_safety engaged the node's input on its first command, the arm controller's
     # later on its own; the legs were off until then and carry the node's targets with the

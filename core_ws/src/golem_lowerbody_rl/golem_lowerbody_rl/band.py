@@ -1,8 +1,10 @@
 """
 Decide when the leg node releases the sim's elastic band, with no ROS.
 
-The policy must be running, and the arm controller up (its first /left_grasp_frame_pose) or
-band.max_wait passed since the policy started.
+By default the policy must be running, and the arm controller up (its first
+/left_grasp_frame_pose) or band.max_wait passed since the policy started (poll). With
+band.release_before_policy the release comes first, once the policy may start, and the
+policy waits for its success (poll_first).
 """
 
 __all__ = ['BandRelease']
@@ -57,6 +59,31 @@ class BandRelease:
             return None
         self._in_flight = self._called = True
         return reason
+
+    def poll_first(self, may_start: bool, service_ready: bool) -> bool:
+        """
+        Return whether to call /elastic_band/toggle now, before the policy starts, and mark it.
+
+        may_start says whether the policy could start but for the band; the call is due
+        once, then, and only when the service is there.
+        """
+        if not self.enabled or self._called or not may_start:
+            return False
+        self.service_missing = not service_ready
+        if not service_ready:
+            return False
+        self._in_flight = self._called = True
+        return True
+
+    @property
+    def awaiting(self) -> bool:
+        """Return whether the one call has been sent and has not ended."""
+        return self._in_flight
+
+    @property
+    def called(self) -> bool:
+        """Return whether the one call has been asked for."""
+        return self._called
 
     def result(self, released: bool) -> bool:
         """

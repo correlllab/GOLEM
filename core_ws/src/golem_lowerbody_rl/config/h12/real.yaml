@@ -18,6 +18,7 @@ heartbeat:
 band:
   # the real robot has no band; the operator lowers the gantry
   release: false
+  release_before_policy: false
   max_wait: 34.0
 
 commands:

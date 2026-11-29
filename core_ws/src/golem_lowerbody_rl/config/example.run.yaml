@@ -42,6 +42,13 @@ band:
   # true or false: true calls the sim's /elastic_band/toggle once the policy has started
   # (false on the real robot, which has no band)
   release: true
+  # true or false (true needs release true and startup.wait_for_confirm false): true asks for
+  # the release once the policy may start, holds the pre-pose meanwhile, and starts the policy
+  # only on the toggle's success reply (the sim answers once the band has let go, after any
+  # lowering under way); a failed reply, an "enabled" one or none at all leaves the legs on
+  # the pre-pose under the band, and the policy never starts. false starts the policy first
+  # and releases the band once it runs
+  release_before_policy: false
   # s of robot time (> 0): how long the policy waits for the first /left_grasp_frame_pose after the
   # pre-pose, and the band release after the policy starts, before going ahead anyway
   max_wait: 34.0

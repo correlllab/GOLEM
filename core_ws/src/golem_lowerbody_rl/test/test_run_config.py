@@ -12,19 +12,19 @@ SOURCE_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '
 # (robot, run) -> the values that differ between the four run configs
 EXPECTED = {
     ('h12', 'sim'): dict(
-        sim=True, wait_for_confirm=True, band_release=True, max_wait=34.0,
+        sim=True, wait_for_confirm=True, band_release=True, release_first=False, max_wait=34.0,
         vx=(-1.0, 1.0), vy=(-1.0, 1.0), yaw=(-1.0, 1.0), accel=None, height_rate=None,
         max_state_gap=0.25, max_latency=None, imu_trim_deg=(0.0, 0.0, 0.0)),
     ('h12', 'real'): dict(
-        sim=False, wait_for_confirm=True, band_release=False, max_wait=34.0,
+        sim=False, wait_for_confirm=True, band_release=False, release_first=False, max_wait=34.0,
         vx=(-1.0, 1.0), vy=(-1.0, 1.0), yaw=(-1.0, 1.0), accel=None, height_rate=None,
         max_state_gap=0.25, max_latency=None, imu_trim_deg=(0.5, -2.5, 0.0)),
     ('g1', 'sim'): dict(
-        sim=True, wait_for_confirm=False, band_release=True, max_wait=30.0,
+        sim=True, wait_for_confirm=False, band_release=True, release_first=True, max_wait=30.0,
         vx=(-0.8, 1.2), vy=(-0.5, 0.5), yaw=(-0.8, 0.8), accel=(0.5, 0.5, 1.0),
         height_rate=0.1, max_state_gap=0.5, max_latency=None, imu_trim_deg=(0.0, 0.0, 0.0)),
     ('g1', 'real'): dict(
-        sim=False, wait_for_confirm=True, band_release=False, max_wait=30.0,
+        sim=False, wait_for_confirm=True, band_release=False, release_first=False, max_wait=30.0,
         vx=(-0.3, 0.5), vy=(-0.3, 0.3), yaw=(-0.6, 0.6), accel=(0.5, 0.5, 1.0),
         height_rate=0.1, max_state_gap=0.25, max_latency=None, imu_trim_deg=(0.0, 0.0, 0.0)),
 }
@@ -46,6 +46,7 @@ def test_values(robot, run):
     assert config.startup.upper_fresh_seconds == 0.5
     assert config.heartbeat.timeout == 0.5
     assert config.band.release is expected['band_release']
+    assert config.band.release_before_policy is expected['release_first']
     assert config.band.max_wait == expected['max_wait']
     assert config.commands.timeout == 0.5
     for axis in ('vx', 'vy', 'yaw'):
@@ -126,6 +127,7 @@ def test_sim_must_match_the_file_role(tmp_path, run, sim):
     ('commands', 'height_rate', -0.1, 'commands.height_rate'),
     ('faults', 'max_state_gap', float('nan'), 'faults.max_state_gap'),
     ('band', 'release', 'yes', 'band.release'),
+    ('band', 'release_before_policy', 'yes', 'band.release_before_policy'),
 ])
 def test_bad_value_is_refused(tmp_path, section, key, value, message):
     """A value of the wrong type or out of range is refused, naming its key."""
@@ -157,3 +159,15 @@ def test_max_latency_is_refused_in_a_sim_run(tmp_path, robot):
     raw = _source(robot, 'real')
     raw['faults']['max_latency'] = 0.025
     assert load_run_config(robot, _write(tmp_path, raw)).faults.max_latency == 0.025
+
+
+def test_release_before_policy_needs_a_band_and_no_confirm(tmp_path):
+    """band.release_before_policy is refused without band.release or with a confirm."""
+    raw = _source('g1', 'sim')
+    raw['band']['release'] = False
+    with pytest.raises(ValueError, match='band.release_before_policy needs band.release true'):
+        load_run_config('g1', _write(tmp_path, raw))
+    raw = _source('g1', 'sim')
+    raw['startup']['wait_for_confirm'] = True
+    with pytest.raises(ValueError, match='needs startup.wait_for_confirm false'):
+        load_run_config('g1', _write(tmp_path, raw))

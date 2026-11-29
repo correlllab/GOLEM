@@ -18,8 +18,9 @@ lists its environment knobs, and each `test_sim_*.py` docstring says what it che
 
 Every test starts the G1 as it starts in debug mode. The limp robot hangs from the sim's elastic
 band while `golem_safety` streams zero-gain `rt/lowcmd`. The leg node (`golem_lowerbody_rl`'s
-`lowerbody_controller_node`, running HOMIE) pre-poses the legs, starts its policy once
-`frame_task_server` is up and then releases the band.
+`lowerbody_controller_node`, running HOMIE) pre-poses the legs and, once
+`frame_task_server` is up, has the band released and starts its policy on the release
+(`band.release_before_policy` in its G1 sim run config).
 
 - **Arm and walk tests, the start-up**:
   - `band holds`: while the band is on, the pelvis tilts at most 15 deg;
@@ -28,10 +29,13 @@ band while `golem_safety` streams zero-gain `rt/lowcmd`. The leg node (`golem_lo
   - `walking node starts`: the leg node logs `policy started at zero velocity ...` once, and no
     fault;
   - `band released after the controller is ready`: the band comes off once and stays off,
-    because `frame_task_server` is up: every toggle call the leg node logs gives
-    `/left_grasp_frame_pose` as its reason, so a release by `band.max_wait` fails the check. The
-    band is off after the first `/left_grasp_frame_pose` the test sees and within the leg node's run config's
-    `band.max_wait` of the policy's start;
+    because `frame_task_server` is up: every toggle call the leg node logs gives the arm
+    controller as its reason (`the legs hold the pre-pose and the policy may start; ...`, or
+    `/left_grasp_frame_pose` without `band.release_before_policy`), so a release by
+    `band.max_wait` fails the check. The band is off after the first `/left_grasp_frame_pose`
+    the test sees, and the policy starts within 0.5 s (wall) after the release (without
+    `band.release_before_policy`: the release comes within `band.max_wait` of the policy's
+    start);
   - `standing after release`: the robot stands for 5 s after the release.
 
   The report also prints the pelvis and the feet around the release, for the record.

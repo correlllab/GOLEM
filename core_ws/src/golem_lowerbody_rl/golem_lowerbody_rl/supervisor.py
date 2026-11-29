@@ -25,9 +25,14 @@ Phases (Phase):
   a first /left_grasp_frame_pose or band.max_wait since HOLDING began. With
   startup.wait_for_confirm it then also waits for the operator's confirm, accepted only
   while holding and ready; without, it starts.
+  With band.release_before_policy (no confirm) the band toggle is due once, once the
+  policy may start; the legs hold the pre-pose until its success reply, and the policy
+  starts on the next hold step that is ready. A failed reply, an "enabled" one or none
+  at all keeps them holding for good (the policy never runs under the band).
 - RUNNING: the policy drives the legs from zero velocity and its default height, reset
-  as its spec's reset_on says. With band.release the band toggle is due once, once
-  /left_grasp_frame_pose has come or band.max_wait after the policy started.
+  as its spec's reset_on says. With band.release, and not band.release_before_policy, the
+  band toggle is due once, once /left_grasp_frame_pose has come or band.max_wait after the
+  policy started.
 - FAULTED: silent for good. Once the legs are commanded (RAMPING, HOLDING, RUNNING): a
   /lowstate gap over faults.max_state_gap, a tick that goes back, a non-finite value, a
   quaternion norm outside 1 +- QUAT_NORM_TOLERANCE, a fall (gravity z above
@@ -178,6 +183,10 @@ class LegSupervisor:
         self._reset_on = tuple(runner.spec.reset_on)
         self._default_height = float(runner.spec.command.height.default)
         self._band = BandRelease(run.band.release, run.band.max_wait)
+        # band.release_before_policy: the band comes off before the policy starts
+        self._release_first = run.band.release_before_policy
+        self._band_asked: float | None = None  # when the release-first call was sent
+        self._band_failed: str | None = None  # why the release-first call left the band on
 
         self._phase = Phase.WAITING
         self._fault: str | None = None
@@ -237,6 +246,8 @@ class LegSupervisor:
             return self._ready_reason
         if self._phase is Phase.RAMPING:
             return 'the legs are still pre-posing'
+        if self._release_first:
+            return self._band_wait()
         return 'the operator has not confirmed yet'
 
     # -- inputs ------------------------------------------------------------------------
@@ -343,6 +354,8 @@ class LegSupervisor:
         is due and a warning is logged once. The caller sends the call at once and hands
         its reply to on_band_reply.
         """
+        if self._release_first:
+            return self._band_due_first(now, service_ready)
         # SAFETY: only a running policy releases the band; a faulted node's legs no longer
         # balance
         if self._phase is not Phase.RUNNING:
@@ -356,6 +369,54 @@ class LegSupervisor:
             self._log('info', f'releasing the elastic band: {reason}')
         return reason
 
+    def _band_due_first(self, now: float, service_ready: bool) -> str | None:
+        """Run band_due with band.release_before_policy: once the held legs could start."""
+        if (self._band.awaiting and self._band_asked is not None
+                and now - self._band_asked >= self._run.band.max_wait):
+            self._log_every('warn', 'the elastic band has not answered the release '
+                                    f'({now - self._band_asked:.0f} s since the call): the legs '
+                                    'hold the pre-pose and the policy waits for it', now)
+        # SAFETY: the band is asked to let go only by a node whose legs hold the pre-pose and
+        # whose policy could start; a faulted node never asks
+        may_start = self._phase is Phase.HOLDING and self._ready_reason is None
+        if not self._band.poll_first(may_start, service_ready):
+            if self._band.service_missing and not self._band_missing_logged:
+                self._band_missing_logged = True
+                self._log('warn', 'the elastic band is due for release, but '
+                                  '/elastic_band/toggle is not there yet: waiting for it')
+            return None
+        self._band_asked = now
+        reason = ('the legs hold the pre-pose and the policy may start; it starts once the band '
+                  'has let go (band.release_before_policy)')
+        self._log('info', f'releasing the elastic band: {reason}')
+        return reason
+
+    def _band_wait(self) -> str:
+        """Return why the held legs wait for the band with band.release_before_policy."""
+        if self._band_failed is not None:
+            return (f'the elastic band was not released ({self._band_failed}): the policy does '
+                    'not start under the band')
+        if self._band.awaiting:
+            return 'waiting for the elastic band to let go'
+        return 'the elastic band has not been asked to let go yet'
+
+    def _on_band_reply_first(self, success: bool, message: str) -> None:
+        """Take the release-first call's reply: the policy may start only on a release."""
+        if not success or message == BAND_ON:
+            self._band_failed = (message if not success
+                                 else f'/elastic_band/toggle answered "{BAND_ON}"')
+            # SAFETY: the policy never runs under the band: with no release the legs hold the
+            # pre-pose for good, the fall and heartbeat watchdogs still live
+            self._log('error', f'elastic band release failed: {self._band_failed}. The legs '
+                               'hold the pre-pose under the band and the policy does not start; '
+                               'the node does not call /elastic_band/toggle again')
+            return
+        released = f'elastic band released (/elastic_band/toggle: {message})'
+        if self._phase is not Phase.HOLDING:
+            self._log('info', released)
+            return
+        self._log('info', f'{released}: the policy starts on the next step')
+
     def on_band_reply(self, success: bool, message: str) -> None:
         """
         Take how the one /elastic_band/toggle call ended; final, whatever it says.
@@ -364,6 +425,9 @@ class LegSupervisor:
         back on. A release resets the policy at once when its spec's reset_on says so.
         """
         if not self._band.result(success and message != BAND_ON):
+            return
+        if self._release_first:
+            self._on_band_reply_first(success, message)
             return
         if not success:
             self._log('error', f'elastic band release failed: {message}. The band stays on; '
@@ -556,6 +620,9 @@ class LegSupervisor:
                    node_t: float) -> LegTargets | None:
         """Hold the pre-pose, or start the policy once ready when no confirm is needed."""
         ready = self._ready_reason is None
+        # with band.release_before_policy the policy starts only once the band has let go
+        if self._release_first and not self._band.released:
+            ready = False
         if ready and not self._run.startup.wait_for_confirm:
             self._start(now)
             if self._phase is not Phase.RUNNING:

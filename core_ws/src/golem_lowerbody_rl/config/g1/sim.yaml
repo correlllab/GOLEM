@@ -19,6 +19,9 @@ band:
   # HOMIE run long under the band crouches with the feet off the floor and stumbles at
   # the release, so the policy starts on the arm controller's first /left_grasp_frame_pose
   release: true
+  # HOMIE run under the band while it still lowers the robot turns it 15-25 deg before the
+  # release, so the band comes off first and the policy starts on its release
+  release_before_policy: true
   max_wait: 30.0
 
 commands:

@@ -75,7 +75,9 @@ takes no `/lowstate` before the first `/clock`, and logs that it waits. The node
     `the policy waits: <reason>` every 5 s. With `startup.wait_for_confirm`
     (the real robot and the H1-2 sim) it then waits for
     `ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger`,
-    accepted only now and refused with the reason otherwise.
+    accepted only now and refused with the reason otherwise. With
+    `band.release_before_policy` (the G1 sim) it first has the band released and
+    starts the policy only once the band has let go (below).
 4. **Running.** `policy started at zero velocity and the default height ...`;
     the policy resets as its spec's `reset_on` says. `/cmd_vel` goes to the
     policy raw (its spec clips and shapes it); one older than
@@ -124,6 +126,24 @@ steps are not computed from band-held ones. No response, an exception or
 band stays on. A success whose message is `enabled` means the band was already
 off (SPACE in the viewer) and the call hung the robot from it again: the node
 warns, counts no release and sends no further call.
+
+With `band.release_before_policy` (the G1 sim's run config; it needs `band.release`
+and no `startup.wait_for_confirm`) the order turns round: once the held legs could
+start the policy, the node calls the toggle (`releasing the elastic band: the legs hold
+the pre-pose and the policy may start; ...`) and keeps holding the pre-pose. The sim
+answers once the band has let go, after a lowering still under way. A success logs
+`elastic band released (...): the policy starts on the next step`, and the policy
+starts on the next hold step whose start conditions still hold, so it never runs
+under the band and no release reset is needed. A failed reply, an `enabled` one or an
+exception logs `elastic band release failed: ...`; the legs then hold the pre-pose
+under the band for good (holding, not faulted, so the fall and heartbeat watchdogs stay
+live), the policy never starts and no further call is sent. With no reply the legs hold
+and the policy waits; after `band.max_wait` the wait is logged every 5 s. A node that
+faults while the call is in flight only logs the reply, and its legs are silent on a
+free robot, as after any release. The G1 needs this with the fast arm controller
+start-up: its band lowers the robot in two stages once the legs and the waist are
+held, and a policy started on the arm controller's first pose ran 1.8 s under the
+descending band, turned the robot 15-25 deg and broke the walk that followed.
 
 Before each robot's first real run, measure the leg node's worst `/lowstate`
 gap and tick lag on the ROS path (the timing log): on the H1-2's onboard PC in

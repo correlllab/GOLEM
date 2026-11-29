@@ -20,6 +20,7 @@ heartbeat:
 
 band:
   release: true
+  release_before_policy: false
   # frame_task_server's start-up moves end about 24 s after the leg node starts in
   # tests/stack and about 29 s under the full sim bringup; a band released before then
   # drops the robot

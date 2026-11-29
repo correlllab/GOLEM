@@ -73,12 +73,18 @@ class Rig:
     """
 
     def __init__(self, robot='h12', run='sim', tick=1000, reset_on=('engage', 'band_release'),
-                 **sections):
-        """Load robot's run config, its sections' given fields replaced (startup={...})."""
+                 auto_band=True, **sections):
+        """
+        Load robot's run config, its sections' given fields replaced (startup={...}).
+
+        auto_band: with band.release_before_policy, answer the band's call as the sim does
+        once released, on the sample it falls due (the node polls it on its timer).
+        """
         config = load_run_config(robot, run)
         for section, values in sections.items():
             config = replace(config, **{section: replace(getattr(config, section), **values)})
         self.config = config
+        self.auto_band = auto_band and config.band.release_before_policy
         self.profile = load_profile(robot)
         self.leg_slots = self.profile.slots(self.profile.legs)
         legs = len(self.profile.legs)
@@ -139,6 +145,8 @@ class Rig:
                                         self.steady)
             if targets is not None:
                 self.steps.append(self.tick)
+            if self.auto_band and self.sup.band_due(self.mono) is not None:
+                self.sup.on_band_reply(True, 'disabled')
             out.append(targets)
         return out
 
@@ -374,7 +382,7 @@ def test_a_sim_at_a_fifth_of_real_time_starts_the_policy():
 
 def test_ready_needs_fresh_upper_command():
     """Start only while the arm controller's last command is under 0.5 s old."""
-    rig = Rig('g1', 'sim')
+    rig = Rig('g1', 'sim', band={'release_before_policy': False})
     rig.to(Phase.WAITING)
     rig.feed(round(4.0 / SAMPLE_DT), upper=False)
     assert rig.sup.phase is Phase.HOLDING and not rig.runner.inputs
@@ -565,7 +573,7 @@ def test_band_called_once_and_never_retried():
 
 def test_band_success_resets_the_policy_immediately():
     """Reset the policy on the successful reply, before the next step."""
-    rig = Rig('g1', 'sim')
+    rig = Rig('g1', 'sim', band={'release_before_policy': False})
     rig.to(Phase.RUNNING)
     rig.feed(5 * SAMPLES_PER_STEP)
     steps = len(rig.runner.inputs)
@@ -602,7 +610,7 @@ def test_band_without_band_release_reset():
 
 def test_band_due_max_wait_after_running_without_arm_pose():
     """Ask for the toggle max_wait after the policy started when no /left_grasp_frame_pose came."""
-    rig = Rig('g1', 'sim', band={'max_wait': 2.0})
+    rig = Rig('g1', 'sim', band={'max_wait': 2.0, 'release_before_policy': False})
     rig.until(Phase.RUNNING)
     started = rig.mono
     while rig.mono - started < 2.0 - 0.01:
@@ -616,6 +624,84 @@ def test_real_run_never_asks_for_the_band():
     """Never ask for the toggle on the real robots, which have no band."""
     rig = Rig('h12', 'real')
     rig.to(Phase.RUNNING)
+    assert rig.sup.band_due(rig.mono + 100.0) is None
+
+
+# -- the band before the policy (band.release_before_policy) ------------------------------
+
+def _held_and_asked(rig):
+    """Bring rig, whose run config releases the band first, to the release's call."""
+    rig.sup.on_arm_pose(rig.mono)
+    rig.until(Phase.HOLDING)
+    for _ in range(20000):
+        if rig.sup.band_due(rig.mono) is not None:
+            return
+        rig.feed(1)
+    raise AssertionError(f'the band was never due: {rig.log[-5:]}')
+
+
+def test_the_g1_sim_releases_the_band_before_the_policy_starts():
+    """With band.release_before_policy the policy starts only after the band's release reply."""
+    rig = Rig('g1', 'sim', auto_band=False)
+    assert rig.config.band.release_before_policy
+    _held_and_asked(rig)
+    assert rig.messages('info')[-1] == (
+        'releasing the elastic band: the legs hold the pre-pose and the policy may start; it '
+        'starts once the band has let go (band.release_before_policy)')
+    held = rig.feed(10 * SAMPLES_PER_STEP)
+    assert rig.sup.phase is Phase.HOLDING and rig.runner.inputs == []
+    assert all(np.allclose(t.q, rig.prepose) for t in held if t is not None)
+    assert rig.sup.wait_reason == 'waiting for the elastic band to let go'
+    assert rig.sup.band_due(rig.mono + 100.0) is None
+    rig.sup.on_band_reply(True, 'disabled')
+    assert rig.messages()[-1] == ('elastic band released (/elastic_band/toggle: disabled): '
+                                  'the policy starts on the next step')
+    rig.until(Phase.RUNNING)
+    # one reset, at the engage: none at the release, which came before the policy ran
+    assert len(rig.runner.resets) == 1
+    assert rig.sup.band_due(rig.mono + 100.0) is None
+
+
+@pytest.mark.parametrize('reply', [(False, 'the service answered "nope"'), (True, 'enabled')])
+def test_a_band_that_does_not_let_go_keeps_the_policy_off_for_good(reply):
+    """A failed or "enabled" reply holds the pre-pose under the band for good, with no retry."""
+    rig = Rig('g1', 'sim', auto_band=False)
+    _held_and_asked(rig)
+    rig.sup.on_band_reply(*reply)
+    (error,) = rig.messages('error')
+    assert error.startswith('elastic band release failed: ')
+    assert error.endswith('The legs hold the pre-pose under the band and the policy does not '
+                          'start; the node does not call /elastic_band/toggle again')
+    rig.feed(50 * SAMPLES_PER_STEP)
+    assert rig.sup.phase is Phase.HOLDING and rig.sup.fault is None
+    assert rig.runner.inputs == []
+    assert 'the policy does not start under the band' in rig.sup.wait_reason
+    assert rig.sup.band_due(rig.mono + 100.0) is None
+    rig.sup.on_band_reply(True, 'disabled')
+    rig.feed(10 * SAMPLES_PER_STEP)
+    assert rig.sup.phase is Phase.HOLDING
+
+
+def test_no_band_reply_keeps_the_policy_off_and_is_logged_after_max_wait():
+    """With no reply the legs hold the pre-pose; after band.max_wait the wait is logged."""
+    rig = Rig('g1', 'sim', auto_band=False, band={'max_wait': 2.0})
+    _held_and_asked(rig)
+    asked = rig.mono
+    while rig.mono - asked < 2.5:
+        rig.feed(1)
+        rig.sup.band_due(rig.mono)
+    assert rig.sup.phase is Phase.HOLDING and rig.runner.inputs == []
+    assert any(m.startswith('the elastic band has not answered the release')
+               for m in rig.messages('warn'))
+
+
+def test_a_faulted_node_never_asks_the_band_first():
+    """A node that faulted before the policy could start never asks for the release."""
+    rig = Rig('g1', 'sim', auto_band=False)
+    rig.sup.on_arm_pose(rig.mono)
+    rig.until(Phase.HOLDING)
+    rig.sup.on_heartbeat(False, rig.steady)
+    assert rig.sup.phase is Phase.FAULTED
     assert rig.sup.band_due(rig.mono + 100.0) is None
 
 
@@ -1074,7 +1160,7 @@ def test_an_engage_reset_that_fails_refuses_the_confirm_and_latches():
 
 def test_a_band_reset_that_fails_latches():
     """SAFETY: a policy that cannot reset at the band's release stops the legs for good."""
-    rig = Rig('g1', 'sim')
+    rig = Rig('g1', 'sim', band={'release_before_policy': False})
     rig.to(Phase.RUNNING)
     assert rig.sup.band_due(rig.mono) is not None
     _raise_on_reset(rig)
@@ -1117,7 +1203,7 @@ def test_gains_must_be_one_finite_value_per_leg(name, value):
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_a_faulted_node_never_releases_the_band(robot):
     """SAFETY: a node that faulted while running, its arm pose seen, never asks for the band."""
-    rig = Rig(robot, 'sim')
+    rig = Rig(robot, 'sim', band={'release_before_policy': False})
     rig.to(Phase.RUNNING)
     rig.feed(1, quat=_rolled(70.0))
     assert rig.sup.phase is Phase.FAULTED

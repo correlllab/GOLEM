@@ -7,6 +7,16 @@ Parameters: robot (required; a robot with data in golem_upper_ik's config/) and 
 or a path), whose planner section, controller.d_min, controller.timeout and clip range the
 planner runs on (ArmPlanner).
 
+Obstacles (off by default): obstacle_topics (string list) names sensor_msgs/PointCloud2 topics
+whose latest cloud every plan keeps the arms clear of, obstacle_inflations (m, one per topic,
+default 0) the radius around each of their points (half a voxel for an OctoMap's centres),
+obstacle_max_age (s of robot time, default 2.0) how old a cloud may be, and voxel_size,
+obstacle_padding, self_filter_padding, endpoint_clearance (m) and obstacle_region (pelvis frame,
+m) the check's settings (voxel_obstacles.ObstacleSettings). Each plan transforms each topic's
+latest cloud into the pelvis frame through TF; a topic with no cloud yet, a cloud older than
+obstacle_max_age or one TF cannot place refuses the plan (ERROR), so a plan never runs on less
+than the obstacles it was configured with.
+
 At start the node builds the robot's models in the config's clip range, then serves
 /plan_arm_trajectory (custom_ros_messages/PlanArmTrajectory), so the service appearing means
 the planner is ready. The service has a callback group of its own: one plan runs at a time
@@ -26,13 +36,21 @@ import time  # noqa: E402
 from builtin_interfaces.msg import Duration  # noqa: E402
 from custom_ros_messages.srv import PlanArmTrajectory  # noqa: E402
 import numpy as np  # noqa: E402
+import pinocchio as pin  # noqa: E402
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup  # noqa: E402
+from rclpy.duration import Duration as RosDuration  # noqa: E402
 from rclpy.node import Node  # noqa: E402
+from rclpy.qos import qos_profile_sensor_data  # noqa: E402
+from rclpy.time import Time  # noqa: E402
+from sensor_msgs.msg import PointCloud2  # noqa: E402
+from sensor_msgs_py import point_cloud2  # noqa: E402
+from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from trajectory_msgs.msg import JointTrajectoryPoint  # noqa: E402
 
 from golem_ompl.arm_planner import (  # noqa: E402
     ARMS, ArmPlanner, NoSolutionFound, PlanRefused, unavailable_reason,
 )
+from golem_ompl.voxel_obstacles import ObstacleSettings  # noqa: E402
 from golem_upper_ik.config import load_controller_config  # noqa: E402
 from golem_upper_ik.profile import load_profile  # noqa: E402
 from golem_upper_ik.ros2.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
@@ -156,6 +174,24 @@ def parse_request(request, planner: ArmPlanner) -> dict:
     return parsed
 
 
+def cloud_points(cloud, transform):
+    """Return a PointCloud2's finite points as (N, 3) m, moved by transform (a 4x4)."""
+    fields = point_cloud2.read_points(cloud, field_names=('x', 'y', 'z'), skip_nans=True)
+    points = np.column_stack([np.asarray(fields[name], dtype=float) for name in 'xyz']) \
+        if len(fields) else np.empty((0, 3))
+    points = points[np.all(np.isfinite(points), axis=1)]
+    return points @ transform[:3, :3].T + transform[:3, 3]
+
+
+def _transform_matrix(transform):
+    """Return a geometry_msgs Transform as a 4x4."""
+    t, r = transform.translation, transform.rotation
+    matrix = np.eye(4)
+    matrix[:3, :3] = pin.Quaternion(r.w, r.x, r.y, r.z).normalized().toRotationMatrix()
+    matrix[:3, 3] = (t.x, t.y, t.z)
+    return matrix
+
+
 def _duration(seconds):
     """Return seconds (>= 0) as a builtin_interfaces Duration."""
     nanoseconds = int(round(seconds * 1e9))
@@ -177,9 +213,75 @@ class PlannerServer(Node):
                              'config:=safety_split')
         self.summary = f'robot {self.robot}, config {self.config_name}'
         self.config = load_controller_config(self.robot, self.config_name)
+        self._declare_obstacles()
         self.planner = None
         self.unavailable = None
         self.service = None
+
+    def _declare_obstacles(self):
+        """Read the obstacle parameters and subscribe to the obstacle clouds (module doc)."""
+        topics = [t for t in self.declare_parameter('obstacle_topics', ['']).value if t]
+        inflations = list(self.declare_parameter('obstacle_inflations', [0.0]).value)
+        if inflations == [0.0] and len(topics) != 1:
+            inflations = [0.0] * len(topics)
+        if len(inflations) != len(topics):
+            raise ValueError(f'obstacle_inflations gives {len(inflations)} values for '
+                             f'{len(topics)} obstacle_topics')
+        if any(not (math.isfinite(v) and v >= 0.0) for v in inflations):
+            raise ValueError(f'obstacle_inflations must be finite and not negative: '
+                             f'{inflations}')
+        self.obstacle_max_age = float(self.declare_parameter('obstacle_max_age', 2.0).value)
+        defaults = ObstacleSettings()
+        self.obstacle_settings = ObstacleSettings(
+            voxel_size=float(self.declare_parameter('voxel_size', defaults.voxel_size).value),
+            padding=float(self.declare_parameter('obstacle_padding', defaults.padding).value),
+            self_padding=float(self.declare_parameter(
+                'self_filter_padding', defaults.self_padding).value),
+            endpoint_clearance=float(self.declare_parameter(
+                'endpoint_clearance', defaults.endpoint_clearance).value),
+            region=tuple(self.declare_parameter(
+                'obstacle_region', list(defaults.region)).value))
+        self.obstacle_settings.check()
+        self.obstacle_inflations = dict(zip(topics, inflations))
+        self.clouds = {topic: None for topic in topics}
+        if not topics:
+            return
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        group = MutuallyExclusiveCallbackGroup()
+        for topic in topics:
+            self.create_subscription(PointCloud2, topic,
+                                     lambda msg, t=topic: self.clouds.__setitem__(t, msg),
+                                     qos_profile_sensor_data, callback_group=group)
+        self.summary += ', obstacles ' + ', '.join(topics)
+
+    def obstacle_sources(self):
+        """Return [(topic, points in the pelvis frame, inflation)], or None with no topics.
+
+        PlanRefused for a topic with no cloud yet, a cloud older than obstacle_max_age, or one
+        TF cannot place in the pelvis frame.
+        """
+        if not self.clouds:
+            return None
+        now = self.get_clock().now()
+        sources = []
+        for topic, cloud in self.clouds.items():
+            if cloud is None:
+                raise PlanRefused(f'obstacles: no cloud on {topic} yet')
+            age = (now - Time.from_msg(cloud.header.stamp)).nanoseconds * 1e-9
+            if age > self.obstacle_max_age:
+                raise PlanRefused(f'obstacles: the last cloud on {topic} is {age:.1f} s old '
+                                  f'(obstacle_max_age {self.obstacle_max_age} s)')
+            try:
+                stamped = self.tf_buffer.lookup_transform(
+                    POSE_FRAME, cloud.header.frame_id, Time(),
+                    timeout=RosDuration(seconds=0.2))
+            except TransformException as error:
+                raise PlanRefused(f'obstacles: TF cannot place {topic} '
+                                  f'({cloud.header.frame_id}) in {POSE_FRAME}: {error}') from None
+            points = cloud_points(cloud, _transform_matrix(stamped.transform))
+            sources.append((topic, points, self.obstacle_inflations[topic]))
+        return sources
 
     def start(self):
         """Build the planner's models (seconds), then serve the service."""
@@ -206,16 +308,27 @@ class PlannerServer(Node):
                 raise PlanRefused(self.unavailable)
             parsed = parse_request(request, self.planner)
             self.planner.set_limits(parsed['limits'])
+            sources = self.obstacle_sources()
             if 'targets' in parsed:
                 kind = 'pose goal (' + ', '.join(parsed['targets']) + ')'
-                plan = self.planner.plan_pose_goal(
-                    parsed['measured_q'], parsed['start'], parsed['targets'], parsed['timing'],
-                    ik_timeout=parsed['ik_timeout'], log=self.get_logger().info)
+                goal_points = [target[:3, 3] for target in parsed['targets'].values()]
             else:
                 kind = 'joint goal (' + ', '.join(parsed['arms']) + ')'
+                goal_points = self.planner.grasp_positions(parsed['measured_q'], parsed['goal'])
+            obstacles = self.planner.obstacle_checker(
+                sources, parsed['measured_q'], parsed['start'], goal_points,
+                self.obstacle_settings)
+            if obstacles is not None:
+                kind += ' among ' + ', '.join(obstacles.summary)
+            if 'targets' in parsed:
+                plan = self.planner.plan_pose_goal(
+                    parsed['measured_q'], parsed['start'], parsed['targets'], parsed['timing'],
+                    ik_timeout=parsed['ik_timeout'], log=self.get_logger().info,
+                    obstacles=obstacles)
+            else:
                 plan = self.planner.plan_joint_goal(
                     parsed['measured_q'], parsed['start'], parsed['goal'], parsed['arms'],
-                    parsed['timing'])
+                    parsed['timing'], obstacles=obstacles)
         except PlanRefused as error:
             return self._refuse(response, str(error))
         except NoSolutionFound as error:

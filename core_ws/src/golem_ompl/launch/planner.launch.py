@@ -6,6 +6,9 @@ golem_bringup's h12_control.launch.py (with use_frame_task) and g1_core.launch.p
 with the controller config frame_task_server runs. On its own:
 
     ros2 launch golem_ompl planner.launch.py robot:=h12 config:=safety_split use_sim_time:=true
+
+obstacles (default empty: no obstacle check) lists the PointCloud2 topics every plan keeps the
+arms clear of, each with the radius around its points: '<topic>=<m>,<topic>=<m>'.
 """
 
 from launch import LaunchContext, LaunchDescription
@@ -18,6 +21,23 @@ from launch_ros.parameter_descriptions import ParameterValue
 from golem_upper_ik.profile import known_robots
 
 
+def parse_obstacles(text: str) -> tuple:
+    """Return (topics, inflations in m) of '<topic>=<m>,...'; ValueError if malformed."""
+    topics, inflations = [], []
+    for item in filter(None, (part.strip() for part in text.split(','))):
+        topic, _, value = item.partition('=')
+        try:
+            inflation = float(value) if value else 0.0
+        except ValueError:
+            raise ValueError(f"obstacles: '{item}' is not <topic>=<m>") from None
+        if not topic.startswith('/') or inflation < 0.0:
+            raise ValueError(f"obstacles: '{item}' is not <topic>=<m> with an absolute topic "
+                             'and a radius of at least 0')
+        topics.append(topic)
+        inflations.append(inflation)
+    return topics, inflations
+
+
 def _start(context: LaunchContext) -> list:
     """Return arm_planner_server, every argument read now.
 
@@ -27,6 +47,7 @@ def _start(context: LaunchContext) -> list:
     def text(name):
         """Return launch argument name as text."""
         return LaunchConfiguration(name).perform(context)
+    topics, inflations = parse_obstacles(text('obstacles'))
     return [
         # the planner: /plan_arm_trajectory for the arm controller
         Node(
@@ -42,6 +63,9 @@ def _start(context: LaunchContext) -> list:
                 'config': ParameterValue(text('config'), value_type=str),
                 'use_sim_time': evaluate_condition_expression(
                     context, [LaunchConfiguration('use_sim_time')]),
+                # [''] and [0.0]: rclpy cannot type an empty list parameter
+                'obstacle_topics': topics or [''],
+                'obstacle_inflations': inflations or [0.0],
             }],
         ),
     ]
@@ -63,5 +87,11 @@ def generate_launch_description() -> LaunchDescription:
             'use_sim_time', default_value='false',
             description="true to run on a simulator's /clock (the node's logs; its budgets "
                         "are steady time either way); false for wall time"),
+        DeclareLaunchArgument(
+            'obstacles', default_value='',
+            description="PointCloud2 topics every plan keeps the arms clear of, each with the "
+                        "radius around its points in m: '<topic>=<m>,<topic>=<m>' (an "
+                        "OctoMap's centres take half its resolution); empty for no obstacle "
+                        "check. A configured topic with no fresh cloud refuses the plan"),
         OpaqueFunction(function=_start),
     ])

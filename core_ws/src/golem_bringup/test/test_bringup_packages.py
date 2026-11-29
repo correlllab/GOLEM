@@ -247,7 +247,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     assert nodes['frame_task_server'] == Started('golem_upper_ik', [], 5.0, {
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': False})
     assert nodes['arm_planner_server'] == Started('golem_ompl', [], 0.0, {
-        'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': False})
+        'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': False,
+        'obstacle_topics': ('',), 'obstacle_inflations': (0.0,)})
     # The sim bringup: the real configs and delays, the sim's estop box.
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
     sim = _passed_to('h12_sim.launch.py', 'h12_control.launch.py')
@@ -261,7 +262,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     assert nodes['frame_task_server'] == Started('golem_upper_ik', [], 5.0, {
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': True})
     assert nodes['arm_planner_server'] == Started('golem_ompl', [], 0.0, {
-        'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': True})
+        'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': True,
+        'obstacle_topics': ('',), 'obstacle_inflations': (0.0,)})
 
 
 def test_state_starts_golem_upper_ik_robot_state():

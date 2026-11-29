@@ -1,7 +1,8 @@
 """Plan in the reduced (IK-joint) space of a RobotModel with OMPL: ReducedJointPlanner.
 
 A path is valid when every joint is within its limits, the self-collision model reports no
-collision, and the planner frames stay within the configured workspace bounds. The planner
+collision, the planner frames stay within the configured workspace bounds, and, when the caller
+sets obstacles (an ObstacleChecker), no arm sphere comes too near an observed obstacle. The planner
 needs a self-collision model; ArmPlanner refuses a robot without one.
 """
 import numpy as np
@@ -87,6 +88,8 @@ class ReducedJointPlanner:
         self.frame_min_z = self._make_frame_floor_map(self.config.frame_z_min)
         self.frame_max_z = self._make_frame_floor_map(self.config.frame_z_max)
         self.corridor_min_z = {}
+        # an ObstacleChecker for the current plan, or None: no obstacles are checked
+        self.obstacles = None
         # the joints that may move, and where the others are pinned
         self.active_mask = np.ones(self.nq, dtype=bool)
         self.pinned_q = np.zeros(self.nq)
@@ -266,10 +269,19 @@ class ReducedJointPlanner:
             )
         if not self.robot_model.check_collision_free_reduced(q):
             return f'{name} is in self-collision'
+        reason = self._obstacle_failure(q, name)
+        if reason:
+            return reason
         reason = self._workspace_constraint_failure(q, name)
         if reason:
             return reason
         return ''
+
+    def _obstacle_failure(self, q_reduced, name):
+        """Return why q_reduced brings an arm too near an obstacle, or '' (or no obstacles)."""
+        if self.obstacles is None:
+            return ''
+        return self.obstacles.failure(self._motor_q(q_reduced), name)
 
     def _format_limit_violations(self, q):
         """Return the joints of q past their limits, as text."""
@@ -530,18 +542,16 @@ class ReducedJointPlanner:
             if reason:
                 return reason
 
-        # between waypoints only the workspace bounds are sampled, constraint_check_steps per
-        # segment
+        # between waypoints only the obstacles and the workspace bounds are sampled,
+        # constraint_check_steps per segment
         steps = max(1, int(self.config.constraint_check_steps))
         for idx in range(len(path) - 1):
             for sub_idx in range(1, steps):
                 segment_alpha = sub_idx / steps
                 q = (1.0 - segment_alpha) * path[idx]
                 q += segment_alpha * path[idx + 1]
-                reason = self._workspace_constraint_failure(
-                    q,
-                    f'path segment {idx}',
-                )
+                reason = (self._obstacle_failure(q, f'path segment {idx}') or
+                          self._workspace_constraint_failure(q, f'path segment {idx}'))
                 if reason:
                     return reason
         return ''

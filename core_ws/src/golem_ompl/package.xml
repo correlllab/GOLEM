@@ -12,6 +12,8 @@
   <exec_depend>custom_ros_messages</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>sensor_msgs_py</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
   <exec_depend>trajectory_msgs</exec_depend>
   <!-- the robot model, profile, IK solver and controller configs -->
   <exec_depend>golem_upper_ik</exec_depend>

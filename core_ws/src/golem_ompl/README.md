@@ -44,8 +44,9 @@ range:
   once the planner finds a path to it; otherwise the next seed to converge is tried, and the
   last one's reason is returned once none is left.
 - The planner's. `ReducedJointPlanner` (OMPL, in the IK joints) checks the joint limits,
-  self-collision (the robot's sphere model) and the planner frames' x/y/z workspace
-  bounds (the config's `planner` section) at every waypoint, and the workspace bounds between
+  self-collision (the robot's sphere model), the observed obstacles (below, when the node has
+  obstacle topics) and the planner frames' x/y/z workspace bounds (the config's `planner`
+  section; `null` for none) at every waypoint, and the obstacles and workspace bounds between
   them. It tries the straight joint path first, timed along a smoothstep, then OMPL's planner,
   simplified and shortcut, and stretches either until no joint changes its velocity faster than
   `max_acceleration`. Its reduced model and self-collision model keep the joints that do not
@@ -54,6 +55,33 @@ range:
 Only the joints that move the targeted grasp frames (or the named arms) plan; the other arm
 keeps its start. A request in another position range narrows both models and rebuilds the
 planner; the next request in the same range reuses them.
+
+## Obstacles (`golem_ompl/voxel_obstacles.py`)
+
+With `obstacle_topics` set, every plan keeps the arms clear of the latest cloud on each of them
+(`sensor_msgs/PointCloud2`, any frame TF can place in `pelvis`). For each plan the node moves
+each cloud into the pelvis frame and `ObstacleChecker`:
+
+1. drops the points on the robot: within any collision sphere's radius plus
+   `self_filter_padding` (0.05 m) at the measured pose;
+2. drops the points within `endpoint_clearance` (0.12 m) of either grasp frame at the start and
+   at the goal, so a hand may start on, and end at, the object it grasps;
+3. voxelises the rest at `voxel_size` (0.04 m) within `obstacle_region` (pelvis frame,
+   default x -0.6..1.4, y -1.4..1.4, z -1.2..1.4 m), one grid per topic;
+4. refuses any arm pose (a waypoint, a sample between waypoints, an OMPL state) that brings an
+   arm sphere (a sphere the IK joints move) within `obstacle_padding` (0.03 m) plus the topic's
+   inflation of an occupied voxel. The test is a cube around each sphere, so it errs towards a
+   collision.
+
+The failure names the link, the topic and where: `goal brings right_elbow_link within 0.030 m
+of an obstacle (/octomap_point_cloud_centers) near (x, y, z) in the pelvis frame`.
+
+A topic with no cloud yet, a cloud older than `obstacle_max_age` (2 s of robot time), or one TF
+cannot place refuses the request (`ERROR`, `obstacles: ...`), so a plan never runs on less than
+it was configured with. Nothing sees what lies behind an obstacle or outside the sensors' view.
+
+`planner.launch.py`'s `obstacles` argument sets the topics and their inflations,
+`'<topic>=<m>,...'` (empty, the default: no obstacle check). No bringup passes any yet.
 
 ## The node (`arm_planner_server`)
 
@@ -87,4 +115,6 @@ controller planned in process, the seed rule, the request's timing, a new positi
 robot without a self-collision model; `test_planner_server.py` the request parsing and its
 refusals, the node's responses, and the installed console script and launch file;
 `test_reduced_joint_planner.py` the planner on a two- or three-joint stand-in for the robot
-model: its endpoint checks, the acceleration bound, the pinned arm and the workspace bounds.
+model: its endpoint checks, the acceleration bound, the pinned arm and the workspace bounds;
+`test_voxel_obstacles.py` the voxel grid, the arm spheres, the self and endpoint filters, and
+plans on both robots' models around an obstacle on the direct path and into one at the goal.

@@ -15,13 +15,14 @@ test_sim_bringup.sh runs them; see it for the usage.
 Both tests start as the G1 starts in debug mode: the limp robot hangs from the
 sim's elastic band while golem_safety streams zero-gain rt/lowcmd, the leg node
 (golem_lowerbody_rl's lowerbody_controller_node, running HOMIE) pre-poses the
-legs, starts its policy under the band once the arm controller is up, and then
-releases the band. Both check that start-up: the band holds the robot upright,
-golem_safety latches no estop, the leg node's policy starts, the band comes off
-once because the arm controller is up (the leg node's log gives /left_grasp_frame_pose as
-the reason for every toggle call, not band.max_wait; the band is off after the
-first /left_grasp_frame_pose the test sees and within band.max_wait of the policy's
-start), and the robot stands for 5 s after it. The report also gives the pelvis and the feet
+legs and, once the arm controller is up, has the band released and starts its
+policy on the release (its G1 sim run config's band.release_before_policy). Both
+check that start-up: the band holds the robot upright, golem_safety latches no
+estop, the leg node's policy starts, the band comes off once because the arm
+controller is up (the leg node's log gives the held pre-pose with the arm
+controller up as the reason for every toggle call, not band.max_wait; the band is
+off after the first /left_grasp_frame_pose the test sees, and the policy starts
+within BAND_POLL_SLACK_S after the release), and the robot stands for 5 s after it. The report also gives the pelvis and the feet
 around the release, for the record.
 
 The arm test (default), after the release: frame_task_server took the arms
@@ -138,6 +139,10 @@ LAUNCH_REFUSALS = ("upper_ik: not starting", "lowerbody: not starting")
 BAND_CALL = "releasing the elastic band: "
 # BandRelease's reason once /left_grasp_frame_pose has come; band.max_wait's names the maximum wait
 BAND_CALL_BY_POSE = BAND_CALL + "the policy runs and the arm controller is up (/left_grasp_frame_pose)"
+# BandRelease's reason with band.release_before_policy (the G1 sim's run config): the band
+# comes off before the policy starts, once the held legs could start it
+BAND_CALL_FIRST = (BAND_CALL + "the legs hold the pre-pose and the policy may start; it starts once the band "
+                   "has let go (band.release_before_policy)")
 BAND_TOGGLED = "elastic band released"
 # a ROS log line in launch.log: level, wall time, logger, text
 LOG_LINE = re.compile(r"\[(DEBUG|INFO|WARN|ERROR|FATAL)\] \[(\d+(?:\.\d+)?)\] \[([^\]]+)\]: (.*)")
@@ -1077,9 +1082,11 @@ class Report:
     def band_released(self, release, policy_wall):
         """Check the band comes off once and stays off, because the arm controller is up.
 
-        Every toggle call the leg node logged gives /left_grasp_frame_pose as its reason (not
-        band.max_wait), the band is off after the first /left_grasp_frame_pose the test saw (its stamp,
-        sim time), and within band.max_wait of the policy's start (wall time).
+        Every toggle call the leg node logged gives the arm controller as its reason (not
+        band.max_wait), and the band is off after the first /left_grasp_frame_pose the test saw
+        (its stamp, sim time). With band.release_before_policy (the call's reason says so) the
+        policy starts within BAND_POLL_SLACK_S after the release (wall time); otherwise the
+        release comes within band.max_wait of the policy's start.
         """
         changes = self.s["band_changes"]
         states = changes[:, 2].tolist()
@@ -1088,7 +1095,8 @@ class Report:
         reasons = [text for _, _, text in logged(os.path.join(self.out, "launch.log"), LEG_NODE)
                    if text.startswith(BAND_CALL) or text.startswith(BAND_TOGGLED)]
         calls = [text for text in reasons if text.startswith(BAND_CALL)]
-        by_pose = bool(calls) and all(text == BAND_CALL_BY_POSE for text in calls)
+        first = bool(calls) and all(text == BAND_CALL_FIRST for text in calls)
+        by_pose = bool(calls) and (first or all(text == BAND_CALL_BY_POSE for text in calls))
         self.numbers["band_release"] = {"changes_t_wall_on": changes.tolist(), "left_grasp_frame_pose_first": pose,
                                         "max_wait": max_wait, "walking_node": reasons, "by_left_grasp_frame_pose": by_pose}
         if release is None:
@@ -1099,15 +1107,20 @@ class Report:
         once = states == [1.0, 0.0]
         after_pose = pose is not None and t_off > pose["stamp"]
         since = wall_off - policy_wall if policy_wall is not None else math.nan
-        in_time = max_wait is not None and 0.0 <= since <= max_wait + BAND_POLL_SLACK_S
+        if first:
+            in_time = -BAND_POLL_SLACK_S <= since <= 0.0
+        else:
+            in_time = max_wait is not None and 0.0 <= since <= max_wait + BAND_POLL_SLACK_S
         self.numbers["band_release"].update(sim_t=t_off, wall=wall_off, after_policy_wall_s=since,
                                             after_left_grasp_frame_pose_sim_s=None if pose is None else t_off - pose["stamp"])
         text = (f"off at sim t {t_off:.3f} s; " + ("on from the first step, then off once" if once else
                                                    f"its states over the run {states} (1 on, 0 off)")
                 + "; " + (f"{t_off - pose['stamp']:.3f} s (sim) after the first /left_grasp_frame_pose's stamp "
                           f"{pose['stamp']:.3f} s" if pose else "the test saw no /left_grasp_frame_pose")
-                + f"; {since:.2f} s (wall) after the policy's start (band.max_wait {max_wait} s, "
-                f"+{BAND_POLL_SLACK_S} s for the node's poll)")
+                + (f"; {-since:.2f} s (wall) before the policy's start (band.release_before_policy, "
+                   f"within {BAND_POLL_SLACK_S} s)" if first else
+                   f"; {since:.2f} s (wall) after the policy's start (band.max_wait {max_wait} s, "
+                   f"+{BAND_POLL_SLACK_S} s for the node's poll)"))
         if not calls:
             text += f"; {LEG_NODE} logged no call of /elastic_band/toggle"
         elif not by_pose:

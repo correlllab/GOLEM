@@ -461,6 +461,52 @@ TEST(Config, NegativePositionOffsetWidensAndTooLargeThrows)
     "'limits.estop.position_offset'"));
 }
 
+// limits.clip.total_torque_ratio derives tau_total (empty without it), one number or a list,
+// each > 0 and at most the joint's limits.estop.torque_ratio; total_torque_state_seconds is
+// > 0, 0.02 s by default.
+TEST(Config, TotalTorqueRatioDerivesTheBound)
+{
+  const SafetyConfig off = parse("mode: split_mode\n", h12());
+  EXPECT_TRUE(off.limits.tau_total.empty());
+  EXPECT_DOUBLE_EQ(off.limits.total_state_seconds, 0.02);
+
+  const SafetyConfig scalar = parse(
+    "limits:\n  clip: {total_torque_ratio: 0.4, total_torque_state_seconds: 0.05}\n"
+    "  estop: {torque_ratio: 0.5}\n", h12());
+  ASSERT_EQ(scalar.limits.tau_total.size(), 27u);
+  for (size_t i = 0; i < 27; ++i) {
+    EXPECT_DOUBLE_EQ(scalar.limits.tau_total[i], h12().joints[i].tau_max * 0.4) << i;
+  }
+  EXPECT_DOUBLE_EQ(scalar.limits.total_state_seconds, 0.05);
+
+  const SafetyConfig equal = parse(
+    "limits:\n  clip: {total_torque_ratio: " + list_of(0.5, 29) + "}\n", g1());
+  EXPECT_DOUBLE_EQ(equal.limits.tau_total[4], g1().joints[4].tau_max * 0.5);
+
+  std::string message = parse_error(
+    "limits:\n  clip: {total_torque_ratio: " + list_of(0.5, 3) + "}\n", h12());
+  EXPECT_TRUE(contains(message, "'limits.clip.total_torque_ratio'")) << message;
+  for (const char * bad : {"0.0", "-0.1"}) {
+    message = parse_error(
+      std::string("limits:\n  clip: {total_torque_ratio: ") + bad + "}\n", h12());
+    EXPECT_TRUE(contains(message, "'limits.clip.total_torque_ratio'")) << message;
+    EXPECT_TRUE(contains(message, "must be positive")) << message;
+  }
+  // SAFETY: a bound above the measured-torque estop is refused, naming the joint.
+  std::string ratios = "[";
+  for (size_t i = 0; i < 27; ++i) {
+    ratios += std::string(i ? ", " : "") + (i == 16 ? "0.6" : "0.5");
+  }
+  message = parse_error(
+    "limits:\n  clip: {total_torque_ratio: " + ratios + "]}\n  estop: {torque_ratio: 0.5}\n",
+    h12());
+  EXPECT_TRUE(contains(message, "'limits.clip.total_torque_ratio'")) << message;
+  EXPECT_TRUE(contains(message, "left_elbow_joint")) << message;
+  EXPECT_TRUE(contains(message, "estop")) << message;
+  message = parse_error("limits:\n  clip: {total_torque_state_seconds: 0.0}\n", h12());
+  EXPECT_TRUE(contains(message, "'limits.clip.total_torque_state_seconds'")) << message;
+}
+
 // kp_max and kd_max must be single nonnegative numbers.
 TEST(Config, KpAndKdMaxAreSingleNonNegativeNumbers)
 {
@@ -608,6 +654,7 @@ TEST(Config, ExampleHasEveryKeyAndTheDefaults)
     "estop_response.burst_count",
     "limits", "limits.clip", "limits.clip.position_offset", "limits.clip.velocity_ratio",
     "limits.clip.torque_ratio", "limits.clip.kp_max", "limits.clip.kd_max",
+    "limits.clip.total_torque_ratio", "limits.clip.total_torque_state_seconds",
     "limits.estop", "limits.estop.position_offset", "limits.estop.velocity_ratio",
     "limits.estop.torque_ratio",
     "logging", "logging.enabled", "logging.base_dir", "logging.chunk_prefix"};
@@ -648,6 +695,13 @@ TEST(Config, ExampleHasEveryKeyAndTheDefaults)
     EXPECT_EQ(example.limits.tau_estop, defaults.limits.tau_estop);
     EXPECT_EQ(example.limits.kp_max, defaults.limits.kp_max);
     EXPECT_EQ(example.limits.kd_max, defaults.limits.kd_max);
+    // total_torque_ratio has no default (the bound is off without it): the example's 0.5.
+    EXPECT_TRUE(defaults.limits.tau_total.empty());
+    ASSERT_EQ(example.limits.tau_total.size(), profile->joints.size());
+    for (size_t i = 0; i < profile->joints.size(); ++i) {
+      EXPECT_DOUBLE_EQ(example.limits.tau_total[i], profile->joints[i].tau_max * 0.5) << i;
+    }
+    EXPECT_EQ(example.limits.total_state_seconds, defaults.limits.total_state_seconds);
     EXPECT_EQ(example.logging.enabled, defaults.logging.enabled);
     EXPECT_EQ(example.logging.base_dir, defaults.logging.base_dir);
     EXPECT_EQ(example.logging.chunk_prefix, defaults.logging.chunk_prefix);

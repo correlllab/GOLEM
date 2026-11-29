@@ -475,6 +475,38 @@ def test_split_relay_end_to_end(stack, robot):
 
 
 @pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_total_torque_bound_end_to_end(stack, robot):
+    """
+    With total_torque_ratio, a shoulder command pressing past the bound reaches /lowcmd moved
+    toward the measured shoulder until it fits, and torque_bounded names the joint and input.
+    """
+    import yaml
+    raw = yaml.safe_load((share_dir() / 'config' / robot / f'{SPLIT[robot]}.yaml').read_text())
+    # A state older than 0.5 s pauses the bound, so that a stalled fake robot cannot.
+    clip = dict(raw['limits']['clip'], total_torque_ratio=0.5, total_torque_state_seconds=0.5)
+    run = stack(robot, SPLIT[robot], limits=dict(raw['limits'], clip=clip))
+    facts = run.robot.profile
+    joints = yaml.safe_load((share_dir() / 'robots' / f'{robot}.yaml').read_text())['joints']
+    limit = 0.5 * joints[facts.shoulder]['effort']
+    # kp 60 over 1 rad asks 60 N*m: past the bound (H1-2 20 N*m, G1 12.5 N*m)
+    pairs = input_pairs(run, shoulder=SHOULDER_Q + 1.0)
+    run.robot.publish_for(0.5, *pairs)
+    time.sleep(0.05)
+    started, = run.node.events('relay_started')
+    assert started['total_torque_limits'][facts.shoulder] == pytest.approx(limit, rel=1e-3)
+    tail = [msg for _, msg in run.outputs()][-20:]
+    assert len(tail) == 20
+    for msg in tail:
+        assert close(msg.motor_cmd[facts.shoulder].q, SHOULDER_Q + limit / 60.0)
+        assert close(msg.motor_cmd[KNEE].q, KNEE_Q)
+    bounded = run.node.events('torque_bounded')
+    assert bounded, run.node.output()
+    assert {(e['joint'], e['source']) for e in bounded} == {
+        (facts.joints[facts.shoulder], 'split_mode_upper')}
+    assert estop_events(run.node) == []
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
 def test_newest_only_under_load(stack, robot, record_testsuite_property):
     """
     Under a 2 kHz input the relay keeps 500 Hz, in order, and never relays a command older than

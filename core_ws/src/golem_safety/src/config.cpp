@@ -325,7 +325,9 @@ LimitSet derive_limits(const RobotProfile & profile, const Section & policy)
 DerivedLimits derive_all(const RobotProfile & profile, const Section & limits)
 {
   const Section clip = limits.section("clip");
-  clip.allow_only({"position_offset", "velocity_ratio", "torque_ratio", "kp_max", "kd_max"});
+  clip.allow_only(
+    {"position_offset", "velocity_ratio", "torque_ratio", "kp_max", "kd_max",
+      "total_torque_ratio", "total_torque_state_seconds"});
   const Section estop = limits.section("estop");
   estop.allow_only({"position_offset", "velocity_ratio", "torque_ratio"});
 
@@ -343,6 +345,29 @@ DerivedLimits derive_all(const RobotProfile & profile, const Section & limits)
   out.q_estop_high = estopped.q_high;
   out.dq_estop = estopped.dq;
   out.tau_estop = estopped.tau;
+
+  // SAFETY: the total-torque bound stays at or under the measured-torque estop, so that it
+  // keeps commands off that latch and never asks for a torque the estop would latch on.
+  if (clip.has("total_torque_ratio")) {
+    const std::vector<double> ratio = clip.per_joint("total_torque_ratio", 1.0);
+    for (size_t i = 0; i < profile.joints.size(); ++i) {
+      const JointLimit & joint = profile.joints[i];
+      if (!(ratio[i] > 0.0)) {
+        clip.fail_at(
+          "total_torque_ratio", "must be positive, not " + std::to_string(ratio[i]) +
+          ", for joint " + std::to_string(i) + " " + joint.name);
+      }
+      const double limit = joint.tau_max * ratio[i];
+      if (limit > out.tau_estop[i]) {
+        clip.fail_at(
+          "total_torque_ratio", "is above limits.estop.torque_ratio for joint " +
+          std::to_string(i) + " " + joint.name + ": the bound must not exceed the estop limit");
+      }
+      out.tau_total.push_back(limit);
+    }
+  }
+  out.total_state_seconds =
+    clip.positive("total_torque_state_seconds", out.total_state_seconds);
   return out;
 }
 

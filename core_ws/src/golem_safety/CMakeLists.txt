@@ -86,6 +86,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_safety_core_relay test/test_safety_core_relay.cpp)
   target_link_libraries(test_safety_core_relay golem_safety_core)
 
+  # SafetyCore's total-torque bound: the cut, damping, staleness, events.
+  ament_add_gtest(test_safety_core_torque test/test_safety_core_torque.cpp)
+  target_link_libraries(test_safety_core_torque golem_safety_core)
+
   # SafetyCore before and while engaging: the zero stream, engage conditions, relay_ready.
   ament_add_gtest(test_safety_core_startup test/test_safety_core_startup.cpp)
   target_link_libraries(test_safety_core_startup golem_safety_core)

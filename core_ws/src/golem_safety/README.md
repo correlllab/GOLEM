@@ -107,7 +107,8 @@ Every key of a config, with its meaning, units, default and allowed values, is i
 The limits derive from the profile's joint
 table: q within [low + `position_offset`, high - `position_offset`] (a negative offset widens
 the range), |dq| up to velocity limit x `velocity_ratio`, |tau| up to effort limit x
-`torque_ratio`. `golem_safety_dump_config <robot> <config>` (installed in
+`torque_ratio`, and, with `limits.clip.total_torque_ratio`, each motor's total torque up to
+effort limit x that ratio (the total-torque bound, below). `golem_safety_dump_config <robot> <config>` (installed in
 `lib/golem_safety`) prints every derived and parsed value as JSON.
 
 The loader refuses, naming the robot, the file and the key: an unknown key at any level; a
@@ -152,6 +153,31 @@ the message body, as the SDK computes it); nothing of an input's header is copie
 the input's own or not; any other command latches the estop. A valid command is clipped on
 its input's slots: q, dq and tau to `limits.clip`, kp and kd to [0, `kp_max`] and [0,
 `kd_max`]. A gain above its maximum raises `gain_clipped` (Warn) once per joint and gain.
+
+**The total-torque bound** (`limits.clip.total_torque_ratio`; a config without it relays
+every command unbounded). The clip bounds each field of a command on its own; the bound
+limits the torque the whole command asks of each motor, kp (q_cmd - q) + kd (dq_cmd - dq) +
+tau, to the joint's effort x `total_torque_ratio` (the loader refuses a ratio above the
+joint's `limits.estop.torque_ratio`, so the bound keeps commands off the measured-torque
+latch). Every cycle it predicts that torque on every body slot of the command it writes,
+from the newest `/lowstate` that latched nothing, and cuts the drive kp (q_cmd - q) + kd
+dq_cmd + tau until drive - kd dq fits: first the position term (q_cmd moves toward the
+measured q, never past it), then the velocity term (dq_cmd toward 0), then the
+feed-forward, each only toward 0. kp and kd are never changed, and the damping -kd dq never
+is: where it alone exceeds the limit the drive is cut to 0, and a drive opposing it is never
+cut. The bound keeps no state of its own and never changes an input's kept command, so a
+held quiet input is bounded anew every cycle from the newest state. A measured q past the
+clip range leaves q_cmd between the clip and q, outside the range, since clipping again would
+raise the torque. When the newest such `/lowstate` is older than
+`limits.clip.total_torque_state_seconds` (0.02 s by default), or a slot's state is not
+finite, the command is relayed unbounded: moving q_cmd toward a stale q would push toward
+where the robot was (`torque_bound_paused`, Warn, once per gap, and `torque_bound_resumed`).
+The estop command never passes through the bound. Each joint's first bound cycle raises
+`torque_bounded` (Warn): the joint, its input, the limit, the predicted total and its
+damping, and the q_cmd shift; while the joint keeps binding, at most one every 5 s of robot
+time, with the cycles bound since the last and in all. The first step of the exit raises
+`torque_bound_summary` (Info), every bound joint's cycles in all. The chunk logger and the
+estop diagnostic show the bounded command, not the controller's.
 
 **Start-up**, the same on both robots (no config key chooses it): the layer writes nothing
 until a `/lowstate` reports the profile's `mode_machine` (`relay_held`, Warn, with the reason,
@@ -250,9 +276,11 @@ sims then turn every body motor off after `GOLEM_CMD_TIMEOUT` (0.5 s of sim time
 Every event goes to the node's ROS logger at its level, from a thread of its own (a stalled
 stderr cannot stall the relay): `[INFO] [<time>] [safety_node]: <event>`, and `/rosout`.
 Most events are one JSON object with sorted keys after the `]: `: `relay_started` (the
-robot, the config file, the mode, `sim`, `use_estop` and the log directory),
+robot, the config file, the mode, `sim`, `use_estop`, the log directory and
+`total_torque_limits`, N·m per body joint or null with the bound off),
 `engage_refused`, `input_engaged`, `input_quiet`, `input_resumed`, `state_quiet`,
-`state_resumed`, `gain_clipped`, `estop_command_written`, `exit_requested`,
+`state_resumed`, `gain_clipped`, `torque_bounded`, `torque_bound_paused`,
+`torque_bound_resumed`, `torque_bound_summary`, `estop_command_written`, `exit_requested`,
 `exit_hand_back_timeout` and `relay_stopped`.
 
 With `logging.enabled`, each run logs to its own directory,
@@ -280,7 +308,7 @@ docker/scripts/docker_run.sh ros --restart /home/code/h12_sim_scripts/launch_ros
 
 - gtests: `SafetyCore` (`test_safety_core_relay`, `test_safety_core_startup`: the relay,
   clipping, identity, single writer, quiet inputs, the start-up, the hardware estop,
-  the latch responses, exit), the config loader (`test_config`), the profile loader, the
+  the latch responses, exit; `test_safety_core_torque`: the total-torque bound), the config loader (`test_config`), the profile loader, the
   `LowCmd` builders and CRC (`test_lowcmd`, against SDK-computed values), the chunk logger,
   the boot clock and robot time (`test_robot_clock`: a ROS clock set by hand, as `/clock`
   sets it).

@@ -17,10 +17,11 @@
 # Exit status: 0, or 1 when an amd64 lock is missing.
 set -euo pipefail
 LOCKS=$(cd "$(dirname "$0")/../locks" && pwd)
-# The x86 RosDockerfile's model_server ML stack (02-05) and GraspGenX (07-10)
-# steps: docker/mac/RosDockerfile installs neither, so they get no arm64 twin.
+# The x86 RosDockerfile's model_server ML stack (02-05), GraspGenX (07-10) and
+# object memory (12) steps: docker/mac/RosDockerfile installs none of them, so
+# they get no arm64 twin.
 MAC_SKIPPED=" ros-amd64-02.txt ros-amd64-03.txt ros-amd64-04.txt ros-amd64-05.txt
- ros-amd64-07.txt ros-amd64-08.txt ros-amd64-09.txt ros-amd64-10.txt "
+ ros-amd64-07.txt ros-amd64-08.txt ros-amd64-09.txt ros-amd64-10.txt ros-amd64-12.txt "
 for src in "$LOCKS"/{base,robocasa,ros}-amd64*.txt; do
     [ -f "$src" ] || { echo "ERROR: no amd64 locks in $LOCKS" >&2; exit 1; }
     case "$MAC_SKIPPED" in *[[:space:]]"$(basename "$src")"[[:space:]]*) continue ;; esac

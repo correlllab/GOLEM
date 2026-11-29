@@ -164,6 +164,39 @@ WORLD_FRAME = 'camera_init'
 # the balance controller stepping away from the reach) and only chase the target
 SERVO_DIVERGE_M = 0.01
 
+
+def servo_stalled(lin, best_lin, progress_min):
+    """
+    Return whether a drift fix brought the world error less than progress_min below the best.
+
+    lin and best_lin are the measured world-frame position errors (m) after this fix and the
+    best before it, progress_min in m; None for progress_min never stalls (the servo's
+    default).
+    """
+    if progress_min is None or best_lin is None:
+        return False
+    return lin > best_lin - progress_min
+
+
+def bounded_shift(position, anchor, max_shift):
+    """
+    Return position (m, pelvis frame) moved to within max_shift (m) of anchor.
+
+    None for max_shift leaves it where it is. A drift fix's target re-resolved from the world
+    moves in the pelvis frame as the robot turns; bounded, a robot turned by its own push on
+    a blocked hand does not walk the target further into what blocks it.
+    """
+    position = np.asarray(position, dtype=float)
+    if max_shift is None:
+        return position
+    anchor = np.asarray(anchor, dtype=float)
+    shift = position - anchor
+    norm = float(np.linalg.norm(shift))
+    if norm <= max_shift:
+        return position
+    return anchor + shift * (max_shift / norm)
+
+
 # Early stop of an arm move (_send_grasp_move's stable_stop_msgs): a feedback
 # counts as unchanged when both errors stay within these bands of the running
 # reference. Above the arm's steady-state jitter (~0.1 mm, <1 mrad), so a
@@ -1394,7 +1427,7 @@ class SkillsBase(Node):
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, outer_gh=None,
                              duration_sec=10.0, *, max_iter, lin_tol, ang_tol,
                              do_plan=True, label='',
-                             stable_stop_msgs=None):
+                             stable_stop_msgs=None, progress_min=None, max_shift=None):
         """
         Drive `frame` to `world_pose` (WORLD_FRAME), compensating pelvis drift; return reached.
 
@@ -1410,6 +1443,13 @@ class SkillsBase(Node):
         With `world_pose` None (no world anchor: navigation or odometry down),
         or when the world TF drops mid-servo, it makes ONE direct pelvis-frame
         move to `fallback_pose` without drift compensation.
+
+        `progress_min` (m, or None): a drift fix that leaves the world error no
+        more than this below the best so far ends the drift fixes, best-effort:
+        the frame is not approaching (a hand held by what it presses on).
+        `max_shift` (m, or None): every drift fix's pelvis-frame target stays
+        within this of the first move's, so the robot turning under its own push
+        does not walk the target. None for either keeps the unbounded servo.
 
         `do_plan`, `label` and `stable_stop_msgs` are forwarded to every move.
         Pass do_plan=False for a short, committed straight-in move (pre-grasp
@@ -1432,6 +1472,7 @@ class SkillsBase(Node):
               world_pose.orientation.z, world_pose.orientation.w)
         ok, lin, ang = False, None, None
         best_lin = None
+        anchor = None  # the first move's pelvis-frame target position (m)
         for i in range(int(max_iter)):
             if outer_gh is not None and outer_gh.is_cancel_requested:
                 return False
@@ -1443,6 +1484,12 @@ class SkillsBase(Node):
                                           duration_sec=duration_sec, do_plan=do_plan,
                                           label=label,
                                           stable_stop_msgs=stable_stop_msgs)
+            p = pelvis_pose.position
+            if anchor is None:
+                anchor = np.array([p.x, p.y, p.z])
+            else:
+                held = bounded_shift([p.x, p.y, p.z], anchor, max_shift)
+                p.x, p.y, p.z = (float(v) for v in held)
             # iteration 0 is the full approach; later ones are short drift fixes
             dur = duration_sec if i == 0 else 3.0
             iter_label = (f'{label} (drift fix {i})' if label and i else label)
@@ -1471,6 +1518,12 @@ class SkillsBase(Node):
                     f'servo[{tag}]: diverging (lin {lin * 1000:.1f}mm vs best '
                     f'{best_lin * 1000:.1f}mm); stopping drift fixes, proceeding '
                     'best-effort')
+                return True
+            if i > 0 and servo_stalled(lin, best_lin, progress_min):
+                self.get_logger().warn(
+                    f'servo[{tag}]: not approaching (lin {lin * 1000:.1f}mm vs best '
+                    f'{best_lin * 1000:.1f}mm, needs {progress_min * 1000:.1f}mm less); '
+                    'stopping drift fixes, proceeding best-effort')
                 return True
             best_lin = lin if best_lin is None else min(best_lin, lin)
         # Out of iterations without meeting the tolerance: proceed best-effort

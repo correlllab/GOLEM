@@ -7,8 +7,17 @@
   <maintainer email="maxlconway@gmail.com">maxconway</maintainer>
   <license>MIT</license>
 
+  <depend>rclpy</depend>
+  <depend>custom_ros_messages</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2_ros</depend>
   <depend>python3-numpy</depend>
   <exec_depend>python3-pil</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>model_server</exec_depend>
 
   <!-- faiss-cpu has no rosdep key; the ros image pip-installs it at its locked version
        (docker/locks/ros-amd64-12.txt). -->

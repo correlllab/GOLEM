@@ -13,14 +13,41 @@ permission), with the same files on disk, so EmbodiedAgent's tools and this pack
 each other's memories. The embedding model is `model_server`'s `embedding_server`
 (`/embed`), which computes SigLIP as EmbodiedAgent does.
 
-Status: the Python core (below). The ROS node that captures frames and serves
-`/skill/retrieve_memory` (`custom_ros_messages/action/SkillRetrieveMemory`) and the
-Gemini rerank are not here yet.
+Status: the Python core and the ROS node, which no bringup starts yet. The Gemini rerank
+is not here yet: a goal asking for it gets the FAISS order (`fallback_reason`
+`rerank_unavailable`).
+
+## The node
+
+`object_memory` (`launch/object_memory.launch.py`, whose arguments describe every
+parameter). Every `capture_interval_sec` (2 s of robot time) it stores the latest head-camera
+frame (`/realsense/head/color/image_raw/compressed`) with the pose of `pelvis` in `map`, looked
+up in TF at the image's stamp, and the UTC wall time; `/embed` indexes it. It captures nothing
+until `/embed` answers, and skips a frame whose pose TF cannot give. `map` is slam_toolbox's on
+FAST-LIO: no simulator ground truth is read. `map` starts anew with every bringup, so each
+start opens a new data directory under `~/.ros/golem_object_memory/<UTC start time>` unless
+`data_dir` names one.
+
+It serves `/skill/retrieve_memory` (`custom_ros_messages/action/SkillRetrieveMemory`): a text
+query, `top_k` (0: `default_top_k`) and an optional clock-time window (`time_from`,
+`time_to`); the result is the matching frames' `memory_ids`, `image_paths`, the `robot_poses`
+they were taken from (`Pose2D` in `map`), `scores` and `timestamps`. It succeeds with at least
+one hit and never moves the robot.
+
+```bash
+# in golem_ros, with the sim's bringup and model_server's embedding_server running
+ros2 run model_server embedding_server &
+ros2 launch golem_object_memory object_memory.launch.py use_sim_time:=true
+ros2 action send_goal /skill/retrieve_memory custom_ros_messages/action/SkillRetrieveMemory \
+  "{query: 'the refrigerator', top_k: 3}" --feedback
+```
 
 ## Modules
 
 | Module | What it does |
 |---|---|
+| `node.py` | `ObjectMemoryNode`: the capture timer, the TF lookup and `/skill/retrieve_memory` |
+| `embed_client.py` | `EmbedClient`: the embedder over `/embed`, callable from any thread |
 | `memory.py` | `ObjectMemory`: stores a frame with its pose and capture time (`add_frame`), indexes it live, recovers the frames a previous run left unindexed, and answers `query(text, top_k, rerank, time_from, time_to)` with ranked `MemoryHit`s. A rerank asked for is not run yet (`fallback_reason` `rerank_unavailable`) |
 | `frame_index.py` | `FrameIndex`: embeds queued frames on a background thread into a FAISS `IndexFlatIP` of unit vectors, written after every frame, and searches it by text (EmbodiedAgent's `EmbeddingWorker`) |
 | `episodic_memory.py` | `EpisodicMemory`: the append-only record of each frame (EmbodiedAgent's) |
@@ -29,7 +56,7 @@ Gemini rerank are not here yet.
 
 The embedder is any object with `embed_images(list of HxWx3 uint8 RGB arrays)` and
 `embed_texts(list of str)`, each returning an (N, D) float32 array of unit rows in one
-space and raising on failure; the node passes a client of `/embed`.
+space and raising on failure; the node passes `EmbedClient`.
 
 ## Data directory
 
@@ -50,8 +77,9 @@ with them.
 
 ## Dependencies
 
-`numpy`, `pillow` and `faiss-cpu` (the `ros` image's lock step
-`docker/locks/ros-amd64-12.txt`).
+`rclpy`, `tf2_ros`, `custom_ros_messages`, `numpy`, `opencv`, `pillow`, and `faiss-cpu`
+(the `ros` image's lock step `docker/locks/ros-amd64-12.txt`); at run time `model_server`'s
+`embedding_server`.
 
 ## Tests
 
@@ -65,5 +93,8 @@ colcon test --packages-select golem_object_memory --event-handlers console_direc
 The linters, `test/test_store_and_index.py` (the record store, the index and its files,
 warm starts, failed embeds, the join of hits with poses and timestamps) and
 `test/test_memory.py` (the capture files and their order, live recall, time windows,
-restarts that continue ids and index each frame once, refusals), all against the fake
-embedder in `test/fakes.py`. They need no GPU, model or ROS graph.
+restarts that continue ids and index each frame once, refusals), against the fake embedder in
+`test/fakes.py`, and `test/test_node.py`: the node in one process with a stub `/embed` on that
+embedder, a fake camera and a static `map -> pelvis` (a frame stored with its pose and recalled
+through the action, one store per new frame, no capture without `/embed` or a pose, goals that
+abort). The ROS tests run on DDS domain 98 (`test/conftest.py`). None needs a GPU or a model.

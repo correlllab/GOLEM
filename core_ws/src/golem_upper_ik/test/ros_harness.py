@@ -45,6 +45,12 @@ RECORD_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
 # a writer as the Unitree SDK's and golem_safety's: reliable, keep-last 1
 WRITER_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
                         history=HistoryPolicy.KEEP_LAST, depth=1)
+# a command reader as golem_safety's inputs: newest only, so a reader that falls behind executes
+# the newest command, never a queue of old ones (a queue grows when the test's process is short
+# of CPU, and the robot then runs on commands seconds old); reliable, so a run's last command
+# (the shutdown command) arrives
+NEWEST_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
+                        history=HistoryPolicy.KEEP_LAST, depth=1)
 _names = itertools.count()
 # The G1's limp arms, where they settle with every motor off (MuJoCo, the with-hand MJCF, the
 # pelvis held up, the legs at the sim's stance): straight down, the wrists resting on the
@@ -418,8 +424,10 @@ class _Loop:
 class FollowingRobot:
     """Play a robot behind an engaged golem_safety, and golem_safety's relay too.
 
-    Every command on command_topic is executed at once: each body slot with kp > 0 jumps to
-    its q, less its sag (rad, per slot). The newest command is relayed on relay_topic.
+    The newest command on command_topic is executed at once: each body slot with kp > 0 jumps
+    to its q, less its sag (rad, per slot); a command superseded before it is taken is never
+    executed, as golem_safety reads its inputs (NEWEST_QOS). The newest command is relayed on
+    relay_topic.
     /lowstate goes out at rate_hz, its tick in ms on the monotonic clock, until stop_state(),
     with the IMU orientation imu_quaternion (w, x, y, z; default identity).
     """
@@ -445,7 +453,7 @@ class FollowingRobot:
         self._start = time.monotonic()
         self._state_publisher = self.node.create_publisher(LowState, '/lowstate', WRITER_QOS)
         self._relay_publisher = self.node.create_publisher(LowCmd, relay_topic, WRITER_QOS)
-        self.node.create_subscription(LowCmd, command_topic, self._on_command, RECORD_QOS)
+        self.node.create_subscription(LowCmd, command_topic, self._on_command, NEWEST_QOS)
         self._loop = _Loop(rate_hz, self._step)
         self._loop.start()
         ros.on_close(self._loop.stop)

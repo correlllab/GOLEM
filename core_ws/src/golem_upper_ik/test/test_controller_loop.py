@@ -886,13 +886,13 @@ def test_ik_steps_keep_the_acceleration_limit(ros, models, robot, config_name):
     assert converged
     moves['direct'] = sequence
 
-    # a move toward a configuration 0.15 rad past the left elbow's nearer limit
+    # a move toward a configuration 0.15 rad past the left elbow's upper limit (from the direct
+    # goal's end, the G1's lower limit lies behind the self-collision barrier)
     elbow = list(profile.enabled_joints).index('left_elbow_joint')
     reduced = model.model_body_reduced
     beyond = controller.ik_solver.q_reduced
-    limits = (reduced.lowerPositionLimit[elbow], reduced.upperPositionLimit[elbow])
-    limit = min(limits, key=lambda bound: abs(bound - beyond[elbow]))
-    beyond[elbow] = limit + np.sign(limit - beyond[elbow]) * 0.15
+    limit = reduced.upperPositionLimit[elbow]
+    beyond[elbow] = limit + 0.15
     sequence = start_goal()
     for _ in range(300):
         controller.goto_reduced_configuration(beyond)

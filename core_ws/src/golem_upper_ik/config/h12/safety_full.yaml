@@ -40,10 +40,12 @@ planner:
   frame_names:
     - left_grasp_frame
     - right_grasp_frame
-  frame_x_max: 0.60
-  frame_y_min: -0.45
-  frame_y_max: 0.45
-  frame_z_min: -0.05
+  # no x, y or floor bound: the planner keeps the arms off the observed obstacles instead
+  # (golem_ompl's obstacles, which golem_bringup's h12_control.launch.py turns on)
+  frame_x_max: null
+  frame_y_min: null
+  frame_y_max: null
+  frame_z_min: null
   # below the head camera (z 0.688 m) and the lidar (0.680 m), above the shoulder pitch
   # joints (0.423 m), all at the zero pose
   frame_z_max: 0.60

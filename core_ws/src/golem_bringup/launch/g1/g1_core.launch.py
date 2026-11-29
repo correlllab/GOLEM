@@ -6,7 +6,8 @@ Starts robot_state_publisher and golem_upper_ik's joint_state_publisher (the
 safety_node, the only writer of /lowcmd (golem_safety's safety.launch.py), the
 arm controller (golem_upper_ik's frame_task_server, through its
 upper_ik.launch.py) and its planner (golem_ompl's arm_planner_server, through its
-planner.launch.py, on the controller config, at once), the leg node running
+planner.launch.py, on the controller config, at once, keeping its paths off the
+SLAM OctoMap with use_nav, with no obstacle check without it), the leg node running
 HOMIE (golem_lowerbody_rl's lowerbody_controller_node, through its
 lowerbody.launch.py; on the real robot only with start_position_verified:=true)
 and, optionally, navigation (golem_slam), the Dex3-1 hands and RViz. The golem
@@ -100,6 +101,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from golem_bringup.include import include
+from golem_ompl.voxel_obstacles import OCTOMAP_CLOUD, obstacles_text
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
@@ -186,10 +188,13 @@ def _setup(context):
     actions += [
         # The arm planner for frame_task_server's planned goals, at once (after the two
         # checks): it builds its models, then serves /plan_arm_trajectory.
+        # Its obstacles are the SLAM OctoMap's (use_nav): the G1 publishes no head-camera
+        # cloud, and a listed cloud that never comes refuses every planned goal.
         include('golem_ompl', 'planner.launch.py', {
             'robot': ROBOT,
             'config': controller_config,
             'use_sim_time': sim_time_arg,
+            'obstacles': obstacles_text([OCTOMAP_CLOUD]) if use_nav else 'none',
         }),
         # TF: the 29 body joints from /lowstate; the finger joints come from dex3_hands.
         include('golem_upper_ik', 'robot_state.launch.py', {

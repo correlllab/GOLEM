@@ -339,8 +339,8 @@ def test_core_starts_the_shared_packages_through_their_launch_files():
     """
     g1_core starts the shared packages' nodes from their launch files.
 
-    golem_ompl's arm_planner_server starts at once, on the controller config, with no
-    obstacle topics.
+    golem_ompl's arm_planner_server starts at once, on the controller config, keeping its
+    paths off the SLAM OctoMap (navigation is on by default; the G1 has no head-camera cloud).
     """
     for sim in ('false', 'true'):
         nodes, _ = _core(sim=sim, use_sim_time=sim)
@@ -354,4 +354,5 @@ def test_core_starts_the_shared_packages_through_their_launch_files():
             'sim': sim == 'true', 'use_estop': False, **sim_time})
         assert nodes['arm_planner_server'] == Started('golem_ompl', [], 0.0, {
             'robot': 'g1', 'config': 'sim_split' if sim == 'true' else 'g1_split', **sim_time,
-            'obstacle_topics': ('',), 'obstacle_inflations': (0.0,)})
+            'obstacle_topics': ('/octomap_point_cloud_centers',),
+            'obstacle_inflations': (0.05,)})

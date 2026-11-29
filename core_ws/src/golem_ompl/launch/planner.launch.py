@@ -7,8 +7,10 @@ with the controller config frame_task_server runs. On its own:
 
     ros2 launch golem_ompl planner.launch.py robot:=h12 config:=safety_split use_sim_time:=true
 
-obstacles (default empty: no obstacle check) lists the PointCloud2 topics every plan keeps the
-arms clear of, each with the radius around its points: '<topic>=<m>,<topic>=<m>'.
+obstacles lists the PointCloud2 topics every plan keeps the arms clear of, each with the radius
+around its points: '<topic>=<m>,<topic>=<m>'. The default is the SLAM OctoMap's centres and the
+head camera's depth points (golem_ompl.voxel_obstacles.DEFAULT_OBSTACLES); 'none' turns the
+check off. A plan is refused while a listed topic has no fresh cloud.
 """
 
 from launch import LaunchContext, LaunchDescription
@@ -18,12 +20,15 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, obstacles_text
 from golem_upper_ik.profile import known_robots
 
 
 def parse_obstacles(text: str) -> tuple:
-    """Return (topics, inflations in m) of '<topic>=<m>,...'; ValueError if malformed."""
+    """Return (topics, inflations in m) of '<topic>=<m>,...' or 'none'; ValueError if malformed."""
     topics, inflations = [], []
+    if text.strip() == 'none':
+        return topics, inflations
     for item in filter(None, (part.strip() for part in text.split(','))):
         topic, _, value = item.partition('=')
         try:
@@ -88,10 +93,10 @@ def generate_launch_description() -> LaunchDescription:
             description="true to run on a simulator's /clock (the node's logs; its budgets "
                         "are steady time either way); false for wall time"),
         DeclareLaunchArgument(
-            'obstacles', default_value='',
+            'obstacles', default_value=obstacles_text(DEFAULT_OBSTACLES),
             description="PointCloud2 topics every plan keeps the arms clear of, each with the "
                         "radius around its points in m: '<topic>=<m>,<topic>=<m>' (an "
-                        "OctoMap's centres take half its resolution); empty for no obstacle "
-                        "check. A configured topic with no fresh cloud refuses the plan"),
+                        "OctoMap's centres take half its resolution), or 'none' for no "
+                        "obstacle check. A listed topic with no fresh cloud refuses the plan"),
         OpaqueFunction(function=_start),
     ])

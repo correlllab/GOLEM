@@ -220,17 +220,21 @@ then moves only in the start-up step 4.
   stable-stop (it ends a move whose feedback stops changing). In the H1-2 sim's grasps, 21 of
   83 holds pinned at a limit had needed more bias than the bound to get there.
 - **A blocked joint stops integrating.** A hold integrates each joint's torque bias to close
-  its error; a joint the world holds back (the hand pressing on a table) does not answer it.
-  Once a hold has changed a joint's bias by more than kp times `BLOCK_BIAS` (10 mrad), the
-  joint has moved less than `BLOCK_MOVE_RATIO` (half) of that along it from the farthest it got
-  the other way, and it has rested under `BLOCK_REST_SPEED` (0.05 rad/s) for `BLOCK_REST_TIME`
-  (0.1 s of robot time), its bias stops integrating for the rest of the hold (logged: `The hold
-  is blocked on ...`), unless that bias holds it off a clip limit it is within
+  its error; a joint the world holds back (the hand pressing on a table) does not answer it,
+  where a free one moves about its bias change over kp. Once the bias change a joint has not
+  answered (the hold's bias change on it over kp, less how far it has moved along it from the
+  farthest it got the other way) exceeds `BLOCK_BIAS` (10 mrad), and it has rested under
+  `BLOCK_REST_SPEED` (0.05 rad/s) for `BLOCK_REST_TIME` (0.1 s of robot time) on a `/lowstate`
+  no older than `STATE_MAX_AGE` (0.1 s), its bias stops integrating for the rest of the hold
+  (logged: `The hold is blocked on ...`), unless that bias holds it off a clip limit it is within
   `BLOCK_CLIP_BAND` (20 mrad) of or past, which neither blocks nor is released; the other joints integrate on, the pinned report is as before, and the
   hold, neither converged nor pinned, runs to its timeout or its caller's cancel. The next goal
   starts the joint at the bias the hold began with (`Releasing the torque bias a blocked hold
-  added on ...`), before it takes the reference a cancel's stop uses. A free joint moves about
-  its bias change over kp, so a hold in free air is not blocked. From the moment the gate
+  added on ...`), before it takes the reference a cancel's stop uses. A hold in free air is not
+  blocked, nor is a joint that rests a while as its bias rises and then answers it, as long as
+  what it has not answered stays under `BLOCK_BIAS` (in the H1-2 sim the left elbow does that
+  in the `prep` hold while the robot walks: at most 8.3 mrad unanswered over 32 walking holds;
+  `core/controller/upper_controller.py` has the figures). From the moment the gate
   flags a joint to the end of the next goal, no command (a move, a stop, the hold) leads it
   further than `BLOCK_LEAD` (10 mrad) past its anchor in the direction its hold pushed it.
   The anchor is the furthest the joint has been measured that way since the gate flagged it:

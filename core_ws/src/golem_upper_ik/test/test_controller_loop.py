@@ -1123,6 +1123,126 @@ def test_a_blocked_joint_stops_integrating_and_a_free_one_converges(ros, models,
     assert controller._tau_bias[pitch] - start[pitch] == pytest.approx(pushed, abs=1e-9)
 
 
+class Sticking:
+    """Load one of a FollowingRobot's slots, which answers its bias, rests a while, then answers.
+
+    The slot settles where a PD at kp would under its load (N*m) and the controller's torque
+    bias, (load - bias) / kp below its command, with a TAU_S lag, and /lowstate reports the
+    rate it moves as its dq. Once it has moved stick_after (rad) from where it started, it
+    rests (dq 0) until the bias the controller added since it started reaches release_at over
+    kp (rad), then answers again: the left elbow's signature in the H1-2 RoboCasa sim's holds
+    while the robot walks. pushed_at_release and moved_at_release (rad) record the rest's end.
+    A thread updates the robot every ms until the test's end.
+    """
+
+    TAU_S = 0.02
+
+    def __init__(self, ros, robot, controller, slot, load, kp, stick_after, release_at):
+        """Start loading slot from its measured state and the controller's bias now."""
+        self._stop = threading.Event()
+        count = len(robot.profile.body_joints)
+        bias_start = float(controller._tau_bias[slot])
+        settled = (load - bias_start) / kp
+        self.pushed_at_release = None
+        self.moved_at_release = None
+
+        def run():
+            """Move the slot's sag toward its PD settling point, or rest, until stopped."""
+            sag, stuck, last = settled, False, time.monotonic()
+            while not self._stop.is_set():
+                now = time.monotonic()
+                bias = float(controller._tau_bias[slot])
+                pushed = (bias - bias_start) / kp
+                if self.pushed_at_release is None and not stuck and settled - sag >= stick_after:
+                    stuck = True
+                if stuck and pushed >= release_at:
+                    stuck = False
+                    self.pushed_at_release, self.moved_at_release = pushed, settled - sag
+                before = sag
+                if not stuck:
+                    # the first-order lag, exact for any step however late the thread runs
+                    target = (load - bias) / kp
+                    sag = target + (sag - target) * np.exp(-(now - last) / self.TAU_S)
+                rate = (sag - before) / max(now - last, 1e-6)
+                last = now
+                full, dq = np.zeros(count), np.zeros(count)
+                full[slot], dq[slot] = sag, -rate
+                robot.set_sag(full, dq)
+                time.sleep(0.001)
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+        ros.on_close(self.stop)
+
+    def stop(self):
+        """Stop updating the slot."""
+        self._stop.set()
+        self._thread.join(1.0)
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_joint_that_rests_while_its_bias_rises_then_answers_is_not_blocked(ros, models, robot):
+    """A joint resting while its bias rises past kp * BLOCK_BIAS, having answered, is not blocked.
+
+    The left elbow, under a load 20 mrad over kp below its command, answers the hold's bias
+    for 4 mrad, rests while the bias the hold added rises to 12.5 mrad over kp (past
+    BLOCK_BIAS), then answers again (Sticking). The bias it has not answered stays under
+    BLOCK_BIAS, so the gate leaves it to integrate the whole load and reach its command.
+    """
+    from golem_upper_ik.core.controller.upper_controller import BLOCK_BIAS
+    profile = profile_of(robot)
+    config = config_of(robot, CONFIGS[robot])
+    kp = np.asarray(config['gains']['kp'], dtype=np.float64)
+    elbow = profile.body_joints.index('left_elbow_joint')
+    q0 = body_pose(profile, 'prep' if robot == 'h12' else 'home')
+    robot_ = FollowingRobot(ros, profile, q0, '/lowcmd')
+    model = shared_model(ros, models, robot)
+    controller = build(ros, model, config, init=False)
+    assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
+    command = controller.low_cmd_handler.q_cmd.astype(np.float64)[elbow]
+    load = 0.02 * kp[elbow]
+    sticking = Sticking(ros, robot_, controller, elbow, load, kp[elbow], 0.004, 0.0125)
+    assert wait_for(lambda: abs(controller.robot_model.state['q'][elbow] - (command - 0.02))
+                    < 1e-4, 2.0)
+    controller.bias_joints = controller.arm_joint_ids(['left'])
+    controller.init_steady_state()
+    for _ in range(90):
+        controller.steady_state_step()
+        time.sleep(controller.dt)
+    assert sticking.pushed_at_release is not None
+    assert sticking.pushed_at_release > BLOCK_BIAS
+    assert sticking.moved_at_release < 0.5 * BLOCK_BIAS
+    assert not controller._steady['blocked'].any()
+    assert controller._tau_bias[elbow] == pytest.approx(load, rel=0.05)
+    assert abs(robot_.measured()[elbow] - command) < 1e-3
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_stale_state_blocks_no_joint(ros, models, robot):
+    """No joint is blocked on a /lowstate older than STATE_MAX_AGE; on fresh ones the held one is.
+
+    /lowstate stops as the blocked hold (blocked_hold) begins, so the hold sees every joint
+    where it was while the shoulder pitch's bias rises past kp * BLOCK_BIAS: no joint is
+    blocked. Once /lowstate resumes, the shoulder pitch, which the obstacle still holds, is
+    blocked, and the loaded elbow, which has answered its bias, is not.
+    """
+    from golem_upper_ik.core.controller.upper_controller import BLOCK_BIAS, STATE_MAX_AGE
+    controller, robot_, _, (pitch, elbow), kp, _, start = blocked_hold(ros, models, robot,
+                                                                       ticks=0)
+    robot_.stop_state()
+    time.sleep(1.5 * STATE_MAX_AGE)
+    for _ in range(20):
+        controller.steady_state_step()
+        time.sleep(controller.dt)
+    assert controller._tau_bias[pitch] - start[pitch] > kp[pitch] * BLOCK_BIAS
+    assert not controller._steady['blocked'].any()
+    robot_.resume_state()
+    for _ in range(15):
+        controller.steady_state_step()
+        time.sleep(controller.dt)
+    assert controller._steady['blocked'][pitch]
+    assert not controller._steady['blocked'][elbow]
+
+
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_the_next_goal_releases_the_bias_a_blocked_hold_added(ros, models, robot):
     """The next goal starts the blocked joint at the bias its hold began with; others keep theirs.

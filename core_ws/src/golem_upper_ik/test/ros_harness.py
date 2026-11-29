@@ -428,8 +428,9 @@ class FollowingRobot:
     to its q, less its sag (rad, per slot); a command superseded before it is taken is never
     executed, as golem_safety reads its inputs (NEWEST_QOS). The newest command is relayed on
     relay_topic.
-    /lowstate goes out at rate_hz, its tick in ms on the monotonic clock, until stop_state(),
-    with the IMU orientation imu_quaternion (w, x, y, z; default identity).
+    /lowstate goes out at rate_hz, its tick in ms on the monotonic clock, except between
+    stop_state() and resume_state(), with the IMU orientation imu_quaternion (w, x, y, z;
+    default identity) and each slot's dq as set_sag last gave it (default 0).
     """
 
     def __init__(self, ros, profile, q0, relay_topic, command_topic='/safety/lowcmd_upper_in',
@@ -441,6 +442,7 @@ class FollowingRobot:
         self._lock = threading.Lock()
         self._q = np.array(q0, dtype=np.float64)
         self._sag = np.zeros(count) if sag is None else np.array(sag, dtype=np.float64)
+        self._dq = np.zeros(count)
         self._upper = list(profile.upper_slots)
         self.commands = 0
         self.zero_gain_commands = 0  # every upper slot at kp 0
@@ -476,12 +478,14 @@ class FollowingRobot:
         """Publish /lowstate (unless stopped) and relay the newest command."""
         with self._lock:
             q = self._q.copy()
+            dq = self._dq.copy()
             relay = self._relay
             state_on = self._state_on
         if state_on:
             self._state.tick = int((time.monotonic() - self._start) * 1000.0)
             for slot, value in enumerate(q):
                 self._state.motor_state[slot].q = float(value)
+                self._state.motor_state[slot].dq = float(dq[slot])
             self._state_publisher.publish(self._state)
         if relay is not None:
             self._relay_publisher.publish(relay)
@@ -491,15 +495,25 @@ class FollowingRobot:
         with self._lock:
             return self._q.copy()
 
-    def set_sag(self, sag):
-        """Set how far below its command each slot settles from the next command on, rad."""
+    def set_sag(self, sag, dq=None):
+        """Set how far below its command each slot settles from the next command on, rad.
+
+        dq (rad/s per slot), when given, is what /lowstate reports from now on.
+        """
         with self._lock:
             self._sag = np.asarray(sag, dtype=np.float64).copy()
+            if dq is not None:
+                self._dq = np.asarray(dq, dtype=np.float64).copy()
 
     def stop_state(self):
         """Publish no more /lowstate; commands are still executed and relayed."""
         with self._lock:
             self._state_on = False
+
+    def resume_state(self):
+        """Publish /lowstate again after stop_state()."""
+        with self._lock:
+            self._state_on = True
 
 
 class RelayedRobot:

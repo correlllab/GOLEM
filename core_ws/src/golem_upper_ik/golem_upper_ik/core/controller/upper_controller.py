@@ -51,7 +51,8 @@ PLANNER_UNAVAILABLE = (
 # The real robots' command bus; the staleness check runs only there, since the sims stamp
 # /lowstate's tick in sim steps, not in ms of the robot's clock
 REAL_ROBOT_DOMAIN_ID = 0
-# s of robot time: /lowstate older than this is too old to seed the first command from
+# s of robot time: /lowstate older than this is too old to seed the first command from, or to
+# count a joint at rest in the hold's blocked-joint gate
 STATE_MAX_AGE = 0.1
 # rad: the largest gap on any IK joint between the last command and the measured position at
 # which a new move starts from the command. A larger gap means the arm is blocked or was
@@ -71,23 +72,25 @@ COMMAND_SEED_MAX_GAP = 0.1
 BIAS_PAST_CLIP = 0.005
 # The hold's blocked-joint gate (_blocked_in_hold). A hold integrates each joint's torque bias to
 # close its error; a joint the world holds back (the hand pressing on a table) does not answer
-# it, so its bias would wind on to the torque clip, pressing harder all the while, and carry into
-# the next goal. A joint is blocked once its hold has changed its bias by more than kp times
-# BLOCK_BIAS (rad), it has moved less than BLOCK_MOVE_RATIO of that from the farthest it got the
-# other way (a free joint moves about the change over kp), and it has rested under
-# BLOCK_REST_SPEED (rad/s) for BLOCK_REST_TIME (s of robot time): its bias stops integrating for
-# the rest of the hold, and the next goal starts it at the bias the hold began with
-# (update_ik_solver). Replayed over recorded H1-2 RoboCasa holds, it trips in the holds against
-# the Battery's top 0.07 to 0.2 s in, at 10 to 14 mrad (those holds wound on to 30 to 97 mrad,
-# 24 N*m on the shoulders), and in none of 165 free-air and fridge holds (their bias moved up to
-# 15.6 mrad, the joints with it); no hold blocked in the sim's open-floor moves on either robot.
+# it, so its bias would wind on to the integral range, pressing harder all the while, and carry
+# into the next goal. A free joint answers: it moves about the bias change over kp toward its
+# target, a held one does not. A joint is blocked once the bias change it has not answered (the
+# hold's bias change over kp, less how far the joint has moved along it from the farthest it got
+# the other way) exceeds BLOCK_BIAS (rad), while it has rested under BLOCK_REST_SPEED (rad/s) for
+# BLOCK_REST_TIME (s of robot time) on a /lowstate no older than STATE_MAX_AGE: its bias stops
+# integrating for the rest of the hold, and the next goal starts it at the bias the hold began
+# with (update_ik_solver). Replayed over recorded H1-2 RoboCasa holds (rested ticks, the most of
+# any joint), the 28 holds pressing on the Battery's top left at least 8.9 mrad unanswered 0.2 s
+# in and 11.0 mrad 0.5 s in, and trip 0.13 s in (median; 0.23 s at most); 252 free-air and fridge
+# holds of the standing robot left at most 4.7 mrad, and 32 holds while the robot walked
+# (tests/sim) at most 8.3 mrad: there the left elbow rests for up to 0.8 s while its bias rises,
+# then moves the rest of the way (cause not established). 69 G1 holds left at most 0.4 mrad.
 # SAFETY: it bounds the integral only. A command placed into an obstacle still presses by kp
 # times its distance: replaying a grasp's contact corrections, whose targets walked 0.1 m into
 # the battery, latched golem_safety's estop on the left shoulder yaw with the gate as without it.
 # Unmeasured on the real robots, where joint friction near kp * BLOCK_BIAS (0.6 N*m on the G1's
 # arms) could read as blocked
 BLOCK_BIAS = 0.01
-BLOCK_MOVE_RATIO = 0.5
 BLOCK_REST_SPEED = 0.05
 BLOCK_REST_TIME = 0.1
 # rad: SAFETY: how far a command may lead a joint the gate found blocked past its anchor, in
@@ -879,18 +882,20 @@ class UpperController:
         """Return the joints the hold finds blocked, newly blocked ones included (bool per joint).
 
         A joint is never blocked while its bias change holds it off a clip limit it is within
-        BLOCK_CLIP_BAND of (_holds_off_a_clip). Otherwise it is blocked once the hold's bias
-        change on it, over kp, exceeds BLOCK_BIAS while
-        it has moved less than BLOCK_MOVE_RATIO of that change along it from the farthest it got
-        the other way since the hold began (so a joint still settling at the hold's start
-        counts from where it settled), and
-        it has rested (|dq| < BLOCK_REST_SPEED) for BLOCK_REST_TIME of robot time. It stays
-        blocked until the hold ends; each newly blocked joint's starting bias is kept for the
-        next goal's release (_release_blocked_bias).
+        BLOCK_CLIP_BAND of (_holds_off_a_clip). Otherwise it is blocked once the bias change it
+        has not answered exceeds BLOCK_BIAS: the hold's bias change on it, over kp, less how far
+        it has moved along it from the farthest it got the other way since the hold began (so a
+        joint still settling at the hold's start counts from where it settled), while it has
+        rested (|dq| < BLOCK_REST_SPEED, on a /lowstate no older than STATE_MAX_AGE) for
+        BLOCK_REST_TIME of robot time. It stays blocked until the hold ends; each newly blocked
+        joint's starting bias is kept for the next goal's release (_release_blocked_bias).
         """
         steady = self._steady
         now = self.clock.now()
-        resting = np.abs(dq_state) < BLOCK_REST_SPEED
+        # a stale /lowstate measures no rest: the joint may have answered since
+        age = self.state_subscriber.age_s()
+        fresh = age is not None and age <= STATE_MAX_AGE
+        resting = np.logical_and(fresh, np.abs(dq_state) < BLOCK_REST_SPEED)
         steady['rest_since'][~resting] = np.nan
         steady['rest_since'][resting & np.isnan(steady['rest_since'])] = now
         rested = (now - np.nan_to_num(steady['rest_since'], nan=np.inf)) >= BLOCK_REST_TIME
@@ -899,8 +904,7 @@ class UpperController:
         steady['q_low'] = np.minimum(steady['q_low'], q_state)
         steady['q_high'] = np.maximum(steady['q_high'], q_state)
         moved = np.where(pushed > 0.0, q_state - steady['q_low'], steady['q_high'] - q_state)
-        newly = (~steady['blocked'] & rested & (np.abs(pushed) > BLOCK_BIAS)
-                 & (moved < BLOCK_MOVE_RATIO * np.abs(pushed))
+        newly = (~steady['blocked'] & rested & (np.abs(pushed) - moved > BLOCK_BIAS)
                  & ~self._holds_off_a_clip(q_state, pushed))
         if newly.any():
             joints = np.nonzero(newly)[0]

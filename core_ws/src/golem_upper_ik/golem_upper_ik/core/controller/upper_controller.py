@@ -36,8 +36,8 @@ from golem_upper_ik.core.robot_model import RobotModel
 from golem_upper_ik.core.ros_io import StaleStateError, StateSubscriber
 from golem_upper_ik.profile import RobotProfile
 
-__all__ = ['ACCEL_LIMIT', 'UpperController', 'accel_scale', 'ros_domain_id',
-           'saturated_increment', 'step_bounds', 'stop_step']
+__all__ = ['ACCEL_LIMIT', 'UpperController', 'accel_scale', 'back_calculation',
+           'ros_domain_id', 'saturated_increment', 'step_bounds', 'stop_step']
 
 # The real robots' command bus; the staleness check runs only there, since the sims stamp
 # /lowstate's tick in sim steps, not in ms of the robot's clock
@@ -136,6 +136,18 @@ def saturated_increment(increment, tau_motor, tau_limit):
     saturated = np.abs(tau_motor) >= np.asarray(tau_limit, dtype=np.float64)
     increment[saturated & (np.sign(increment) == np.sign(tau_motor))] = 0.0
     return increment
+
+
+def back_calculation(tau_motor, tau_limit, t_track, dt):
+    """Return the bias change (N*m per joint) that bleeds a saturated motor back to its limit.
+
+    (tau_sat - tau_motor) / t_track * dt, tau_sat being tau_motor clipped to +-tau_limit; 0 on
+    a joint within its limit, or with an infinite t_track (s; no integrator).
+    """
+    tau_motor = np.asarray(tau_motor, dtype=np.float64)
+    tau_limit = np.asarray(tau_limit, dtype=np.float64)
+    excess = np.clip(tau_motor, -tau_limit, tau_limit) - tau_motor
+    return excess / np.asarray(t_track, dtype=np.float64) * dt
 
 
 def stop_step(remaining, change):
@@ -833,6 +845,7 @@ class UpperController:
             # SAFETY: the integral range (limits.integral, within the torque clip): the bias a
             # hold may build, however long it presses on what holds the arm
             'tau_bias_limit': np.asarray(limits['integral_limits'], dtype=np.float64),
+            # s per joint: the back-calculation's tracking time (_tracking_time), set below
             'q_clip_limits': np.asarray(limits['q_clip_limits'], dtype=np.float64),
             # the blocked-joint gate's references: the bias at the hold's start, the lowest and
             # highest measured q since, each joint's robot time at rest since (nan: moving),
@@ -843,6 +856,7 @@ class UpperController:
             'rest_since': np.full(count, np.nan),
             'blocked': np.zeros(count, dtype=bool),
         }
+        self._steady['t_track'] = self._tracking_time()
         self.steady_state_limited_joints = []
 
     def _steady_state_limited_joints(self, q_state, tau_bias_increment, threshold):
@@ -921,6 +935,18 @@ class UpperController:
                 q[joint] = min(max(limit, low[joint]), high[joint])
         return q
 
+    def _tracking_time(self):
+        """Return each joint's back-calculation tracking time (s): sqrt(Ti Td) = sqrt(kd / ki).
+
+        Ti = kp / ki is the integral's time and Td = kd / kp the derivative's, the usual choice
+        between them (Astrom and Hagglund): the bleed is about as fast as the PD answers and
+        faster than the integral winds. A joint without ki (no integral) gets infinity.
+        """
+        ki = np.asarray(self.config['gains']['ki'], dtype=np.float64)
+        kd = np.asarray(self.config['gains']['kd'], dtype=np.float64)
+        with np.errstate(divide='ignore'):
+            return np.where(ki > 0.0, np.sqrt(kd / np.where(ki > 0.0, ki, 1.0)), np.inf)
+
     def _motor_torque(self, q_cmd, q_state, dq_state):
         """Return the torque (N*m per body joint) the motors are asked for: kp e - kd dq + tau_ff.
 
@@ -949,7 +975,8 @@ class UpperController:
         steady_state_limited_joints names the joints, and this returns False. With
         bias_joints set, only those joints' bias integrates, and no joint's grows while its
         motor is saturated the same way (saturated_increment: the PD plus the feed-forward at
-        or past the joint table's effort limit). A joint the hold finds blocked
+        or past the joint table's effort limit), while a saturated motor's bias bleeds back by
+        the excess over its tracking time (back_calculation). A joint the hold finds blocked
         (_blocked_in_hold) stops integrating, and stays as it is, unconverged, not pinned: the
         goal runs to its timeout or its caller's cancel. Each joint's bias is then bounded
         toward its clip limits (_bound_bias), so a joint whose bias stops at the bound short
@@ -975,10 +1002,17 @@ class UpperController:
         # integrates away from that clip again
         frozen = blocked & ~self._holds_off_a_clip(q_state, tau_bias_increment)
         tau_bias_increment[frozen] = 0.0
-        # SAFETY: no integral growth into a saturated motor (saturated_increment)
-        tau_bias_increment = saturated_increment(
-            tau_bias_increment, self._motor_torque(steady['q'], q_state, dq_state),
-            self.profile.tau_max)
+        # SAFETY: no integral growth into a saturated motor (saturated_increment), and the
+        # bias a saturated motor carries bleeds off (back_calculation, the bias joints only)
+        tau_motor = self._motor_torque(steady['q'], q_state, dq_state)
+        tau_bias_increment = saturated_increment(tau_bias_increment, tau_motor,
+                                                 self.profile.tau_max)
+        bleed = back_calculation(tau_motor, self.profile.tau_max, steady['t_track'], self.dt)
+        if self.bias_joints is not None:
+            kept = np.ones(self.robot_model.num_motor, dtype=bool)
+            kept[self.bias_joints] = False
+            bleed[kept] = 0.0
+        tau_bias_increment = tau_bias_increment + bleed
         if not self.steady_state_limited_joints:
             self._tau_bias = np.clip(self._tau_bias + tau_bias_increment,
                                      -steady['tau_bias_limit'], steady['tau_bias_limit'])

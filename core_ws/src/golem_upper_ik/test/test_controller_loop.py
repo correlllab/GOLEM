@@ -986,6 +986,11 @@ def test_hold_bias_toward_a_clip_stops_at_its_bound(ros, models, robot):
     load[elbow] = side * 3.0 * BIAS_PAST_CLIP * kp[elbow]
     load[roll] = 3.0 * BIAS_PAST_CLIP * kp[roll]
     Spring(ros, robot_, controller, [elbow, roll], load, kp)
+    # the robot settles under the load first: a hold started on the move's stale state would
+    # see the motor saturated (kp times the 60 mrad jump) and bleed the bias (back_calculation)
+    controller._apply_joint_position(q)
+    settled = q[elbow] - load[elbow] / kp[elbow]
+    assert wait_for(lambda: abs(controller.robot_model.state['q'][elbow] - settled) < 1e-4, 2.0)
     controller.init_steady_state()
     bound = BIAS_PAST_CLIP * kp[elbow]
     # the command is float32 on the wire: within 1 urad of the clip
@@ -1311,14 +1316,57 @@ def test_a_hold_into_a_saturated_motor_does_not_integrate(ros, models, robot):
     """A joint whose command leads an obstacle by 1.5 times its effort over kp never integrates.
 
     The left shoulder pitch is held where its PD alone asks more than the joint table's effort
-    limit: its bias does not move over the hold (no flag of the blocked gate either), while the
-    free elbow under its load still integrates.
+    limit: its bias does not grow toward it over the hold, while the free elbow under its load
+    still integrates.
     """
     profile = profile_of(robot)
     config = config_of(robot, CONFIGS[robot])
     pitch = profile.body_joints.index('left_shoulder_pitch_joint')
     push = 1.5 * profile.tau_max[pitch] / np.asarray(config['gains']['kp'])[pitch]
     controller, _, _, (pitch, elbow), _, _, start = blocked_hold(ros, models, robot, push=push)
-    assert controller._tau_bias[pitch] == pytest.approx(start[pitch], abs=1e-9)
-    assert not controller._steady['blocked'][pitch]
+    # no growth toward the saturation (the back-calculation may bleed it the other way)
+    assert controller._tau_bias[pitch] <= start[pitch] + 1e-9
     assert abs(controller._tau_bias[elbow] - start[elbow]) > 0.0
+
+
+def test_back_calculation_bleeds_only_the_excess_over_the_limit():
+    """back_calculation returns (clip - tau) / t_track * dt, 0 within the limit or without ki."""
+    from golem_upper_ik.core.controller.upper_controller import back_calculation
+    out = back_calculation([12.0, -15.0, 5.0, 20.0], [10.0, 10.0, 10.0, 10.0],
+                           [0.1, 0.2, 0.1, np.inf], 0.02)
+    np.testing.assert_allclose(out, [-0.4, 0.5, 0.0, 0.0])
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_saturated_hold_bleeds_its_bias(ros, models, robot):
+    """A hold whose carried bias pushes a saturated motor further bleeds that bias back.
+
+    The left shoulder pitch rests against an obstacle with its command 1.3 times its effort over
+    kp past it and a carried bias of 0.8 times its integral range pushing the same way: the
+    motor is asked past its limit, and over the hold the bias falls toward where the asked
+    torque is the limit, at the tracking time's rate (without the back-calculation it would
+    only stop growing).
+    """
+    profile = profile_of(robot)
+    config = config_of(robot, CONFIGS[robot])
+    kp = np.asarray(config['gains']['kp'], dtype=np.float64)
+    pitch = profile.body_joints.index('left_shoulder_pitch_joint')
+    effort = profile.tau_max[pitch]
+    q0 = body_pose(profile, 'prep' if robot == 'h12' else 'home')
+    robot_ = FollowingRobot(ros, profile, q0, '/lowcmd')
+    model = shared_model(ros, models, robot)
+    controller = build(ros, model, config, init=False)
+    assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
+    limit = config['limits']['integral_limits'][pitch]
+    q = controller.low_cmd_handler.q_cmd.astype(np.float64)
+    q[pitch] += 1.3 * effort / kp[pitch]
+    controller._tau_bias[pitch] = 0.8 * limit
+    controller._apply_joint_position(q)
+    Obstacle(ros, robot_, controller, [pitch], [], np.zeros(len(profile.body_joints)), kp)
+    controller.bias_joints = controller.arm_joint_ids(['left'])
+    controller.init_steady_state()
+    start = controller._tau_bias[pitch]
+    for _ in range(60):
+        controller.steady_state_step()
+        time.sleep(controller.dt)
+    assert controller._tau_bias[pitch] < start - 0.5 * limit

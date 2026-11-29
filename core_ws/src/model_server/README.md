@@ -9,7 +9,7 @@ other workspace perception packages; the servers share only this package's
 
 | Executable | Service | Interface | Notes |
 |---|---|---|---|
-| `gemini_server` | `/gemini_query` | `custom_ros_messages/srv/GeminiQuery` | Image/text → Gemini text. Needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`). |
+| `gemini_server` | `/gemini_query` | `custom_ros_messages/srv/GeminiQuery` | Image/text → Gemini text. Further `images`, each after its caption, follow the prompt, so one call compares several frames; `model` picks another Gemini model for one request (its own thinking default). Needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`). |
 | `sam_server` | `/sam_segment` | `custom_ros_messages/srv/SamSegment` | SAM3 promptable segmentation. Loads `weights/sam3.pt`. |
 | `graspgen_server` | `/graspgen` | `custom_ros_messages/srv/GraspGen` | GraspGenX 6-DOF grasp planning. Loads `weights/graspgen/release/{gen,dis}`. |
 | `yolo_server` | pub/sub: `<image_topic>/detections` | `custom_ros_messages/msg/DetectionBundle` | YOLO-World open-vocabulary detection. Subscribes to N `image_topics` (CompressedImage), publishes a DetectionBundle per input topic at `publish_rate_hz` (default 5 Hz). Classes come from the live `queries` param. Loads `weights/yolo_world_battery_best.pt`. |
@@ -60,4 +60,6 @@ colcon test --packages-select model_server --event-handlers console_direct+; col
 `test/test_embedding_server.py` checks `embedding_server`'s request checks, where it
 loads the model from, and that its vectors are float32 unit rows with texts padded to
 the maximum length (SigLIP's training convention), on a stubbed model; it needs no GPU
-or weights. The other servers have no tests.
+or weights. `test/test_gemini_server.py` checks the order in which `gemini_server` sends
+a request's image, prompt, captions and further images, its refusals, and the config of
+a request that names another model; it calls no API. The other servers have no tests.

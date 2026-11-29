@@ -117,7 +117,8 @@ class FrameTaskServer(Node):
         """Read the parameters and the config; start() builds the controller and the topics.
 
         robot_model: a RobotModel of the robot to use instead of building one.
-        init: run the controller's start-up moves.
+        init: run the controller's start-up moves, and start the planner subprocess in the
+            background with them (UpperController's warm_planner).
         """
         super().__init__('frame_task_server', **node_kwargs)
         self.robot = robot_parameter(self)
@@ -148,8 +149,11 @@ class FrameTaskServer(Node):
         /left_grasp_frame_pose appearing tells the robot's other nodes the controller is up.
         The node must be spinning, since the start-up waits on its /lowstate subscription.
         """
+        # with the start-up moves the planner starts in the background, so the first planned
+        # goal does not wait for it
         self.controller = FrameController(self, self.profile, self.config,
-                                          robot_model=self._robot_model, init=self._init)
+                                          robot_model=self._robot_model, init=self._init,
+                                          warm_planner=self._init)
 
         self.frame_names_publisher = self.create_publisher(StringArray, 'frame_names', 10)
         self.frame_targets_publisher = self.create_publisher(PoseArray, 'frame_targets', 10)
@@ -412,7 +416,9 @@ class FrameTaskServer(Node):
         """Pull each targeted grasp frame to its target, directly or along a plan; end the goal.
 
         Only the targeted arms' joints change their torque bias (controller.bias_joints), so
-        the other arm and the torso or waist keep their commands and hold where they are.
+        the other arm and the torso or waist keep their commands and hold where they are; the
+        goal's start (update_ik_solver) still releases the bias the last hold added on any joint
+        it found blocked, the other arm's included.
         The timeout counts robot time from here, planning and the path included. The goal
         succeeds once every target has been within the thresholds for GRASP_SETTLE_S, and
         aborts at the timeout, on a planning or execution failure, or on a hold pinned at a

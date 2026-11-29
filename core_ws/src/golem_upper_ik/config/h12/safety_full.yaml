@@ -79,3 +79,13 @@ limits:
     position_offset: 0.02
     velocity_ratio: 0.10
     torque_ratio: 0.60
+  # N*m: the hold's integral torque bias range, per upper joint (torso, then each arm), within
+  # the clip's torque. In the H1-2 RoboCasa sim reached holds carried at most 2.5 N*m (shoulder
+  # pitch, the fridge handle) and 2.2 (elbow, open floor) on the shoulders and elbows, 1.6 on the
+  # wrists (175 holds, open floor and fridge; grasp holds that reached only by pressing on the
+  # Battery carried up to 6.3), and holds pressed on the Battery wound it to the clip (24 N*m):
+  # twice the most a free or fridge hold needed. The torso keeps its clip. Unmeasured on the real
+  # H1-2
+  integral: [120.0,
+             5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0,
+             5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0]

@@ -180,7 +180,9 @@ then moves only in the start-up step 4.
 - Each goal re-locks the reduced model's frozen joints (the torso or waist, and the legs) at
   their measured angles, so the IK's forward kinematics match the robot, and starts the IK
   from the last command when it is within 0.1 rad of the measured pose on every IK joint;
-  otherwise from the measured pose, dropping the held torque bias.
+  otherwise from the measured pose, dropping the held torque bias. Started from the last
+  command, it first puts each joint the last hold found blocked (below) back at the torque bias
+  that hold began with.
 - The IK, the planner's bounds and the path checks keep every IK joint within the clip range,
   `limits.clip.position_offset` inside the joint table (and within the URDF's limits): the
   controller narrows its robot model's position limits to it (`RobotModel.set_position_limits`)
@@ -213,6 +215,33 @@ then moves only in the start-up step 4.
   than the bound runs to its timeout, or to the caller's cancel, such as `golem_skills`'
   stable-stop (it ends a move whose feedback stops changing). In the H1-2 sim's grasps, 21 of
   83 holds pinned at a limit had needed more bias than the bound to get there.
+- **A blocked joint stops integrating.** A hold integrates each joint's torque bias to close
+  its error; a joint the world holds back (the hand pressing on a table) does not answer it.
+  Once a hold has changed a joint's bias by more than kp times `BLOCK_BIAS` (10 mrad), the
+  joint has moved less than `BLOCK_MOVE_RATIO` (half) of that along it from the farthest it got
+  the other way, and it has rested under `BLOCK_REST_SPEED` (0.05 rad/s) for `BLOCK_REST_TIME`
+  (0.1 s of robot time), its bias stops integrating for the rest of the hold (logged: `The hold
+  is blocked on ...`), unless that bias holds it off a clip limit it is within
+  `BLOCK_CLIP_BAND` (20 mrad) of or past, which neither blocks nor is released; the other joints integrate on, the pinned report is as before, and the
+  hold, neither converged nor pinned, runs to its timeout or its caller's cancel. The next goal
+  starts the joint at the bias the hold began with (`Releasing the torque bias a blocked hold
+  added on ...`), before it takes the reference a cancel's stop uses. A free joint moves about
+  its bias change over kp, so a hold in free air is not blocked. From the moment the gate
+  flags a joint to the end of the next goal, no command (a move, a stop, the hold) leads it
+  further than `BLOCK_LEAD` (10 mrad) past its anchor, the position it had when the gate
+  flagged it, in the direction its hold pushed it: the hold's command is cut there at once,
+  and a later goal whose target lies inside what holds the joint commands it no further than
+  that (kp times that at the anchor; a joint pushed back from its anchor is pressed by kp
+  times its distance from the anchor plus that). A flagged joint left under a steady load
+  against its push rests at that limit less the load over kp rather than following its sag.
+  A command away from it is not cut, and a goal that starts from the measured state ends the
+  limit; a hold that flags the joint again the same way keeps its anchor
+  (`core/controller/upper_controller.py` has the figures). The cut command is not checked
+  for self-collision: the IK's barrier and the planner's waypoint check judge the command
+  before the cut. In the H1-2 RoboCasa sim (forced contact corrections, the estop replay,
+  open floor and a payload stand-in) no command brought an elbow or wrist sphere closer than
+  56 mm to another sphere, and none closer than 96 mm while a joint was lead-limited (the
+  barrier keeps `d_min`, 20 mm); unmeasured on the G1 and the real robots.
 - **The acceleration limit.** Every IK-stepped command (the start-up moves and direct goals)
   changes each IK joint's velocity by at most `ACCEL_LIMIT` (5 rad/s² of robot time,
   `core/controller/upper_controller.py`), from rest at its start to rest in the hold. Each
@@ -279,7 +308,9 @@ then moves only in the start-up step 4.
   (`gains.ki`) and its fading over a move act on them alone, so the arm without a target and
   the torso or waist keep their commands, torque bias included, and stay where they are (both
   robots' holds integrate on the arms, and an arm sagging below its command would otherwise
-  be lifted onto it, about 11 mm in the H1-2 sim). Its `timeout` (0: `controller.timeout`) counts
+  be lifted onto it, about 11 mm in the H1-2 sim), except that the goal's start releases the
+  bias the last hold added on any joint it found blocked, the other arm's included (above).
+  Its `timeout` (0: `controller.timeout`) counts
   robot time from its start, planning and the path included. It succeeds once every target has
   stayed within `threshold_linear` and `threshold_angular` for `GRASP_SETTLE_S` (0.2 s of robot
   time); the hold step's own convergence ends nothing. Both robots' configs set the thresholds
@@ -287,8 +318,9 @@ then moves only in the start-up step 4.
   planned goal holds the IK solve's solution, which stops within 1 mm and 10 mrad. It aborts at the timeout, on a planning
   or execution failure, on a hold pinned at a joint limit and on a stale `/lowstate`. A cancel,
   or the timeout, during a planned path stops it before its next waypoint; the IK solve and the
-  planning before the path are not cut short (the planner's first request also builds its
-  robot model, seconds). Every end sets the
+  planning before the path are not cut short (a planner subprocess that has not started yet
+  builds its robot model first, 0.4 s in the ros container: the node starts it in the
+  background with its start-up moves, `UpperController`'s `warm_planner`). Every end sets the
   result's `outcome`: `REACHED` (succeeded), `NOT_REACHED` (aborted: the timeout, before the IK
   converged, during the path or in the hold, or a hold pinned at a joint limit), `CANCELED`, or
   `FAILED` (aborted for anything else: a bad target, TF, planning or execution, a stale

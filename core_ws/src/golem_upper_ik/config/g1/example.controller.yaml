@@ -145,3 +145,7 @@ limits:
     # |tau| at most this times the robot's torque limit; it also bounds the hold's
     # integral torque
     torque_ratio: 0.25
+  # N*m, each >= 0: the hold's integral torque bias range, a number or a list as clip's keys
+  # take (every body joint, or the upper body); the bias a hold integrates stays within it
+  # and within the clip's torque. Absent, the clip's torque alone bounds it
+  integral: 3.0

@@ -130,6 +130,8 @@ def test_defaults(robot, tmp_path):
     np.testing.assert_array_equal(limits['q_clip_limits'][:, 1], profile.q_high - 0.001)
     np.testing.assert_array_equal(limits['dq_clip_limits'], profile.dq_max * 0.10)
     np.testing.assert_array_equal(limits['tau_clip_limits'], profile.tau_max * 0.25)
+    # without limits.integral the torque clip alone bounds the hold's integral
+    np.testing.assert_array_equal(limits['integral_limits'], limits['tau_clip_limits'])
 
     # scalar gains on the upper slots, 0 on the legs
     kp = config['gains']['kp']
@@ -454,3 +456,27 @@ def test_h12_arms_move_no_faster_than_before_the_acceleration_limit(name):
 def test_g1_sim_arms_move_no_faster_than_the_h12s(name):
     """Every G1 sim controller config caps the IK joints at the H1-2's 0.83 rad/s (dq_lim)."""
     assert load('g1', name)['controller']['dq_lim'] <= 0.83
+
+
+@pytest.mark.parametrize('robot, name', [('h12', 'safety_split'), ('h12', 'safety_full'),
+                                         ('g1', 'sim_split'), ('g1', 'g1_split')])
+def test_the_integral_range_is_set_within_the_torque_clip(robot, name):
+    """Each real config bounds the hold's integral below the torque clip on every arm joint."""
+    from golem_upper_ik.profile import load_profile
+    limits = load(robot, name)['limits']
+    profile = load_profile(robot)
+    arms = [profile.body_joints.index(j) for j in profile.enabled_joints]
+    assert np.all(limits['integral_limits'] <= limits['tau_clip_limits'])
+    assert np.all(limits['integral_limits'][arms] < limits['tau_clip_limits'][arms])
+    assert np.all(limits['integral_limits'][arms] > 0.0)
+
+
+def test_a_negative_integral_range_is_refused(tmp_path):
+    """limits.integral below 0 is refused, naming the key."""
+    raw = yaml.safe_load((SOURCE_CONFIG / 'h12' / 'safety_split.yaml').read_text())
+    raw['limits']['integral'] = -1.0
+    path = tmp_path / 'h12' / 'bad.yaml'
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match='limits.integral'):
+        load('h12', path)

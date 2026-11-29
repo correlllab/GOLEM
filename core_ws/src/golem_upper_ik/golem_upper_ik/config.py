@@ -93,7 +93,7 @@ SECTION_KEYS = {
     'planner': PLANNER_KEYS,
     'frequency': frozenset(FREQUENCY_DEFAULTS),
     'gains': frozenset(('kp', 'kd', 'ki')),
-    'limits': frozenset(('clip',)),
+    'limits': frozenset(('clip', 'integral')),
 }
 
 
@@ -241,8 +241,9 @@ def _gains(where: _Where, gains: dict, profile: RobotProfile) -> dict:
 def _clip_limits(where: _Where, limits: dict, profile: RobotProfile) -> dict:
     """Return the per-slot clip limits limits.clip gives over the profile's joint limits.
 
-    q_clip_limits is (slots, 2) [low, high] in rad; dq_clip_limits (rad/s) and
-    tau_clip_limits (N*m) are per-slot magnitudes.
+    q_clip_limits is (slots, 2) [low, high] in rad; dq_clip_limits (rad/s),
+    tau_clip_limits (N*m) and integral_limits (N*m, limits.integral within the torque clip)
+    are per-slot magnitudes.
     """
     policy = limits.get('clip', {})
     if not isinstance(policy, dict):
@@ -268,10 +269,23 @@ def _clip_limits(where: _Where, limits: dict, profile: RobotProfile) -> dict:
                 'limits.clip.position_offset',
                 f'too large for joint {slot} ({profile.body_joints[slot]}): it leaves '
                 f'[{low}, {high}]')
+    tau_limits = profile.tau_max * values['torque_ratio']
+    # N*m per slot: the hold's integral torque bias range, within the torque clip; absent,
+    # the torque clip alone bounds it
+    integral = limits.get('integral')
+    integral_limits = tau_limits.copy()
+    if integral is not None:
+        given = _joint_values(where, 'limits.integral', integral, profile)
+        if np.any(given < 0.0):
+            slot = int(np.argmax(given < 0.0))
+            raise where.error('limits.integral', f'must be 0 or positive, not {given[slot]} '
+                                                 f'(joint {profile.body_joints[slot]})')
+        integral_limits = np.minimum(given, tau_limits)
     return {
         'q_clip_limits': q_limits,
         'dq_clip_limits': profile.dq_max * values['velocity_ratio'],
-        'tau_clip_limits': profile.tau_max * values['torque_ratio'],
+        'tau_clip_limits': tau_limits,
+        'integral_limits': integral_limits,
     }
 
 

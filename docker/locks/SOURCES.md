@@ -74,16 +74,17 @@ Each `*-amd64.txt` is the common Python constraint set. Numbered files include
 that set and declare intentional per-install transitions (NumPy, Hugging Face,
 MuJoCo, and build tools).
 
-The G1 stack's Python dependency is the ROS image's last install step,
-before its final setuptools/wheel/numpy clamp (which reuses
-`ros-amd64-06.txt`), and MuJoCo 3.17.0 the last step of the RoboCasa image:
+The G1 stack's and the object memory's Python dependencies are the ROS image's
+last two install steps, before its final setuptools/wheel/numpy clamp (which
+reuses `ros-amd64-06.txt`), and MuJoCo 3.17.0 the last step of the RoboCasa image:
 
 | Step file | Image | Direct pins | Other pins added to the common set |
 | --- | --- | --- | --- |
 | `ros-amd64-11.txt` | golem_ros | `onnxruntime==1.23.2` | `coloredlogs==15.0.1`, `flatbuffers==25.12.19`, `humanfriendly==10.0` |
+| `ros-amd64-12.txt` | golem_ros | `faiss-cpu==1.14.3`, `sentencepiece==0.2.1` | none (installed `--no-deps`; faiss-cpu's numpy and packaging are already locked) |
 | `robocasa-amd64-05.txt` | golem_sim_robocasa | `mujoco==3.17.0` | `websockets==16.1.1` |
 
-Neither step moves an already-locked package (NumPy, protobuf, sympy, ...).
+None of these steps moves an already-locked package (NumPy, protobuf, sympy, ...).
 
 The ROS locks keep NumPy 1.26 for apt's scipy and pinocchio, which fixes the
 kinematics closure at Pinocchio 2.7 / Boost 1.83 / eigenpy 3.5.1 / hpp-fcl

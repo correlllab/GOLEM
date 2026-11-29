@@ -365,6 +365,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-serial 
     && python3 -c "import serial; serial.serial_for_url('loop://')"
 
 # -----------------------------------------------------------------------------
+# The object memory's additions. faiss-cpu 1.14.3: golem_object_memory's frame
+# index, an exact inner-product IndexFlatIP over SigLIP embeddings.
+# sentencepiece 0.2.1: the tokenizer of SigLIP, which model_server's
+# embedding_server runs on step 4's transformers 4.47.1. --no-deps keeps step
+# 6's numpy 1.26: faiss-cpu declares numpy>=1.25 and runs on it.
+# -----------------------------------------------------------------------------
+RUN pip install -c /opt/golem-locks/ros-amd64-12.txt --no-cache-dir --no-deps \
+        "faiss-cpu==1.14.3" "sentencepiece==0.2.1" \
+    && python3 -c "import faiss, numpy, sentencepiece; faiss.IndexFlatIP(4); assert numpy.__version__.startswith('1.'), numpy.__version__"
+
+# -----------------------------------------------------------------------------
 # Clamp setuptools, wheel and numpy again, for the reasons of step 6: the
 # GraspGenX dependency step (ros-amd64-08) installs setuptools 84 and its
 # distutils-precedence.pth, which break colcon's ament_python builds. Last, so

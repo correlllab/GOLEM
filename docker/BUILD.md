@@ -123,7 +123,10 @@ above. In order:
    `huggingface-hub`) and `viser` install without moving anything installed.
 9. **The RealSense driver, OctoMap and the G1's additions**, the G1's through
    lock step `ros-amd64-11.txt`.
-10. **The clamp again**, last: the GraspGenX dependency step moves setuptools.
+10. **The object memory's additions** (lock step `ros-amd64-12.txt`): FAISS for
+   `golem_object_memory`'s frame index and sentencepiece for SigLIP's tokenizer
+   in `model_server`'s `embedding_server`. The Mac image leaves them out.
+11. **The clamp again**, last: the GraspGenX dependency step moves setuptools.
 
 Each step's comment in the Dockerfile names its packages and why each is there.
 

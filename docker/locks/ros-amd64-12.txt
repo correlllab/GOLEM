@@ -1,0 +1,6 @@
+# Constraints for RosDockerfile: faiss-cpu, golem_object_memory's frame index,
+# and sentencepiece, the tokenizer of the SigLIP model model_server's
+# embedding_server runs.
+-c ros-amd64.txt
+faiss-cpu==1.14.3
+sentencepiece==0.2.1

@@ -60,6 +60,33 @@ COMMAND_SEED_MAX_GAP = 0.1
 # unreachable target), and the gravity model's error, at most 4.2 mrad over kp (1.0 N*m on a
 # shoulder pitch where the bias is 0). Unmeasured on the real robots
 BIAS_PAST_CLIP = 0.005
+# The hold's blocked-joint gate (_blocked_in_hold). A hold integrates each joint's torque bias to
+# close its error; a joint the world holds back (the hand pressing on a table) does not answer
+# it, so its bias would wind on to the torque clip, pressing harder all the while, and carry into
+# the next goal. A joint is blocked once its hold has changed its bias by more than kp times
+# BLOCK_BIAS (rad), it has moved less than BLOCK_MOVE_RATIO of that from the farthest it got the
+# other way (a free joint moves about the change over kp), and it has rested under
+# BLOCK_REST_SPEED (rad/s) for BLOCK_REST_TIME (s of robot time): its bias stops integrating for
+# the rest of the hold, and the next goal starts it at the bias the hold began with
+# (update_ik_solver). Replayed over recorded H1-2 RoboCasa holds, it trips in the holds against
+# the Battery's top 0.07 to 0.2 s in, at 10 to 14 mrad (those holds wound on to 30 to 97 mrad,
+# 24 N*m on the shoulders), and in none of 165 free-air and fridge holds (their bias moved up to
+# 15.6 mrad, the joints with it); no hold blocked in the sim's open-floor moves on either robot.
+# SAFETY: it bounds the integral only. A command placed into an obstacle still presses by kp
+# times its distance: replaying a grasp's contact corrections, whose targets walked 0.1 m into
+# the battery, latched golem_safety's estop on the left shoulder yaw with the gate as without it.
+# Unmeasured on the real robots, where joint friction near kp * BLOCK_BIAS (0.6 N*m on the G1's
+# arms) could read as blocked
+BLOCK_BIAS = 0.01
+BLOCK_MOVE_RATIO = 0.5
+BLOCK_REST_SPEED = 0.05
+BLOCK_REST_TIME = 0.1
+# rad: SAFETY: a joint within this of a clip limit, or past it, whose hold pushes it away from
+# that limit is never blocked or released: that bias holds it off golem_safety's estop range
+# against whatever pushes it there (in the same sim the left shoulder yaw, pressed toward its
+# clip by the hand's contact, rested 5 to 35 mrad past its command on that bias). The H1-2's
+# and the G1 real arm's clip margin
+BLOCK_CLIP_BAND = 0.02
 # s: the time constant over which the steady-state torque bias fades once a move commands
 # positions. Carrying it over keeps the arm from sagging at the start of a move; fading it
 # hands the load back to gravity compensation as the arm leaves the pose the bias was
@@ -230,6 +257,9 @@ class UpperController:
         # N*m/rad and rad per body joint, for _bound_bias
         self._kp = np.asarray(config['gains']['kp'], dtype=np.float64)
         self._q_clip_limits = np.asarray(config['limits']['q_clip_limits'], dtype=np.float64)
+        # body joint id -> the torque bias (N*m) it had when a hold that blocked it began; the
+        # next goal puts it back (update_ik_solver)
+        self._blocked_release = {}
         # body joint ids whose torque bias the current goal changes, or None for every joint:
         # the hold integrates the bias and a move fades it on these alone, so every other
         # joint keeps its command, bias included, and stays where it is
@@ -529,9 +559,35 @@ class UpperController:
         q_seed, from_command = self._command_seed()
         if not from_command:
             self._tau_bias[:] = 0.0
+        else:
+            self._release_blocked_bias()
+        self._blocked_release = {}
         self.ik_solver.update_configurations(q_seed)
         # the goal's first step starts from rest: the last command has held since it was sent
         self._last_step[:] = 0.0
+
+    def _release_blocked_bias(self):
+        """Put each joint a hold found blocked back at the torque bias it had when that hold began.
+
+        A joint whose added bias now holds it off a clip limit it is near keeps it.
+
+        SAFETY: the bias the blocked hold added pressed on whatever held the joint; carried into
+        the next goal it would push on, then let go all at once as the move freed the arm.
+        """
+        if not self._blocked_release:
+            return
+        q = np.asarray(self.robot_model.state['q'], dtype=np.float64)
+        start = np.array(self._tau_bias)
+        for joint, bias in self._blocked_release.items():
+            start[joint] = bias
+        # SAFETY: a bias holding a joint off a clip it is near now stays
+        keep = self._holds_off_a_clip(q, self._tau_bias - start)
+        ids = sorted(joint for joint in self._blocked_release if not keep[joint])
+        if not ids:
+            return
+        self._tau_bias[ids] = [self._blocked_release[joint] for joint in ids]
+        self._logger.info('Releasing the torque bias a blocked hold added on '
+                          + ', '.join(self.profile.body_joints[joint] for joint in ids))
 
     def _command_seed(self):
         """Return (q, from_command): the body configuration a new move starts from.
@@ -735,12 +791,21 @@ class UpperController:
         a hold is continuous.
         """
         limits = self.config['limits']
+        count = self.robot_model.num_motor
         self._steady = {
             'q': self.low_cmd_handler.q_cmd.astype(np.float64),
-            'dq': np.zeros(self.robot_model.num_motor),
+            'dq': np.zeros(count),
             'ki': np.asarray(self.config['gains']['ki'], dtype=np.float64),
             'tau_bias_limit': np.asarray(limits['tau_clip_limits'], dtype=np.float64),
             'q_clip_limits': np.asarray(limits['q_clip_limits'], dtype=np.float64),
+            # the blocked-joint gate's references: the bias at the hold's start, the lowest and
+            # highest measured q since, each joint's robot time at rest since (nan: moving),
+            # and the joints blocked
+            'bias_start': self._tau_bias.copy(),
+            'q_low': np.asarray(self.robot_model.state['q'], dtype=np.float64).copy(),
+            'q_high': np.asarray(self.robot_model.state['q'], dtype=np.float64).copy(),
+            'rest_since': np.full(count, np.nan),
+            'blocked': np.zeros(count, dtype=bool),
         }
         self.steady_state_limited_joints = []
 
@@ -759,13 +824,63 @@ class UpperController:
                 limited.append((self.profile.body_joints[i], float(q_state[i]), float(low)))
         return limited
 
+    def _blocked_in_hold(self, q_state, dq_state):
+        """Return the joints the hold finds blocked, newly blocked ones included (bool per joint).
+
+        A joint is never blocked while its bias change holds it off a clip limit it is within
+        BLOCK_CLIP_BAND of (_holds_off_a_clip). Otherwise it is blocked once the hold's bias
+        change on it, over kp, exceeds BLOCK_BIAS while
+        it has moved less than BLOCK_MOVE_RATIO of that change along it from the farthest it got
+        the other way since the hold began (so a joint still settling at the hold's start
+        counts from where it settled), and
+        it has rested (|dq| < BLOCK_REST_SPEED) for BLOCK_REST_TIME of robot time. It stays
+        blocked until the hold ends; each newly blocked joint's starting bias is kept for the
+        next goal's release (_release_blocked_bias).
+        """
+        steady = self._steady
+        now = self.clock.now()
+        resting = np.abs(dq_state) < BLOCK_REST_SPEED
+        steady['rest_since'][~resting] = np.nan
+        steady['rest_since'][resting & np.isnan(steady['rest_since'])] = now
+        rested = (now - np.nan_to_num(steady['rest_since'], nan=np.inf)) >= BLOCK_REST_TIME
+        kp = np.where(self._kp > 0.0, self._kp, np.inf)
+        pushed = (self._tau_bias - steady['bias_start']) / kp
+        steady['q_low'] = np.minimum(steady['q_low'], q_state)
+        steady['q_high'] = np.maximum(steady['q_high'], q_state)
+        moved = np.where(pushed > 0.0, q_state - steady['q_low'], steady['q_high'] - q_state)
+        newly = (~steady['blocked'] & rested & (np.abs(pushed) > BLOCK_BIAS)
+                 & (moved < BLOCK_MOVE_RATIO * np.abs(pushed))
+                 & ~self._holds_off_a_clip(q_state, pushed))
+        if newly.any():
+            joints = np.nonzero(newly)[0]
+            for joint in joints:
+                self._blocked_release[int(joint)] = float(steady['bias_start'][joint])
+            steady['blocked'] |= newly
+            self._logger.info('The hold is blocked on ' + ', '.join(
+                f'{self.profile.body_joints[joint]} (bias {pushed[joint] * 1e3:+.1f} mrad over '
+                f'kp, moved {moved[joint] * 1e3:+.1f} mrad)' for joint in joints)
+                + '; their bias stops integrating')
+        return steady['blocked']
+
+    def _holds_off_a_clip(self, q, push):
+        """Return, per joint, whether a bias change push holds q (rad) off a clip limit.
+
+        True where q is within BLOCK_CLIP_BAND of, or past, the clip limit push points away
+        from; only push's sign counts (N*m or rad).
+        """
+        low, high = self._q_clip_limits[:, 0], self._q_clip_limits[:, 1]
+        return (((push > 0.0) & (q - low < BLOCK_CLIP_BAND))
+                | ((push < 0.0) & (high - q < BLOCK_CLIP_BAND)))
+
     def steady_state_step(self, threshold=1e-3):
         """Command one integral-control tick of the hold; return whether it has converged.
 
         Converged: every upper joint within threshold (rad) of its held command. A hold pinned
         against a joint position limit cannot converge: the integral term is frozen,
         steady_state_limited_joints names the joints, and this returns False. With
-        bias_joints set, only those joints' bias integrates. Each joint's bias is then bounded
+        bias_joints set, only those joints' bias integrates. A joint the hold finds blocked
+        (_blocked_in_hold) stops integrating, and stays as it is, unconverged, not pinned: the
+        goal runs to its timeout or its caller's cancel. Each joint's bias is then bounded
         toward its clip limits (_bound_bias), so a joint whose bias stops at the bound short
         of its clip holds there, unconverged and not pinned: the goal runs to its timeout or
         its caller's cancel (golem_skills' stable-stop).
@@ -782,6 +897,13 @@ class UpperController:
             tau_bias_increment[kept] = 0.0
         self.steady_state_limited_joints = self._steady_state_limited_joints(
             q_state, tau_bias_increment, threshold)
+        # the pinned test above sees the increment before the blocked joints' is dropped
+        dq_state = np.asarray(self.robot_model.state['dq'], dtype=np.float64)
+        blocked = self._blocked_in_hold(q_state, dq_state)
+        # SAFETY: a blocked joint pushed into the band of a clip it was not near when it blocked
+        # integrates away from that clip again
+        frozen = blocked & ~self._holds_off_a_clip(q_state, tau_bias_increment)
+        tau_bias_increment[frozen] = 0.0
         if not self.steady_state_limited_joints:
             self._tau_bias = np.clip(self._tau_bias + tau_bias_increment,
                                      -steady['tau_bias_limit'], steady['tau_bias_limit'])

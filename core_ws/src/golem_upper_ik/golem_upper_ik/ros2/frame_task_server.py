@@ -416,7 +416,9 @@ class FrameTaskServer(Node):
         """Pull each targeted grasp frame to its target, directly or along a plan; end the goal.
 
         Only the targeted arms' joints change their torque bias (controller.bias_joints), so
-        the other arm and the torso or waist keep their commands and hold where they are.
+        the other arm and the torso or waist keep their commands and hold where they are; the
+        goal's start (update_ik_solver) still releases the bias the last hold added on any joint
+        it found blocked, the other arm's included.
         The timeout counts robot time from here, planning and the path included. The goal
         succeeds once every target has been within the thresholds for GRASP_SETTLE_S, and
         aborts at the timeout, on a planning or execution failure, or on a hold pinned at a

@@ -81,6 +81,15 @@ BLOCK_BIAS = 0.01
 BLOCK_MOVE_RATIO = 0.5
 BLOCK_REST_SPEED = 0.05
 BLOCK_REST_TIME = 0.1
+# rad: SAFETY: how far a command may lead a joint the gate found blocked, in the direction its
+# hold pushed it (kp times this is the press the command adds). From the hold the gate flags it
+# in to the end of the next goal, every command that would press it further (a move, a stop,
+# the hold) is cut to its measured position plus this, so no caller presses a blocked arm
+# harder by marching its target into what holds it; a command away from it is not touched,
+# and a goal that starts from the measured state ends it. The holds that blocked in the H1-2
+# RoboCasa sim led by 20 to 60 mrad (a free-air hold's lead, its move's lag, reached 77 mrad,
+# but the gate never flagged one). Unmeasured on the real robots
+BLOCK_LEAD = 0.01
 # rad: SAFETY: a joint within this of a clip limit, or past it, whose hold pushes it away from
 # that limit is never blocked or released: that bias holds it off golem_safety's estop range
 # against whatever pushes it there (in the same sim the left shoulder yaw, pressed toward its
@@ -260,6 +269,11 @@ class UpperController:
         # body joint id -> the torque bias (N*m) it had when a hold that blocked it began; the
         # next goal puts it back (update_ik_solver)
         self._blocked_release = {}
+        # body joint id -> the sign (+1, -1) its blocked hold pushed it: a command may lead it
+        # that way by BLOCK_LEAD at most (_lead_limited). _lead_next holds the joints flagged in
+        # the current goal, which the next goal keeps
+        self._lead = {}
+        self._lead_next = {}
         # body joint ids whose torque bias the current goal changes, or None for every joint:
         # the hold integrates the bias and a move fades it on these alone, so every other
         # joint keeps its command, bias included, and stays where it is
@@ -511,7 +525,8 @@ class UpperController:
         torque bias that has faded since (its change over kp); without one the offset is 0.
         The arm then stops within its braking distance. The other joints keep their last
         command; the torque is the gravity torque at the measured pose plus the bias, bounded
-        for the stop's command (_bound_bias), as on every command. StaleStateError, the last
+        for the stop's command (_bound_bias), as on every command; a lead-limited joint's
+        command is cut as every command is (_lead_limited). StaleStateError, the last
         command standing, when /lowstate is stale.
         """
         self.check_state_fresh()
@@ -525,6 +540,7 @@ class UpperController:
             offset = offset_then + faded
         q = self.low_cmd_handler.q_cmd.astype(np.float64)
         q[joint_ids] = measured[joint_ids] + offset
+        q = self._lead_limited(q, measured)
         self._bound_bias(q)
         tau = self.robot_model.dynamics.get_gravity_compensation(measured) + self._tau_bias
         self._command(q, np.zeros(self.robot_model.num_motor), tau)
@@ -559,9 +575,12 @@ class UpperController:
         q_seed, from_command = self._command_seed()
         if not from_command:
             self._tau_bias[:] = 0.0
+            self._lead_next = {}
         else:
             self._release_blocked_bias()
         self._blocked_release = {}
+        # the joints the last goal found blocked stay lead-limited through this one
+        self._lead, self._lead_next = self._lead_next, {}
         self.ik_solver.update_configurations(q_seed)
         # the goal's first step starts from rest: the last command has held since it was sent
         self._last_step[:] = 0.0
@@ -855,12 +874,35 @@ class UpperController:
             joints = np.nonzero(newly)[0]
             for joint in joints:
                 self._blocked_release[int(joint)] = float(steady['bias_start'][joint])
+                sign = 1.0 if pushed[joint] > 0.0 else -1.0
+                self._lead[int(joint)] = self._lead_next[int(joint)] = sign
+            # SAFETY: the hold presses no further than BLOCK_LEAD past where the joint is held
+            steady['q'] = self._lead_limited(steady['q'], q_state)
             steady['blocked'] |= newly
             self._logger.info('The hold is blocked on ' + ', '.join(
                 f'{self.profile.body_joints[joint]} (bias {pushed[joint] * 1e3:+.1f} mrad over '
                 f'kp, moved {moved[joint] * 1e3:+.1f} mrad)' for joint in joints)
                 + '; their bias stops integrating')
         return steady['blocked']
+
+    def _lead_limited(self, q, measured=None):
+        """Return body command q with each lead-limited joint cut to BLOCK_LEAD past measured.
+
+        Only the direction its blocked hold pushed it is cut, and the result stays inside the
+        clip range. measured (rad, per body joint) defaults to the robot model's state.
+        """
+        if not self._lead:
+            return q
+        q = np.array(q, dtype=np.float64)
+        if measured is None:
+            measured = self.robot_model.state['q']
+        measured = np.asarray(measured, dtype=np.float64)
+        low, high = self._q_clip_limits[:, 0], self._q_clip_limits[:, 1]
+        for joint, sign in self._lead.items():
+            limit = measured[joint] + sign * BLOCK_LEAD
+            if sign * (q[joint] - limit) > 0.0:
+                q[joint] = min(max(limit, low[joint]), high[joint])
+        return q
 
     def _holds_off_a_clip(self, q, push):
         """Return, per joint, whether a bias change push holds q (rad) off a clip limit.
@@ -985,9 +1027,10 @@ class UpperController:
     def _apply_joint_position(self, q):
         """Command q with dq 0 and the gravity torque plus the bias, which fades by one step.
 
-        The bias is bounded for q first (_bound_bias). Only the bias_joints' bias fades, when
-        the goal names them.
+        q is first lead-limited (_lead_limited), then the bias bounded for it (_bound_bias).
+        Only the bias_joints' bias fades, when the goal names them.
         """
+        q = self._lead_limited(q)
         self._bound_bias(q)
         tau = self.robot_model.dynamics.get_gravity_compensation(self.robot_model.state['q'])
         tau = tau + self._tau_bias

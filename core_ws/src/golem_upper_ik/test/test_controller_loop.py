@@ -1170,8 +1170,9 @@ def test_a_stop_after_a_released_blocked_hold_stays_at_the_held_command(ros, mod
 
     The release comes before the goal takes its stop reference (stop_joints), so the stop
     adds no released bias over kp to the joint's resting offset: the shoulder pitch's stop
-    command is the obstacle's position plus the 20 mrad it rested off its command.
+    command is where its hold left it, the obstacle's position plus BLOCK_LEAD.
     """
+    from golem_upper_ik.core.controller.upper_controller import BLOCK_LEAD
     controller, robot_, obstacle, (pitch, _), _, _, _ = blocked_hold(ros, models, robot)
     held = controller.low_cmd_handler.q_cmd.astype(np.float64)[pitch]
     joints = controller.arm_joint_ids(['left'])
@@ -1181,7 +1182,7 @@ def test_a_stop_after_a_released_blocked_hold_stays_at_the_held_command(ros, mod
     command = controller.low_cmd_handler.q_cmd.astype(np.float64)[pitch]
     # float32 on the wire
     assert command == pytest.approx(held, abs=1e-5)
-    assert command == pytest.approx(obstacle.q_blocked[0] + 0.02, abs=1e-5)
+    assert command == pytest.approx(obstacle.q_blocked[0] + BLOCK_LEAD, abs=1e-5)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -1225,3 +1226,38 @@ def test_a_bias_holding_a_joint_off_its_clip_is_never_blocked_or_released(ros, m
     bias = controller._tau_bias[elbow]
     controller.update_ik_solver()
     assert controller._tau_bias[elbow] == pytest.approx(bias, abs=1e-9)
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_blocked_joint_is_pressed_no_further_than_block_lead(ros, models, robot):
+    """A command leads a blocked joint by BLOCK_LEAD at most, through the next goal, only inward.
+
+    The hold that blocks the left shoulder pitch, its command 20 mrad past the obstacle, cuts
+    the command to BLOCK_LEAD past it; the next goal's commands that would press further are
+    cut there too, while one away from the obstacle goes through; the goal after, with no new
+    block, commands as asked. The free elbow is never cut.
+    """
+    from golem_upper_ik.core.controller.upper_controller import BLOCK_LEAD
+    controller, _, obstacle, (pitch, elbow), _, _, _ = blocked_hold(ros, models, robot)
+    wall = obstacle.q_blocked[0]
+    q_cmd = controller.low_cmd_handler.q_cmd.astype(np.float64)
+    assert q_cmd[pitch] == pytest.approx(wall + BLOCK_LEAD, abs=1e-5)
+
+    def commanded(pitch_q, elbow_shift=0.0):
+        """Command the hold's pose with the pitch at pitch_q; return the pitch and elbow sent."""
+        q = controller.low_cmd_handler.q_cmd.astype(np.float64)
+        q[pitch] = pitch_q
+        q[elbow] += elbow_shift
+        controller._apply_joint_position(q)
+        sent = controller.low_cmd_handler.q_cmd.astype(np.float64)
+        return sent[pitch], sent[elbow], q[elbow]
+
+    controller.update_ik_solver()
+    sent, elbow_sent, elbow_asked = commanded(wall + 0.05, 0.03)
+    assert sent == pytest.approx(wall + BLOCK_LEAD, abs=1e-5)
+    assert elbow_sent == pytest.approx(elbow_asked, abs=1e-5)
+    sent, _, _ = commanded(wall - 0.05)
+    assert sent == pytest.approx(wall - 0.05, abs=1e-5)
+    controller.update_ik_solver()
+    sent, _, _ = commanded(wall + 0.05)
+    assert sent == pytest.approx(wall + 0.05, abs=1e-5)

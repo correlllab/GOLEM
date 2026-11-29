@@ -226,9 +226,13 @@ then moves only in the start-up step 4.
   hold, neither converged nor pinned, runs to its timeout or its caller's cancel. The next goal
   starts the joint at the bias the hold began with (`Releasing the torque bias a blocked hold
   added on ...`), before it takes the reference a cancel's stop uses. A free joint moves about
-  its bias change over kp, so a hold in free air is not blocked. The gate bounds the integral
-  only: a goal whose target lies inside an obstacle still presses by kp times the command's
-  distance into it (`core/controller/upper_controller.py` has the figures).
+  its bias change over kp, so a hold in free air is not blocked. From the moment the gate
+  flags a joint to the end of the next goal, no command (a move, a stop, the hold) leads it
+  further than `BLOCK_LEAD` (10 mrad) past its measured position in the direction its hold
+  pushed it: the hold's command is cut there at once, and a later goal whose target lies
+  inside what holds the joint presses it by at most kp times that. A command away from it is
+  not cut, and a goal that starts from the measured state ends the limit
+  (`core/controller/upper_controller.py` has the figures).
 - **The acceleration limit.** Every IK-stepped command (the start-up moves and direct goals)
   changes each IK joint's velocity by at most `ACCEL_LIMIT` (5 rad/s² of robot time,
   `core/controller/upper_controller.py`), from rest at its start to rest in the hold. Each

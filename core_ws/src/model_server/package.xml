@@ -3,7 +3,7 @@
 <package format="3">
   <name>model_server</name>
   <version>0.0.0</version>
-  <description>Self-contained ROS 2 service servers for Gemini, SAM3, GraspGenX and YOLO.</description>
+  <description>Self-contained ROS 2 service servers for Gemini, SAM3, GraspGenX, YOLO and SigLIP.</description>
   <maintainer email="maxlconway@gmail.com">max</maintainer>
   <license>MIT</license>
 
@@ -22,6 +22,8 @@
   <!-- The servers' other model libraries have no rosdep keys; the ros image
        pip-installs them, trimesh too, at its locked versions (README.md,
        Dependencies). -->
+
+  <test_depend>python3-pytest</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

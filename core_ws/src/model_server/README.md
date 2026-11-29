@@ -13,6 +13,7 @@ other workspace perception packages; the servers share only this package's
 | `sam_server` | `/sam_segment` | `custom_ros_messages/srv/SamSegment` | SAM3 promptable segmentation. Loads `weights/sam3.pt`. |
 | `graspgen_server` | `/graspgen` | `custom_ros_messages/srv/GraspGen` | GraspGenX 6-DOF grasp planning. Loads `weights/graspgen/release/{gen,dis}`. |
 | `yolo_server` | pub/sub: `<image_topic>/detections` | `custom_ros_messages/msg/DetectionBundle` | YOLO-World open-vocabulary detection. Subscribes to N `image_topics` (CompressedImage), publishes a DetectionBundle per input topic at `publish_rate_hz` (default 5 Hz). Classes come from the live `queries` param. Loads `weights/yolo_world_battery_best.pt`. |
+| `embedding_server` | `/embed` | `custom_ros_messages/srv/Embed` | Images or texts → unit vectors in one space (SigLIP base, `google/siglip-base-patch16-256`, 768-d), so a text vector ranks images by inner product. Loads `weights/siglip-base-patch16-256/` when present, else downloads from HuggingFace. At most 64 inputs per request. |
 
 Run with `ros2 run model_server <executable>`.
 
@@ -28,11 +29,12 @@ weights/
   yolo_world_battery_best.pt                 # YOLO-World, fine-tuned for the battery workcell
   graspgen/release/gen/{config.yaml,epoch_736.pth}   # GraspGenX generator
   graspgen/release/dis/{config.yaml,epoch_1056.pth}  # GraspGenX discriminator
+  siglip-base-patch16-256/                   # SigLIP (optional local copy; not in git)
 ```
 
-`sam_server` and `yolo_server` resolve weights relative to this package via
-`__file__` (works with `colcon build --symlink-install`); `MODEL_SERVER_WEIGHTS_DIR`
-overrides that root for those two. `graspgen_server` reads its checkpoints only
+`sam_server`, `yolo_server` and `embedding_server` resolve weights relative to this
+package via `__file__` (works with `colcon build --symlink-install`);
+`MODEL_SERVER_WEIGHTS_DIR` overrides that root for those three. `graspgen_server` reads its checkpoints only
 from `GRASPGENX_CHECKPOINT_DIR` (required; the ros compose sets it to this
 package's `weights/graspgen`) and its gripper description from
 `GRASPGENX_ASSETS_DIR` (required; the ros compose sets it to
@@ -43,4 +45,19 @@ package's `weights/graspgen`) and its gripper description from
 ROS deps are in `package.xml`. The model libraries are pip-installed in the ros
 container and have no rosdep keys: `google-genai`, `pillow` (gemini); `torch`,
 `pillow`, `sam3` (sam); `torch`, `graspgenx` (graspgen); `torch`, `ultralytics`
-(yolo).
+(yolo); `torch`, `transformers`, `sentencepiece` (SigLIP's tokenizer), `pillow`
+(embedding).
+
+## Tests
+
+In the `ros` container, after building the package:
+
+```bash
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+colcon test --packages-select model_server --event-handlers console_direct+; colcon test-result --verbose
+```
+
+`test/test_embedding_server.py` checks `embedding_server`'s request checks, where it
+loads the model from, and that its vectors are float32 unit rows with texts padded to
+the maximum length (SigLIP's training convention), on a stubbed model; it needs no GPU
+or weights. The other servers have no tests.

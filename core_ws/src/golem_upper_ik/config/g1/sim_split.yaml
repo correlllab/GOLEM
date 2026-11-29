@@ -64,3 +64,11 @@ limits:
     position_offset: 0.01
     velocity_ratio: 0.10
     torque_ratio: 0.60
+  # N*m: the hold's integral torque bias range, per upper joint (the waist, then each arm),
+  # within the clip's torque. In the G1 RoboCasa sim's open-floor moves reached holds carried at
+  # most 0.31 N*m (92 holds); 2 N*m on the shoulders, elbows and wrist rolls and 1 on the wrists'
+  # 5 N*m joints leave room for a hand's load. The waist keeps its clip. Unmeasured on the real
+  # G1 and with a grasped object
+  integral: [52.8, 21.0, 21.0,
+             2.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0,
+             2.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0]

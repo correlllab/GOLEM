@@ -815,7 +815,9 @@ class UpperController:
             'q': self.low_cmd_handler.q_cmd.astype(np.float64),
             'dq': np.zeros(count),
             'ki': np.asarray(self.config['gains']['ki'], dtype=np.float64),
-            'tau_bias_limit': np.asarray(limits['tau_clip_limits'], dtype=np.float64),
+            # SAFETY: the integral range (limits.integral, within the torque clip): the bias a
+            # hold may build, however long it presses on what holds the arm
+            'tau_bias_limit': np.asarray(limits['integral_limits'], dtype=np.float64),
             'q_clip_limits': np.asarray(limits['q_clip_limits'], dtype=np.float64),
             # the blocked-joint gate's references: the bias at the hold's start, the lowest and
             # highest measured q since, each joint's robot time at rest since (nan: moving),

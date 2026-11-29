@@ -1261,3 +1261,36 @@ def test_a_blocked_joint_is_pressed_no_further_than_block_lead(ros, models, robo
     controller.update_ik_solver()
     sent, _, _ = commanded(wall + 0.05)
     assert sent == pytest.approx(wall + 0.05, abs=1e-5)
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_hold_integral_stops_at_its_range(ros, models, robot):
+    """A free joint whose load needs twice its limits.integral integrates no further than it.
+
+    The left elbow answers its bias (a spring, never blocked) but its load is twice the
+    config's integral range: the bias stops at the range and the elbow rests the rest of
+    the load over kp short of its command.
+    """
+    profile = profile_of(robot)
+    config = config_of(robot, CONFIGS[robot])
+    kp = np.asarray(config['gains']['kp'], dtype=np.float64)
+    elbow = profile.body_joints.index('left_elbow_joint')
+    limit = config['limits']['integral_limits'][elbow]
+    assert limit < config['limits']['tau_clip_limits'][elbow]
+    q0 = body_pose(profile, 'prep' if robot == 'h12' else 'home')
+    robot_ = FollowingRobot(ros, profile, q0, '/lowcmd')
+    model = shared_model(ros, models, robot)
+    controller = build(ros, model, config, init=False)
+    assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
+    load = np.zeros(len(profile.body_joints))
+    load[elbow] = 2.0 * limit
+    Spring(ros, robot_, controller, [elbow], load, kp)
+    controller.bias_joints = controller.arm_joint_ids(['left'])
+    controller.init_steady_state()
+    for _ in range(150):
+        controller.steady_state_step()
+        time.sleep(controller.dt)
+    assert controller._tau_bias[elbow] == pytest.approx(limit, abs=1e-6)
+    command = controller.low_cmd_handler.q_cmd.astype(np.float64)[elbow]
+    assert wait_for(lambda: abs(robot_.measured()[elbow] - (command - limit / kp[elbow])) < 1e-3,
+                    2.0)

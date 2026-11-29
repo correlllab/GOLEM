@@ -120,6 +120,15 @@ SERVO_MAX_ITER = 12       # world-frame refinement passes per pose
 # tighter than this
 SERVO_LIN_TOL = 0.0125
 SERVO_ANG_TOL = 0.05
+# m: the CONTACT move's world-frame correction (servo_frame_to_world's progress_min and
+# max_shift). A drift fix must bring the hand at least CONTACT_PROGRESS_M closer than the
+# best so far, or the correction ends: a hand held by what it touches does not approach, and
+# each further fix pressed it harder (in the H1-2 RoboCasa sim, 11 fixes on the Battery's top
+# kept it 20-26 mm off while their target walked 0.1 m into the battery). Its target stays
+# within CONTACT_MAX_SHIFT_M of the first correction's, so the robot turning under that press
+# cannot walk it. Above the arm's ~1 mm hold noise; unmeasured on the real robots
+CONTACT_PROGRESS_M = 0.002
+CONTACT_MAX_SHIFT_M = 0.01
 # m, rad: looser, for the PRE-GRASP approach only. The pre-grasp is a standoff
 # the visual servo refines from, and a tighter tolerance rejects reachable
 # candidates as unreachable and burns the pool.
@@ -765,7 +774,8 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
                 duration_sec=SERVO_DURATION_SEC, max_iter=SERVO_MAX_ITER,
                 lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL, do_plan=False,
                 stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                label='world-frame contact correction')
+                label='world-frame contact correction',
+                progress_min=CONTACT_PROGRESS_M, max_shift=CONTACT_MAX_SHIFT_M)
         halt = self.arm_halt_reason()
         if halt is not None:
             return None, f'arm halted during the contact approach: {halt}'

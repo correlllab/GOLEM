@@ -9,6 +9,10 @@ upper_ik.launch.py, planner.launch.py). The order, on the wall clock: estop_node
 arm_planner_server at once, safety_node after safety_delay, frame_task_server after
 frame_task_delay, in the sim as on the real robot.
 
+arm_planner_server keeps planned paths clear of the clouds planner_obstacles names: by default
+the SLAM OctoMap's occupied centres (golem_slam's navigation) and the head camera's depth
+points. A planned goal is refused while one of them has no fresh cloud.
+
 upper_ik.launch.py is included first: it refuses a frame_task_config that does not run
 with safety_config (golem_upper_ik.pairing) before this file starts any node. Without
 use_frame_task it is not included, and any safety_config passes. sim has no default:
@@ -65,6 +69,15 @@ def generate_launch_description():
             description='true: start frame_task_server, the arm IK action server '
                         "(/grasp_frame_target), and golem_ompl's arm_planner_server, which plans "
                         'its planned goals (/plan_arm_trajectory)'),
+        # The OctoMap's centres take half its 0.10 m resolution (golem_slam's
+        # config/h12/octomap.yaml); the camera's points are taken as they are.
+        DeclareLaunchArgument(
+            'planner_obstacles',
+            default_value='/octomap_point_cloud_centers=0.05,'
+                          '/realsense/head/depth/color/points=0.0',
+            description="arm_planner_server's obstacles: the PointCloud2 topics every planned "
+                        "path keeps the arms clear of, '<topic>=<radius m>,...' "
+                        "(golem_ompl's planner.launch.py); empty for no obstacle check"),
         DeclareLaunchArgument(
             'safety_config', default_value='relax_safety_split.yaml',
             description='golem_safety config: a name under its config/h12/, or a path. '
@@ -107,6 +120,7 @@ def generate_launch_description():
             'robot': ROBOT,
             'config': LaunchConfiguration('frame_task_config'),
             'use_sim_time': use_sim_time,
+            'obstacles': LaunchConfiguration('planner_obstacles'),
         }, condition=IfCondition(LaunchConfiguration('use_frame_task'))),
         # The hardware e-stop box, published for safety_node.
         Node(

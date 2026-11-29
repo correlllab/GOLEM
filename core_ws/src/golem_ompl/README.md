@@ -81,7 +81,10 @@ cannot place refuses the request (`ERROR`, `obstacles: ...`), so a plan never ru
 it was configured with. Nothing sees what lies behind an obstacle or outside the sensors' view.
 
 `planner.launch.py`'s `obstacles` argument sets the topics and their inflations,
-`'<topic>=<m>,...'` (empty, the default: no obstacle check). No bringup passes any yet.
+`'<topic>=<m>,...'` (empty, the default: no obstacle check). `golem_bringup`'s
+`h12_control.launch.py` passes the SLAM OctoMap's centres (inflated by half its 0.10 m
+resolution) and the head camera's depth points (`planner_obstacles`); the G1's bringups pass
+none.
 
 ## The node (`arm_planner_server`)
 

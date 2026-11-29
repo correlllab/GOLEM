@@ -297,9 +297,12 @@ def test_planner_values_load_with_their_types(tmp_path):
     for key in ('min_interpolation_steps', 'max_interpolation_steps', 'constraint_check_steps'):
         assert type(planner[key]) is int, key
     for key in ('timeout', 'range', 'simplify_time', 'moving_speed', 'validity_resolution',
-                'frame_x_max', 'frame_y_min', 'frame_y_max', 'frame_z_min', 'frame_z_max',
-                'frame_limit_margin', 'frame_z_corridor_margin', 'start_limit_tolerance'):
+                'frame_z_max', 'frame_limit_margin', 'frame_z_corridor_margin',
+                'start_limit_tolerance'):
         assert type(planner[key]) is float, key
+    # the H1-2 bounds only the frames' height; the obstacles keep the arms off the rest
+    for key in ('frame_x_max', 'frame_y_min', 'frame_y_max', 'frame_z_min'):
+        assert planner[key] is None, key
     assert planner['planner'] == 'RRTConnect'
     assert planner['frame_names'] == ['left_grasp_frame', 'right_grasp_frame']
 

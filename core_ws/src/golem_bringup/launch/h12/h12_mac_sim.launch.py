@@ -8,7 +8,8 @@ docs/MAC.md), so this includes h12_sim.launch.py with use_vision and use_skills 
 Everything else is h12_sim's, in its order: the leg node's check first, then the state
 publishers, the command path (estop_node on the sim's estop box, safety_node,
 frame_task_server), the legs, navigation (golem_slam on FAST-LIO, on the MID-360 the Mac
-sim casts on the CPU) and, with use_rviz, RViz.
+sim casts on the CPU) and, with use_rviz, RViz. The arm planner keeps its paths clear of
+the SLAM OctoMap only: the Mac sim renders no cameras by default (GOLEM_CAMERAS=0).
 
 SAFETY: the operator gates are h12_sim's: the sim's estop box (ENTER on the sim's
 terminal; golem_safety then latches until restart), and the leg policy holds its
@@ -40,5 +41,7 @@ def generate_launch_description():
             'policy': LaunchConfiguration('policy'),
             'use_vision': 'false',
             'use_skills': 'false',
+            # no head camera cloud on the Mac sim, so the planner does not wait for one
+            'planner_obstacles': '/octomap_point_cloud_centers=0.05',
         }),
     ])

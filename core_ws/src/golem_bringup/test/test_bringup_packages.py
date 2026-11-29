@@ -232,11 +232,18 @@ def test_control_refuses_a_mismatched_pair(safety_config, frame_task_config, use
         assert 'frame_task_server' not in nodes
 
 
+# the clouds the H1-2's arm planner keeps its paths off
+H12_OBSTACLES = {
+    'obstacle_topics': ('/octomap_point_cloud_centers', '/realsense/head/depth/color/points'),
+    'obstacle_inflations': (0.05, 0.0)}
+
+
 def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch):
     """
     The sim staggers estop_node, safety_node and frame_task_server as the real robot does.
 
-    arm_planner_server starts at once, on frame_task_server's config.
+    arm_planner_server starts at once, on frame_task_server's config, keeping its paths off
+    the SLAM OctoMap and the head camera's points.
     """
     nodes = _walk('h12_control.launch.py', sim='false')
     assert nodes['estop_node'] == Started('estop', [], 0.0,
@@ -248,7 +255,7 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': False})
     assert nodes['arm_planner_server'] == Started('golem_ompl', [], 0.0, {
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': False,
-        'obstacle_topics': ('',), 'obstacle_inflations': (0.0,)})
+        **H12_OBSTACLES})
     # The sim bringup: the real configs and delays, the sim's estop box.
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
     sim = _passed_to('h12_sim.launch.py', 'h12_control.launch.py')
@@ -263,7 +270,10 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': True})
     assert nodes['arm_planner_server'] == Started('golem_ompl', [], 0.0, {
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': True,
-        'obstacle_topics': ('',), 'obstacle_inflations': (0.0,)})
+        **H12_OBSTACLES})
+    # The Mac sim renders no cameras: its planner keeps off the OctoMap alone.
+    mac = _passed_to('h12_mac_sim.launch.py', 'h12_sim.launch.py')
+    assert mac['planner_obstacles'] == '/octomap_point_cloud_centers=0.05'
 
 
 def test_state_starts_golem_upper_ik_robot_state():

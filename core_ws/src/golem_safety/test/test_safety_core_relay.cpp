@@ -56,6 +56,16 @@ SafetyConfig config(const RobotProfile & profile, const std::string & name)
   return golem_safety::load_safety_config(name, profile);
 }
 
+// Load the installed config `name` with the total-torque bound off, for a test whose commands
+// press past it on purpose and that checks something else (test_safety_core_torque tests the
+// bound).
+SafetyConfig unbounded_config(const RobotProfile & profile, const std::string & name)
+{
+  SafetyConfig cfg = config(profile, name);
+  cfg.limits.tau_total.clear();
+  return cfg;
+}
+
 // Return a /lowstate of `profile`'s robot with every joint at rest at q.
 LowState state_of(const RobotProfile & profile, float q = 0.0F)
 {
@@ -346,7 +356,7 @@ TEST(Relay, UnownedSlotsAreZeroCommand)
 // gain_clipped is raised once per joint and gain.
 TEST(Clip, PositionVelocityTorqueAndGains)
 {
-  const SafetyConfig cfg = config(h12(), "relax_safety_split");
+  const SafetyConfig cfg = unbounded_config(h12(), "relax_safety_split");
   const auto & limits = cfg.limits;
   SafetyCore core(h12(), cfg, false, kDomain);
   core.on_state(state_of(h12()), 0.0);

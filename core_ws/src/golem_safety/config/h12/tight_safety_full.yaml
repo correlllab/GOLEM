@@ -26,6 +26,36 @@ limits:
     torque_ratio: 0.25
     kp_max: 500.0
     kd_max: 30.0
+    # The total-torque bound under the estop torque limits: 0.9 of them on the legs and
+    # torso, 0.95 on the arms, at most 1.0.
+    total_torque_ratio:
+      - 0.27 # left_hip_yaw_joint
+      - 0.27 # left_hip_pitch_joint
+      - 0.90 # left_hip_roll_joint
+      - 0.36 # left_knee_joint
+      - 0.81 # left_ankle_pitch_joint
+      - 0.81 # left_ankle_roll_joint
+      - 0.27 # right_hip_yaw_joint
+      - 0.27 # right_hip_pitch_joint
+      - 0.90 # right_hip_roll_joint
+      - 0.36 # right_knee_joint
+      - 0.81 # right_ankle_pitch_joint
+      - 0.81 # right_ankle_roll_joint
+      - 0.09 # torso_joint
+      - 0.475 # left_shoulder_pitch_joint
+      - 0.475 # left_shoulder_roll_joint
+      - 0.475 # left_shoulder_yaw_joint
+      - 0.665 # left_elbow_joint
+      - 0.38 # left_wrist_roll_joint
+      - 0.285 # left_wrist_pitch_joint
+      - 0.285 # left_wrist_yaw_joint
+      - 0.475 # right_shoulder_pitch_joint
+      - 0.475 # right_shoulder_roll_joint
+      - 0.475 # right_shoulder_yaw_joint
+      - 0.665 # right_elbow_joint
+      - 0.38 # right_wrist_roll_joint
+      - 0.285 # right_wrist_pitch_joint
+      - 0.285 # right_wrist_yaw_joint
   estop:
     position_offset: 0.002
     velocity_ratio:

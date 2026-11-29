@@ -946,8 +946,8 @@ describe the new behaviour.
   - G1 (all 3 configs): the estop command, written every cycle until restart
     (`mode: zero`, `after: keep_writing`: every motor off, so the robot drops;
     support it).
-- **The total-torque bound.** With `limits.clip.total_torque_ratio` (no config sets it
-  yet), `golem_safety` cuts every command it relays so that each motor's predicted torque,
+- **The total-torque bound.** With `limits.clip.total_torque_ratio` (every config sets it;
+  each config's comment says why its values), `golem_safety` cuts every command it relays so that each motor's predicted torque,
   kp (q_cmd - q) + kd (dq_cmd - dq) + tau from the newest `/lowstate`, stays within the
   joint's effort times that ratio, which the loader keeps at or under its estop torque
   limit: q_cmd moves toward the measured q (never past it), then dq_cmd and tau toward 0;

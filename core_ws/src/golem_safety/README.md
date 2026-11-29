@@ -94,7 +94,12 @@ Both robots' `LowCmd`/`LowState` motor arrays hold 35 slots.
 | G1 | `full` | full body | refused by the G1 bringups (`golem_upper_ik`'s `upper_ik.launch.py`, which `g1_core.launch.py` includes: it must relay the upper-body input) |
 
 Each config's values, with why they were chosen, are in its file
-(`config/<robot>/<config>.yaml`).
+(`config/<robot>/<config>.yaml`). Every config bounds the total torque
+(`limits.clip.total_torque_ratio`): `relax_safety_split` at 0.9 of the effort on the legs and
+torso (the ankle pitch at 85 N·m), 0.95 on the shoulders and wrist roll, 20 N·m on the elbows
+and the effort on wrist pitch and yaw; `sim_split` at the G1 sim's motor limits (50 N·m on
+the ankles and waist roll and pitch); `split` at 0.81; the others at 0.9 of their estop torque
+limits on the legs and torso and 0.95 on the arms, at most the effort.
 
 Each safety config runs with one `golem_upper_ik` controller config; the bringups refuse
 another pair (`golem_upper_ik.pairing`, checked by its `upper_ik.launch.py`).

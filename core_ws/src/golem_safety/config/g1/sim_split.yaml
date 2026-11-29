@@ -37,6 +37,39 @@ limits:
     torque_ratio: 0.60
     kp_max: 200.0
     kd_max: 10.0
+    # The total-torque bound at the sim's own motor limits, so that the band release runs as
+    # without it: the ankles and waist roll and pitch 1.42857 x 35 = 50 N*m, the MJCF's clamp
+    # (HOMIE asks up to 53 N*m of an ankle pitch at the release), the rest 1.0.
+    total_torque_ratio:
+      - 1.00 # left_hip_pitch_joint
+      - 1.00 # left_hip_roll_joint
+      - 1.00 # left_hip_yaw_joint
+      - 1.00 # left_knee_joint
+      - 1.42857 # left_ankle_pitch_joint
+      - 1.42857 # left_ankle_roll_joint
+      - 1.00 # right_hip_pitch_joint
+      - 1.00 # right_hip_roll_joint
+      - 1.00 # right_hip_yaw_joint
+      - 1.00 # right_knee_joint
+      - 1.42857 # right_ankle_pitch_joint
+      - 1.42857 # right_ankle_roll_joint
+      - 1.00 # waist_yaw_joint
+      - 1.42857 # waist_roll_joint
+      - 1.42857 # waist_pitch_joint
+      - 1.00 # left_shoulder_pitch_joint
+      - 1.00 # left_shoulder_roll_joint
+      - 1.00 # left_shoulder_yaw_joint
+      - 1.00 # left_elbow_joint
+      - 1.00 # left_wrist_roll_joint
+      - 1.00 # left_wrist_pitch_joint
+      - 1.00 # left_wrist_yaw_joint
+      - 1.00 # right_shoulder_pitch_joint
+      - 1.00 # right_shoulder_roll_joint
+      - 1.00 # right_shoulder_yaw_joint
+      - 1.00 # right_elbow_joint
+      - 1.00 # right_wrist_roll_joint
+      - 1.00 # right_wrist_pitch_joint
+      - 1.00 # right_wrist_yaw_joint
   # Relaxed so that contact spikes in the sim do not latch.
   estop:
     position_offset: -0.1

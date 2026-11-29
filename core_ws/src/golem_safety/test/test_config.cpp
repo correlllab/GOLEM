@@ -507,6 +507,62 @@ TEST(Config, TotalTorqueRatioDerivesTheBound)
   EXPECT_TRUE(contains(message, "'limits.clip.total_torque_state_seconds'")) << message;
 }
 
+// SAFETY: every carried config bounds each motor's total torque, at or under its estop torque
+// limit, and the bringups' configs at the chosen values: the H1-2's relax_safety_split 0.9 of
+// the effort on the legs and torso, 85 N*m on the ankle pitch, 0.95 on the shoulders and wrist
+// roll, 20 N*m on the elbows, the effort on wrist pitch and yaw; the G1 sim's sim_split the
+// sim's motor limits (50 N*m on the ankles and waist roll and pitch, the effort elsewhere); the
+// real G1's split 0.81 of the effort.
+TEST(Config, CarriedConfigsBoundTheTotalTorque)
+{
+  auto check_all = [](const RobotProfile & profile, const char * const * names, size_t count) {
+      for (size_t c = 0; c < count; ++c) {
+        SCOPED_TRACE(names[c]);
+        const SafetyConfig cfg = golem_safety::load_safety_config(names[c], profile);
+        ASSERT_EQ(cfg.limits.tau_total.size(), profile.joints.size());
+        for (size_t i = 0; i < profile.joints.size(); ++i) {
+          EXPECT_GT(cfg.limits.tau_total[i], 0.0) << i;
+          EXPECT_LE(cfg.limits.tau_total[i], cfg.limits.tau_estop[i]) << i;
+        }
+        EXPECT_DOUBLE_EQ(cfg.limits.total_state_seconds, 0.02);
+      }
+    };
+  check_all(h12(), kH12Configs, std::size(kH12Configs));
+  check_all(g1(), kG1Configs, std::size(kG1Configs));
+
+  auto expect_limits = [](
+    const RobotProfile & profile, const char * name, const std::vector<std::pair<std::string,
+    double>> & expected) {
+      SCOPED_TRACE(name);
+      const SafetyConfig cfg = golem_safety::load_safety_config(name, profile);
+      for (const auto & [joint, limit] : expected) {
+        size_t i = 0;
+        while (i < profile.joints.size() && profile.joints[i].name != joint) {
+          ++i;
+        }
+        ASSERT_LT(i, profile.joints.size()) << joint;
+        EXPECT_NEAR(cfg.limits.tau_total[i], limit, 0.01) << joint;
+      }
+    };
+  expect_limits(
+    h12(), "relax_safety_split", {
+      {"left_hip_pitch_joint", 180.0}, {"right_knee_joint", 270.0},
+      {"left_ankle_pitch_joint", 85.0}, {"right_ankle_roll_joint", 36.0}, {"torso_joint", 180.0},
+      {"left_shoulder_pitch_joint", 38.0}, {"right_shoulder_yaw_joint", 17.1},
+      {"left_elbow_joint", 20.0}, {"right_wrist_roll_joint", 18.05},
+      {"left_wrist_pitch_joint", 19.0}, {"right_wrist_yaw_joint", 19.0}});
+  expect_limits(
+    g1(), "sim_split", {
+      {"left_hip_pitch_joint", 88.0}, {"right_knee_joint", 139.0},
+      {"left_ankle_pitch_joint", 50.0}, {"right_ankle_roll_joint", 50.0},
+      {"waist_yaw_joint", 88.0}, {"waist_roll_joint", 50.0}, {"waist_pitch_joint", 50.0},
+      {"left_elbow_joint", 25.0}, {"right_wrist_pitch_joint", 5.0}});
+  expect_limits(
+    g1(), "split", {
+      {"left_ankle_pitch_joint", 28.35}, {"waist_pitch_joint", 28.35},
+      {"right_knee_joint", 112.59}, {"left_wrist_yaw_joint", 4.05}});
+}
+
 // kp_max and kd_max must be single nonnegative numbers.
 TEST(Config, KpAndKdMaxAreSingleNonNegativeNumbers)
 {

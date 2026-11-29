@@ -55,6 +55,16 @@ SafetyConfig config(const RobotProfile & profile, const std::string & name)
   return golem_safety::load_safety_config(name, profile);
 }
 
+// Load the installed config `name` with the total-torque bound off, for a test whose commands
+// press past it on purpose and that checks something else (test_safety_core_torque tests the
+// bound).
+SafetyConfig unbounded_config(const RobotProfile & profile, const std::string & name)
+{
+  SafetyConfig cfg = config(profile, name);
+  cfg.limits.tau_total.clear();
+  return cfg;
+}
+
 // Return a /lowstate of `profile`'s robot with every joint at rest at q.
 LowState state_of(const RobotProfile & profile, float q = 0.0F)
 {
@@ -286,7 +296,7 @@ TEST(Startup, NoLowstateNeverEngages)
   // H1-2: commands for 5 s and no /lowstate. Nothing is written, and the reason for not
   // engaging comes at most once a second.
   const LowCmd zero = golem_safety::zero_command(h12());
-  SafetyCore core(h12(), config(h12(), "relax_safety_split"), false, kDomain);
+  SafetyCore core(h12(), unbounded_config(h12(), "relax_safety_split"), false, kDomain);
   const LowCmd cmd = command(h12(), 0.1F);
   for (int i = 0; i < 500; ++i) {
     const double t = i * kStep;
@@ -329,7 +339,7 @@ TEST(Startup, NoLowstateNeverEngages)
   EXPECT_FALSE(core.estopped());
 
   // G1: nothing likewise.
-  const SafetyConfig g1_cfg = config(g1(), "sim_split");
+  const SafetyConfig g1_cfg = unbounded_config(g1(), "sim_split");
   SafetyCore g1_core(g1(), g1_cfg, false, kDomain);
   const LowCmd g1_cmd = command(g1(), 0.1F);
   for (int i = 0; i < 500; ++i) {
@@ -457,7 +467,7 @@ TEST(Startup, G1EngagesEachInputOnItsOwn)
   // The arm controller's commands alone, for 1 s: the waist and arms (12-28) carry them, and
   // the legs (0-11) stay at zero gain.
   const LowCmd zero = golem_safety::zero_command(g1());
-  SafetyCore core(g1(), config(g1(), "sim_split"), false, kDomain);
+  SafetyCore core(g1(), unbounded_config(g1(), "sim_split"), false, kDomain);
   const LowCmd upper = command(g1(), 0.1F);
   for (int i = 0; i < 100; ++i) {
     const double t = i * kStep;
@@ -586,7 +596,7 @@ TEST(Estop, NoEngageBeforeFirstSample)
 {
   // H1-2: /lowstate and both inputs for 1 s, no estop sample: zero_command throughout.
   const LowCmd zero = golem_safety::zero_command(h12());
-  const SafetyConfig cfg = config(h12(), "relax_safety_split");
+  const SafetyConfig cfg = unbounded_config(h12(), "relax_safety_split");
   SafetyCore core(h12(), cfg, true, kDomain);
   const LowCmd cmd = command(h12(), 0.1F);
   for (int i = 0; i < 100; ++i) {
@@ -610,7 +620,7 @@ TEST(Estop, NoEngageBeforeFirstSample)
 
   // G1: zero_command likewise, until the first sample.
   const LowCmd g1_zero = golem_safety::zero_command(g1());
-  const SafetyConfig g1_cfg = config(g1(), "sim_split");
+  const SafetyConfig g1_cfg = unbounded_config(g1(), "sim_split");
   SafetyCore g1_core(g1(), g1_cfg, true, kDomain);
   const LowCmd g1_cmd = command(g1(), 0.1F);
   for (int i = 0; i < 100; ++i) {
@@ -880,7 +890,7 @@ TEST(Quiet, LowstateGapHolds)
   };
   for (const Case & c : {Case{h12(), "relax_safety_split"}, Case{g1(), "split"}}) {
     SCOPED_TRACE(c.config_name);
-    const SafetyConfig cfg = config(c.profile, c.config_name);
+    const SafetyConfig cfg = unbounded_config(c.profile, c.config_name);
     ASSERT_EQ(cfg.stale.state_seconds, 0.1);
     SafetyCore core(c.profile, cfg, false, kDomain);
     const LowCmd cmd = command(c.profile, 0.05F);

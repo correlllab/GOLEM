@@ -512,7 +512,11 @@ def test_newest_only_under_load(stack, robot, record_testsuite_property):
     Under a 2 kHz input the relay keeps 500 Hz, in order, and never relays a command older than
     one period.
     """
-    run = stack(robot, SPLIT[robot])
+    # the bound off: the ramp asks the shoulder up to 48 N*m, and the test reads the relayed q
+    import yaml
+    raw = yaml.safe_load((share_dir() / 'config' / robot / f'{SPLIT[robot]}.yaml').read_text())
+    clip = {k: v for k, v in raw['limits']['clip'].items() if k != 'total_torque_ratio'}
+    run = stack(robot, SPLIT[robot], limits=dict(raw['limits'], clip=clip))
     slot = run.robot.profile.shoulder
     pub = run.robot.publisher(UPPER)
     cmd = run.robot.command(shoulder=SHOULDER_Q)

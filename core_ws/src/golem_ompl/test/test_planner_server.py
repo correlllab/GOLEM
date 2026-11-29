@@ -204,8 +204,10 @@ def server_of(ros, robot, monkeypatch=None, profile=None):
         monkeypatch.setattr(planner_server, 'load_profile', lambda name: profile)
     server = planner_server.PlannerServer(
         context=ros.context,
+        # no obstacle topics: these tests plan without clouds (test_voxel_obstacles has them)
         parameter_overrides=[Parameter('robot', value=robot),
-                             Parameter('config', value=CONFIGS[robot])])
+                             Parameter('config', value=CONFIGS[robot]),
+                             Parameter('obstacle_topics', value=[''])])
     server.start()
     ros.add(server)
     return server

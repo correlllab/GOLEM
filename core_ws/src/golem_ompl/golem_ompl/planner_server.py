@@ -7,9 +7,11 @@ Parameters: robot (required; a robot with data in golem_upper_ik's config/) and 
 or a path), whose planner section, controller.d_min, controller.timeout and clip range the
 planner runs on (ArmPlanner).
 
-Obstacles (off by default): obstacle_topics (string list) names sensor_msgs/PointCloud2 topics
-whose latest cloud every plan keeps the arms clear of, obstacle_inflations (m, one per topic,
-default 0) the radius around each of their points (half a voxel for an OctoMap's centres),
+Obstacles: obstacle_topics (string list; default the SLAM OctoMap's centres and the head
+camera's depth points, voxel_obstacles.DEFAULT_OBSTACLES; [''] for none) names
+sensor_msgs/PointCloud2 topics whose latest cloud every plan keeps the arms clear of,
+obstacle_inflations (m, one per topic) the radius around each of their points (half a voxel for
+an OctoMap's centres),
 obstacle_max_age (s of robot time, default 2.0) how old a cloud may be, and voxel_size,
 obstacle_padding, self_filter_padding, endpoint_clearance (m) and obstacle_region (pelvis frame,
 m) the check's settings (voxel_obstacles.ObstacleSettings). Each plan transforms each topic's
@@ -50,7 +52,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint  # noqa: E402
 from golem_ompl.arm_planner import (  # noqa: E402
     ARMS, ArmPlanner, NoSolutionFound, PlanRefused, unavailable_reason,
 )
-from golem_ompl.voxel_obstacles import ObstacleSettings  # noqa: E402
+from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, ObstacleSettings  # noqa: E402
 from golem_upper_ik.config import load_controller_config  # noqa: E402
 from golem_upper_ik.profile import load_profile  # noqa: E402
 from golem_upper_ik.ros2.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
@@ -220,10 +222,13 @@ class PlannerServer(Node):
 
     def _declare_obstacles(self):
         """Read the obstacle parameters and subscribe to the obstacle clouds (module doc)."""
-        topics = [t for t in self.declare_parameter('obstacle_topics', ['']).value if t]
-        inflations = list(self.declare_parameter('obstacle_inflations', [0.0]).value)
-        if inflations == [0.0] and len(topics) != 1:
-            inflations = [0.0] * len(topics)
+        topics = [t for t in self.declare_parameter(
+            'obstacle_topics', [topic for topic, _ in DEFAULT_OBSTACLES]).value if t]
+        inflations = list(self.declare_parameter(
+            'obstacle_inflations', [inflation for _, inflation in DEFAULT_OBSTACLES]).value)
+        if not topics:
+            # [''] turns the check off; its inflations, whatever they are, go with it
+            inflations = []
         if len(inflations) != len(topics):
             raise ValueError(f'obstacle_inflations gives {len(inflations)} values for '
                              f'{len(topics)} obstacle_topics')

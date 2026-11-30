@@ -16,6 +16,14 @@ ros2 topic hz /lowstate          # sim/robot is alive and publishing state
 ros2 action list | grep -E 'skill|grasp_frame_target'
 ```
 
+**Arms from sliders:** `ros2 run golem_bringup grasp_frame_target_gui` (needs the
+container's display) opens GraspFrameTargetGUI: per arm, x/y/z (m) and roll/pitch/yaw
+(deg) of its grasp frame in `pelvis`, each a slider with a number field for an exact
+value, starting at the measured pose (`--ros-args -p robot:=g1` for the G1). Tick the arms to
+move, then Send, or tick "send on slider release or Enter"; Cancel ends the goal in flight.
+Home sets the controls to the `home` posture's pose, Sync to measured to the arms' measured
+pose. Goals are planned (golem_ompl) by default, with a 120 s timeout covering the planning.
+
 **Timeouts:** every `/skill/*` goal takes a `timeout` Duration. **Omit it (or send
 zero) and the skill runs to completion** — it then ends only by finishing,
 failing, or being canceled, never on a clock. Give a non-zero `timeout` when you

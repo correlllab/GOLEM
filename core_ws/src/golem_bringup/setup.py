@@ -1,4 +1,4 @@
-"""Install golem_bringup's launch files and RViz configs."""
+"""Install golem_bringup's launch files, RViz configs and GraspFrameTargetGUI."""
 import os
 from glob import glob
 
@@ -31,6 +31,11 @@ setup(
         (os.path.join('share', package_name, 'rviz', 'g1'), files('rviz/g1/*.rviz')),
     ],
     install_requires=['setuptools'],
+    entry_points={
+        'console_scripts': [
+            'grasp_frame_target_gui = golem_bringup.grasp_frame_target_gui:main',
+        ],
+    },
     zip_safe=True,
     maintainer='max',
     maintainer_email='maxlconway@gmail.com',

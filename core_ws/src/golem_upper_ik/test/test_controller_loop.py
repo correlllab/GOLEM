@@ -61,10 +61,13 @@ STANDING = {
     'g1': ([0.3, 0.25, 0.0, 0.8, 0.0, 0.0, 0.0, 0.3, -0.25, 0.0, 0.8, 0.0, 0.0, 0.0],
            [0.04, 0.0, 0.0]),
 }
-# where a push moves joints past the follow tolerance once engaged, rad
+# where a push moves joints past the follow tolerance once engaged, rad; kp times each push
+# stays inside golem_safety's total-torque bound (the H1-2's elbow 20 N*m, the real G1's waist
+# 28.35 N*m), since the test robot follows the command it is relayed plus the push, and a bound
+# that moves the command toward a pushed joint would let it run on
 PUSH = {
-    'h12': {'torso_joint': 0.2, 'left_elbow_joint': 0.15},
-    'g1': {'waist_roll_joint': 0.2, 'waist_pitch_joint': -0.1, 'left_elbow_joint': 0.15},
+    'h12': {'torso_joint': 0.2, 'left_elbow_joint': 0.1},
+    'g1': {'waist_roll_joint': 0.1, 'waist_pitch_joint': -0.1, 'left_elbow_joint': 0.15},
 }
 
 

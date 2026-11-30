@@ -48,6 +48,7 @@ ros2 run golem_upper_ik joint_state_publisher --ros-args -p robot:=h12
 |---|---|---|---|
 | `robot` | both | required | a robot with data in both packages: `h12` or `g1` (Robot profiles, below) |
 | `config` | `frame_task_server` | required | a controller config name under `share/golem_upper_ik/config/<robot>/` (with or without `.yaml`), or a path; a path in another robot's config directory is refused |
+| `safety_config` | `frame_task_server` | empty | the `golem_safety` config relaying the commands, by name or path as `safety_node` takes it (`upper_ik.launch.py` passes its own); the hold's anti-windup counts each motor saturated at that config's total-torque bound where it is below the joint's effort (below); empty: at the effort |
 | `low_state_topic` | `joint_state_publisher` | `/lowstate` | the robot's state |
 
 A node whose robot is missing or unknown, whose config is missing or does not load, or whose
@@ -219,6 +220,13 @@ then moves only in the start-up step 4.
   than the bound runs to its timeout, or to the caller's cancel, such as `golem_skills`'
   stable-stop (it ends a move whose feedback stops changing). In the H1-2 sim's grasps, 21 of
   83 holds pinned at a limit had needed more bias than the bound to get there.
+- **The hold's anti-windup.** No joint's bias integrates further into a saturated motor
+  (the PD plus the feed-forward asking its torque limit or more, the same way), and a
+  saturated motor's bias bleeds back by the excess over the joint's tracking time,
+  sqrt(kd / ki) (back-calculation). The torque limit is the joint table's effort, or
+  `golem_safety`'s total-torque bound where the `safety_config` it runs with bounds that
+  joint below its effort (`limits.clip.total_torque_ratio`; `golem_upper_ik.pairing`'s
+  `safety_torque_limits`), since `golem_safety` then relays no more than the bound.
 - **A blocked joint stops integrating.** A hold integrates each joint's torque bias to close
   its error; a joint the world holds back (the hand pressing on a table) does not answer it.
   Once a hold has changed a joint's bias by more than kp times `BLOCK_BIAS` (10 mrad), the

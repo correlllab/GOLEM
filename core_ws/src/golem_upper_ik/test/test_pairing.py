@@ -171,3 +171,41 @@ def test_example_pairing_yaml_loads_as_a_pairing_yaml(monkeypatch, tmp_path, rob
     assert pairs
     for safety, controller in pairs.items():
         assert pairing.default_controller_config(robot, safety) == controller
+
+
+@pytest.mark.parametrize('robot', known_robots())
+def test_safety_torque_limits_follow_the_safety_configs_bound(tmp_path, robot):
+    """The motors saturate at the effort, or at golem_safety's total-torque bound below it.
+
+    A config without total_torque_ratio leaves the joint table's effort; a scalar or per-joint
+    ratio lowers each joint to effort times its ratio where that is below the effort, and a
+    bound above the effort leaves the effort. A bad ratio is refused.
+    """
+    from golem_upper_ik.pairing import safety_torque_limits
+    from golem_upper_ik.profile import load_profile
+    import yaml
+    from ament_index_python.packages import get_package_share_directory
+    effort = np.asarray(load_profile(robot).tau_max, dtype=np.float64)
+    # an installed config by name: its own ratio, or the effort without one
+    name = 'relax_safety_split' if robot == 'h12' else 'sim_split'
+    installed = yaml.safe_load((Path(get_package_share_directory('golem_safety')) / 'config'
+                                / robot / f'{name}.yaml').read_text())
+    ratio = installed['limits']['clip'].get('total_torque_ratio')
+    np.testing.assert_allclose(
+        safety_torque_limits(robot, name),
+        effort if ratio is None else np.minimum(effort, effort * np.asarray(ratio, dtype=float)))
+
+    def written(ratio):
+        """Return the path of a config holding only limits.clip.total_torque_ratio: ratio."""
+        path = tmp_path / robot / f'case{len(list(tmp_path.glob("**/*.yaml")))}.yaml'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump({'limits': {'clip': {'total_torque_ratio': ratio}}}))
+        return str(path)
+
+    np.testing.assert_allclose(safety_torque_limits(robot, written(0.9)), 0.9 * effort)
+    ratios = [0.5 + 0.05 * (i % 12) for i in range(effort.size)]
+    np.testing.assert_allclose(safety_torque_limits(robot, written(ratios)),
+                               np.minimum(effort, effort * np.asarray(ratios)))
+    for bad in (0.0, -1.0, [0.9] * (effort.size - 1), 'high'):
+        with pytest.raises(ValueError, match='total_torque_ratio'):
+            safety_torque_limits(robot, written(bad))

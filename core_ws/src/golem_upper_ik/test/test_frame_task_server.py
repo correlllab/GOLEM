@@ -1306,7 +1306,8 @@ def test_upper_ik_launch_starts_only_frame_task_server():
     assert (node.node_package, node.node_executable, node._Node__node_name, delay) == (
         'golem_upper_ik', 'frame_task_server', 'frame_task_server', 1.5)
     assert _parameters(node, context) == {
-        'robot': 'h12', 'config': 'safety_split', 'use_sim_time': False}
+        'robot': 'h12', 'config': 'safety_split', 'safety_config': 'relax_safety_split.yaml',
+        'use_sim_time': False}
     # the pairing check runs first, before the controller starts
     entities = [entity for entity in _launch_description('upper_ik.launch.py').entities
                 if not isinstance(entity, DeclareLaunchArgument)]

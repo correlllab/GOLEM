@@ -43,6 +43,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from golem_upper_ik.config import load_controller_config  # noqa: E402
 from golem_upper_ik.core.controller.frame_controller import FrameController  # noqa: E402
 from golem_upper_ik.core.ros_io import StaleStateError  # noqa: E402
+from golem_upper_ik.pairing import safety_torque_limits  # noqa: E402
 from golem_upper_ik.profile import load_profile  # noqa: E402
 from golem_upper_ik.ros2.utility import (  # noqa: E402
     matrix_to_pose, pose_to_matrix, robot_parameter, run,
@@ -129,6 +130,13 @@ class FrameTaskServer(Node):
                              'controller config name or path, e.g. config:=sim_split')
         self.summary = f'robot {self.robot}, config {self.config_name}'
         self.config = load_controller_config(self.robot, self.config_name)
+        # the golem_safety config relaying the commands: its total-torque bound is where the
+        # motors saturate for the hold's anti-windup; none, the joint table's effort
+        safety_config = self.declare_parameter('safety_config', '').value
+        self.tau_limit = None
+        if safety_config:
+            self.tau_limit = safety_torque_limits(self.robot, safety_config)
+            self.summary += f', safety config {safety_config}'
         controller = self.config['controller']
         self.timeout = controller['timeout']
         self.threshold_ik = controller['threshold_ik']
@@ -150,7 +158,8 @@ class FrameTaskServer(Node):
         The node must be spinning, since the start-up waits on its /lowstate subscription.
         """
         self.controller = FrameController(self, self.profile, self.config,
-                                          robot_model=self._robot_model, init=self._init)
+                                          robot_model=self._robot_model, init=self._init,
+                                          tau_limit=self.tau_limit)
 
         self.frame_names_publisher = self.create_publisher(StringArray, 'frame_names', 10)
         self.frame_targets_publisher = self.create_publisher(PoseArray, 'frame_targets', 10)

@@ -61,10 +61,13 @@ STANDING = {
     'g1': ([0.3, 0.25, 0.0, 0.8, 0.0, 0.0, 0.0, 0.3, -0.25, 0.0, 0.8, 0.0, 0.0, 0.0],
            [0.04, 0.0, 0.0]),
 }
-# where a push moves joints past the follow tolerance once engaged, rad
+# where a push moves joints past the follow tolerance once engaged, rad; kp times each push
+# stays inside golem_safety's total-torque bound (the H1-2's elbow 20 N*m, the real G1's waist
+# 28.35 N*m), since the test robot follows the command it is relayed plus the push, and a bound
+# that moves the command toward a pushed joint would let it run on
 PUSH = {
-    'h12': {'torso_joint': 0.2, 'left_elbow_joint': 0.15},
-    'g1': {'waist_roll_joint': 0.2, 'waist_pitch_joint': -0.1, 'left_elbow_joint': 0.15},
+    'h12': {'torso_joint': 0.2, 'left_elbow_joint': 0.1},
+    'g1': {'waist_roll_joint': 0.1, 'waist_pitch_joint': -0.1, 'left_elbow_joint': 0.15},
 }
 
 
@@ -76,14 +79,15 @@ def config_of(robot, name, **controller):
     return config
 
 
-def build(ros, model, config, init=True, sim_time=False):
+def build(ros, model, config, init=True, sim_time=False, tau_limit=None):
     """Return a FrameController built (with init, its start-up run) on a new node.
 
-    sim_time: the node runs with use_sim_time.
+    sim_time: the node runs with use_sim_time. tau_limit: the controller's (N*m per body
+    joint), default the profile's effort.
     """
     from golem_upper_ik.core.controller.frame_controller import FrameController
     controller = FrameController(ros.node('controller', sim_time=sim_time), model.profile,
-                                 config, robot_model=model, init=init)
+                                 config, robot_model=model, init=init, tau_limit=tau_limit)
     ros.on_close(controller.shutdown)
     return controller
 
@@ -1343,6 +1347,53 @@ def test_a_saturated_hold_bleeds_its_bias(ros, models, robot):
         controller.steady_state_step()
         time.sleep(controller.dt)
     assert controller._tau_bias[pitch] < start - 0.5 * limit
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+@pytest.mark.parametrize('bounded', [False, True])
+def test_the_hold_saturates_at_the_torque_limit_it_is_given(ros, models, robot, bounded):
+    """The hold's anti-windup counts with tau_limit, golem_safety's total-torque bound.
+
+    The left shoulder pitch rests against an obstacle with its command half its effort over kp
+    past it and a carried bias of 0.8 times its integral range pushing the same way, so its
+    motor is asked less than the effort. With the effort as the limit the bias does not bleed;
+    with a tau_limit of half what it is asked (a golem_safety config bounding that joint's
+    total torque there) the motor counts as saturated and the bias bleeds back toward the
+    limit.
+    """
+    profile = profile_of(robot)
+    config = config_of(robot, CONFIGS[robot])
+    kp = np.asarray(config['gains']['kp'], dtype=np.float64)
+    pitch = profile.body_joints.index('left_shoulder_pitch_joint')
+    effort = np.asarray(profile.tau_max, dtype=np.float64)
+    limit = config['limits']['integral_limits'][pitch]
+    q0 = body_pose(profile, 'prep' if robot == 'h12' else 'home')
+    model = shared_model(ros, models, robot)
+    # N*m: the PD's push, the bias and gravity at the start pose ask this of the motor
+    asked = (0.5 * effort[pitch] + 0.8 * limit
+             + model.dynamics.get_gravity_compensation(np.asarray(q0, dtype=np.float64))[pitch])
+    assert 0.0 < asked < effort[pitch]
+    tau_limit = effort.copy()
+    if bounded:
+        tau_limit[pitch] = 0.5 * asked
+    robot_ = FollowingRobot(ros, profile, q0, '/lowcmd')
+    controller = build(ros, model, config, init=False, tau_limit=tau_limit)
+    assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
+    q = controller.low_cmd_handler.q_cmd.astype(np.float64)
+    q[pitch] += 0.5 * effort[pitch] / kp[pitch]
+    controller._tau_bias[pitch] = 0.8 * limit
+    controller._apply_joint_position(q)
+    Obstacle(ros, robot_, controller, [pitch], [], np.zeros(len(profile.body_joints)), kp)
+    controller.bias_joints = controller.arm_joint_ids(['left'])
+    controller.init_steady_state()
+    start = controller._tau_bias[pitch]
+    for _ in range(60):
+        controller.steady_state_step()
+        time.sleep(controller.dt)
+    if bounded:
+        assert controller._tau_bias[pitch] < start - 0.25 * limit
+    else:
+        assert controller._tau_bias[pitch] >= start - 1e-9
 
 
 @pytest.mark.parametrize('robot', ROBOTS)

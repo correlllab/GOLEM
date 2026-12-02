@@ -251,7 +251,7 @@ class UpperController:
     """Command one robot's upper body by IK through golem_safety (module doc)."""
 
     def __init__(self, node, profile: RobotProfile, config: dict,
-                 robot_model: RobotModel = None, init: bool = True):
+                 robot_model: RobotModel = None, init: bool = True, tau_limit=None):
         """Wait for /lowstate, command the measured pose, then run the start-up (with init).
 
         node: the ROS node the controller's subscriptions, publisher and logger live on; an
@@ -264,7 +264,12 @@ class UpperController:
             its state source is the controller's /lowstate subscriber until shutdown(), and
             its position limits are narrowed to the config's clip range (set_position_limits).
         init: run the start-up moves.
-        Raises ValueError for a config or model of another robot or IMU frame, and
+        tau_limit: N*m per body joint, the torque the motors saturate at, which the hold's
+            anti-windup (saturated_increment, back_calculation) counts with: under a
+            golem_safety config with a total-torque bound, golem_upper_ik.pairing's
+            safety_torque_limits; default the profile's effort (tau_max).
+        Raises ValueError for a config or model of another robot or IMU frame, or a tau_limit
+        of another length, and
         RuntimeError (after the shutdown command) when the start-up fails.
         """
         if config['robot'] != profile.robot:
@@ -305,6 +310,12 @@ class UpperController:
         self._tau_bias_decay = float(np.exp(-self.dt / TAU_BIAS_FADE_SEC))
         # N*m/rad and rad per body joint, for _bound_bias
         self._kp = np.asarray(config['gains']['kp'], dtype=np.float64)
+        # N*m per body joint: where the motors saturate, for the hold's anti-windup
+        self._tau_limit = np.array(profile.tau_max if tau_limit is None else tau_limit,
+                                   dtype=np.float64)
+        if self._tau_limit.shape != (len(profile.body_joints),):
+            raise ValueError(f'tau_limit must hold one torque per body joint of the '
+                             f'{profile.robot}, not shape {self._tau_limit.shape}')
         self._q_clip_limits = np.asarray(config['limits']['q_clip_limits'], dtype=np.float64)
         # body joint id -> the torque bias (N*m) it had when a hold that blocked it began; the
         # next goal puts it back (update_ik_solver)
@@ -999,7 +1010,7 @@ class UpperController:
         steady_state_limited_joints names the joints, and this returns False. With
         bias_joints set, only those joints' bias integrates, and no joint's grows while its
         motor is saturated the same way (saturated_increment: the PD plus the feed-forward at
-        or past the joint table's effort limit), while a saturated motor's bias bleeds back by
+        or past the motors' torque limit, tau_limit), while a saturated motor's bias bleeds back by
         the excess over its tracking time (back_calculation). A joint the hold finds blocked
         (_blocked_in_hold) stops integrating, and stays as it is, unconverged, not pinned: the
         goal runs to its timeout or its caller's cancel. Each joint's bias is then bounded
@@ -1031,9 +1042,8 @@ class UpperController:
         # SAFETY: no integral growth into a saturated motor (saturated_increment), and the
         # bias a saturated motor carries bleeds off (back_calculation, the bias joints only)
         tau_motor = self._motor_torque(steady['q'], q_state, dq_state)
-        tau_bias_increment = saturated_increment(tau_bias_increment, tau_motor,
-                                                 self.profile.tau_max)
-        bleed = back_calculation(tau_motor, self.profile.tau_max, steady['t_track'], self.dt)
+        tau_bias_increment = saturated_increment(tau_bias_increment, tau_motor, self._tau_limit)
+        bleed = back_calculation(tau_motor, self._tau_limit, steady['t_track'], self.dt)
         if self.bias_joints is not None:
             kept = np.ones(self.robot_model.num_motor, dtype=bool)
             kept[self.bias_joints] = False

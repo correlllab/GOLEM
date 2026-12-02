@@ -1,5 +1,8 @@
 """Decide which golem_safety and golem_upper_ik configs may run together on each robot.
 
+Also read, from the golem_safety config a controller runs with, the torque its motors
+saturate at (safety_torque_limits).
+
 Each robot's config/<robot>/pairing.yaml pairs each of its safety configs with the one
 controller config that runs with it. Configs are told apart by name: a directory or a .yaml
 suffix is ignored. One rule serves every robot, checked in this order:
@@ -16,11 +19,13 @@ core takes its default controller config from default_controller_config().
 import os
 
 from ament_index_python.packages import get_package_share_directory
+import numpy as np
 import yaml
 
-from golem_upper_ik.profile import robot_config
+from golem_upper_ik.profile import load_profile, robot_config
 
-__all__ = ['config_stem', 'default_controller_config', 'is_sim_config', 'pairing_refusal']
+__all__ = ['config_stem', 'default_controller_config', 'is_sim_config', 'pairing_refusal',
+           'safety_torque_limits']
 
 
 def config_stem(config_name: str) -> str:
@@ -93,3 +98,39 @@ def pairing_refusal(robot: str, controller_config: str, safety_config: str,
             if sim and has_sim_pair and not is_sim_config(name):
                 return f'{kind} config "{name}" is for the real robot, not the sim'
     return None
+
+
+def safety_torque_limits(robot: str, safety_config: str) -> np.ndarray:
+    """Return the torque (N*m per body joint) robot's motors saturate at under a safety config.
+
+    The joint table's effort, lowered wherever the golem_safety config's
+    limits.clip.total_torque_ratio (one number, or a list with one per body joint;
+    golem_safety's total-torque bound) bounds the relayed torque below it; the effort where
+    the config gives no ratio. A bound above the effort leaves the effort, which the sims'
+    motors saturate at. safety_config is resolved as safety_node resolves it: a name without
+    '/' (with or without .yaml) under share/golem_safety/config/<robot>/, anything else a
+    path. Raises ValueError for a ratio that is not a positive number or a list of the wrong
+    length, and OSError when the file cannot be read.
+    """
+    effort = np.array(load_profile(robot).tau_max, dtype=np.float64)
+    if '/' in safety_config:
+        path = safety_config
+    else:
+        name = safety_config if safety_config.endswith('.yaml') else f'{safety_config}.yaml'
+        path = os.path.join(get_package_share_directory('golem_safety'), 'config', robot, name)
+    with open(path, encoding='utf-8') as handle:
+        raw = yaml.safe_load(handle)
+    limits = raw.get('limits') if isinstance(raw, dict) else None
+    clip = limits.get('clip') if isinstance(limits, dict) else None
+    ratio = clip.get('total_torque_ratio') if isinstance(clip, dict) else None
+    if ratio is None:
+        return effort
+    try:
+        ratios = np.broadcast_to(np.asarray(ratio, dtype=np.float64), effort.shape)
+    except (TypeError, ValueError):
+        ratios = None
+    if (ratios is None or (np.ndim(ratio) != 0 and np.shape(ratio) != effort.shape)
+            or not np.all(ratios > 0.0)):
+        raise ValueError(f'{path}: limits.clip.total_torque_ratio must be a positive number or '
+                         f'a list of {effort.size} of them, one per body joint of the {robot}')
+    return np.minimum(effort, effort * ratios)

@@ -252,7 +252,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
         'robot': 'h12', 'config': 'relax_safety_split.yaml', 'sim': False,
         'use_estop': True, 'use_sim_time': False})
     assert nodes['frame_task_server'] == Started('golem_upper_ik', [], 5.0, {
-        'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': False})
+        'robot': 'h12', 'config': 'safety_split.yaml',
+        'safety_config': 'relax_safety_split.yaml', 'use_sim_time': False})
     assert nodes['arm_planner_server'] == Started('golem_ompl', [], 0.0, {
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': False,
         **H12_OBSTACLES})
@@ -267,7 +268,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
         'robot': 'h12', 'config': 'relax_safety_split.yaml', 'sim': True,
         'use_estop': True, 'use_sim_time': True})
     assert nodes['frame_task_server'] == Started('golem_upper_ik', [], 5.0, {
-        'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': True})
+        'robot': 'h12', 'config': 'safety_split.yaml',
+        'safety_config': 'relax_safety_split.yaml', 'use_sim_time': True})
     assert nodes['arm_planner_server'] == Started('golem_ompl', [], 0.0, {
         'robot': 'h12', 'config': 'safety_split.yaml', 'use_sim_time': True,
         **H12_OBSTACLES})
@@ -312,7 +314,8 @@ def test_core_runs_golem_safety_and_golem_upper_ik(launch_file, sim, safety_conf
     assert nodes['safety_node'] == Started('golem_safety', [], 0.0, {
         'robot': 'g1', 'config': safety_config, 'sim': sim, 'use_estop': False, **sim_time})
     assert nodes['frame_task_server'] == Started('golem_upper_ik', [], 2.0, {
-        'robot': 'g1', 'config': controller_config, **sim_time})
+        'robot': 'g1', 'config': controller_config, 'safety_config': safety_config,
+        **sim_time})
     assert nodes['joint_state_publisher'] == Started('golem_upper_ik', [], 0.0, {
         'robot': 'g1', **sim_time})
 

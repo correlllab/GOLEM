@@ -63,6 +63,9 @@ def _start(context: LaunchContext) -> list:
             parameters=[{
                 'robot': ParameterValue(_text(context, 'robot'), value_type=str),
                 'config': ParameterValue(_text(context, 'config'), value_type=str),
+                # the hold's anti-windup saturates at this config's total-torque bound
+                'safety_config': ParameterValue(_text(context, 'safety_config'),
+                                                value_type=str),
                 'use_sim_time': _flag(context, 'use_sim_time'),
             }],
         ),
@@ -83,7 +86,9 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument(
             'safety_config',
             description='the golem_safety config safety_node runs, by name or path: config '
-                        'must be the one paired with it in config/<robot>/pairing.yaml'),
+                        'must be the one paired with it in config/<robot>/pairing.yaml, and '
+                        "the hold's anti-windup saturates the motors at its total-torque "
+                        'bound'),
         DeclareLaunchArgument(
             'sim',
             description='true for a simulator, false for the real robot: a sim config '

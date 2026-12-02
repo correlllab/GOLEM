@@ -27,6 +27,8 @@
   <exec_depend>golem_slam</exec_depend>
   <exec_depend>golem_skills</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>python_qt_binding</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

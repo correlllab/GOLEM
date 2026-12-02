@@ -15,16 +15,24 @@ namespace golem_safety
 //   q_*_high = joint high - position_offset            rad
 //   dq_*     = joint velocity limit * velocity_ratio   rad/s
 //   tau_*    = joint effort limit   * torque_ratio     N*m
+//   tau_total = joint effort limit  * total_torque_ratio   N*m (limits.clip only)
 //
 // SAFETY: the clip limits bound what a controller may command; the estop limits bound what
 // the measured state may reach before the estop latches. kp_max and kd_max bound every
 // joint's commanded gains. A negative position_offset widens a range past the joint table.
+// tau_total bounds the torque each relayed command asks of its motor (SafetyCore's total-
+// torque bound); it is empty when the config gives no total_torque_ratio (the bound is off),
+// and never above tau_estop.
 struct DerivedLimits
 {
   std::vector<double> q_clip_low, q_clip_high, dq_clip, tau_clip;
   std::vector<double> q_estop_low, q_estop_high, dq_estop, tau_estop;
   double kp_max = 300.0;
   double kd_max = 30.0;
+  std::vector<double> tau_total;
+  // s of robot time: the bound uses a /lowstate at most this old, and relays unbounded
+  // otherwise.
+  double total_state_seconds = 0.02;
 };
 
 // Name what the layer writes after the estop latches (estop_response.after, which every

@@ -97,6 +97,16 @@ limits:
     kp_max: 300.0
     # The largest kd of any joint, N*m*s/rad; one number, >= 0.
     kd_max: 30.0
+    # Fraction of the joint's effort limit that bounds the torque each relayed command asks
+    # of its motor, kp (q_cmd - q) + kd (dq_cmd - dq) + tau, predicted from the newest
+    # /lowstate: the command is cut toward the measured state until it fits, its damping
+    # kept (the rule: SafetyCore in include/golem_safety/safety_core.hpp). Each entry > 0
+    # and at most the joint's limits.estop.torque_ratio. No default: a config without it
+    # relays every command unbounded.
+    total_torque_ratio: 0.5
+    # s of robot time; the bound predicts only from a /lowstate at most this old, and relays
+    # unbounded otherwise. > 0.
+    total_torque_state_seconds: 0.02
   # What the measured /lowstate may reach: a q outside the range, a |dq| or |tau_est| above
   # its limit, or a non-finite value, on any slot of the mode's inputs, latches the estop.
   # Checked from the first /lowstate, before any input engages.

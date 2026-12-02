@@ -38,6 +38,39 @@ limits:
     torque_ratio: 0.60
     kp_max: 200.0
     kd_max: 10.0
+    # The total-torque bound, 10 % under the 0.9 estop: 0.81 x 35 = 28.35 N*m on the ankles,
+    # below the 39 N*m HOMIE asks of an ankle pitch walking in the sim. Unmeasured on the real
+    # G1.
+    total_torque_ratio:
+      - 0.81 # left_hip_pitch_joint
+      - 0.81 # left_hip_roll_joint
+      - 0.81 # left_hip_yaw_joint
+      - 0.81 # left_knee_joint
+      - 0.81 # left_ankle_pitch_joint
+      - 0.81 # left_ankle_roll_joint
+      - 0.81 # right_hip_pitch_joint
+      - 0.81 # right_hip_roll_joint
+      - 0.81 # right_hip_yaw_joint
+      - 0.81 # right_knee_joint
+      - 0.81 # right_ankle_pitch_joint
+      - 0.81 # right_ankle_roll_joint
+      - 0.81 # waist_yaw_joint
+      - 0.81 # waist_roll_joint
+      - 0.81 # waist_pitch_joint
+      - 0.81 # left_shoulder_pitch_joint
+      - 0.81 # left_shoulder_roll_joint
+      - 0.81 # left_shoulder_yaw_joint
+      - 0.81 # left_elbow_joint
+      - 0.81 # left_wrist_roll_joint
+      - 0.81 # left_wrist_pitch_joint
+      - 0.81 # left_wrist_yaw_joint
+      - 0.81 # right_shoulder_pitch_joint
+      - 0.81 # right_shoulder_roll_joint
+      - 0.81 # right_shoulder_yaw_joint
+      - 0.81 # right_elbow_joint
+      - 0.81 # right_wrist_roll_joint
+      - 0.81 # right_wrist_pitch_joint
+      - 0.81 # right_wrist_yaw_joint
   estop:
     position_offset: 0.0
     velocity_ratio: 0.50

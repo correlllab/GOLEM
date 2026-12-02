@@ -70,6 +70,25 @@ struct Event
 // +-dq_clip and +-tau_clip, kp and kd to [0, kp_max] and [0, kd_max]. A kp or kd above its
 // maximum raises gain_clipped (Warn) once per joint and gain.
 //
+// SAFETY: the total-torque bound (limits.clip.total_torque_ratio; off without it). On each
+// body slot of the command step() relays, the torque the motor is asked for is predicted from
+// the newest /lowstate that latched nothing, q and dq:
+//   damping D = -kd dq (never changed), and the drive kp (q_cmd - q) + kd dq_cmd + tau,
+// and the drive is cut so that drive + D lies within +-tau_total, but never past 0: a drive
+// opposing the damping is never cut, and where D alone exceeds tau_total the drive is cut to
+// 0. The cut comes off the position term first, then the velocity term, then the feed-forward,
+// each only toward 0, and is written back as q_cmd (moved toward the measured q, never past
+// it), dq_cmd (toward 0) and tau. kp and kd are never changed. The bound is stateless: it
+// runs on each step's merged command and never changes an input's kept command, so a held
+// quiet input is bounded anew every step. When the newest such /lowstate is older than
+// limits.clip.total_torque_state_seconds, or a slot's state is not finite, the command is
+// relayed unbounded (torque_bound_paused, Warn, once per gap after an input has engaged;
+// torque_bound_resumed, Info). The estop command never passes through the bound. Each joint's
+// first bound cycle raises torque_bounded (Warn), and while it keeps binding at most one
+// every kBoundReportSeconds of robot time, with the cycles bound since the last and in all;
+// the first exit_step() raises torque_bound_summary (Info) with every joint's cycles in all
+// once any joint has been bound.
+//
 // SAFETY: one writer per input. The writer of an input's first command is its current
 // writer. A command from another writer becomes current (Info) only when the current
 // writer's last command, valid or not, is older than single_writer.handover_seconds;
@@ -105,7 +124,8 @@ struct Event
 // nothing is formatted before the step's command is handed back.
 //
 // Events. engage_refused, input_engaged, input_quiet, input_resumed, state_quiet,
-// state_resumed, gain_clipped and estop_command_written are one JSON object each: keys
+// state_resumed, gain_clipped, torque_bounded, torque_bound_paused, torque_bound_resumed,
+// torque_bound_summary and estop_command_written are one JSON object each: keys
 // sorted, ", " and ": " separators, and numbers as Python's json module writes them, times
 // rounded to 4 decimals. The other events are plain text. Raising an event never throws: an
 // event that cannot be built is dropped.
@@ -216,6 +236,22 @@ private:
     std::optional<double> limit;
   };
 
+  // Hold the /lowstate the total-torque bound predicts from: q and dq per body slot, and its
+  // arrival, s.
+  struct BoundState
+  {
+    std::vector<double> q, dq;
+    double time = 0.0;
+  };
+
+  // Hold one joint's torque_bounded reporting.
+  struct BoundReport
+  {
+    std::optional<double> last;  // s, the last torque_bounded
+    long long cycles = 0;        // cycles bound since the last torque_bounded
+    long long total = 0;         // cycles bound in all
+  };
+
   // Describe a non-finite value in a command.
   struct BadValue
   {
@@ -252,6 +288,12 @@ private:
   std::optional<BadValue> non_finite_value(const unitree_hg::msg::LowCmd & cmd) const;
   // Return `cmd` clipped to the limits on `in`'s slots, raising gain_clipped as needed.
   unitree_hg::msg::LowCmd clipped(InputState & in, const unitree_hg::msg::LowCmd & cmd);
+  // Return `cmd` under the total-torque bound (see the class comment), raising its events.
+  unitree_hg::msg::LowCmd bounded(unitree_hg::msg::LowCmd cmd, double now);
+  // Count one bound cycle of `slot` and raise torque_bounded when due.
+  void report_bound(int slot, double total, double damping, double q_shift, double now);
+  // Return the source name of the input whose slots hold `slot`, or "none".
+  std::string source_of(int slot) const;
   // Return the first measured value past its estop limit or not finite, or nullopt.
   std::optional<Violation> limit_violation(const unitree_hg::msg::LowState & state) const;
   // Return "motor <slot> (<joint name>)" for event and reason texts.
@@ -342,6 +384,11 @@ private:
   bool exit_done_ = false;  // exit_step() has returned nullopt
 
   std::vector<bool> kp_clip_reported_, kd_clip_reported_;  // gain_clipped raised, per slot
+  // The newest /lowstate that latched nothing, for the total-torque bound.
+  std::optional<BoundState> bound_state_;
+  bool bound_paused_ = false;  // torque_bound_paused raised, torque_bound_resumed not yet
+  double bound_paused_time_ = 0.0;  // s, when the bound paused
+  std::vector<BoundReport> bound_reports_;  // per body slot
   unitree_hg::msg::LowCmd last_written_;  // what step() or exit_step() last returned
   std::vector<Event> events_;
 };

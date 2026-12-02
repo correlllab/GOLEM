@@ -56,6 +56,40 @@ limits:
       - 1.00 # right_wrist_yaw_joint
     kp_max: 500.0
     kd_max: 30.0
+    # The total-torque bound, 10 % under the 1.0 estop on the legs and torso and 5 % on the
+    # shoulders and wrist roll: near the limit the real H1-2's motors gave up to 13.3 N*m (hip
+    # pitch) more than the predicted torque. Ankle pitch 1.41667 x 60 = 85 N*m, 10 N*m under its
+    # 95 N*m estop (the real ankle reaches 92 N*m; its worst measured excess 8.4 N*m). Elbows
+    # 1.1111 = 20 N*m, their feed-forward clip; wrist pitch and yaw 1.0. A bound above the
+    # sim's motor limits (the joint table) never binds there.
+    total_torque_ratio:
+      - 0.90 # left_hip_yaw_joint
+      - 0.90 # left_hip_pitch_joint
+      - 0.90 # left_hip_roll_joint
+      - 0.90 # left_knee_joint
+      - 1.41667 # left_ankle_pitch_joint
+      - 0.90 # left_ankle_roll_joint
+      - 0.90 # right_hip_yaw_joint
+      - 0.90 # right_hip_pitch_joint
+      - 0.90 # right_hip_roll_joint
+      - 0.90 # right_knee_joint
+      - 1.41667 # right_ankle_pitch_joint
+      - 0.90 # right_ankle_roll_joint
+      - 0.90 # torso_joint
+      - 0.95 # left_shoulder_pitch_joint
+      - 0.95 # left_shoulder_roll_joint
+      - 0.95 # left_shoulder_yaw_joint
+      - 1.1111 # left_elbow_joint
+      - 0.95 # left_wrist_roll_joint
+      - 1.00 # left_wrist_pitch_joint
+      - 1.00 # left_wrist_yaw_joint
+      - 0.95 # right_shoulder_pitch_joint
+      - 0.95 # right_shoulder_roll_joint
+      - 0.95 # right_shoulder_yaw_joint
+      - 1.1111 # right_elbow_joint
+      - 0.95 # right_wrist_roll_joint
+      - 1.00 # right_wrist_pitch_joint
+      - 1.00 # right_wrist_yaw_joint
   estop:
     # Wrist pitch and yaw: -0.10 rad widens their estop range 0.1 rad past the joint table
     # at each end.

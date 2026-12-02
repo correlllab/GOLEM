@@ -6,8 +6,10 @@ robot profile and configs. Every controller publishes to one of its
 `rt/safety/*` input topics instead: `golem_upper_ik` refuses any other
 command topic, and `golem_lowerbody_rl`'s leg node writes only
 `rt/safety/lowcmd_lower_in`. It relays the newest command of each input,
-clips it, checks every `rt/lowstate`, and latches an estop when something goes
-wrong.
+clips it, bounds the torque each command asks of every motor
+(`limits.clip.total_torque_ratio`: in `sim_split` the sim's own motor limits, in
+`split` 0.81 of each joint's effort, under its 0.9 estop), checks every
+`rt/lowstate`, and latches an estop when something goes wrong.
 
 Every parameter, config key and event is in the
 [package README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_safety/README.md); the G1's values are in
@@ -160,6 +162,7 @@ Events go to the node's ROS logger at their level, so they print as
 | `input_quiet`, `input_resumed` | An input went quiet (its last command keeps being relayed), or sent again. |
 | `state_quiet`, `state_resumed` | `rt/lowstate` went quiet, or came back. |
 | `gain_clipped` | A commanded kp or kd above `limits.clip.kp_max` or `kd_max` (once per joint and gain). |
+| `torque_bounded` | A command asked a motor for more than its total-torque bound and was cut toward the measured state (the joint, its input, the limit, the asked torque; at most every 5 s per joint while it keeps binding). |
 | `estop_command_written` | An estop latched and its first command went out; carries the reason. A limit latch also logs `estop diagnostic` with the commanded and measured joints. |
 
 State and commands are also logged to `.npz` chunks: each run writes its own

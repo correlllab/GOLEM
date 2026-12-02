@@ -85,7 +85,9 @@ void print(const golem_safety::SafetyConfig & c, const golem_safety::RobotProfil
             << "  \"dq_estop\": " << array(l.dq_estop) << ",\n"
             << "  \"tau_estop\": " << array(l.tau_estop) << ",\n"
             << "  \"kp_max\": " << number(l.kp_max) << ",\n"
-            << "  \"kd_max\": " << number(l.kd_max) << "\n"
+            << "  \"kd_max\": " << number(l.kd_max) << ",\n"
+            << "  \"tau_total\": " << (l.tau_total.empty() ? "null" : array(l.tau_total)) << ",\n"
+            << "  \"total_state_seconds\": " << number(l.total_state_seconds) << "\n"
             << " },\n"
             << " \"logging\": {\"enabled\": " << boolean(c.logging.enabled)
             << ", \"base_dir\": " << json_string(c.logging.base_dir)

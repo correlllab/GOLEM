@@ -461,6 +461,108 @@ TEST(Config, NegativePositionOffsetWidensAndTooLargeThrows)
     "'limits.estop.position_offset'"));
 }
 
+// limits.clip.total_torque_ratio derives tau_total (empty without it), one number or a list,
+// each > 0 and at most the joint's limits.estop.torque_ratio; total_torque_state_seconds is
+// > 0, 0.02 s by default.
+TEST(Config, TotalTorqueRatioDerivesTheBound)
+{
+  const SafetyConfig off = parse("mode: split_mode\n", h12());
+  EXPECT_TRUE(off.limits.tau_total.empty());
+  EXPECT_DOUBLE_EQ(off.limits.total_state_seconds, 0.02);
+
+  const SafetyConfig scalar = parse(
+    "limits:\n  clip: {total_torque_ratio: 0.4, total_torque_state_seconds: 0.05}\n"
+    "  estop: {torque_ratio: 0.5}\n", h12());
+  ASSERT_EQ(scalar.limits.tau_total.size(), 27u);
+  for (size_t i = 0; i < 27; ++i) {
+    EXPECT_DOUBLE_EQ(scalar.limits.tau_total[i], h12().joints[i].tau_max * 0.4) << i;
+  }
+  EXPECT_DOUBLE_EQ(scalar.limits.total_state_seconds, 0.05);
+
+  const SafetyConfig equal = parse(
+    "limits:\n  clip: {total_torque_ratio: " + list_of(0.5, 29) + "}\n", g1());
+  EXPECT_DOUBLE_EQ(equal.limits.tau_total[4], g1().joints[4].tau_max * 0.5);
+
+  std::string message = parse_error(
+    "limits:\n  clip: {total_torque_ratio: " + list_of(0.5, 3) + "}\n", h12());
+  EXPECT_TRUE(contains(message, "'limits.clip.total_torque_ratio'")) << message;
+  for (const char * bad : {"0.0", "-0.1"}) {
+    message = parse_error(
+      std::string("limits:\n  clip: {total_torque_ratio: ") + bad + "}\n", h12());
+    EXPECT_TRUE(contains(message, "'limits.clip.total_torque_ratio'")) << message;
+    EXPECT_TRUE(contains(message, "must be positive")) << message;
+  }
+  // SAFETY: a bound above the measured-torque estop is refused, naming the joint.
+  std::string ratios = "[";
+  for (size_t i = 0; i < 27; ++i) {
+    ratios += std::string(i ? ", " : "") + (i == 16 ? "0.6" : "0.5");
+  }
+  message = parse_error(
+    "limits:\n  clip: {total_torque_ratio: " + ratios + "]}\n  estop: {torque_ratio: 0.5}\n",
+    h12());
+  EXPECT_TRUE(contains(message, "'limits.clip.total_torque_ratio'")) << message;
+  EXPECT_TRUE(contains(message, "left_elbow_joint")) << message;
+  EXPECT_TRUE(contains(message, "estop")) << message;
+  message = parse_error("limits:\n  clip: {total_torque_state_seconds: 0.0}\n", h12());
+  EXPECT_TRUE(contains(message, "'limits.clip.total_torque_state_seconds'")) << message;
+}
+
+// SAFETY: every carried config bounds each motor's total torque, at or under its estop torque
+// limit, and the bringups' configs at the chosen values: the H1-2's relax_safety_split 0.9 of
+// the effort on the legs and torso, 85 N*m on the ankle pitch, 0.95 on the shoulders and wrist
+// roll, 20 N*m on the elbows, the effort on wrist pitch and yaw; the G1 sim's sim_split the
+// sim's motor limits (50 N*m on the ankles and waist roll and pitch, the effort elsewhere); the
+// real G1's split 0.81 of the effort.
+TEST(Config, CarriedConfigsBoundTheTotalTorque)
+{
+  auto check_all = [](const RobotProfile & profile, const char * const * names, size_t count) {
+      for (size_t c = 0; c < count; ++c) {
+        SCOPED_TRACE(names[c]);
+        const SafetyConfig cfg = golem_safety::load_safety_config(names[c], profile);
+        ASSERT_EQ(cfg.limits.tau_total.size(), profile.joints.size());
+        for (size_t i = 0; i < profile.joints.size(); ++i) {
+          EXPECT_GT(cfg.limits.tau_total[i], 0.0) << i;
+          EXPECT_LE(cfg.limits.tau_total[i], cfg.limits.tau_estop[i]) << i;
+        }
+        EXPECT_DOUBLE_EQ(cfg.limits.total_state_seconds, 0.02);
+      }
+    };
+  check_all(h12(), kH12Configs, std::size(kH12Configs));
+  check_all(g1(), kG1Configs, std::size(kG1Configs));
+
+  auto expect_limits = [](
+    const RobotProfile & profile, const char * name, const std::vector<std::pair<std::string,
+    double>> & expected) {
+      SCOPED_TRACE(name);
+      const SafetyConfig cfg = golem_safety::load_safety_config(name, profile);
+      for (const auto & [joint, limit] : expected) {
+        size_t i = 0;
+        while (i < profile.joints.size() && profile.joints[i].name != joint) {
+          ++i;
+        }
+        ASSERT_LT(i, profile.joints.size()) << joint;
+        EXPECT_NEAR(cfg.limits.tau_total[i], limit, 0.01) << joint;
+      }
+    };
+  expect_limits(
+    h12(), "relax_safety_split", {
+      {"left_hip_pitch_joint", 180.0}, {"right_knee_joint", 270.0},
+      {"left_ankle_pitch_joint", 85.0}, {"right_ankle_roll_joint", 36.0}, {"torso_joint", 180.0},
+      {"left_shoulder_pitch_joint", 38.0}, {"right_shoulder_yaw_joint", 17.1},
+      {"left_elbow_joint", 20.0}, {"right_wrist_roll_joint", 18.05},
+      {"left_wrist_pitch_joint", 19.0}, {"right_wrist_yaw_joint", 19.0}});
+  expect_limits(
+    g1(), "sim_split", {
+      {"left_hip_pitch_joint", 88.0}, {"right_knee_joint", 139.0},
+      {"left_ankle_pitch_joint", 50.0}, {"right_ankle_roll_joint", 50.0},
+      {"waist_yaw_joint", 88.0}, {"waist_roll_joint", 50.0}, {"waist_pitch_joint", 50.0},
+      {"left_elbow_joint", 25.0}, {"right_wrist_pitch_joint", 5.0}});
+  expect_limits(
+    g1(), "split", {
+      {"left_ankle_pitch_joint", 28.35}, {"waist_pitch_joint", 28.35},
+      {"right_knee_joint", 112.59}, {"left_wrist_yaw_joint", 4.05}});
+}
+
 // kp_max and kd_max must be single nonnegative numbers.
 TEST(Config, KpAndKdMaxAreSingleNonNegativeNumbers)
 {
@@ -608,6 +710,7 @@ TEST(Config, ExampleHasEveryKeyAndTheDefaults)
     "estop_response.burst_count",
     "limits", "limits.clip", "limits.clip.position_offset", "limits.clip.velocity_ratio",
     "limits.clip.torque_ratio", "limits.clip.kp_max", "limits.clip.kd_max",
+    "limits.clip.total_torque_ratio", "limits.clip.total_torque_state_seconds",
     "limits.estop", "limits.estop.position_offset", "limits.estop.velocity_ratio",
     "limits.estop.torque_ratio",
     "logging", "logging.enabled", "logging.base_dir", "logging.chunk_prefix"};
@@ -648,6 +751,13 @@ TEST(Config, ExampleHasEveryKeyAndTheDefaults)
     EXPECT_EQ(example.limits.tau_estop, defaults.limits.tau_estop);
     EXPECT_EQ(example.limits.kp_max, defaults.limits.kp_max);
     EXPECT_EQ(example.limits.kd_max, defaults.limits.kd_max);
+    // total_torque_ratio has no default (the bound is off without it): the example's 0.5.
+    EXPECT_TRUE(defaults.limits.tau_total.empty());
+    ASSERT_EQ(example.limits.tau_total.size(), profile->joints.size());
+    for (size_t i = 0; i < profile->joints.size(); ++i) {
+      EXPECT_DOUBLE_EQ(example.limits.tau_total[i], profile->joints[i].tau_max * 0.5) << i;
+    }
+    EXPECT_EQ(example.limits.total_state_seconds, defaults.limits.total_state_seconds);
     EXPECT_EQ(example.logging.enabled, defaults.logging.enabled);
     EXPECT_EQ(example.logging.base_dir, defaults.logging.base_dir);
     EXPECT_EQ(example.logging.chunk_prefix, defaults.logging.chunk_prefix);

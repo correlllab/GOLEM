@@ -35,6 +35,8 @@ const std::string kReasonLost = "the estop latched, and its reason could not be 
 constexpr double kRefusalReportSeconds = 1.0;
 // s of robot time between the relay_held reports of one hold.
 constexpr double kHeldReportSeconds = 5.0;
+// s of robot time between the torque_bounded reports of a joint that keeps binding.
+constexpr double kBoundReportSeconds = 5.0;
 
 // ms per s the lag baseline may rise, to follow drift between the robot's tick and the host
 // clock: 500 ppm is well above crystal drift, so a delay that builds faster is lag.
@@ -150,6 +152,9 @@ double round4(double value) {return std::round(value * 1e4) / 1e4;}
 // Format a time for an event: rounded to 4 decimals, as Python's json writes it.
 std::string json_number(double value) {return python_float(round4(value));}
 
+// Format a position for an event: rounded to 6 decimals (1 urad), as Python's json writes it.
+std::string json_position(double value) {return python_float(std::round(value * 1e6) / 1e6);}
+
 // Convert s to whole ms on the same clock.
 long long ms(double seconds) {return std::llround(seconds * 1000.0);}
 
@@ -219,6 +224,7 @@ SafetyCore::SafetyCore(RobotProfile profile, SafetyConfig config, bool use_estop
   }
   kp_clip_reported_.assign(profile_.joints.size(), false);
   kd_clip_reported_.assign(profile_.joints.size(), false);
+  bound_reports_.assign(profile_.joints.size(), BoundReport{});
 }
 
 const std::string & SafetyCore::estop_reason() const
@@ -323,6 +329,17 @@ void SafetyCore::check_state(const LowState & state, double now)
   }
   const auto violation = limit_violation(state);
   if (!violation) {
+    // The total-torque bound predicts only from a sample of our robot, in its ankle mode,
+    // that latched nothing.
+    if (!config_.limits.tau_total.empty()) {
+      BoundState bound;
+      bound.time = now;
+      for (size_t slot = 0; slot < profile_.joints.size(); ++slot) {
+        bound.q.push_back(state.motor_state[slot].q);
+        bound.dq.push_back(state.motor_state[slot].dq);
+      }
+      bound_state_ = std::move(bound);
+    }
     return;
   }
   const Violation & v = *violation;
@@ -701,6 +718,125 @@ std::string SafetyCore::estop_report(const PendingReport & report) const
   return text + "}";
 }
 
+std::string SafetyCore::source_of(int slot) const
+{
+  for (const Input input : mode_inputs_) {
+    const InputState & in = inputs_[index_of(input)];
+    if (in.slots.contains(slot)) {
+      return in.source;
+    }
+  }
+  return "none";
+}
+
+void SafetyCore::report_bound(
+  int slot, double total, double damping, double q_shift, double now)
+{
+  BoundReport & report = bound_reports_[slot];
+  ++report.cycles;
+  ++report.total;
+  if (report.last && now - *report.last < kBoundReportSeconds) {
+    return;
+  }
+  report.last = now;
+  raise(
+    Event::Warn, [&] {
+      return "{\"cycles\": " + std::to_string(report.cycles) + ", \"cycles_total\": " +
+      std::to_string(report.total) + ", \"damping\": " + json_number(damping) +
+      ", \"event\": \"torque_bounded\", \"joint\": " +
+      json_string(profile_.joints[slot].name) + ", \"limit\": " +
+      json_number(config_.limits.tau_total[slot]) + ", \"q_shift\": " +
+      json_position(q_shift) + ", \"source\": " + json_string(source_of(slot)) +
+      ", \"total\": " + json_number(total) + "}";
+    });
+  report.cycles = 0;
+}
+
+LowCmd SafetyCore::bounded(LowCmd cmd, double now)
+{
+  const DerivedLimits & limits = config_.limits;
+  if (limits.tau_total.empty()) {
+    return cmd;
+  }
+  // SAFETY: a stale state would move q_cmd toward where the robot was, so the bound pauses
+  // and the command is relayed as it came.
+  const bool fresh = bound_state_ && now - bound_state_->time <= limits.total_state_seconds;
+  if (!fresh) {
+    if (engaged_ && !bound_paused_) {
+      bound_paused_ = true;
+      bound_paused_time_ = now;
+      raise(
+        Event::Warn, [&] {
+          const std::string age =
+          bound_state_ ? json_number(now - bound_state_->time) : std::string("null");
+          return "{\"age\": " + age + ", \"event\": \"torque_bound_paused\", \"seconds\": " +
+          python_float(limits.total_state_seconds) + "}";
+        });
+    }
+    return cmd;
+  }
+  if (bound_paused_) {
+    bound_paused_ = false;
+    raise(
+      Event::Info, [&] {
+        return "{\"event\": \"torque_bound_resumed\", \"paused\": " +
+        json_number(now - bound_paused_time_) + "}";
+      });
+  }
+  for (size_t i = 0; i < profile_.joints.size(); ++i) {
+    const double q = bound_state_->q[i];
+    const double dq = bound_state_->dq[i];
+    if (!std::isfinite(q) || !std::isfinite(dq)) {
+      continue;
+    }
+    auto & motor = cmd.motor_cmd[i];
+    const double kp = motor.kp;
+    const double kd = motor.kd;
+    double position = kp * (static_cast<double>(motor.q) - q);
+    double velocity = kd * static_cast<double>(motor.dq);
+    double feed_forward = motor.tau;
+    const double damping = -kd * dq;
+    const double drive = position + velocity + feed_forward;
+    const double limit = limits.tau_total[i];
+    // [low, high] always holds 0, so the bound never turns the drive around.
+    const double low = std::min(-limit - damping, 0.0);
+    const double high = std::max(limit - damping, 0.0);
+    double cut = drive - std::min(std::max(drive, low), high);
+    if (cut == 0.0) {
+      continue;
+    }
+    // The cut has the drive's sign, and the drive's parts of that sign sum to at least it.
+    auto take = [&cut](double & part) {
+        if (part * cut <= 0.0) {
+          return;
+        }
+        const double taken = cut > 0.0 ? std::min(part, cut) : std::max(part, cut);
+        part -= taken;
+        cut -= taken;
+      };
+    const double position_before = position;
+    const double velocity_before = velocity;
+    const double feed_forward_before = feed_forward;
+    take(position);
+    take(velocity);
+    take(feed_forward);
+    const float q_before = motor.q;
+    if (position != position_before) {
+      motor.q = static_cast<float>(q + position / kp);
+    }
+    if (velocity != velocity_before) {
+      motor.dq = static_cast<float>(velocity / kd);
+    }
+    if (feed_forward != feed_forward_before) {
+      motor.tau = static_cast<float>(feed_forward);
+    }
+    report_bound(
+      static_cast<int>(i), drive + damping, damping,
+      static_cast<double>(motor.q) - static_cast<double>(q_before), now);
+  }
+  return cmd;
+}
+
 LowCmd SafetyCore::merged() const
 {
   LowCmd out = zero_cmd_;
@@ -801,11 +937,28 @@ std::optional<LowCmd> SafetyCore::step(double now)
     return std::nullopt;
   }
   held_reported_.reset();
-  return finish(merged());
+  return finish(bounded(merged(), now));
 }
 
 std::optional<LowCmd> SafetyCore::exit_step(double now)
 {
+  if (!exiting_ && std::any_of(
+      bound_reports_.begin(), bound_reports_.end(),
+      [](const BoundReport & report) {return report.total > 0;}))
+  {
+    raise(
+      Event::Info, [&] {
+        std::string joints;
+        for (size_t slot = 0; slot < bound_reports_.size(); ++slot) {
+          if (bound_reports_[slot].total > 0) {
+            joints += std::string(joints.empty() ? "" : ", ") + "{\"cycles\": " +
+            std::to_string(bound_reports_[slot].total) + ", \"joint\": " +
+            json_string(profile_.joints[slot].name) + "}";
+          }
+        }
+        return "{\"event\": \"torque_bound_summary\", \"joints\": [" + joints + "]}";
+      });
+  }
   exiting_ = true;
   if (exit_done_) {
     return std::nullopt;

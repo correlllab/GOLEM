@@ -674,7 +674,21 @@ int run(int argc, char ** argv, const sigset_t & exit_signals)
     }
     started += ", \"mode\": " + json_string(mode_name(config->mode)) + ", \"robot\": " +
       json_string(profile->robot) + ", \"sim\": " + (params.sim ? "true" : "false") +
-      ", \"use_estop\": " + (params.use_estop ? "true" : "false") + "}";
+      ", \"total_torque_limits\": ";
+    // N*m per body joint, or null with the total-torque bound off.
+    const std::vector<double> & limits = config->limits.tau_total;
+    if (limits.empty()) {
+      started += "null";
+    } else {
+      started += "[";
+      for (size_t i = 0; i < limits.size(); ++i) {
+        char value[32];
+        std::snprintf(value, sizeof(value), "%.4g", limits[i]);
+        started += (i ? ", " : "") + std::string(value);
+      }
+      started += "]";
+    }
+    started += ", \"use_estop\": " + std::string(params.use_estop ? "true" : "false") + "}";
     log.post(Event::Info, started);
   }
 

@@ -40,6 +40,10 @@ def generate_launch_description():
                               description='true: golem_skills records each grasp and '
                                           'pick_place run (base-sway telemetry) under its '
                                           'logs/runs/<skill>/<stamp>/'),
+        DeclareLaunchArgument('arm_controller', default_value='golem_upper_ik',
+                              description='the controller serving /grasp_frame_target, which '
+                                          'golem_skills fits its postures to: golem_upper_ik '
+                                          "or lmg_deploy (the game's policy)"),
     ]
 
     sim_time_param = {'use_sim_time': ParameterValue(
@@ -55,6 +59,7 @@ def generate_launch_description():
     skills_params = {
         'record_runs': ParameterValue(
             LaunchConfiguration('record_runs'), value_type=bool),
+        'arm_controller': LaunchConfiguration('arm_controller'),
     }
 
     return LaunchDescription(args + [

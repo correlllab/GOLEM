@@ -124,7 +124,7 @@ class PickPlaceSkill:
         # Arms out of the head camera's view before the detection image (the
         # grasp skill's own move to prep is then a no-op). The skill has not
         # moved the arm yet, so there is no retreat.
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        if not self.goto_posture('prep', self.postures.prep, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
         place_cloud, _, err = self.detect_object_cloud(place, run, gh)
         if err:

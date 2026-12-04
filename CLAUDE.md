@@ -580,7 +580,13 @@ skills plan for (the GraspGenX-convention frame) and drive (each arm's
 pinch frame, `golem_upper_ik`'s grasp frame), the hand, the postures (the
 pinch frames' poses in the pelvis frame, by forward kinematics of
 `golem_upper_ik`'s named configs: the H1-2's `prep` and staging postures) and
-the GraspGenX gripper. On the G1 the grasp closes the Dex3-1 through
+the GraspGenX gripper. Its read-only `arm_controller` parameter
+(`golem_upper_ik` by default, `lmg_deploy`) names the controller serving
+`/grasp_frame_target`, and with it the postures (`robots.postures`): under
+`lmg_deploy`, whose MARL arm policy reaches neither the H1-2's `prep` nor its
+staging postures, every grasp starts from `robots.H12_LMG_PREP`, a pose inside
+the policy's training goals with the hands low and out to the sides, and a
+posture counts as reached within 30 mm and 0.15 rad. On the G1 the grasp closes the Dex3-1 through
 `dex_3`'s `/<arm>/hand/{open,close}` (the grip check reads the finger joints
 on `/joint_states`), starts from its `home` posture, and plans for
 `<arm>_dex3_grasp_frame` on `golem_upper_ik`'s `<arm>_grasp_frame` (the node

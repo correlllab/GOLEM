@@ -54,7 +54,7 @@ from custom_ros_messages.srv import GeminiQuery, SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillCloseDoor, SkillOpenDoor, SkillCloseLid, SkillOpenLid,
-    SkillNavigate, SkillGrasp, SkillPickPlace, SkillPress, SkillSlideRack,
+    SkillNavigate, SkillGrasp, SkillPickPlace, SkillPlace, SkillPress, SkillSlideRack,
     SkillTurnLever, SkillTwistKnob, SkillFrontierExplore,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
@@ -245,6 +245,7 @@ SKILL_ACTIONS = {
     'navigate':    (SkillNavigate,   '/skill/navigate'),
     'grasp':       (SkillGrasp,      '/skill/grasp'),
     'pick_place':  (SkillPickPlace,  '/skill/pick_place'),
+    'place':       (SkillPlace,      '/skill/place'),
     'press':       (SkillPress,      '/skill/press'),
     'slide_rack':  (SkillSlideRack,  '/skill/slide_rack'),
     'turn_lever':  (SkillTurnLever,  '/skill/turn_lever'),
@@ -363,6 +364,9 @@ class SkillsBase(Node):
                             f'{list(ARM_CONTROLLERS)}',
                 read_only=True)).value
         self.postures = postures(self.robot, arm_controller)
+        # whether that controller plans a `plan: true` goal's path (lmg_deploy
+        # moves straight to every target)
+        self.arm_plans = str(arm_controller).strip().lower() != 'lmg_deploy'
         self.get_logger().info(
             f'golem_skills: robot {self.robot.name}, arm controller {arm_controller}')
 

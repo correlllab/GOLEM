@@ -321,6 +321,38 @@ aborts, which reads as a servo failure when it is really budget starvation.
 
 ---
 
+## Place (`/skill/place`)
+
+Release what a hand already holds above a named target: the arms go to `prep`, the
+target is found in the head camera (Gemini + SAM), the holding hand moves to a reachable
+pose above the target's top face, and the gripper opens. It does not grasp first, lower
+the object onto the target or retreat afterwards.
+
+```bash
+# release whatever a hand holds above the purple block; the skill finds the holding hand
+ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
+  "{place_target: 'purple block', timeout: {sec: 120, nanosec: 0}}" --feedback
+```
+
+```bash
+# the left hand, released 15 cm above the bowl's rim
+ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
+  "{place_target: 'blue bowl', arm: 'left', height: 0.15}" --feedback
+```
+
+| Field | Meaning |
+|---|---|
+| `place_target` | what to release above; located with Gemini + SAM, its **top face** is the place point |
+| `arm` | `left` / `right`: the hand that holds the object. `""` / `"none"` / omitted = auto: the one hand whose gripper holds something, else the hand of the node's last grasp, else the hand closest to the target |
+| `height` | metres from the top face up to the finger contact point at release; `0` / omitted = 0.10 |
+| `timeout` | `0` / omitted = no deadline |
+
+The skill tries release poses in order until the arm reaches one: `height` above the
+top face, then 5 cm higher twice; at each height with the hand's orientation kept, then
+top-down. The result's message names the pose it released from.
+
+---
+
 ## Arm grasp-frame targets (`/grasp_frame_target`)
 
 Move each arm's grasp frame (its pinch point: `left_grasp_frame` /

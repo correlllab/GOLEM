@@ -13,6 +13,7 @@ from .close_lid import CloseLidSkill
 from .navigate import NavigateSkill
 from .grasp import GraspSkill
 from .pick_place import PickPlaceSkill
+from .place import PlaceSkill
 from .press import PressSkill
 from .slide_rack import SlideRackSkill
 from .turn import TurnSkill
@@ -20,6 +21,6 @@ from .frontier_explore import FrontierExploreSkill
 
 __all__ = [
     'OpenDoorSkill', 'CloseDoorSkill', 'OpenLidSkill', 'CloseLidSkill',
-    'NavigateSkill', 'GraspSkill', 'PickPlaceSkill', 'PressSkill',
+    'NavigateSkill', 'GraspSkill', 'PickPlaceSkill', 'PlaceSkill', 'PressSkill',
     'SlideRackSkill', 'TurnSkill', 'FrontierExploreSkill',
 ]

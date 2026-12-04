@@ -2,11 +2,14 @@
 Start the real H1-2's companion-desktop half: model servers, skills, RViz, hand cameras.
 
     ros2 launch golem_bringup h12_real_desktop.launch.py [use_hand_cameras:=true]
+                                                         [arm_controller:=lmg_deploy]
 
 All start at once, on the wall clock: the hand RealSense cameras (use_hand_cameras), the
 model servers with YOLO and golem_skills (use_skills), and RViz. The state publishers,
 safety layer, frame_task_server and leg control run on the onboard PC
-(h12_real_robot.launch.py). Export the robot's ROS_DOMAIN_ID (0) in the launching shell.
+(h12_real_robot.launch.py); beside the game (lmg_real.launch.py there, whose policy serves
+the arms) pass arm_controller:=lmg_deploy, so golem_skills moves to postures the policy
+reaches. Export the robot's ROS_DOMAIN_ID (0) in the launching shell.
 """
 import os
 
@@ -34,6 +37,10 @@ def generate_launch_description():
         DeclareLaunchArgument('use_skills', default_value='true',
                               description='true: start graspgen_server and golem_skills '
                                           '(/skill/*)'),
+        DeclareLaunchArgument('arm_controller', default_value='golem_upper_ik',
+                              description='the controller serving /grasp_frame_target on '
+                                          'the onboard PC: golem_upper_ik (h12_real_robot) '
+                                          'or lmg_deploy (lmg_real)'),
         DeclareLaunchArgument('model_logging', default_value='true',
                               description="true: the model servers and golem_skills save "
                                           "each call's inputs and outputs (enable_logging)"),
@@ -62,6 +69,7 @@ def generate_launch_description():
             'model_visualization': LaunchConfiguration('model_visualization'),
             'model_clear_logs': LaunchConfiguration('model_clear_logs'),
             'record_runs': LaunchConfiguration('record_runs'),
+            'arm_controller': LaunchConfiguration('arm_controller'),
         }),
 
         # The operator's view, and where Nav2 goals are set.

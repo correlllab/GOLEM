@@ -127,7 +127,8 @@ def generate_launch_description():
                 {**sim_time, 'robot': 'h12', 'arm_footprint': 'false'},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
         # The /skill/* action servers, without waiting for the H1-2's perception and
-        # gripper services or frame_task_server, which the game does not run.
+        # gripper services or frame_task_server, which the game does not run, on the
+        # postures the game's arm policy reaches.
         Node(
             package='golem_skills',
             executable='skills',
@@ -135,6 +136,7 @@ def generate_launch_description():
             parameters=[{'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'),
                                                         value_type=bool),
                          'wait_for_services': False,
+                         'arm_controller': 'lmg_deploy',
                          'footprint': h12_footprint()}],
             output='screen',
             emulate_tty=True,

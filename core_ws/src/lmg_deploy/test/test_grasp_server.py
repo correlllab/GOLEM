@@ -40,8 +40,10 @@ class StandInController:
         self.goals, self.holds = [], []
 
     def request_arm_goal(self, poses, arms=None):
-        """Record a goal: its wrist poses and its arms."""
+        """Record a goal, its wrist poses and its arms, and command the targeted arms' poses."""
         self.goals.append((np.array(poses), list(arms)))
+        for arm in arms:
+            self.believed[arm] = poses[arm]
 
     def hold_arms(self, q, arms):
         """Record a hold of the arms."""

@@ -136,11 +136,11 @@ def _cfg(imu=None):
 
 
 def _ctrl(imu=None, imu_calibration=None):
-    """Return a controller on the shipped config with imu as its imu block (its arm_ik's gravity offset on)."""
+    """Return a controller on the shipped config with imu as its imu block."""
     cfg = _cfg(imu)
     names = cfg["joint_names"]
     kin = ArmKinematics(URDF, names, cfg["arms"]["ee_frames"], [names[13:20], names[20:]],
-                        extra_frames=["imu_link"])
+                        extra_frames=["imu_link", *C.FEET])
     return MarlController(cfg, kin, _Echo(12), _Echo(14), imu_calibration=imu_calibration)
 
 

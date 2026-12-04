@@ -127,9 +127,10 @@ TILT_CHECK_TOL_DEG = 1.0    # deg; a larger difference warns once
 GRASP_POSE_HZ = 25.0        # Hz, the grasp-frame pose topics
 GRASP_STALE_ABORT_S = 1.0   # s of wall clock: a /lowstate this old aborts the arm goals (a shorter gap only pauses)
 # /grasp_frame_target's tolerances and times without a grasp_frame_target block in the deploy config (example.yaml),
-# from the shipped policy (Coop300k_s42 at 150k) in the RoboCasa sim: on reachable targets 5-15 cm away the grasp
-# frame held 3-7 mm (at most 6-12 mm) and 0.01-0.06 rad (at most 0.09) from the target, standing or walking at
-# 0.2 m/s, within 0.7-1.8 s; a 0.25 rad turn of the target took 4.4 s to come within 15 mm; unmeasured on the real H1-2
+# from Coop300k_s42 at 150k (LocoManip-Marl-Direct-v0) in the RoboCasa sim: on reachable targets 5-15 cm away the
+# grasp frame held 3-7 mm (at most 6-12 mm) and 0.01-0.06 rad (at most 0.09) from the target, standing or walking at
+# 0.2 m/s, within 0.7-1.8 s; a 0.25 rad turn of the target took 4.4 s to come within 15 mm; unmeasured on the shipped
+# policy and on the real H1-2
 GRASP_DEFAULTS = {"tolerance_m": 0.015, "tolerance_rad": 0.1, "settle_s": 0.5, "default_timeout_s": 10.0}
 
 
@@ -156,6 +157,9 @@ class MarlDeployNode(Node):
         # robot h12_sim is the H1-2's simulators' entry (no offset), which lmg_sim passes.
         self.declare_parameter("robot", "")                  # its entry; "": the policy folder's name (h12)
         self.declare_parameter("imu_calibration_file", "")   # "": config/imu_calibration.yaml beside policies/
+        # Each actor's reward-share lambda (controller.py module doc), clipped into the export's trained range.
+        self.declare_parameter("reward_share_legs", 0.5)
+        self.declare_parameter("reward_share_arms", 0.5)
 
         cfg_path = self.get_parameter("config").value
         if not cfg_path:
@@ -170,9 +174,10 @@ class MarlDeployNode(Node):
             with open(export_path) as f:
                 cfg.update(yaml.safe_load(f) or {})
             self.get_logger().info(f"export: {cfg.get('source')}")
-        # arm_ik's goal table (arm_seed_table.npz), named relative to the export's folder
-        if cfg.get("arm_seed_table"):
-            cfg["arm_seed_table"] = os.path.join(cfg_dir, cfg["arm_seed_table"])
+        # the arm command's goal pool (arm_goal_pool.npz), named relative to the export's folder
+        sampler = cfg.get("arm_goal_sampler") or {}
+        if sampler.get("pool"):
+            sampler["pool"] = os.path.join(cfg_dir, sampler["pool"])
         control_hz = float(self.get_parameter("control_hz").value) or 1.0 / float(cfg["control_dt"])
         if abs(1.0 / control_hz - float(cfg["control_dt"])) > 1e-6:
             raise ValueError(f"control_hz {control_hz} doesn't match the policy's control_dt {cfg['control_dt']}")
@@ -206,6 +211,10 @@ class MarlDeployNode(Node):
         calibration = self._load_imu_calibration(cfg_dir)
         self.controller = MarlController(cfg, kin, legs, arms, imu_calibration=calibration)
         self.get_logger().info(self.controller.imu_calibration_note)
+        self.controller.set_reward_share(float(self.get_parameter("reward_share_legs").value),
+                                         float(self.get_parameter("reward_share_arms").value))
+        self.get_logger().info(f"reward share: {self.controller.reward_share} (trained ranges "
+                               f"{self.controller.reward_share_range})")
         self._kin = kin
         self._still = StillThresholds()
         self._tilt_check = StandingTiltCheck(float(cfg["control_dt"]), TILT_CHECK_HOLD_S, TILT_CHECK_TOL_DEG)

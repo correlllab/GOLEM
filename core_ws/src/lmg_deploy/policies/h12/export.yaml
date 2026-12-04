@@ -1,18 +1,18 @@
 rest_pose:
-- - 0.234012
-  - 0.209501
-  - 0.094979
+- - 0.234
+  - 0.2095
+  - 0.09498
   - 1.0
-  - 1.0e-06
-  - -4.0e-06
-  - -5.0e-06
-- - 0.234008
-  - -0.20949
-  - 0.094979
+  - 0.0
+  - 0.0
+  - 0.0
+- - 0.234
+  - -0.2095
+  - 0.09498
   - 1.0
-  - 1.0e-06
-  - -3.0e-06
-  - -5.0e-06
+  - 0.0
+  - 0.0
+  - 0.0
 target_limits:
   left_hip_yaw_joint:
   - -0.409
@@ -95,7 +95,6 @@ target_limits:
   right_wrist_yaw_joint:
   - -1.169
   - 1.169
-gait_phase_cos: true
 imu:
   source: lowstate
   frame: imu_link
@@ -229,77 +228,158 @@ arm_residual_scales:
 - 0.2
 - 0.2
 - 0.2
-max_ik_step: 0.05
-residual_cutoff_hz: 1.0
-ik_damping: 0.05
 clip_actions: 10.0
+target_margin: -0.001
+torque_headroom: 0.85
+joint_vel_lowpass:
+  cutoff_hz: 21.0
+  joints:
+  - .*_hip_(yaw|pitch|roll)_joint
+  - .*_knee_joint
+  - torso_joint
 arm_ik:
-  rot_weight: 0.3
-  null_gain: 0.05
-  posture_scale: 0.5
-  posture_gain: 1.0
   limit_margin: 0.05
-  ik_damping: 0.05
-  ik_passes: 3
-  posture_from_command: true
-  trajectory: true
-  seed_rot_weight: 0.3
-  posture_actions: false
   trajectory_max_vel: 2.0
   trajectory_max_acc: 10.0
-  gravity_offset: true
-  residual_integrate:
-    gain: 0.02
-    leak_s: 5.0
-    clamp: 1.0
+  arrived_tol: 0.01
+  arrived_reach_tol: 0.01
   integral:
     gain: 0.01
     leak_s: 60.0
     clamp: 0.3
+    damping: 0.05
+    rot_weight: 0.3
+  residual_integrate:
+    gain: 0.02
+    leak_s: 5.0
+    clamp: 1.0
   freeze:
     pos_tol: 0.001
     rot_tol: 0.08726646259971647
     settle_s: 0.5
-  seed_solve:
-    iters: 20
+  solve:
+    draw_iters: 20
+    step_iters: 3
     damping: 0.05
     rot_weight: 0.5
     joint_range_margin: 0.1
+    random_starts: 3
+    low:
+    - -2.8045
+    - 0.0895
+    - -2.2765
+    - -0.6435
+    - -2.622
+    - -0.31625
+    - -1.043
+    - -2.8045
+    - -3.1205
+    - -2.6265
+    - -0.6435
+    - -2.362
+    - -0.31625
+    - -1.043
+    high:
+    - 1.2345
+    - 3.1205
+    - 2.6265
+    - 2.8735
+    - 2.362
+    - 0.31625
+    - 1.043
+    - 1.2345
+    - -0.0895
+    - 2.2765
+    - 2.8735
+    - 2.622
+    - 0.31625
+    - 1.043
 gait_period: 0.7
 zero_cmd_eps: 0.03
 command_ranges:
   lin_vel_x:
-  - -0.55
-  - 0.55
+  - -0.5
+  - 0.5
   lin_vel_y:
-  - -0.54
-  - 0.54
+  - -0.5
+  - 0.5
   ang_vel_z:
-  - -0.97
-  - 0.97
+  - -1.0
+  - 1.0
 command_filter_tau: 0.5
+command_sampler:
+  ranges:
+    lin_vel_x:
+    - -0.5
+    - 0.5
+    lin_vel_y:
+    - -0.5
+    - 0.5
+    ang_vel_z:
+    - -1.0
+    - 1.0
+  rel_standing_envs: 0.25
+  pure_longitudinal_prob: 0.2
+  pure_longitudinal_speed:
+  - 0.1
+  - 0.5
+  pure_lateral_prob: 0.2
+  pure_lateral_speed:
+  - 0.1
+  - 0.5
+  pure_turn_prob: 0.2
+  pure_turn_speed:
+  - 0.2
+  - 1.0
+  resampling_time_range:
+  - 4.0
+  - 8.0
+  stop_after_walk_prob: 0.0
+  stop_after_walk_speed: 0.03
+  stop_time_range:
+  - 5.0
+  - 10.0
 arm_goals: true
-arm_goal_frame: pelvis
-arm_goal_keeps_walking: true
+arm_goal_sampler:
+  pair_retries: 8
+  world_frame_prob: 0.0
+  curriculum_levels: 10
+  curriculum_drop: 0.3
+  goal_box_z_low: 0.05
+  stance_height: 0.9798
+  wrist_up_cone_deg: 45.0
+  pool: arm_goal_pool.npz
+reward_share:
+  legs:
+  - 0.0
+  - 1.0
+  arms:
+  - 0.0
+  - 1.0
 legs_obs_terms:
 - base_ang_vel
 - projected_gravity
 - velocity_commands
+- ee_targets
 - joint_pos
 - joint_vel
 - gait_phase
 - gait_phase_cos
 - actions
+- reward_share
 arms_obs_terms:
+- base_ang_vel
+- projected_gravity
+- velocity_commands
 - ee_targets
 - joint_pos
 - joint_vel
 - actions
 - wrist_poses
 - wrist_errors
+- reward_share
 source:
-  checkpoint: /home/max/Locomanipulation_game_noise/logs/skrl/locomanip_marl/2026-11-24_00-13-33_Coop300k_s42/checkpoints/agent_150000.pt
-  target_tables: /home/max/Locomanipulation_game_noise/logs/skrl/locomanip_marl/2026-11-24_00-13-33_Coop300k_s42/arm_target_tables_armsonly_v2.pt
-  task: LocoManip-Marl-Direct-v0
-  exported: '2026-11-24T10:43:12'
-arm_seed_table: arm_seed_table.npz
+  checkpoint: /home/max/Locomanipulation_game/paper_results/200k_paper_recipe_final/checkpoints/agent_200016.pt
+  goal_pool: /home/max/Locomanipulation_game/paper_results/200k_paper_recipe_final/arm_goal_pool.pt
+  task: LocoManip-Marl-Paper-v0
+  exported: '2026-12-04T10:38:31'

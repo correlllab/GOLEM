@@ -11,10 +11,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(HERE, "..")
 # The policies the package ships, one per robot (policies/<robot>/<robot>.yaml; policies/README.md).
 SHIPPED_POLICIES = ("h12",)
-# export.yaml keys marl_deploy_node reads that a deploy config may also carry.
-EXPORT_KEYS_READ = {"gait_phase_cos", "imu", "imu.source", "imu.orientation", "imu.frame", "imu.gyro_lowpass_hz", "leg_action_scales",
-                    "arm_residual_scales", "command_filter_tau", "legs_obs_terms", "arms_obs_terms",
-                    "arm_goals"}
+# The deploy config's keys export_marl.py does not write: a policy that needs them gets them added by hand.
+HAND_KEYS = {"grasp_frame_target", "grasp_frame_target.tolerance_m", "grasp_frame_target.tolerance_rad",
+             "grasp_frame_target.settle_s", "grasp_frame_target.default_timeout_s"}
 
 
 def _load(*path):
@@ -34,12 +33,11 @@ def _keys(cfg, prefix=""):
 
 
 def test_example_has_every_deploy_config_key():
-    """example.yaml has the template's and every shipped deploy config's keys, plus the export keys the node reads."""
-    example = _keys(_load("config", "example.yaml"))
-    for path in (("config", "policy_template.yaml"),
-                 *(("policies", name, f"{name}.yaml") for name in SHIPPED_POLICIES)):
-        assert _keys(_load(*path)) <= example, path
-    assert example == _keys(_load("config", "policy_template.yaml")) | EXPORT_KEYS_READ
+    """example.yaml has exactly the shipped deploy configs' keys, plus the ones a policy may add by hand."""
+    shipped = set()
+    for name in SHIPPED_POLICIES:
+        shipped |= _keys(_load("policies", name, f"{name}.yaml"))
+    assert _keys(_load("config", "example.yaml")) == shipped | HAND_KEYS
 
 
 def test_example_export_has_the_exports_keys():

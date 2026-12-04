@@ -12,9 +12,10 @@ mdp.IKPostureArmAction's integral (controller.py) steps on it.
 
 For mdp.IKPostureArmAction (export.yaml arm_ik) it also gives the arm joints'
 gravity torques (ArmKinematics.gravity_torques in Locomanipulation_game's
-mdp/arm_kinematics.py) and the seed solve (its ArmKinematics.solve, the wrist
-frame's origin, not the COM), on their own Pinocchio data so the measured
-state's poses and Jacobians stay as update() left them.
+mdp/arm_kinematics.py) and the arm command's joint solve (its
+ArmKinematics.solve, the wrist frame's origin, not the COM) with the wrist
+positions it reaches, on their own Pinocchio data so the measured state's poses
+and Jacobians stay as update() left them.
 """
 
 import xml.etree.ElementTree as ET
@@ -111,6 +112,15 @@ class ArmKinematics:
             pelvis_m_f = o_m_pelvis.actInv(self._pdata.oMf[self._extra_ids[name]])
             out.append((pelvis_m_f.translation.copy(), quat_unique(quat_from_matrix(pelvis_m_f.rotation))))
         return out
+
+    def wrist_positions(self, q: np.ndarray) -> np.ndarray:
+        """Return each wrist frame's origin (arms, 3; m, pelvis frame) at joint angles q (rad, policy order), on data of
+        its own: what update() left is not changed."""
+        q_pin = pin.neutral(self.model)
+        q_pin[self._q_idx] = q
+        pin.framesForwardKinematics(self.model, self._pdata, q_pin)
+        o_m_pelvis = self._pdata.oMf[self._pelvis_id]
+        return np.stack([o_m_pelvis.actInv(self._pdata.oMf[fid]).translation.copy() for fid in self._ee_ids])
 
     def jacobian(self, arm: int) -> np.ndarray:
         """Return the arm's (6, 7) wrist Jacobian at the last update(): pelvis frame, linear rows at the wrist COM."""

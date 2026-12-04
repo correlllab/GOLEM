@@ -1,6 +1,6 @@
 """Load the shipped H1-2 policy's deploy config the way marl_deploy_node does, for the tests.
 
-The config is policies/h12/h12.yaml with export.yaml's keys over it and arm_seed_table made absolute; the networks
+The config is policies/h12/h12.yaml with export.yaml's keys over it and the goal pool's path made absolute; the networks
 are not loaded (the tests stand in their own actors).
 """
 
@@ -17,10 +17,10 @@ ZERO_CALIBRATION = {"roll_deg": 0.0, "pitch_deg": 0.0, "yaw_deg": 0.0, "rotate_g
 
 
 def shipped_cfg() -> dict:
-    """Return the shipped policy's deploy config: h12.yaml, export.yaml over it, the seed table's path absolute."""
+    """Return the shipped policy's deploy config: h12.yaml, export.yaml over it, the goal pool's path absolute."""
     with open(os.path.join(POLICY_DIR, "h12.yaml")) as f:
         cfg = yaml.safe_load(f)
     with open(os.path.join(POLICY_DIR, "export.yaml")) as f:
         cfg.update(yaml.safe_load(f))
-    cfg["arm_seed_table"] = os.path.join(POLICY_DIR, cfg["arm_seed_table"])
+    cfg["arm_goal_sampler"]["pool"] = os.path.join(POLICY_DIR, cfg["arm_goal_sampler"]["pool"])
     return cfg

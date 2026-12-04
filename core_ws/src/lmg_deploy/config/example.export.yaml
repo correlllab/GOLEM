@@ -1,118 +1,132 @@
 # Every key of export.yaml, which Locomanipulation_game's scripts/skrl/export_marl.py writes next to the networks in
-# policies/<robot>/. marl_deploy_node loads it over the policy's deploy config (example.yaml), top-level key by key,
-# so each key here replaces the deploy config's. Nothing loads this file.
+# policies/<robot>/ (its evals/mujoco/common.py read_deploy_settings reads them from the run's params/env.yaml).
+# marl_deploy_node loads it over the policy's deploy config (example.yaml), top-level key by key. Nothing loads this
+# file. The values shown are the shipped policy's.
 
-# The navigation rest pose, from the run's arm target tables: one wrist pose per arm, [x, y, z (m), qw, qx, qy, qz],
-# pelvis frame, left then right.
+# The navigation rest pose: one wrist pose per arm, [x, y, z (m), qw, qx, qy, qz], pelvis frame, left then right.
+# An arm without a goal holds it, riding on the pelvis.
 rest_pose:
-- [0.234, 0.2095, 0.095, 1.0, 0.0, 0.0, 0.0]
-- [0.234, -0.2095, 0.095, 1.0, 0.0, 0.0, 0.0]
+- [0.234, 0.2095, 0.09498, 1.0, 0.0, 0.0, 0.0]
+- [0.234, -0.2095, 0.09498, 1.0, 0.0, 0.0, 0.0]
 
 # joint name -> [low, high] rad, the position e-stop range of GOLEM's safety layer the run trained inside; it narrows
 # the joint target bounds. One entry shown; the export lists every joint.
 target_limits:
   left_ankle_roll_joint: [-0.220799, 0.220799]
 
-# true: the actors observe each leg's gait phase cos after its sin (legs 97 / arms 125 inputs).
-gait_phase_cos: true
-
 imu:
   source: lowstate          # the policy reads /lowstate imu_state (frame imu_link); marl_deploy_node refuses any other
-                            # (the Livox IMU of runs before 2026-11-20)
   frame: imu_link           # URDF frame the run's IMU sat in: imu_link (marl_deploy_node refuses another)
-  offset: [0.0, 0.0, 0.0]   # the run's IMU offset setting; not read
+  offset: [0.0, 0.0, 0.0]   # m, the run's IMU offset setting in that frame; not read
   orientation: calibrated   # trained with the static offset removed: the deploy applies the robot's calibration
-                            # (config/imu_calibration.yaml) and refuses to start without one. raw (or absent: trained
-                            # on the quaternion as reported, runs before 2026-11-21) is refused
+                            # (config/imu_calibration.yaml) and refuses to start without one; raw is refused
   residual_deg: {roll: [-1.0, 1.0], pitch: [-1.0, 1.0], yaw: [-1.0, 1.0]}
-                            # the calibration error it trained to tolerate (calibrated only; logged)
+                            # deg, the calibration error it trained to tolerate (logged)
   gyro_lowpass_hz: 8.0      # Hz, cutoff of the GyroLowpass on the angular velocity; absent: none
-  acc: dropped              # its actors don't observe the accelerometer (not read: no term observes it)
+  acc: dropped              # its actors don't observe the accelerometer; not read
 
-# Runs from 2026-11-22 also carry the legs' engage blend they trained with (a comment here: the shipped policy predates
-# it, and test_example_configs.py compares this file's keys with the shipped export.yaml's):
-#   engage_blend_s: 0.5       # s after the engage over which the legs' targets go linearly from the pre-pose's last
-#                             # command to the policy's; absent or 0: none
-# and runs from 2026-11-24 the legs' target low-pass (likewise a comment):
-#   leg_action_lowpass_hz: 8.0  # Hz, the one-pole low-pass on the legs' targets each control step, before the bounds;
-#                               # absent or 0: none
-#   joint_vel_lowpass:          # the motor drivers' low-pass on the reported joint velocities the run trained with
-#     cutoff_hz: 21.0           # (the robot applies it itself: not read here; Locomanipulation_game's MuJoCo evals
-#     joints: [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"]   # apply it)
+control_dt: 0.01            # s, the policy step; marl_deploy_node runs at its inverse (a control_hz other than 0 must
+                            # equal it)
+# Nm/rad, 27 values: the PD stiffness sent with every target, the pre-pose's included
+kp: [250, 250, 250, 400, 80, 40, 250, 250, 250, 400, 80, 40, 500, 250, 400, 80, 80, 20, 20, 20, 250, 400, 80,
+     80, 20, 20, 20]
+# Nm s/rad, 27 values: the PD damping sent with every target
+kd: [6.5, 6.5, 6.5, 10, 1.5, 0.4, 6.5, 6.5, 6.5, 10, 1.5, 0.4, 6, 6, 10, 2, 2, 1, 1, 1, 6, 10, 2, 2, 1, 1, 1]
+# rad, 27 values: the pose the pre-pose ramps to, and the offset of the legs' actions and of the q observation
+default_joint_pos: [0, -0.375, 0, 0.697, -0.322, 0, 0, -0.375, 0, 0.697, -0.322, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0]
+# rad per action unit, 12 values: leg target = scale x action + default
+leg_action_scales: [0.2, 0.2, 0.2, 0.1875, 0.125, 0.25, 0.2, 0.2, 0.2, 0.1875, 0.125, 0.25]
+# rad per residual unit, 14 values: the arm target's residual term
+arm_residual_scales: [0.048, 0.03, 0.15, 0.1, 0.2, 0.2, 0.2, 0.048, 0.03, 0.15, 0.1, 0.2, 0.2, 0.2]
+clip_actions: 10.0          # every raw action is clamped to +-this
+target_margin: -0.001       # rad: the joint target bounds are the URDF hard limits widened by this (negative: inside)
+torque_headroom: 0.85       # share of effort_limits the PD torque of each target may ask for at the measured state,
+                            # kp (target - q) - kd dq; applied after the position bounds
+joint_vel_lowpass:          # the motor drivers' low-pass on the reported joint velocities the run trained with: the
+  cutoff_hz: 21.0           # robot applies it itself, so it is not read here (Locomanipulation_game's MuJoCo evals
+  joints: [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"]   # apply it)
 
-# The sport-mode runs' exports (from LocoManip-LegsSquare-v0 on) also carry what they trained with, over the deploy
-# config's keys of the same names (example.yaml):
-control_dt: 0.01            # s, the policy step (100 Hz)
-kp: [250.0, 250.0, 250.0, 400.0, 80.0, 40.0, 250.0, 250.0, 250.0, 400.0, 80.0, 40.0, 600.0,
-     250.0, 400.0, 80.0, 80.0, 20.0, 20.0, 20.0, 250.0, 400.0, 80.0, 80.0, 20.0, 20.0, 20.0]   # Nm/rad, sport mode's
-kd: [6.5, 6.5, 6.5, 10.0, 1.5, 0.4, 6.5, 6.5, 6.5, 10.0, 1.5, 0.4, 6.0,
-     6.0, 10.0, 2.0, 2.0, 0.5, 0.5, 0.5, 6.0, 10.0, 2.0, 2.0, 0.5, 0.5, 0.5]                  # Nm s/rad, sport mode's
-default_joint_pos: [0.0, -0.375, 0.0, 0.697, -0.322, 0.0, 0.0, -0.375, 0.0, 0.697, -0.322, 0.0, 0.0,
-                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # rad, sport mode's stance
-leg_action_scales: [0.2, 0.2, 0.2, 0.1875, 0.125, 0.25, 0.2, 0.2, 0.2, 0.1875, 0.125, 0.25]   # per leg joint
-arm_residual_scales: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # per arm joint
-max_ik_step: 0.05           # not read: older exports' IK step
-residual_cutoff_hz: 3.0     # not read: older exports' residual low-pass (arm_ik integrates the residual)
-ik_damping: 0.05            # not read: older exports' IK damping (arm_ik.ik_damping is the integral's)
-clip_actions: 10.0          # the env clamps every raw action to +-this
-gait_period: 0.7            # s, sport mode's gait cycle
-zero_cmd_eps: 0.03          # a command norm under this is standing
-command_ranges:             # the run's command ranges; /cmd_vel is clipped to them
-  lin_vel_x: [-0.55, 0.55]
-  lin_vel_y: [-0.54, 0.54]
-  ang_vel_z: [-0.97, 0.97]
-command_filter_tau: 0.5     # s, the velocity command's low-pass
-arm_goals: true             # the run trained arm goals; false (arm_goal_prob 0) is refused at start
-arm_goal_frame: pelvis      # the goal rides on the pelvis; absent (world-frame goals on SLAM odometry) is refused
-arm_goal_keeps_walking: true  # the legs keep following /cmd_vel during an arm goal; absent or false is refused
-# each actor's terms in the controller's order (controller.py OBS_TERMS); absent is refused
-legs_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, joint_pos, joint_vel, gait_phase, gait_phase_cos,
-                 actions]
-arms_obs_terms: [ee_targets, joint_pos, joint_vel, actions, wrist_poses, wrist_errors]
-
-# The arms' mdp.IKPostureArmAction (LocoManip-Marl-Direct-v0 from 2026-11-19): its settings and arm_seed_table; the
-# controller runs the arms as that action term does (controller.py's module doc). An export without it, or with
-# another variant than the one below (posture_actions true, trajectory or posture_from_command false, no
-# trajectory_max_vel, trajectory_max_acc or residual_integrate), is refused at start. Coop300k_s42's:
+# The arms' mdp.IKPostureArmAction and the arm command's joint solve (controller.py's module doc has the steps).
 arm_ik:
-  rot_weight: 0.3             # the rotation error's weight against position's (1 per m), the integral's
-  null_gain: 0.05             # not read: older exports' IK step without trajectory
-  posture_scale: 0.5          # not read: older exports' posture offset (posture_actions)
-  posture_gain: 1.0           # not read: times posture_scale
-  limit_margin: 0.05          # rad: the posture stays this far inside the target bounds
-  ik_damping: 0.05            # the integral's weighted DLS damping
-  ik_passes: 3                # not read: older exports' IK step without trajectory
-  posture_from_command: true  # the posture is the seed table's row nearest the arm command; must be true
-  trajectory: true            # the target moves from its own last value to the posture; must be true
-  seed_rot_weight: 0.3        # m per rad of rotation in the seed lookup's distance
-  posture_actions: false      # must be false: the arms' action is 14 wide, the residual
-  trajectory_max_vel: 2.0     # rad/s, each arm's fastest joint; required
-  trajectory_max_acc: 10.0    # rad/s^2, its velocity change; required
-  gravity_offset: true        # the target carries minus each arm joint's gravity torque at it over kp
-  residual_integrate:         # the residual integrated; required
-    gain: 0.02                # action units added per step per action unit
-    leak_s: 5.0               # s, its leak toward 0
-    clamp: 1.0                # action units
-  integral:                   # the measured wrists' pose error integrated onto the target once it has stopped
-    gain: 0.01                # share of the weighted DLS step on the error added per step
-    leak_s: 60.0              # s
-    clamp: 0.3                # rad per joint
-  freeze:                     # the residual latched once the wrists sit on the command
-    pos_tol: 0.001            # m, each wrist
-    rot_tol: 0.0873           # rad, each wrist
-    settle_s: 0.5             # s on the goal, the target stopped, before the latch
-  seed_solve:                 # the nearest row's angles solved for the commanded poses themselves, once per goal
-    iters: 20
-    damping: 0.05
-    rot_weight: 0.5
-    joint_range_margin: 0.1   # rad inside the soft limits
-  # soft_limit_factor: 0.9    # not written by export_marl.py; default 0.9, the training asset's soft-limit factor
-arm_seed_table: arm_seed_table.npz     # per arm the goal table's poses (poses_<arm>, pelvis frame, x y z qw qx qy qz)
-                                       # and joint angles (joints_<arm>), next to export.yaml
+  limit_margin: 0.05        # rad: the posture is kept this far inside the target bounds
+  trajectory_max_vel: 2.0   # rad/s: the trajectory's fastest joint, per arm
+  trajectory_max_acc: 10.0  # rad/s^2: the trajectory's velocity change
+  arrived_tol: 0.01         # rad: the trajectory has arrived with its target this close to the posture ...
+  arrived_reach_tol: 0.01   # m: ... and the joint solution's wrists this close to the goal
+  integral:                 # the pose-error integral, once arrived
+    gain: 0.01              # share of each step's damped-least-squares step added
+    leak_s: 60.0            # s, its leak's time constant
+    clamp: 0.3              # rad, per joint
+    damping: 0.05           # the DLS damping
+    rot_weight: 0.3         # m per rad: the rotation error's weight against the position's
+  residual_integrate:       # the arms' action, integrated into the residual
+    gain: 0.02              # residual units per action unit per step
+    leak_s: 5.0             # s, its leak's time constant
+    clamp: 1.0              # residual units
+  freeze:                   # the residual's latch
+    pos_tol: 0.001          # m: both wrists this close to the command ...
+    rot_tol: 0.08726646259971647   # rad: ... and this close in rotation ...
+    settle_s: 0.5           # s: ... for this long, arrived, latches it
+  solve:                    # mdp.ArmTargetsCommand's joint solve, damped least squares on the URDF's kinematics
+    draw_iters: 20          # iterations when a goal is set, from the goal pool's nearest row
+    step_iters: 3           # iterations every step after, from the last step's solution
+    damping: 0.05           # the DLS damping
+    rot_weight: 0.5         # m per rad: the rotation error's weight against the position's, and the pool's nearest row
+    joint_range_margin: 0.1  # rad, the margin inside the soft limits low and high carry; not read
+    random_starts: 3        # the multi-start solve's random starts (training's draw of a non-pool pose); not read
+    # rad, 14 values each, the arms' joint order: the solve's bounds (the soft limits less joint_range_margin)
+    low: [-2.8045, 0.0895, -2.2765, -0.6435, -2.622, -0.31625, -1.043, -2.8045, -3.1205, -2.6265, -0.6435,
+          -2.362, -0.31625, -1.043]
+    high: [1.2345, 3.1205, 2.6265, 2.8735, 2.362, 0.31625, 1.043, 1.2345, -0.0895, 2.2765, 2.8735, 2.622,
+           0.31625, 1.043]
 
-# Where the export came from; marl_deploy_node logs it at start.
-source:
-  checkpoint: <run>/checkpoints/agent_<step>.pt     # the skrl checkpoint the actors came from
-  target_tables: <run>/arm_target_tables.pt         # the arm target tables rest_pose came from
-  task: LocoManip-Marl-Direct-v0                    # the training task
-  exported: '2026-10-20T10:51:54'                   # when export_marl.py ran, ISO 8601
+gait_period: 0.7            # s, the gait clock's period; the legs' phases start at 0 and 0.5 and advance together
+zero_cmd_eps: 0.03          # m/s or rad/s: a velocity command with a smaller norm is standing, both legs at phase 0
+command_ranges:             # [low, high] of each velocity command term; /cmd_vel is clipped to them (m/s, m/s, rad/s)
+  lin_vel_x: [-0.5, 0.5]
+  lin_vel_y: [-0.5, 0.5]
+  ang_vel_z: [-1.0, 1.0]
+command_filter_tau: 0.5     # s, the velocity command's first-order low-pass the policies and the gait clock see;
+                            # 0: none
+command_sampler:            # mdp.ModalVelocityCommand's draw in training, for Locomanipulation_game's evals; not read
+  ranges: {lin_vel_x: [-0.5, 0.5], lin_vel_y: [-0.5, 0.5], ang_vel_z: [-1.0, 1.0]}
+  rel_standing_envs: 0.25
+  pure_longitudinal_prob: 0.2
+  pure_longitudinal_speed: [0.1, 0.5]
+  pure_lateral_prob: 0.2
+  pure_lateral_speed: [0.1, 0.5]
+  pure_turn_prob: 0.2
+  pure_turn_speed: [0.2, 1.0]
+  resampling_time_range: [4.0, 8.0]
+  stop_after_walk_prob: 0.0
+  stop_after_walk_speed: 0.03
+  stop_time_range: [5.0, 10.0]
+arm_goals: true             # the run trained arm goals; false (arm_goal_prob 0) is refused at start
+arm_goal_sampler:           # mdp.ArmTargetsCommand's goals
+  pair_retries: 8           # training's redraws of a colliding pair; not read
+  world_frame_prob: 0.0     # training's share of goals held in the world while standing; not read (every deploy goal
+                            # rides on the stance frame)
+  curriculum_levels: 10     # training's goal curriculum; not read
+  curriculum_drop: 0.3      # m, the lowest pelvis drop the curriculum opens; not read
+  goal_box_z_low: 0.05      # m, the goal box's lower bound in the stance frame; not read
+  stance_height: 0.9798     # m: the pelvis's height over the ground in the stance, the stance frame's (upright, on
+                            # the pelvis's heading)
+  wrist_up_cone_deg: 45.0   # deg, the goals' wrist z axis within this of up; not read
+  pool: arm_goal_pool.npz   # the goal pool, relative to this file: per arm the wrist poses (poses_<arm>, stance frame,
+                            # x y z qw qx qy qz) and their joint solutions (joints_<arm>), with the pelvis drops each is
+                            # reached at (masks_<arm>, drops; not read)
+reward_share:               # each agent's lambda range in training; the deploy's lambda is clipped into it
+  legs: [0.0, 1.0]
+  arms: [0.0, 1.0]
+# each actor's terms in the controller's order (controller.py LEGS_OBS_TERMS / ARMS_OBS_TERMS); absent is refused
+legs_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, ee_targets, joint_pos, joint_vel, gait_phase,
+                 gait_phase_cos, actions, reward_share]
+arms_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, ee_targets, joint_pos, joint_vel, actions,
+                 wrist_poses, wrist_errors, reward_share]
+
+source:                     # what was exported, for the record; not read
+  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/checkpoints/agent_<step>.pt
+  goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/arm_goal_pool.pt
+  task: LocoManip-Marl-Paper-v0
+  exported: '2026-12-04T10:38:31'

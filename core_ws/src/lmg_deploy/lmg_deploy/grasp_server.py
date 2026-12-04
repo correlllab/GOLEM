@@ -15,11 +15,13 @@ A goal's targets are each arm's grasp frame (grasp_goal.GRASP_FRAMES) in the pel
 resolved into the pelvis frame through TF once, when the goal is accepted; an arm whose header.frame_id is empty keeps
 its command. The goals run one at a time, in the order they came. A running goal moves the targeted arms' wrist goals
 to put the grasp frames on their targets (grasp_goal.GraspFrames), succeeds once every targeted grasp frame has stayed
-within the tolerance for settle_s (robot time), and aborts at its timeout (robot time from its start; 0: the
-default); a cancel or the timeout stops the targeted arms where they are (MarlController.hold_arms). abort_all()
-aborts the running and the queued goals (a fault, a stale /lowstate, the episode's restart). ``plan`` is accepted and
-ignored: the policy moves directly. The result's outcome is REACHED on success, NOT_REACHED at the timeout, CANCELED
-on a cancel (running or queued) and FAILED for every other abort (a goal refused or that cannot run, abort_all()).
+within the tolerance of its target as the controller keeps it for settle_s (robot time; the controller holds a goal's
+height over the ground, so a target accepted in the pelvis frame moves in it as the pelvis rises and lowers), and
+aborts at its timeout (robot time from its start; 0: the default); a cancel or the timeout stops the targeted arms
+where they are (MarlController.hold_arms). abort_all() aborts the running and the queued goals (a fault, a stale
+/lowstate, the episode's restart). ``plan`` is accepted and ignored: the policy moves directly. The result's outcome
+is REACHED on success, NOT_REACHED at the timeout, CANCELED on a cancel (running or queued) and FAILED for every other
+abort (a goal refused or that cannot run, abort_all()).
 """
 
 import threading
@@ -254,7 +256,7 @@ class GraspGoalServer:
             goal = self._active
         if goal is None:
             return
-        errors = self.errors(goal.targets)
+        errors = self.errors(goal.targets, controller.believed)
         with self._lock:
             goal.errors = errors
         text = self._error_text(goal, errors)
@@ -278,16 +280,17 @@ class GraspGoalServer:
         goal.judge = GoalJudge(*self._tolerance)
         self._active = goal
 
-    def errors(self, targets: dict) -> list[tuple[float, float]]:
-        """Return each arm's grasp-frame error (m, rad) from its target at the kinematics' last update (the measured
-        joints after controller.step()); (0, 0) for an arm without a target."""
+    def errors(self, targets: dict, believed: np.ndarray) -> list[tuple[float, float]]:
+        """Return each targeted arm's grasp-frame error (m, rad) at the kinematics' last update (the measured joints
+        after controller.step()) from its target as the controller commands it now (believed: (arms, 7) wrist goals,
+        pelvis frame); (0, 0) for an arm without a target."""
         out = []
         for arm in range(len(ARMS)):
             if arm not in targets:
                 out.append((0.0, 0.0))
                 continue
             pos, quat = self.frames.grasp_pose(arm, *self._kin.wrist_pose(arm))
-            out.append(pose_error(pos, quat, *targets[arm]))
+            out.append(pose_error(pos, quat, *self.frames.grasp_pose(arm, believed[arm, :3], believed[arm, 3:])))
         return out
 
     @staticmethod

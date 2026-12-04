@@ -1,12 +1,9 @@
 # Every key of a policy's deploy config, policies/<robot>/<robot>.yaml, which marl_deploy_node reads through its
-# `config` parameter. export.yaml beside it is loaded over it, top-level key by key (example.export.yaml). Nothing
-# loads this file; policy_template.yaml is the starting point for a new policy.
+# `config` parameter. Locomanipulation_game's scripts/skrl/export_marl.py writes it from its deploy template
+# (evals/deploy/hw_deploy_template.yaml): what no run changes. Everything a run trained with is in export.yaml beside
+# it, loaded over this file top-level key by key (example.export.yaml). Nothing loads this file.
 
-# s, the policy step: the training env's sim dt x decimation (0.02, or 0.01 for the sport-mode runs, set by
-# export.yaml). marl_deploy_node runs at its inverse; a control_hz parameter other than 0 must equal it.
-control_dt: 0.02
-
-# The policy's 27 joints in Unitree motor order 0..26; every per-joint list below and every q vector uses this order.
+# The policy's 27 joints in Unitree motor order 0..26; every per-joint list and every q vector uses this order.
 # Legs are 0-11, torso_joint 12, the left arm 13-19 and the right arm 20-26.
 joint_names: [
   left_hip_yaw_joint, left_hip_pitch_joint, left_hip_roll_joint,
@@ -19,30 +16,8 @@ joint_names: [
   right_shoulder_pitch_joint, right_shoulder_roll_joint, right_shoulder_yaw_joint,
   right_elbow_joint, right_wrist_roll_joint, right_wrist_pitch_joint, right_wrist_yaw_joint]
 
-# rad, 27 values: the pose the pre-pose ramps to, and the offset of the legs' actions and of the q observation.
-default_joint_pos: [
-  0.0, -0.3, 0.0, 0.5, -0.2, 0.0,
-  0.0, -0.3, 0.0, 0.5, -0.2, 0.0,
-  0.0,
-  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-
-# Nm/rad, 27 values: the PD stiffness sent with every target, the pre-pose's included.
-kp: [
-  200, 200, 200, 300, 40, 40,
-  200, 200, 200, 300, 40, 40,
-  300,
-  120, 120, 120, 80, 40, 40, 40,
-  120, 120, 120, 80, 40, 40, 40]
-# Nm s/rad, 27 values: the PD damping sent with every target.
-kd: [
-  2.5, 2.5, 2.5, 4.0, 2.0, 2.0,
-  2.5, 2.5, 2.5, 4.0, 2.0, 2.0,
-  3.0,
-  2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0,
-  2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0]
-
-# Nm, 27 values: the torque limits torque_headroom scales. Read only when torque_headroom is set.
+# Nm, 27 values: the torque limits export.yaml's torque_headroom scales (each target's PD torque at the measured state
+# is kept within torque_headroom x these).
 effort_limits: [
   200, 200, 200, 300, 60, 40,
   200, 200, 200, 300, 60, 40,
@@ -50,89 +25,25 @@ effort_limits: [
   40, 40, 18, 18, 19, 19, 19,
   40, 40, 18, 18, 19, 19, 19]
 
-# Every raw action is clamped to +-this before it is used.
-clip_actions: 10.0
-# rad: the joint target bounds are the URDF hard limits widened by this; negative keeps the targets inside them.
-target_margin: -0.001
-# joint name -> [low, high] rad, narrowing the target bounds of the joints it names; every name must be a policy
-# joint. null: no narrowing. export.yaml sets it for runs trained inside GOLEM's position e-stop range.
-target_limits: null
-# Share of effort_limits (0-1) the PD torque of each target may ask for at the measured state,
-# kp (target - q) - kd dq; applied after the position bounds. null: no torque bound.
-torque_headroom: 0.85
-
 legs:
   policy: legs.pt           # the legs' TorchScript actor, relative to this file
-  num_obs: 79               # the actor's input size: the sizes of the terms legs_obs_terms lists
+  num_obs: 94               # the actor's input size: the sizes of the terms export.yaml's legs_obs_terms lists
   num_actions: 12           # one action per leg joint
-  action_scale: 0.25        # leg target = action_scale * action + default_joint_pos
 
 arms:
   policy: arms.pt           # the arms' TorchScript actor, relative to this file
-  num_obs: 108              # the actor's input size: the sizes of the terms arms_obs_terms lists
+  num_obs: 118              # the actor's input size: the sizes of the terms export.yaml's arms_obs_terms lists
   num_actions: 14           # one residual per arm joint
-  residual_scale: 0.2       # the arm target's residual term = residual_scale * residual (arm_ik's)
-  residual_cutoff_hz: 3.0   # not read: older exports' residual low-pass (arm_ik integrates the residual)
   ee_frames: [left_wrist_yaw_link, right_wrist_yaw_link]   # URDF wrist frames the arm goals are for, left then right
-  ik_damping: 0.05          # not read: older exports' IK step (arm_ik has its own ik_damping)
-  max_ik_step: 0.1          # not read: older exports' IK step
 
-# Per joint, over legs.action_scale and arms.residual_scale: 12 leg action scales and 14 arm residual scales.
-# export.yaml sets them for runs that matched their scales to their PD gains (the sport-mode runs). Absent: the
-# single numbers above for every joint.
-leg_action_scales: [0.2, 0.2, 0.2, 0.1875, 0.125, 0.25, 0.2, 0.2, 0.2, 0.1875, 0.125, 0.25]
-arm_residual_scales: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-# s, time constant of the first-order low-pass on the velocity command the policies see and the gait clock reads,
-# stepped once per policy step and zeroed at reset; it stays live through an arm goal. Absent or 0: no low-pass.
-command_filter_tau: 0.5
-# true (or absent): the run trained arm goals; export.yaml sets it. false (arm_goal_prob 0) is refused at start.
-arm_goals: true
-# The observation terms each actor trained on, in order; export.yaml writes them. The controller refuses a config
-# without them or whose lists are not the observations it builds, in its order: base_ang_vel, projected_gravity,
-# velocity_commands, ee_targets, joint_pos, joint_vel, gait_phase, gait_phase_cos, actions, and the arms' wrist_poses
-# and wrist_errors.
-legs_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, joint_pos, joint_vel, gait_phase, gait_phase_cos,
-                 actions]
-arms_obs_terms: [ee_targets, joint_pos, joint_vel, actions, wrist_poses, wrist_errors]
-
-# Not read: the URDF frame of FAST-LIO's body, which older exports' world-frame arm goals were carried by.
+# Not read by the node: the URDF frame of FAST-LIO's body (livox_imu_link). Locomanipulation_game's
+# evals/deploy/parity.py builds the kinematics with it.
 slam_frame: livox_imu_link
 
-# s, the gait clock's period; the legs' phases start at 0 and 0.5 at the episode start and advance together.
-gait_period: 0.8
-# m/s or rad/s: a velocity command with a smaller norm counts as standing, both legs at phase 0.
-zero_cmd_eps: 0.1
-# true: the actors also observe each leg's gait phase cos after its sin. Absent: false. export.yaml sets it.
-gait_phase_cos: true
-
-# [low, high] of each velocity command term; /cmd_vel is clipped to them. m/s for lin_vel_x and lin_vel_y
-# (body frame), rad/s for ang_vel_z.
-command_ranges:
-  lin_vel_x: [-0.7, 0.7]
-  lin_vel_y: [-0.3, 0.3]
-  ang_vel_z: [-0.5, 0.5]
-
-# s of zero velocity before an arm goal takes over from navigation, and before navigation resumes after one: 0 or
-# absent only (the controller switches at once, as the policies train; any other value is refused).
-settle_to_arm_s: 0.0
-settle_to_nav_s: 0.0
-
 # /grasp_frame_target (marl_deploy_node, grasp_server.py). Each key absent: marl_deploy_node.py's GRASP_DEFAULTS,
-# the values below, measured on the shipped policy in the RoboCasa sim. Another policy sets its own, measured.
+# the values below. export_marl.py does not write this block: a policy that needs other values gets it added by hand.
 grasp_frame_target:
   tolerance_m: 0.015        # m: each targeted grasp frame's origin within this of its target ...
   tolerance_rad: 0.1        # rad: ... and its rotation within this ...
   settle_s: 0.5             # s of robot time, both held this long, for the goal to succeed
   default_timeout_s: 10.0   # s of robot time: a goal's timeout when it gives 0
-
-# The navigation rest pose: one wrist pose per arm, [x, y, z (m), qw, qx, qy, qz], pelvis frame, left then right.
-# export.yaml sets it from the run's arm target tables; null (no tables: an older export) is refused at start.
-rest_pose: null
-
-# The IMU the policy trained on and its gyro low-pass; export.yaml sets it.
-imu:
-  source: lowstate          # the torso IMU, /lowstate imu_state; any other source is refused at start
-  orientation: calibrated   # the robot's calibration (config/imu_calibration.yaml) removed first, refused when the
-                            # robot has none; raw (or absent: trained on the quaternion as reported) is refused
-  frame: imu_link           # URDF frame the IMU sits in: imu_link, the torso IMU's (marl_deploy_node refuses another)
-  gyro_lowpass_hz: 8.0      # Hz, cutoff of the 2nd-order Butterworth on the angular velocity; 0 or absent: none

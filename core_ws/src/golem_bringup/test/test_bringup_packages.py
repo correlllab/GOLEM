@@ -134,27 +134,6 @@ def test_lmg_real_starts_the_policy_only_once_verified():
                                        start_position_verified='true')
 
 
-def test_golem_skills_is_told_which_controller_serves_the_arms(monkeypatch):
-    """golem_skills runs on lmg_deploy's postures in lmg_sim, and on the desktop when asked."""
-    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
-    game = _walk('lmg_sim.launch.py', use_skills='true')['skills']
-    assert game.parameters['arm_controller'] == 'lmg_deploy'
-    models = 'golem_vision_models.launch.py'
-    assert _walk(models)['skills'].parameters['arm_controller'] == 'golem_upper_ik'
-    beside_the_game = _walk(models, arm_controller='lmg_deploy')['skills']
-    assert beside_the_game.parameters['arm_controller'] == 'lmg_deploy'
-    # the desktop passes its own argument on, golem_upper_ik unless set
-    desktop = _load('h12_real_desktop.launch.py').generate_launch_description()
-    assert _context(desktop).launch_configurations['arm_controller'] == 'golem_upper_ik'
-    (include,) = [entity for entity in desktop.entities
-                  if isinstance(entity, IncludeLaunchDescription)
-                  and Path(_location(entity)).name == models]
-    context = _context(desktop, arm_controller='lmg_deploy')
-    passed = {_text(context, name): _text(context, value)
-              for name, value in include.launch_arguments}
-    assert passed['arm_controller'] == 'lmg_deploy'
-
-
 def test_lmg_sim_runs_lmg_reals_operator_gates(monkeypatch):
     """SAFETY: lmg_sim passes the policy lmg_real's gates: verified start off, confirm on."""
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')
@@ -177,6 +156,27 @@ def test_lmg_reads_the_torso_imu_with_its_platforms_calibration(monkeypatch):
         passed = _passed_to(launch_file, game)
         node = _walk(game, **{**passed, 'start_position_verified': 'true'})['marl_deploy_node']
         assert node.parameters['robot'] == robot, launch_file
+
+
+def test_golem_skills_is_told_which_controller_serves_the_arms(monkeypatch):
+    """golem_skills runs on lmg_deploy's postures in lmg_sim, and on the desktop when asked."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    game = _walk('lmg_sim.launch.py', use_skills='true')['skills']
+    assert game.parameters['arm_controller'] == 'lmg_deploy'
+    models = 'golem_vision_models.launch.py'
+    assert _walk(models)['skills'].parameters['arm_controller'] == 'golem_upper_ik'
+    beside_the_game = _walk(models, arm_controller='lmg_deploy')['skills']
+    assert beside_the_game.parameters['arm_controller'] == 'lmg_deploy'
+    # the desktop passes its own argument on, golem_upper_ik unless set
+    desktop = _load('h12_real_desktop.launch.py').generate_launch_description()
+    assert _context(desktop).launch_configurations['arm_controller'] == 'golem_upper_ik'
+    (include,) = [entity for entity in desktop.entities
+                  if isinstance(entity, IncludeLaunchDescription)
+                  and Path(_location(entity)).name == models]
+    context = _context(desktop, arm_controller='lmg_deploy')
+    passed = {_text(context, name): _text(context, value)
+              for name, value in include.launch_arguments}
+    assert passed['arm_controller'] == 'lmg_deploy'
 
 
 def test_lmg_sim_is_not_guarded(monkeypatch):

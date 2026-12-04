@@ -347,7 +347,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         # planned, because the arms start wherever the last skill left them.
         # The only failure without a retreat: the skill has not moved the arm
         # yet.
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        if not self.goto_posture('prep', self.postures.prep, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
 
         def fail(message):
@@ -376,7 +376,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         # posture above the workspace for a steep top-down approach, with the
         # other arm at prep. Other methods start from prep.
         if method.staged:
-            if not self.goto_posture(f'staging {arm}', self.robot.staging_postures[arm],
+            if not self.goto_posture(f'staging {arm}', self.postures.staging[arm],
                                      outer_gh=gh):
                 return fail(f'move to the {arm} staging posture failed')
 
@@ -391,8 +391,8 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         # the run_telemetry target is the object centroid in the world frame
         if targets.centroid_w is not None:
             self._note_run_target(targets.centroid_w)
-        reset = ((f'staging {arm}', self.robot.staging_postures[arm]) if method.staged
-                 else ('prep', self.robot.prep_posture))
+        reset = ((f'staging {arm}', self.postures.staging[arm]) if method.staged
+                 else ('prep', self.postures.prep))
         obstacles = scene_obstacles(scene, obj_cloud) if method.reach_check else None
         contact, err = self._reach_candidate(run, gh, goal, obj, arm, cands,
                                              targets, reset,

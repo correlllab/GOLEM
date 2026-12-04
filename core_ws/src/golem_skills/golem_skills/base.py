@@ -69,7 +69,8 @@ from .perception_utils import (
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
-from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, arm_of, robot_profile
+from .robots import (ARM_CONTROLLERS, ARMS, DEFAULT_ARM_CONTROLLER, DEFAULT_ROBOT, ROBOTS,
+                     arm_of, postures, robot_profile)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -217,11 +218,6 @@ ARM_MOVE_STABLE_STOP_MSGS = 20
 # (_note_arm_move_status).
 NOT_REACHED = GraspFrameTarget.Result.NOT_REACHED
 
-# m, rad: within these of a posture's pinch-frame poses the posture counts as
-# reached (goto_posture); golem_upper_ik reaches the H1-2's staging postures
-# with the wrist yaw pinned at its limit, 1-3 mm short
-POSTURE_LIN_TOL = 0.01
-POSTURE_ANG_TOL = 0.05
 # s of robot time a posture move may take, planning, the path and the hold
 # included (the controllers' default is 5 s)
 POSTURE_TIMEOUT_SEC = 60.0
@@ -359,7 +355,16 @@ class SkillsBase(Node):
             'robot', DEFAULT_ROBOT, ParameterDescriptor(
                 description=f'robot the skills drive, one of {sorted(ROBOTS)}',
                 read_only=True)).value)
-        self.get_logger().info(f'golem_skills: robot {self.robot.name}')
+        # The controller serving /grasp_frame_target (robots.ARM_CONTROLLERS):
+        # the postures the skills move the arms to are ones it reaches. Read once.
+        arm_controller = self.declare_parameter(
+            'arm_controller', DEFAULT_ARM_CONTROLLER, ParameterDescriptor(
+                description='controller serving /grasp_frame_target, one of '
+                            f'{list(ARM_CONTROLLERS)}',
+                read_only=True)).value
+        self.postures = postures(self.robot, arm_controller)
+        self.get_logger().info(
+            f'golem_skills: robot {self.robot.name}, arm controller {arm_controller}')
 
         # The hand the robot grasps with (hands.py): the Magpie gripper's
         # services below, or the Dex3-1 driver's open and close.
@@ -1406,10 +1411,10 @@ class SkillsBase(Node):
         Move both pinch frames to `posture` with one /grasp_frame_target goal; return reached.
 
         `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
-        pelvis frame (robots.RobotProfile.prep_posture, staging_postures);
-        `name` names it in the log. Planned by default, since the arms start
-        wherever the last move left them (lmg_deploy ignores `plan`). Reached
-        within POSTURE_LIN_TOL / POSTURE_ANG_TOL. Pass the skill goal handle as
+        pelvis frame (robots.Postures: self.postures.prep, staging); `name`
+        names it in the log. Planned by default, since the arms start wherever
+        the last move left them (lmg_deploy ignores `plan`). Reached within
+        self.postures.lin_tol / ang_tol. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
         """
         targets = {}
@@ -1420,7 +1425,8 @@ class SkillsBase(Node):
         ok = self._send_grasp_move(targets, timeout_sec, outer_gh, plan,
                                    tag=f'posture {name!r}',
                                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                                   lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL)
+                                   lin_tol=self.postures.lin_tol,
+                                   ang_tol=self.postures.ang_tol)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 

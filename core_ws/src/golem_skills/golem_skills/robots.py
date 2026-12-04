@@ -159,6 +159,62 @@ def robot_profile(name):
     return ROBOTS[key]
 
 
+# The arm controllers that serve /grasp_frame_target, and the one the node assumes unless its
+# `arm_controller` parameter names another.
+ARM_CONTROLLERS = ('golem_upper_ik', 'lmg_deploy')
+DEFAULT_ARM_CONTROLLER = 'golem_upper_ik'
+
+
+@dataclass(frozen=True)
+class Postures:
+    """Name the postures the grasp and pick_place skills move the arms to, on one controller."""
+
+    # arm -> pinch-frame pose (as RobotProfile.prep_posture)
+    prep: dict
+    # arm a staged synthesis method grasps with -> its posture (as
+    # RobotProfile.staging_postures)
+    staging: dict
+    # m, rad: a posture move the controller ends short of its own tolerance
+    # still counts as reached within these (goto_posture)
+    lin_tol: float
+    ang_tol: float
+
+
+# H1-2 'prep' under lmg_deploy's MARL arm policy, which cannot reach the
+# profile's 'prep' or staging postures: no goal of its training pool lies
+# within 50 mm of 'prep', nor within 0.95 rad of the staging postures' steep
+# wrists. This pose lies inside the pool, the pinch frames 3 cm below the
+# pelvis and 0.27 m out to each side, below the head camera's view of a counter
+# in front. In the RoboCasa sim the policy reached it from its rest pose 3 of 3
+# times, the worse arm within 13-15 mm; unmeasured on the real H1-2.
+H12_LMG_PREP = {
+    'left': (0.4000, 0.2700, -0.0300, -0.1359, 0.2319, -0.0340, 0.9626),
+    'right': (0.4000, -0.2700, -0.0300, 0.1359, 0.2319, 0.0340, 0.9626),
+}
+
+
+def postures(profile, arm_controller):
+    """
+    Return the Postures the skills use on `profile` under `arm_controller`.
+
+    golem_upper_ik reaches each profile's own postures, the staging ones with
+    the wrist yaw pinned at its limit 1-3 mm short (so 10 mm, 0.05 rad).
+    lmg_deploy runs only the H1-2: its 'prep' is H12_LMG_PREP, a staged
+    method starts from it too, and a move within 30 mm, 0.15 rad counts, since
+    'prep' only has to clear the head camera's view. ValueError for an unknown
+    controller or a robot lmg_deploy does not run.
+    """
+    key = str(arm_controller).strip().lower()
+    if key == 'golem_upper_ik':
+        return Postures(profile.prep_posture, profile.staging_postures, 0.01, 0.05)
+    if key == 'lmg_deploy' and profile.name == 'h12':
+        return Postures(H12_LMG_PREP, {arm: H12_LMG_PREP for arm in ARMS}, 0.03, 0.15)
+    if key == 'lmg_deploy':
+        raise ValueError(f'lmg_deploy runs no policy on the {profile.name}')
+    raise ValueError(f'unknown arm controller {arm_controller!r}; golem_skills knows '
+                     f'{list(ARM_CONTROLLERS)}')
+
+
 def arm_of(profile, frame):
     """Return the arm whose grasp or pinch frame `frame` is, or None."""
     for arm in ARMS:

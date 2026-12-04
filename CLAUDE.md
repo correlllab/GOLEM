@@ -219,10 +219,10 @@ nests `unitree_api`, `unitree_go`, `unitree_hg`, `unitree_ros2_example`).
 | `golem_lowerbody_rl` | **controller (lower body, both robots)** | One leg node for both robots, run from config, with no robot or policy name in its code: a robot's `config/<robot>/` (`robot.yaml`: leg joints and the policies it may run; `sim.yaml` and `real.yaml`: start-up, band, command and fault limits of the run) and each policy's spec in `config/<robot>/policies/<name>.yaml` (runtime, TorchScript or ONNX; observation terms; command processing; action mapping); joint slots and `mode_machine` come from `golem_safety`'s robot profile. The H1-2 runs the TorchScript walking, FAME RMA stand/squat and ALMI stand/walk policies, one per run (`policy:=`, `almi` by default in every bringup); the G1 runs HOMIE's ONNX walking policy (its weights under their own licence in `policies/homie/`, §8). ROS only (no Unitree SDK): consumes `/lowstate`, `/cmd_vel` and `/lowerbody/height`, publishes the 12 leg joints' PD setpoints on `golem_safety`'s `/safety/lowcmd_lower_in` | `lowerbody_controller_node` (`/lowerbody/confirm_engage`, `/lowerbody/active_policy`); `launch/lowerbody.launch.py` (`robot`, `config`, `policy`, `sim`; refuses a run config for the other platform, a real-robot run config without the operator's confirm, or an unlisted policy before any node starts: `lowerbody: not starting: ...`), which `h12_lowerbody.launch.py` and `g1_core.launch.py` include; the H1-2's top-level files, which include the leg block last, run the same check first (`golem_bringup.h12_legs.leg_check`) |
 | `lmg_deploy` | controller (whole body, MARL) | The loco-manipulation game's two-agent (legs + IK arms) MARL policy, run by the `lmg_*` bringups. It reads the torso IMU as `/lowstate` reports it, with the robot's calibration removed (`config/imu_calibration.yaml`). It serves `/grasp_frame_target` and publishes `/{left,right}_grasp_frame_pose`, the arm interface `golem_upper_ik` serves too (never both at once). Policies live one per robot, `policies/h12/` and `policies/g1/` (empty), **one iteration at a time: a new export replaces the folder and old ones are deleted** (`policies/README.md`) | `marl_deploy_node` |
 | `golem_slam` | SLAM + navigation (both robots) | One navigation graph for both robots (FAST-LIO deskewed cloud → self filter → floor alignment (`level_odom`)/OctoMap and `level_cloud` → scan → slam_toolbox → Nav2 MPPI, every Nav2 command through the velocity smoother; the local costmap's footprint widened by the arms, `dynamic_footprint`, the body alone during an arm goal), with the dynamic `body → pelvis` transform (`body_to_pelvis`, following the torso or waist joints) and a static `<lidar link> → livox_frame`. `navigation.launch.py robot:=h12\|g1` picks the robot's config directory, `config/<robot>/`: FAST-LIO (`fastlio.yaml`, the G1 sim's `fastlio_sim.yaml`), the MID360 driver config (`MID360_config.json`, real robot, read by the real-driver launches), Nav2 (`nav2.yaml`), OctoMap (`octomap.yaml`) and the pipeline profile (`pipeline.yaml`: lidar link, scan band, `level_odom` values, the arm links of `dynamic_footprint`); slam_toolbox's `config/slam_toolbox.yaml` is shared; `config/example.<kind>.yaml` annotate every key and are not installed | `launch/navigation.launch.py`, `body_to_pelvis`, `config/` |
-| `golem_skills` | **skills (both robots)** | Action servers for the 12 `/skill/*` atomic skills an LLM can call (frontier exploration lives here); the `robot` parameter picks the H1-2's or the G1's profile (`robots.py`). See §7. | `skills` (SkillsNode) |
+| `golem_skills` | **skills (both robots)** | Action servers for the 13 `/skill/*` atomic skills an LLM can call (frontier exploration lives here); the `robot` parameter picks the H1-2's or the G1's profile (`robots.py`). See §7. | `skills` (SkillsNode) |
 | `golem_object_memory` | memory (robot-agnostic) | The spatial-memory branch's visual memory, its store, FAISS index and retrieval ported from EmbodiedAgent: timestamped head-camera frames with the pose each was taken from, indexed with SigLIP embeddings from `model_server`'s `/embed`, recalled by text; a hit is the observation pose, not the object's position. Its node captures a frame every 2 s with `map -> pelvis` and serves `/skill/retrieve_memory`; no bringup starts it yet, and the Gemini rerank is not ported | `object_memory` (`/skill/retrieve_memory`); `launch/object_memory.launch.py` |
 | `model_server` | model server | ROS service servers wrapping ML models: Gemini VLM, SAM3 segmentation, GraspGenX grasp generation, YOLO detection, SigLIP image and text embeddings (`/embed`) | `gemini_server`, `sam_server`, `graspgen_server`, `yolo_server`, `embedding_server` |
-| `custom_ros_messages` | interfaces (both robots) | 20 actions (13 `Skill*`, `FrameTask`, `NamedConfig`, `GraspFrameTarget`, `DualArm`, …), msgs, srvs (`GeminiQuery`, `SamSegment`, `GraspGen`, `SetHandPose`, …) | rosidl only |
+| `custom_ros_messages` | interfaces (both robots) | 21 actions (14 `Skill*`, `FrameTask`, `NamedConfig`, `GraspFrameTarget`, `DualArm`, …), msgs, srvs (`GeminiQuery`, `SamSegment`, `GraspGen`, `SetHandPose`, …) | rosidl only |
 | `magpie_control` | driver (gripper/sensors) | Dynamixel gripper node (`/left|right/gripper/*` services, DeliGrasp action), F/T + tactile sensor nodes | `gripper_node`, `ft_sensor_node` |
 | `magpie_msgs` | interfaces | Gripper/manipulation interfaces (`GripperState`, `SetGripperPosition/Force`, `DeliGrasp`, …) | rosidl only |
 | `estop` | safety (hardware) | Serial e-stop bridge → ROS Bool (real robot only; launched by real bringup, not sim) | `estop_node` |
@@ -559,13 +559,13 @@ Each skill is a mixin class in `golem_skills/skills/` with one
 `_exec_<name>()` method; `SkillsNode` registers one action server per entry in
 the `SKILL_ACTIONS` table (`base.py`). All types are
 `custom_ros_messages/action/Skill*`; every goal has a `timeout` Duration
-(0 = no deadline for `grasp` and `pick_place`; `frontier_explore` uses its
+(0 = no deadline for `grasp`, `pick_place` and `place`; `frontier_explore` uses its
 `default_timeout` parameter, 300 s); every result is `success` + `message`; feedback is
 `phase` + `progress`.
 
 | Action server | Status |
 |---|---|
-| `/skill/grasp`, `/skill/pick_place`, `/skill/frontier_explore` | **implemented** |
+| `/skill/grasp`, `/skill/pick_place`, `/skill/place`, `/skill/frontier_explore` | **implemented** |
 | `/skill/open_door`, `/skill/close_door`, `/skill/open_lid`, `/skill/close_lid`, `/skill/navigate`, `/skill/press`, `/skill/slide_rack`, `/skill/turn_lever`, `/skill/twist_knob` | stubs — goal accepted, then aborted with "not implemented" |
 
 `custom_ros_messages` also defines `SkillRetrieveMemory`, which
@@ -597,6 +597,18 @@ profile; their offsets are from the URDF, unmeasured). The G1 refuses `graspgenx
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
 `pick_place`.
+
+`/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) releases what a
+hand holds above a named target, without grasping first: arms to `prep`, the
+target found in the head camera (Gemini box, SAM mask), the holding hand to the
+first release pose it reaches above the target's top face (10 cm up by default,
+then 5 cm higher twice; at each height with the hand's orientation kept, then
+top-down; a pose `golem_upper_ik`'s IK model cannot reach is skipped), and the
+hand opened. The object drops from there: the skill neither lowers it onto the
+target nor retreats. With no `arm`, the hand is the one whose gripper holds
+something, else the hand of the node's last grasp, else the closest to the
+target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not on the G1
+or under `golem_upper_ik`.
 
 Every arm move is one goal on `/grasp_frame_target` (`GraspFrameTarget`, the
 interface `golem_upper_ik` and `lmg_deploy` both serve), and a relative move
@@ -1309,7 +1321,7 @@ on the real G1 yet; follow `docs/g1/first-session.md` step by step.
 - Rebuild is incremental across container restarts (build/install are
   host-mounted); `colcon build --symlink-install` inside the container forces
   it; wipe `container_cache/msgs_ws/` for a clean message rebuild.
-- 9 of the 12 `/skill/*` actions are stubs (§7) — a goal that immediately
+- 9 of the 13 `/skill/*` actions are stubs (§7) — a goal that immediately
   aborts with "not implemented" is expected, not a regression.
 - Talking to the sim from the host bypasses `docker/.env`; run
   `set -a; source docker/.env; set +a` first or topics will be invisible.

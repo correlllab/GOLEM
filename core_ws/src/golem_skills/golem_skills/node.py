@@ -21,13 +21,13 @@ from .run_telemetry import describe_goal
 from model_server.model_logging import ModelLogger, declare_logging_params
 from .skills import (
     OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
-    GraspSkill, PickPlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
+    GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
     FrontierExploreSkill,
 )
 
 
 class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
-                 CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill,
+                 CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
                  PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
@@ -48,6 +48,7 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             'navigate':   self._exec_navigate,
             'grasp':      self._exec_grasp,
             'pick_place': self._exec_pick_place,
+            'place':      self._exec_place,
             'press':      self._exec_press,
             'slide_rack': self._exec_slide_rack,
             'turn_lever': self._exec_turn,

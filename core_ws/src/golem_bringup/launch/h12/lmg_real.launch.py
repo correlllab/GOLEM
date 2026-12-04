@@ -7,9 +7,10 @@ The policy reads the torso IMU as /lowstate reports it, with the real robot's ca
 removed (lmg_deploy's README, "IMU calibration").
 
 What it starts, all at once and INSTEAD of h12_real_robot.launch.py, never
-beside it: the drivers (h12_real_drivers: the MID-360, and the head camera and grippers
-when asked), the state publishers, the command path with the hardware estop but without
-frame_task_server, because marl_deploy_node owns both safety inputs, the policy
+beside it: the drivers (h12_real_drivers: the MID-360, the head camera and the grippers,
+each of which its use_* argument can turn off), the state publishers, the command path
+with the hardware estop but without frame_task_server, because marl_deploy_node owns both
+safety inputs, the policy
 (h12_locomanipulationgame) and navigation (use_slam). Keep the lower-body RL controller
 off.
 
@@ -62,12 +63,13 @@ def generate_launch_description():
         # The MID-360 is SLAM's lidar and IMU.
         DeclareLaunchArgument('use_lidar', default_value='true',
                               description='true: start the MID-360 driver'),
-        DeclareLaunchArgument('use_head_camera', default_value='false',
+        # The head camera and the grippers are golem_skills' eyes and hands (/skill/grasp).
+        DeclareLaunchArgument('use_head_camera', default_value='true',
                               description='true: start the head RealSense'),
-        DeclareLaunchArgument('use_grippers', default_value='false',
+        DeclareLaunchArgument('use_grippers', default_value='true',
                               description='true: start the left and right gripper nodes'),
 
-        # The MID-360 and, when asked, the head camera and the grippers.
+        # The MID-360, the head camera and the grippers, each unless turned off.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', {
             name: LaunchConfiguration(name)
             for name in ('use_lidar', 'use_head_camera', 'use_grippers')}),

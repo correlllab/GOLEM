@@ -134,6 +134,12 @@ def test_lmg_real_starts_the_policy_only_once_verified():
                                        start_position_verified='true')
 
 
+def test_lmg_real_starts_the_head_camera_and_grippers_by_default():
+    """lmg_real starts the drivers golem_skills' grasp needs: the head camera and the grippers."""
+    passed = _passed_to('lmg_real.launch.py', 'h12_real_drivers.launch.py')
+    assert passed == {'use_lidar': 'true', 'use_head_camera': 'true', 'use_grippers': 'true'}
+
+
 def test_lmg_sim_runs_lmg_reals_operator_gates(monkeypatch):
     """SAFETY: lmg_sim passes the policy lmg_real's gates: verified start off, confirm on."""
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')

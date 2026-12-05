@@ -12,6 +12,7 @@ The flow (_exec_grasp):
             pre-grasp or contact is not reached is dropped and the next one
             tried
          -> close -> check the hand holds something
+         -> lift LIFT_HEIGHT straight up -> check the hand still holds it
 
 Perception and execution are the same for every synthesis method; only the
 candidate list differs (grasp_synthesis/__init__.py has the methods and how a
@@ -29,6 +30,7 @@ import copy
 import math
 import time
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 
@@ -78,7 +80,7 @@ GRASP_OFFSET = 0.0
 # the part
 PRE_CLOSE_SETTLE_SEC = 1.0
 # s after the close (on top of close_gripper's settle), so the grip is at full
-# force before e.g. pick_place's lift
+# force before the lift
 POST_CLOSE_SETTLE_SEC = 4.0
 # m the contact move stops short of the grasp pose; default of the node's
 # `contact_offset` parameter, which the move reads
@@ -92,7 +94,7 @@ AXIS_APPROACH_MIN_FRACTION = 0.25
 
 
 # ---- post-grasp lift ---------------------------------------------------------
-# m, total straight-up lift after the grasp closes
+# m, total straight-up lift after the grasp closes and holds
 LIFT_HEIGHT = 0.10
 # m per lift rung. The rise is a ladder of LIFT_STEP moves rather than one
 # move, so the arm clears the pick site in short, interruptible hops. The
@@ -282,6 +284,9 @@ class GraspOutcome:
     frame: str
     # confidence of the executed grasp
     score: float
+    # why the lift after the grasp did not finish, or None: the hand is
+    # LIFT_HEIGHT above `pose`
+    lift_error: Optional[str] = None
 
 
 @dataclass
@@ -321,10 +326,13 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
 
     def _exec_grasp(self, gh):
         """
-        Grasp goal.target_object and leave it held (no lift); return the result.
+        Grasp goal.target_object and leave it held, lifted LIFT_HEIGHT; return the result.
 
         prep -> detect_object -> segment_object -> get_grasp_candidates ->
-        _reach_candidate -> close -> grip check (grip_failure). The method is
+        _reach_candidate -> close -> grip check (grip_failure) -> lift
+        (_lift_grasped) -> grip check. A lift that stops short leaves the
+        grasp a success, its message saying why; an object lost in the lift
+        fails it. The method is
         the `grasp_method` parameter, or `top_down` when the goal sets it
         (_resolve_grasp_method).
 
@@ -448,13 +456,28 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
             out_pose, out_frame = contact.pose_w, self.world_frame
         else:
             out_pose, out_frame = contact.pose_p, 'pelvis'
-        self._last_grasp_outcome = GraspOutcome(
+        outcome = GraspOutcome(
             arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx])
+        self._last_grasp_outcome = outcome
 
+        # Lift the object clear of what it stood on, then check it came along.
+        if not run.phase('lift', 0.9):
+            return run.result
+        outcome.lift_error = self._lift_grasped(outcome, run, gh)
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return run.abort(f'arm halted during the lift: {halt}')
+        reason, held = self._grip_check(arm, self.robot_now())
+        if reason is not None:
+            self._last_grasp_outcome = None
+            return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
+                        f'candidate {cands.labels[contact.idx]}: {reason}')
+        lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
+                  else f'NOT lifted: {outcome.lift_error}')
         return run.succeed(
             f'grasped {obj!r} with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
-            f'{held})')
+            f'{held}; {lifted})')
 
     def _grip_check(self, arm, closed_at):
         """

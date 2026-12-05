@@ -1,8 +1,8 @@
 """
 Execute /skill/pick_place: grasp an object, carry it above a place target and drop it.
 
-prep -> detect the place target -> grasp the object (in-process /skill/grasp)
--> lift it clear -> park the graspgenx frame top-down above the place target
+prep -> detect the place target -> grasp the object (in-process /skill/grasp,
+which lifts it clear) -> park the graspgenx frame top-down above the place target
 -> open the gripper.
 
 The place has no orientation search and no descent to a rest height: the place
@@ -18,8 +18,8 @@ servo_frame_to_world's drift compensation. Without a world TF the skill uses
 the detect-time pelvis point, uncompensated, as the grasp skill does without
 odometry.
 
-The post-grasp lift is the grasp skill's (GraspSkill._lift_grasped), world-anchored
-the same way.
+The inner grasp lifts the object itself (GraspSkill._lift_grasped), world-anchored
+the same way; a lift that did not finish fails the goal.
 """
 
 import numpy as np
@@ -122,9 +122,10 @@ class PickPlaceSkill:
         # the hand that grasped drives the rest
         arm = outcome.arm
 
-        err = self._lift_grasped(outcome, run, gh)
-        if err:
-            return fail(err)
+        # the grasp lifts the object itself; carrying it off unlifted would
+        # drag it across what it stood on
+        if outcome.lift_error:
+            return fail(outcome.lift_error)
 
         if not run.phase('place', 0.7):
             return run.result

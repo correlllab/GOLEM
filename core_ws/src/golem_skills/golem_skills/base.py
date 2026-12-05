@@ -362,9 +362,10 @@ class SkillsBase(Node):
         # each arm move (servo_frame_to_world), which cancels what the pelvis
         # moved in between
         self.world_frame = self.postures.world_frame
+        self.arm_controller = str(arm_controller).strip().lower()
         # whether that controller plans a `plan: true` goal's path (lmg_deploy
         # moves straight to every target)
-        self.arm_plans = str(arm_controller).strip().lower() != 'lmg_deploy'
+        self.arm_plans = self.arm_controller != 'lmg_deploy'
         self.get_logger().info(
             f'golem_skills: robot {self.robot.name}, arm controller {arm_controller}')
 

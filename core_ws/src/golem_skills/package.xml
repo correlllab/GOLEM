@@ -10,6 +10,10 @@
   <depend>rclpy</depend>
   <exec_depend>model_server</exec_depend>
   <exec_depend>golem_upper_ik</exec_depend>
+  <!-- /skill/place reads its policy's goal pool under arm_controller lmg_deploy -->
+  <exec_depend>lmg_deploy</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>dex_3</exec_depend>
   <depend>rcl_interfaces</depend>
   <depend>custom_ros_messages</depend>

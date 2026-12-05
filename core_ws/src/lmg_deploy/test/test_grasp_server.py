@@ -246,6 +246,46 @@ def test_the_grasp_frame_poses_are_published_in_the_pelvis_frame(rig):
         np.testing.assert_allclose([o.w, o.x, o.y, o.z], quat, atol=1e-12)
 
 
+def test_the_stance_frame_is_broadcast_as_a_child_of_the_pelvis(rig):
+    """publish_stance() broadcasts pelvis -> stance at the pose given, and a target in the stance frame is taken
+    into the pelvis frame through it while it is broadcast."""
+    from tf2_msgs.msg import TFMessage
+    heard = []
+    rig.client_node.create_subscription(TFMessage, "/tf", lambda m: heard.extend(m.transforms), 10)
+    stance_pos, stance_quat = np.array([0.02, -0.01, 0.15]), np.array([np.cos(0.05), 0.0, np.sin(0.05), 0.0])
+
+    def broadcast():
+        rig.server.publish_stance(stance_pos, stance_quat, rig.node.get_clock().now().to_msg())
+        return any(t.child_frame_id == "stance" for t in heard)
+
+    assert rig._wait(broadcast, 5.0)
+    msg = [t for t in heard if t.child_frame_id == "stance"][-1]
+    assert msg.header.frame_id == "pelvis"
+    t, r = msg.transform.translation, msg.transform.rotation
+    np.testing.assert_allclose([t.x, t.y, t.z], stance_pos, atol=1e-12)
+    np.testing.assert_allclose([r.w, r.x, r.y, r.z], stance_quat, atol=1e-12)
+    # the grasp frame's pose, given in the stance frame, starts the same pelvis-frame goal
+    pos, quat = rig.grasp_pose(0)
+    in_stance = (R.quat_apply(R.quat_conjugate(stance_quat), pos - stance_pos),
+                 R.quat_mul(R.quat_conjugate(stance_quat), quat))
+    stop = threading.Event()
+
+    def keep_broadcasting():
+        while not stop.wait(0.02):
+            broadcast()
+
+    thread = threading.Thread(target=keep_broadcasting, daemon=True)
+    thread.start()
+    try:
+        wrapped = rig.run(rig.send({0: in_stance}, frame_id="stance"), 2.0)
+    finally:
+        stop.set()
+        thread.join()
+    assert wrapped.status == 4, wrapped.result.message
+    poses, _ = rig.ctrl.goals[0]
+    np.testing.assert_allclose(rig.server.frames.grasp_pose(0, poses[0, :3], poses[0, 3:])[0], pos, atol=1e-6)
+
+
 def test_a_goal_the_node_refuses_aborts_with_its_reason():
     """While ready() gives a reason (the node not engaged), a goal aborts with it and moves nothing."""
     if os.environ.get("ROS_DOMAIN_ID", "0") in ("", "0"):

@@ -35,7 +35,7 @@ the first latches it silent.
 | `lmg_deploy/calibrate_imu.py` | `ros2 run lmg_deploy calibrate_imu <bag>`: the calibration from a bag of the robot standing still on both feet |
 | `config/imu_calibration.yaml` | each robot's torso-IMU calibration (`h12`, `g1`), with how and when it was measured |
 | `lmg_deploy/marl_deploy_node.py` | the ROS node: safety channels, heartbeat, pre-pose, band, operator interface |
-| `lmg_deploy/grasp_server.py` | `/grasp_frame_target` and the `/{left,right}_grasp_frame_pose` topics: the action server on threads of its own, the goals run by the control tick |
+| `lmg_deploy/grasp_server.py` | `/grasp_frame_target`, the `/{left,right}_grasp_frame_pose` topics and the `stance` TF frame: the action server on threads of its own, the goals run by the control tick |
 | `lmg_deploy/grasp_goal.py` | ROS-free: the wrist <-> grasp-frame transform from the URDF, the goals' errors and their settle judge |
 | `config/example.yaml`, `config/example.export.yaml` | every key of a deploy config and of `export.yaml`, with its meaning and units (nothing loads them; `test/test_example_configs.py` keeps their keys in step) |
 | `policies/<robot>/<robot>.yaml`, `{legs,arms}.pt`, `export.yaml`, `arm_goal_pool.npz` | the robot's one policy (`h12/`; `g1/` empty): what the export writes, below; the `.pt` and `.npz` files in Git LFS (`policies/.gitattributes`). One iteration at a time, old ones deleted (`policies/README.md`) |
@@ -91,7 +91,10 @@ It writes:
   the pelvis's heading (its z axis the IMU's up, its x axis the pelvis's laid level), so as the legs lower the pelvis
   a low goal comes within reach, and the pelvis's roll and pitch do not move it. It re-expresses the goal in the
   pelvis frame every step. A goal on `/grasp_frame_target` is a pelvis-frame pose taken into the stance frame when it
-  starts. Every goal rides on the stance frame, walking or standing, as in the shipped run (`world_frame_prob` 0);
+  starts, so a pelvis-frame target sent while the pelvis is lowered lands that much lower over the ground, and the
+  same pelvis-frame pose sent again holds the pelvis wherever it is. The node broadcasts the stance frame on TF
+  (`pelvis` → `stance`, 25 Hz, from the first `/lowstate`): a target with `frame_id: stance` keeps its height over
+  the ground whatever the pelvis's height, and a rest posture sent in it brings the pelvis back up. Every goal rides on the stance frame, walking or standing, as in the shipped run (`world_frame_prob` 0);
   the deploy has no world-fixed goals (no odometry in the arm path). In Locomanipulation_game's MuJoCo twin the soles' ground
   is within 1 mm of the true floor standing or crouching, up to 15 mm while walking (a foot on its heel or toe).
 - `arm_ik` (the arms trained with `mdp.IKPostureArmAction`): the arm target moves from its own last value to the arm

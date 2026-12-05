@@ -28,7 +28,8 @@ goal set to put it there; the legs keep walking on /cmd_vel through it. It is
 refused until the node has engaged (and, in the sim, released the elastic
 band); a fault, a /lowstate older than GRASP_STALE_ABORT_S or the episode's
 restart aborts the goal in flight. /left_grasp_frame_pose and /right_grasp_frame_pose (pelvis frame, the
-measured joints by forward kinematics) go out at 25 Hz from the first
+measured joints by forward kinematics) and the stance frame on TF (pelvis ->
+stance, where the controller keeps arm goals) go out at 25 Hz from the first
 /lowstate. ~/state (latched) names the current state.
 
 The goal's success tolerance, settle time and default timeout are the deploy
@@ -471,7 +472,8 @@ class MarlDeployNode(Node):
         self._check_tilt(msg, state)
 
     def _publish_grasp_poses(self, now: float) -> None:
-        """Every _pose_every ticks, publish the grasp frames' poses at the newest /lowstate, if fresh (now: monotonic s)."""
+        """Every _pose_every ticks, publish the grasp frames' poses and the stance frame's TF at the newest /lowstate,
+        if fresh (now: monotonic s)."""
         self._pose_ticks += 1
         if self._pose_ticks < self._pose_every or self._lowstate is None:
             return
@@ -479,8 +481,13 @@ class MarlDeployNode(Node):
             return
         self._pose_ticks = 0
         q = np.array([self._lowstate.motor_state[i].q for i in range(NUM_JOINTS)], dtype=np.float64)
-        if np.isfinite(q).all():
-            self._grasp.publish_poses(q, self.get_clock().now().to_msg())
+        if not np.isfinite(q).all():
+            return
+        stamp = self.get_clock().now().to_msg()
+        self._grasp.publish_poses(q, stamp)
+        state = self._robot_state(self._lowstate)
+        if np.isfinite(state.quat).all() and abs(np.linalg.norm(state.quat) - 1.0) < 1e-3:
+            self._grasp.publish_stance(*self.controller.stance_frame(state), stamp)
 
     def _check_tilt(self, msg: LowState, state: RobotState) -> None:
         """Once, after TILT_CHECK_HOLD_S standing still on both loaded feet at zero command, compare the policy's IMU

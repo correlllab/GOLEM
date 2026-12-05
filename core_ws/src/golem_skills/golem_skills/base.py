@@ -154,12 +154,6 @@ MIN_GRASP_POINTS = 30
 # s; debug TF frames are re-broadcast at this period so they stay visible in RViz
 TF_REPUBLISH_PERIOD_SEC = 0.1
 
-# World frame of the grasp servo (servo_frame_to_world): FAST-LIO's odometry
-# origin (camera_init -> body -> pelvis). The grasp is anchored here and
-# re-resolved into the live pelvis frame each iteration, cancelling pelvis
-# drift. 'map' (slam_toolbox) would be globally consistent but jumps on loop
-# closure.
-WORLD_FRAME = 'camera_init'
 # m: once the measured world error exceeds the best so far by this much, the
 # drift fixes are moving the base rather than the hand (arm blocked by contact,
 # the balance controller stepping away from the reach) and only chase the target
@@ -364,6 +358,10 @@ class SkillsBase(Node):
                             f'{list(ARM_CONTROLLERS)}',
                 read_only=True)).value
         self.postures = postures(self.robot, arm_controller)
+        # TF frame a detected target is anchored in and re-resolved from before
+        # each arm move (servo_frame_to_world), which cancels what the pelvis
+        # moved in between
+        self.world_frame = self.postures.world_frame
         # whether that controller plans a `plan: true` goal's path (lmg_deploy
         # moves straight to every target)
         self.arm_plans = str(arm_controller).strip().lower() != 'lmg_deploy'
@@ -1393,16 +1391,16 @@ class SkillsBase(Node):
 
     def _world_frame_error(self, frame, target_pos, target_quat):
         """
-        Return (lin [m], ang [rad]) between `frame`'s actual WORLD_FRAME pose and a target.
+        Return (lin [m], ang [rad]) between `frame`'s actual self.world_frame pose and a target.
 
         The target is an xyz array and an (x, y, z, w) quaternion in
-        WORLD_FRAME; (None, None) when TF fails.
+        self.world_frame; (None, None) when TF fails.
         """
         try:
             tf = self.tf_buffer.lookup_transform(
-                WORLD_FRAME, frame, Time(), timeout=RclpyDuration(seconds=0.5))
+                self.world_frame, frame, Time(), timeout=RclpyDuration(seconds=0.5))
         except TransformException as e:
-            self.get_logger().warn(f'servo: lookup {WORLD_FRAME} -> {frame!r}: {e}')
+            self.get_logger().warn(f'servo: lookup {self.world_frame} -> {frame!r}: {e}')
             return None, None
         t, q = tf.transform.translation, tf.transform.rotation
         lin = float(np.linalg.norm(np.array([t.x, t.y, t.z]) - target_pos))
@@ -1414,9 +1412,10 @@ class SkillsBase(Node):
         """
         Move both pinch frames to `posture` with one /grasp_frame_target goal; return reached.
 
-        `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
-        pelvis frame (robots.Postures: self.postures.prep, staging); `name`
-        names it in the log. Planned by default, since the arms start wherever
+        `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in
+        self.postures.frame (robots.Postures: self.postures.prep, staging),
+        resolved into the pelvis frame as the pelvis is now; `name` names it in
+        the log. Planned by default, since the arms start wherever
         the last move left them (lmg_deploy ignores `plan`). Reached within
         self.postures.lin_tol / ang_tol. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
@@ -1426,6 +1425,17 @@ class SkillsBase(Node):
             targets[arm] = Pose(
                 position=Point(x=float(x), y=float(y), z=float(z)),
                 orientation=Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw)))
+        frame = self.postures.frame
+        if frame != 'pelvis':
+            # where the posture is in the pelvis frame now
+            resolved = {arm: self._transform_pose(pose, frame, 'pelvis')
+                        for arm, pose in targets.items()}
+            if None in resolved.values():
+                self.get_logger().warn(
+                    f'posture {name!r}: no TF {frame!r} -> pelvis; sending its poses as '
+                    'pelvis-frame poses')
+            else:
+                targets = resolved
         ok = self._send_grasp_move(targets, timeout_sec, outer_gh, plan,
                                    tag=f'posture {name!r}',
                                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
@@ -1439,7 +1449,7 @@ class SkillsBase(Node):
                              do_plan=True, label='',
                              stable_stop_msgs=None, progress_min=None, max_shift=None):
         """
-        Drive `frame` to `world_pose` (WORLD_FRAME), compensating pelvis drift; return reached.
+        Drive `frame` to `world_pose` (self.world_frame), cancelling pelvis drift; return reached.
 
         Each iteration re-resolves the fixed world target into the LIVE pelvis
         frame, commands the arm controller there, then measures the frame's actual
@@ -1470,7 +1480,7 @@ class SkillsBase(Node):
         tag = f'{frame} | {label}' if label else frame
         if world_pose is None:
             self.get_logger().warn(
-                f'servo[{tag}]: no {WORLD_FRAME} anchor; direct pelvis move '
+                f'servo[{tag}]: no {self.world_frame} anchor; direct pelvis move '
                 '(pelvis-drift compensation OFF)')
             return self.move_frame_to(frame, fallback_pose, outer_gh=outer_gh,
                                       duration_sec=duration_sec, do_plan=do_plan,
@@ -1486,10 +1496,10 @@ class SkillsBase(Node):
         for i in range(int(max_iter)):
             if outer_gh is not None and outer_gh.is_cancel_requested:
                 return False
-            pelvis_pose = self._transform_pose(world_pose, WORLD_FRAME, 'pelvis')
+            pelvis_pose = self._transform_pose(world_pose, self.world_frame, 'pelvis')
             if pelvis_pose is None:
                 self.get_logger().warn(
-                    f'servo[{tag}]: lost {WORLD_FRAME} TF; pelvis fallback')
+                    f'servo[{tag}]: lost {self.world_frame} TF; pelvis fallback')
                 return self.move_frame_to(frame, fallback_pose, outer_gh=outer_gh,
                                           duration_sec=duration_sec, do_plan=do_plan,
                                           label=label,
@@ -1512,7 +1522,7 @@ class SkillsBase(Node):
             if lin is None:
                 return ok
             self.get_logger().info(
-                f'servo[{tag}] iter {i}: {WORLD_FRAME} err lin={lin * 1000:.1f}mm '
+                f'servo[{tag}] iter {i}: {self.world_frame} err lin={lin * 1000:.1f}mm '
                 f'ang={ang:.3f}rad (tol {lin_tol * 1000:.0f}mm/{ang_tol:.3f}rad, '
                 f'reached={ok})')
             if lin <= lin_tol and ang <= ang_tol:
@@ -1813,7 +1823,7 @@ class SkillsBase(Node):
                     goal.top_down, self.get_parameter('grasp_method').value)
             try:
                 rec = RunRecorder(
-                    self, skill, out_dir, WORLD_FRAME, self.robot.grasp_frames,
+                    self, skill, out_dir, self.world_frame, self.robot.grasp_frames,
                     arm=arm if arm in ARMS else None,
                     request=request).start()
             # recording must never break a skill

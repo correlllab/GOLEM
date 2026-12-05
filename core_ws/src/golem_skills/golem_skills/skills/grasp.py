@@ -37,7 +37,7 @@ from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillGrasp
 
-from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS, WORLD_FRAME
+from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
 from ..grasp_synthesis.common import pose_at
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
@@ -252,7 +252,7 @@ class GraspOutcome:
     arm: str
     # executed contact pose of the GraspGenX gripper-base frame, in `frame`
     pose: Pose
-    # WORLD_FRAME when the world TF was available, else 'pelvis'
+    # self.world_frame when the world TF was available, else 'pelvis'
     frame: str
     # confidence of the executed grasp
     score: float
@@ -286,7 +286,7 @@ class _Contact:
     idx: int
     # pelvis-frame contact pose (None when the servo's TF lookup failed)
     pose_p: object
-    # the same in WORLD_FRAME, or None without world anchoring
+    # the same in self.world_frame, or None without world anchoring
     pose_w: object
 
 
@@ -419,7 +419,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         # the CONTACT pose, where the hand actually is, in the world snapshot's
         # frame when there is one
         if contact.pose_w is not None:
-            out_pose, out_frame = contact.pose_w, WORLD_FRAME
+            out_pose, out_frame = contact.pose_w, self.world_frame
         else:
             out_pose, out_frame = contact.pose_p, 'pelvis'
         self._last_grasp_outcome = GraspOutcome(
@@ -493,23 +493,23 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
 
         Done once, from the current pelvis frame, so the targets stay put in
         the world as the pelvis drifts, and every waypoint is re-resolved into
-        the live pelvis frame before it is commanded. Needs WORLD_FRAME in the
+        the live pelvis frame before it is commanded. Needs self.world_frame in the
         TF tree (navigation / FAST-LIO running); without it `have_world` is
         False and the raw pelvis poses are driven without drift compensation.
         """
         grasps_p = [approach_pose(g.pose, GRASP_OFFSET) for g in cands.grasps]
         approaches_p = [approach_pose(g, -APPROACH_DIST) for g in grasps_p]
-        grasps_w = [self._transform_pose(g, 'pelvis', WORLD_FRAME)
+        grasps_w = [self._transform_pose(g, 'pelvis', self.world_frame)
                     for g in grasps_p]
-        approaches_w = [self._transform_pose(a, 'pelvis', WORLD_FRAME)
+        approaches_w = [self._transform_pose(a, 'pelvis', self.world_frame)
                         for a in approaches_p]
         have_world = all(p is not None for p in grasps_w + approaches_w)
         if not have_world:
             self.get_logger().warn(
-                f'grasp: {WORLD_FRAME} TF unavailable; pelvis-drift servoing OFF, '
+                f'grasp: {self.world_frame} TF unavailable; pelvis-drift servoing OFF, '
                 'driving raw pelvis poses (start navigation/FAST-LIO to enable)')
         centroid_w = (self._transform_pose(pose_at(centroid_p), 'pelvis',
-                                           WORLD_FRAME) if have_world else None)
+                                           self.world_frame) if have_world else None)
         return _Targets(frame=cands.grasps[0].header.frame_id,
                         grasps_p=grasps_p, approaches_p=approaches_p,
                         grasps_w=grasps_w, approaches_w=approaches_w,
@@ -635,7 +635,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
                 f'grasp: visual servo did not converge ({err}) — closing '
                 'anyway at the current pose (best-effort)')
             pose_p = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
-        pose_w = (self._transform_pose(pose_p, 'pelvis', WORLD_FRAME)
+        pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
                   if targets.have_world and pose_p is not None else None)
         return _Contact(idx, pose_p, pose_w), None
 
@@ -646,7 +646,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
 
         Direct (unplanned) arm goals of at most `step_m` and
         `step_rad` each, orientation slerped. With `target_w` (the same target
-        in WORLD_FRAME) the line is laid out in the world frame and each
+        in self.world_frame) the line is laid out in the world frame and each
         waypoint is re-resolved into the live pelvis frame just before it is
         sent; without a world TF at the start the pelvis-frame line is driven.
         Returns False on the first missed segment, cancel, timeout or halt.
@@ -655,7 +655,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         if cur is None:
             return False
         if target_w is not None:
-            cur_w = self._transform_pose(cur, 'pelvis', WORLD_FRAME)
+            cur_w = self._transform_pose(cur, 'pelvis', self.world_frame)
             if cur_w is not None:
                 cur, target = cur_w, target_w
             else:
@@ -667,7 +667,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         self.get_logger().info(
             f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
             f'in {n} unplanned step(s)'
-            f'{f", tracking {WORLD_FRAME}" if target_w is not None else ""}')
+            f'{f", tracking {self.world_frame}" if target_w is not None else ""}')
         for k, wp in enumerate(waypoints, 1):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return False
@@ -699,7 +699,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         if lift_z - cur.position.z > 1e-3:
             up = copy.deepcopy(cur)
             up.position.z = lift_z
-            up_w = (self._transform_pose(up, 'pelvis', WORLD_FRAME)
+            up_w = (self._transform_pose(up, 'pelvis', self.world_frame)
                     if pregrasp_w is not None else None)
             if not self._straight_line_move(
                     frame, up, run, gh, LINEAR_APPROACH_SEG_M,
@@ -714,8 +714,8 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
             target_w=pregrasp_w)
 
     def _live_pelvis_pose(self, pose_w):
-        """Return a WORLD_FRAME pose re-resolved into the live pelvis frame, or None."""
-        return self._transform_pose(pose_w, WORLD_FRAME, 'pelvis')
+        """Return a self.world_frame pose re-resolved into the live pelvis frame, or None."""
+        return self._transform_pose(pose_w, self.world_frame, 'pelvis')
 
     def _move_in_along_axis(self, gh, arm, targets, idx):
         """

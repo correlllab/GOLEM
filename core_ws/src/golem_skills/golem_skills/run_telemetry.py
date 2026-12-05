@@ -16,7 +16,7 @@ and `result.json` (the run's outcome, arm, target and request).
 The columns, rate and yaw formula match the fridge sway study's recorder, so
 its analysis (sway_analysis.py, FS = 10) reads these files unchanged.
 
-The base pose comes from odometry (the WORLD_FRAME -> pelvis TF), not from a
+The base pose comes from odometry (the world frame -> pelvis TF), not from a
 whole-body CoM or a sim ground-truth topic, so the same code runs in the sim
 and on the real robot, where only IMU/odometry (FAST-LIO) measure the base.
 

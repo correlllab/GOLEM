@@ -350,8 +350,13 @@ ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
 | `timeout` | `0` / omitted = no deadline |
 
 The skill tries release poses in order until the arm reaches one: `height` above the
-top face, then 5 cm higher twice; at each height with the hand's orientation kept, then
-top-down. The result's message names the pose it released from.
+top face, then 5 cm higher twice. Under the game (`arm_controller: lmg_deploy`) it first
+tries orientations the arm policy trained on near that point; then, and under
+`golem_upper_ik` from the start, the hand's orientation kept and top-down. It solves the
+IK for each pose before moving and skips one the IK does not reach, so a target out of
+the holding hand's reach aborts without moving the arm (`no release pose above ... is
+reachable for the left hand`): walk closer, or hold the object in the other hand. The
+result's message names the pose it released from.
 
 ---
 

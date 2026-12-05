@@ -609,9 +609,14 @@ run on it (the head camera does not see the RoboCasa counter tops), nor has
 hand holds above a named target, without grasping first: arms to `prep`, the
 target found in the head camera (Gemini box, SAM mask), the holding hand to the
 first release pose it reaches above the target's top face (10 cm up by default,
-then 5 cm higher twice; at each height with the hand's orientation kept, then
-top-down; a pose `golem_upper_ik`'s IK model cannot reach is skipped), and the
-hand opened. The object drops from there: the skill neither lowers it onto the
+then 5 cm higher twice), and the hand opened. Under `lmg_deploy` the first poses
+tried are ones its arm policy trained on: the orientations of the training goals
+within 3 cm of the release point, read from the goal pool `lmg_deploy` ships
+(`goal_pool.py`), since the policy reaches less than the arm's kinematics allow.
+Then, and under `golem_upper_ik` from the start, the hand's orientation kept and
+top-down. Every pose is solved on `golem_upper_ik`'s IK model first, and one the
+IK does not reach is skipped without moving the arm; with none reachable the
+goal aborts where the arm is, saying so. The object drops from there: the skill neither lowers it onto the
 target nor retreats. With no `arm`, the hand is the one whose gripper holds
 something, else the hand of the node's last grasp, else the closest to the
 target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not on the G1

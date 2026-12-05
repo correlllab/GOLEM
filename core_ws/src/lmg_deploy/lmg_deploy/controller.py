@@ -27,7 +27,7 @@ pelvis's position with its height set to arm_goal_sampler.stance_height over
 the ground, upright, its x axis along the pelvis's heading, so the legs
 lowering the pelvis bring a low goal within reach and the pelvis's roll and
 pitch do not move it. The ground is the lower sole (SOLE_Z in each foot link's
-frame) along the IMU's up, and upright is that up (_stance_frame). Every step
+frame) along the IMU's up, and upright is that up (stance_frame). Every step
 the goal is re-expressed in the pelvis frame. Its joint solution is damped least squares on
 the URDF's kinematics (kinematics.solve_arms, arm_ik.solve): draw_iters
 iterations from the goal pool's (arm_goal_pool.npz) row nearest the goal when
@@ -335,7 +335,7 @@ class MarlController:
         """
         arms = list(range(self.num_arms)) if arms is None else list(arms)
         poses = np.asarray(poses, dtype=np.float64).reshape(self.num_arms, 7)
-        stance = self._stance_frame(self.last_state)
+        stance = self.stance_frame(self.last_state)
         for arm in arms:
             self.believed[arm, :3] = poses[arm, :3]
             self.believed[arm, 3:] = quat_unique(poses[arm, 3:] / np.linalg.norm(poses[arm, 3:]))
@@ -354,7 +354,7 @@ class MarlController:
         stopped there (ik_q at q, at rest), so its target holds the measured pose instead of running on ahead of the
         lagging arm. The other arm keeps its command and trajectory."""
         self.kin.update(q)
-        stance = self._stance_frame(self.last_state)
+        stance = self.stance_frame(self.last_state)
         for arm in arms:
             pos, quat = self.kin.wrist_pose(arm)
             self.believed[arm] = np.concatenate([pos, quat])
@@ -459,7 +459,7 @@ class MarlController:
             seed[cols - ARM_START] = solved[cols]
         return seed
 
-    def _stance_frame(self, state: RobotState | None) -> tuple[np.ndarray, np.ndarray]:
+    def stance_frame(self, state: RobotState | None) -> tuple[np.ndarray, np.ndarray]:
         """Return the stance frame's pose in the pelvis frame at state: its origin (3,; m), the IMU's up (calibrated)
         times stance_height less the pelvis's height over the lower sole along it, and its orientation (wxyz), the
         pelvis's heading alone (training's yaw_quat of the root, ZYX): the inverse of the pelvis's pitch and roll,
@@ -483,7 +483,7 @@ class MarlController:
         arms = np.flatnonzero(self.goal_arm).tolist()
         if not arms:
             return
-        stance = self._stance_frame(state)
+        stance = self.stance_frame(state)
         for arm in arms:
             self.believed[arm] = _apply(stance, self.goal_v[arm])
         start = self.default.copy()

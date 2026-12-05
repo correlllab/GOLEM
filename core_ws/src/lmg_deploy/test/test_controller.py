@@ -759,7 +759,7 @@ def _wrist_goal(ctrl, arm_q):
 def _pool(ctrl, cfg, joints_per_arm, path):
     """Write a goal pool whose rows are the wrist poses at the given arm angles, in the stance frame at the default
     pose (export_marl.py's arm_goal_pool.npz keys; the masks and drops the controller does not read are left out)."""
-    stance = ctrl._stance_frame(_state(cfg))
+    stance = ctrl.stance_frame(_state(cfg))
     rows = {}
     for arm in range(2):
         poses = []
@@ -897,7 +897,7 @@ def test_a_goal_holds_its_height_over_the_ground_as_the_pelvis_lowers():
         q[leg + 3] += 0.8
         q[leg + 4] -= 0.4
     crouch = _state(cfg, q)
-    drop = ctrl._stance_frame(crouch)[0][2] - ctrl._stance_frame(stand)[0][2]
+    drop = ctrl.stance_frame(crouch)[0][2] - ctrl.stance_frame(stand)[0][2]
     assert drop > 0.05
     ctrl.step(crouch)
     np.testing.assert_allclose(ctrl.believed[0, :3], goal[0, :3] + [0.0, 0.0, drop], atol=1e-9)
@@ -925,7 +925,7 @@ def test_the_stance_frame_is_upright_on_the_pelvis_heading():
     ctrl, cfg = _ik_controller()
     for rotvec in ([0.0, 0.3, 0.0], [0.2, 0.0, 0.0], [0.15, -0.25, 0.7]):
         tilted, up = _tilted(cfg, rotvec)
-        origin, quat = ctrl._stance_frame(tilted)
+        origin, quat = ctrl.stance_frame(tilted)
         np.testing.assert_allclose(np.cross(origin, up), 0.0, atol=1e-12)
         np.testing.assert_allclose(R.quat_apply(quat, np.array([0.0, 0.0, 1.0])), up, atol=1e-9)
         level_x = np.array([1.0, 0.0, 0.0]) - up[0] * up

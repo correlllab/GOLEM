@@ -13,7 +13,9 @@ outcome and errors are shared under one lock.
 
 A goal's targets are each arm's grasp frame (grasp_goal.GRASP_FRAMES) in the pelvis frame, or in a world frame
 resolved into the pelvis frame through TF once, when the goal is accepted; an arm whose header.frame_id is empty keeps
-its command. The goals run one at a time, in the order they came. A running goal moves the targeted arms' wrist goals
+its command. STANCE_FRAME is one such frame, which publish_stance() broadcasts: a target given in it keeps its height
+over the ground whatever the pelvis's height when it arrives, where one in the pelvis frame sinks with a crouched
+pelvis. The goals run one at a time, in the order they came. A running goal moves the targeted arms' wrist goals
 to put the grasp frames on their targets (grasp_goal.GraspFrames), succeeds once every targeted grasp frame has stayed
 within the tolerance of its target as the controller keeps it for settle_s (robot time; the controller holds a goal's
 height over the ground, so a target accepted in the pelvis frame moves in it as the pelvis rises and lowers), and
@@ -31,13 +33,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from custom_ros_messages.action import GraspFrameTarget
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
-from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
 from lmg_deploy.grasp_goal import ARMS, GRASP_FRAMES, GoalJudge, GraspFrames, pose_error
 from lmg_deploy.rotations import quat_apply, quat_mul, quat_unique, wxyz_to_xyzw, xyzw_to_wxyz
@@ -46,6 +48,9 @@ Result = GraspFrameTarget.Result  # every end sets its outcome: REACHED, NOT_REA
 GRASP_ACTION = "/grasp_frame_target"
 GRASP_POSE_TOPICS = ("/left_grasp_frame_pose", "/right_grasp_frame_pose")
 POSE_FRAME = "pelvis"      # the frame every target is held in and every pose is published in
+# The TF frame of the controller's stance frame (MarlController.stance_frame), a child of the pelvis: where a goal is
+# kept, so a target given in it keeps its height over the ground whatever the pelvis's height when it arrives.
+STANCE_FRAME = "stance"
 FEEDBACK_PERIOD_S = 0.04   # s of steady time between a waiting goal's feedback messages (25 Hz)
 TF_WAIT_S = 1.0            # s of steady time a goal with a world-frame target listens to TF for its transforms
 TF_MAX_AGE_S = 0.5         # s of robot time: a world-frame target whose newest transform is older is refused
@@ -91,6 +96,7 @@ class GraspGoalServer:
         self._queue: deque[_Goal] = deque()
         self._active: _Goal | None = None
         self._pose_pubs = tuple(node.create_publisher(PoseStamped, topic, 10) for topic in GRASP_POSE_TOPICS)
+        self._tf_broadcaster = TransformBroadcaster(node)
         self._server_node = Node(f"{node.get_name()}_grasp", context=node.context, use_global_arguments=False,
                                  start_parameter_services=False)
         # reentrant on several threads: a goal's execute callback waits for its end while cancels and other goals
@@ -326,6 +332,18 @@ class GraspGoalServer:
         """Return whether a goal runs or waits."""
         with self._lock:
             return self._active is not None or bool(self._queue)
+
+    def publish_stance(self, pos: np.ndarray, quat: np.ndarray, stamp) -> None:
+        """Broadcast the stance frame on TF: STANCE_FRAME at (pos m, quat wxyz) in the pelvis frame, as
+        MarlController.stance_frame gives it."""
+        msg = TransformStamped()
+        msg.header.stamp = stamp
+        msg.header.frame_id = POSE_FRAME
+        msg.child_frame_id = STANCE_FRAME
+        t, r = msg.transform.translation, msg.transform.rotation
+        t.x, t.y, t.z = (float(v) for v in pos)
+        r.x, r.y, r.z, r.w = (float(v) for v in wxyz_to_xyzw(quat))
+        self._tf_broadcaster.sendTransform(msg)
 
     def publish_poses(self, q: np.ndarray, stamp) -> None:
         """Publish each grasp frame's pose in the pelvis frame at the measured joints q (rad, policy order)."""

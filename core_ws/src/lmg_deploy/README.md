@@ -35,6 +35,7 @@ the first latches it silent.
 | `lmg_deploy/calibrate_imu.py` | `ros2 run lmg_deploy calibrate_imu <bag>`: the calibration from a bag of the robot standing still on both feet |
 | `config/imu_calibration.yaml` | each robot's torso-IMU calibration (`h12`, `g1`), with how and when it was measured |
 | `lmg_deploy/marl_deploy_node.py` | the ROS node: safety channels, heartbeat, pre-pose, band, operator interface |
+| `lmg_deploy/velocity_input.py` | ROS-free: `/cmd_vel`'s deadband and staleness timeout (`VelocityInput`) |
 | `lmg_deploy/grasp_server.py` | `/grasp_frame_target`, the `/{left,right}_grasp_frame_pose` topics and the `stance` TF frame: the action server on threads of its own, the goals run by the control tick |
 | `lmg_deploy/grasp_goal.py` | ROS-free: the wrist <-> grasp-frame transform from the URDF, the goals' errors and their settle judge |
 | `config/example.yaml`, `config/example.export.yaml` | every key of a deploy config and of `export.yaml`, with its meaning and units (nothing loads them; `test/test_example_configs.py` keeps their keys in step) |
@@ -45,6 +46,7 @@ the first latches it silent.
 | `test/test_grasp_goal.py`, `test/test_grasp_server.py` | the grasp-frame maths; `/grasp_frame_target` over ROS against a stand-in controller (success, timeout, cancel, world frames through TF, the queue, refusals, each with its outcome) and the pose topics |
 | `test/sim_drive.py` | a scripted drive in the Robocasa sim (stand, walk, turn, side-step, a `/grasp_frame_target` goal), measured on FAST-LIO's `/Odometry` |
 | `test/test_heartbeat_gate.py` | a real node with the shipped policy on a non-zero DDS domain: silent, in `waiting_heartbeat`, until the first beat, then it pre-poses from the pose at the beat |
+| `test/test_cmd_vel_input.py` | `/cmd_vel`'s deadband and timeout, alone and in a real node (the node tests on a non-zero DDS domain) |
 | `test/test_imu_calibration.py` | the calibration's math, the export contract in the controller, the estimator on synthetic kinematics |
 | `test/test_gyro_lowpass.py` | the gyro low-pass: a Butterworth at any sample rate, its step response, its restart after a dropout |
 
@@ -161,7 +163,7 @@ the kitchen through Nav2: `tests/sim/test_lmg_explore.sh` runs it closed loop).
 rest pose until the first arm goal:
 
 ```bash
-ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.3}}"   # walk (clipped to the export's command_ranges)
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.3}}"   # walk (clipped to the export's command_ranges; Ctrl-C: zero after 0.5 s)
 ros2 topic echo /left_grasp_frame_pose --once   # the measured grasp frame, pelvis frame
 ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
   "{left: {header: {frame_id: pelvis}, pose: {position: {x: 0.51, y: 0.18, z: 0.16}, orientation: {w: 1.0}}},
@@ -180,6 +182,14 @@ ros2 topic echo /marl_deploy_node/state         # idle, waiting_heartbeat, prepo
   frame ("Exporting a checkpoint"): when the robot walks or sways the target moves with it, and when the legs lower
   the pelvis it keeps its height over the ground. An empty `frame_id` leaves
   that arm's command and posture as they are; a goal without any target, or with a non-finite value, aborts.
+- `/cmd_vel` is a stream: the node walks on the newest message and zeroes the velocity command once that message is
+  `cmd_vel_timeout` old (0.5 s, wall clock; it cannot be turned off), so a publisher that stops or dies stops the
+  robot, and one message (`ros2 topic pub --once`) walks it for 0.5 s. A message whose norm over (vx m/s, vy m/s,
+  wz rad/s) is under `cmd_vel_deadband` (0.05; 0: no deadband), or with a non-finite value, is zero velocity. Both
+  exist because the legs stand only on a zero command (export.yaml's `zero_cmd_eps`): on any other they run their
+  gait in the walking posture, the pelvis about 6 cm lower than standing in the RoboCasa sim, and stay there. After
+  a zero the command the policy sees decays through `command_filter_tau`, and the robot stands back up in about 2 s.
+  Both are node parameters, which no launch file sets.
 - Goals run one at a time, in the order they came; the legs keep walking on `/cmd_vel` throughout. A goal succeeds
   once every targeted grasp frame has stayed within the tolerance of its target, as the node keeps it in the stance
   frame, for the settle time, and aborts at its `timeout`

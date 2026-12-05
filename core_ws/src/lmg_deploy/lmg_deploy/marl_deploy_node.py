@@ -22,7 +22,10 @@ Flow
    policy's first free step is its episode's first.
 
 While engaged the robot walks on /cmd_vel, the arms at the rest pose until
-the first arm goal. /grasp_frame_target (custom_ros_messages/GraspFrameTarget,
+the first arm goal. A /cmd_vel whose norm is under ``cmd_vel_deadband`` is zero
+velocity, and so is the last one once it is ``cmd_vel_timeout`` old
+(velocity_input.py): the legs stand, at their standing height, only on a zero
+command. /grasp_frame_target (custom_ros_messages/GraspFrameTarget,
 grasp_server.py) moves each arm's grasp frame to a target, the policy's wrist
 goal set to put it there; the legs keep walking on /cmd_vel through it. It is
 refused until the node has engaged (and, in the sim, released the elastic
@@ -50,6 +53,9 @@ relays). After that, a false beat (golem_safety's estop latched) or
 SAFETY: a /lowstate older than ``lowstate_timeout`` (wall clock) skips that
 tick's policy step and publish, since stepping on a frozen state would
 integrate garbage.
+
+SAFETY: a /cmd_vel older than ``cmd_vel_timeout`` (wall clock) is zero
+velocity, so the robot stops walking when its publisher stops or dies.
 
 SAFETY: a non-finite state, observation or target latches the node silent
 instead of sending it (golem_safety would latch its estop, every motor limp, on
@@ -114,6 +120,7 @@ from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
 from lmg_deploy.rotations import projected_gravity
+from lmg_deploy.velocity_input import VelocityInput
 
 MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
 SAFETY_HEARTBEAT_TOPIC = "/safety/heartbeat"
@@ -154,6 +161,10 @@ class MarlDeployNode(Node):
         self.declare_parameter("band_release_delay_s", 1.0)   # s after engaging
         self.declare_parameter("heartbeat_timeout", 0.5)   # s, wall clock
         self.declare_parameter("lowstate_timeout", 0.1)    # s, wall clock
+        self.declare_parameter("cmd_vel_timeout", 0.5)     # s, wall clock; a /cmd_vel this old is zero velocity
+        # norm of (m/s, m/s, rad/s); a /cmd_vel under it is zero velocity (0: none is). Not above the smallest
+        # command Nav2 is tuned to send (golem_slam's nav2.yaml, VelocityDeadbandCritic), or Nav2's slow turns stall.
+        self.declare_parameter("cmd_vel_deadband", 0.05)
         # The robot's torso-IMU calibration (config/imu_calibration.yaml); "": defaults from the policy folder.
         # robot h12_sim is the H1-2's simulators' entry (no offset), which lmg_sim passes.
         self.declare_parameter("robot", "")                  # its entry; "": the policy folder's name (h12)
@@ -244,6 +255,8 @@ class MarlDeployNode(Node):
         self._lowstate_timeout = float(self.get_parameter("lowstate_timeout").value)
         self._hb_timeout = float(self.get_parameter("heartbeat_timeout").value)
         self._hb_last: float | None = None
+        self._cmd_input = VelocityInput(float(self.get_parameter("cmd_vel_timeout").value),
+                                        float(self.get_parameter("cmd_vel_deadband").value))
         self._dead = False                  # latched: never publishes again
         self._state_name = ""
 
@@ -304,8 +317,14 @@ class MarlDeployNode(Node):
         self._lowstate_gyro = gyro
 
     def _on_cmd_vel(self, msg: Twist) -> None:
-        """Set the velocity command from /cmd_vel."""
-        self.controller.set_velocity_command(np.array([msg.linear.x, msg.linear.y, msg.angular.z]))
+        """Set the velocity command from /cmd_vel: zero under the deadband (VelocityInput)."""
+        cmd = np.array([msg.linear.x, msg.linear.y, msg.angular.z])
+        self.controller.set_velocity_command(self._cmd_input.receive(cmd, time.monotonic()))
+
+    def _zero_velocity_command(self) -> None:
+        """Zero the velocity command and forget the /cmd_vel it came from."""
+        self._cmd_input.clear()
+        self.controller.set_velocity_command(np.zeros(3))
 
     def _on_heartbeat(self, msg: Bool) -> None:
         """Latch silent on a false beat; otherwise note the beat's time."""
@@ -320,7 +339,7 @@ class MarlDeployNode(Node):
         """Serve ~/confirm_engage: allow the engage once the pre-pose settles."""
         if not self._engaged:
             # A /cmd_vel that arrived before the go-ahead is not a command to walk on.
-            self.controller.set_velocity_command(np.zeros(3))
+            self._zero_velocity_command()
         self._confirmed = True
         resp.success = True
         resp.message = "already engaged" if self._engaged else "confirmed: engaging once the pre-pose settles"
@@ -422,6 +441,10 @@ class MarlDeployNode(Node):
         step and the arm goal."""
         now = time.monotonic()
         self._publish_grasp_poses(now)
+        if self._cmd_input.went_stale(now):
+            # SAFETY: before every gate below, so a policy that resumes after a pause does not walk on an old command.
+            self.controller.set_velocity_command(np.zeros(3))
+            self.get_logger().info(f"no /cmd_vel for {self._cmd_input.timeout:.1f} s: velocity command zeroed")
         if self._dead:
             return
         if self._hb_last is not None and now - self._hb_last > self._hb_timeout:
@@ -551,7 +574,7 @@ class MarlDeployNode(Node):
         self.get_logger().info(f"pre-posed ({'settled' if settled else 'timeout'}, max err {err:.3f} rad): engaging")
         ctrl.reset(state, held_target=self._last_sent)
         # A /cmd_vel that arrived before engaging is not a command to walk now.
-        ctrl.set_velocity_command(np.zeros(3))
+        self._zero_velocity_command()
         self._engaged = True
         if not self._band_released:
             self._band_release_at = time.monotonic() + float(self.get_parameter("band_release_delay_s").value)

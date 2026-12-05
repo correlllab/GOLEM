@@ -408,3 +408,12 @@ Walk:
 ros2 topic echo /marl_deploy_node/state --once                 # expect "nav" once engaged
 ros2 run teleop_twist_keyboard teleop_twist_keyboard           # walk
 ```
+
+`/cmd_vel` must keep coming: the node zeroes the velocity command 0.5 s after the last message, and treats a
+command under 0.05 (norm of m/s, m/s, rad/s) as zero, since the robot stands at its full height only on a zero
+command (`lmg_deploy/README.md`). teleop_twist_keyboard publishes only on a key press, so hold or repeat the key,
+or stream a command:
+
+```bash
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.3}}"   # walk; Ctrl-C: zero after 0.5 s
+```

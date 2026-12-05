@@ -260,7 +260,9 @@ The full sequence runs: pre-grasp standoff → contact move (`APPROACH_DIST −`
 `base.GRIP_FORCE_N` → grip check. A contact move that stops before covering a
 quarter of its path drops that candidate and tries the next, and a close that
 leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`) fails the
-goal. It does **not** lift afterwards.
+goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
+the grip again: an object lost in the lift fails the goal, and a lift that stops short
+leaves the grasp a success whose message says why.
 
 ---
 

@@ -34,6 +34,8 @@ import numpy as np
 
 from geometry_msgs.msg import Point, Pose, Quaternion
 from rclpy.duration import Duration as RclpyDuration
+from rclpy.time import Time
+from tf2_ros import TransformException
 
 from custom_ros_messages.action import SkillGrasp
 
@@ -42,8 +44,9 @@ from ..grasp_synthesis import METHODS, SynthesisInput, method_name
 from ..grasp_synthesis.common import pose_at
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
-from ..perception_utils import (approach_pose, pose_quat, pose_xyz,
-                                quat_geodesic, quat_slerp)
+from ..perception_utils import (approach_pose, matrix_to_pose, pose_quat,
+                                pose_to_matrix, pose_xyz, quat_geodesic, quat_slerp,
+                                transform_to_matrix)
 from .grasp_detection import GraspDetection, perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
 from .grasp_reach import GraspReach, scene_obstacles
@@ -87,6 +90,29 @@ CONTACT_OFFSET = 0.25 * APPROACH_DIST
 # in 17 of 22: the fingers had reached it. Less is a missed candidate.
 AXIS_APPROACH_MIN_FRACTION = 0.25
 
+
+# ---- post-grasp lift ---------------------------------------------------------
+# m, total straight-up lift after the grasp closes
+LIFT_HEIGHT = 0.10
+# m per lift rung. The rise is a ladder of LIFT_STEP moves rather than one
+# move, so the arm clears the pick site in short, interruptible hops. The
+# ladder is anchored once at the executed grasp (outcome.pose) and every rung
+# is an ABSOLUTE offset from that anchor, so rung errors do not accumulate and
+# each rung pulls the hand back onto the grasp's own vertical.
+#
+# The anchor is in self.world_frame whenever the grasp had a world TF, so +Z is
+# gravity up and each rung is re-servoed against the measured world pose
+# (_servo_pose). A pelvis +Z pull would follow the torso, which pitches and
+# sways under the balancing lower body, and drag the held object sideways.
+LIFT_STEP = 0.05
+# s of commanded motion per rung
+LIFT_STEP_DURATION_SEC = 4.0
+# The lift drives the robot's PINCH-POINT frame (robots.RobotProfile.pinch_frames),
+# not the GraspGenX gripper-base frame the targets are computed for. The two
+# are GRIPPER_BASE_TO_CONTACT_M (0.1146 m) apart along the approach, so nulling
+# the error at the base would let a wrist orientation residual swing the
+# fingertips through ~0.1146 x ang_tol unnoticed; on a small part held in the
+# fingertips that arc rolls it out of the jaws.
 
 # ---- grip check --------------------------------------------------------------
 # mm: an aperture at or below this after the close means the pads met with
@@ -780,6 +806,98 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         if halt is not None:
             return None, f'arm halted during the contact approach: {halt}'
         return _Contact(idx, contact_p, contact_w), None
+
+    def _lift_grasped(self, outcome, run, gh):
+        """
+        Lift `outcome`'s hand LIFT_HEIGHT straight up from its grasp pose; return why not, or None.
+
+        A ladder of LIFT_STEP rungs (the LIFT_* constants), each an absolute
+        offset from outcome.pose, in self.world_frame when the grasp had a
+        world TF (+Z is then gravity up), else in the pelvis frame.
+        """
+        arm = outcome.arm
+        # The rungs are computed for the GraspGenX frame the grasp pose is in,
+        # then restated for the pinch-point frame that holds the object
+        # (to_pinch); see the LIFT_* constants.
+        lift_frame = self.robot.pinch_frames[arm]
+        T_off = self._pinch_frame_offset(arm)
+        if T_off is None:
+            return (f'TF {self.robot.grasp_frames[arm]} -> {lift_frame} unavailable, '
+                    'so the post-grasp lift target is unknown')
+
+        def to_pinch(pose_gx):
+            """
+            Restate a target computed for the GraspGenX frame as the pinch-point frame's target.
+
+            The offset is body-fixed, so this holds in the world and pelvis
+            frames alike.
+            """
+            return matrix_to_pose(pose_to_matrix(pose_gx) @ T_off)
+
+        world_ok = outcome.frame == self.world_frame
+        n_rungs = max(1, int(round(LIFT_HEIGHT / LIFT_STEP)))
+        self.get_logger().info(
+            f'lift: {lift_frame} {LIFT_HEIGHT * 100:.0f}cm up '
+            f'({"gravity" if world_ok else "pelvis"} +Z) in {n_rungs} x '
+            f'{LIFT_STEP * 100:.0f}cm rungs from the executed grasp pose'
+            + ('' if world_ok else ' — NO world anchor, drift compensation OFF'))
+        for k in range(1, n_rungs + 1):
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return 'canceled or timed out during post-grasp lift'
+            dz = min(k * LIFT_STEP, LIFT_HEIGHT)
+            rung = copy.deepcopy(outcome.pose)
+            rung.position.z += dz
+            if not self._servo_pose(
+                    lift_frame, to_pinch(rung), world_ok, gh, do_plan=False,
+                    duration_sec=LIFT_STEP_DURATION_SEC,
+                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                    label=f'lift rung {k}/{n_rungs} (+{dz * 100:.0f}cm Z)'):
+                return (f'post-grasp lift failed at {dz * 100:.0f}cm of '
+                        f'{LIFT_HEIGHT * 100:.0f}cm')
+        return None
+
+    def _pinch_frame_offset(self, arm):
+        """
+        Return the 4x4 pose of `arm`'s pinch-point frame in its GraspGenX frame, or None.
+
+        Both are fixed URDF children of the wrist yaw link, so the offset is
+        constant; it is read from TF once per goal (None until the robot
+        description is up). A target T for the GraspGenX frame becomes
+        T @ offset for the pinch-point frame.
+        """
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                self.robot.grasp_frames[arm], self.robot.pinch_frames[arm], Time(),
+                timeout=RclpyDuration(seconds=1.0))
+        except TransformException:
+            return None
+        return transform_to_matrix(tf.transform)
+
+    def _servo_pose(self, frame, pose, world_ok, gh, do_plan,
+                    duration_sec=LIFT_STEP_DURATION_SEC,
+                    label='', stable_stop_msgs=None):
+        """
+        Drive `frame` to `pose` with the grasp skill's servo tolerances; return reached.
+
+        With `world_ok`, `pose` is in self.world_frame and servo_frame_to_world
+        compensates drift (the target is re-resolved into the live pelvis
+        frame every pass and the frame's world pose measured back); otherwise
+        `pose` is a pelvis-frame Pose driven directly.
+        """
+        if world_ok:
+            world_pose = pose
+            fallback = self._transform_pose(pose, self.world_frame, 'pelvis')
+            if fallback is None:
+                self.get_logger().warn(
+                    f'lift: {self.world_frame} -> pelvis TF unavailable')
+                return False
+        else:
+            world_pose, fallback = None, pose
+        return self.servo_frame_to_world(
+            frame, world_pose, fallback, outer_gh=gh,
+            duration_sec=duration_sec, max_iter=SERVO_MAX_ITER,
+            lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL, do_plan=do_plan, label=label,
+            stable_stop_msgs=stable_stop_msgs)
 
     def _retreat_after_failure(self, arm, gh):
         """

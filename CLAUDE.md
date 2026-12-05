@@ -586,7 +586,14 @@ the GraspGenX gripper. Its read-only `arm_controller` parameter
 `lmg_deploy`, whose MARL arm policy reaches neither the H1-2's `prep` nor its
 staging postures, every grasp starts from `robots.H12_LMG_PREP`, a pose inside
 the policy's training goals with the hands low and out to the sides, and a
-posture counts as reached within 30 mm and 0.15 rad. On the G1 the grasp closes the Dex3-1 through
+posture counts as reached within 30 mm and 0.15 rad. Under `lmg_deploy` the
+postures are poses in its `stance` TF frame (the pelvis at its standing height
+over the ground), and detected targets are anchored in `stance` too, where
+`golem_upper_ik`'s are anchored in FAST-LIO's `camera_init`: a pelvis-frame
+target sent while the legs have lowered the pelvis would land that much lower,
+and `prep` sent in the pelvis frame would hold the pelvis down. Without the
+frame on TF (an `lmg_deploy` that does not broadcast it) the skills fall back to
+pelvis-frame poses, with a warning. On the G1 the grasp closes the Dex3-1 through
 `dex_3`'s `/<arm>/hand/{open,close}` (the grip check reads the finger joints
 on `/joint_states`), starts from its `home` posture, and plans for
 `<arm>_dex3_grasp_frame` on `golem_upper_ik`'s `<arm>_grasp_frame` (the node

@@ -11,7 +11,7 @@ forward azimuth, level wrist, pitched TOP_DOWN_PITCH_DEG down) with the finger
 contact point PLACE_HEIGHT above the place target's top face, and the object
 is dropped from there.
 
-The place point is detected BEFORE the long grasp and anchored in WORLD_FRAME,
+The place point is detected BEFORE the long grasp and anchored in self.world_frame,
 so pelvis drift during the grasp does not move it; at place time it is
 re-resolved into the live pelvis frame and the pose is driven with
 servo_frame_to_world's drift compensation. Without a world TF the skill uses
@@ -33,7 +33,7 @@ from tf2_ros import TransformException
 
 from custom_ros_messages.action import SkillGrasp, SkillPickPlace
 
-from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS, WORLD_FRAME
+from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..perception_utils import (matrix_to_pose, pose_to_matrix,
                                 transform_to_matrix)
 from ..grasp_synthesis.common import pose_at
@@ -60,7 +60,7 @@ LIFT_HEIGHT = 0.10
 # is an ABSOLUTE offset from that anchor, so rung errors do not accumulate and
 # each rung pulls the hand back onto the grasp's own vertical.
 #
-# The anchor is in WORLD_FRAME whenever the grasp had a world TF, so +Z is
+# The anchor is in self.world_frame whenever the grasp had a world TF, so +Z is
 # gravity up and each rung is re-servoed against the measured world pose
 # (_servo_pose). A pelvis +Z pull would follow the torso, which pitches and
 # sways under the balancing lower body, and drag the held object sideways.
@@ -131,9 +131,9 @@ class PickPlaceSkill:
             return fail(f'place target: {err}')
         # (x, y, z_top), pelvis frame
         top_p = _top_face_point(place_cloud)
-        top_w = self._transform_pose(pose_at(top_p), 'pelvis', WORLD_FRAME)
+        top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
         self.publish_tf(approach_target_tf(
-            WORLD_FRAME if top_w is not None else 'pelvis',
+            self.world_frame if top_w is not None else 'pelvis',
             top_w if top_w is not None else pose_at(top_p),
             self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
         self.get_logger().info(
@@ -167,7 +167,7 @@ class PickPlaceSkill:
             """
             return matrix_to_pose(pose_to_matrix(pose_gx) @ T_off)
 
-        world_ok = outcome.frame == WORLD_FRAME
+        world_ok = outcome.frame == self.world_frame
         n_rungs = max(1, int(round(LIFT_HEIGHT / LIFT_STEP)))
         self.get_logger().info(
             f'pick_place: lifting {lift_frame} {LIFT_HEIGHT * 100:.0f}cm up '
@@ -195,19 +195,19 @@ class PickPlaceSkill:
         # the contact point PLACE_HEIGHT above it.
         top_now = top_p
         if top_w is not None:
-            p = self._transform_pose(top_w, WORLD_FRAME, 'pelvis')
+            p = self._transform_pose(top_w, self.world_frame, 'pelvis')
             if p is None:
-                return fail(f'{WORLD_FRAME} -> pelvis TF lost before the place')
+                return fail(f'{self.world_frame} -> pelvis TF lost before the place')
             top_now = np.array([p.position.x, p.position.y, p.position.z])
         else:
             self.get_logger().warn(
                 'pick_place: no world anchor; placing in the pelvis frame '
                 'with NO drift compensation')
         place_p = top_down_pose(top_now + [0.0, 0.0, PLACE_HEIGHT])
-        place_w = (self._transform_pose(place_p, 'pelvis', WORLD_FRAME)
+        place_w = (self._transform_pose(place_p, 'pelvis', self.world_frame)
                    if top_w is not None else None)
         self.publish_tf(approach_target_tf(
-            WORLD_FRAME if place_w is not None else 'pelvis',
+            self.world_frame if place_w is not None else 'pelvis',
             place_w if place_w is not None else place_p,
             self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
         self.get_logger().info(
@@ -298,17 +298,17 @@ class PickPlaceSkill:
         """
         Drive `frame` to `pose` with the grasp skill's servo tolerances; return reached.
 
-        With `world_ok`, `pose` is in WORLD_FRAME and servo_frame_to_world
+        With `world_ok`, `pose` is in self.world_frame and servo_frame_to_world
         compensates drift (the target is re-resolved into the live pelvis
         frame every pass and the frame's world pose measured back); otherwise
         `pose` is a pelvis-frame Pose driven directly.
         """
         if world_ok:
             world_pose = pose
-            fallback = self._transform_pose(pose, WORLD_FRAME, 'pelvis')
+            fallback = self._transform_pose(pose, self.world_frame, 'pelvis')
             if fallback is None:
                 self.get_logger().warn(
-                    f'pick_place: {WORLD_FRAME} -> pelvis TF unavailable')
+                    f'pick_place: {self.world_frame} -> pelvis TF unavailable')
                 return False
         else:
             world_pose, fallback = None, pose

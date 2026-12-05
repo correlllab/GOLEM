@@ -21,7 +21,7 @@ The hand that releases is the goal's `arm`, else the one hand whose gripper
 holds something, else the hand of the node's last grasp, else the hand closest
 to the target (holding_arm).
 
-The place point is anchored in WORLD_FRAME at detection and re-resolved into
+The place point is anchored in self.world_frame at detection and re-resolved into
 the live pelvis frame for each release pose, as pick_place's is; the move is
 one arm goal, without the grasp's drift fixes (a release needs no millimetres).
 Without a world TF the detect-time pelvis point is used.
@@ -35,7 +35,7 @@ from geometry_msgs.msg import Point, Pose, Quaternion
 
 from custom_ros_messages.action import SkillPlace
 
-from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS, WORLD_FRAME
+from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..robots import ARMS
@@ -149,9 +149,9 @@ class PlaceSkill:
             return run.abort(f'place target: {err}')
         # (x, y, z_top), pelvis frame
         top_p = _top_face_point(cloud)
-        top_w = self._transform_pose(pose_at(top_p), 'pelvis', WORLD_FRAME)
+        top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
         self.publish_tf(approach_target_tf(
-            WORLD_FRAME if top_w is not None else 'pelvis',
+            self.world_frame if top_w is not None else 'pelvis',
             top_w if top_w is not None else pose_at(top_p),
             self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
         outcome = getattr(self, '_last_grasp_outcome', None)
@@ -185,7 +185,7 @@ class PlaceSkill:
 
         (None, reason) when none is reached, on a cancel, the timeout or an arm
         halt. `top_p`: the place point in the pelvis frame at detection;
-        `top_w`: the same in WORLD_FRAME, or None without a world anchor;
+        `top_w`: the same in self.world_frame, or None without a world anchor;
         `height`: m above it for the first try.
         """
         frames = {PINCH: self.robot.pinch_frames[arm], GRASP: self.robot.grasp_frames[arm]}
@@ -205,9 +205,9 @@ class PlaceSkill:
             # the world-anchored place point where the pelvis is now
             top_now = top_p
             if top_w is not None:
-                p = self._transform_pose(top_w, WORLD_FRAME, 'pelvis')
+                p = self._transform_pose(top_w, self.world_frame, 'pelvis')
                 if p is None:
-                    return None, f'{WORLD_FRAME} -> pelvis TF lost before the place'
+                    return None, f'{self.world_frame} -> pelvis TF lost before the place'
                 top_now = np.array([p.position.x, p.position.y, p.position.z])
             kind, pose_p, label = release_candidates(top_now, height, hand_quat)[i]
             frame = frames[kind]
@@ -217,10 +217,10 @@ class PlaceSkill:
             if why:
                 self.get_logger().info(f'place: skipping {label}: {why}')
                 continue
-            pose_w = (self._transform_pose(pose_p, 'pelvis', WORLD_FRAME)
+            pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
                       if top_w is not None else None)
             self.publish_tf(approach_target_tf(
-                WORLD_FRAME if pose_w is not None else 'pelvis',
+                self.world_frame if pose_w is not None else 'pelvis',
                 pose_w if pose_w is not None else pose_p,
                 self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
             self.get_logger().info(f'place: {frame} to the release pose ({label})')

@@ -12,7 +12,6 @@ from geometry_msgs.msg import Point, TransformStamped
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from visualization_msgs.msg import Marker, MarkerArray
 
-from ..base import WORLD_FRAME
 from ..grasp_synthesis.common import GRIPPER_BASE_TO_CONTACT_M
 from ..perception_utils import pose_to_matrix
 
@@ -35,7 +34,7 @@ class GraspMarkers:
 
     def _publish_target_tf(self, targets, pose_w, pose_p):
         """Broadcast TARGET_FRAME at `pose_w` with world-anchored targets, else at `pose_p`."""
-        parent, pose = ((WORLD_FRAME, pose_w) if targets.have_world
+        parent, pose = ((self.world_frame, pose_w) if targets.have_world
                         else (targets.frame, pose_p))
         self.publish_tf(approach_target_tf(
             parent, pose, self.get_clock().now().to_msg()))

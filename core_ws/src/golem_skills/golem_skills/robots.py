@@ -165,6 +165,19 @@ ARM_CONTROLLERS = ('golem_upper_ik', 'lmg_deploy')
 DEFAULT_ARM_CONTROLLER = 'golem_upper_ik'
 
 
+# FAST-LIO's odometry origin (camera_init -> body -> pelvis): the anchor under
+# golem_upper_ik, which cancels the pelvis's drift over the floor. 'map'
+# (slam_toolbox) would be globally consistent but jumps on loop closure.
+SLAM_FRAME = 'camera_init'
+# lmg_deploy's stance frame, which it broadcasts on TF as a child of the
+# pelvis: the pelvis at its standing height over the ground, upright on its
+# heading, where the policy keeps every arm goal. A pelvis-frame target sent
+# while the legs have lowered the pelvis lands that much lower over the ground,
+# and a posture sent again in the pelvis frame holds the pelvis down; anchored
+# here, targets keep their height and 'prep' brings the pelvis back up.
+STANCE_FRAME = 'stance'
+
+
 @dataclass(frozen=True)
 class Postures:
     """Name the postures the grasp and pick_place skills move the arms to, on one controller."""
@@ -178,15 +191,21 @@ class Postures:
     # still counts as reached within these (goto_posture)
     lin_tol: float
     ang_tol: float
+    # TF frame the postures' poses are given in: 'pelvis', or STANCE_FRAME
+    frame: str
+    # TF frame the skills anchor a detected target in and re-resolve it from
+    # before each arm move (SLAM_FRAME or STANCE_FRAME)
+    world_frame: str
 
 
 # H1-2 'prep' under lmg_deploy's MARL arm policy, which cannot reach the
 # profile's 'prep' or staging postures: no goal of its training pool lies
 # within 50 mm of 'prep', nor within 0.95 rad of the staging postures' steep
-# wrists. This pose lies inside the pool, the pinch frames 3 cm below the
-# pelvis and 0.27 m out to each side, below the head camera's view of a counter
-# in front. In the RoboCasa sim the policy reached it from its rest pose 3 of 3
-# times, the worse arm within 13-15 mm; unmeasured on the real H1-2.
+# wrists. This pose, in STANCE_FRAME, lies inside the pool, the pinch frames
+# 3 cm below the standing pelvis and 0.27 m out to each side, below the head
+# camera's view of a counter in front. In the RoboCasa sim the policy reached it
+# from its rest pose 3 of 3 times, the worse arm within 13-15 mm; unmeasured on
+# the real H1-2.
 H12_LMG_PREP = {
     'left': (0.4000, 0.2700, -0.0300, -0.1359, 0.2319, -0.0340, 0.9626),
     'right': (0.4000, -0.2700, -0.0300, 0.1359, 0.2319, 0.0340, 0.9626),
@@ -201,14 +220,18 @@ def postures(profile, arm_controller):
     the wrist yaw pinned at its limit 1-3 mm short (so 10 mm, 0.05 rad).
     lmg_deploy runs only the H1-2: its 'prep' is H12_LMG_PREP, a staged
     method starts from it too, and a move within 30 mm, 0.15 rad counts, since
-    'prep' only has to clear the head camera's view. ValueError for an unknown
+    'prep' only has to clear the head camera's view; the postures are in
+    STANCE_FRAME, which is the skills' anchor frame there too (SLAM_FRAME
+    under golem_upper_ik). ValueError for an unknown
     controller or a robot lmg_deploy does not run.
     """
     key = str(arm_controller).strip().lower()
     if key == 'golem_upper_ik':
-        return Postures(profile.prep_posture, profile.staging_postures, 0.01, 0.05)
+        return Postures(profile.prep_posture, profile.staging_postures, 0.01, 0.05,
+                        'pelvis', SLAM_FRAME)
     if key == 'lmg_deploy' and profile.name == 'h12':
-        return Postures(H12_LMG_PREP, {arm: H12_LMG_PREP for arm in ARMS}, 0.03, 0.15)
+        return Postures(H12_LMG_PREP, {arm: H12_LMG_PREP for arm in ARMS}, 0.03, 0.15,
+                        STANCE_FRAME, STANCE_FRAME)
     if key == 'lmg_deploy':
         raise ValueError(f'lmg_deploy runs no policy on the {profile.name}')
     raise ValueError(f'unknown arm controller {arm_controller!r}; golem_skills knows '

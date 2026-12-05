@@ -8,7 +8,7 @@ import pytest
 
 from golem_skills.robots import (ARM_CONTROLLERS, ARMS, CONVENTION_CONTACT_M,
                                  DEFAULT_ARM_CONTROLLER, DEFAULT_ROBOT, H12_LMG_PREP, ROBOTS,
-                                 arm_of, postures, robot_profile)
+                                 SLAM_FRAME, STANCE_FRAME, arm_of, postures, robot_profile)
 
 
 def test_default_robot_is_the_h12():
@@ -156,6 +156,8 @@ def test_golem_upper_ik_keeps_each_profiles_own_postures(name):
     got = postures(p, DEFAULT_ARM_CONTROLLER)
     assert got.prep is p.prep_posture and got.staging is p.staging_postures
     assert (got.lin_tol, got.ang_tol) == (0.01, 0.05)
+    # pelvis-frame postures, targets anchored in FAST-LIO's odometry frame
+    assert (got.frame, got.world_frame) == ('pelvis', SLAM_FRAME) == ('pelvis', 'camera_init')
 
 
 def test_lmg_deploy_moves_the_h12_to_its_own_prep_for_every_method():
@@ -165,6 +167,8 @@ def test_lmg_deploy_moves_the_h12_to_its_own_prep_for_every_method():
     assert all(posture is H12_LMG_PREP for posture in got.staging.values())
     assert tuple(sorted(got.staging)) == tuple(sorted(ARMS))
     assert (got.lin_tol, got.ang_tol) == (0.03, 0.15)
+    # in lmg_deploy's stance frame, postures and anchored targets alike
+    assert (got.frame, got.world_frame) == (STANCE_FRAME, STANCE_FRAME) == ('stance', 'stance')
 
 
 def test_lmg_prep_is_a_mirrored_pelvis_pose_with_unit_quaternions():

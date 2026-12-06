@@ -18,7 +18,8 @@ from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (APPROACH_CLEARANCE_M, EMPTY_GRIP_MAX_MM,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
-from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
+from golem_skills.skills.place import (GRASP, HOLDING_LOOK_BACK_M, PINCH, PLACE_HEIGHT_STEP,
+                                       PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_HEIGHT_M,
                                        SET_DOWN_FALLBACK_M,
@@ -434,7 +435,9 @@ def test_the_holding_hand_looks_from_its_look_posture_without_opening():
                                           SimpleNamespace(is_cancel_requested=False))
     assert sight == 'seen' and why is None
     (_, posture), sight_call = node.calls
-    assert posture['right'] == node.robot.look_postures['right']
+    look = node.robot.look_postures['right']
+    assert posture['right'][0] == pytest.approx(look[0] - HOLDING_LOOK_BACK_M)
+    assert posture['right'][1:] == look[1:]
     assert posture['left'] == node.robot.prep_posture['left']
     assert sight_call == ('sight', 'right')
     assert not hasattr(node, 'open_gripper')

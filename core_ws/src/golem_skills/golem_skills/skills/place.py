@@ -114,6 +114,13 @@ RETREAT_HEIGHT_M = 0.10
 # s of robot time to wait for the Magpie's state to read open after the open
 # command's own settle; the climb waits for it
 RELEASE_OPEN_WAIT_SEC = 2.0
+# m the holding hand's look posture is moved back (pelvis -x) from the profile's
+# look posture: there the closed finger hides the image's near-centre stripe, where
+# a block one row nearer the robot than the hand's own column lies (H1-2 Blocks sim,
+# right hand camera: blue hidden at columns 128-175 of 256 with the grip closed,
+# visible with it open); 8 cm back moves that row into the unhidden part. Unmeasured
+# beyond that one view.
+HOLDING_LOOK_BACK_M = 0.08
 # m: each further try releases this much higher above the target's top face
 PLACE_HEIGHT_STEP = 0.05
 # heights tried with a goal's height > 0, from it upward
@@ -252,6 +259,14 @@ def carry_waypoints(cur, pre, release):
         out.append((wp, 'release pose' if last else f'descent {k}/{len(descent)}',
                     (RELEASE_LIN_TOL, SERVO_ANG_TOL) if last else None, False))
     return out
+
+
+def holding_look_posture(robot, arm):
+    """Return the holding hand's look posture (its own moved HOLDING_LOOK_BACK_M back)."""
+    posture = dict(look_posture(robot, [arm]))
+    x, *rest = posture[arm]
+    posture[arm] = (x - HOLDING_LOOK_BACK_M, *rest)
+    return posture
 
 
 def reach_hint(top, arm):
@@ -401,11 +416,11 @@ class PlaceSkill:
 
         The free hand's look sees only its own side of the workspace, so a
         target on the holding hand's side is looked for from the holding
-        hand's look posture (the other arm at 'prep'). Unlike hand_look, the
+        hand's look posture moved back (holding_look_posture). Unlike hand_look, the
         hand is not opened: it holds the object, whose points lie nearer the
         camera than LOOK_MIN_DEPTH_M and are dropped with the fingers'.
         """
-        if not self.goto_posture(f'look {arm} (holding)', look_posture(self.robot, [arm]),
+        if not self.goto_posture(f'look {arm} (holding)', holding_look_posture(self.robot, arm),
                                  outer_gh=gh):
             halt = self.arm_halt_reason()
             if halt is not None or gh.is_cancel_requested:

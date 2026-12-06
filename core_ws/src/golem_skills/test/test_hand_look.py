@@ -198,7 +198,7 @@ def test_no_camera_seeing_it_says_where_the_hands_looked():
     node = _Node({'left': False, 'right': False})
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None
-    assert 'left hand at (0.25, 0.2, 0.1)' in why and 'no box' in why
+    assert 'left hand at (0.22, 0.2, 0.1)' in why and 'no box' in why
     assert node.moves[0][1]['right'] == H12.prep_posture['right']
 
 

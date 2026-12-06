@@ -75,6 +75,9 @@ class RobotProfile:
     # looks down at the workspace for a target the head camera cannot see
     # (skills/hand_look.py); empty without hand cameras
     look_postures: dict = field(default_factory=dict)
+    # arm -> the look poses (look_postures' first) the aimed look chooses from by
+    # where a remembered point falls in each camera (look_aim.py); each one reached
+    look_poses: dict = field(default_factory=dict)
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -85,6 +88,19 @@ class RobotProfile:
 H12_PREP = {
     'left': (0.2498, 0.2810, 0.1802, 0.1638, 0.0037, -0.0282, 0.9861),
     'right': (0.2498, -0.2810, 0.1802, -0.1638, 0.0037, 0.0282, 0.9861),
+}
+
+# Each arm's look poses, every one reached in the RoboCasa Blocks sim (unmeasured on
+# the real H1-2): straight down at 0.22 m (the fixed look), the staging orientation
+# 0.05 m back and higher, and the staging posture itself. The aimed look picks the one
+# that puts a remembered point nearest the middle of the hand image's visible band.
+H12_LOOK_POSES = {
+    'left': ((0.2200, 0.2000, 0.1000, -0.0020, 0.7072, -0.0030, 0.7070),
+             (0.2500, 0.2000, 0.1000, -0.0017, 0.6429, -0.0032, 0.7660),
+             (0.3030, 0.2030, 0.0557, -0.0017, 0.6429, -0.0032, 0.7660)),
+    'right': ((0.2200, -0.2000, 0.1000, 0.0020, 0.7072, 0.0030, 0.7070),
+              (0.2500, -0.2000, 0.1000, 0.0017, 0.6429, 0.0032, 0.7660),
+              (0.3030, -0.2030, 0.0557, 0.0017, 0.6429, 0.0032, 0.7660)),
 }
 
 H12 = RobotProfile(
@@ -107,22 +123,18 @@ H12 = RobotProfile(
     hand='magpie',
     hand_cameras=True,
     hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},
-    # The staging postures' orientation (approach 10 deg forward of straight
-    # down), 5 cm back and 4.5 cm higher, so the grasp's staging move from it is
-    # short. The finger links hide the half of the hand image toward the robot,
-    # so the hand sits behind the row nearest the robot to see it; further back
-    # the IK does not reach, and the planned move often ends with the wrist yaw
-    # pinned at its limit up to 25 mm short (hand_look then looks from there).
-    # Measured in the RoboCasa Blocks task (5 cm cubes in rows 0.27 and 0.37 m
-    # ahead of the pelvis, columns at y = +/-0.20 and 0, the table top 0.215 m
-    # below the pelvis): each hand camera sees its own column's far cube and the
-    # middle column's far cube whole, and a near cube only when it stands at
-    # least about 0.25 m ahead of the pelvis, at the image's occluded edge.
-    # Unmeasured on the real H1-2.
-    look_postures={
-        'left': (0.2500, 0.2000, 0.1000, -0.0017, 0.6429, -0.0032, 0.7660),
-        'right': (0.2500, -0.2000, 0.1000, 0.0017, 0.6429, 0.0032, 0.7660),
-    },
+    # The hand straight down (the staging orientation pitched 10 deg further), 0.22 m
+    # ahead of the pelvis and 0.10 m above it, over its own column. The finger links
+    # hide the half of the hand image toward the robot, so the camera sits behind the
+    # row nearest the robot to see it; further back or higher the IK does not reach,
+    # and the planned move ends with the wrist yaw pinned at its limit about 10 mm
+    # short (hand_look then looks from there). Measured in the RoboCasa Blocks task
+    # (5 cm cubes in rows 0.27 and 0.37 m ahead of the pelvis, columns at y = +/-0.20
+    # and 0, the table top 0.215 m below the pelvis): each hand camera sees both cubes
+    # of its own column whole, the middle column's at the image's edge. Unmeasured on
+    # the real H1-2.
+    look_postures={arm: H12_LOOK_POSES[arm][0] for arm in ARMS},
+    look_poses=H12_LOOK_POSES,
 )
 
 # m from a grasp frame's origin to its finger contact point along its +Z: the

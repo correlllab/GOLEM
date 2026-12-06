@@ -4,11 +4,11 @@ Find a grasp or place target with a hand camera when the head camera cannot see 
 HandLook is a mixin of GraspSkill, which /skill/place and /skill/locate reach
 through SkillsNode too. find_target() is the detection order they share: the head
 camera, then a hand camera aimed at where the object memory last saw the target
-(aimed_look(), look_aim.py), then the fixed look postures (hand_look()), writing
-what it finds to the memory (target_memory.py). Each look moves the looking arms
-in one planned move (to the aimed pose or the profile's look_postures; an arm that
-does not look goes to 'prep'), takes each looking hand camera's first frame
-captured after the arms settled, and runs the head
+(aimed_look(): the profile's look pose that puts that point best in the hand
+image, look_aim.py), then the fixed look postures (hand_look()), writing what it
+finds to the memory (target_memory.py). Each look moves the looking arms in one
+planned move (an arm that does not look goes to 'prep'), takes each looking hand
+camera's first frame captured after the arms settled, and runs the head
 camera's pipeline on it: the node's box source (box_sources.py, boxes(): one
 box per instance, the instance nearest the looking hand kept), SAM's mask of
 that box on that frame, and the mask lifted with the frame's aligned depth into
@@ -36,8 +36,8 @@ from rclpy.duration import Duration as RclpyDuration
 from ..base import MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
-from ..look_aim import aimed_candidates, aimed_pinch_position
-from ..perception_utils import pose_to_matrix, quat_to_rot
+from ..look_aim import aim_error, aimed_candidates
+from ..perception_utils import pose_to_matrix
 from ..robots import ARMS
 
 
@@ -52,7 +52,7 @@ LOOK_SETTLE_SEC = 0.5
 LOOK_FRAME_WAIT_SEC = 3.0
 # (m, rad) the reach check must bring an aimed look's pinch pose within: looser than a
 # posture's, since the camera only needs to be near the pose (the frame's TF places
-# what it sees), and the planned move often pins the wrist yaw 20-25 mm short
+# what it sees), and the planned move often pins the wrist yaw 10-25 mm short
 AIM_REACH_TOL = (0.03, 0.15)
 
 
@@ -251,35 +251,36 @@ class HandLook:
         """
         Look for `obj` with a hand camera aimed at `point_p`: (Sighting, None) or (None, why).
 
-        `point_p`: where the memory places `obj`, (x, y, z) pelvis frame, m. Each
-        aimed_candidates() try (the arm on the point's side first, then its depths,
-        then the other arm) is the pinch pose that puts the point at AIM_PIXEL of
-        that arm's camera, at the look orientation; one the reach check refuses is
-        skipped without moving, and the first that sees `obj` is returned.
+        `point_p`: where the memory places `obj`, (x, y, z) pelvis frame, m. The tries
+        are the profile's look_poses that put the point in the camera's visible band,
+        best first (look_aim.aimed_candidates); one the reach check refuses is skipped
+        without moving, and the first that sees `obj` is returned.
         """
-        arms = [a for a in arms if a in self.robot.look_postures]
+        arms = [a for a in arms if a in self.robot.look_poses]
         if not arms:
             return None, 'no hand camera to look with'
-        why = []
-        for arm, depth in aimed_candidates(point_p, arms):
+        cams = {a: self._camera_model(a) for a in arms}
+        why = [f'{a}: {cams[a][1]}' for a in arms if cams[a][0] is None]
+        usable = {a: self.robot.look_poses[a] for a in arms if cams[a][0] is not None}
+        tries = aimed_candidates(
+            point_p, usable, lambda a, p: aim_error(point_p, p, *cams[a][0]))
+        if not tries and usable:
+            why.append('no look pose puts the remembered point in a hand image')
+        for arm, pose in tries:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, 'canceled or timed out during the aimed look'
-            pose, reason = self._aimed_pose(arm, point_p, depth)
-            if pose is None:
-                why.append(f'{arm} at {depth:.2f} m: {reason}')
-                continue
-            label = f'aimed look {arm} {depth:.2f} m'
+            label = f'aimed look {arm} ({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f})'
             refused = self.reach_check(
                 self.robot.pinch_frames[arm],
                 [(posture_pose(pose), label, AIM_REACH_TOL, False)], None)
             if refused:
-                why.append(f'{arm} at {depth:.2f} m: {refused}')
+                why.append(f'{label}: {refused}')
                 continue
             posture = {a: pose if a == arm else self.robot.prep_posture[a] for a in ARMS}
             sight, reason = self._look_from(
                 obj, [arm], label, posture,
                 f'the {arm} hand aimed at pelvis ({point_p[0]:.2f}, {point_p[1]:.2f}, '
-                f'{point_p[2]:.2f}) from {depth:.2f} m', run, gh)
+                f'{point_p[2]:.2f})', run, gh)
             if sight is not None:
                 return sight, None
             why.append(reason)
@@ -287,19 +288,15 @@ class HandLook:
                 break
         return None, '; '.join(why)
 
-    def _aimed_pose(self, arm, point_p, depth):
-        """Return (`arm`'s aimed pinch pose (x, y, z, qx, qy, qz, qw), None) or (None, why)."""
+    def _camera_model(self, arm):
+        """Return ((T_pinch_cam, k, (w, h)), None) of `arm`'s hand camera, or (None, why)."""
         frame = self.hand_frame(arm)
         if frame is None:
             return None, 'no hand-camera frame for its intrinsics'
         T = self._frame_transform(frame.frame_id, self.robot.pinch_frames[arm])
         if T is None:
             return None, f'TF {frame.frame_id} -> {self.robot.pinch_frames[arm]} unavailable'
-        q = self.robot.look_postures[arm][3:]
-        R = quat_to_rot(*q)
-        pos = aimed_pinch_position(point_p, R, T, frame.info.k,
-                                   (frame.info.width, frame.info.height), depth)
-        return tuple(float(v) for v in pos) + tuple(q), None
+        return (T, list(frame.info.k), (frame.info.width, frame.info.height)), None
 
     def _frame_transform(self, child, parent):
         """Return the 4x4 pose of TF frame `child` in `parent` (latest), or None."""

@@ -668,7 +668,10 @@ class Harness:
                 # Only a held block has a meaningful pose in the pinch frame.
                 if success and rec["lifted"] and T is not None and body in cubes1:
                     rel = P.invert(pelvis1 @ T) @ cubes1[body]
-                    rec["in_pinch"] = {"xyz": [float(v) for v in rel[:3, 3]], "tilt_deg": P.tilt_deg(rel),
+                    # tilt_deg: the held block's tilt from resting on a face, world frame (its
+                    # axes against the pinch frame's depend on the grasp's yaw)
+                    rec["in_pinch"] = {"xyz": [float(v) for v in rel[:3, 3]],
+                                       "tilt_deg": P.tilt_from_up_deg(cubes1[body]),
                                        "dist": float(np.linalg.norm(rel[:3, 3]))}
                 if rec["lifted"]:
                     state["held"], state["arm"] = body, arm

@@ -28,7 +28,9 @@
           y_tol of y, yaw within yaw_tol of yaw), at most MAX_STANCE_STEPS goals
           (reach_stance has the order); the test side plays a caller with perfect
           knowledge of the pose here. A stance not reached (a REFUSED step included) fails the run as
-          "stance" and runs none of its skill steps. A "step" step counts as done when it
+          "stance" and runs none of its skill steps, unless it is marginal (within
+          STANCE_MARGIN beyond the band's far limit or of its y, never nearer than its near
+          limit, yaw inside): then the sequence runs and the record says "stance_marginal". A "step" step counts as done when it
           ends within STEP_DONE_TOL of its target by ground truth, whatever its outcome.
 
 Ground truth comes from /sim/ground_truth, the sim's opt-in experiment surface
@@ -110,6 +112,7 @@ WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives
 WALL_SLACK = 60.0
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
+STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
 MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 # m past the band's near limit a forward approach aims: /skill/step shortens a forward goal
@@ -164,6 +167,26 @@ def reach_direction(message):
         if d in m:
             return d
     return "unknown" if "out of reach is not known" in m else None
+
+
+def released_arm(message):
+    """Return the hand a place's success message names ("released the left hand ..."), or None."""
+    m = re.search(r"released the (left|right) hand", message or "")
+    return m.group(1) if m else None
+
+
+def stance_marginal(stance, band):
+    """Return whether a stance outside the band is close enough to run the sequence anyway.
+
+    Marginal: at most STANCE_MARGIN beyond the band's far limit (never nearer than its near
+    limit: the hand-camera looks miss blocks there), y within y_tol + STANCE_MARGIN, yaw
+    within its tolerance.
+    """
+    e = stance["edge_distance"]
+    dy = abs(band["y"] - stance["y"])
+    dyaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
+    return (band["edge_min"] <= e <= band["edge_max"] + STANCE_MARGIN
+            and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= band["yaw_tol"])
 
 
 def found_by(message):
@@ -666,8 +689,10 @@ class Harness:
             rec["block"] = body
             state["held"] = None
             if body:
+                # The hand the goal named, else the one whose pinch frame ends nearest the block
+                # (after a grasp, the hand that holds it).
                 arm = self.arm_for(step, body)
-                rec["arm"] = arm
+                rec["arm"] = rec["arm_used"] = arm
                 zs = [c[body][2, 3] for _, _, c in span if body in c]
                 rec["max_z"] = max(zs) if zs else None
                 rec["lifted"] = bool(zs) and max(zs) > REST_Z + LIFT_Z
@@ -687,7 +712,8 @@ class Harness:
         elif step["skill"] == "place":
             target = target_body(step["place_target"])
             held = state.get("held")
-            arm = step.get("arm") or state.get("arm") or "right"
+            arm = released_arm(message) or step.get("arm") or state.get("arm") or "right"
+            rec["arm_used"] = released_arm(message) or state.get("arm")
             rec.update(block=held, target=target, arm=arm, release=None)
             placed = state["placed"]
             # A placed block (the tower so far, its top the target) that moved during the step.
@@ -855,7 +881,11 @@ class Harness:
             if use_stance and want is not None:
                 st = self.reach_stance(want)
                 rec["stances"].append(st)
-                if not st["reached"]:
+                st["marginal"] = not st["reached"] and stance_marginal(st["after"], want)
+                if st["marginal"]:
+                    # Run anyway, flagged, to learn what a marginal stance costs.
+                    rec["stance_marginal"] = True
+                elif not st["reached"]:
                     rec["stance_failed"] = True
                     rec["error"] = st["message"]
                     rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
@@ -928,7 +958,8 @@ def stance_line(st):
     b, a = st["before"], st.get("after") or st["before"]
     return (f"edge {b['edge_distance']:.3f}->{a['edge_distance']:.3f} m, y {b['y']:+.3f}->{a['y']:+.3f} m, "
             f"yaw {math.degrees(b['yaw']):+.1f}->{math.degrees(a['yaw']):+.1f} deg, {len(st['steps'])} steps, "
-            f"{st.get('sim_s', 0.0):.1f} s" + ("" if st["reached"] else f", NOT reached ({st['message']})"))
+            f"{st.get('sim_s', 0.0):.1f} s" + ("" if st["reached"] else (
+                f", marginal ({st['message']})" if st.get("marginal") else f", NOT reached ({st['message']})")))
 
 
 def step_line(x):

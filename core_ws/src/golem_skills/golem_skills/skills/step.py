@@ -155,8 +155,8 @@ STEP_PARAMS = {
         0.12, 'm a forward pass stops short of its target: ALMI walks on 0.12-0.15 m after a '
               'forward pass at 0.15 m/s stops (measured in the sim on ground truth)'),
     'step_camera_edge_offset': (
-        0.0, 'm added to the head camera\'s support edge (beyond its blind range it read a '
-             'table edge 0.616 m away for a true 0.632 m in the sim)'),
+        0.015, 'm added to the head camera\'s support edge (beyond its blind range it read '
+               'a table edge 0.01-0.02 m nearer than the truth in the sim)'),
     'step_approach_far': (
         0.30, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
               'this distance from it, then creeps on in pulses (guess)'),
@@ -1066,7 +1066,11 @@ class StepSkill:
             approach = None
             near, source = approach_anchor(room['+x'], self._step_map_trusted(cfg), edge, cfg)
             if dx > 0.0 and near is not None and near - dx < cfg.approach_far:
-                approach = max(near - dx, cfg.forward_clearance)
+                # a forward move cut to the room asks for the clearance itself: the map's
+                # room is nearer than the camera's edge, which the approach is measured on
+                cut_ahead = self._step_cut is not None and 'forward' in self._step_cut
+                approach = (cfg.forward_clearance if cut_ahead
+                            else max(near - dx, cfg.forward_clearance))
                 # m from the start pose to the obstacle, measured from there on odometry
                 self._step_anchor = near
                 dx = max(0.0, near - cfg.approach_far)

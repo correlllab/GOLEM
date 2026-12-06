@@ -62,14 +62,12 @@ from types import SimpleNamespace
 import numpy as np
 
 from geometry_msgs.msg import Pose, Quaternion
-from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
-from ..hand_camera import stamp_tuple
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
@@ -77,7 +75,6 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, line_waypoints)
 from .grasp_markers import approach_target_tf
-from .hand_look import LOOK_SETTLE_SEC, look_posture
 from .grasp import EXTENT_PERCENTILE
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
@@ -114,13 +111,6 @@ RETREAT_HEIGHT_M = 0.10
 # s of robot time to wait for the Magpie's state to read open after the open
 # command's own settle; the climb waits for it
 RELEASE_OPEN_WAIT_SEC = 2.0
-# m the holding hand's look posture is moved back (pelvis -x) from the profile's
-# look posture: there the closed finger hides the image's near-centre stripe, where
-# a block one row nearer the robot than the hand's own column lies (H1-2 Blocks sim,
-# right hand camera: blue hidden at columns 128-175 of 256 with the grip closed,
-# visible with it open); 8 cm back moves that row into the unhidden part. Unmeasured
-# beyond that one view.
-HOLDING_LOOK_BACK_M = 0.08
 # m: each further try releases this much higher above the target's top face
 PLACE_HEIGHT_STEP = 0.05
 # heights tried with a goal's height > 0, from it upward
@@ -347,13 +337,7 @@ class PlaceSkill:
             # the free hand's camera looks for what the head camera cannot see
             if not self.robot.look_postures:
                 return run.abort(f'place target: {err}')
-            free = self._free_arms(requested)
-            sight, why = self.hand_look(place, free, run, gh)
-            if sight is None:
-                holder = [a for a in ARMS if a not in free and a in self.robot.look_postures]
-                if holder:
-                    sight, why2 = self._look_holding(place, holder[0], run, gh)
-                    why = f'{why}; {why2}' if sight is None else why
+            sight, why = self.hand_look(place, self._free_arms(requested), run, gh)
             if sight is None:
                 return run.abort(f'place target: head camera: {err}; {why}')
             cloud, seen_by = sight.obj_cloud, f'{sight.arm} hand camera'
@@ -401,44 +385,6 @@ class PlaceSkill:
         return run.succeed(f'released the {arm} hand on {place!r} (found by the {seen_by}; '
                            f'{label}); '
                            + (f'retreat failed: {err}' if err else 'retreated to prep'))
-
-    def _look_holding(self, obj, arm, run, gh):
-        """
-        Look for `obj` with the holding hand's camera, grip kept; (Sighting, None) or (None, why).
-
-        The free hand's look sees only its own side of the workspace, so a
-        target on the holding hand's side is looked for from the holding
-        hand's look posture (planned, the other arm at 'prep'), then
-        HOLDING_LOOK_BACK_M back by a straight unplanned move, which the
-        planner refuses as a posture (IK failure: the wrist yaw is at its limit
-        there); the camera looks from wherever that move stops. Unlike
-        hand_look, the hand is not opened: it holds the object, whose points
-        lie nearer the camera than LOOK_MIN_DEPTH_M and are dropped with the
-        fingers'.
-        """
-        if not self.goto_posture(f'look {arm} (holding)', look_posture(self.robot, [arm]),
-                                 outer_gh=gh):
-            halt = self.arm_halt_reason()
-            if halt is not None or gh.is_cancel_requested:
-                return None, f'the move to the holding {arm} hand\'s look posture failed'
-        frame = self.robot.pinch_frames[arm]
-        cur = self._frame_pose_in_pelvis(frame)
-        if cur is not None:
-            back = copy.deepcopy(cur)
-            back.position.x -= HOLDING_LOOK_BACK_M
-            if not self._straight_line_move(
-                    frame, back, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
-                    DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-                    'holding look: back from the look posture'):
-                halt = self.arm_halt_reason()
-                if halt is not None or gh.is_cancel_requested:
-                    return None, f'the holding {arm} hand\'s move back failed: {halt}'
-                self.get_logger().warn('place: the holding look stopped short of its move '
-                                       'back; looking from there')
-        self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
-        after = stamp_tuple(self.get_clock().now().to_msg())
-        sight, why = self._sight(obj, arm, after, gh)
-        return (sight, None) if sight is not None else (None, f'holding {arm}: {why}')
 
     def _above(self, pose_p, dz, anchored):
         """

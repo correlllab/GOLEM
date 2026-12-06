@@ -2,7 +2,7 @@
 """
 Serve the /skill/<name> actions (both robots) from one node.
 
-SkillsNode serves the 12 Skill* actions of custom_ros_messages listed in
+SkillsNode serves the Skill* actions of custom_ros_messages listed in
 base.SKILL_ACTIONS. SkillsBase (base.py) holds the clients, camera caches,
 perception pipeline and motion primitives; each skill's execute callback is a
 mixin under skills/.
@@ -22,13 +22,14 @@ from model_server.model_logging import ModelLogger, declare_logging_params
 from .skills import (
     OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
     GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
-    FrontierExploreSkill,
+    FrontierExploreSkill, StepSkill,
 )
 
 
 class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
                  CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
-                 PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill):
+                 PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill,
+                 StepSkill):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -39,6 +40,7 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
         self.logger = ModelLogger(self, 'skills', 'golem_skills', __file__,
                                   log=log, visualize=viz, clear=clear)
         self._frontier_init()
+        self._step_init()
 
         executors = {
             'open_door':  self._exec_open_door,
@@ -54,6 +56,7 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             'turn_lever': self._exec_turn,
             'twist_knob': self._exec_turn,
             'frontier_explore': self._exec_frontier_explore,
+            'step':       self._exec_step,
         }
         # frontier_explore validates its fields and runs one goal at a time
         goal_callbacks = {

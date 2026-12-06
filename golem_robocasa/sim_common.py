@@ -271,7 +271,7 @@ def resolve_task(name: str, seed: int | None = None, *, tag: str,
     """Return the runnable task a --task name stands for.
 
     robot_task(name) returns the canonical name of a task the runner provides
-    outside RoboCasa (Blank, Battery), else None; that name is used as is. A
+    outside RoboCasa (Blank, Battery, Blocks), else None; that name is used as is. A
     runnable RoboCasa task is returned unchanged, and an abstract base (OpenDoor,
     ...) becomes one of its runnable subclasses, chosen at random (seeded by
     seed). Exits for an unknown name. Messages are prefixed [tag].
@@ -315,7 +315,7 @@ def exclude_fixture_collisions(env) -> int:
     call on the same model changes nothing and logs that it was already applied.
 
     Returns the number of geom pairs, on bodies not welded together, whose contype/conaffinity
-    test it turns off, and logs it. An env without fixtures (Blank, Battery), a model with
+    test it turns off, and logs it. An env without fixtures (Blank, Battery, Blocks), a model with
     flexes and a repeat call are left as they are (0).
     """
     import mujoco

@@ -8,6 +8,7 @@ import numpy as np
 from . import g1_robosuite  # registers G1Dex3 and its gripper
 import battery_env  # registers the Battery env
 import blank_env  # registers the Blank env
+import blocks_env  # registers the Blocks env
 import robosuite_common
 from mujoco_env import BandLowering, ElasticBand, FallLogger
 from .g1_sensors import G1Sensors, SensorConfig
@@ -166,8 +167,8 @@ class G1Robot:
 
     name = "g1"
     label = "the G1"
-    own_tasks = battery_env.TASKS + blank_env.TASKS
-    no_kitchen = blank_env.TASKS
+    own_tasks = battery_env.TASKS + blank_env.TASKS + blocks_env.TASKS
+    no_kitchen = blank_env.TASKS + blocks_env.TASKS
     gil_switch_s = GIL_SWITCH_S
 
     def __init__(self):

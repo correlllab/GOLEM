@@ -121,8 +121,9 @@ Wait for `golem_skills` to report ready; it looks for `/grasp_frame_target`, the
 grippers and the model servers on startup.
 
 **4. Grasp.** Lay the screwdriver flat in reach of the arm, shaft pointing
-straight away from the robot. `top_down` closes the fingers along pelvis ±Y
-whatever the object's orientation, so this puts them across the handle. Name
+straight away from the robot. `top_down` closes the fingers along a horizontal axis
+(pelvis ±Y, or turned up to 45° about the vertical) whatever the object's
+orientation, so this puts them across the handle. Name
 the **handle**, not the tool: the grasp lands on the centroid of what Gemini +
 SAM segment, and for the whole screwdriver that sits near the handle–shaft
 joint. Pick an arm whose gripper node is running (`ros2 node list | grep
@@ -283,7 +284,7 @@ Optional goal fields (omit / `false` / `0` = off):
 
 | Field | Meaning |
 |---|---|
-| `top_down` | use the `top_down` synthesis method for this goal, overriding `grasp_method` (below): ONE synthetic grasp above the object — the tier-1 orientation (forward azimuth, fingers across pelvis ±Y, level wrist) pitched `TOP_DOWN_PITCH_DEG` = 80° below horizontal, base backed 0.1146 m off along that approach so the fingers close on the cloud centroid. Still steeper than the arm's ~45° practical reach, and there is no second candidate to fall back to, so an unreachable pose aborts the skill. |
+| `top_down` | use the `top_down` synthesis method for this goal, overriding `grasp_method` (below): grasps from above with the finger contact point on the cloud centroid and the fingers closing along a horizontal axis (pelvis ±Y at yaw 0), pitched 80, 70, 60 or 50° below horizontal (`TOP_DOWN_PITCHES_DEG`) and turned 0, ±15, ±30 or ±45° about the vertical (`TOP_DOWN_YAWS_DEG`). Before the arm moves, the grasp checks them on the reach model (approach, contact and the 10 cm lift, the hand against the scene near the object), starting from the pitch a rule of thumb names for the object's distance, and stops at the first whose arm joints stay 0.1 rad (`MARGIN_ENOUGH_RAD`) from their limits; the reachable ones are tried most margin first, at most two. The log names the chosen pitch, yaw, margin and limiting joint, and so does the result's message when it is not 80°, yaw 0. With none reachable the skill aborts before moving, saying which way the object is out of reach and how far the closest approach fell short. |
 | `min_downward_pitch_deg` | every synthesis method keeps only grasps approaching at least this far below horizontal (a *minimum* pitch, not proximity to vertical) |
 | `visual_servo` | at the pre-grasp, close the loop on the arm's hand camera: translate (orientation frozen) until the object sits at a fixed setpoint in the camera optical frame — `VISUAL_SERVO_TARGET_XY_M` = (+12, 0) mm laterally, `VISUAL_SERVO_DEPTH_M` = 0.10 m in range — then close **there** instead of running the contact descent. Tolerances are **per axis**, because the camera axes mean different things to a parallel gripper: 1 mm across the jaws (optical X — what a grasp depends on), 2 mm in range (optical Z — whether the jaws close around the part or above it), 5 mm along the jaws (optical Y — the jaws span 106 mm, so this is the forgiving one). 90 s budget (~50 corrections), and it gives up early if the error stops improving. If it loses sight of the object for 5 s, **or** reads it closer than 5.5 cm on two consecutive frames, it backs straight up 5 cm (pelvis +Z) and keeps servoing — up to twice between the two cases. If it still can't converge the skill **aborts** — there is no open-loop fallback, so the result tells you the grasp was never aligned. Each measurement is a box on the hand camera's colour frame, segmented by SAM and lifted with the aligned depth of the same stamp, read straight from the hand camera's topics (`/realsense/<arm>_hand/...`). The box comes from the node's `servo_box_source`: `gemini` (default, seconds per correction) or `detections` (any detector's `DetectionBundle` per hand camera, `servo_detection_topic_<arm>`, yolo_server's by default; the class must name the target). `servo_box_only:=true` skips SAM and lifts the box's centre, with a conservative depth floor. |
 
@@ -351,7 +352,7 @@ Optional goal fields (omit / `false` = off):
 | Field | Meaning |
 |---|---|
 | `arm` | `""` / `"none"` / omitted = auto: the grasp skill takes the arm whose gripper is currently closest to the object. Anything other than `left`/`right`/empty aborts the goal. |
-| `top_down` | forwarded verbatim to the inner `/skill/grasp` — same 80°-below-horizontal synthetic grasp, same reachability caveat as the grasp table above. Off by default. |
+| `top_down` | forwarded verbatim to the inner `/skill/grasp` — same family of approaches from above, checked and ranked on the reach model as in the grasp table above. Off by default. |
 | `visual_servo` | forwarded verbatim to the inner `/skill/grasp` — same hand-camera alignment and the same abort-on-failure behavior. Off by default. ⚠️ Budget: the servo alone can take 90 s, and pick_place spends its Gemini place-target detect *before* the grasp, so prefer omitting `timeout` (run to completion) when using this. |
 
 The `place_target` is located with Gemini + SAM (not YOLO, whatever

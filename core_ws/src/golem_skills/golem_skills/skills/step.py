@@ -24,9 +24,9 @@ The command law, the error, the stop and settle decisions and the forward bound 
 functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
 sim's /clock under use_sim_time); the odometry's age is the node's clock minus the TF stamp.
 
-The leg policy's walk threshold and command gain (H1-2 ALMI, golem_lowerbody_rl's
-config/h12/policies/almi.yaml `command:` block) are parameters, so a policy with other
-numbers needs only a parameter change.
+The smallest commands the leg policy walks on, per direction, are a parameter
+(`step_min_cmd`, measured on the H1-2's ALMI in the RoboCasa Blocks task), so a policy
+with other numbers needs only a parameter change.
 """
 
 from collections import deque
@@ -88,23 +88,18 @@ TIMEOUT_NAV_SEC = 60.0
 STEP_PARAMS = {
     'step_gain_lin': (1.0, '1/s: m/s commanded per m of remaining translation (guess)'),
     'step_gain_ang': (1.0, '1/s: rad/s commanded per rad of remaining yaw (guess)'),
-    'step_max_vx': (0.25, 'm/s forward command limit, below the velocity smoother max 0.30'),
-    'step_max_vx_back': (0.15, 'm/s backward command limit, below the smoother min -0.20'),
-    'step_max_vy': (0.18, 'm/s lateral command limit, below the smoother max 0.20'),
-    'step_max_wz': (0.40, 'rad/s yaw command limit, below the smoother max 0.50'),
+    'step_max_vx': (0.25, 'm/s forward command limit'),
+    'step_max_vx_back': (0.25, 'm/s backward command limit'),
+    'step_max_vy': (0.50, 'm/s lateral command limit'),
+    'step_max_wz': (0.40, 'rad/s yaw command limit'),
     'step_lin_tol': (0.03, 'm: the base is at the target within this translation'),
     'step_ang_tol': (0.05, 'rad: the base is at the target within this yaw'),
-    'step_walk_threshold': (
-        0.1, "norm of the leg policy's processed command at which it walks (ALMI's "
-             'onset_reset.rise in config/h12/policies/almi.yaml); below it the robot stands'),
-    'step_policy_gain': (
-        [1.5, 1.0, 2.0], "the leg policy's command gain on (vx, vy, wz) (ALMI's command.gain)"),
-    'step_policy_clip': (1.0, "the leg policy's clip of the gained command (ALMI's "
-                              'command.clip)'),
-    'step_walk_margin': (
-        0.15, 'processed-command norm the skill keeps while outside tolerance, above '
-              'step_walk_threshold so the robot does not dither standing near the target '
-              '(guess)'),
+    'step_min_cmd': (
+        [0.10, 0.15, 0.50, 0.18, 0.40, 0.30],
+        'smallest command (m/s, m/s, rad/s) the leg policy walks on usefully, per direction: '
+        '[+vx, -vx, +vy, -vy, +wz, -wz]; outside tolerance a command is scaled up, keeping '
+        'its direction, until one axis reaches its minimum, or the robot stands short of '
+        'the target'),
     'step_max_lin': (0.5, 'm: longest translation driven on /cmd_vel directly; longer moves '
                           'go through Nav2'),
     'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
@@ -146,10 +141,7 @@ class StepConfig:
     max_wz: float
     lin_tol: float
     ang_tol: float
-    walk_threshold: float
-    policy_gain: tuple
-    policy_clip: float
-    walk_margin: float
+    min_cmd: tuple
     max_lin: float
     max_ang: float
     odom_timeout: float
@@ -207,13 +199,6 @@ def within_tolerance(err, cfg):
     return math.hypot(err[0], err[1]) <= cfg.lin_tol and abs(err[2]) <= cfg.ang_tol
 
 
-def processed_norm(cmd, cfg):
-    """Return the norm of `cmd` (vx, vy, wz) as the leg policy processes it: gained, clipped."""
-    p = np.clip(np.asarray(cmd, dtype=float) * np.asarray(cfg.policy_gain, dtype=float),
-                -cfg.policy_clip, cfg.policy_clip)
-    return float(np.linalg.norm(p))
-
-
 def _clamp(cmd, cfg):
     """Return `cmd` (vx, vy, wz) clamped to cfg's per-axis limits."""
     vx, vy, wz = cmd
@@ -228,9 +213,9 @@ def velocity_command(err, cfg):
 
     Zero inside tolerance. Otherwise proportional on each axis still outside its tolerance
     (an axis inside it gets 0, so the rescale below cannot amplify its residual), clamped to
-    the limits, then scaled up, keeping its direction, until the processed command's norm is
-    cfg.walk_margin: below the leg policy's walk threshold the robot stands and never
-    arrives.
+    the limits, then scaled up, keeping its direction, until one axis reaches its direction's
+    minimum (cfg.min_cmd): below it the leg policy stands, or barely moves, and the base
+    never arrives.
     """
     if within_tolerance(err, cfg):
         return (0.0, 0.0, 0.0)
@@ -242,10 +227,11 @@ def velocity_command(err, cfg):
         # each axis is near its tolerance and the sum is not: drive the full error
         cmd = (cfg.gain_lin * ex, cfg.gain_lin * ey, cfg.gain_ang * eyaw)
     cmd = _clamp(cmd, cfg)
-    norm = processed_norm(cmd, cfg)
-    if 0.0 < norm < cfg.walk_margin:
-        k = cfg.walk_margin / norm
-        cmd = _clamp(tuple(v * k for v in cmd), cfg)
+    # the largest fraction of its direction's minimum any axis reaches
+    reach = max(abs(v) / cfg.min_cmd[2 * i + (v < 0.0)]
+                for i, v in enumerate(cmd) if v != 0.0)
+    if reach < 1.0:
+        cmd = _clamp(tuple(v / reach for v in cmd), cfg)
     return cmd
 
 
@@ -539,10 +525,14 @@ class StepSkill:
     def _step_drive(self, run, cfg, phase):
         """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
+        t0 = self.robot_now()
+        self.get_logger().info(f'step: {phase} from error {_fmt(self._step_err(cfg))}')
         while True:
             self._step_check(run, cfg)
             err = self._step_err(cfg)
             if within_tolerance(err, cfg):
+                self.get_logger().info(f'step: {phase} in tolerance after '
+                                       f'{self.robot_now() - t0:.1f} s: {_fmt(err)}')
                 return
             if watch.update(self.robot_now(), err):
                 raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f} s '
@@ -565,7 +555,10 @@ class StepSkill:
             if now - start >= cfg.zero_sec:
                 samples.append((now, *pose))
                 if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
-                    return base_error(pose, self._step_target)
+                    err = base_error(pose, self._step_target)
+                    self.get_logger().info(f'step: settled after {now - start:.1f} s: '
+                                           f'{_fmt(err)}')
+                    return err
             if now - start > cfg.zero_sec + STILL_MAX_WAIT_SEC:
                 raise _StepEnd(R.STALLED, 'the base did not come to rest after the step')
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
@@ -640,7 +633,11 @@ class StepSkill:
                     self._step_check(run, cfg, nav=True)
                     raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
             if dx > 0.0:
-                why = forward_refusal(dx, self._step_edge_ahead(dy, cfg), cfg)
+                edge = self._step_edge_ahead(dy, cfg)
+                self.get_logger().info(
+                    'step: support edge ahead ' + ('not seen' if edge is None
+                                                   else f'at {edge:.3f} m'))
+                why = forward_refusal(dx, edge, cfg)
                 if why is not None:
                     raise _StepEnd(R.REFUSED, why)
 

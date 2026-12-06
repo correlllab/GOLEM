@@ -623,17 +623,21 @@ at once if the base drifts (ALMI keeps stepping after a zero command). Tolerance
 `REACHED`, a 0.2 m side-step in 7-20 s. It drives `/cmd_vel` only while Nav2 is
 idle: it waits for 1.2 s with no other publisher and aborts `BLOCKED` on one
 during the move. It also stops on a false or silent heartbeat, odometry older
-than 0.3 s, a stall (4 s without progress), a cancel or its deadline, and
+than 0.5 s, a stall (4 s without progress), a cancel or its deadline, and
 publishes zero on every exit. The move is bounded by `golem_slam`'s OctoMap
 (`/octomap_point_cloud_centers`): a step asked past the room is shortened (the
 result's message starts `shortened:`; `REFUSED` when nothing is left) so the
-pelvis keeps 0.20 m from the nearest mapped obstacle ahead, 0.30 m behind and
-0.40 m beside. The map holds a table's near edge (within 0.03-0.08 m, nearer)
-only once the robot stood 0.55 m or more from it: until then a forward step is
-capped at 0.10 m, and none is allowed while the head camera sees a support in
-its blind range (nearer than 0.5 m). So, at a table: step back 0.4 m once, then
-ask a forward step longer than the room (e.g. `dx: 0.6`) to end 0.20-0.25 m from
-the edge. SAFETY: while it drives, a mapped obstacle nearer than 0.08 m ahead
+pelvis keeps 0.17 m from the nearest mapped obstacle ahead, 0.30 m behind and
+0.40 m beside. The map holds a table's near edge (0.03-0.10 m nearer than the
+truth, nearer the more the robot has moved) only once the robot stood 0.55 m or
+more from it: until then a forward step is capped at 0.10 m, and none is allowed
+while the head camera sees a support in its blind range (nearer than 0.5 m). A
+forward move ending within 0.30 m of the obstacle walks there, then creeps in
+0.3 s pulses, measured on odometry from the camera's edge seen at the start
+(beyond 0.5 m) or else the map. So, at a table: step back 0.4 m once, then ask a
+forward step longer than the room (e.g. `dx: 0.6`): in the sim it ended 0.14-0.27 m
+from the edge (median 0.17 m; 3 of 11 within 0.16-0.21 m), never nearer than 0.10 m on
+the way. the edge. SAFETY: while it drives, a mapped obstacle nearer than 0.08 m ahead
 makes it step back and end `BLOCKED` (ALMI can walk on 0.15 m after a stop).
 Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is

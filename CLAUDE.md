@@ -646,10 +646,18 @@ at once if the base drifts (ALMI keeps stepping after a zero command). Tolerance
 idle: it waits for 1.2 s with no other publisher and aborts `BLOCKED` on one
 during the move. It also stops on a false or silent heartbeat, odometry older
 than 0.3 s, a stall (4 s without progress), a cancel or its deadline, and
-publishes zero on every exit. A forward step is refused (`REFUSED`) when the
-head camera sees a support nearer than 0.5 m ahead (it sees a table top no
-nearer than 0.45 m, so the edge may be closer), when it would bring the pelvis
-within 0.15 m of a farther edge, or beyond 0.10 m with none in view. Moves over
+publishes zero on every exit. The move is bounded by `golem_slam`'s OctoMap
+(`/octomap_point_cloud_centers`): a step asked past the room is shortened (the
+result's message starts `shortened:`; `REFUSED` when nothing is left) so the
+pelvis keeps 0.20 m from the nearest mapped obstacle ahead, 0.30 m behind and
+0.40 m beside. The map holds a table's near edge (within 0.03-0.08 m, nearer)
+only once the robot stood 0.55 m or more from it: until then a forward step is
+capped at 0.10 m, and none is allowed while the head camera sees a support in
+its blind range (nearer than 0.5 m). So, at a table: step back 0.4 m once, then
+ask a forward step longer than the room (e.g. `dx: 0.6`) to end 0.20-0.25 m from
+the edge. SAFETY: while it drives, a mapped obstacle nearer than 0.08 m ahead
+makes it step back and end `BLOCKED` (ALMI can walk on 0.15 m after a stop).
+Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
 not up). Not run on the real robot.
 

@@ -6,9 +6,11 @@ The move (dx, dy, dyaw) is in base_footprint as it is when the goal is accepted
 publishes odom -> base_footprint, smooth where `map` can jump. The skill:
 
   prep -> both arms to 'prep' (a held object rides there), unless they are already there;
-  forward room -> a +x move is refused when it would bring the pelvis closer than
-      `step_forward_clearance` to the near edge of a support the head camera sees
-      (reach_model.support_edges), or farther than `step_forward_blind_max` without one;
+  room -> the move is shortened, or refused when nothing is left, so the pelvis keeps
+      `step_forward_clearance` from the nearest obstacle ahead in golem_slam's OctoMap
+      (corridor_room) or the head camera (reach_model.support_edges, only beyond its blind
+      range), `step_back_clearance` behind and `step_side_clearance` beside (bound_move);
+      with no evidence ahead, a forward move is capped at `step_forward_blind_max`;
   wait_cmd_vel_quiet -> no /cmd_vel from another publisher (Nav2's velocity smoother, a
       teleop) for `step_quiet_sec`: the leg node follows the last message from any
       publisher, so two publishers would alternate;
@@ -18,7 +20,10 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
       within tolerance;
   settle -> zeros for `step_zero_sec`, then until odometry shows the base still for
       `step_still_sec`; the residual is measured there;
-  correct -> one more step and settle when the residual is outside tolerance.
+  correct -> more steps and settles while the residual is outside tolerance.
+
+While the skill drives, an obstacle in the map nearer ahead than `step_stop_distance` makes
+it step back and end BLOCKED (_step_guard).
 
 The command law, the error, the stop and settle decisions and the forward bound are pure
 functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
@@ -37,19 +42,28 @@ import threading
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Pose, Quaternion, Twist
+from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py import point_cloud2
 from nav2_msgs.action import NavigateToPose
 import numpy as np
 from rclpy.action import ActionClient
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import TransformException
 
 from ..base import _Run, POSTURE_ANG_TOL, POSTURE_LIN_TOL
-from ..perception_utils import quat_geodesic
+from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
 
 
+# m and rad: how far off the current pose's centre line and heading a pose the map saw an
+# obstacle from far may be and still count for it (seen_from_far)
+SEEN_LATERAL_M = 0.15
+SEEN_YAW_RAD = 0.3
+# poses seen_from_far remembers
+SEEN_MEMORY = 400
 # m: the lever arm a yaw error counts as when it is weighed with a translation
 YAW_LEVER_M = 0.3
 # frames: level_odom's smooth odometry frame, its floor-projected pelvis, the SLAM map
@@ -64,6 +78,9 @@ STEP_RATE_HZ = 20.0
 OWN_CMD_MEMORY = 40
 # zero Twists published on every exit, so one lost message cannot leave motion
 EXIT_ZEROS = 3
+# s of robot time the safety back-off may last, and m past the stop distance it ends at
+BACKOFF_MAX_SEC = 2.0
+BACKOFF_MARGIN_M = 0.05
 # s of robot time the quiet wait and the still wait may last before the goal fails
 QUIET_MAX_WAIT_SEC = 6.0
 STILL_MAX_WAIT_SEC = 6.0
@@ -91,7 +108,8 @@ TIMEOUT_NAV_SEC = 60.0
 STEP_PARAMS = {
     'step_gain_lin': (1.0, '1/s: m/s commanded per m of remaining translation'),
     'step_gain_ang': (1.0, '1/s: rad/s commanded per rad of remaining yaw'),
-    'step_max_vx': (0.25, 'm/s forward command limit'),
+    'step_max_vx': (0.15, 'm/s forward command limit: at 0.25 the legs walked on 0.15 m '
+                          'and more after the stop, toward the table'),
     'step_max_vx_back': (0.25, 'm/s backward command limit'),
     'step_max_vy': (0.30, 'm/s lateral command limit'),
     'step_max_wz': (0.40, 'rad/s yaw command limit'),
@@ -133,6 +151,9 @@ STEP_PARAMS = {
         0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
              'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
              'not raise the share of turns ending in tolerance there'),
+    'step_forward_coast': (
+        0.12, 'm a forward pass stops short of its target: ALMI walks on 0.12-0.15 m after a '
+              'forward pass at 0.15 m/s stops (measured in the sim on ground truth)'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -145,14 +166,43 @@ STEP_PARAMS = {
     'step_still_ang': (0.01, 'rad the base may turn in the still window'),
     'step_quiet_sec': (1.2, 's of robot time with no /cmd_vel from another publisher before '
                             'the move (the smoother stops about 1 s after a Nav2 goal)'),
+    'step_map_topic': ('/octomap_point_cloud_centers',
+                       'occupied cell centres (sensor_msgs/PointCloud2) the move is bounded by; '
+                       'golem_slam\'s OctoMap keeps the table in front of the robot where the '
+                       'head camera and the lidar scan no longer see it'),
+    'step_map_offset': (
+        0.0, 'm subtracted from a mapped cell centre\'s distance (measured in the sim: the '
+             'OctoMap\'s nearest centre reads 0.005-0.026 m nearer than a table\'s true near '
+             'edge, once the edge was seen from 0.6 m)'),
+    'step_map_seen_distance': (
+        0.55, 'm: the map\'s obstacle ahead bounds a forward step beyond the blind cap only '
+              'once the base stood at least this far from it in the same corridor (in the sim '
+              'the OctoMap missed a table\'s near 0.16 m at the spawn, and held it to 0.03 m '
+              'after the robot backed off to 0.64 m)'),
+    'step_side_clearance': (0.40, 'm the pelvis keeps sideways from a mapped obstacle beside '
+                                  'the body (the hips and the arms at prep reach about 0.3 m; '
+                                  'unmeasured)'),
+    'step_back_clearance': (0.30, 'm the pelvis keeps from a mapped obstacle behind the body '
+                                  '(unmeasured)'),
+    'step_body_front': (0.08, 'm ahead of the pelvis the body\'s corridor for a sideways move '
+                              'reaches: a table edge 0.15 m or more ahead, whose cells centre '
+                              '0.10 m or more ahead, is not beside the body'),
+    'step_body_back': (0.15, 'm behind the pelvis the body\'s corridor for a sideways move '
+                             'reaches (unmeasured)'),
+    'step_stop_distance': (
+        0.08, 'm: SAFETY: when a mapped obstacle comes this near ahead of the pelvis while the '
+              'skill drives, it steps back and the goal ends BLOCKED (in the sim the pelvis '
+              '0.08 m from a 0.75 m table edge is clear of it, at the edge the thighs touch)'),
     'step_forward_clearance': (
-        0.15, 'm the pelvis keeps from the near edge of a support the head camera sees '
-              'ahead; in the sim the H1-2 first lifts on a 0.75 m table with its pelvis about '
-              'at the edge'),
+        0.20, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
+              'it ends there, so asking for more than the room is how a caller walks up to a '
+              'table (in the sim the H1-2 reaches the Blocks with its pelvis 0.20-0.25 m '
+              'from the edge, stands clear 0.08 m from it, and its thighs touch at the edge)'),
     'step_forward_view_near': (
         0.50, 'm: a support seen nearer than this ahead of the pelvis may reach closer than '
               'the head camera sees (on the H1-2 at a 0.75 m table it sees no nearer than '
-              '0.45 m), so every forward step is refused'),
+              '0.45 m): its edge counts only farther, and a support it sees nearer that the '
+              'map does not have refuses every forward step'),
     'step_forward_blind_max': (0.10, 'm: longest +x move when the head camera sees no '
                                      'support ahead'),
     'step_body_half_width': (0.30, 'm: half the width of the corridor ahead checked for a '
@@ -185,6 +235,7 @@ class StepConfig:
     filter_sec: float
     stop_lead: float
     yaw_springback: float
+    forward_coast: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -192,6 +243,14 @@ class StepConfig:
     still_lin: float
     still_ang: float
     quiet_sec: float
+    map_topic: str
+    map_offset: float
+    map_seen_distance: float
+    side_clearance: float
+    back_clearance: float
+    body_front: float
+    body_back: float
+    stop_distance: float
     forward_clearance: float
     forward_blind_max: float
     forward_view_near: float
@@ -392,30 +451,99 @@ def nearest_edge_ahead(points, hands, dy, cfg):
     return min(near for near, _height in edges.values())
 
 
-def forward_refusal(dx, edge_x, cfg):
+def corridor_room(points, cfg):
     """
-    Return why a move of dx (m forward) is refused, or None when it is allowed.
+    Return {'+x', '-x', '+y', '-y': m from the pelvis to the nearest obstacle that way, or None}.
 
-    `edge_x`: nearest_edge_ahead's answer. An edge nearer than cfg.forward_view_near refuses
-    every forward step; a farther one must stay cfg.forward_clearance from the pelvis;
-    without one, dx is capped at cfg.forward_blind_max.
+    `points`: (N, 3) occupied cell centres in base_footprint (z up from the floor), or None.
+    An obstacle counts between OBSTACLE_MIN_Z and OBSTACLE_MAX_Z, ahead or behind within
+    cfg.body_half_width of the body's centre line, beside from cfg.body_back behind the pelvis
+    to cfg.body_front ahead of it; it starts cfg.map_offset nearer than its centre.
     """
-    if dx <= 0.0:
-        return None
-    if edge_x is None:
-        if dx > cfg.forward_blind_max:
-            return (f'the head camera sees no support ahead, so a forward step is capped at '
-                    f'{cfg.forward_blind_max:.2f} m (asked {dx:.2f} m)')
-        return None
-    if edge_x < cfg.forward_view_near:
-        return (f'a support is seen {edge_x:.2f} m ahead, inside the {cfg.forward_view_near:.2f} '
-                'm the head camera cannot see past, so its edge may be nearer: no room ahead')
-    room = edge_x - cfg.forward_clearance
-    if dx > room:
-        return (f'only {max(0.0, room):.2f} m of room ahead (support edge {edge_x:.2f} m '
-                f'ahead of the pelvis, clearance {cfg.forward_clearance:.2f} m); asked '
-                f'{dx:.2f} m')
-    return None
+    room = {'+x': None, '-x': None, '+y': None, '-y': None}
+    if points is None or len(points) == 0:
+        return room
+    pts = np.asarray(points, dtype=float)
+    pts = pts[np.all(np.isfinite(pts), axis=1)
+              & (pts[:, 2] > OBSTACLE_MIN_Z) & (pts[:, 2] < OBSTACLE_MAX_Z)]
+    beside = (pts[:, 0] < cfg.body_front) & (pts[:, 0] > -cfg.body_back)
+    along = {'+x': (pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
+             '-x': (-pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
+             '+y': (pts[:, 1], beside),
+             '-y': (-pts[:, 1], beside)}
+    for key, (dist, beside) in along.items():
+        d = dist[beside & (dist > 0.0)]
+        if len(d):
+            room[key] = max(0.0, float(d.min()) - cfg.map_offset)
+    return room
+
+
+def seen_from_far(records, pose, cfg):
+    """
+    Return whether the base stood behind `pose` in line with it with an obstacle far ahead.
+
+    `records`: (x, y, yaw) map-frame poses at which the map's nearest obstacle ahead was at
+    least cfg.map_seen_distance away; `pose`: the base's (x, y, yaw) now. A record counts
+    when it is behind `pose` (or level), within SEEN_LATERAL_M of its centre line and
+    SEEN_YAW_RAD of its heading: from there the lidar mapped the edge now ahead.
+    """
+    for rec in records:
+        ex, ey, eyaw = relative(pose, rec)
+        if ex <= 0.0 and abs(ey) <= SEEN_LATERAL_M and abs(eyaw) <= SEEN_YAW_RAD:
+            return True
+    return False
+
+
+def bound_move(dx, dy, room, edge_x, trusted, cfg):
+    """
+    Return (dx, dy) bounded to the room around the body, and why each was cut ([] when not).
+
+    `room`: corridor_room's answer from the map; `edge_x`: the head camera's nearest support
+    edge ahead (nearest_edge_ahead), which counts only beyond cfg.forward_view_near, where it
+    can see an edge; `trusted`: whether the map's obstacle ahead was seen from far
+    (seen_from_far): the OctoMap holds a near edge only after that. Forward, the nearest
+    evidence less cfg.forward_clearance; nothing when the camera sees a support in its blind
+    range and the map is not trusted; at most cfg.forward_blind_max when neither the map nor
+    the camera is trusted ahead. Back and sideways, the map's room less cfg.back_clearance
+    or cfg.side_clearance; with no obstacle mapped that way, unbounded.
+    """
+    why = []
+    if dx > 0.0:
+        mapped = room['+x']
+        seen = edge_x if edge_x is not None and edge_x >= cfg.forward_view_near else None
+        ahead = [d for d in (mapped, seen) if d is not None]
+        limit = max(0.0, min(ahead) - cfg.forward_clearance) if ahead else None
+        if edge_x is not None and seen is None and not trusted:
+            limit = 0.0
+            what = (f'the head camera sees a support {edge_x:.2f} m ahead, inside its blind '
+                    f'range, and the map has not seen its edge from {cfg.map_seen_distance:.2f} '
+                    'm or more: step back that far first')
+        elif limit is None or (not trusted and seen is None):
+            limit = cfg.forward_blind_max if limit is None else min(limit,
+                                                                    cfg.forward_blind_max)
+            what = 'no obstacle ahead mapped from far or seen: the blind cap'
+        else:
+            what = (f'an obstacle {min(ahead):.2f} m ahead of the pelvis, clearance '
+                    f'{cfg.forward_clearance:.2f} m')
+        if dx > limit:
+            why.append(f'forward {dx:.2f} m cut to {limit:.2f} m ({what})')
+            dx = limit
+    sides = ((-1.0, '-x', cfg.back_clearance, 'back', 0),
+             (1.0, '+y', cfg.side_clearance, 'left', 1),
+             (-1.0, '-y', cfg.side_clearance, 'right', 1))
+    for sign, key, clearance, name, axis in sides:
+        d = (dx, dy)[axis] * sign
+        if d <= 0.0 or room[key] is None:
+            continue
+        limit = max(0.0, room[key] - clearance)
+        if d > limit:
+            why.append(f'{name} {d:.2f} m cut to {limit:.2f} m (an obstacle {room[key]:.2f} m '
+                       f'{name} of the pelvis, clearance {clearance:.2f} m)')
+            if axis == 0:
+                dx = -limit
+            else:
+                dy = sign * limit
+    return dx, dy, why
 
 
 def default_timeout(dx, dy, dyaw, through_nav):
@@ -459,13 +587,51 @@ class StepSkill:
                                  callback_group=self._cb_group)
         self._step_nav = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
                                       callback_group=self._cb_group)
+        # (frame, (N, 3) occupied cell centres) of the latest map, or None
+        self._step_map = None
+        # map-frame poses with the map's obstacle ahead far away (seen_from_far)
+        self._step_seen = deque(maxlen=SEEN_MEMORY)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
+                                 self._step_on_map, latched, callback_group=self._cb_group)
+
+    def _step_on_map(self, msg):
+        """Keep the map's occupied cell centres in its own frame."""
+        pts = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True)
+        self._step_map = (msg.header.frame_id, np.asarray(pts, dtype=float).reshape(-1, 3))
+
+    def _step_map_room(self, cfg):
+        """Return corridor_room of the map as the base stands now (every side None without one)."""
+        got = self._step_map
+        if got is None:
+            return corridor_room(None, cfg)
+        frame, pts = got
+        try:
+            tf = self.tf_buffer.lookup_transform(BASE_FRAME, frame, Time())
+        except TransformException:
+            return corridor_room(None, cfg)
+        T = transform_to_matrix(tf.transform)
+        room = corridor_room(pts @ T[:3, :3].T + T[:3, 3], cfg)
+        # the base's pose in the map frame: the inverse of map -> base_footprint
+        Ti = np.linalg.inv(T)
+        pose = (float(Ti[0, 3]), float(Ti[1, 3]), math.atan2(Ti[1, 0], Ti[0, 0]))
+        self._step_map_pose = pose
+        if room['+x'] is not None and room['+x'] >= cfg.map_seen_distance:
+            self._step_seen.append(pose)
+        return room
+
+    def _step_map_trusted(self, cfg):
+        """Return whether the map's obstacle ahead was seen from far (seen_from_far)."""
+        pose = getattr(self, '_step_map_pose', None)
+        return pose is not None and seen_from_far(self._step_seen, pose, cfg)
 
     def _step_config(self):
         """Return the StepConfig of the current parameter values."""
         values = {}
         for name in STEP_PARAMS:
             v = self.get_parameter(name).value
-            values[name[len('step_'):]] = tuple(v) if not isinstance(v, (int, float)) else v
+            values[name[len('step_'):]] = tuple(v) if isinstance(v, (list, tuple)) else v
         return StepConfig(**values)
 
     # --- /cmd_vel -------------------------------------------------------------
@@ -579,6 +745,32 @@ class StepSkill:
             raise _StepEnd(R.BLOCKED, 'another publisher sent /cmd_vel during the step '
                                       '(an active Nav2 goal or a teleop?)')
 
+    def _step_guard(self, run, cfg):
+        """
+        Step back and raise BLOCKED when a mapped obstacle is nearer ahead than cfg.stop_distance.
+
+        SAFETY: the leg policy sometimes walks on 0.1-0.16 m after a zero command; at a table
+        that walks the thighs into its edge. While the skill drives, an obstacle in the map
+        nearer ahead of the pelvis than step_stop_distance makes it command its slowest walk
+        backward until the obstacle is BACKOFF_MARGIN_M farther, for at most BACKOFF_MAX_SEC, and
+        end the goal; the exit's zero commands follow.
+        """
+        ahead = self._step_map_room(cfg)['+x']
+        if ahead is None or ahead >= cfg.stop_distance:
+            return
+        self.get_logger().warn(f'step: an obstacle {ahead:.2f} m ahead of the pelvis, under '
+                               f'{cfg.stop_distance:.2f} m: stepping back')
+        end = self.robot_now() + BACKOFF_MAX_SEC
+        while self.robot_now() < end:
+            self._step_check(run, cfg)
+            self._step_publish((-cfg.min_cmd[1], 0.0, 0.0))
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+            ahead = self._step_map_room(cfg)['+x']
+            if ahead is None or ahead >= cfg.stop_distance + BACKOFF_MARGIN_M:
+                break
+        raise _StepEnd(R.BLOCKED, f'stopped: an obstacle came {cfg.stop_distance:.2f} m or '
+                                  'nearer ahead of the pelvis; stepped back')
+
     def _step_feedback(self, run, phase, err, total):
         """Publish feedback `phase` with the remaining error `err` and progress against `total`."""
         fb = run.feedback
@@ -622,15 +814,20 @@ class StepSkill:
         eyaw0 = self._step_err(cfg)[2]
         overturn = (math.copysign(cfg.yaw_springback, eyaw0) if abs(eyaw0) > cfg.ang_tol
                     else 0.0)
+        # m: the legs walk on after a forward pass stops, so it stops short by
+        # step_forward_coast, and a short pass (within twice the tolerance) not at all
+        ex0 = self._step_err(cfg)[0]
+        undershoot = min(cfg.forward_coast, max(0.0, ex0 - 2.0 * cfg.lin_tol))
         self.get_logger().info(f'step: {phase} from error {_fmt(self._step_err(cfg))}')
         while True:
             self._step_check(run, cfg)
+            self._step_guard(run, cfg)
             now = self.robot_now()
             samples.append((now, *self._step_odom(cfg)))
             while samples[0][0] < now - cfg.filter_sec:
                 samples.popleft()
             err = base_error(mean_pose(samples), self._step_target)
-            err = (err[0], err[1], err[2] + overturn)
+            err = (err[0] - undershoot, err[1], err[2] + overturn)
             ahead = base_error(predicted_pose(samples, cfg.stop_lead),
                                self._step_target)
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):
@@ -662,6 +859,7 @@ class StepSkill:
         samples = []
         while True:
             self._step_check(run, cfg)
+            self._step_guard(run, cfg)
             self._step_publish((0.0, 0.0, 0.0))
             now = self.robot_now()
             pose = self._step_odom(cfg)
@@ -731,6 +929,7 @@ class StepSkill:
         dx, dy, dyaw = float(goal.dx), float(goal.dy), float(goal.dyaw)
         self._step_last_pose = None
         self._step_start = None
+        self._step_cut = None
         cfg = self._step_config()
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
             return self._step_finish(run, R.REFUSED, f'non-finite move ({dx}, {dy}, {dyaw})')
@@ -757,14 +956,24 @@ class StepSkill:
                 if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
                     self._step_check(run, cfg, nav=True)
                     raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
-            if dx > 0.0:
-                edge = self._step_edge_ahead(dy, cfg)
-                self.get_logger().info(
-                    'step: support edge ahead ' + ('not seen' if edge is None
-                                                   else f'at {edge:.3f} m'))
-                why = forward_refusal(dx, edge, cfg)
-                if why is not None:
-                    raise _StepEnd(R.REFUSED, why)
+            room = self._step_map_room(cfg)
+            edge = self._step_edge_ahead(dy, cfg) if dx > 0.0 else None
+            rooms = ', '.join(f'{k} {"-" if v is None else f"{v:.2f}"}'
+                              for k, v in room.items())
+            self.get_logger().info(
+                'step: map room ' + rooms
+                + ('' if dx <= 0.0 else '; camera edge ahead '
+                   + ('not seen' if edge is None else f'{edge:.2f} m')))
+            bdx, bdy, cut = bound_move(dx, dy, room, edge, self._step_map_trusted(cfg), cfg)
+            if cut:
+                self._step_cut = 'shortened: ' + '; '.join(cut)
+                if math.hypot(bdx, bdy) <= cfg.lin_tol and abs(dyaw) <= cfg.ang_tol:
+                    raise _StepEnd(R.REFUSED, 'no room: ' + '; '.join(cut))
+                dx, dy = bdx, bdy
+                self._step_target = compose(self._step_start, dx, dy, dyaw)
+                self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
+                self.get_logger().info(f'step: {self._step_cut}')
+                through_nav = math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang
 
             self._step_wait_quiet(run, cfg)
             if through_nav:
@@ -805,6 +1014,8 @@ class StepSkill:
             live = got[0] if got is not None else self._step_last_pose
             moved = relative(self._step_start, live)
         message = f'{message}; moved {_fmt(moved)}'
+        if self._step_cut is not None and outcome != R.REFUSED:
+            message = f'{self._step_cut}; {message}'
         if outcome == R.REACHED:
             result = run.succeed(message)
         else:

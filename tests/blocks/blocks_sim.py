@@ -47,15 +47,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("role", choices=["sim"])
     parser.add_argument("--out", required=True)
-    parser.add_argument("rest", nargs=argparse.REMAINDER)
-    a = parser.parse_args()
+    a, rest = parser.parse_known_args()
     if os.environ.get("GOLEM_SIM_EXPERIMENT", "") != "1":
         print("[blocks_sim] GOLEM_SIM_EXPERIMENT must be 1 for this suite", flush=True)
         sys.exit(2)
     if os.environ.get("GOLEM_SIM_ODOM", "0") not in ("", "0"):
         print("[blocks_sim] GOLEM_SIM_ODOM must be 0: the stack runs on FAST-LIO", flush=True)
         sys.exit(2)
-    rest = [r for r in a.rest if r != "--"]
+    rest = [r for r in rest if r != "--"]
     threading.Thread(target=watch_stop, args=(os.path.join(a.out, "stop"),), daemon=True).start()
     sys.path.insert(0, SIM)
     script = os.path.join(SIM, "golem_sim.py")

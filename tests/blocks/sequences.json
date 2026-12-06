@@ -4,7 +4,7 @@
     "group": "default",
     "stance": {
       "edge_min": 0.15,
-      "edge_max": 0.25,
+      "edge_max": 0.22,
       "y": 0.0,
       "y_tol": 0.05,
       "yaw": 0.0,
@@ -187,7 +187,7 @@
       "group": "handover",
       "stance": {
         "edge_min": 0.15,
-        "edge_max": 0.25,
+        "edge_max": 0.22,
         "y": 0.1,
         "y_tol": 0.05,
         "yaw": 0.0,
@@ -218,7 +218,7 @@
           "top_down": true,
           "stance": {
             "edge_min": 0.15,
-            "edge_max": 0.25,
+            "edge_max": 0.22,
             "y": -0.1,
             "y_tol": 0.05,
             "yaw": 0.0,
@@ -250,7 +250,7 @@
       "group": "handover",
       "stance": {
         "edge_min": 0.15,
-        "edge_max": 0.25,
+        "edge_max": 0.22,
         "y": 0.1,
         "y_tol": 0.05,
         "yaw": 0.0,
@@ -281,7 +281,7 @@
           "top_down": true,
           "stance": {
             "edge_min": 0.15,
-            "edge_max": 0.25,
+            "edge_max": 0.22,
             "y": -0.1,
             "y_tol": 0.05,
             "yaw": 0.0,

@@ -708,9 +708,14 @@ Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
 not up). Not run on the real robot.
 
-Every arm move is one goal on `/grasp_frame_target` (`GraspFrameTarget`, the
+Every arm move is a goal on `/grasp_frame_target` (`GraspFrameTarget`, the
 interface `golem_upper_ik` and `lmg_deploy` both serve), and a relative move
-starts from the measured pose on `/{left,right}_grasp_frame_pose`. A goal the
+starts from the measured pose on `/{left,right}_grasp_frame_pose`. SAFETY: an
+unplanned move that asks a hand for more than 0.10 m or 0.35 rad from its measured
+pose is sent as a straight line of goals that size, each reached before the next
+(`base.py` `_send_grasp_move`, which every arm move goes through): the controller
+runs a direct goal as fast as its joint limits allow (0.5-1.15 m/s for 0.3-0.4 m),
+which made the standing H1-2 stumble; planned moves go as one goal. A goal the
 controller aborts for anything but its timeout or a hold pinned at a joint
 limit (the result's `outcome`: `FAILED`, not `NOT_REACHED`) halts the arms for
 the rest of the skill goal. Arm moves need a live

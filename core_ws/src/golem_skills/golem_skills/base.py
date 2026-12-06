@@ -62,7 +62,7 @@ from std_srvs.srv import Trigger
 
 from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
-    gemini_boxes,
+    gemini_boxes, line_waypoints,
 )
 from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
 from .target_memory import ObjectMemory
@@ -217,6 +217,41 @@ POSTURE_TIMEOUT_SEC = 60.0
 # m, rad: a posture move that ends within these counts as reached
 # (goto_posture). golem_upper_ik pins the staging postures' wrist yaw at its
 # limit, 1-3 mm short of the posture.
+# m, rad: the largest step one UNPLANNED /grasp_frame_target goal may ask of a
+# pinch frame; a longer one is sent as a straight line of goals this size
+# (_send_grasp_move). golem_upper_ik runs a direct goal as fast as its joint
+# limits allow: 0.5-1.15 m/s for a 0.3-0.4 m move, and two such returns from a
+# stretched reach made the ALMI-standing H1-2 walk 0.72 m and fall (RoboCasa
+# Blocks sim); 0.10 m goals keep the hand near 0.2 m/s and the lean as at 0.08
+# m/s. Planned goals are timed by the planner (0.30 m/s) and never split.
+DIRECT_GOAL_MAX_M = 0.10
+DIRECT_GOAL_MAX_RAD = 0.35
+# m, rad: an intermediate goal of a split move counts as reached within these
+# (the straight-line approach's tolerances); only the last uses the caller's
+SPLIT_LIN_TOL = 0.025
+SPLIT_ANG_TOL = 0.10
+
+
+def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
+                      step_rad=DIRECT_GOAL_MAX_RAD):
+    """
+    Return the goals (arm -> Pose dicts) that move each arm from `starts` to `targets` in steps.
+
+    `starts` and `targets`: arm -> Pose in one frame. Each arm's straight line is
+    cut into waypoints at most `step_m` / `step_rad` apart (line_waypoints); the
+    goals advance every arm together, an arm with fewer waypoints holding its
+    target, and the last goal is `targets` itself. An arm with no start keeps its
+    target in every goal.
+    """
+    lines = {arm: (line_waypoints(starts[arm], pose, step_m, step_rad)
+                   if starts.get(arm) is not None else [pose])
+             for arm, pose in targets.items()}
+    n = max(len(w) for w in lines.values())
+    goals = [{arm: w[min(k, len(w) - 1)] for arm, w in lines.items()} for k in range(n)]
+    goals[-1] = dict(targets)
+    return goals
+
+
 POSTURE_LIN_TOL = 0.01
 POSTURE_ANG_TOL = 0.05
 # s of robot time to wait for a measured grasp-frame pose published after the request
@@ -1257,6 +1292,45 @@ class SkillsBase(Node):
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,
                          stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
+        """
+        Move the pinch frames to `targets` (pelvis frame); return reached.
+
+        SAFETY: every arm goal of the skills passes here, and an unplanned one
+        that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
+        DIRECT_GOAL_MAX_RAD from its measured pose is sent as a straight line of
+        goals that size (split_direct_goal), each reached before the next, so
+        the arm controller never runs a long direct move at full speed. The
+        intermediate goals count as reached within SPLIT_LIN_TOL / SPLIT_ANG_TOL;
+        the last is `_send_one_grasp_goal` with the caller's arguments, sharing
+        the `duration_sec` budget. A planned goal goes as one. An arm whose
+        pose is not measured within GRASP_POSE_WAIT_SEC is not split.
+        """
+        if do_plan:
+            return self._send_one_grasp_goal(targets, duration_sec, outer_gh, True, tag,
+                                             stable_stop_msgs, lin_tol, ang_tol)
+        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
+                  for arm in targets}
+        goals = split_direct_goal(starts, targets)
+        if len(goals) > 1:
+            self.get_logger().info(
+                f'arm move [{tag}]: unplanned, sent as {len(goals)} goals of at most '
+                f'{DIRECT_GOAL_MAX_M * 100:.0f}cm / {DIRECT_GOAL_MAX_RAD:.2f}rad')
+        deadline = self.robot_now() + float(duration_sec)
+        for k, goal in enumerate(goals[:-1], 1):
+            left = deadline - self.robot_now()
+            if left <= 0.0 or not self._send_one_grasp_goal(
+                    goal, left, outer_gh, False, f'{tag} {k}/{len(goals)}',
+                    ARM_MOVE_STABLE_STOP_MSGS, max(lin_tol, SPLIT_LIN_TOL),
+                    max(ang_tol, SPLIT_ANG_TOL)):
+                return False
+        left = deadline - self.robot_now()
+        if left <= 0.0:
+            return False
+        return self._send_one_grasp_goal(goals[-1], left, outer_gh, False, tag,
+                                         stable_stop_msgs, lin_tol, ang_tol)
+
+    def _send_one_grasp_goal(self, targets, duration_sec, outer_gh, do_plan, tag,
+                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
         """
         Send ONE /grasp_frame_target goal moving the pinch frames to `targets`; return reached.
 

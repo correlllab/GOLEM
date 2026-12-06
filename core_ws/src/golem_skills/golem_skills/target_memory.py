@@ -78,6 +78,9 @@ class Entry:
     held_by: Optional[str] = None
     # (x, y, z) m in `frame`: the centre of its top face, or None
     top: Optional[tuple] = None
+    # (x, y, z) m in `frame`: the point of its bottom face under its centre (the
+    # support seen around it, grasp.held_object_bottom), or None
+    bottom: Optional[tuple] = None
 
 
 class ObjectMemory:
@@ -90,13 +93,14 @@ class ObjectMemory:
         # key -> the name as first given, for every object remembered or noted
         self._names = {}
 
-    def remember(self, name, point, frame, stamp, source, pelvis=None, top=None):
+    def remember(self, name, point, frame, stamp, source, pelvis=None, top=None, bottom=None):
         """Store where `name` was seen (`source`: one of SOURCES); it is no longer held."""
         if source not in SOURCES:
             raise ValueError(f'unknown memory source {source!r}')
         entry = Entry(name, tuple(float(v) for v in point), frame, float(stamp), source,
                       None if pelvis is None else tuple(float(v) for v in pelvis), None,
-                      None if top is None else tuple(float(v) for v in top))
+                      None if top is None else tuple(float(v) for v in top),
+                      None if bottom is None else tuple(float(v) for v in bottom))
         with self._lock:
             self._entries[memory_key(name)] = entry
             self._names.setdefault(memory_key(name), name)
@@ -106,6 +110,15 @@ class ObjectMemory:
         """Add `name` to the names a look refreshes (names(), a goal's target), if new."""
         with self._lock:
             self._names.setdefault(memory_key(name), name)
+
+    def clear(self):
+        """Forget every object, its entry and its hold; return (entries, holds) forgotten."""
+        with self._lock:
+            held = sum(1 for e in self._entries.values() if e.held_by is not None)
+            n = len(self._names)
+            self._entries = {}
+            self._names = {}
+        return n, held
 
     def names(self):
         """Return every object name the memory knows (remembered or noted), oldest first."""

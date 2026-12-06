@@ -356,3 +356,43 @@ def test_a_fresh_entry_stands_in_for_a_place_detection_and_a_hint_does_not():
     assert found.entry.top == (0.3, 0.0, -0.17)
     found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
     assert found is None and [c[0] for c in f.calls] == ['h', 'h', 'aimed', 'fixed']
+
+
+def test_a_grasp_takes_a_fresh_entry_only_after_every_look_failed():
+    """With fresh_last the head, the aimed and the fixed look run first; then the fresh entry."""
+    f = _Finder(False, False, False)
+    f.object_memory.remember('cube', (0.3, 0.0, -0.2), 'camera_init', 0.0, 'right_hand',
+                             pelvis=(0.0, 0.0, 0.0), top=(0.3, 0.0, -0.17),
+                             bottom=(0.3, 0.0, -0.22))
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head, fresh_last=True)
+    assert why is None and found.camera == 'memory' and found.obj_cloud is None
+    assert found.entry.source == 'right_hand' and found.entry.bottom == (0.3, 0.0, -0.22)
+    assert [c[0] for c in f.calls] == ['h', 'aimed', 'fixed']
+
+
+def test_a_look_that_sees_the_target_wins_over_a_fresh_entry():
+    """With fresh_last a camera that sees the object is used, not the memory."""
+    f = _Finder(False, False, True)
+    f.object_memory.remember('cube', (0.3, 0.0, -0.2), 'camera_init', 0.0, 'right_hand',
+                             pelvis=(0.0, 0.0, 0.0), top=(0.3, 0.0, -0.17))
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head, fresh_last=True)
+    assert why is None and found.camera == 'left_hand'
+
+
+def test_a_stale_entry_is_no_fallback():
+    """An entry fresh() refuses (here: written by the head camera) leaves the grasp failing."""
+    f = _Finder(False, False, False)
+    f.object_memory.remember('cube', (0.3, 0.0, -0.2), 'camera_init', 0.0, 'head',
+                             pelvis=(0.0, 0.0, 0.0))
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head, fresh_last=True)
+    assert found is None and 'no box' in why
+
+
+def test_a_seen_object_is_remembered_with_the_bottom_under_it():
+    """remember_seen with the frame's scene writes the support found under the object."""
+    from test_held_geometry import _cube_cloud, _table, CUBE as C, TABLE_Z
+    f = _Finder(False, False, False)
+    cloud = _cube_cloud()
+    e = f.remember_seen('cube', cloud, 'left_hand', np.concatenate([_table(), cloud]))
+    np.testing.assert_allclose(e.bottom, [C[0], C[1], TABLE_Z], atol=0.003)
+    assert f.remember_seen('cube', cloud, 'left_hand').bottom is None

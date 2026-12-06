@@ -175,24 +175,9 @@ def test_a_straight_carry_above_then_a_straight_descent_then_drift_fixes():
     assert fix == ('servo', RELEASE_Z, False, SERVO_MAX_ITER, RELEASE_LIN_TOL)
 
 
-def test_a_straight_carry_that_stops_short_is_finished_by_a_planned_move():
-    """The planner is asked only for what the straight carry did not reach."""
+def test_a_carry_that_stops_short_gives_the_pose_up_without_planning_or_descending():
+    """A straight carry that stops short returns False: no planned move, no descent."""
     node = _ArmNode(carry=[False])
-    assert _reach(node)
-    assert [m[0] for m in node.moves] == ['carry', 'servo', 'line', 'servo']
-    assert node.moves[1][:4] == ('servo', PRE_Z, True, 1)
-
-
-def test_a_carry_that_stops_short_gives_the_pose_up_without_descending():
-    """Straight and planned carries both failing: False, and no descent."""
-    node = _ArmNode(carry=[False], servo=[False])
-    assert not _reach(node)
-    assert [m[0] for m in node.moves] == ['carry', 'servo']
-
-
-def test_a_halted_carry_is_not_planned():
-    """A straight carry stopped by an arm halt asks the planner nothing."""
-    node = _ArmNode(carry=[False], halt='heartbeat lost')
     assert not _reach(node)
     assert [m[0] for m in node.moves] == ['carry']
 

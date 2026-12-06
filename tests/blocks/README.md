@@ -80,6 +80,14 @@ view of the blocks (`camera_views`: blocks fully in the image, each centre pixel
 Sequences carry a `group`: the default run set is the five no-step sequences; `handover`
 moves a block from the left column to the right through the middle with a side-step.
 
+## Between runs
+
+Each run starts with a reset, recorded in the run's `reset`: both grippers opened and
+waited for open; `/sim/reset_objects` and the blocks at rest at their start poses; the
+skills node's `/golem_skills/reset_memory` (its object memory and hold state survive the
+sim's reset), with a warning when the node does not serve it, in which case restart the
+bringup between runs; the arms go to `prep` with the first skill call.
+
 ## Locating first
 
 Each sequence's `locate` list names the blocks it uses. Before the first grasp, hands

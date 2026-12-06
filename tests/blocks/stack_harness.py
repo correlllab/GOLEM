@@ -29,8 +29,8 @@
           (reach_stance has the order); the test side plays a caller with perfect
           knowledge of the pose here. A stance not reached (a REFUSED step included) fails the run as
           "stance" and runs none of its skill steps, unless it is marginal (within
-          STANCE_MARGIN beyond the band's far limit or of its y, never nearer than its near
-          limit, yaw inside): then the sequence runs and the record says "stance_marginal". A "step" step counts as done when it
+          STANCE_MARGIN beyond the band's far limit or of its y, STANCE_NEAR_MARGIN inside
+          its near limit, yaw inside): then the sequence runs and the record says "stance_marginal". A "step" step counts as done when it
           ends within STEP_DONE_TOL of its target by ground truth, whatever its outcome.
 
 Ground truth comes from /sim/ground_truth, the sim's opt-in experiment surface
@@ -105,6 +105,7 @@ MAX_PELVIS_TILT_DEG = 15.0
 LIFT_Z = 0.02  # m above the rest height: the block left the table
 DROP_Z = 0.03  # m below its carried height: a held block fell
 KNOCK_TOL = 0.01  # m a placed block may move before it counts as knocked
+GRIPPER_OPEN_MM = 80.0  # mm: a gripper this wide counts as open before a reset (full open is 106 mm)
 RELEASE_OPEN_MM = 3.0  # mm the gripper opens past its closed width at the release
 FALL_SPEED = 0.2  # m/s down: a held block falling (the release fallback)
 GT_SAMPLE_S = 0.02  # s of sim time between kept ground-truth samples
@@ -113,6 +114,7 @@ WALL_SLACK = 60.0
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
+STANCE_NEAR_MARGIN = 0.01  # m: the same on the near side, where the hand-camera looks degrade
 MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 # m past the band's near limit a forward approach aims: /skill/step shortens a forward goal
@@ -178,14 +180,14 @@ def released_arm(message):
 def stance_marginal(stance, band):
     """Return whether a stance outside the band is close enough to run the sequence anyway.
 
-    Marginal: at most STANCE_MARGIN beyond the band's far limit (never nearer than its near
-    limit: the hand-camera looks miss blocks there), y within y_tol + STANCE_MARGIN, yaw
-    within its tolerance.
+    Marginal: at most STANCE_MARGIN beyond the band's far limit or STANCE_NEAR_MARGIN inside
+    its near limit (the hand-camera looks miss blocks nearer), y within y_tol + STANCE_MARGIN,
+    yaw within its tolerance.
     """
     e = stance["edge_distance"]
     dy = abs(band["y"] - stance["y"])
     dyaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
-    return (band["edge_min"] <= e <= band["edge_max"] + STANCE_MARGIN
+    return (band["edge_min"] - STANCE_NEAR_MARGIN <= e <= band["edge_max"] + STANCE_MARGIN
             and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= band["yaw_tol"])
 
 
@@ -412,6 +414,7 @@ class Harness:
         self.tf_node = Node("blocks_stack_harness_tf", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.tf_listener = TransformListener(self.tf, self.tf_node, spin_thread=True)
         self.reset_cli = self.node.create_client(Trigger, "/sim/reset_objects")
+        self.memory_cli = self.node.create_client(Trigger, "/golem_skills/reset_memory")
         self.open_clis = {a: self.node.create_client(Trigger, f"/{a}/gripper/open") for a in ("left", "right")}
         # The step dispatch: skill -> (action client, goal builder). A new skill is one entry.
         self.skills = {
@@ -846,15 +849,34 @@ class Harness:
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
-    def reset(self):
-        """Open both grippers and reset the blocks; return None when ready, else the reason."""
-        for c in self.open_clis.values():
-            self.call(c)
-        self.wait_sim(1.0)
+    def reset(self, log):
+        """Reset between runs; return None when ready, else the reason. Each step goes into `log`.
+
+        In order: open both grippers (/<arm>/gripper/open, the skills' open) and wait until
+        both report at least GRIPPER_OPEN_MM; /sim/reset_objects and the blocks at rest at
+        their start poses; the skills node's /golem_skills/reset_memory (object memory and
+        hold state), or a warning when the node has none; the robot standing. Nothing is
+        cancelled: the previous run's skill has returned. The arms go to 'prep' with the
+        first skill call (a locate moves there first).
+        """
+        log["grippers_open"] = {a: bool(self.call(c)) for a, c in self.open_clis.items()}
+        log["grippers_open_mm"] = None
+        opened = self.wait_until(lambda: all(self.grip[a] and self.grip[a][-1][1] >= GRIPPER_OPEN_MM
+                                             for a in self.grip), 5.0)
+        log["grippers_open_mm"] = {a: (self.grip[a][-1][1] if self.grip[a] else None) for a in self.grip}
+        if not opened:
+            log["warning"] = "a gripper did not report open"
         if self.call(self.reset_cli) is None:
             return "no /sim/reset_objects (is GOLEM_SIM_EXPERIMENT=1?)"
+        log["objects_reset"] = True
         if not self.wait_until(self.blocks_reset, 10.0):
             return "the blocks did not come to rest at their start poses"
+        r = self.call(self.memory_cli, timeout=2.0)
+        log["memory_reset"] = None if r is None else {"success": bool(r.success), "message": r.message}
+        if r is None:
+            print("[stack_harness] WARNING: no /golem_skills/reset_memory: the skills' memory and hold state "
+                  "carry over from the last run (restart the bringup between runs)", flush=True)
+        log["prep"] = "left to the first skill call"
         if not self.standing():
             return "robot_fell"
         return None
@@ -867,7 +889,8 @@ class Harness:
         """
         rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False,
                "stances": []}
-        why = self.reset()
+        rec["reset"] = {}
+        why = self.reset(rec["reset"])
         if why is not None:
             rec.update(error=why, failure="robot_fell" if why == "robot_fell" else "skill_error",
                        robot_fell=why == "robot_fell")

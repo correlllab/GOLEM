@@ -229,6 +229,17 @@ it empties it.
 
 ---
 
+## Reset the skills' memory (`/golem_skills/reset_memory`)
+
+Forget every object the skills node remembers, every hold ("held in the right
+hand") and the last grasp's outcome, at the start of an episode or after moving
+objects by hand. Refused (success false) while a skill goal runs; the reply says
+what it cleared. The grippers are not touched.
+
+```bash
+ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger
+```
+
 ## Frontier exploration (`/skill/frontier_explore`)
 
 Autonomous frontier-based exploration over the slam_toolbox `/map`. Needs nav2 +
@@ -316,8 +327,9 @@ The full sequence runs: pre-grasp standoff → contact move (`APPROACH_DIST −`
 `contact_offset` parameter, default 2.5 cm, = 7.5 cm along the approach) → force close at
 `base.GRIP_FORCE_N` → grip check. A contact move that stops before covering a
 quarter of its path drops that candidate and tries the next, and a close that
-leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`) fails the
-goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
+leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`), or closer than
+half the object's width across the jaws as its cloud measures it
+(`GRIP_MIN_WIDTH_FRACTION`), fails the goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
 the grip again: an object lost in the lift fails the goal, and a lift that stops short
 leaves the grasp a success whose message says why.
 
@@ -385,9 +397,9 @@ aborts, which reads as a servo failure when it is really budget starvation.
 Set down what a hand already holds on a named target: the arms go to `prep`, the
 target is found in the head camera (Gemini + SAM), the holding hand is carried
 to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
-the grasp approaches; the planner finishes a carry that stops short), descends straight
+the grasp approaches; a carry that stops short gives that pose up for the next), descends straight
 down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
-10 cm straight up, moves to where its camera sees the placed object from 0.25 m, looks,
+10 cm straight up, moves to where its camera sees the placed object from 0.30 m, looks,
 and the arms go to `prep`, out of the head camera's view (a retreat that fails is named
 in the result's message; the release still succeeded). The look verifies the place: the
 result says `verified on '<target>': centre .. mm from the target's ..., top .. mm above
@@ -418,7 +430,7 @@ ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
 Set down (`height` 0) needs the object grasped by this node's `/skill/grasp` with the
 same hand: the grasp records where the object's bottom is in the hand (the support
 seen around it), and the first release pose, in the grasp's orientation, leaves that
-bottom 1 cm above the target's top face with the object's centre over the face's
+bottom 2 cm above the target's top face with the object's centre over the face's
 centre, then the same turned up to 45 deg about the vertical where the wrist cannot hold
 the grasp's heading. Without it (another node grasped, or the support was hidden) and for the
 other orientations (top-down, then the hand's current one) the finger contact point

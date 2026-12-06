@@ -32,7 +32,7 @@ the skill then aborts instead of trying more candidates or retreating.
 import copy
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import numpy as np
@@ -139,6 +139,13 @@ EMPTY_GRIP_MAX_MM = 2.0
 # a 10 cm lift, dragged rather than held; held parts rose 5-10.5 cm. A part
 # wider than this cannot be grasped.
 OPEN_GRIP_MIN_MM = 90.0
+# Fraction of the object's width across the jaws (closing_width) below which an
+# aperture after the close is a close on air: the fingers met past where the object
+# would stop them. A 5 cm cube held reads 49.7 mm in the H1-2 sim; closes on air
+# read 1.3-8.4 mm there. Half the width leaves room for a cloud that overstates it
+# (depth speckle, the mask's bleed) and for a part squeezed or held across a corner.
+# Unmeasured on the real H1-2.
+GRIP_MIN_WIDTH_FRACTION = 0.5
 # s of robot time to wait for a gripper state published after the close (the
 # Magpie driver and the H1-2 sims publish at 10 Hz, dex_3's driver its finger
 # joints at 50 Hz)
@@ -298,17 +305,41 @@ AXIS_APPROACH_STEP_M = 0.025
 AXIS_APPROACH_STEP_SEC = 6.0
 
 
+def closing_width(obj_cloud, grasp_pose):
+    """
+    Return the object's width (mm) along the grasp's closing axis (+X), or None.
+
+    `obj_cloud`: (N, 3) points and `grasp_pose` a Pose in one frame (pelvis). The
+    width is between the cloud's EXTENT_PERCENTILE and 100 - EXTENT_PERCENTILE
+    projections, so a few stray points do not widen it.
+    """
+    pts = np.asarray(obj_cloud, dtype=float)
+    if len(pts) < 3:
+        return None
+    d = pts @ pose_to_matrix(grasp_pose)[:3, 0]
+    lo, hi = np.percentile(d, (EXTENT_PERCENTILE, 100.0 - EXTENT_PERCENTILE))
+    return float(hi - lo) * 1000.0
+
+
 def axis_approach_closes(covered_m, depth_m):
     """Return whether an axis move that covered `covered_m` of its `depth_m` m may close there."""
     return depth_m <= 0.0 or covered_m >= AXIS_APPROACH_MIN_FRACTION * depth_m
 
 
-def grip_failure(aperture_mm):
-    """Return why the gripper holds nothing, given its aperture after the close (mm), else None."""
+def grip_failure(aperture_mm, width_mm=None):
+    """
+    Return why the gripper holds nothing, given its aperture after the close (mm), else None.
+
+    `width_mm`: the object's width across the jaws (closing_width), or None when
+    unknown; an aperture under GRIP_MIN_WIDTH_FRACTION of it is a close on air.
+    """
     if aperture_mm is None:
         return 'no gripper state arrived after the close'
     if aperture_mm <= EMPTY_GRIP_MAX_MM:
         return f'the gripper closed on nothing ({aperture_mm:.1f} mm)'
+    if width_mm is not None and aperture_mm < GRIP_MIN_WIDTH_FRACTION * width_mm:
+        return (f'the gripper closed on nothing ({aperture_mm:.1f} mm, the object is '
+                f'{width_mm:.0f} mm across the jaws)')
     if aperture_mm >= OPEN_GRIP_MIN_MM:
         return f'the fingers did not close ({aperture_mm:.1f} mm open)'
     return None
@@ -541,16 +572,24 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         # do not look.
         found, err = self.find_target(
             obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
-                           if self.object_memory.held_by(a) is None], head)
+                           if self.object_memory.held_by(a) is None], head, fresh_last=True)
         if err:
             return fail(err)
         obj_cloud, scene = found.obj_cloud, found.scene
         seen_by = 'head camera' if found.arm is None else f'{found.arm} hand camera'
+        if found.camera == 'memory':
+            # a fresh memory entry stands in for the cloud: its centroid is the
+            # grasp's coarse target, its bottom and top the object's height
+            seen_by = f'fresh memory entry ({found.entry.source})'
+            obj_cloud, bottom_p, held_height, err = self._memory_target(found.entry)
+            if err:
+                return fail(err)
+        else:
+            bottom_p = held_object_bottom(obj_cloud, scene)
+            held_height = object_height(obj_cloud, bottom_p)
         if arm is None and found.arm is not None:
             arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
-        bottom_p = held_object_bottom(obj_cloud, scene)
-        held_height = object_height(obj_cloud, bottom_p)
         bottom = self._anchor_point(bottom_p)
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
@@ -617,7 +656,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not self.close_gripper(arm):
             return fail('gripper close failed')
         self.get_clock().sleep_for(RclpyDuration(seconds=POST_CLOSE_SETTLE_SEC))
-        reason, held = self._grip_check(arm, closed_at)
+        width_mm = closing_width(obj_cloud, targets.grasps_p[contact.idx])
+        reason, held = self._grip_check(arm, closed_at, width_mm)
         if reason is not None:
             return fail(f'grasp of {obj!r} with {method.name} candidate '
                         f'{cands.labels[contact.idx]} failed: {reason}')
@@ -641,10 +681,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         halt = self.arm_halt_reason()
         if halt is not None:
             return run.abort(f'arm halted during the lift: {halt}')
-        reason, held = self._grip_check(arm, self.robot_now())
+        reason, held = self._grip_check(arm, self.robot_now(), width_mm)
         if reason is not None:
             self._last_grasp_outcome = None
-            self.remember_seen(obj, obj_cloud, found.camera)
+            if found.camera != 'memory':
+                self.remember_seen(obj, obj_cloud, found.camera)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
@@ -653,6 +694,29 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted}{choice})')
+
+    def _memory_target(self, entry):
+        """
+        Return (cloud, bottom, height, None) of a fresh memory entry, pelvis frame, or an error.
+
+        The cloud is the entry's point alone (the top-view cloud's centroid, about
+        1.5 cm above a 5 cm cube's centre in the Blocks sim), which top_down grasps
+        as the object's centroid; methods that need the object's shape find too
+        little there. The bottom and the height are None when the entry has no
+        bottom.
+        """
+        pts = {'point': entry.point, 'top': entry.top, 'bottom': entry.bottom}
+        out = {}
+        for k, v in pts.items():
+            if v is None:
+                out[k] = None
+                continue
+            out[k] = self.memory_point_in_pelvis(replace(entry, point=v))
+            if out[k] is None:
+                return None, None, None, f'TF {entry.frame} -> pelvis unavailable'
+        height = (float(out['top'][2] - out['bottom'][2])
+                  if out['top'] is not None and out['bottom'] is not None else None)
+        return np.asarray(out['point'], dtype=float)[None, :], out['bottom'], height, None
 
     def _anchor_point(self, point_p):
         """
@@ -693,13 +757,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             f'{self.robot.grasp_frames[arm]}')
         return v
 
-    def _grip_check(self, arm, closed_at):
+    def _grip_check(self, arm, closed_at, width_mm=None):
         """
         Return (why `arm`'s hand holds nothing, or None; its state for the result message).
 
         `closed_at` is the robot time the close was sent; only hand state
-        published after it counts. The Magpie's aperture (grip_failure), or
-        how far the Dex3-1's fingers closed (hands.dex3_grip_failure).
+        published after it counts. The Magpie's aperture (grip_failure, against
+        the object's width across the jaws `width_mm` when known), or how far
+        the Dex3-1's fingers closed (hands.dex3_grip_failure).
         """
         if self.robot.hand == 'dex3':
             positions = self.joint_positions_since(
@@ -709,7 +774,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                     if positions is not None else '')
             return reason, held
         aperture = self.gripper_aperture_since(arm, closed_at, GRIP_STATE_WAIT_SEC)
-        reason = grip_failure(aperture)
+        reason = grip_failure(aperture, width_mm)
         return reason, (f'gripper at {aperture:.1f} mm' if aperture is not None else '')
 
     def _resolve_grasp_method(self, goal):

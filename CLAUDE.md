@@ -622,15 +622,20 @@ cut by a hand image's edge is no sighting. An entry aims a look for 15 min or un
 the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
 stands in for a detection as a place target only while FRESH: seen by a hand camera
 at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
-placed since. The detection order of grasp, place and `/skill/locate` is: the head
+placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
+forgets every remembered object, every hold and the last grasp's outcome (for a new
+episode, or after objects were moved by hand); it is refused while a skill goal
+runs, and its reply says what it cleared. The detection order of grasp, place and `/skill/locate` is: the head
 camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: of the profile's `look_poses`, each reached in the sim,
 the one that puts the point nearest the middle of the image band the Magpie fingers
 leave visible, the arm on its side first; poses the reach check refuses are tried
 last, since it refuses some the planned move reaches); then the fixed look postures
 (the hand straight down 0.22 m ahead of the pelvis, over its own column; the looking
-hand opens first, since closed fingers hide the image); else an abort saying where
-the memory places it. Place looks only with the free hand, and with neither when it
+hand opens first, since closed fingers hide the image); for a grasp, a fresh entry
+then stands in as its coarse target (its point, which top_down grasps as the centroid,
+and the bottom seen under it, so the height is known); else an abort saying where the
+memory places it. Place looks only with the free hand, and with neither when it
 cannot tell which hand holds. `/skill/locate` (`SkillLocate`: `target_object`, an
 optional `arm`; the result's `position` in the pelvis frame, `anchored` in the
 memory's frame and the `camera`) runs that order without moving toward the object:
@@ -647,10 +652,10 @@ run on it (the head camera does not see the RoboCasa counter tops), nor has
 hand holds on a named target, without grasping first: arms to `prep`, the target
 found in the head camera (Gemini box, SAM mask), a carry to 8 cm above the release
 pose as the grasp's approach (a straight take-off, then a straight transit, unplanned;
-planned only from where that stops short), a straight unplanned world-anchored descent, unplanned world-frame
+a carry that stops short gives the pose up for the next), a straight unplanned world-anchored descent, unplanned world-frame
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
-around the object, `GraspOutcome.bottom_in_hand`) 1 cm above the target's top face,
+around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
 45 deg about the vertical (the object level in each); without that
 bottom, or in the other orientations (top-down, then the hand's current one), the
@@ -662,12 +667,13 @@ fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
 up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
-result, not a failure. The look (H1-2: hand cameras) moves the open hand straight to
-where its camera sees the expected top 0.25 m away and runs the looks' pipeline on one
-frame: seen, the object is written to the object memory as a hand-camera sighting (a
+result, not a failure. The look (H1-2: hand cameras) moves the open hand, planned and pointing down as in its look posture, to
+where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
+frame (when that sees nothing, an aimed look from the profile's look poses): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
-one object height (within 15 mm) above the target's and its centre within 25 mm of the
-target's; the result gives the measured offset, and an object seen beside the tower or
+one object height (within 15 mm) above the target's and its centre within 45 mm of the
+target's (two looks' error included); a verified object is remembered where the hand
+released it, at the height the look saw; the result gives the measured offset, and an object seen beside the tower or
 off its top fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
 verified" and the memory keeps the release point. With no `arm`, the hand is the one
 whose gripper holds something, else the hand of the node's last grasp, else the

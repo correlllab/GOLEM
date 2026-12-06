@@ -117,6 +117,7 @@ class _Node(HandLook):
         self.sees = sees
         self.moves = []
         self.short = False
+        self.opened = []
         self.halt = None
         self._log = _Logger()
         self.servo_box_source = SimpleNamespace(boxes=self._boxes)
@@ -137,6 +138,11 @@ class _Node(HandLook):
         """Record the posture; reach it unless the stand-in says the move stops short."""
         self.moves.append((name, posture))
         return not self.short
+
+    def open_gripper(self, arm, amount=1.0):
+        """Record the opening."""
+        self.opened.append(arm)
+        return True
 
     def arm_halt_reason(self):
         """Return the stand-in's halt, or None."""
@@ -180,7 +186,7 @@ def test_both_arms_look_in_one_move_and_the_seeing_camera_wins():
     node = _Node({'left': False, 'right': True})
     sight, why = node.hand_look('red block', ['left', 'right'], RUN, GH)
     assert why is None and sight.arm == 'right'
-    assert len(node.moves) == 1
+    assert len(node.moves) == 1 and node.opened == ['left', 'right']
     assert node.moves[0][1] == {a: H12.look_postures[a] for a in ('left', 'right')}
     assert len(sight.obj_cloud) == 400 and len(sight.scene) == W * H
 

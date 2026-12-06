@@ -3,12 +3,13 @@
 # /skill/place stack 5 cm cubes into 3-block towers in the RoboCasa Blocks task, with
 # perception from ground-truth stand-ins, scored from the sim's ground truth.
 #
-#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--keep] [--no-harness]
+#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--visual-servo] [--keep] [--no-harness]
 #
 # Arguments:
 #   --sequences a,b   sequences of tests/blocks/sequences.json to run (default all)
 #   --runs N          runs of each sequence (default 3)
 #   --step-timeout S  s of robot time per skill goal (default 120)
+#   --visual-servo    ask every grasp for the hand-camera visual servo (stack_harness.py)
 #   --keep            leave the sim and the stack up after the harness, until OUT/stop
 #                     exists; prints how to exec into the ros container
 #   --no-harness      start everything but the harness (implies --keep)
@@ -48,13 +49,14 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--keep] [--no-harness]" >&2; exit 2; }
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO=
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--visual-servo] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
         --runs) RUNS=${2:?}; shift 2 ;;
         --step-timeout) STEP_TIMEOUT=${2:?}; shift 2 ;;
+        --visual-servo) SERVO=--visual-servo; shift ;;
         --keep) KEEP=1; shift ;;
         --no-harness) HARNESS=0 KEEP=1; shift ;;
         *) usage ;;
@@ -105,7 +107,7 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT $SERVO"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"

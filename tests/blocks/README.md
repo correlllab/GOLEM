@@ -9,7 +9,8 @@ the work on the skills' motion.
 ## Ground truth, and why it is acceptable here
 
 Perception comes from stand-ins (`standin_perception.py`) that serve `gemini_query` and
-`sam_segment` from the cubes' true poses, so skill motion can be developed without
+`sam_segment` from the cubes' true poses, for the head camera and both hand cameras (the
+request image's frame picks the camera; the hand cameras serve the grasp's visual servo), so skill motion can be developed without
 Gemini and SAM noise. Both they and the harness read `/sim/ground_truth` and call
 `/sim/reset_objects`, the sim's experiment surface, which exists only with the opt-in
 `GOLEM_SIM_EXPERIMENT=1` (off by default; CLAUDE.md §8). The suite turns it on for its
@@ -25,6 +26,7 @@ it says nothing about perception.
 ```bash
 tests/blocks/test_blocks_stack.sh                          # every sequence, 3 runs each
 tests/blocks/test_blocks_stack.sh --sequences left_only --runs 1
+tests/blocks/test_blocks_stack.sh --visual-servo           # every grasp with the hand-camera servo
 tests/blocks/test_blocks_stack.sh --keep                   # leave the stack up afterwards
 tests/blocks/test_blocks_stack.sh --no-harness             # the stack only, to call skills by hand
 python3 tests/blocks/stack_harness.py --list               # the sequences (host)
@@ -57,9 +59,10 @@ wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 ## The report
 
 `OUT/blocks/runs/<sequence>-<n>.json` holds one run: each step's skill result, wall and
-sim durations, the measurements below, the final tower check per level and the tower
+sim durations, whether the visual servo was on, which blocks lay fully inside the head
+camera's image at the run's start (`head_view`), the measurements below, the final tower check per level and the tower
 blocks' heights over time (10 Hz). `OUT/blocks/summary.json` and `report.md` hold the
-pass rate per sequence, the failure classes with counts and the medians of:
+pass rate per sequence, a "Head camera sees: ..." line per layout, the failure classes with counts and the medians of:
 
 - the grasped block's position and tilt in the arm's pinch frame (`<arm>_grasp_frame`)
   right after the grasp returns, and how often the block left the table;

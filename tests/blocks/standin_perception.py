@@ -8,31 +8,39 @@ calls these services as it calls the real ones. It reads /sim/ground_truth, whic
 sim publishes only with the opt-in GOLEM_SIM_EXPERIMENT=1 (test_blocks_stack.sh sets it);
 nothing in core_ws runs or imports this file.
 
-Each request's mask is the cube's visible pixels in the head colour image: the cubes'
-ground-truth poses projected through camera-from-world = TF(head_color_optical_frame <-
-pelvis) at the image's stamp x inverse(ground-truth pelvis) nearest that stamp, with
+Each request's mask is the cube's visible pixels in the request's colour image, from the
+camera its header.frame_id names (the head's or either hand's colour optical frame, as
+golem_skills sends them; any other frame is refused): the cubes' ground-truth poses
+projected through camera-from-world = TF(<optical frame> <- pelvis) at the image's stamp
+x inverse(ground-truth pelvis) nearest that stamp, with that camera's camera_info and
 every cube occluding (projection.visible_mask), then gated by the cube's own colour in
-the request's JPEG, which drops the pixels the grey gripper or arm covers.
+the request's JPEG, which drops the pixels the grey or black gripper, its fingers or the
+arm cover. The gate is hue and saturation only, so it holds from the head's ~0.8 m to a
+hand camera's 0.1-0.4 m; min_pixels (30) is far below a cube's area in either (a hand
+camera at its default 256x256 sees a cube at 0.4 m as about 30x30 px), so it only drops
+slivers.
 
-  gemini_query  the two golem_skills locate prompts (base.GEMINI_GRASP_PROMPT, one box;
-                grasp_detection.GEMINI_MULTI_GRASP_PROMPT, a box per instance); the reply
-                is perception_utils.gemini_boxes' format, [] when no cube of the name
-                shows at least min_pixels.
+  gemini_query  the three golem_skills locate prompts (base.GEMINI_GRASP_PROMPT, one box;
+                grasp_detection.GEMINI_MULTI_GRASP_PROMPT, a box per instance;
+                grasp_servo.GEMINI_SERVO_PROMPT on a hand image, one bare object); the reply
+                is perception_utils.gemini_boxes' format, [] (the servo's {}) when no cube
+                of the name shows at least min_pixels.
   sam_segment   `text` picks the cube(s); with a positive box the mask is the candidate
                 lying in it (at least box_inside of its pixels), so "block" plus a box
                 resolves to one cube. mono8 0/255, the image's size, step == width.
 
-Start-up self-check: it serves nothing until, in one live frame, every cube with at least
+Start-up self-check, on the head camera: it serves nothing until, in one live frame, every cube with at least
 min_pixels projected has at least check_fraction of them in its colour (a wrong frame
 convention or a stale TF fails it); each failed check logs an error, retried every 2 s.
 When no cube projects into the image the check cannot be made: it logs a warning with
-each cube's centre pixel and serves (every cube then answers as not visible).
+each cube's centre pixel and serves (every cube then answers as not visible). Each hand
+camera's first frame logs its size and each cube's centre pixel in it.
 Readiness is latched on /blocks_standin/ready (std_msgs/Bool, transient local).
 
 Parameters (all off by default): jitter_px (px, uniform box jitter on Gemini boxes),
 mask_grow_px (px, >0 dilates, <0 erodes the SAM mask), latency_s (s of wall time added
 before each reply), overlay_dir (each answer's image with its masks and boxes drawn,
-saved as NNN_<kind>_<object>.png); min_pixels, hue_tol_deg, min_saturation, check_fraction, box_inside.
+saved as NNN_<camera>_<kind>_<object>.png); min_pixels, hue_tol_deg, min_saturation, check_fraction, box_inside.
 """
 import colorsys
 import json
@@ -70,10 +78,17 @@ BLOCK_RGB = {
     "block_orange": (0.95, 0.50, 0.05),
     "block_purple": (0.55, 0.15, 0.70),
 }
-CAMERA_FRAME = "head_color_optical_frame"
+# camera -> its colour optical frame (golem_robocasa/realsense_profile.yaml) and topic
+# namespace (h12_sensors.py); a request image's header.frame_id picks the camera.
+CAMERAS = {
+    "head": "head_color_optical_frame",
+    "left_hand": "left_hand_color_optical_frame",
+    "right_hand": "right_hand_color_optical_frame",
+}
+FRAME_CAMERA = {frame: cam for cam, frame in CAMERAS.items()}
 BASE_FRAME = "pelvis"
-COLOR_TOPIC = "/realsense/head/color/image_raw/compressed"
-INFO_TOPIC = "/realsense/head/color/camera_info"
+COLOR_TOPIC = "/realsense/{}/color/image_raw/compressed"
+INFO_TOPIC = "/realsense/{}/color/camera_info"
 READY_TOPIC = "/blocks_standin/ready"
 GT_KEEP_S = 5.0  # s of sim time of ground truth kept for stamp matching
 GT_MAX_SKEW_S = 0.1  # s of sim time: a farther ground-truth sample does not match an image
@@ -100,8 +115,9 @@ class StandinPerception(Node):
         self.rng = np.random.default_rng()
         self.lock = threading.Lock()
         self.gt = deque()  # (sim t, pelvis 4x4, {body: 4x4})
-        self.info = None
-        self.last_image = None
+        self.info = {}  # camera -> CameraInfo
+        self.last_image = {}  # camera -> the latest CompressedImage
+        self.hand_logged = set()  # hand cameras whose block projections were logged
         self.ready = False
         self.checks = 0  # self-check attempts with a scene
         self.answers = 0  # answers so far, numbering the overlays
@@ -113,10 +129,13 @@ class StandinPerception(Node):
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self, spin_thread=False)
         self.create_subscription(String, "/sim/ground_truth", self._on_gt, 50, callback_group=group)
-        self.create_subscription(CameraInfo, INFO_TOPIC, self._on_info, qos_profile_sensor_data,
-                                 callback_group=group)
-        self.create_subscription(CompressedImage, COLOR_TOPIC, self._on_image, qos_profile_sensor_data,
-                                 callback_group=group)
+        for cam in CAMERAS:
+            self.create_subscription(CameraInfo, INFO_TOPIC.format(cam),
+                                     lambda m, c=cam: self.info.__setitem__(c, m),
+                                     qos_profile_sensor_data, callback_group=group)
+            self.create_subscription(CompressedImage, COLOR_TOPIC.format(cam),
+                                     lambda m, c=cam: self.last_image.__setitem__(c, m),
+                                     qos_profile_sensor_data, callback_group=group)
         from custom_ros_messages.srv import GeminiQuery, SamSegment
         self.create_service(GeminiQuery, "gemini_query", self._on_gemini, callback_group=group)
         self.create_service(SamSegment, "sam_segment", self._on_sam, callback_group=group)
@@ -138,14 +157,6 @@ class StandinPerception(Node):
             while self.gt and self.gt[-1][0] - self.gt[0][0] > GT_KEEP_S:
                 self.gt.popleft()
 
-    def _on_info(self, msg):
-        """Keep the head colour camera's intrinsics."""
-        self.info = msg
-
-    def _on_image(self, msg):
-        """Keep the latest head colour image, for the self-check."""
-        self.last_image = msg
-
     def _gt_at(self, t):
         """Return the ground-truth sample nearest sim time t (s), or None when none is within GT_MAX_SKEW_S."""
         with self.lock:
@@ -155,19 +166,28 @@ class StandinPerception(Node):
         return sample if abs(sample[0] - t) <= GT_MAX_SKEW_S else None
 
     def _scene(self, image_msg):
-        """Return (camera, camera <- world, cubes, rgb image) for a request's image, or (None, reason)."""
-        if self.info is None:
-            return None, "no camera_info yet"
+        """Return (camera, camera <- world, cubes, rgb image, camera name) for an image, or (None, reason).
+
+        The camera is the one whose colour optical frame the image's header.frame_id names.
+        """
+        name = FRAME_CAMERA.get(image_msg.header.frame_id)
+        if name is None:
+            return None, (f"image frame {image_msg.header.frame_id!r} is none of the stand-in's cameras "
+                          f"{sorted(FRAME_CAMERA)}")
+        info = self.info.get(name)
+        if info is None:
+            return None, f"no {name} camera_info yet"
+        frame = CAMERAS[name]
         stamp = image_msg.header.stamp
         t = stamp.sec + stamp.nanosec * 1e-9
         gt = self._gt_at(t)
         if gt is None:
             return None, f"no ground truth within {GT_MAX_SKEW_S} s of the image stamp {t:.3f}"
         try:
-            tf = self.tf.lookup_transform(CAMERA_FRAME, BASE_FRAME, Time(seconds=t),
+            tf = self.tf.lookup_transform(frame, BASE_FRAME, Time(seconds=t),
                                           timeout=Duration(seconds=0.2))
         except TransformException as e:
-            return None, f"no TF {CAMERA_FRAME} <- {BASE_FRAME} at {t:.3f}: {e}"
+            return None, f"no TF {frame} <- {BASE_FRAME} at {t:.3f}: {e}"
         tr, q = tf.transform.translation, tf.transform.rotation
         T_cam_pelvis = P.pose_to_matrix([tr.x, tr.y, tr.z, q.w, q.x, q.y, q.z])
         T_cam_world = T_cam_pelvis @ P.invert(gt[1])
@@ -175,10 +195,10 @@ class StandinPerception(Node):
         if bgr is None:
             return None, "the request image does not decode"
         h, w = bgr.shape[:2]
-        k = self.info.k
-        sx, sy = w / float(self.info.width), h / float(self.info.height)
+        k = info.k
+        sx, sy = w / float(info.width), h / float(info.height)
         cam = P.Camera(k[0] * sx, k[4] * sy, k[2] * sx, k[5] * sy, w, h)
-        return (cam, T_cam_world, gt[2], cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), None
+        return (cam, T_cam_world, gt[2], cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), name), None
 
     def _colour_gate(self, rgb, body):
         """Return a bool image of the pixels whose hue and saturation match `body`'s colour."""
@@ -190,7 +210,7 @@ class StandinPerception(Node):
 
     def _masks(self, scene, bodies):
         """Return {body: (gated mask, projected pixel count)} for the bodies in view."""
-        cam, T_cam_world, cubes, rgb = scene
+        cam, T_cam_world, cubes, rgb, _ = scene
         out = {}
         for b in bodies:
             if b not in cubes:
@@ -202,10 +222,14 @@ class StandinPerception(Node):
         return out
 
     def _self_check(self):
-        """Check every in-view block's projection against its colour in the live image; serve once one passes."""
-        if self.ready or self.last_image is None:
+        """Check every in-view block's projection against its colour in the live head image; serve once one passes.
+
+        Also logs, once per hand camera, where each block's centre projects in it.
+        """
+        self._log_hand_projections()
+        if self.ready or "head" not in self.last_image:
             return
-        scene, why = self._scene(self.last_image)
+        scene, why = self._scene(self.last_image["head"])
         if scene is None:
             self.get_logger().warn(f"self-check waiting: {why}")
             return
@@ -219,22 +243,17 @@ class StandinPerception(Node):
             if frac < self._param("check_fraction"):
                 bad.append(b)
         if self.checks < 3 or not bad:
-            self._overlay(scene[3], "selfcheck", "ok" if checked and not bad else ("failed" if bad else "unverified"),
+            label = "ok" if checked and not bad else ("failed" if bad else "unverified")
+            self._overlay(scene[3], "head", "selfcheck", label,
                           [(m, P.mask_box(m)) for m, _ in masks.values()])
         self.checks += 1
         if not checked:
             # Nothing to check the frames against: serve (the skills then see no block), and say
             # where each block projects, so a layout outside the camera's view is plain.
-            cam, T_cam_world, cubes, _ = scene
-            where = []
-            for blk, T in cubes.items():
-                c = (T_cam_world @ T)[:3, 3]
-                px = (f"px ({cam.fx * c[0] / c[2] + cam.cx:.0f}, {cam.fy * c[1] / c[2] + cam.cy:.0f})"
-                      if c[2] > 0 else "behind the camera")
-                where.append(f"{blk} {px}")
+            cam = scene[0]
             self.get_logger().warn(
                 f"self-check unverified: no block projects into the {cam.width}x{cam.height} head image "
-                f"({', '.join(where)}); serving, every block answers as not visible")
+                f"({self._where(scene)}); serving, every block answers as not visible")
             self.ready = True
             self.ready_pub.publish(Bool(data=True))
             return
@@ -246,8 +265,29 @@ class StandinPerception(Node):
         self.ready_pub.publish(Bool(data=True))
         self.get_logger().info(f"self-check passed ({', '.join(checked)}); serving gemini_query and sam_segment")
 
-    def _overlay(self, rgb, kind, obj, masks):
-        """Save rgb with each (mask, box) drawn into overlay_dir as NNN_<kind>_<obj>.png, when overlay_dir is set."""
+    def _where(self, scene):
+        """Return where each block's centre projects in a scene's camera, as log text."""
+        cam, T_cam_world, cubes = scene[:3]
+        out = []
+        for blk, T in cubes.items():
+            px = P.centre_pixel(cam, T_cam_world, T)
+            out.append(f"{blk} " + ("behind the camera" if px is None else f"px ({px[0]:.0f}, {px[1]:.0f})"))
+        return ", ".join(out)
+
+    def _log_hand_projections(self):
+        """Log once per hand camera its image size and where each block's centre projects in it."""
+        for name in ("left_hand", "right_hand"):
+            if name in self.hand_logged or name not in self.last_image:
+                continue
+            scene, why = self._scene(self.last_image[name])
+            if scene is None:
+                continue
+            self.hand_logged.add(name)
+            cam = scene[0]
+            self.get_logger().info(f"{name} camera {cam.width}x{cam.height}: {self._where(scene)}")
+
+    def _overlay(self, rgb, camera, kind, obj, masks):
+        """Save rgb with each (mask, box) drawn into overlay_dir as NNN_<camera>_<kind>_<obj>.png, when set."""
         d = self._param("overlay_dir")
         if not d:
             return
@@ -261,7 +301,7 @@ class StandinPerception(Node):
         with self.lock:
             self.answers += 1
             n = self.answers
-        name = f"{n:03d}_{kind}_{obj.replace(' ', '_')[:40]}.png"
+        name = f"{n:03d}_{camera}_{kind}_{obj.replace(' ', '_')[:40]}.png"
         cv2.imwrite(os.path.join(d, name), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
 
     def _delay(self):
@@ -286,8 +326,8 @@ class StandinPerception(Node):
         bodies = P.bodies_for(obj) or []
         scene, why = self._scene(req.image)
         if scene is None:
-            resp.response, resp.message = "[]", why
-            self.get_logger().warn(f"gemini_query {obj!r}: {why} -> []")
+            resp.response, resp.message = ("{}" if kind == "servo" else "[]"), why
+            self.get_logger().warn(f"gemini_query {kind} {obj!r}: {why} -> {resp.response}")
             return resp
         cam = scene[0]
         found = []
@@ -300,14 +340,17 @@ class StandinPerception(Node):
                     box += self.rng.uniform(-j, j, 4)
                 found.append((n, b, [float(v) for v in box]))
         found.sort(key=lambda f: -f[0])
-        if kind == "single":
+        if kind != "multi":
             found = found[:1]
         masks = self._masks(scene, [f[1] for f in found])
-        self._overlay(scene[3], "gemini", obj, [(masks[b][0], box) for _, b, box in found])
-        resp.response = P.gemini_reply([f[2] for f in found], cam.width, cam.height, obj)
+        self._overlay(scene[3], scene[4], "gemini", obj, [(masks[b][0], box) for _, b, box in found])
+        if kind == "servo":
+            resp.response = P.servo_reply(found[0][2] if found else None, cam.width, cam.height)
+        else:
+            resp.response = P.gemini_reply([f[2] for f in found], cam.width, cam.height, obj)
         resp.message = "stand-in"
         self.get_logger().info(
-            f"gemini_query {kind} {obj!r}: " + (", ".join(
+            f"gemini_query {kind} {obj!r} ({scene[4]}): " + (", ".join(
                 f"{b} {n} px box {[round(v) for v in box]}" for n, b, box in found) or "none visible -> []"))
         return resp
 
@@ -343,7 +386,7 @@ class StandinPerception(Node):
             if best is None or key > best[0]:
                 best = (key, b, gated)
         if best is None:
-            self._overlay(scene[3], "sam_none", req.text or "none", [])
+            self._overlay(scene[3], scene[4], "sam_none", req.text or "none", [])
             resp.message = f"no visible block for {req.text!r}" + (f" inside box {[round(v) for v in box]}" if box else "")
             self.get_logger().info(f"sam_segment {req.text!r} box {box}: {resp.message}")
             return resp
@@ -359,9 +402,9 @@ class StandinPerception(Node):
         out.encoding, out.is_bigendian, out.step = "mono8", 0, cam.width
         out.data = m8.tobytes()
         resp.mask, resp.success, resp.score = out, True, 1.0
-        self._overlay(scene[3], "sam", req.text or body, [(m8 > 0, box)])
+        self._overlay(scene[3], scene[4], "sam", req.text or body, [(m8 > 0, box)])
         resp.message = f"stand-in: {body}"
-        self.get_logger().info(f"sam_segment {req.text!r} box {box}: {body} {int((m8 > 0).sum())} px "
+        self.get_logger().info(f"sam_segment {req.text!r} ({scene[4]}) box {box}: {body} {int((m8 > 0).sum())} px "
                                f"box {P.mask_box(m8 > 0)}")
         return resp
 

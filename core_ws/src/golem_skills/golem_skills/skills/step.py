@@ -77,7 +77,7 @@ HAND_CLEAR_M = 0.15
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
-TIMEOUT_BASE_SEC = 20.0
+TIMEOUT_BASE_SEC = 30.0
 TIMEOUT_SEC_PER_M = 20.0
 TIMEOUT_SEC_PER_RAD = 10.0
 # extra s of robot time for a move through Nav2
@@ -116,7 +116,9 @@ STEP_PARAMS = {
     'step_stall_ang': (0.02, 'rad: the least gain on the yaw error that counts as progress'),
     'step_filter_sec': (0.6, 's of robot time of odometry averaged for the stop decision: '
                              'the pelvis sways several cm and rad with each step'),
-    'step_max_corrections': (2, 'correction passes after the first settle when the residual is '
+    'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
+                              'leaves this multiple of the tolerance'),
+    'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
                                 'outside tolerance'),
     'step_zero_sec': (0.5, 's of robot time of zero commands after the motion'),
     'step_still_sec': (1.0, 's of robot time the base must stay still before the residual '
@@ -162,6 +164,7 @@ class StepConfig:
     stall_lin: float
     stall_ang: float
     filter_sec: float
+    drift_ratio: float
     max_corrections: int
     zero_sec: float
     still_sec: float
@@ -210,9 +213,10 @@ def base_error(live, target):
     return relative(live, target)
 
 
-def within_tolerance(err, cfg):
-    """Return whether error (ex, ey, eyaw) is inside cfg's translation and yaw tolerance."""
-    return math.hypot(err[0], err[1]) <= cfg.lin_tol and abs(err[2]) <= cfg.ang_tol
+def within_tolerance(err, cfg, scale=1.0):
+    """Return whether error (ex, ey, eyaw) is inside cfg's tolerance times `scale`."""
+    return (math.hypot(err[0], err[1]) <= cfg.lin_tol * scale
+            and abs(err[2]) <= cfg.ang_tol * scale)
 
 
 def _clamp(cmd, cfg):
@@ -601,6 +605,14 @@ class StepSkill:
                                 self._step_total)
             if now - start >= cfg.zero_sec:
                 samples.append((now, *pose))
+                recent = [p for p in samples if p[0] >= now - cfg.filter_sec]
+                drift = base_error(mean_pose(recent), self._step_target)
+                if not within_tolerance(drift, cfg, cfg.drift_ratio):
+                    # ALMI keeps stepping after a zero command, forward by up to 0.16 m
+                    # after a side-step: correct now rather than wait for it to stop
+                    self.get_logger().info(f'step: drifting during the settle after '
+                                           f'{now - start:.1f} s: {_fmt(drift)}')
+                    return drift
                 if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
                     err = base_error(pose, self._step_target)
                     self.get_logger().info(f'step: settled after {now - start:.1f} s: '

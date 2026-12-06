@@ -94,12 +94,13 @@ from .grasp import EXTENT_PERCENTILE
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
-# m: the gap left between the held object's bottom and the target's top face at
-# release. The arm has no contact sensing and holds its pose within about 1 mm
-# (RELEASE_LIN_TOL is the servo's), and the bottom and top estimates each err by
-# millimetres, so the gap keeps the object off the tower it would press on; a
-# 5 cm cube dropped 1 cm settles flat. Unmeasured in the sim.
-SET_DOWN_GAP_M = 0.01
+# m: the gap aimed for between the held object's bottom and the target's top face
+# at release. The arm has no contact sensing, so the gap keeps the object off the
+# tower it would press on. Aimed at 1 cm, the Blocks sim measured -0.1, -0.1 and
+# -2.9 mm at the gripper's opening (the bottom 0-3 mm into the target, the
+# estimates' error eating the gap; the cubes still stood); 2 cm puts the
+# measured gap near +1 cm, and a 5 cm cube dropped 1 cm settles flat.
+SET_DOWN_GAP_M = 0.02
 # m: the finger contact point above the target's top face when the held object's
 # bottom is unknown. Assumes the object reaches at most 9 cm below the contact
 # point (a 5 cm cube grasped anywhere on it reaches 5 cm), so the fingers and

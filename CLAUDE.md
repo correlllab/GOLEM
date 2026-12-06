@@ -647,7 +647,7 @@ pose as the grasp's approach (a straight take-off, then a straight transit, unpl
 planned only from where that stops short), a straight unplanned world-anchored descent, unplanned world-frame
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
-around the object, `GraspOutcome.bottom_in_hand`) 1 cm above the target's top face,
+around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
 45 deg about the vertical (the object level in each); without that
 bottom, or in the other orientations (top-down, then the hand's current one), the

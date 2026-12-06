@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
+import pytest
 
 from golem_skills.robots import robot_profile, SLAM_FRAME
-from golem_skills.skills.grasp import GraspSkill, held_object_bottom, point_in_hand
+from golem_skills.skills.grasp import (GraspSkill, held_object_bottom, object_height,
+                                       point_in_hand)
 
 # m, pelvis frame: the cube's centre on the table, its edge, the table top
 CUBE = np.array([0.45, -0.15, -0.075])
@@ -113,3 +115,11 @@ def test_an_unknown_bottom_or_hand_records_none():
     hand = Pose(orientation=Quaternion(w=1.0))
     assert GraspSkill._bottom_in_hand(_Node(hand), 'right', (None, None)) is None
     assert GraspSkill._bottom_in_hand(_Node(None), 'right', (np.zeros(3), 'pelvis')) is None
+
+
+def test_the_objects_height_is_its_top_above_its_bottom():
+    """A cube's height is its visible top above the support found under it; None without one."""
+    cloud = _cube_cloud()
+    bottom = held_object_bottom(cloud, np.concatenate([_table(), cloud]))
+    assert object_height(cloud, bottom) == pytest.approx(EDGE, abs=0.003)
+    assert object_height(cloud, None) is None

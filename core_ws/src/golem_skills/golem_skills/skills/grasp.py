@@ -212,6 +212,18 @@ def lift_up(transform_pose, world_frame):
     return v / np.linalg.norm(v)
 
 
+def object_height(obj_cloud, bottom):
+    """
+    Return the object's height (m): its cloud's top above `bottom`, or None without a bottom.
+
+    `bottom`: held_object_bottom's point, in the cloud's z-up frame, or None. The
+    top is the cloud's 95th-percentile z, as place's top-face estimate takes it.
+    """
+    if bottom is None or len(obj_cloud) == 0:
+        return None
+    return float(np.percentile(np.asarray(obj_cloud, dtype=float)[:, 2], 95)) - float(bottom[2])
+
+
 def point_in_hand(point, hand_pose):
     """
     Return `point` in the frame of `hand_pose`, its closing-axis (X) component zeroed.
@@ -383,6 +395,9 @@ class GraspOutcome:
     # the hand moves while the grip holds, and +X is the closing axis on both
     # robots. None when the support under the object was not seen.
     bottom_in_hand: Optional[np.ndarray] = None
+    # m: the held object's height, its top above its bottom (object_height); None
+    # when the support under it was not seen
+    height: Optional[float] = None
 
 
 @dataclass
@@ -513,7 +528,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if arm is None and found.arm is not None:
             arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
-        bottom = self._anchor_point(held_object_bottom(obj_cloud, scene))
+        bottom_p = held_object_bottom(obj_cloud, scene)
+        held_height = object_height(obj_cloud, bottom_p)
+        bottom = self._anchor_point(bottom_p)
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
             arm = self._closest_arm(centroid_p)
@@ -582,7 +599,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             out_pose, out_frame = contact.pose_p, 'pelvis'
         outcome = GraspOutcome(
             arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx],
-            bottom_in_hand=self._bottom_in_hand(arm, bottom))
+            bottom_in_hand=self._bottom_in_hand(arm, bottom), height=held_height)
         self._last_grasp_outcome = outcome
         self.object_memory.hold(obj, arm, self.robot_now())
 

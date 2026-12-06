@@ -327,8 +327,9 @@ The full sequence runs: pre-grasp standoff → contact move (`APPROACH_DIST −`
 `contact_offset` parameter, default 2.5 cm, = 7.5 cm along the approach) → force close at
 `base.GRIP_FORCE_N` → grip check. A contact move that stops before covering a
 quarter of its path drops that candidate and tries the next, and a close that
-leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`) fails the
-goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
+leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`), or closer than
+half the object's width across the jaws as its cloud measures it
+(`GRIP_MIN_WIDTH_FRACTION`), fails the goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
 the grip again: an object lost in the lift fails the goal, and a lift that stops short
 leaves the grasp a success whose message says why.
 

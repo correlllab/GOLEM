@@ -614,10 +614,12 @@ release point. An entry is only a hint where to look, never a grasp target: it
 is refused after 15 min or once the pelvis has moved more than 2.5 m since (the
 world frame drifts about 2 % of the path walked). The detection order of grasp,
 place and `/skill/locate` is: the head camera; then, when the memory has the
-object, a hand camera aimed at it (`look_aim.py`: the point put in the middle of
-the image band the Magpie fingers leave visible, 0.26-0.34 m away, the arm on
-its side first, each pose reach-checked before the move); then the fixed look
-postures. Place looks only with the free hand, and with neither when it cannot
+object, a hand camera aimed at it (`look_aim.py`: of the profile's `look_poses`,
+each reached in the sim, the one that puts the point nearest the middle of the
+image band the Magpie fingers leave visible, the arm on its side first, each
+pose reach-checked before the move); then the fixed look postures (the hand
+straight down 0.22 m ahead of the pelvis, over its own column; the looking hand
+opens first, since closed fingers hide the image). Place looks only with the free hand, and with neither when it cannot
 tell which hand holds. `/skill/locate` (`SkillLocate`: `target_object`; the
 result's `position` in the pelvis frame, `anchored` in the memory's frame and
 the `camera`) runs that order without moving toward the object: from a step

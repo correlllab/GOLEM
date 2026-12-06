@@ -564,7 +564,8 @@ class PlaceSkill:
         why). Run after the release's climb, the hand open over the tower: the hand
         moves straight (unplanned, as far as it gets) to the pose that sees the
         expected top at the image's aim pixel (verify_pose), takes a frame and runs
-        the looks' pipeline on it (hand_look._sight, with its edge refusals). A
+        the looks' pipeline on it (hand_look._sight, with its edge refusals); when
+        that sees nothing, the aimed look (the profile's look poses, planned). A
         sighting replaces the release point in the object memory with a hand-camera
         entry (its top included), which a following place onto it finds fresh. `top_p`,
         `top_w`: the target's top face at detection, pelvis and world frame (None).
@@ -603,9 +604,17 @@ class PlaceSkill:
         if hand_frame is None:
             return None, 'not verified: no hand-camera frame'
         sight, why = self._sight(name, arm, hand_frame, after, gh, ref=expected)
+        if sight is None and self.arm_halt_reason() is None and not gh.is_cancel_requested:
+            # the release orientation kept, the wrist yaw often pins short of the
+            # pose (Blocks sim: 33 mm short, the block on the fingers' edge); the
+            # profile's look poses, each reached in the sim, are tried next
+            self.get_logger().info(f'place: verification from above saw nothing ({why}); '
+                                   'aiming a look pose at the placed object')
+            sight, aimed = self.aimed_look(name, expected, [arm], run, gh)
+            why = why if sight is not None else f'{why}; aimed look: {aimed}'
         if sight is None:
             return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
-        self.remember_seen(name, sight.obj_cloud, f'{arm}_hand')
+        self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene)
         on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height)
         self.get_logger().info(f'place: verification of {name!r} on {target!r}: '
                                f'{"on it" if on else "NOT on it"}: {text}')

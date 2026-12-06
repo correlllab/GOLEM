@@ -477,13 +477,15 @@ def test_a_forward_step_into_the_table_is_refused_before_moving():
 
 
 def test_a_step_to_the_table_is_shortened_and_says_so():
-    """Asking 0.5 m toward a table mapped 0.45 m ahead ends at the clearance, marked shortened."""
+    """Asking 0.5 m toward a table mapped 0.45 m ahead creeps up to the clearance, marked so."""
     node = StubNode()
     node.table_x = 0.45
-    result, _ = _run(node, dx=0.5)
+    result, gh = _run(node, dx=0.5)
     assert result.outcome == R.REACHED, result.message
-    assert result.message.startswith('shortened: forward 0.50 m cut to 0.25 m')
-    assert result.moved_dx == pytest.approx(0.45 - CFG.forward_clearance, abs=CFG.lin_tol)
+    assert result.message.startswith('shortened: forward 0.50 m cut to 0.29 m')
+    assert 'from the obstacle ahead' in result.message and 'approach' in gh.feedback
+    ahead = node.table_x - node.pose[0]
+    assert CFG.stop_distance <= ahead <= CFG.forward_clearance + CFG.creep_band
 
 
 def test_a_lurch_toward_the_table_steps_back_and_blocks():

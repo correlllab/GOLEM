@@ -130,7 +130,7 @@ STEP_PARAMS = {
                           'go through Nav2'),
     'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
                           'through Nav2'),
-    'step_odom_timeout': (0.3, 's of robot time: odom -> base_footprint older than this '
+    'step_odom_timeout': (0.5, 's of robot time: odom -> base_footprint older than this '
                                'stops the move'),
     'step_stall_sec': (4.0, 's of robot time of commanded motion without progress that '
                             'stops the move as stalled'),
@@ -154,6 +154,14 @@ STEP_PARAMS = {
     'step_forward_coast': (
         0.12, 'm a forward pass stops short of its target: ALMI walks on 0.12-0.15 m after a '
               'forward pass at 0.15 m/s stops (measured in the sim on ground truth)'),
+    'step_approach_far': (
+        0.30, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
+              'this distance from it, then creeps on in pulses (guess)'),
+    'step_creep_band': (0.03, 'm past the asked distance from the obstacle at which the creep '
+                              'stops'),
+    'step_creep_pulse': (0.5, 's of robot time of each creep pulse at the slowest forward '
+                              'command (guess)'),
+    'step_creep_max': (6, 'creep pulses before the approach ends STALLED'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -194,7 +202,7 @@ STEP_PARAMS = {
               'skill drives, it steps back and the goal ends BLOCKED (in the sim the pelvis '
               '0.08 m from a 0.75 m table edge is clear of it, at the edge the thighs touch)'),
     'step_forward_clearance': (
-        0.20, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
+        0.16, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
               'it ends there, so asking for more than the room is how a caller walks up to a '
               'table (in the sim the H1-2 reaches the Blocks with its pelvis 0.20-0.25 m '
               'from the edge, stands clear 0.08 m from it, and its thighs touch at the edge)'),
@@ -236,6 +244,10 @@ class StepConfig:
     stop_lead: float
     yaw_springback: float
     forward_coast: float
+    approach_far: float
+    creep_band: float
+    creep_pulse: float
+    creep_max: int
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -771,6 +783,53 @@ class StepSkill:
         raise _StepEnd(R.BLOCKED, f'stopped: an obstacle came {cfg.stop_distance:.2f} m or '
                                   'nearer ahead of the pelvis; stepped back')
 
+    def _step_still_ahead(self, run, cfg):
+        """Publish zeros until the base is still; return the map's mean room ahead then (m)."""
+        start = self.robot_now()
+        samples, ahead = [], []
+        while True:
+            self._step_check(run, cfg)
+            self._step_guard(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            now = self.robot_now()
+            samples.append((now, *self._step_odom(cfg)))
+            room = self._step_map_room(cfg)['+x']
+            if room is None:
+                raise _StepEnd(R.HALTED, 'the obstacle ahead left the map during the approach')
+            ahead.append((now, room))
+            if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
+                recent = [a for t, a in ahead if t >= now - cfg.filter_sec]
+                return sum(recent) / len(recent)
+            if now - start > STILL_MAX_WAIT_SEC:
+                raise _StepEnd(R.STALLED, 'the base did not come to rest during the approach')
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_creep(self, run, cfg, approach):
+        """
+        Walk forward in pulses until the map's room ahead is within creep_band of `approach`.
+
+        Return the room ahead (m) at the end. Each pulse commands the slowest forward walk
+        for creep_pulse s, then waits for the base to be still: the legs walk on after a
+        stop, so the distance is measured only at rest.
+        """
+        for pulse in range(cfg.creep_max + 1):
+            self._step_feedback(run, 'approach', self._step_err(cfg), self._step_total)
+            ahead = self._step_still_ahead(run, cfg)
+            self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead '
+                                   f'(asked {approach:.2f} m) after {pulse} pulses')
+            if ahead <= approach + cfg.creep_band:
+                return ahead
+            if pulse == cfg.creep_max:
+                break
+            end = self.robot_now() + cfg.creep_pulse
+            while self.robot_now() < end:
+                self._step_check(run, cfg)
+                self._step_guard(run, cfg)
+                self._step_publish((cfg.min_cmd[0], 0.0, 0.0))
+                self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+        raise _StepEnd(R.STALLED, f'the approach stopped {ahead:.2f} m from the obstacle ahead '
+                                  f'after {cfg.creep_max} pulses (asked {approach:.2f} m)')
+
     def _step_feedback(self, run, phase, err, total):
         """Publish feedback `phase` with the remaining error `err` and progress against `total`."""
         fb = run.feedback
@@ -975,6 +1034,19 @@ class StepSkill:
                 self.get_logger().info(f'step: {self._step_cut}')
                 through_nav = math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang
 
+            # A forward move that ends near a mapped obstacle walks in two stages: to
+            # step_approach_far from it, then creeps in pulses measured on the map
+            approach = None
+            if dx > 0.0 and room['+x'] is not None and self._step_map_trusted(cfg):
+                final = room['+x'] - dx
+                if final < cfg.approach_far:
+                    approach = max(final, cfg.forward_clearance)
+                    dx = max(0.0, room['+x'] - cfg.approach_far)
+                    self._step_target = compose(self._step_start, dx, dy, dyaw)
+                    self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
+                    self.get_logger().info(f'step: approach to {approach:.2f} m from the '
+                                           f'obstacle {room["+x"]:.2f} m ahead: first {dx:.2f} m')
+
             self._step_wait_quiet(run, cfg)
             if through_nav:
                 self._step_navigate(run, cfg, dx, dy, dyaw)
@@ -986,19 +1058,24 @@ class StepSkill:
                                              f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
-            while True:
+            residual = self._step_err(cfg)
+            while not within_tolerance(residual, cfg):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
                 action = settle_action(within_tolerance(residual, cfg), corrections,
                                        cfg.max_corrections)
                 if action == 'done':
-                    return self._step_finish(run, R.REACHED, 'reached: residual '
-                                             + _fmt(residual))
+                    break
                 if action == 'give_up':
                     raise _StepEnd(R.STALLED, 'settled outside tolerance after the corrections: '
                                               'residual ' + _fmt(residual))
                 corrections += 1
                 phase = 'correct'
+            if approach is None:
+                return self._step_finish(run, R.REACHED, 'reached: residual ' + _fmt(residual))
+            ahead = self._step_creep(run, cfg, approach)
+            return self._step_finish(run, R.REACHED, f'reached {ahead:.2f} m from the obstacle '
+                                                     f'ahead (map; asked {approach:.2f} m)')
         except _StepEnd as end:
             return self._step_finish(run, end.outcome, end.message)
         finally:

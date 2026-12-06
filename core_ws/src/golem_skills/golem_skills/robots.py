@@ -108,19 +108,20 @@ H12 = RobotProfile(
     hand_cameras=True,
     hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},
     # The staging postures' orientation (approach 10 deg forward of straight
-    # down) turned 15 deg about the approach, away from the wrist yaw's limit
-    # (at the staging orientation the planned move ends pinned at it, up to
-    # 25 mm short), 5 cm back and 4.5 cm higher. The finger links hide the half
-    # of the hand image toward the robot, so the hand sits behind the row
-    # nearest the robot to see it; further back the IK does not reach. Measured
-    # in the RoboCasa Blocks task (5 cm cubes in rows 0.27 and 0.37 m ahead of
-    # the pelvis, columns at y = +/-0.20 and 0, the table top 0.215 m below the
-    # pelvis): each hand camera sees its own column's far cube and the middle
-    # column's far cube whole, and the near cubes only from about 0.25 m ahead
-    # of the pelvis, at the image's occluded edge. Unmeasured on the real H1-2.
+    # down), 5 cm back and 4.5 cm higher, so the grasp's staging move from it is
+    # short. The finger links hide the half of the hand image toward the robot,
+    # so the hand sits behind the row nearest the robot to see it; further back
+    # the IK does not reach, and the planned move often ends with the wrist yaw
+    # pinned at its limit up to 25 mm short (hand_look then looks from there).
+    # Measured in the RoboCasa Blocks task (5 cm cubes in rows 0.27 and 0.37 m
+    # ahead of the pelvis, columns at y = +/-0.20 and 0, the table top 0.215 m
+    # below the pelvis): each hand camera sees its own column's far cube and the
+    # middle column's far cube whole, and a near cube only when it stands at
+    # least about 0.25 m ahead of the pelvis, at the image's occluded edge.
+    # Unmeasured on the real H1-2.
     look_postures={
-        'left': (0.2500, 0.2000, 0.1000, 0.0983, 0.6370, -0.0871, 0.7596),
-        'right': (0.2500, -0.2000, 0.1000, -0.0983, 0.6370, 0.0871, 0.7596),
+        'left': (0.2500, 0.2000, 0.1000, -0.0017, 0.6429, -0.0032, 0.7660),
+        'right': (0.2500, -0.2000, 0.1000, 0.0017, 0.6429, 0.0032, 0.7660),
     },
 )
 

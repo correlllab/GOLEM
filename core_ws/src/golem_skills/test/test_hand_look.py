@@ -116,6 +116,8 @@ class _Node(HandLook):
         self.robot = H12
         self.sees = sees
         self.moves = []
+        self.short = False
+        self.halt = None
         self._log = _Logger()
         self.servo_box_source = SimpleNamespace(boxes=self._boxes)
 
@@ -132,9 +134,13 @@ class _Node(HandLook):
         return 0.0
 
     def goto_posture(self, name, posture, outer_gh=None):
-        """Record the posture and reach it."""
+        """Record the posture; reach it unless the stand-in says the move stops short."""
         self.moves.append((name, posture))
-        return True
+        return not self.short
+
+    def arm_halt_reason(self):
+        """Return the stand-in's halt, or None."""
+        return self.halt
 
     def hand_frame(self, arm, after=None, stamp=None):
         """Return a frame of `arm`'s camera."""
@@ -193,3 +199,14 @@ def test_a_robot_without_hand_cameras_does_not_move():
     node = _Node({'left': True, 'right': True})
     sight, why = node.hand_look('red block', [], RUN, GH)
     assert sight is None and 'no hand camera' in why and not node.moves
+
+
+def test_a_look_posture_missed_still_looks_but_a_halt_does_not():
+    """A move that stops short still looks from where the hand is; a halted arm does not look."""
+    node = _Node({'left': True, 'right': False})
+    node.short = True
+    sight, why = node.hand_look('red block', ['left'], RUN, GH)
+    assert why is None and sight.arm == 'left'
+    node.halt = 'heartbeat lost'
+    sight, why = node.hand_look('red block', ['left'], RUN, GH)
+    assert sight is None and 'heartbeat lost' in why

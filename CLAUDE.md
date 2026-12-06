@@ -612,8 +612,9 @@ run on it (the head camera does not see the RoboCasa counter tops), nor has
 
 `/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) sets down what a
 hand holds on a named target, without grasping first: arms to `prep`, the target
-found in the head camera (Gemini box, SAM mask), a planned carry to 8 cm above the
-release pose, a straight unplanned world-anchored descent, unplanned world-frame
+found in the head camera (Gemini box, SAM mask), a carry to 8 cm above the release
+pose as the grasp's approach (a straight take-off, then a straight transit, unplanned;
+planned only from where that stops short), a straight unplanned world-anchored descent, unplanned world-frame
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 1 cm above the target's top face,

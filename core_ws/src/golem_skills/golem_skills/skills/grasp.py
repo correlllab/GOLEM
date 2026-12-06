@@ -981,7 +981,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         A ladder of LIFT_STEP rungs (the LIFT_* constants), each an absolute
         offset from outcome.pose, in self.world_frame when the grasp had a
-        world TF (+Z is then gravity up), else in the pelvis frame.
+        world TF, else in the pelvis frame; up is the pelvis's +Z in that
+        frame (lift_up), since the world frame's +Z may point anywhere.
         """
         arm = outcome.arm
         # The rungs are computed for the GraspGenX frame the grasp pose is in,

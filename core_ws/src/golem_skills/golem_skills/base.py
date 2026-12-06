@@ -574,6 +574,10 @@ class SkillsBase(Node):
         # where each named object was last seen (target_memory.py): a hint for
         # aiming a hand camera, written by grasp, place and locate
         self.object_memory = ObjectMemory()
+        self.declare_parameter('memory_refresh', True, ParameterDescriptor(
+            description=('true: every hand-camera look frame also refreshes the object '
+                         'memory for the other objects it knows (hand_look.py, one box '
+                         'query and one mask each); read per look')))
         self.servo_box_source = make_box_source(
             box_source, self, detection_topics, self._cb_group)
 

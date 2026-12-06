@@ -3,7 +3,8 @@
 import pytest
 
 from golem_skills.target_memory import (
-    MEMORY_MAX_AGE_SEC, MEMORY_MAX_MOVED_M, ObjectMemory, memory_key)
+    FRESH_MAX_AGE_SEC, FRESH_MAX_MOVED_M, MEMORY_MAX_AGE_SEC, MEMORY_MAX_MOVED_M, ObjectMemory,
+    memory_key)
 
 
 def test_names_are_matched_case_and_space_insensitively():
@@ -51,3 +52,30 @@ def test_an_unknown_source_is_refused():
     """Only the listed sources write the memory."""
     with pytest.raises(ValueError):
         ObjectMemory().remember('a', (0, 0, 0), 'x', 0.0, 'lidar')
+
+
+def test_a_recent_hand_camera_entry_is_fresh_and_others_are_not():
+    """Freshness needs a hand camera's top, a short age, a still base and no hold."""
+    m = ObjectMemory()
+    m.remember('cube', (0.3, 0, -0.2), 'camera_init', 10.0, 'left_hand', pelvis=(0, 0, 0),
+               top=(0.3, 0, -0.17))
+    assert m.fresh('cube', 20.0, (0.05, 0, 0))[0].top == (0.3, 0.0, -0.17)
+    assert 'ago' in m.fresh('cube', 10.0 + FRESH_MAX_AGE_SEC + 1, (0, 0, 0))[1]
+    assert 'moved' in m.fresh('cube', 20.0, (FRESH_MAX_MOVED_M + 0.01, 0, 0))[1]
+    assert 'unknown' in m.fresh('cube', 20.0, None)[1]
+    m.remember('ball', (0.3, 0, -0.2), 'camera_init', 10.0, 'head', pelvis=(0, 0, 0),
+               top=(0.3, 0, -0.17))
+    assert 'not a hand camera' in m.fresh('ball', 20.0, (0, 0, 0))[1]
+    m.hold('cube', 'left', 21.0)
+    assert 'held' in m.fresh('cube', 22.0, (0, 0, 0))[1]
+    m.release('left', (0.4, 0, -0.1), 'camera_init', 23.0, (0, 0, 0))
+    assert 'not a hand camera' in m.fresh('cube', 24.0, (0, 0, 0))[1]
+
+
+def test_noted_and_remembered_names_are_known_once():
+    """A goal's target is noted before it is found; names() lists each name once."""
+    m = ObjectMemory()
+    m.note('Red Block')
+    m.remember('red block', (0, 0, 0), 'x', 0.0, 'head')
+    m.note('cube')
+    assert m.names() == ['Red Block', 'cube']

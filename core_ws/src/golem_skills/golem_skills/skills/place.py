@@ -56,6 +56,7 @@ TF the detect-time pelvis point is used, with one direct move and no drift fixes
 """
 
 import copy
+from dataclasses import replace
 import math
 from types import SimpleNamespace
 
@@ -372,13 +373,18 @@ class PlaceSkill:
         # re-aimed, which would swing the held object
         found, err = self.find_target(
             place, run, gh, self._free_arms(requested),
-            lambda: self.detect_object_cloud(place, run, gh))
+            lambda: self.detect_object_cloud(place, run, gh), fresh_ok=True)
         if err:
             return run.abort(f'place target: {err}')
-        cloud = found.obj_cloud
-        seen_by = 'head camera' if found.arm is None else f'{found.arm} hand camera'
-        # (x, y, z_top), pelvis frame
-        top_p = top_face_centre(cloud)
+        seen_by = {'head': 'head camera', 'memory': 'fresh memory'}.get(
+            found.camera, f'{found.arm} hand camera')
+        # (x, y, z_top), pelvis frame: from the cloud, or the fresh entry's top
+        if found.obj_cloud is not None:
+            top_p = top_face_centre(found.obj_cloud)
+        else:
+            top_p = self.memory_point_in_pelvis(replace(found.entry, point=found.entry.top))
+            if top_p is None:
+                return run.abort(f'place target: TF {found.entry.frame} -> pelvis unavailable')
         top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
         self.publish_tf(approach_target_tf(
             self.world_frame if top_w is not None else 'pelvis',

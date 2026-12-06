@@ -218,7 +218,11 @@ ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
   "{target_object: 'red block', arm: 'left', top_down: true}" --feedback
 ```
 
-The result has `position` (pelvis frame), `anchored` (`camera_init`) and `camera`
+At the table, with both hands free and open, `arm: ''` sweeps both hands' look postures
+when the head does not see the object, and `arm: 'left'` looks with that hand only; every
+hand frame also refreshes the other objects the node already knows, so locating each
+block once fills the memory, and a place right after a grasp can take its target from
+it. The result has `position` (pelvis frame), `anchored` (`camera_init`) and `camera`
 (`head`, `left_hand` or `right_hand`). The memory lives in the skills node: restarting
 it empties it.
 

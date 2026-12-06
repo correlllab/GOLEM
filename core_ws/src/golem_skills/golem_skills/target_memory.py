@@ -9,13 +9,17 @@ detection, a grasp marks the object held by its arm, and a place moves it to whe
 hand released it. A hold the gripper no longer reads (it closed on nothing or opened)
 is let go by the reader (hand_look.find_target).
 
-The trust policy (hint): an entry is a hint for WHERE TO LOOK, never a grasp or release
-target; the skills always detect again before they move toward an object. It is refused
+Two trust rules. hint(): an entry may aim a hand camera (the aimed look). It is refused
 when the object is held (the caller says so instead of searching the table), when it is
 older than MEMORY_MAX_AGE_SEC (the scene may have changed), and when the pelvis has
 moved more than MEMORY_MAX_MOVED_M in the world frame since it was written: the world
 frame drifts about 2 % of the path walked, and the straight distance is a lower bound on
 that path, so past it the drift can exceed the aimed look's margin (AIM_MARGIN_M).
+fresh(): an entry may stand in for a detection, as /skill/place's target (its `top`):
+seen by a hand camera (a close, top-down view of the top face), at most FRESH_MAX_AGE_SEC
+ago, with the pelvis within FRESH_MAX_MOVED_M of where it was then, and not moved since
+(not held, not placed). An entry of an object something was placed on keeps the object's
+own top, not the stack's.
 
 This module imports no ROS package.
 """
@@ -37,8 +41,17 @@ AIM_MARGIN_M = 0.05
 # m the pelvis may have moved in the world frame since an entry was written: 2 % drift
 # of the path walked stays under AIM_MARGIN_M up to 2.5 m
 MEMORY_MAX_MOVED_M = 2.5
+# s of robot time a hand-camera entry may stand in for a detection: a grasp, its lift
+# and the carry toward the target take 60-120 s in the Blocks sim
+FRESH_MAX_AGE_SEC = 180.0
+# m the pelvis may have moved in the world frame since a fresh entry was written: the
+# 2 % drift of 0.15 m is 3 mm, below what the place's descent corrects (5 mm); a step
+# of the base walks further and makes the entry a hint only
+FRESH_MAX_MOVED_M = 0.15
 # what may write an entry
 SOURCES = ('head', 'left_hand', 'right_hand', 'placed', 'grasped')
+# the sources whose entries fresh() accepts
+FRESH_SOURCES = ('left_hand', 'right_hand')
 
 
 def memory_key(name):
@@ -63,6 +76,8 @@ class Entry:
     pelvis: Optional[tuple] = None
     # the arm holding the object, or None
     held_by: Optional[str] = None
+    # (x, y, z) m in `frame`: the centre of its top face, or None
+    top: Optional[tuple] = None
 
 
 class ObjectMemory:
@@ -72,16 +87,30 @@ class ObjectMemory:
         """Start empty."""
         self._lock = threading.Lock()
         self._entries = {}
+        # key -> the name as first given, for every object remembered or noted
+        self._names = {}
 
-    def remember(self, name, point, frame, stamp, source, pelvis=None):
+    def remember(self, name, point, frame, stamp, source, pelvis=None, top=None):
         """Store where `name` was seen (`source`: one of SOURCES); it is no longer held."""
         if source not in SOURCES:
             raise ValueError(f'unknown memory source {source!r}')
         entry = Entry(name, tuple(float(v) for v in point), frame, float(stamp), source,
-                      None if pelvis is None else tuple(float(v) for v in pelvis))
+                      None if pelvis is None else tuple(float(v) for v in pelvis), None,
+                      None if top is None else tuple(float(v) for v in top))
         with self._lock:
             self._entries[memory_key(name)] = entry
+            self._names.setdefault(memory_key(name), name)
         return entry
+
+    def note(self, name):
+        """Add `name` to the names a look refreshes (names(), a goal's target), if new."""
+        with self._lock:
+            self._names.setdefault(memory_key(name), name)
+
+    def names(self):
+        """Return every object name the memory knows (remembered or noted), oldest first."""
+        with self._lock:
+            return list(self._names.values())
 
     def hold(self, name, arm, stamp):
         """Mark `name` held by `arm`; any other object that arm held is released in place."""
@@ -150,4 +179,29 @@ class ObjectMemory:
             if moved > MEMORY_MAX_MOVED_M:
                 return None, (f'the robot has moved {moved:.1f} m since {name!r} was seen, '
                               f'more than {MEMORY_MAX_MOVED_M:.1f} m')
+        return e, None
+
+    def fresh(self, name, now, pelvis):
+        """
+        Return (Entry, None) when `name`'s entry may stand in for a detection, else (None, why).
+
+        `now`: s of robot time; `pelvis`: the pelvis's (x, y, z) in the entry's frame now,
+        or None (then nothing is fresh). See the module docstring for the rule.
+        """
+        e = self.recall(name)
+        if e is None:
+            return None, f'{name!r} is not in memory'
+        if e.held_by is not None:
+            return None, f'{name!r} is held in the {e.held_by} hand'
+        if e.source not in FRESH_SOURCES or e.top is None:
+            return None, f'{name!r} was last seen by the {e.source}, not a hand camera'
+        age = now - e.stamp
+        if age > FRESH_MAX_AGE_SEC:
+            return None, f'{name!r} was seen {age:.0f} s ago, more than {FRESH_MAX_AGE_SEC:.0f} s'
+        if pelvis is None or e.pelvis is None:
+            return None, 'the pelvis position is unknown'
+        moved = float(np.linalg.norm(np.subtract(pelvis, e.pelvis)))
+        if moved > FRESH_MAX_MOVED_M:
+            return None, (f'the pelvis has moved {moved:.2f} m since {name!r} was seen, '
+                          f'more than {FRESH_MAX_MOVED_M:.2f} m')
         return e, None

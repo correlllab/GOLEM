@@ -123,6 +123,16 @@ class _Node(HandLook):
         self.halt = None
         self._log = _Logger()
         self.servo_box_source = SimpleNamespace(boxes=self._boxes)
+        self.object_memory = ObjectMemory()
+        self.world_frame = 'camera_init'
+        self.refresh = True
+        # name -> the box every camera shows it in (beyond the target)
+        self.others = {}
+
+    def get_parameter(self, name):
+        """Return the stand-in's memory_refresh."""
+        assert name == 'memory_refresh'
+        return SimpleNamespace(value=self.refresh)
 
     def get_logger(self):
         """Return the line collector."""
@@ -155,7 +165,9 @@ class _Node(HandLook):
         return _frame()
 
     def _boxes(self, arm, obj, image, info, after, gh):
-        """Box the object in the camera that sees it."""
+        """Box the target in the camera that sees it, and every other object anywhere."""
+        if obj in self.others:
+            return [BoxReading(self.others[obj], (5, 0))]
         return [BoxReading([30.0, 20.0, 50.0, 40.0], (5, 0))] if self.sees[arm] else []
 
     def segment(self, text='', positive_boxes=None, image=None, outer_gh=None):
@@ -306,3 +318,41 @@ def test_locate_is_served():
     """/skill/locate is in the table of actions SkillsNode serves, on SkillLocate."""
     action, name = SKILL_ACTIONS['locate']
     assert name == '/skill/locate' and action.__name__ == 'SkillLocate'
+
+
+def test_a_look_frame_refreshes_the_other_known_objects_whole_in_it():
+    """Known objects the frame shows whole are remembered; one cut by the edge is not."""
+    node = _Node({'left': True, 'right': False})
+    node.object_memory.note('green block')
+    node.object_memory.note('blue block')
+    node.others = {'green block': [10.0, 10.0, 20.0, 20.0], 'blue block': [0.0, 30.0, 10.0, 40.0]}
+    sight, why = node.hand_look('red block', ['left'], RUN, GH)
+    assert why is None
+    assert node.object_memory.recall('green block').source == 'left_hand'
+    assert node.object_memory.recall('blue block') is None
+    assert node.object_memory.recall('red block') is None  # find_target writes the target
+    node.refresh = False
+    node.object_memory = ObjectMemory()
+    node.object_memory.note('green block')
+    node.hand_look('red block', ['left'], RUN, GH)
+    assert node.object_memory.recall('green block') is None
+
+
+def test_a_target_cut_by_the_image_edge_is_no_sighting():
+    """A box touching the image's edge is refused: the top face may be outside it."""
+    node = _Node({'left': True, 'right': False})
+    node.others = {'red block': [40.0, 30.0, 60.0, H - 1.0]}
+    sight, why = node.hand_look('red block', ['left'], RUN, GH)
+    assert sight is None and 'cut by the image edge' in why
+
+
+def test_a_fresh_entry_stands_in_for_a_place_detection_and_a_hint_does_not():
+    """With fresh_ok a fresh hand-camera entry is the target; without it the looks run."""
+    f = _Finder(False, False, False)
+    f.object_memory.remember('cube', (0.3, 0.0, -0.2), 'camera_init', 0.0, 'left_hand',
+                             pelvis=(0.0, 0.0, 0.0), top=(0.3, 0.0, -0.17))
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head, fresh_ok=True)
+    assert why is None and found.camera == 'memory' and found.obj_cloud is None
+    assert found.entry.top == (0.3, 0.0, -0.17)
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found is None and [c[0] for c in f.calls] == ['h', 'h', 'aimed', 'fixed']

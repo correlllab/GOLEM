@@ -134,6 +134,77 @@ OPEN_GRIP_MIN_MM = 90.0
 GRIP_STATE_WAIT_SEC = 1.0
 
 
+# ---- held-object geometry (held_object_bottom) -----------------------------
+# What /skill/place needs to set the object down: the point on its bottom face
+# under its centre. The bottom is the support the object stood on (the table,
+# or the top of the block under it), measured in the scene cloud on a ring
+# around the object's footprint: the head camera sees a cube's top and part of
+# its front face, so the object cloud's own lowest points may stop above the
+# support, while the support around the object is in view.
+# m: the ring's inner and outer distance from the object cloud's footprint
+# (its robust horizontal extents): outside the mask's bleed onto the support,
+# inside the gap to a neighbouring block. Unmeasured in the sim.
+SUPPORT_RING_IN_M = 0.01
+SUPPORT_RING_OUT_M = 0.04
+# m: the support may lie at most this far below the object cloud's lowest
+# point (the part of the object's lower front face the camera may miss); a
+# surface further down is not what the object stands on (a block on a block of
+# its own footprint hides the support under it), and the bottom is then unknown.
+# Unmeasured in the sim.
+SUPPORT_MAX_UNSEEN_M = 0.03
+# m above the object cloud's lowest point still counted as support: the mask's
+# edge reaches a few mm into the support
+SUPPORT_ABOVE_LOW_M = 0.01
+# scene points the ring needs at the support's height, fewer is no support seen
+SUPPORT_MIN_POINTS = 20
+# percentile cut at each end of the object cloud's extents, against depth speckle
+EXTENT_PERCENTILE = 2.0
+
+
+def held_object_bottom(obj_cloud, scene):
+    """
+    Return the point on the object's bottom face under its centre (x, y, z), or None.
+
+    `obj_cloud`, `scene`: (N, 3) clouds in one z-up frame (pelvis), m. The
+    centre is the midpoint of the object cloud's robust horizontal extents (a
+    cube's visible top and front faces span its whole footprint, where their
+    mean leans toward the camera); the bottom is the median height of the
+    scene points on a ring around that footprint, within SUPPORT_MAX_UNSEEN_M
+    below and SUPPORT_ABOVE_LOW_M above the object cloud's lowest point. None
+    when the ring holds fewer than SUPPORT_MIN_POINTS such points.
+    """
+    obj = np.asarray(obj_cloud, dtype=float)
+    if scene is None or len(obj) == 0 or len(scene) == 0:
+        return None
+    lo = np.percentile(obj, EXTENT_PERCENTILE, axis=0)
+    hi = np.percentile(obj, 100.0 - EXTENT_PERCENTILE, axis=0)
+    s = np.asarray(scene, dtype=float)
+    dx = np.maximum(np.maximum(lo[0] - s[:, 0], s[:, 0] - hi[0]), 0.0)
+    dy = np.maximum(np.maximum(lo[1] - s[:, 1], s[:, 1] - hi[1]), 0.0)
+    d = np.hypot(dx, dy)
+    band = ((d > SUPPORT_RING_IN_M) & (d < SUPPORT_RING_OUT_M)
+            & (s[:, 2] >= lo[2] - SUPPORT_MAX_UNSEEN_M)
+            & (s[:, 2] <= lo[2] + SUPPORT_ABOVE_LOW_M))
+    if int(band.sum()) < SUPPORT_MIN_POINTS:
+        return None
+    return np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]),
+                     float(np.median(s[band, 2]))])
+
+
+def point_in_hand(point, hand_pose):
+    """
+    Return `point` in the frame of `hand_pose`, its closing-axis (X) component zeroed.
+
+    `point` (x, y, z) and the GraspGenX-convention Pose `hand_pose` share a
+    frame. The jaws centre what they close on along +X, so the held object's
+    offset along it is zero whatever the estimate said.
+    """
+    T = pose_to_matrix(hand_pose)
+    v = T[:3, :3].T @ (np.asarray(point, dtype=float) - T[:3, 3])
+    v[0] = 0.0
+    return v
+
+
 # ---- reach budgets ----------------------------------------------------------
 # servo_frame_to_world budgets, shared with pick_place: a long first IK move and
 # many world-frame refinement passes; the iteration-0 unreachable check still
@@ -285,6 +356,12 @@ class GraspOutcome:
     # why the lift after the grasp did not finish, or None: the hand is
     # LIFT_HEIGHT above `pose`
     lift_error: Optional[str] = None
+    # m: the point on the held object's bottom face under its centre, in the
+    # GraspGenX frame as measured at the close (held_object_bottom,
+    # point_in_hand); X is 0. Body-fixed to the hand, so it stays valid however
+    # the hand moves while the grip holds, and +X is the closing axis on both
+    # robots. None when the support under the object was not seen.
+    bottom_in_hand: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -394,6 +471,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         if err:
             return fail(err)
         centroid_p = obj_cloud.mean(axis=0)
+        bottom = self._anchor_point(held_object_bottom(obj_cloud, scene))
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
             arm = self._closest_arm(centroid_p)
@@ -455,7 +533,8 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         else:
             out_pose, out_frame = contact.pose_p, 'pelvis'
         outcome = GraspOutcome(
-            arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx])
+            arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx],
+            bottom_in_hand=self._bottom_in_hand(arm, bottom))
         self._last_grasp_outcome = outcome
 
         # Lift the object clear of what it stood on, then check it came along.
@@ -476,6 +555,45 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
             f'grasped {obj!r} with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted})')
+
+    def _anchor_point(self, point_p):
+        """
+        Return (`point_p` anchored, its frame): in self.world_frame when TF has it, else pelvis.
+
+        `point_p`: (x, y, z) in the pelvis frame, or None (then (None, None)).
+        """
+        if point_p is None:
+            self.get_logger().warn(
+                'grasp: no support seen around the object; its bottom is unknown to /skill/place')
+            return None, None
+        w = self._transform_pose(pose_at(point_p), 'pelvis', self.world_frame)
+        if w is None:
+            return np.asarray(point_p, dtype=float), 'pelvis'
+        return pose_xyz(w), self.world_frame
+
+    def _bottom_in_hand(self, arm, bottom):
+        """
+        Return the object's bottom point in `arm`'s GraspGenX frame as measured now, or None.
+
+        `bottom`: (point, frame) from _anchor_point. Measured after the close,
+        so the offset is to where the hand holds the object.
+        """
+        point, frame = bottom
+        if point is None:
+            return None
+        hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
+        if hand is not None and frame != 'pelvis':
+            hand = self._transform_pose(hand, 'pelvis', frame)
+        if hand is None:
+            self.get_logger().warn(
+                f'grasp: no pose of {self.robot.grasp_frames[arm]}; the held object\'s '
+                'bottom is unknown to /skill/place')
+            return None
+        v = point_in_hand(point, hand)
+        self.get_logger().info(
+            f'grasp: held object bottom at ({v[0]:.3f}, {v[1]:.3f}, {v[2]:.3f}) m in '
+            f'{self.robot.grasp_frames[arm]}')
+        return v
 
     def _grip_check(self, arm, closed_at):
         """

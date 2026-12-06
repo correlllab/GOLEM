@@ -54,6 +54,13 @@ def test_the_bottom_is_the_table_under_the_cubes_centre():
     assert cloud.mean(axis=0)[0] < CUBE[0] - 0.005
 
 
+def test_a_cube_seen_only_from_above_has_the_table_for_its_bottom():
+    """A hand camera's cloud of the top face alone still finds the table under it."""
+    cloud = _cube_cloud(seen_front=0.0)
+    bottom = held_object_bottom(cloud, np.concatenate([_table(), cloud]))
+    np.testing.assert_allclose(bottom, [CUBE[0], CUBE[1], TABLE_Z], atol=0.003)
+
+
 def test_a_support_far_below_the_seen_cube_is_not_its_bottom():
     """A cube on a block of its own footprint: the table seen around it is too low, so None."""
     cloud = _cube_cloud()

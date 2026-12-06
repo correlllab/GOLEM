@@ -151,11 +151,13 @@ GRIP_STATE_WAIT_SEC = 1.0
 SUPPORT_RING_IN_M = 0.01
 SUPPORT_RING_OUT_M = 0.04
 # m: the support may lie at most this far below the object cloud's lowest
-# point (the part of the object's lower front face the camera may miss); a
-# surface further down is not what the object stands on (a block on a block of
-# its own footprint hides the support under it), and the bottom is then unknown.
-# Unmeasured in the sim.
-SUPPORT_MAX_UNSEEN_M = 0.03
+# point: a hand camera looking down sees a 5 cm cube's top face and at most
+# slivers of its sides, so the whole cube may be unseen below its top. A surface
+# further down is not what the object stands on (a block on a block of its own
+# footprint hides the support under it), and the bottom is then unknown. Too
+# large a value takes a lower surface for the support, and place then releases
+# higher: the object drops, it is not pressed. Unmeasured in the sim.
+SUPPORT_MAX_UNSEEN_M = 0.06
 # m above the object cloud's lowest point still counted as support: the mask's
 # edge reaches a few mm into the support
 SUPPORT_ABOVE_LOW_M = 0.01

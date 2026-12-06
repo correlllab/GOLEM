@@ -50,6 +50,8 @@ from ..reach_model import support_edges
 from ..robots import ARMS
 
 
+# m: the lever arm a yaw error counts as when it is weighed with a translation
+YAW_LEVER_M = 0.3
 # frames: level_odom's smooth odometry frame, its floor-projected pelvis, the SLAM map
 ODOM_FRAME = 'odom'
 BASE_FRAME = 'base_footprint'
@@ -116,6 +118,10 @@ STEP_PARAMS = {
     'step_stall_ang': (0.02, 'rad: the least gain on the yaw error that counts as progress'),
     'step_filter_sec': (0.6, 's of robot time of odometry averaged for the stop decision: '
                              'the pelvis sways several cm and rad with each step'),
+    'step_stop_lead': (
+        0.3, 's: the motion stops when the base, moving on at its current velocity for '
+             'this long beyond the averaging lag, would be inside tolerance: the leg policy '
+             'coasts on after a zero command'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -164,6 +170,7 @@ class StepConfig:
     stall_lin: float
     stall_ang: float
     filter_sec: float
+    stop_lead: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -261,6 +268,41 @@ def mean_pose(samples):
     ys = [p[2] for p in samples]
     yaw = math.atan2(sum(math.sin(p[3]) for p in samples), sum(math.cos(p[3]) for p in samples))
     return (sum(xs) / len(xs), sum(ys) / len(ys), yaw)
+
+
+def predicted_pose(samples, lead):
+    """
+    Return where the base will be `lead` s after the middle of `samples` ((t, x, y, yaw)).
+
+    The mean pose moved on by the samples' least-squares velocity; the mean alone, with
+    fewer than two samples or no time between them.
+    """
+    x, y, yaw = mean_pose(samples)
+    ts = [p[0] for p in samples]
+    t_mean = sum(ts) / len(ts)
+    var = sum((t - t_mean) ** 2 for t in ts)
+    if len(samples) < 2 or var <= 0.0:
+        return (x, y, yaw)
+
+    def slope(values):
+        """Return the least-squares rate of `values` over the sample times."""
+        v_mean = sum(values) / len(values)
+        return sum((t - t_mean) * (v - v_mean) for t, v in zip(ts, values)) / var
+    yaws = np.unwrap([p[3] for p in samples])
+    return (x + slope([p[1] for p in samples]) * lead,
+            y + slope([p[2] for p in samples]) * lead,
+            wrap_angle(yaw + slope(list(yaws)) * lead))
+
+
+def passes_target(err, ahead):
+    """
+    Return whether the predicted error `ahead` lies past the target from the error `err`.
+
+    Both (ex, ey, eyaw), live base frame; yaw weighs as the arc of a 0.3 m lever. The
+    motion stops then: driving on only adds to the overshoot.
+    """
+    w = (1.0, 1.0, YAW_LEVER_M)
+    return sum(a * e * k * k for a, e, k in zip(ahead, err, w)) < 0.0
 
 
 def settle_action(residual_ok, corrections_used, max_corrections):
@@ -529,7 +571,7 @@ class StepSkill:
         fb.phase = phase
         fb.remaining_distance = float(math.hypot(err[0], err[1]))
         fb.remaining_yaw = float(abs(err[2]))
-        left = fb.remaining_distance + abs(err[2]) * 0.3
+        left = fb.remaining_distance + abs(err[2]) * YAW_LEVER_M
         fb.progress = float(min(1.0, max(0.0, 1.0 - left / total))) if total > 0 else 1.0
         run._gh.publish_feedback(fb)
 
@@ -569,9 +611,11 @@ class StepSkill:
             while samples[0][0] < now - cfg.filter_sec:
                 samples.popleft()
             err = base_error(mean_pose(samples), self._step_target)
-            if within_tolerance(err, cfg):
-                self.get_logger().info(f'step: {phase} in tolerance after '
-                                       f'{self.robot_now() - t0:.1f} s: {_fmt(err)}')
+            ahead = base_error(predicted_pose(samples, cfg.filter_sec / 2.0 + cfg.stop_lead),
+                               self._step_target)
+            if within_tolerance(ahead, cfg) or passes_target(err, ahead):
+                self.get_logger().info(f'step: {phase} stops after {now - t0:.1f} s at '
+                                       f'{_fmt(err)}, predicted {_fmt(ahead)}')
                 return
             if watch.update(self.robot_now(), err):
                 raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f} s '
@@ -607,7 +651,9 @@ class StepSkill:
                 samples.append((now, *pose))
                 recent = [p for p in samples if p[0] >= now - cfg.filter_sec]
                 drift = base_error(mean_pose(recent), self._step_target)
-                if not within_tolerance(drift, cfg, cfg.drift_ratio):
+                # once the averaging window holds only poses after the zero command
+                if (now - start >= cfg.zero_sec + cfg.filter_sec
+                        and not within_tolerance(drift, cfg, cfg.drift_ratio)):
                     # ALMI keeps stepping after a zero command, forward by up to 0.16 m
                     # after a side-step: correct now rather than wait for it to stop
                     self.get_logger().info(f'step: drifting during the settle after '
@@ -675,7 +721,7 @@ class StepSkill:
         through_nav = lin > cfg.max_lin or ang > cfg.max_ang
         timeout = self._timeout_sec(goal, default=default_timeout(dx, dy, dyaw, through_nav))
         run.deadline = self.robot_now() + timeout
-        self._step_total = lin + ang * 0.3
+        self._step_total = lin + ang * YAW_LEVER_M
         self._step_started = self.robot_now()
         try:
             got, why = self._step_base_pose()

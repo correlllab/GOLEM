@@ -14,11 +14,13 @@ from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.skills.step import (base_error, compose, default_config, forward_refusal,
-                                      is_still, nearest_edge_ahead,
+                                      is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, velocity_command)
 
 R = SkillStep.Result
+# s a stub base coasts on after a zero command
+COAST_SEC = 0.15
 CFG = default_config()
 
 
@@ -193,6 +195,7 @@ class StubNode(StepSkill):
         self.t = 100.0
         self.pose = [0.0, 0.0, 0.0]
         self.cmd = (0.0, 0.0, 0.0)
+        self.last_motion, self.coast_until = (0.0, 0.0, 0.0), 0.0
         self.sent = []
         self.odom_age = 0.05
         self.halt = None
@@ -222,9 +225,17 @@ class StubNode(StepSkill):
         return t if t > 0 else default
 
     def _sleep_robot(self, seconds, _stop):
-        """Advance the clock, move the base by the last command, run the test's hooks."""
+        """
+        Advance the clock, move the base by the last command, run the test's hooks.
+
+        After a zero command the base coasts on at its last velocity for COAST_SEC, as the
+        leg policy does.
+        """
         x, y, yaw = self.pose
-        vx, vy, wz = self.cmd
+        if self.cmd != (0.0, 0.0, 0.0):
+            self.last_motion, self.coast_until = self.cmd, self.t + COAST_SEC
+        vx, vy, wz = (self.last_motion if self.cmd == (0.0, 0.0, 0.0)
+                      and self.t < self.coast_until else self.cmd)
         self.pose = [x + (math.cos(yaw) * vx - math.sin(yaw) * vy) * seconds,
                      y + (math.sin(yaw) * vx + math.cos(yaw) * vy) * seconds,
                      yaw + wz * seconds]
@@ -448,3 +459,19 @@ def test_a_drift_after_the_stop_is_corrected():
     assert result.outcome == R.REACHED, result.message
     assert state['crept'] >= 0.15
     assert abs(node.pose[0]) <= CFG.lin_tol
+
+
+def test_the_predicted_pose_moves_on_at_the_measured_velocity():
+    """Samples moving 0.1 m/s in x and 0.2 rad/s predict 0.05 m and 0.1 rad on after 0.5 s."""
+    samples = [(t / 10.0, 0.01 * t, 0.0, 0.02 * t) for t in range(7)]
+    x, y, yaw = predicted_pose(samples, 0.5)
+    assert x == pytest.approx(0.03 + 0.05) and y == pytest.approx(0.0)
+    assert yaw == pytest.approx(0.06 + 0.1)
+    assert predicted_pose(samples[:1], 0.5) == pytest.approx((0.0, 0.0, 0.0))
+
+
+def test_a_prediction_past_the_target_stops_the_motion():
+    """A predicted error of the opposite sign is past the target; a smaller one is not."""
+    assert passes_target((0.05, 0.0, 0.0), (-0.07, 0.0, 0.0))
+    assert not passes_target((0.05, 0.0, 0.0), (0.02, 0.0, 0.0))
+    assert passes_target((0.0, 0.0, 0.2), (0.0, 0.0, -0.1))

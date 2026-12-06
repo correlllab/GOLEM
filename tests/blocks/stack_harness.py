@@ -1,6 +1,6 @@
 """Run block-stacking sequences through /skill/grasp and /skill/place and score them from ground truth (ros container).
 
-    python3 stack_harness.py run --out DIR [--sequences a,b] [--runs N] [--step-timeout S] [--visual-servo]
+    python3 stack_harness.py run --out DIR [--sequences a,b | --group G] [--runs N] [--step-timeout S] [--visual-servo] [--no-stance]
     python3 stack_harness.py list
     python3 stack_harness.py engage --out DIR
 
@@ -18,6 +18,15 @@
           SkillGrasp for the hand-camera servo; each record and the report say which.
           At each run's start the record notes which blocks lie fully inside the head
           camera's image ("head_view", from its camera_info, TF and ground truth).
+          Without --sequences the run set is --group's sequences (default "default").
+          The stance phase (off with --no-stance): before a sequence's first step, and
+          before any step carrying its own "stance", the harness steps the robot with
+          /skill/step until its ground-truth pelvis is within the sequence's stance_tol
+          of the stance (edge distance to the table's near edge, y, yaw), at most
+          MAX_STANCE_STEPS goals; the test side plays a caller with perfect knowledge of
+          the pose here. A stance not reached (a REFUSED step included) fails the run as
+          "stance" and runs none of its skill steps. A "step" step counts as done when it
+          ends within STEP_DONE_TOL of its target by ground truth, whatever its outcome.
 
 Ground truth comes from /sim/ground_truth, the sim's opt-in experiment surface
 (GOLEM_SIM_EXPERIMENT=1, test side only); the robot stack never reads it. Durations
@@ -95,7 +104,13 @@ WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives
 WALL_SLACK = 60.0
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
-FAILURE_CLASSES = ("detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
+MAX_STANCE_STEPS = 4  # /skill/step goals the stance phase may send before it gives up
+STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
+# SkillStep's outcome constants (custom_ros_messages/action/SkillStep.action)
+STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED"}
+STEP_REFUSED = 6
+
+FAILURE_CLASSES = ("stance", "detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
                    "tower_knocked", "toppled_after_release", "robot_fell", "halt", "timeout", "skill_error")
 # Lower-case fragments of a skill's result message that name its failure class.
 # The messages are golem_skills' (skills/grasp.py, grasp_reach.py, place.py, base.py).
@@ -122,6 +137,47 @@ def start_pose(body):
     """Return a block's start centre (m, world)."""
     dx, y = BLOCK_START_XY[body]
     return np.array([TABLE_NEAR_X + dx, y, REST_Z + BLOCK_DROP])
+
+
+def stance_of(T_world_pelvis):
+    """Return the pelvis' stance at the table: {"edge_distance": m to the near edge along x, "y": m, "yaw": rad}.
+
+    The table's near edge is the line x = TABLE_NEAR_X (world); the robot should face +x.
+    """
+    return {"edge_distance": float(TABLE_NEAR_X - T_world_pelvis[0, 3]), "y": float(T_world_pelvis[1, 3]),
+            "yaw": P.yaw(T_world_pelvis)}
+
+
+def stance_error(stance, nominal):
+    """Return nominal minus stance per key (m, m, rad wrapped to [-pi, pi])."""
+    return {"edge_distance": nominal["edge_distance"] - stance["edge_distance"],
+            "y": nominal["y"] - stance["y"],
+            "yaw": math.remainder(nominal["yaw"] - stance["yaw"], 2 * math.pi)}
+
+
+def stance_ok(stance, nominal, tol):
+    """Return whether every key of stance is within tol of nominal."""
+    return all(abs(v) <= tol[k] for k, v in stance_error(stance, nominal).items())
+
+
+def stance_step(stance, nominal):
+    """Return the /skill/step goal (dx, dy, dyaw) in the base frame that moves stance to nominal.
+
+    World target: x = TABLE_NEAR_X - edge_distance, y, yaw. The translation is rotated
+    into the base frame at the current yaw; dyaw is the wrapped yaw difference.
+    """
+    dX = stance["edge_distance"] - nominal["edge_distance"]  # world +x: farther from the edge -> forward
+    dY = nominal["y"] - stance["y"]
+    c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
+    return c * dX + s * dY, -s * dX + c * dY, stance_error(stance, nominal)["yaw"]
+
+
+def step_residual(T0, T1, dx, dy, dyaw):
+    """Return (m, rad) from ground-truth pelvis T1 to the target of a step (dx, dy, dyaw) taken from T0."""
+    c, s = math.cos(P.yaw(T0)), math.sin(P.yaw(T0))
+    tx, ty = T0[0, 3] + c * dx - s * dy, T0[1, 3] + s * dx + c * dy
+    return (float(math.hypot(T1[0, 3] - tx, T1[1, 3] - ty)),
+            abs(math.remainder(P.yaw(T1) - P.yaw(T0) - dyaw, 2 * math.pi)))
 
 
 def target_body(name):
@@ -154,12 +210,14 @@ def tower_check(final, history_tail, tower):
 def classify_run(rec):
     """Return the failure class of a failed run record, from its steps' ground-truth measurements.
 
-    Order: the robot falling anywhere wins; then the steps in order, the first that
+    Order: the robot falling anywhere wins; then a stance that was not reached; then the steps in order, the first that
     went wrong; then the final tower (an off-centre release, a knocked tower or a
     topple after a clean release).
     """
     if rec.get("robot_fell"):
         return "robot_fell"
+    if rec.get("stance_failed"):
+        return "stance"
     for s in rec["steps"]:
         if s.get("not_run"):
             break
@@ -187,6 +245,9 @@ def classify_run(rec):
             r = s.get("release") or {}
             if r.get("dxy") is not None and r["dxy"] > BLOCK_SIDE / 2:
                 return "off_target_release"
+        elif s["skill"] == "step":
+            if not s.get("done"):
+                return "stance"
         elif not s.get("success"):
             return cls or "skill_error"
     if rec.get("knocked_at_end"):
@@ -265,6 +326,11 @@ class Harness:
             "grasp": (ActionClient(self.node, SkillGrasp, "/skill/grasp"), self._grasp_goal),
             "place": (ActionClient(self.node, SkillPlace, "/skill/place"), self._place_goal),
         }
+        try:
+            from custom_ros_messages.action import SkillStep
+            self.skills["step"] = (ActionClient(self.node, SkillStep, "/skill/step"), self._step_goal)
+        except ImportError:
+            pass  # a custom_ros_messages without SkillStep: sequences and stances that step fail as stance
 
     # -- callbacks and waits
 
@@ -370,8 +436,10 @@ class Harness:
         ref: (FAST-LIO camera_init <- pelvis, ground-truth world <- pelvis) at the run's start.
         Returns {"xy": m, "z": m, "yaw_deg": deg}.
         """
+        if ref[0] is None:
+            return None
         F = self.lookup(SLAM_FRAME, "pelvis")
-        if F is None or ref[0] is None:
+        if F is None:
             return None
         rf = P.invert(ref[0]) @ F
         rg = P.invert(ref[1]) @ self.latest()[1]
@@ -420,18 +488,28 @@ class Harness:
         g.timeout.sec = int(self.step_timeout)
         return g
 
+    def _step_goal(self, step):
+        """Return a SkillStep goal for a step step: dx, dy (m), dyaw (rad) in base_footprint."""
+        from custom_ros_messages.action import SkillStep
+        g = SkillStep.Goal()
+        g.dx, g.dy, g.dyaw = (float(step.get(k, 0.0)) for k in ("dx", "dy", "dyaw"))
+        g.timeout.sec = int(self.step_timeout)
+        return g
+
     def send(self, step):
-        """Send a step's goal and wait for its result; return (success, message, wall_timeout)."""
+        """Send a step's goal and wait for its result; return (success, message, wall_timeout, result or None)."""
+        if step["skill"] not in self.skills:
+            return False, f"no {step['skill']} skill in this custom_ros_messages", False, None
         client, build = self.skills[step["skill"]]
         if not client.wait_for_server(timeout_sec=30.0):
-            return False, f"no /skill/{step['skill']} server", False
+            return False, f"no /skill/{step['skill']} server", False, None
         future = client.send_goal_async(build(step))
         guard = time.time() + WALL_GUARD * self.step_timeout + WALL_SLACK
         while not future.done() and time.time() < guard:
             self.spin()
         handle = future.result() if future.done() else None
         if handle is None or not handle.accepted:
-            return False, "goal rejected", False
+            return False, "goal rejected", False, None
         result = handle.get_result_async()
         while not result.done() and time.time() < guard:
             self.spin()
@@ -440,9 +518,9 @@ class Harness:
             end = time.time() + 5.0
             while not cancel.done() and time.time() < end:
                 self.spin()
-            return False, "no result within the wall guard", True
+            return False, "no result within the wall guard", True, None
         r = result.result().result
-        return bool(r.success), r.message, False
+        return bool(r.success), r.message, False, r
 
     # -- one run
 
@@ -484,7 +562,7 @@ class Harness:
         """Run one step; return its record. state: the held block, its arm and the tower placed so far."""
         t0, pelvis0, cubes0 = self.latest()
         w0 = time.time()
-        success, message, wall_timeout = self.send(step)
+        success, message, wall_timeout, result = self.send(step)
         t1, pelvis1, cubes1 = self.latest()
         rec = {"skill": step["skill"], "step": step, "success": success, "message": message,
                "wall_timeout": wall_timeout, "wall_s": time.time() - w0, "sim_s": t1 - t0,
@@ -492,7 +570,9 @@ class Harness:
                "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
                "loc_error": self.loc_error(ref)}
         span = self.samples_between(t0, t1)
-        if step["skill"] == "grasp":
+        if step["skill"] == "step":
+            rec.update(self._step_record(step, result, pelvis0, pelvis1))
+        elif step["skill"] == "grasp":
             body = target_body(step["target_object"])
             rec["block"] = body
             state["held"] = None
@@ -510,6 +590,8 @@ class Harness:
                                        "dist": float(np.linalg.norm(rel[:3, 3]))}
                 if rec["lifted"]:
                     state["held"], state["arm"] = body, arm
+                    if body in state["placed"]:
+                        state["placed"].remove(body)  # picked off a block it was placed on (a hand-over)
         elif step["skill"] == "place":
             target = target_body(step["place_target"])
             held = state.get("held")
@@ -534,10 +616,51 @@ class Harness:
                         "t": tr - t0, "source": source, "dxy": float(np.linalg.norm(d[:2])),
                         "gap": float(d[2] - BLOCK_SIDE),
                         "target_moved": float(np.linalg.norm(at[target][:3, 3] - cubes0[target][:3, 3]))}
-                if target and not placed:
+                if target and target not in placed:
                     placed.append(target)
                 placed.append(held)
             state["held"] = None
+        return rec
+
+    def _step_record(self, step, result, pelvis0, pelvis1):
+        """Return a step's outcome, moved_* and its ground-truth residual; done when within STEP_DONE_TOL."""
+        dx, dy, dyaw = (float(step.get(k, 0.0)) for k in ("dx", "dy", "dyaw"))
+        lin, ang = step_residual(pelvis0, pelvis1, dx, dy, dyaw)
+        out = {"residual_gt": [lin, ang],
+               "done": bool(lin <= STEP_DONE_TOL[0] and ang <= STEP_DONE_TOL[1])}
+        if result is not None:
+            out.update(outcome=STEP_OUTCOMES.get(int(result.outcome), str(result.outcome)),
+                       moved=[float(result.moved_dx), float(result.moved_dy), float(result.moved_dyaw)])
+        return out
+
+    def reach_stance(self, nominal, tol):
+        """Step the robot into `nominal` within `tol` from ground truth; return the stance record.
+
+        The test side plays a caller with perfect knowledge of the pelvis pose here. Sends at
+        most MAX_STANCE_STEPS /skill/step goals; a REFUSED step ends the phase at once.
+        """
+        t0, w0 = self.latest()[0], time.time()
+        before = stance_of(self.latest()[1])
+        rec = {"nominal": nominal, "tol": tol, "before": before, "steps": [], "reached": False, "message": ""}
+        for _ in range(MAX_STANCE_STEPS + 1):
+            now = stance_of(self.latest()[1])
+            if stance_ok(now, nominal, tol):
+                rec["reached"] = True
+                break
+            if len(rec["steps"]) == MAX_STANCE_STEPS:
+                rec["message"] = f"stance not reached in {MAX_STANCE_STEPS} steps"
+                break
+            dx, dy, dyaw = stance_step(now, nominal)
+            st = {"skill": "step", "dx": dx, "dy": dy, "dyaw": dyaw}
+            s = self.run_step(st, {"held": None, "placed": []}, (None, None))
+            rec["steps"].append(s)
+            print(f"[stack_harness] stance step ({dx:+.3f}, {dy:+.3f}, {dyaw:+.3f}): {s.get('outcome')} "
+                  f"{s['message']!r}", flush=True)
+            if s.get("outcome") == "REFUSED" or s.get("outcome") is None:
+                rec["message"] = f"step {s.get('outcome') or 'failed'}: {s['message']}"
+                break
+        rec["after"] = stance_of(self.latest()[1])
+        rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
     def reset(self):
@@ -553,9 +676,14 @@ class Harness:
             return "robot_fell"
         return None
 
-    def run_sequence(self, seq, index):
-        """Run one sequence once; return its record."""
-        rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False}
+    def run_sequence(self, seq, index, use_stance=True):
+        """Run one sequence once; return its record.
+
+        With use_stance, the stance phase (reach_stance) runs first, to the sequence's
+        stance, and again before each step that carries its own "stance".
+        """
+        rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False,
+               "stances": []}
         why = self.reset()
         if why is not None:
             rec.update(error=why, failure="robot_fell" if why == "robot_fell" else "skill_error",
@@ -566,15 +694,25 @@ class Harness:
         t_start = self.latest()[0]
         ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
         state = {"held": None, "placed": []}
-        for step in seq["steps"]:
+        for k, step in enumerate(seq["steps"]):
+            want = seq["stance"] if k == 0 else step.get("stance")
+            if use_stance and want is not None:
+                st = self.reach_stance(want, seq["stance_tol"])
+                rec["stances"].append(st)
+                if not st["reached"]:
+                    rec["stance_failed"] = True
+                    rec["error"] = st["message"]
+                    rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
+                                     for x in seq["steps"][k:]]
+                    break
             s = self.run_step(step, state, ref)
             rec["steps"].append(s)
             print(f"[stack_harness] {seq['name']}#{index} {step['skill']} "
-                  f"{step.get('target_object') or step.get('place_target')}: "
+                  f"{step.get('target_object') or step.get('place_target') or ''}: "
                   f"{'ok' if s['success'] else 'FAILED'} {s['message']!r}", flush=True)
             if not self.standing():
                 rec["robot_fell"] = True
-            if not s["success"] or rec.get("robot_fell"):
+            if not (s.get("done") if step["skill"] == "step" else s["success"]) or rec.get("robot_fell"):
                 # The rest of the sequence depends on this step: record it as not run.
                 done = len(rec["steps"])
                 rec["steps"] += [{"skill": st["skill"], "step": st, "not_run": True, "success": False}
@@ -620,6 +758,35 @@ def median(values):
     return statistics.median(v) if v else None
 
 
+def stance_line(st):
+    """Return one stance record as text: edge distance, y, yaw before -> after, steps, seconds."""
+    b, a = st["before"], st.get("after") or st["before"]
+    return (f"edge {b['edge_distance']:.3f}->{a['edge_distance']:.3f} m, y {b['y']:+.3f}->{a['y']:+.3f} m, "
+            f"yaw {math.degrees(b['yaw']):+.1f}->{math.degrees(a['yaw']):+.1f} deg, {len(st['steps'])} steps, "
+            f"{st.get('sim_s', 0.0):.1f} s" + ("" if st["reached"] else f", NOT reached ({st['message']})"))
+
+
+def stance_stats(records):
+    """Return the stance phases' statistics: count, reached fraction, medians of steps, seconds and |error|."""
+    sts = [st for r in records for st in r.get("stances", [])]
+    if not sts:
+        return {"phases": 0}
+
+    def err(when, key):
+        """Return the median |error| of `key` against the nominal, before or after."""
+        return median([abs(stance_error(st[when], st["nominal"])[key]) for st in sts if st.get(when)])
+
+    outcomes = {}
+    for st in sts:
+        for x in st["steps"]:
+            outcomes[x.get("outcome")] = outcomes.get(x.get("outcome"), 0) + 1
+    return {"phases": len(sts), "reached": sum(st["reached"] for st in sts) / len(sts),
+            "steps": median([len(st["steps"]) for st in sts]), "sim_s": median([st.get("sim_s") for st in sts]),
+            "before": {k: err("before", k) for k in ("edge_distance", "y", "yaw")},
+            "after": {k: err("after", k) for k in ("edge_distance", "y", "yaw")},
+            "step_outcomes": outcomes}
+
+
 def summarise(records):
     """Return the summary dict: pass rates per sequence, failure counts and measurement medians."""
     seqs = {}
@@ -658,17 +825,19 @@ def summarise(records):
     n = len(records)
     return {"runs": n, "passed": sum(r["passed"] for r in records),
             "pass_rate": sum(r["passed"] for r in records) / n if n else 0.0,
-            "sequences": seqs, "failures": failures, "medians": m,
+            "sequences": seqs, "failures": failures, "medians": m, "stance": stance_stats(records),
             "run_list": [{"run": f"{r['sequence']}#{r['run']}", "passed": r["passed"], "failure": r.get("failure"),
                           "head_sees": (r.get("head_view") or {}).get("sees"),
-                          "head_misses": (r.get("head_view") or {}).get("misses")} for r in records]}
+                          "head_misses": (r.get("head_view") or {}).get("misses"),
+                          "stances": [stance_line(st) for st in r.get("stances", [])]} for r in records]}
 
 
 def report_text(summary):
     """Return the summary as report.md text."""
     lines = ["# Blocks stacking report", "",
              f"{summary['passed']}/{summary['runs']} runs passed ({summary['pass_rate']:.0%}; gate {PASS_RATE:.0%}); "
-             f"visual servo {'on' if summary.get('visual_servo') else 'off'}.", ""]
+             f"visual servo {'on' if summary.get('visual_servo') else 'off'}; "
+             f"stance phase {'on' if summary.get('stance_phase', True) else 'off'}.", ""]
     views = {(tuple(r["head_sees"]), tuple(r["head_misses"])) for r in summary["run_list"] if r["head_sees"] is not None}
     for sees, misses in sorted(views):
         lines.append(f"Head camera sees: {', '.join(sees) or 'none'}; not fully: {', '.join(misses) or 'none'}.")
@@ -677,6 +846,18 @@ def report_text(summary):
     lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
     lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
               f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
+    lines += ["", "## Stances", ""]
+    for r in summary["run_list"]:
+        lines += [f"- {r['run']}: {line}" for line in r["stances"]] or [f"- {r['run']}: no stance phase"]
+    st = summary["stance"]
+    if st.get("phases"):
+        def fmt(e):
+            """Return a before/after |error| dict as text."""
+            return (f"edge {e['edge_distance']:.3f} m, y {e['y']:.3f} m, yaw {math.degrees(e['yaw']):.1f} deg"
+                    if None not in e.values() else "-")
+        lines += ["", f"{st['phases']} stance phases, {st['reached']:.0%} reached; median {st['steps']} steps, "
+                      f"{st['sim_s']:.1f} s; median |error| before: {fmt(st['before'])}; after: {fmt(st['after'])}; "
+                      f"step outcomes {st['step_outcomes']}."]
     lines += ["", "| sequence | passed | runs |", "|---|---|---|"]
     lines += [f"| {k} | {v['passed']} | {v['runs']} |" for k, v in summary["sequences"].items()]
     lines += ["", "## Failure classes", "", "| class | runs |", "|---|---|"]
@@ -689,22 +870,32 @@ def report_text(summary):
     return "\n".join(lines) + "\n"
 
 
-def load_sequences():
-    """Return the sequences in sequences.json."""
-    with open(SEQUENCES) as f:
-        return json.load(f)["sequences"]
+def load_sequences(path=SEQUENCES):
+    """Return the sequences in `path`, each with the file's defaults ("group", "stance", "stance_tol") filled in."""
+    with open(path) as f:
+        data = json.load(f)
+    defaults = data.get("defaults", {})
+    return [{**defaults, **seq} for seq in data["sequences"]]
+
+
+def select(seqs, names, group):
+    """Return the sequences named (comma-separated, or "all") within `group` ("all": every group); raise KeyError."""
+    if names and names != "all":
+        wanted = names.split(",")
+        unknown = set(wanted) - {s["name"] for s in seqs}
+        if unknown:
+            raise KeyError(sorted(unknown))
+        return [s for s in seqs if s["name"] in wanted]
+    return [s for s in seqs if group == "all" or s.get("group") == group]
 
 
 def run(args):
     """Run the chosen sequences args.runs times each; return the exit code."""
-    seqs = load_sequences()
-    if args.sequences and args.sequences != "all":
-        names = args.sequences.split(",")
-        unknown = set(names) - {s["name"] for s in seqs}
-        if unknown:
-            print(f"[stack_harness] unknown sequences: {sorted(unknown)}", file=sys.stderr)
-            return 2
-        seqs = [s for s in seqs if s["name"] in names]
+    try:
+        seqs = select(load_sequences(), args.sequences, args.group)
+    except KeyError as e:
+        print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
+        return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
     h = Harness(args.out, args.step_timeout, args.visual_servo)
     records = []
@@ -718,7 +909,7 @@ def run(args):
             return 1
         for i in range(args.runs):
             for seq in seqs:
-                rec = h.run_sequence(seq, i)
+                rec = h.run_sequence(seq, i, use_stance=not args.no_stance)
                 records.append(rec)
                 with open(os.path.join(args.out, "runs", f"{seq['name']}-{i}.json"), "w") as f:
                     json.dump(rec, f, indent=1, default=to_json)
@@ -732,6 +923,7 @@ def run(args):
     finally:
         summary = summarise(records)
         summary["visual_servo"] = args.visual_servo
+        summary["stance_phase"] = not args.no_stance
         with open(os.path.join(args.out, "summary.json"), "w") as f:
             json.dump(summary, f, indent=1, default=to_json)
         text = report_text(summary)
@@ -747,7 +939,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("role", nargs="?", default="run", choices=["run", "list", "engage"])
     parser.add_argument("--out", default="/out/blocks")
-    parser.add_argument("--sequences", default="all", help="comma-separated names, or all")
+    parser.add_argument("--sequences", default="all", help="comma-separated names (any group), or all")
+    parser.add_argument("--group", default="default", help="the sequences' group to run without --sequences, or all")
+    parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0, help="s of robot time per skill goal")
     parser.add_argument("--list", action="store_true", help="print the sequences and exit")
@@ -756,7 +950,7 @@ def main():
     a = parser.parse_args()
     if a.list or a.role == "list":
         for s in load_sequences():
-            print(f"{s['name']}: {' <- '.join(s['tower'])} ({len(s['steps'])} steps)")
+            print(f"{s['name']} [{s.get('group')}]: {' <- '.join(s['tower'])} ({len(s['steps'])} steps)")
         return 0
     if a.role == "engage":
         return engage(a.out)

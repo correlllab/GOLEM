@@ -1,0 +1,333 @@
+"""Serve gemini_query and sam_segment for the Blocks task from the sim's ground truth (ros container).
+
+    python3 standin_perception.py [--ros-args -p jitter_px:=2.0 -p mask_grow_px:=-1 -p latency_s:=1.0]
+
+A test-side stand-in for model_server's gemini_server and sam_server, so golem_skills'
+motion can be developed without Gemini and SAM noise; golem_skills is unchanged and
+calls these services as it calls the real ones. It reads /sim/ground_truth, which the
+sim publishes only with the opt-in GOLEM_SIM_EXPERIMENT=1 (test_blocks_stack.sh sets it);
+nothing in core_ws runs or imports this file.
+
+Each request's mask is the cube's visible pixels in the head colour image: the cubes'
+ground-truth poses projected through camera-from-world = TF(head_color_optical_frame <-
+pelvis) at the image's stamp x inverse(ground-truth pelvis) nearest that stamp, with
+every cube occluding (projection.visible_mask), then gated by the cube's own colour in
+the request's JPEG, which drops the pixels the grey gripper or arm covers.
+
+  gemini_query  the two golem_skills locate prompts (base.GEMINI_GRASP_PROMPT, one box;
+                grasp_detection.GEMINI_MULTI_GRASP_PROMPT, a box per instance); the reply
+                is perception_utils.gemini_boxes' format, [] when no cube of the name
+                shows at least min_pixels.
+  sam_segment   `text` picks the cube(s); with a positive box the mask is the candidate
+                lying in it (at least box_inside of its pixels), so "block" plus a box
+                resolves to one cube. mono8 0/255, the image's size, step == width.
+
+Start-up self-check: it serves nothing until, in one live frame, every cube with at least
+min_pixels projected has at least check_fraction of them in its colour (a wrong frame
+convention or a stale TF fails it); each failed check logs an error, retried every 2 s.
+
+Parameters (all off by default): jitter_px (px, uniform box jitter on Gemini boxes),
+mask_grow_px (px, >0 dilates, <0 erodes the SAM mask), latency_s (s of wall time added
+before each reply); min_pixels, hue_tol_deg, min_saturation, check_fraction, box_inside.
+"""
+import colorsys
+import json
+import os
+import sys
+import threading
+import time
+from collections import deque
+
+import cv2
+import numpy as np
+import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.duration import Duration
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+from std_msgs.msg import String
+from tf2_ros import Buffer, TransformException, TransformListener
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import projection as P  # noqa: E402
+
+# The Blocks task's cubes, copied from golem_robocasa/blocks_env.py (BLOCK_SIDE, BLOCKS'
+# names and RGBA), which the ros container does not mount; keep them in step.
+BLOCK_SIDE = 0.05  # m
+BLOCK_RGB = {
+    "block_red": (0.85, 0.10, 0.10),
+    "block_green": (0.10, 0.65, 0.20),
+    "block_blue": (0.10, 0.25, 0.85),
+    "block_yellow": (0.95, 0.85, 0.10),
+    "block_orange": (0.95, 0.50, 0.05),
+    "block_purple": (0.55, 0.15, 0.70),
+}
+CAMERA_FRAME = "head_color_optical_frame"
+BASE_FRAME = "pelvis"
+COLOR_TOPIC = "/realsense/head/color/image_raw/compressed"
+INFO_TOPIC = "/realsense/head/color/camera_info"
+GT_KEEP_S = 5.0  # s of sim time of ground truth kept for stamp matching
+GT_MAX_SKEW_S = 0.1  # s of sim time: a farther ground-truth sample does not match an image
+
+
+def hue_deg(rgb):
+    """Return the hue (deg, 0-360) of an RGB triple in 0-1."""
+    return colorsys.rgb_to_hsv(*rgb)[0] * 360.0
+
+
+class StandinPerception(Node):
+    """Serve gemini_query and sam_segment from the cubes' ground-truth poses."""
+
+    def __init__(self):
+        """Declare the knobs, subscribe to ground truth, the camera and TF, and offer both services."""
+        # Sim time: image stamps and /sim/ground_truth's "t" are both on the sim's /clock.
+        super().__init__("standin_perception",
+                         parameter_overrides=[Parameter("use_sim_time", value=True)])
+        p = {"jitter_px": 0.0, "mask_grow_px": 0, "latency_s": 0.0, "min_pixels": 30,
+             "hue_tol_deg": 15.0, "min_saturation": 0.3, "check_fraction": 0.5, "box_inside": 0.8}
+        for k, v in p.items():
+            self.declare_parameter(k, v)
+        self.rng = np.random.default_rng()
+        self.lock = threading.Lock()
+        self.gt = deque()  # (sim t, pelvis 4x4, {body: 4x4})
+        self.info = None
+        self.last_image = None
+        self.ready = False
+        group = ReentrantCallbackGroup()
+        self.tf = Buffer()
+        self.tf_listener = TransformListener(self.tf, self, spin_thread=False)
+        self.create_subscription(String, "/sim/ground_truth", self._on_gt, 50, callback_group=group)
+        self.create_subscription(CameraInfo, INFO_TOPIC, self._on_info, 10, callback_group=group)
+        self.create_subscription(CompressedImage, COLOR_TOPIC, self._on_image, qos_profile_sensor_data,
+                                 callback_group=group)
+        from custom_ros_messages.srv import GeminiQuery, SamSegment
+        self.create_service(GeminiQuery, "gemini_query", self._on_gemini, callback_group=group)
+        self.create_service(SamSegment, "sam_segment", self._on_sam, callback_group=group)
+        self.create_timer(2.0, self._self_check, callback_group=group)
+        self.get_logger().info("stand-in perception up; serving once the self-check passes")
+
+    def _param(self, name):
+        """Return parameter `name`'s value."""
+        return self.get_parameter(name).value
+
+    def _on_gt(self, msg):
+        """Keep a ground-truth sample: the pelvis and every block, world frame."""
+        d = json.loads(msg.data)
+        if "pelvis" not in d:
+            return
+        cubes = {n: P.pose_to_matrix(pose) for n, pose in d["objects"].items() if n in BLOCK_RGB}
+        with self.lock:
+            self.gt.append((float(d["t"]), P.pose_to_matrix(d["pelvis"]), cubes))
+            while self.gt and self.gt[-1][0] - self.gt[0][0] > GT_KEEP_S:
+                self.gt.popleft()
+
+    def _on_info(self, msg):
+        """Keep the head colour camera's intrinsics."""
+        self.info = msg
+
+    def _on_image(self, msg):
+        """Keep the latest head colour image, for the self-check."""
+        self.last_image = msg
+
+    def _gt_at(self, t):
+        """Return the ground-truth sample nearest sim time t (s), or None when none is within GT_MAX_SKEW_S."""
+        with self.lock:
+            if not self.gt:
+                return None
+            sample = min(self.gt, key=lambda s: abs(s[0] - t))
+        return sample if abs(sample[0] - t) <= GT_MAX_SKEW_S else None
+
+    def _scene(self, image_msg):
+        """Return (camera, camera <- world, cubes, rgb image) for a request's image, or (None, reason)."""
+        if self.info is None:
+            return None, "no camera_info yet"
+        stamp = image_msg.header.stamp
+        t = stamp.sec + stamp.nanosec * 1e-9
+        gt = self._gt_at(t)
+        if gt is None:
+            return None, f"no ground truth within {GT_MAX_SKEW_S} s of the image stamp {t:.3f}"
+        try:
+            tf = self.tf.lookup_transform(CAMERA_FRAME, BASE_FRAME, Time(seconds=t),
+                                          timeout=Duration(seconds=0.2))
+        except TransformException as e:
+            return None, f"no TF {CAMERA_FRAME} <- {BASE_FRAME} at {t:.3f}: {e}"
+        tr, q = tf.transform.translation, tf.transform.rotation
+        T_cam_pelvis = P.pose_to_matrix([tr.x, tr.y, tr.z, q.w, q.x, q.y, q.z])
+        T_cam_world = T_cam_pelvis @ P.invert(gt[1])
+        bgr = cv2.imdecode(np.frombuffer(bytes(image_msg.data), np.uint8), cv2.IMREAD_COLOR)
+        if bgr is None:
+            return None, "the request image does not decode"
+        h, w = bgr.shape[:2]
+        k = self.info.k
+        sx, sy = w / float(self.info.width), h / float(self.info.height)
+        cam = P.Camera(k[0] * sx, k[4] * sy, k[2] * sx, k[5] * sy, w, h)
+        return (cam, T_cam_world, gt[2], cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), None
+
+    def _colour_gate(self, rgb, body):
+        """Return a bool image of the pixels whose hue and saturation match `body`'s colour."""
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV_FULL).astype(float)  # H 0-255 for 0-360 deg
+        hue = hsv[..., 0] * 360.0 / 256.0
+        sat = hsv[..., 1] / 255.0
+        d = np.abs((hue - hue_deg(BLOCK_RGB[body]) + 180.0) % 360.0 - 180.0)
+        return (d <= self._param("hue_tol_deg")) & (sat >= self._param("min_saturation"))
+
+    def _masks(self, scene, bodies):
+        """Return {body: (gated mask, projected pixel count)} for the bodies in view."""
+        cam, T_cam_world, cubes, rgb = scene
+        out = {}
+        for b in bodies:
+            if b not in cubes:
+                continue
+            mask, _ = P.visible_mask(cam, T_cam_world, cubes, b, BLOCK_SIDE)
+            if mask is None:
+                continue
+            out[b] = (mask & self._colour_gate(rgb, b), int(mask.sum()))
+        return out
+
+    def _self_check(self):
+        """Check every in-view block's projection against its colour in the live image; serve once one passes."""
+        if self.ready or self.last_image is None:
+            return
+        scene, why = self._scene(self.last_image)
+        if scene is None:
+            self.get_logger().warn(f"self-check waiting: {why}")
+            return
+        masks = self._masks(scene, list(BLOCK_RGB))
+        checked, bad = [], []
+        for b, (gated, projected) in masks.items():
+            if projected < self._param("min_pixels"):
+                continue
+            frac = gated.sum() / projected
+            checked.append(f"{b} {frac:.2f}")
+            if frac < self._param("check_fraction"):
+                bad.append(b)
+        if not checked:
+            self.get_logger().error("self-check failed: no block projects into the head camera; "
+                                    "refusing to serve (check the camera frame and the pelvis pose)")
+            return
+        if bad:
+            self.get_logger().error(f"self-check failed: projected masks off their colour for {bad} "
+                                    f"({', '.join(checked)}); refusing to serve: wrong frame convention or TF?")
+            return
+        self.ready = True
+        self.get_logger().info(f"self-check passed ({', '.join(checked)}); serving gemini_query and sam_segment")
+
+    def _delay(self):
+        """Sleep latency_s of wall time, the knob that mimics model latency."""
+        if self._param("latency_s") > 0:
+            time.sleep(self._param("latency_s"))
+
+    def _on_gemini(self, req, resp):
+        """Answer a locate prompt with the named cubes' boxes in Gemini's reply format."""
+        self._delay()
+        resp.success = True
+        parsed = P.parse_prompt(req.prompt)
+        if not self.ready:
+            resp.success, resp.message, resp.response = False, "stand-in self-check has not passed", ""
+            self.get_logger().error("gemini_query refused: the self-check has not passed")
+            return resp
+        if parsed is None:
+            resp.response, resp.message = "[]", "unrecognised prompt"
+            self.get_logger().warn(f"gemini_query: unrecognised prompt {req.prompt[:60]!r} -> []")
+            return resp
+        kind, obj = parsed
+        bodies = P.bodies_for(obj) or []
+        scene, why = self._scene(req.image)
+        if scene is None:
+            resp.response, resp.message = "[]", why
+            self.get_logger().warn(f"gemini_query {obj!r}: {why} -> []")
+            return resp
+        cam = scene[0]
+        found = []
+        for b, (gated, _) in self._masks(scene, bodies).items():
+            n = int(gated.sum())
+            if n >= self._param("min_pixels"):
+                box = np.array(P.mask_box(gated), float)
+                j = self._param("jitter_px")
+                if j > 0:
+                    box += self.rng.uniform(-j, j, 4)
+                found.append((n, b, [float(v) for v in box]))
+        found.sort(reverse=True)
+        if kind == "single":
+            found = found[:1]
+        resp.response = P.gemini_reply([f[2] for f in found], cam.width, cam.height, obj)
+        resp.message = "stand-in"
+        self.get_logger().info(
+            f"gemini_query {kind} {obj!r}: " + (", ".join(
+                f"{b} {n} px box {[round(v) for v in box]}" for n, b, box in found) or "none visible -> []"))
+        return resp
+
+    def _on_sam(self, req, resp):
+        """Return the visible mask of the cube `text` names, the one inside the positive box when given."""
+        self._delay()
+        resp.success, resp.score = False, 0.0
+        if not self.ready:
+            resp.message = "stand-in self-check has not passed"
+            self.get_logger().error("sam_segment refused: the self-check has not passed")
+            return resp
+        box = list(req.positive_boxes[:4]) if len(req.positive_boxes) >= 4 else None
+        bodies = P.bodies_for(req.text) or (list(BLOCK_RGB) if box else [])
+        scene, why = self._scene(req.image)
+        if scene is None:
+            resp.message = why
+            self.get_logger().warn(f"sam_segment {req.text!r}: {why}")
+            return resp
+        cam = scene[0]
+        best = None
+        for b, (gated, _) in self._masks(scene, bodies).items():
+            n = int(gated.sum())
+            if n < self._param("min_pixels"):
+                continue
+            if box is not None:
+                x1, y1, x2, y2 = box
+                inside = int(gated[max(int(y1), 0):int(np.ceil(y2)), max(int(x1), 0):int(np.ceil(x2))].sum())
+                if inside < self._param("box_inside") * n:
+                    continue
+                key = inside
+            else:
+                key = n
+            if best is None or key > best[0]:
+                best = (key, b, gated)
+        if best is None:
+            resp.message = f"no visible block for {req.text!r}" + (f" inside box {[round(v) for v in box]}" if box else "")
+            self.get_logger().info(f"sam_segment {req.text!r} box {box}: {resp.message}")
+            return resp
+        _, body, mask = best
+        grow = int(self._param("mask_grow_px"))
+        m8 = mask.astype(np.uint8) * 255
+        if grow:
+            kernel = np.ones((2 * abs(grow) + 1, 2 * abs(grow) + 1), np.uint8)
+            m8 = cv2.dilate(m8, kernel) if grow > 0 else cv2.erode(m8, kernel)
+        out = Image()
+        out.header = req.image.header
+        out.height, out.width = cam.height, cam.width
+        out.encoding, out.is_bigendian, out.step = "mono8", 0, cam.width
+        out.data = m8.tobytes()
+        resp.mask, resp.success, resp.score = out, True, 1.0
+        resp.message = f"stand-in: {body}"
+        self.get_logger().info(f"sam_segment {req.text!r} box {box}: {body} {int((m8 > 0).sum())} px "
+                               f"box {P.mask_box(m8 > 0)}")
+        return resp
+
+
+def main():
+    """Spin the stand-in on a multi-threaded executor until interrupted."""
+    rclpy.init()
+    node = StandinPerception()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

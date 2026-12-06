@@ -1,0 +1,157 @@
+#!/bin/bash
+# Block-stacking development suite for the H1-2, run from the host: /skill/grasp and
+# /skill/place stack 5 cm cubes into 3-block towers in the RoboCasa Blocks task, with
+# perception from ground-truth stand-ins, scored from the sim's ground truth.
+#
+#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--keep] [--no-harness]
+#
+# Arguments:
+#   --sequences a,b   sequences of tests/blocks/sequences.json to run (default all)
+#   --runs N          runs of each sequence (default 3)
+#   --step-timeout S  s of robot time per skill goal (default 120)
+#   --keep            leave the sim and the stack up after the harness, until OUT/stop
+#                     exists; prints how to exec into the ros container
+#   --no-harness      start everything but the harness (implies --keep)
+#
+# Builds core_ws (into container_cache/blocks_tests) and starts, with tests/sim/common.sh:
+#   1. the sim, headless: tests/blocks/blocks_sim.py runs golem_sim.py --h12 --task Blocks
+#      with GOLEM_SIM_EXPERIMENT=1 (the opt-in /sim/ground_truth and /sim/reset_objects,
+#      read only by this suite's test-side programs) and GOLEM_SIM_ODOM=0;
+#   2. in the sim's network namespace, the ros container runs
+#      'ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false'
+#      (use_vision:=false: no gemini, sam or graspgen server and no golem_skills of the
+#      bringup's; this suite starts its own), the band release with the leg policy's
+#      /lowerbody/confirm_engage (stack_harness.py engage), standin_perception.py
+#      (gemini_query and sam_segment from ground truth), golem_skills on sim time
+#      (robot h12, wait_for_services false, the H1-2's Nav2 footprint, grasp_method
+#      heuristic: the sequences ask for top_down) and stack_harness.py run.
+# The harness writes OUT/blocks/{runs/*.json,summary.json,report.md}; the node logs are
+# OUT/{launch,standin,skills,engage}.log, the sim's OUT/sim.log.
+#
+# The containers have no network of their own (tests/sim/common.sh), so no DDS leaves
+# the host. ROS_DOMAIN_ID must not be 0.
+#
+# Env:
+#   GOLEM_SIM_ODOM  must be unset: the stack runs on FAST-LIO, never the sim's odometry
+#   CORE_WS, OUT, SIM_IMAGE, ROS_IMAGE   as tests/sim/test_sim_stack.sh (OUT default
+#                   tests/results/blocks-stack-<time>-<pid>)
+#   ROS_DOMAIN_ID   default 198
+#   GOLEM_CAMERAS, GOLEM_CAMERA_SCALE, GOLEM_SIM_RATE   passed to the sim as the shell
+#                   has them, docker/.env's never
+#
+# Exit: 0 when at least 80% of the runs pass (or --no-harness/--keep without a harness
+#   failure to report); 1 when fewer pass or a container or wait fails; 2 for bad
+#   arguments, a set GOLEM_SIM_ODOM, a bad domain or a non-empty OUT; 3 when the core_ws
+#   build fails.
+set -eo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+# The arguments.
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--keep] [--no-harness]" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --sequences) SEQUENCES=${2:?}; shift 2 ;;
+        --runs) RUNS=${2:?}; shift 2 ;;
+        --step-timeout) STEP_TIMEOUT=${2:?}; shift 2 ;;
+        --keep) KEEP=1; shift ;;
+        --no-harness) HARNESS=0 KEEP=1; shift ;;
+        *) usage ;;
+    esac
+done
+[[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || usage
+[[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
+if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
+    echo 'Unset GOLEM_SIM_ODOM: the stack runs on FAST-LIO odometry, never the sim'"'"'s ground truth.' >&2
+    exit 2
+fi
+
+# The sim's knobs: odometry off, the experiment surface on (it follows common.sh's
+# GOLEM_SIM_EXPERIMENT=0 on the docker command line, so it wins; blocks_sim.py refuses
+# to start otherwise), the shell's camera and rate knobs.
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SIM_EXPERIMENT=1)
+source "$HERE/../sim/common.sh"
+sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
+
+# The run's settings, compose overlay and build lock (suite 'blocks'), then tests/blocks
+# mounted read-only into both containers, which common.sh's overlay does not mount.
+sim_test_setup h12 blocks test_blocks_stack stack h12 198
+cat > "$OUT/blocks_compose.yml" <<EOF
+# tests/blocks in both containers (tests/blocks/test_blocks_stack.sh).
+services:
+  robocasa:
+    volumes:
+      - {type: bind, source: "$HERE", target: /home/code/tests/blocks, read_only: true}
+  ros:
+    volumes:
+      - {type: bind, source: "$HERE", target: /home/code/tests/blocks, read_only: true}
+EOF
+COMPOSE+=(-f "$OUT/blocks_compose.yml")
+sim_test_log_load
+echo "[test_blocks_stack] h12 on DDS domain $ROS_DOMAIN_ID, output in $OUT"
+
+# Build, then the sim, up before the bringup.
+sim_test_build_ros
+sim_test_start_sim blocks_sim.py "${SIM_ENV[@]}"
+echo "[test_blocks_stack] sim up (Blocks); starting the stack"
+
+# Wall-time budget of the ros container: start-up plus each run's steps at most
+# 3x their robot-time timeout (the harness's wall guard), or a day with --keep.
+NSEQ=5
+[ "$SEQUENCES" = all ] || NSEQ=$(tr ',' '\n' <<< "$SEQUENCES" | grep -c .)
+BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
+[ "$KEEP" = 0 ] || BUDGET=86400
+HARNESS_CMD=true
+if [ "$HARNESS" = 1 ]; then
+    HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT"
+fi
+if [ "$KEEP" = 1 ]; then
+    echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"
+    echo "[test_blocks_stack]   (then: source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash)"
+    echo "[test_blocks_stack] end the run with: touch $OUT/stop"
+fi
+
+# The stack, the engage, the stand-ins, golem_skills, then the harness; then everything
+# stops, the sim first (it reads /out/stop) with the robot standing, then the bringup.
+sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false \
+        > /out/launch.log 2>&1 &
+    LAUNCH=\$!
+    # The legs: confirm the policy and wait for the band's release.
+    python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out 2>&1 | tee /out/engage.log
+    [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
+    # The perception stand-ins, on ground truth.
+    python3 -u /home/code/tests/blocks/standin_perception.py > /out/standin.log 2>&1 &
+    STANDIN=\$!
+    # golem_skills as the bringup would start it, with the H1-2's Nav2 footprint.
+    python3 - > /out/skills_params.yaml <<'PY'
+import os, yaml
+from ament_index_python.packages import get_package_share_directory
+nav2 = os.path.join(get_package_share_directory('golem_slam'), 'config', 'h12', 'nav2.yaml')
+fp = yaml.safe_load(open(nav2))['global_costmap']['global_costmap']['ros__parameters']['footprint']
+print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
+    'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
+    'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp}}}))
+PY
+    ros2 run golem_skills skills --ros-args -r __node:=golem_skills --params-file /out/skills_params.yaml \
+        > /out/skills.log 2>&1 &
+    SKILLS=\$!
+    $HARNESS_CMD
+    rc=\$?
+    if [ $KEEP = 1 ]; then
+        echo '[test_blocks_stack] stack up; waiting for /out/stop'
+        while [ ! -e /out/stop ]; do sleep 2; done
+    fi
+    touch /out/stop
+    sleep 5
+    kill -INT \$SKILLS \$STANDIN 2>/dev/null
+    kill -INT \$LAUNCH
+    wait \$LAUNCH
+    exit \$rc"
+
+# Stop the sim, then pass or fail on the harness's exit.
+sim_test_stop_sim
+[ -f "$OUT/blocks/report.md" ] && cat "$OUT/blocks/report.md"
+[ "$DRIVE_RC" = 0 ] && exit 0
+exit 1

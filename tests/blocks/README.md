@@ -1,0 +1,94 @@
+# tests/blocks — block-stacking development suite (H1-2, RoboCasa Blocks task)
+
+Runs `golem_skills`' `/skill/grasp` and `/skill/place` through stacking sequences that
+build 3-block towers of 5 cm cubes on the Blocks task's table, with the H1-2 standing
+on its ALMI leg policy, and scores every run from the simulator's ground truth. It is
+a development harness: its reports (pass rates, failure classes, measurements) drive
+the work on the skills' motion.
+
+## Ground truth, and why it is acceptable here
+
+Perception comes from stand-ins (`standin_perception.py`) that serve `gemini_query` and
+`sam_segment` from the cubes' true poses, so skill motion can be developed without
+Gemini and SAM noise. Both they and the harness read `/sim/ground_truth` and call
+`/sim/reset_objects`, the sim's experiment surface, which exists only with the opt-in
+`GOLEM_SIM_EXPERIMENT=1` (off by default; CLAUDE.md §8). The suite turns it on for its
+own sim only. Nothing in the robot stack reads it: `golem_skills` is unchanged and calls
+the same services it calls on the real models, building its object clouds from the
+real aligned depth under the stand-in mask; the bringup's navigation runs on FAST-LIO
+(`GOLEM_SIM_ODOM=0`, refused otherwise). Nothing in `core_ws` imports this directory and
+no package installs it. A result here says the skills move well given perfect masks;
+it says nothing about perception.
+
+## Running
+
+```bash
+tests/blocks/test_blocks_stack.sh                          # every sequence, 3 runs each
+tests/blocks/test_blocks_stack.sh --sequences left_only --runs 1
+tests/blocks/test_blocks_stack.sh --keep                   # leave the stack up afterwards
+tests/blocks/test_blocks_stack.sh --no-harness             # the stack only, to call skills by hand
+python3 tests/blocks/stack_harness.py --list               # the sequences (host)
+python3 -m unittest discover -s tests/blocks -p 'test_projection.py'   # host, numpy only
+```
+
+The script is built on `tests/sim/common.sh` (suite `blocks`, its own build in
+`container_cache/blocks_tests`, DDS domain 198 by default) and its header has the
+arguments, environment and exit codes. It starts the sim headless with
+`golem_sim.py --h12 --task Blocks` (`blocks_sim.py`), then in the sim's network
+namespace `h12_sim.launch.py use_rviz:=false use_vision:=false` (no model servers and
+no `golem_skills` of the bringup's), confirms the leg policy and waits for the band's
+release, then starts the stand-ins, `golem_skills` (robot `h12`, sim time, no service
+wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
+`docker exec` line for the ros container and stays up until `touch OUT/stop`. It exits
+0 when at least 80 % of the runs pass.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `projection.py` | cube projection (exact per-pixel ray/box visibility), name mapping, prompt parsing, Gemini reply format; numpy only |
+| `test_projection.py` | host unit tests of `projection.py`, the Gemini round trip against `golem_skills`' own `gemini_boxes` |
+| `standin_perception.py` | the `gemini_query` / `sam_segment` stand-ins, with a start-up self-check of the frame convention and opt-in noise knobs (`jitter_px`, `mask_grow_px`, `latency_s`) |
+| `stack_harness.py` | runs and scores the sequences (`run`), lists them (`list`), engages the legs (`engage`) |
+| `sequences.json` | the default sequences, each with its expected tower, bottom to top |
+| `blocks_sim.py` | the sim role: `golem_sim.py --h12 --task Blocks`, stopped by `OUT/stop` |
+| `test_blocks_stack.sh` | the host entry point |
+
+## The report
+
+`OUT/blocks/runs/<sequence>-<n>.json` holds one run: each step's skill result, wall and
+sim durations, the measurements below, the final tower check per level and the tower
+blocks' heights over time (10 Hz). `OUT/blocks/summary.json` and `report.md` hold the
+pass rate per sequence, the failure classes with counts and the medians of:
+
+- the grasped block's position and tilt in the arm's pinch frame (`<arm>_grasp_frame`)
+  right after the grasp returns, and how often the block left the table;
+- at the release (the gripper opening on `/<arm>/gripper/state`, else the held block
+  starting to fall): the held block's horizontal offset from the target's centre, the
+  gap from its bottom to the target's top, and how far the target had moved;
+- the true pelvis displacement and yaw change over each skill call;
+- the localisation error: FAST-LIO's pelvis (`camera_init -> pelvis`) minus the true
+  pelvis, each relative to the run's start.
+
+## Failure classes
+
+A failed run gets the first of these found in step order (`classify_run`), from ground
+truth trajectories first and the skill's result message second:
+
+| Class | Meaning |
+|---|---|
+| `robot_fell` | the true pelvis dropped below 0.77 m or tilted over 15° (the remaining runs stop) |
+| `halt` | the skill halted on the heartbeat or an estop |
+| `timeout` | a skill hit its timeout, or the harness's wall guard cancelled it |
+| `detect` | the skill could not find the object or the target |
+| `out_of_reach` | the skill found no reachable grasp or release pose |
+| `empty_grip` | the grasp returned, but the block never left the table |
+| `lost_in_carry` | the block left the table, then fell before the gripper opened |
+| `tower_knocked` | a block already in the tower moved more than 1 cm |
+| `off_target_release` | released more than half a side off the target's centre |
+| `toppled_after_release` | every step succeeded and released on target, but the tower did not stand at the end |
+| `skill_error` | anything else the skill reported as a failure |
+
+A run passes when, 3 s of sim time after the last step, each tower block's centre is
+within half a side horizontally of the block below, within 1 cm of the stacked height,
+tilted under 10° and still over the last second.

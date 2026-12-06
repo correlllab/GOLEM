@@ -1,0 +1,158 @@
+"""Test projection.py's cube projection, name mapping, prompt parsing and Gemini replies (host, numpy only).
+
+    python3 -m unittest discover -s tests/blocks -p 'test_projection.py'
+
+The camera is the world frame (identity camera-from-world): +z forward, +y down.
+"""
+import ast
+import json
+import os
+import re
+import unittest
+
+import numpy as np
+
+import projection as P
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PERCEPTION_UTILS = os.path.join(HERE, "..", "..", "core_ws", "src", "golem_skills", "golem_skills",
+                                "perception_utils.py")
+SIDE = 0.05  # m, blocks_env.BLOCK_SIDE
+CAM = P.Camera(500.0, 500.0, 320.0, 180.0, 640, 360)
+EYE = np.eye(4)
+
+
+def cube(x, y, z):
+    """Return the 4x4 pose of an axis-aligned cube centred at (x, y, z)."""
+    return P.pose_to_matrix([x, y, z, 1.0, 0.0, 0.0, 0.0])
+
+
+def load_gemini_boxes():
+    """Return golem_skills' gemini_boxes, compiled alone from its source with json and re, or None."""
+    try:
+        with open(PERCEPTION_UTILS) as f:
+            tree = ast.parse(f.read())
+    except OSError:
+        return None
+    wanted = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("extract_json", "gemini_boxes")]
+    if len(wanted) != 2:
+        return None
+    scope = {"json": json, "re": re}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), PERCEPTION_UTILS, "exec"), scope)
+    return scope["gemini_boxes"]
+
+
+class TestProjection(unittest.TestCase):
+    """The visible mask and box of a cube."""
+
+    def test_front_cube_box(self):
+        """A cube 1 m ahead projects to the box its front face spans."""
+        mask, box = P.visible_mask(CAM, EYE, {"a": cube(0, 0, 1.0)}, "a", SIDE)
+        half_px = 500.0 * 0.025 / 0.975  # px, the front face's half width
+        lo, hi = int(np.ceil(320 - half_px)), int(np.floor(320 + half_px)) + 1
+        self.assertEqual(box, [lo, int(np.ceil(180 - half_px)), hi, int(np.floor(180 + half_px)) + 1])
+        self.assertEqual(int(mask.sum()), (hi - lo) * (box[3] - box[1]))
+
+    def test_partly_occluded(self):
+        """A cube behind another keeps only the pixels the front one does not cover."""
+        cubes = {"front": cube(0, 0, 1.0), "back": cube(0.03, 0, 1.5)}
+        alone, _ = P.visible_mask(CAM, EYE, {"back": cubes["back"]}, "back", SIDE)
+        mask, box = P.visible_mask(CAM, EYE, cubes, "back", SIDE)
+        front, _ = P.visible_mask(CAM, EYE, cubes, "front", SIDE)
+        self.assertGreater(int(mask.sum()), 0)
+        self.assertLess(int(mask.sum()), int(alone.sum()))
+        self.assertFalse(np.any(mask & front))
+        self.assertTrue(np.all(alone & ~front == mask))
+
+    def test_fully_occluded(self):
+        """A cube wholly behind a nearer one is hidden."""
+        cubes = {"front": cube(0, 0, 1.0), "back": cube(0, 0, 1.5)}
+        self.assertEqual(P.visible_mask(CAM, EYE, cubes, "back", SIDE), (None, None))
+
+    def test_stacked(self):
+        """A cube stacked on another (up is -y) has its own pixels and none of the one below."""
+        cubes = {"below": cube(0, 0, 1.0), "above": cube(0, -SIDE, 1.0)}
+        above, abox = P.visible_mask(CAM, EYE, cubes, "above", SIDE)
+        below, bbox = P.visible_mask(CAM, EYE, cubes, "below", SIDE)
+        self.assertFalse(np.any(above & below))
+        self.assertLessEqual(abox[3], bbox[1] + 1)
+        alone, _ = P.visible_mask(CAM, EYE, {"below": cubes["below"]}, "below", SIDE)
+        self.assertTrue(np.array_equal(alone, below))
+
+    def test_behind_and_off_image(self):
+        """A cube behind the camera or off the image gives nothing."""
+        self.assertEqual(P.visible_mask(CAM, EYE, {"a": cube(0, 0, -1.0)}, "a", SIDE), (None, None))
+        self.assertEqual(P.visible_mask(CAM, EYE, {"a": cube(5.0, 0, 1.0)}, "a", SIDE), (None, None))
+
+    def test_rotated_camera(self):
+        """A camera-from-world transform moves the cube in the image as expected."""
+        T_world_cam = P.pose_to_matrix([0.1, 0, 0, 1, 0, 0, 0])  # camera 0.1 m to +x
+        _, box = P.visible_mask(CAM, P.invert(T_world_cam), {"a": cube(0, 0, 1.0)}, "a", SIDE)
+        centre = (box[0] + box[2] - 1) / 2.0
+        self.assertAlmostEqual(centre, 320 - 500 * 0.1 / 1.0, delta=1.5)
+
+    def test_pose_round_trip(self):
+        """pose_to_matrix and matrix_to_pose invert each other."""
+        q = np.array([0.9, 0.1, -0.3, 0.2])
+        q /= np.linalg.norm(q)
+        pose = [0.1, 0.2, 0.3] + list(q)
+        self.assertTrue(np.allclose(P.matrix_to_pose(P.pose_to_matrix(pose)), pose))
+
+
+class TestNames(unittest.TestCase):
+    """Object names and prompts."""
+
+    def test_bodies_for(self):
+        """Colour names map to one body, generic names to all, the rest to None."""
+        self.assertEqual(P.bodies_for("red block"), ["block_red"])
+        self.assertEqual(P.bodies_for("the red cube"), ["block_red"])
+        self.assertEqual(P.bodies_for("block_red"), ["block_red"])
+        self.assertEqual(P.bodies_for("Purple Block"), ["block_purple"])
+        self.assertEqual(P.bodies_for("block"), list(P.BODIES))
+        self.assertIsNone(P.bodies_for("mug"))
+        self.assertIsNone(P.bodies_for("red block on the green block"))
+
+    def test_parse_prompt(self):
+        """Both golem_skills locate prompts give their kind and object."""
+        single = "Locate the red block so a segmentation model can be prompted with a bounding box. ..."
+        multi = "Locate EVERY visible green block so a segmentation model can be prompted with ..."
+        self.assertEqual(P.parse_prompt(single), ("single", "red block"))
+        self.assertEqual(P.parse_prompt(multi), ("multi", "green block"))
+        self.assertIsNone(P.parse_prompt("Describe the scene"))
+
+
+class TestGeminiReply(unittest.TestCase):
+    """Gemini replies: box_2d is [y1, x1, y2, x2] in 0-1000, y first."""
+
+    def boxes_back(self, text, w, h):
+        """Read a reply with golem_skills' gemini_boxes when it compiles alone, else with a copy of it."""
+        real = load_gemini_boxes()
+        if real is not None:
+            return real(text, w, h)
+        out = []
+        for e in json.loads(text):
+            y1, x1, y2, x2 = e["box_2d"]
+            out.append([x1 / 1000 * w, y1 / 1000 * h, x2 / 1000 * w, y2 / 1000 * h])
+        return out
+
+    def test_round_trip(self):
+        """A pixel box survives encoding to a reply and gemini_boxes' decoding within a pixel."""
+        box = [100, 50, 140, 90]
+        back = self.boxes_back(P.gemini_reply([box], 640, 360, "red block"), 640, 360)
+        self.assertEqual(len(back), 1)
+        self.assertTrue(np.allclose(back[0], box, atol=0.7))
+
+    def test_empty(self):
+        """No boxes encode to [] and decode to none."""
+        self.assertEqual(P.gemini_reply([], 640, 360, "x"), "[]")
+        self.assertEqual(self.boxes_back("[]", 640, 360), [])
+
+    def test_real_gemini_boxes_found(self):
+        """golem_skills' gemini_boxes compiles from its source here, so the round trip tests the real reader."""
+        if not os.path.exists(PERCEPTION_UTILS):
+            self.skipTest("golem_skills not checked out")
+        self.assertIsNotNone(load_gemini_boxes())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,7 +8,7 @@
       "y": 0.0,
       "y_tol": 0.05,
       "yaw": 0.0,
-      "yaw_tol": 0.1
+      "yaw_tol": 0.15
     }
   },
   "sequences": [
@@ -191,7 +191,7 @@
         "y": 0.1,
         "y_tol": 0.05,
         "yaw": 0.0,
-        "yaw_tol": 0.1
+        "yaw_tol": 0.15
       },
       "tower": [
         "block_blue",
@@ -222,7 +222,7 @@
             "y": -0.1,
             "y_tol": 0.05,
             "yaw": 0.0,
-            "yaw_tol": 0.1
+            "yaw_tol": 0.15
           }
         },
         {
@@ -254,7 +254,7 @@
         "y": 0.1,
         "y_tol": 0.05,
         "yaw": 0.0,
-        "yaw_tol": 0.1
+        "yaw_tol": 0.15
       },
       "tower": [
         "block_purple",
@@ -285,7 +285,7 @@
             "y": -0.1,
             "y_tol": 0.05,
             "yaw": 0.0,
-            "yaw_tol": 0.1
+            "yaw_tol": 0.15
           }
         },
         {

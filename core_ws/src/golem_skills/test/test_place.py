@@ -6,12 +6,14 @@ No ROS graph is needed; importing the skill needs the workspace's messages.
 
 from types import SimpleNamespace
 
+from builtin_interfaces.msg import Time
 from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
 import pytest
 
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.grasp_synthesis.top_down import top_down_pose
+from golem_skills.robots import robot_profile
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (APPROACH_CLEARANCE_M, EMPTY_GRIP_MAX_MM,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
@@ -21,7 +23,7 @@ from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HE
                                        RETREAT_HEIGHT_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
-                                       box_at_edge, holding_arm, reach_hint,
+                                       box_at_edge, FREE_LOOK_RAISE_M, holding_arm, reach_hint,
                                        release_candidates, release_pose, top_face_centre)
 
 TOP = (0.50, -0.20, -0.10)
@@ -420,3 +422,62 @@ def test_the_pre_release_pose_is_above_in_an_upside_down_world():
 def test_a_box_at_the_image_edge_is_cut(box, cut):
     """A box within EDGE_MARGIN_PX of a 256x256 image's edge counts as cut."""
     assert box_at_edge(box, 256, 256) is cut
+
+
+class _HigherNode(_ArmNode):
+    """Stand in for the raised look: the free hand at its look posture, scripted sightings."""
+
+    def __init__(self, sight, cut=False, **kwargs):
+        """`sight`: what _sight returns; `cut`: whether the hand image cuts its box."""
+        super().__init__(**kwargs)
+        self.robot = robot_profile('h12')
+        self.sight, self.cut = sight, cut
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the left hand at its look posture."""
+        x, y, z = self.robot.look_postures['left'][:3]
+        return Pose(position=Point(x=x, y=y, z=z), orientation=Quaternion(w=1.0))
+
+    def get_clock(self):
+        """Return a clock whose sleep returns at once and whose now is zero."""
+        return SimpleNamespace(sleep_for=lambda d: None,
+                               now=lambda: SimpleNamespace(to_msg=lambda: Time(sec=0)))
+
+    def _sight(self, obj, arm, after, gh):
+        """Record the sighting asked for; return the script."""
+        self.moves.append(('sight', arm))
+        return self.sight
+
+    def _cut_by_edge(self, sight):
+        """Return the scripted cut."""
+        return self.cut
+
+
+def _higher(node):
+    """Run _look_higher for the left hand; return what it returns."""
+    return PlaceSkill._look_higher(node, 'orange block', 'left',
+                                   SimpleNamespace(remaining=lambda: 600.0),
+                                   SimpleNamespace(is_cancel_requested=False))
+
+
+def test_the_free_hand_climbs_then_looks_again():
+    """The raised look climbs FREE_LOOK_RAISE_M straight up, then its camera looks."""
+    node = _HigherNode(('seen', None))
+    assert _higher(node) == ('seen', None)
+    climb, sight = node.moves
+    look_z = node.robot.look_postures['left'][2]
+    assert climb[0] == 'line' and climb[1] == pytest.approx(look_z + FREE_LOOK_RAISE_M)
+    assert sight == ('sight', 'left')
+
+
+def test_a_raised_look_still_cut_by_the_edge_is_refused():
+    """A sighting cut by the image edge from the raised look is not used."""
+    sight, why = _higher(_HigherNode(('seen', None), cut=True))
+    assert sight is None and 'edge' in why
+
+
+def test_a_raised_look_whose_climb_halts_does_not_look():
+    """An arm halt during the climb ends the look without a sighting."""
+    node = _HigherNode(('seen', None), lines=[False], halt='heartbeat lost')
+    assert _higher(node)[0] is None
+    assert [m[0] for m in node.moves] == ['line']

@@ -4,9 +4,12 @@ Align the gripper on /skill/grasp's target with the hand camera (goal.visual_ser
 GraspServo is a mixin of GraspSkill. At the pre-grasp, servo() drives the
 gripper in pure translation until the target sits at a setpoint in the hand
 camera's optical frame, then the caller closes there. Each measurement is a
-Gemini box on the hand-camera frame, segmented by SAM and lifted with that
-frame's aligned depth. The frame, its depth and intrinsics come straight from
-the hand camera's own topics (SkillsBase.hand_frame), paired by stamp.
+box of the target on a hand-camera frame from the node's box source
+(box_sources.py: Gemini by default, or any detector's boxes), segmented by SAM
+and lifted with that frame's aligned depth (or, with `servo_box_only`, the
+box's central quarter lifted alone). The frame, its depth and intrinsics come
+straight from the hand camera's own topics (SkillsBase.hand_frame), paired by
+stamp.
 """
 
 import cv2
@@ -18,8 +21,9 @@ from rclpy.duration import Duration as RclpyDuration
 from sensor_msgs.msg import Image
 
 from ..base import DEPTH_MAX_M, ARM_MOVE_STABLE_STOP_MSGS
+from ..box_sources import SERVO_GEMINI_TIMEOUT_SEC
 from ..hand_camera import box_point, mask_array, mask_point, stamp_tuple
-from ..perception_utils import deproject_mask, gemini_boxes
+from ..perception_utils import deproject_mask
 from .grasp_markers import approach_target_tf
 
 
@@ -70,6 +74,10 @@ PAD_OPEN_Y_M = 0.054
 # m: how far above the surface the part stands on the pads' far edges stop
 # once closed on the part
 VISUAL_SERVO_SURFACE_CLEARANCE_M = 0.005
+# m: the box-only measurement's floor without a surface reading
+# (box_floor): the deepest close of the pads ends this clearance short of the
+# part's measured face, so it never reaches past the part to the surface under it
+BOX_ONLY_FLOOR_M = max(r for _, r in FINGERTIP_REACH_M) + VISUAL_SERVO_SURFACE_CLEARANCE_M
 # m: the support surface is read in a band this wide beyond the part's edge
 # along the jaw span, where the pads end their close, and this far beyond
 # the pads' X span: the deepest the fingertips reach in a close
@@ -91,10 +99,8 @@ BLOCKED_STRIKES = 2
 BLOCKED_BACKOFF_M = 0.005
 # s of robot time for the whole loop; the goal's own timeout still wins
 VISUAL_SERVO_TIMEOUT_SEC = 90.0
-# s per hand-camera Gemini query. A query takes seconds to minutes, far longer
-# than an arm move, so the servo is slow but works on any object
-# Gemini can name; sight counts as lost after 1.5 queries without a usable box.
-SERVO_GEMINI_TIMEOUT_SEC = 60.0
+# s: sight counts as lost after 1.5 hand-camera Gemini queries
+# (box_sources.SERVO_GEMINI_TIMEOUT_SEC) without a usable box
 VISUAL_SERVO_DETECT_WAIT_SEC = 1.5 * SERVO_GEMINI_TIMEOUT_SEC
 # m: lost sight is usually geometry (out of frame, occluded by the fingers,
 # inside the hand camera's minimum range), so the hand backs straight up
@@ -138,15 +144,6 @@ VISUAL_SERVO_TARGET_XY_M = (0.012, 0.0)
 # m, depth floor of the servo's back-projection: base.DEPTH_MIN_M (0.1) is
 # above the target depth and would reject the measurements the servo needs
 VISUAL_SERVO_MIN_DEPTH_M = 0.04
-
-# The hand-camera box. The servo only translates (it keeps the planned grasp's
-# orientation), so no grasp axis is asked for.
-GEMINI_SERVO_PROMPT = (
-    'A robot gripper is about to pick up the {obj} in this hand-camera image. '
-    'Return ONE JSON object and no prose: {{"box_2d": [y1, x1, y2, x2]}} where '
-    'box_2d FULLY ENCOMPASSES the {obj}. Coordinates are integers normalized to '
-    '0-1000 with y first. If the {obj} is not visible, return {{}}.'
-)
 
 
 class GraspServo:
@@ -195,6 +192,7 @@ class GraspServo:
         # only frames captured after now count, so the first measurement
         # describes the arm where it is
         after = stamp_tuple(self.get_clock().now().to_msg())
+        self.servo_box_source.reset(arm)
         self.get_logger().info(
             f'grasp: visual servo for {obj!r} on the {arm} hand camera — setpoint '
             f'({target[0] * 1000:+.0f}, {target[1] * 1000:+.0f}, '
@@ -398,20 +396,45 @@ class GraspServo:
         """
         Measure `obj` in `arm`'s hand camera: (optical point, frame_id, stamp, HandFrame, floor).
 
-        Gemini boxes the newest hand-camera frame, SAM segments the box and
-        mask_point lifts the mask to an on-object point with the frame's
-        aligned depth; when SAM gives no point, the box's central quarter is
-        used (box_point). `floor` is _servo_floor's reading of the SAM mask,
-        None without one. A tuple of Nones when nothing is usable. Only a frame
-        stamped strictly after `after` counts: `after` is the stamp of the
-        frame last USED, so a frame's correction is never applied twice.
+        The box source (self.servo_box_source) boxes `obj` on the newest
+        hand-camera frame, or names another frame of the camera by stamp,
+        which is then taken from the camera's recent frames. By default SAM
+        segments the box and mask_point lifts the mask to an on-object point
+        with the frame's aligned depth; when SAM gives no point, the box's
+        central quarter is used (box_point). `floor` is _servo_floor's reading
+        of the SAM mask, None without one.
+
+        With `servo_box_only`, SAM is not called: the point is box_point's
+        median of the box's central quarter, and the floor box_floor's.
+        That loses what the mask gives: the part's own width across the jaws
+        (part_width), so the floor assumes the narrowest part, whose close
+        reaches deepest; and the part's edge, so the surface band starts at
+        the box's edge. Without a surface reading the floor keeps the closing
+        pads short of the part's measured face (BOX_ONLY_FLOOR_M), so the
+        fingertips cannot reach the support surface, and the grasp may close
+        above a short part instead.
+
+        A tuple of Nones when nothing is usable. Only a frame stamped strictly
+        after `after` counts: `after` is the stamp of the frame last USED, so
+        a frame's correction is never applied twice.
         """
+        nothing = None, None, None, None, None
         frame = self.hand_frame(arm, after=after)
         if frame is None:
-            return None, None, None, None, None
-        box = self._gemini_box_on_image(obj, frame.color, frame.info, gh)
-        if box is None:
-            return None, None, None, None, None
+            return nothing
+        reading = self.servo_box_source.box(arm, obj, frame.color, frame.info, after, gh)
+        if reading is None:
+            return nothing
+        if reading.stamp != frame.stamp:
+            frame = self.hand_frame(arm, stamp=reading.stamp)
+            if frame is None:
+                return nothing
+        box = reading.box
+        if bool(self.get_parameter('servo_box_only').value):
+            p = box_point(frame, box, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
+            if p is None:
+                return nothing
+            return p, frame.frame_id, frame.stamp, frame, box_floor(frame, box, p)
         mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         p = mask_point(frame, mask, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         floor = None if p is None else self._servo_floor(frame, mask, p)
@@ -421,7 +444,7 @@ class GraspServo:
                 'using the box centre')
             p = box_point(frame, box, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         if p is None:
-            return None, None, None, None, None
+            return nothing
         return p, frame.frame_id, frame.stamp, frame, floor
 
     def _servo_floor(self, frame, mask_msg, p_obj):
@@ -451,21 +474,6 @@ class GraspServo:
         if height is None:
             return None
         return servo_depth_floor(height, width), height, width
-
-    def _gemini_box_on_image(self, obj, image, info, gh):
-        """
-        Return Gemini's box (pixel xyxy) of `obj` in the CompressedImage `image`, or None.
-
-        Scaled by `info`'s width and height: the hand-camera counterpart of
-        base._gemini_box, which reads the head caches. A cancel of `gh` ends
-        the call.
-        """
-        if info is None or not info.width or not info.height:
-            return None
-        txt = self.query_gemini(GEMINI_SERVO_PROMPT.format(obj=obj), image=image,
-                                timeout_sec=SERVO_GEMINI_TIMEOUT_SEC, outer_gh=gh)
-        boxes = gemini_boxes(txt, info.width, info.height)
-        return boxes[0] if boxes else None
 
     def _publish_servo_error(self, stamp, cam_frame, err):
         """Publish the servo residual stamped with its frame's capture time, to align plots."""
@@ -641,6 +649,35 @@ def servo_depth_floor(height_m, width_m):
     surface, so they overlap the part by `height_m` minus the clearance.
     """
     return close_reach(width_m) + VISUAL_SERVO_SURFACE_CLEARANCE_M - height_m
+
+
+def box_floor(frame, box, p_obj):
+    """
+    Return the box-only depth floor (floor, height, width) [m] for a part boxed on a HandFrame.
+
+    The surface is read (surface_height) from the frame's pixels outside the
+    pixel box [x1, y1, x2, y2], in a band starting at the box's edge: the
+    box's extent along the jaws (optical Y, image rows) at the part's depth
+    `p_obj[2]` is the width the band leaves out. The floor assumes a part of
+    zero width (the deepest close, close_reach(0)), and without a surface
+    reading it is BOX_ONLY_FLOOR_M, where the closing pads stop short of the
+    part's measured face; height and width are then reported as 0.
+    """
+    h, w = frame.depth.shape
+    u0, u1 = max(0, int(round(min(box[0], box[2])))), min(w, int(round(max(box[0], box[2]))))
+    v0, v1 = max(0, int(round(min(box[1], box[3])))), min(h, int(round(max(box[1], box[3]))))
+    inside = np.zeros((h, w), dtype=bool)
+    inside[v0:v1, u0:u1] = True
+    k = frame.info.k
+    fx, fy, cx, cy = k[0], k[4], k[2], k[5]
+    band_width = (v1 - v0) * float(p_obj[2]) / fy
+    height = surface_height(
+        deproject_mask(~inside, frame.depth, fx, fy, cx, cy,
+                       VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M),
+        p_obj, band_width, VISUAL_SERVO_TARGET_XY_M)
+    if height is None:
+        return BOX_ONLY_FLOOR_M, 0.0, 0.0
+    return servo_depth_floor(height, 0.0), height, band_width
 
 
 def approach_blocked(commanded_m, covered_m):

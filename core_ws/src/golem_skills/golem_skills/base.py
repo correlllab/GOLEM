@@ -64,6 +64,7 @@ from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
     gemini_boxes,
 )
+from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
 from .hand_camera import HandCameraCache
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
@@ -548,6 +549,27 @@ class SkillsBase(Node):
                 self.create_subscription(typ, f'{ns}/{stream}', cb,
                                          qos_profile_sensor_data,
                                          callback_group=self._cb_group)
+        # What locates the servo's target in a hand-camera frame
+        # (box_sources.py); read once, since a source subscribes at start-up
+        box_source = self.declare_parameter(
+            'servo_box_source', 'gemini', ParameterDescriptor(
+                description=('what boxes the visual servo\'s target in the hand-camera '
+                             f'frame, one of {sorted(BOX_SOURCES)}: gemini asks the '
+                             'gemini_query service, detections reads a detector\'s '
+                             'DetectionBundle topic per hand camera '
+                             '(servo_detection_topic_<arm>)'),
+                read_only=True)).value
+        detection_topics = {
+            arm: self.declare_parameter(
+                f'servo_detection_topic_{arm}', f'{ns}/{COLOR_STREAM}/{DETECTIONS_SUFFIX}',
+                ParameterDescriptor(
+                    description=(f'DetectionBundle topic of the {arm} hand camera, read '
+                                 'with servo_box_source detections; the default is '
+                                 'yolo_server\'s'),
+                    read_only=True)).value
+            for arm, ns in self.robot.hand_camera_ns.items()}
+        self.servo_box_source = make_box_source(
+            box_source, self, detection_topics, self._cb_group)
 
         # With `wait_for_services`, wait for the perception and hand services
         # and the arm actions, 10 s in total; a missing one is not fatal.
@@ -593,6 +615,11 @@ class SkillsBase(Node):
         self.declare_parameter('contact_offset', CONTACT_OFFSET, ParameterDescriptor(
             description=('metres the open-loop contact move stops short of the '
                          'grasp pose along its approach axis (0 = full pose)')))
+        self.declare_parameter('servo_box_only', False, ParameterDescriptor(
+            description=('true: the visual servo lifts the central quarter of the '
+                         'box instead of a SAM mask of it, for a box source without '
+                         'a segmenter (grasp_servo.GraspServo._servo_measure says '
+                         'what that loses); read per goal')))
         self.declare_parameter('servo_depth', VISUAL_SERVO_DEPTH_M, ParameterDescriptor(
             description=('deepest visual-servo camera->object depth [m]; the servo '
                          'stops shallower when the closing fingertips would reach '

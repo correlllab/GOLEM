@@ -22,14 +22,18 @@ nearer than LOOK_MIN_DEPTH_M are the hand's own fingers and are dropped.
 """
 
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 
+from geometry_msgs.msg import Point, Pose, Quaternion
 from rclpy.duration import Duration as RclpyDuration
 
 from ..base import MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
+from ..look_aim import aimed_candidates, aimed_pinch_position
+from ..perception_utils import pose_to_matrix, quat_to_rot
 from ..robots import ARMS
 
 
@@ -42,6 +46,26 @@ LOOK_MIN_DEPTH_M = 0.16
 LOOK_SETTLE_SEC = 0.5
 # s of robot time to wait for a hand frame captured after the settle
 LOOK_FRAME_WAIT_SEC = 3.0
+# (m, rad) the reach check must bring an aimed look's pinch pose within: looser than a
+# posture's, since the camera only needs to be near the pose (the frame's TF places
+# what it sees), and the planned move often pins the wrist yaw 20-25 mm short
+AIM_REACH_TOL = (0.03, 0.15)
+
+
+@dataclass
+class Found:
+    """Hold a found target: its clouds, the camera that saw it and the memory entry."""
+
+    # (N, 3) pelvis frame, m
+    obj_cloud: np.ndarray
+    # (M, 3) pelvis frame, m, or None
+    scene: Optional[np.ndarray]
+    # 'head', 'left_hand' or 'right_hand'
+    camera: str
+    # the arm whose camera saw it, None for the head
+    arm: Optional[str]
+    # target_memory.Entry written for it
+    entry: object
 
 
 @dataclass
@@ -110,37 +134,182 @@ def nearest_index(points, ref):
     return best
 
 
+def posture_pose(p):
+    """Return a posture entry (x, y, z, qx, qy, qz, qw) as a geometry_msgs Pose."""
+    return Pose(position=Point(x=float(p[0]), y=float(p[1]), z=float(p[2])),
+                orientation=Quaternion(x=float(p[3]), y=float(p[4]), z=float(p[5]),
+                                       w=float(p[6])))
+
+
 class HandLook:
     """Look for a target with the hand cameras."""
 
+    def find_target(self, obj, run, gh, arms, head):
+        """
+        Find `obj` by the detection order; return (Found, None) or (None, why).
+
+        `arms`: the arms whose hand cameras may look (hands that hold nothing);
+        `head`: a callable returning the head camera's (obj_cloud, scene, error).
+        The order: an object the memory says is held is refused at once; the head
+        camera; when it does not see `obj` and the memory hints where it is, a
+        hand camera aimed there (aimed_look); then the fixed look postures
+        (hand_look). What is found is written to the memory (remember_seen).
+        """
+        entry = self.object_memory.recall(obj)
+        if entry is not None and entry.held_by is not None:
+            return None, (f'{obj!r} is held in the {entry.held_by} hand; release it first '
+                          '(the memory says so)')
+        obj_cloud, scene, err = head()
+        if err is None:
+            return Found(obj_cloud, scene, 'head', None, self.remember_seen(
+                obj, obj_cloud, 'head')), None
+        why = [f'head camera: {err}']
+        if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.robot.look_postures:
+            return None, why[0]
+        hint, no_hint = self.object_memory.hint(obj, self.robot_now(), self.pelvis_in_world())
+        sight = None
+        if hint is not None:
+            point_p = self.memory_point_in_pelvis(hint)
+            if point_p is None:
+                why.append(f'memory: TF {hint.frame} -> pelvis unavailable')
+            else:
+                self.get_logger().info(
+                    f'look: {obj!r} is remembered at pelvis ({point_p[0]:.3f}, '
+                    f'{point_p[1]:.3f}, {point_p[2]:.3f}) ({hint.source}, '
+                    f'{self.robot_now() - hint.stamp:.0f} s ago); aiming a hand camera there')
+                sight, reason = self.aimed_look(obj, point_p, arms, run, gh)
+                if sight is None:
+                    why.append(f'aimed look: {reason}')
+        else:
+            why.append(f'memory: {no_hint}')
+        if sight is None:
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None, '; '.join(why)
+            sight, reason = self.hand_look(obj, arms, run, gh)
+            if sight is None:
+                why.append(reason)
+                return None, '; '.join(why)
+        camera = f'{sight.arm}_hand'
+        return Found(sight.obj_cloud, sight.scene, camera, sight.arm,
+                     self.remember_seen(obj, sight.obj_cloud, camera)), None
+
+    def remember_seen(self, obj, obj_cloud, source):
+        """Write `obj`'s cloud centroid (pelvis) to the memory, anchored; return the Entry."""
+        c = np.asarray(obj_cloud, dtype=float).mean(axis=0)
+        w = self._transform_pose(pose_at(c), 'pelvis', self.world_frame)
+        point, frame = ((w.position.x, w.position.y, w.position.z), self.world_frame) \
+            if w is not None else (tuple(c), 'pelvis')
+        return self.object_memory.remember(obj, point, frame, self.robot_now(), source,
+                                           self.pelvis_in_world())
+
+    def pelvis_in_world(self):
+        """Return the pelvis origin's (x, y, z) in the world frame, or None."""
+        w = self._transform_pose(pose_at((0.0, 0.0, 0.0)), 'pelvis', self.world_frame)
+        return None if w is None else (w.position.x, w.position.y, w.position.z)
+
+    def memory_point_in_pelvis(self, entry):
+        """Return a memory Entry's point in the pelvis frame now, or None without the TF."""
+        if entry.frame == 'pelvis':
+            return np.asarray(entry.point, dtype=float)
+        p = self._transform_pose(pose_at(entry.point), entry.frame, 'pelvis')
+        return None if p is None else np.array([p.position.x, p.position.y, p.position.z])
+
     def hand_look(self, obj, arms, run, gh):
         """
-        Look for `obj` with the hand cameras of `arms`; return (Sighting, None) or (None, reason).
+        Look for `obj` from the fixed look postures of `arms`: (Sighting, None) or (None, why).
 
         Opens the looking hands and moves the arms (look_posture), so a caller
-        that holds something passes only its free arm. With both arms looking and both cameras
-        finding `obj`, the sighting of the hand nearest it is returned.
+        that holds something passes only its free arm. With both arms looking and
+        both cameras finding `obj`, the sighting of the hand nearest it is returned.
         """
         arms = [a for a in arms if a in self.robot.look_postures]
         if not arms:
             return None, 'no hand camera to look with'
-        names = ' and '.join(arms)
+        where = ', '.join(f'{a} hand at {tuple(self.robot.look_postures[a][:3])}' for a in arms)
+        return self._look_from(obj, arms, f'look {" and ".join(arms)}',
+                               look_posture(self.robot, arms),
+                               f'the look posture (pelvis frame: {where})', run, gh)
+
+    def aimed_look(self, obj, point_p, arms, run, gh):
+        """
+        Look for `obj` with a hand camera aimed at `point_p`: (Sighting, None) or (None, why).
+
+        `point_p`: where the memory places `obj`, (x, y, z) pelvis frame, m. Each
+        aimed_candidates() try (the arm on the point's side first, then its depths,
+        then the other arm) is the pinch pose that puts the point at AIM_PIXEL of
+        that arm's camera, at the look orientation; one the reach check refuses is
+        skipped without moving, and the first that sees `obj` is returned.
+        """
+        arms = [a for a in arms if a in self.robot.look_postures]
+        if not arms:
+            return None, 'no hand camera to look with'
+        why = []
+        for arm, depth in aimed_candidates(point_p, arms):
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None, 'canceled or timed out during the aimed look'
+            pose, reason = self._aimed_pose(arm, point_p, depth)
+            if pose is None:
+                why.append(f'{arm} at {depth:.2f} m: {reason}')
+                continue
+            label = f'aimed look {arm} {depth:.2f} m'
+            refused = self.reach_check(
+                self.robot.pinch_frames[arm],
+                [(posture_pose(pose), label, AIM_REACH_TOL, False)], None)
+            if refused:
+                why.append(f'{arm} at {depth:.2f} m: {refused}')
+                continue
+            posture = {a: pose if a == arm else self.robot.prep_posture[a] for a in ARMS}
+            sight, reason = self._look_from(
+                obj, [arm], label, posture,
+                f'the {arm} hand aimed at pelvis ({point_p[0]:.2f}, {point_p[1]:.2f}, '
+                f'{point_p[2]:.2f}) from {depth:.2f} m', run, gh)
+            if sight is not None:
+                return sight, None
+            why.append(reason)
+            if self.arm_halt_reason() is not None:
+                break
+        return None, '; '.join(why)
+
+    def _aimed_pose(self, arm, point_p, depth):
+        """Return (`arm`'s aimed pinch pose (x, y, z, qx, qy, qz, qw), None) or (None, why)."""
+        frame = self.hand_frame(arm)
+        if frame is None:
+            return None, 'no hand-camera frame for its intrinsics'
+        T = self._frame_transform(frame.frame_id, self.robot.pinch_frames[arm])
+        if T is None:
+            return None, f'TF {frame.frame_id} -> {self.robot.pinch_frames[arm]} unavailable'
+        q = self.robot.look_postures[arm][3:]
+        R = quat_to_rot(*q)
+        pos = aimed_pinch_position(point_p, R, T, frame.info.k,
+                                   (frame.info.width, frame.info.height), depth)
+        return tuple(float(v) for v in pos) + tuple(q), None
+
+    def _frame_transform(self, child, parent):
+        """Return the 4x4 pose of TF frame `child` in `parent` (latest), or None."""
+        o = self._transform_pose(Pose(orientation=Quaternion(w=1.0)), child, parent)
+        return None if o is None else pose_to_matrix(o)
+
+    def _look_from(self, obj, arms, name, posture, where, run, gh):
+        """
+        Move to `posture` (`name` in the log) and look for `obj` with `arms`' cameras.
+
+        Returns (Sighting, None) or (None, why naming `where` the hands looked from).
+        """
         # Closed fingers swing into the hand camera's image and hide the near
         # half of what it sees, so a looking hand opens first; the caller looks
         # only with hands that hold nothing.
         for arm in arms:
             if not self.open_gripper(arm):
                 return None, f'the {arm} gripper did not open for the look'
-        if not self.goto_posture(f'look {names}', look_posture(self.robot, arms), outer_gh=gh):
+        if not self.goto_posture(name, posture, outer_gh=gh):
             # The look needs the camera above the workspace, not the exact
             # posture: the wrist yaw can pin at its limit a few cm short, and
             # the frame's own TF places what it sees. Only a halt stops it.
             halt = self.arm_halt_reason()
             if halt is not None or gh.is_cancel_requested:
-                return None, f'the move to the {names} look posture failed: {halt or "canceled"}'
+                return None, f'the move to {name!r} failed: {halt or "canceled"}'
             self.get_logger().warn(
-                f'look: the {names} look posture was not reached; looking from where the '
-                'hand stopped')
+                f'look: {name!r} was not reached; looking from where the hand stopped')
         self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
         after = stamp_tuple(self.get_clock().now().to_msg())
         sightings, why = {}, []
@@ -153,10 +322,8 @@ class HandLook:
             else:
                 sightings[arm] = sight
         if not sightings:
-            where = ', '.join(f'{a} hand at {tuple(self.robot.look_postures[a][:3])}'
-                              for a in arms)
-            return None, (f'the {names} hand camera(s) did not find {obj!r} from the look '
-                          f'posture (pelvis frame: {where}): {"; ".join(why)}')
+            return None, (f'the {" and ".join(arms)} hand camera(s) did not find {obj!r} '
+                          f'from {where}: {"; ".join(why)}')
         hands = {}
         for arm in sightings:
             pose = self.measured_frame_pose(self.robot.grasp_frames[arm])

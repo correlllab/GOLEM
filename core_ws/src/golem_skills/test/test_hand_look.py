@@ -14,9 +14,11 @@ from builtin_interfaces.msg import Time
 from geometry_msgs.msg import Point, Pose
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
+from golem_skills.base import SKILL_ACTIONS
 from golem_skills.box_sources import BoxReading
 from golem_skills.hand_camera import HandFrame, lift
 from golem_skills.robots import H12, G1
+from golem_skills.target_memory import ObjectMemory
 from golem_skills.skills.hand_look import (
     HandLook, LOOK_MIN_DEPTH_M, look_arms, look_posture, nearest_index, pick_sighting,
     Sighting)
@@ -216,3 +218,81 @@ def test_a_look_posture_missed_still_looks_but_a_halt_does_not():
     node.halt = 'heartbeat lost'
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None and 'heartbeat lost' in why
+
+
+class _Finder(_Node):
+    """Run find_target with the looks replaced by recorders."""
+
+    def __init__(self, head_sees, aimed_sees, fixed_sees):
+        """Whether the head, an aimed look and the fixed look each find the object."""
+        super().__init__({'left': True, 'right': True})
+        self.object_memory = ObjectMemory()
+        self.world_frame = 'camera_init'
+        self.head_sees, self.aimed_sees, self.fixed_sees = head_sees, aimed_sees, fixed_sees
+        self.calls = []
+
+    def _transform_pose(self, pose, src, dst):
+        """Return `pose`: the stand-in's world frame is the pelvis frame."""
+        return pose
+
+    def head(self):
+        """Return the head camera's result."""
+        self.calls.append('head')
+        cloud = np.full((40, 3), 0.3)
+        return (cloud, cloud, None) if self.head_sees else (None, None, 'no mask')
+
+    def aimed_look(self, obj, point_p, arms, run, gh):
+        """Record the aim and return its sighting."""
+        self.calls.append(('aimed', tuple(np.round(point_p, 3)), tuple(arms)))
+        return (_sighting(arms[0], (0.27, 0.2, -0.19)), None) if self.aimed_sees \
+            else (None, 'no box')
+
+    def hand_look(self, obj, arms, run, gh):
+        """Record the fixed look and return its sighting."""
+        self.calls.append(('fixed', tuple(arms)))
+        return (_sighting(arms[0], (0.27, 0.2, -0.19)), None) if self.fixed_sees \
+            else (None, 'no box')
+
+
+def test_the_head_finds_it_first_and_the_memory_learns_it():
+    """A head sighting needs no look and is remembered as 'head'."""
+    f = _Finder(True, True, True)
+    found, why = f.find_target('cube', RUN, GH, ['left', 'right'], f.head)
+    assert why is None and found.camera == 'head' and f.calls == ['head']
+    assert f.object_memory.recall('cube').source == 'head'
+
+
+def test_a_remembered_object_is_aimed_at_before_the_fixed_look():
+    """The memory's point aims a hand camera; the fixed look is not needed."""
+    f = _Finder(False, True, True)
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head')
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert why is None and found.camera == 'left_hand'
+    assert f.calls == ['head', ('aimed', (0.27, 0.2, -0.19), ('left',))]
+    assert f.object_memory.recall('cube').source == 'left_hand'
+
+
+def test_a_failed_aim_falls_back_to_the_fixed_look_and_no_memory_skips_the_aim():
+    """Without a hint, or when the aim sees nothing, the fixed look postures look."""
+    f = _Finder(False, False, True)
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head')
+    assert f.find_target('cube', RUN, GH, ['left'], f.head)[0].camera == 'left_hand'
+    assert [c[0] for c in f.calls] == ['h', 'aimed', 'fixed']
+    g = _Finder(False, True, False)
+    found, why = g.find_target('ball', RUN, GH, ['right'], g.head)
+    assert found is None and 'not in memory' in why and 'head camera: no mask' in why
+    assert [c[0] for c in g.calls] == ['h', 'fixed']
+
+
+def test_a_held_object_is_not_looked_for():
+    """The memory says the object is in a hand: the skill says so and moves nothing."""
+    f = _Finder(True, True, True)
+    f.object_memory.hold('cube', 'right', 0.0)
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found is None and 'held in the right hand' in why and f.calls == []
+
+
+def test_locate_is_served():
+    """/skill/locate is in the table of actions SkillsNode serves, on SkillLocate."""
+    action, name = SKILL_ACTIONS['locate']
+    assert name == '/skill/locate' and action.__name__ == 'SkillLocate'

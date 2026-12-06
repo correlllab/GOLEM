@@ -54,7 +54,7 @@ from custom_ros_messages.action import (
     SkillCloseDoor, SkillOpenDoor, SkillCloseLid, SkillOpenLid,
     SkillNavigate, SkillGrasp, SkillPickPlace, SkillPlace, SkillPress, SkillSlideRack,
     SkillStep,
-    SkillTurnLever, SkillTwistKnob, SkillFrontierExplore,
+    SkillTurnLever, SkillTwistKnob, SkillFrontierExplore, SkillLocate,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
 from magpie_msgs.msg import GripperState
@@ -65,6 +65,7 @@ from .perception_utils import (
     gemini_boxes,
 )
 from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
+from .target_memory import ObjectMemory
 from .hand_camera import HandCameraCache, HandFrame, lift, make_hand_frame
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
@@ -248,6 +249,7 @@ SKILL_ACTIONS = {
     'twist_knob':  (SkillTwistKnob,  '/skill/twist_knob'),
     'frontier_explore': (SkillFrontierExplore, '/skill/frontier_explore'),
     'step':        (SkillStep,       '/skill/step'),
+    'locate':      (SkillLocate,     '/skill/locate'),
 }
 
 
@@ -569,6 +571,9 @@ class SkillsBase(Node):
                                  'yolo_server\'s'),
                     read_only=True)).value
             for arm, ns in self.robot.hand_camera_ns.items()}
+        # where each named object was last seen (target_memory.py): a hint for
+        # aiming a hand camera, written by grasp, place and locate
+        self.object_memory = ObjectMemory()
         self.servo_box_source = make_box_source(
             box_source, self, detection_topics, self._cb_group)
 

@@ -22,14 +22,14 @@ from model_server.model_logging import ModelLogger, declare_logging_params
 from .skills import (
     OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
     GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
-    FrontierExploreSkill, StepSkill,
+    FrontierExploreSkill, StepSkill, LocateSkill,
 )
 
 
 class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
                  CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
                  PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill,
-                 StepSkill):
+                 StepSkill, LocateSkill):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):

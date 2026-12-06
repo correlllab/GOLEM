@@ -384,7 +384,7 @@ aborts, which reads as a servo failure when it is really budget starvation.
 Set down what a hand already holds on a named target: the arms go to `prep`, the
 target is found in the head camera (Gemini + SAM), the holding hand is carried
 to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
-the grasp approaches; the planner finishes a carry that stops short), descends straight
+the grasp approaches; a carry that stops short gives that pose up for the next), descends straight
 down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
 10 cm straight up, moves to where its camera sees the placed object from 0.30 m, looks,
 and the arms go to `prep`, out of the head camera's view (a retreat that fails is named

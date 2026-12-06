@@ -58,6 +58,12 @@ from ..reach_model import support_edges
 from ..robots import ARMS
 
 
+# m and rad: how far off the current pose's centre line and heading a pose the map saw an
+# obstacle from far may be and still count for it (seen_from_far)
+SEEN_LATERAL_M = 0.15
+SEEN_YAW_RAD = 0.3
+# poses seen_from_far remembers
+SEEN_MEMORY = 400
 # m: the lever arm a yaw error counts as when it is weighed with a translation
 YAW_LEVER_M = 0.3
 # frames: level_odom's smooth odometry frame, its floor-projected pelvis, the SLAM map
@@ -164,6 +170,11 @@ STEP_PARAMS = {
         0.0, 'm subtracted from a mapped cell centre\'s distance (measured in the sim: the '
              'OctoMap\'s nearest centre reads 0.005-0.026 m nearer than a table\'s true near '
              'edge, once the edge was seen from 0.6 m)'),
+    'step_map_seen_distance': (
+        0.55, 'm: the map\'s obstacle ahead bounds a forward step beyond the blind cap only '
+              'once the base stood at least this far from it in the same corridor (in the sim '
+              'the OctoMap missed a table\'s near 0.16 m at the spawn, and held it to 0.03 m '
+              'after the robot backed off to 0.64 m)'),
     'step_side_clearance': (0.40, 'm the pelvis keeps sideways from a mapped obstacle beside '
                                   'the body (the hips and the arms at prep reach about 0.3 m; '
                                   'unmeasured)'),
@@ -226,6 +237,7 @@ class StepConfig:
     quiet_sec: float
     map_topic: str
     map_offset: float
+    map_seen_distance: float
     side_clearance: float
     back_clearance: float
     body_half_depth: float
@@ -456,37 +468,53 @@ def corridor_room(points, cfg):
     return room
 
 
-def bound_move(dx, dy, room, edge_x, cfg):
+def seen_from_far(records, pose, cfg):
+    """
+    Return whether the base stood behind `pose` in line with it with an obstacle far ahead.
+
+    `records`: (x, y, yaw) map-frame poses at which the map's nearest obstacle ahead was at
+    least cfg.map_seen_distance away; `pose`: the base's (x, y, yaw) now. A record counts
+    when it is behind `pose` (or level), within SEEN_LATERAL_M of its centre line and
+    SEEN_YAW_RAD of its heading: from there the lidar mapped the edge now ahead.
+    """
+    for rec in records:
+        ex, ey, eyaw = relative(pose, rec)
+        if ex <= 0.0 and abs(ey) <= SEEN_LATERAL_M and abs(eyaw) <= SEEN_YAW_RAD:
+            return True
+    return False
+
+
+def bound_move(dx, dy, room, edge_x, trusted, cfg):
     """
     Return (dx, dy) bounded to the room around the body, and why each was cut ([] when not).
 
     `room`: corridor_room's answer from the map; `edge_x`: the head camera's nearest support
     edge ahead (nearest_edge_ahead), which counts only beyond cfg.forward_view_near, where it
-    can see an edge. Forward, the nearer of the two less cfg.forward_clearance; nothing when
-    the camera sees a support inside its blind range that the map does not have nearer;
-    with neither, cfg.forward_blind_max. Back and sideways, the map's room less
-    cfg.back_clearance or cfg.side_clearance; with no obstacle mapped that way, unbounded.
+    can see an edge; `trusted`: whether the map's obstacle ahead was seen from far
+    (seen_from_far): the OctoMap holds a near edge only after that. Forward, the nearest
+    evidence less cfg.forward_clearance; nothing when the camera sees a support in its blind
+    range and the map is not trusted; at most cfg.forward_blind_max when neither the map nor
+    the camera is trusted ahead. Back and sideways, the map's room less cfg.back_clearance
+    or cfg.side_clearance; with no obstacle mapped that way, unbounded.
     """
     why = []
     if dx > 0.0:
-        mapped, limit = room['+x'], None
-        if edge_x is not None and edge_x < cfg.forward_view_near and (
-                mapped is None or mapped >= edge_x):
-            # the camera sees a support whose near edge may be anywhere in its blind range,
-            # and the map has nothing there: the edge was never seen from farther away
+        mapped = room['+x']
+        seen = edge_x if edge_x is not None and edge_x >= cfg.forward_view_near else None
+        ahead = [d for d in (mapped, seen) if d is not None]
+        limit = max(0.0, min(ahead) - cfg.forward_clearance) if ahead else None
+        if edge_x is not None and seen is None and not trusted:
             limit = 0.0
-            what = (f'the head camera sees a support {edge_x:.2f} m ahead but the map has no '
-                    'obstacle nearer: step back 0.3 m or more so the map sees its edge')
+            what = (f'the head camera sees a support {edge_x:.2f} m ahead, inside its blind '
+                    f'range, and the map has not seen its edge from {cfg.map_seen_distance:.2f} '
+                    'm or more: step back that far first')
+        elif limit is None or (not trusted and seen is None):
+            limit = cfg.forward_blind_max if limit is None else min(limit,
+                                                                    cfg.forward_blind_max)
+            what = 'no obstacle ahead mapped from far or seen: the blind cap'
         else:
-            seen = edge_x if edge_x is not None and edge_x >= cfg.forward_view_near else None
-            ahead = [d for d in (mapped, seen) if d is not None]
-            if ahead:
-                limit = max(0.0, min(ahead) - cfg.forward_clearance)
-                what = (f'an obstacle {min(ahead):.2f} m ahead of the pelvis, clearance '
-                        f'{cfg.forward_clearance:.2f} m')
-            else:
-                limit = cfg.forward_blind_max
-                what = 'no obstacle mapped or seen ahead: the blind cap'
+            what = (f'an obstacle {min(ahead):.2f} m ahead of the pelvis, clearance '
+                    f'{cfg.forward_clearance:.2f} m')
         if dx > limit:
             why.append(f'forward {dx:.2f} m cut to {limit:.2f} m ({what})')
             dx = limit
@@ -551,6 +579,8 @@ class StepSkill:
                                       callback_group=self._cb_group)
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
         self._step_map = None
+        # map-frame poses with the map's obstacle ahead far away (seen_from_far)
+        self._step_seen = deque(maxlen=SEEN_MEMORY)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
@@ -572,7 +602,19 @@ class StepSkill:
         except TransformException:
             return corridor_room(None, cfg)
         T = transform_to_matrix(tf.transform)
-        return corridor_room(pts @ T[:3, :3].T + T[:3, 3], cfg)
+        room = corridor_room(pts @ T[:3, :3].T + T[:3, 3], cfg)
+        # the base's pose in the map frame: the inverse of map -> base_footprint
+        Ti = np.linalg.inv(T)
+        pose = (float(Ti[0, 3]), float(Ti[1, 3]), math.atan2(Ti[1, 0], Ti[0, 0]))
+        self._step_map_pose = pose
+        if room['+x'] is not None and room['+x'] >= cfg.map_seen_distance:
+            self._step_seen.append(pose)
+        return room
+
+    def _step_map_trusted(self, cfg):
+        """Return whether the map's obstacle ahead was seen from far (seen_from_far)."""
+        pose = getattr(self, '_step_map_pose', None)
+        return pose is not None and seen_from_far(self._step_seen, pose, cfg)
 
     def _step_config(self):
         """Return the StepConfig of the current parameter values."""
@@ -908,7 +950,7 @@ class StepSkill:
                 'step: map room ' + rooms
                 + ('' if dx <= 0.0 else '; camera edge ahead '
                    + ('not seen' if edge is None else f'{edge:.2f} m')))
-            bdx, bdy, cut = bound_move(dx, dy, room, edge, cfg)
+            bdx, bdy, cut = bound_move(dx, dy, room, edge, self._step_map_trusted(cfg), cfg)
             if cut:
                 self._step_cut = 'shortened: ' + '; '.join(cut)
                 if math.hypot(bdx, bdy) <= cfg.lin_tol and abs(dyaw) <= cfg.ang_tol:

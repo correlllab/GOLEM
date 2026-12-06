@@ -123,6 +123,10 @@ STEP_PARAMS = {
              'its least-squares velocity, is predicted for the stop decision. 0: the averaged '
              'pose itself; in the sim any lead stopped the motion early, the velocity being '
              'mostly the pelvis sway'),
+    'step_yaw_springback': (
+        0.06, 'rad a turn springs back after the legs stop (measured on the H1-2 in the sim: '
+              '0.03-0.07 rad after a 0.2 rad turn); a pass that turns aims this far past '
+              'the target'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -172,6 +176,7 @@ class StepConfig:
     stall_ang: float
     filter_sec: float
     stop_lead: float
+    yaw_springback: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -604,6 +609,11 @@ class StepSkill:
         t0 = self.robot_now()
         # (t, x, y, yaw) of the last cfg.filter_sec: the pelvis sways with every step
         samples = deque()
+        # rad: a turn springs back once the legs stop, so a pass that turns aims past the
+        # target by step_yaw_springback
+        eyaw0 = self._step_err(cfg)[2]
+        overturn = (math.copysign(cfg.yaw_springback, eyaw0) if abs(eyaw0) > cfg.ang_tol
+                    else 0.0)
         self.get_logger().info(f'step: {phase} from error {_fmt(self._step_err(cfg))}')
         while True:
             self._step_check(run, cfg)
@@ -612,6 +622,7 @@ class StepSkill:
             while samples[0][0] < now - cfg.filter_sec:
                 samples.popleft()
             err = base_error(mean_pose(samples), self._step_target)
+            err = (err[0], err[1], err[2] + overturn)
             ahead = base_error(predicted_pose(samples, cfg.stop_lead),
                                self._step_target)
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):

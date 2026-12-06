@@ -1,10 +1,14 @@
 """
 Find a grasp or place target with a hand camera when the head camera cannot see it.
 
-HandLook is a mixin of GraspSkill, which /skill/place reaches through SkillsNode
-too. hand_look() moves the looking arms to the profile's look_postures in one
-planned move (an arm that does not look goes to 'prep'), takes each looking
-hand camera's first frame captured after the arms settled, and runs the head
+HandLook is a mixin of GraspSkill, which /skill/place and /skill/locate reach
+through SkillsNode too. find_target() is the detection order they share: the head
+camera, then a hand camera aimed at where the object memory last saw the target
+(aimed_look(), look_aim.py), then the fixed look postures (hand_look()), writing
+what it finds to the memory (target_memory.py). Each look moves the looking arms
+in one planned move (to the aimed pose or the profile's look_postures; an arm that
+does not look goes to 'prep'), takes each looking hand camera's first frame
+captured after the arms settled, and runs the head
 camera's pipeline on it: the node's box source (box_sources.py, boxes(): one
 box per instance, the instance nearest the looking hand kept), SAM's mask of
 that box on that frame, and the mask lifted with the frame's aligned depth into
@@ -157,8 +161,13 @@ class HandLook:
         """
         entry = self.object_memory.recall(obj)
         if entry is not None and entry.held_by is not None:
-            return None, (f'{obj!r} is held in the {entry.held_by} hand; release it first '
-                          '(the memory says so)')
+            if not self._hand_empty(entry.held_by):
+                return None, (f'{obj!r} is held in the {entry.held_by} hand; release it '
+                              'first (the memory says so)')
+            self.get_logger().info(
+                f'look: the {entry.held_by} gripper holds nothing now; {obj!r} is no '
+                'longer held')
+            self.object_memory.let_go(obj)
         obj_cloud, scene, err = head()
         if err is None:
             return Found(obj_cloud, scene, 'head', None, self.remember_seen(
@@ -192,6 +201,14 @@ class HandLook:
         camera = f'{sight.arm}_hand'
         return Found(sight.obj_cloud, sight.scene, camera, sight.arm,
                      self.remember_seen(obj, sight.obj_cloud, camera)), None
+
+    def _hand_empty(self, arm):
+        """Return whether `arm`'s Magpie gripper reads empty or open (False when unknown)."""
+        from .grasp import grip_failure
+        if self.robot.hand != 'magpie':
+            return False
+        aperture = self.gripper_aperture(arm)
+        return aperture is not None and grip_failure(aperture) is not None
 
     def remember_seen(self, obj, obj_cloud, source):
         """Write `obj`'s cloud centroid (pelvis) to the memory, anchored; return the Entry."""

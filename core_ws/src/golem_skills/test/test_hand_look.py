@@ -229,7 +229,12 @@ class _Finder(_Node):
         self.object_memory = ObjectMemory()
         self.world_frame = 'camera_init'
         self.head_sees, self.aimed_sees, self.fixed_sees = head_sees, aimed_sees, fixed_sees
+        self.aperture = None
         self.calls = []
+
+    def gripper_aperture(self, arm):
+        """Return the stand-in gripper's opening, mm."""
+        return self.aperture
 
     def _transform_pose(self, pose, src, dst):
         """Return `pose`: the stand-in's world frame is the pelvis frame."""
@@ -284,12 +289,17 @@ def test_a_failed_aim_falls_back_to_the_fixed_look_and_no_memory_skips_the_aim()
     assert [c[0] for c in g.calls] == ['h', 'fixed']
 
 
-def test_a_held_object_is_not_looked_for():
-    """The memory says the object is in a hand: the skill says so and moves nothing."""
+def test_a_held_object_is_not_looked_for_until_its_gripper_reads_empty():
+    """A hold the gripper still reads is refused; one it no longer reads is let go."""
     f = _Finder(True, True, True)
+    f.aperture = 50.0
     f.object_memory.hold('cube', 'right', 0.0)
     found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
     assert found is None and 'held in the right hand' in why and f.calls == []
+    f.aperture = 106.0
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert why is None and found.camera == 'head'
+    assert f.object_memory.held_by('right') is None
 
 
 def test_locate_is_served():

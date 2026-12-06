@@ -420,3 +420,23 @@ def test_the_pre_release_pose_is_above_in_an_upside_down_world():
 def test_a_box_at_the_image_edge_is_cut(box, cut):
     """A box within EDGE_MARGIN_PX of a 256x256 image's edge counts as cut."""
     assert box_at_edge(box, 256, 256) is cut
+
+
+def test_the_verification_runs_between_the_climb_and_prep():
+    """The retreat climbs, calls the look, then goes to prep, whatever the look found."""
+    node = _RetreatNode()
+    assert PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False), 'right',
+                               'right_graspgenx_frame', 1.0,
+                               after_climb=lambda: node.moves.append(('look',))) is None
+    assert [m[0] for m in node.moves] == ['line', 'look', 'posture']
+
+
+def test_a_climb_that_stops_short_does_not_look():
+    """No climb, no look: the hand may be low over the tower."""
+    node = _RetreatNode(lines=[False])
+    PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                        SimpleNamespace(is_cancel_requested=False), 'right',
+                        'right_graspgenx_frame', 1.0,
+                        after_climb=lambda: node.moves.append(('look',)))
+    assert [m[0] for m in node.moves] == ['line']

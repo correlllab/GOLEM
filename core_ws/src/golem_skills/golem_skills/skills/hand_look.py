@@ -192,7 +192,8 @@ class HandLook:
         self.get_logger().info(
             f'look: the {arm} hand camera found {obj!r} ({len(readings)} instance(s), box '
             f'{[round(v) for v in box]}, mask {int(mask_px.sum())} px): {len(obj_cloud)} '
-            f'object points around pelvis ({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), '
+            f'object points around pelvis ({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), z '
+            f'{obj_cloud[:, 2].min():.3f} to {obj_cloud[:, 2].max():.3f}, '
             f'{0 if scene is None else len(scene)} scene points')
         return Sighting(arm, obj_cloud, scene, list(box), len(readings)), None
 

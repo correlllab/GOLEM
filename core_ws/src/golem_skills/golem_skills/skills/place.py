@@ -1,28 +1,34 @@
 """
 Execute /skill/place: release the object a hand holds above a named place target.
 
-prep -> detect the place target (Gemini box, SAM mask) -> the holding hand to a
-reachable release pose above the target's top face -> open the hand.
+prep -> detect the place target (Gemini box, SAM mask) -> a planned carry to
+a pre-release pose PRE_RELEASE_CLEARANCE_M above the release pose -> a straight,
+unplanned, world-anchored descent to the release pose -> unplanned world-frame
+drift fixes onto it within RELEASE_LIN_TOL, as the grasp's contact move does,
+cancelling pelvis sway since the detection -> open the hand.
 
-The skill does not grasp, lower the object onto the target or retreat: the
-object is dropped from the release pose and the arm stays there.
-
-The release poses are tried in order until the arm reaches one. Each puts the
-finger contact point over the top face: `height` above it, then
+With the goal's `height` 0 (the default) the object is set down: the release
+pose puts the held object's bottom (GraspOutcome.bottom_in_hand) SET_DOWN_GAP_M
+above the target's top face and its centre over the top face's centre. The arm
+has no contact sensing, so the gap is never closed. Without the bottom (no
+grasp by this hand, or its support unseen) the finger contact point goes
+SET_DOWN_FALLBACK_M above the top face, and the object drops from there. With
+`height` > 0 the contact point goes `height` above the top face, then
 PLACE_HEIGHT_STEP higher each time, PLACE_HEIGHT_TRIES heights in all.
 
 At each height (release_candidates): with the node's last grasp made by the
-releasing hand, first the hand's orientation at that grasp (world-anchored,
-so a cube grasped top-down is released level and the fingers open along the
-axis they closed on); then top-down (pick_place's release pose); then the
-hand's current orientation (its orientation at 'prep').
+releasing hand, first the hand's orientation at that grasp (world-anchored, so
+a cube grasped top-down is released level and the fingers open along the axis
+they closed on); then top-down (pick_place's release pose); then the hand's
+current orientation (its orientation at 'prep'). Only the first carries the
+object's geometry: the bottom point is known for the grasp's orientation.
 
-Every pose is first solved on golem_upper_ik's IK model from the measured
-joints (GraspReach.reach_check), and one the IK does not reach is skipped
-without moving the arm. The hand is carried to the pose by a planned move, then
-servoed onto it within RELEASE_LIN_TOL by unplanned world-frame drift fixes, as
-the grasp's contact move is, so pelvis sway since the detection is cancelled. A
-pose the arm stops short of is given up for the next.
+The pre-release and release poses are first solved on golem_upper_ik's IK model
+from the measured joints (GraspReach.reach_check), and a candidate the IK does
+not reach is skipped without moving the arm. A candidate the arm stops short
+of is given up for the next; a descent that had started backs up to the
+pre-release pose first, so the hand is not left low over the target. With none
+reached the goal aborts saying where the target is (reach_hint).
 
 The hand that releases is the goal's `arm`, else the one hand whose gripper
 holds something, else the hand of the node's last grasp, else the hand closest
@@ -33,7 +39,9 @@ the live pelvis frame for each release pose, as pick_place's is. Without a world
 TF the detect-time pelvis point is used, with one direct move and no drift fixes.
 """
 
+import copy
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -46,15 +54,42 @@ from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix
 from ..robots import ARMS
-from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M, SERVO_ANG_TOL,
-                    SERVO_DURATION_SEC, SERVO_MAX_ITER, grip_failure)
+from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
+                    LINEAR_APPROACH_SEG_RAD, SERVO_ANG_TOL, SERVO_DURATION_SEC,
+                    SERVO_LIN_TOL, SERVO_MAX_ITER, grip_failure)
 from .grasp_markers import approach_target_tf
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME
 
 
+# m: the gap left between the held object's bottom and the target's top face at
+# release. The arm has no contact sensing and holds its pose within about 1 mm
+# (RELEASE_LIN_TOL is the servo's), and the bottom and top estimates each err by
+# millimetres, so the gap keeps the object off the tower it would press on; a
+# 5 cm cube dropped 1 cm settles flat. Unmeasured in the sim.
+SET_DOWN_GAP_M = 0.01
+# m: the finger contact point above the target's top face when the held object's
+# bottom is unknown. Assumes the object reaches at most 9 cm below the contact
+# point (a 5 cm cube grasped anywhere on it reaches 5 cm), so the fingers and
+# the object stay off the target; the object drops the rest.
+SET_DOWN_FALLBACK_M = PLACE_HEIGHT
+# m: the pre-release pose is this far above the release pose (world +Z), so the
+# held object clears the target and its neighbours on the planned carry in.
+# Unmeasured in the sim.
+PRE_RELEASE_CLEARANCE_M = 0.08
+# m per arm goal of the straight descent and back-up (as the grasp's axis steps),
+# and s of robot time each may take
+DESCENT_STEP_M = 0.02
+DESCENT_STEP_SEC = 6.0
+# m, pelvis frame: a place target nearer than this in x, or farther, is likely out of
+# reach for being too close or too far ahead, and one more than REACH_ACROSS_M past
+# the midline on the other arm's side for being across the body (reach_hint).
+# Unmeasured on the H1-2.
+REACH_NEAR_X = 0.20
+REACH_FAR_X = 0.55
+REACH_ACROSS_M = 0.10
 # m: each further try releases this much higher above the target's top face
 PLACE_HEIGHT_STEP = 0.05
-# heights tried, from the goal's (or PLACE_HEIGHT) upward
+# heights tried with a goal's height > 0, from it upward
 PLACE_HEIGHT_TRIES = 3
 # s of robot time one move to a release pose may take, planning included (a
 # planned carry across the workspace, as a posture move)
@@ -87,26 +122,40 @@ def release_pose(target, quat, point_in_hand):
     return matrix_to_pose(T)
 
 
-def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp=None):
+def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp=None,
+                       bottom_in_grasp=None):
     """
     Return the release poses above `top`, in the order they are tried.
 
     `top`: (x, y, z) of the place target's top face, m, pelvis frame; `height`:
-    m from it up to the finger contact point at the first try; `hand_quat`:
-    the hand's pinch-frame orientation (x, y, z, w) to keep, or None when it is
-    unknown; `grasp_quat`: the GraspGenX frame's orientation at the releasing
-    hand's last grasp, pelvis frame, or None; `contact_in_grasp`: the finger
-    contact point in the GraspGenX frame (m), needed with `grasp_quat`. Each
+    m from it up to the finger contact point at the first try, or 0 to set the
+    object down (one round: SET_DOWN_GAP_M under the object with
+    `bottom_in_grasp`, else the contact point SET_DOWN_FALLBACK_M above);
+    `hand_quat`: the hand's pinch-frame orientation (x, y, z, w) to keep, or
+    None when it is unknown; `grasp_quat`: the GraspGenX frame's orientation at
+    the releasing hand's last grasp, pelvis frame, or None; `contact_in_grasp`:
+    the finger contact point in the GraspGenX frame (m), needed with
+    `grasp_quat`; `bottom_in_grasp`: GraspOutcome.bottom_in_hand, or None. Each
     entry is (PINCH or GRASP, the Pose of that frame, a label): per height, the
     GraspGenX frame as grasped, then top-down, then the pinch frame with
-    `hand_quat`, the contact point at the same place in each.
+    `hand_quat`.
     """
+    top = np.asarray(top, dtype=float)
     out = []
-    for k in range(PLACE_HEIGHT_TRIES):
-        above = height + k * PLACE_HEIGHT_STEP
-        contact = np.asarray(top, dtype=float) + [0.0, 0.0, above]
+    as_grasped = grasp_quat is not None and contact_in_grasp is not None
+    if height <= 0.0:
+        heights = [SET_DOWN_FALLBACK_M]
+        if as_grasped and bottom_in_grasp is not None:
+            out.append((GRASP, release_pose(top + [0.0, 0.0, SET_DOWN_GAP_M], grasp_quat,
+                                            bottom_in_grasp),
+                        f'set down as grasped, {SET_DOWN_GAP_M * 100:.0f}cm under the object'))
+            as_grasped = False
+    else:
+        heights = [height + k * PLACE_HEIGHT_STEP for k in range(PLACE_HEIGHT_TRIES)]
+    for above in heights:
+        contact = top + [0.0, 0.0, above]
         where = f'{above * 100:.0f}cm above'
-        if grasp_quat is not None and contact_in_grasp is not None:
+        if as_grasped:
             out.append((GRASP, release_pose(contact, grasp_quat, contact_in_grasp),
                         f'as grasped, {where}'))
         out.append((GRASP, top_down_pose(contact), f'top-down, {where}'))
@@ -114,6 +163,33 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
             out.append((PINCH, release_pose(contact, hand_quat, (0.0, 0.0, 0.0)),
                         f'hand orientation kept, {where}'))
     return out
+
+
+def raised(pose, dz):
+    """Return a copy of `pose` `dz` m higher along its frame's +Z."""
+    out = copy.deepcopy(pose)
+    out.position.z += dz
+    return out
+
+
+def reach_hint(top, arm):
+    """
+    Return where the place target is for `arm`, and which way it is likely out of reach.
+
+    `top`: (x, y, z) of the target's top face, m, pelvis frame. The direction
+    comes from the REACH_* bounds; inside them it is not told.
+    """
+    x, y, z = (float(v) for v in top)
+    where = f'target top at pelvis ({x:.2f}, {y:.2f}, {z:.2f}) m'
+    side = 1.0 if arm == 'left' else -1.0
+    if x > REACH_FAR_X:
+        return f'{where}: likely too far ahead (x > {REACH_FAR_X:.2f} m), step closer'
+    if x < REACH_NEAR_X:
+        return f'{where}: likely too close (x < {REACH_NEAR_X:.2f} m), step back'
+    if side * y < -REACH_ACROSS_M:
+        return (f'{where}: across the body from the {arm} arm, step sideways toward it '
+                'or use the other hand')
+    return f'{where}: which way it is out of reach is not known'
 
 
 def holding_arm(requested, apertures, last_grasp_arm, closest):
@@ -143,7 +219,8 @@ class PlaceSkill:
         Release the held object above goal.place_target; return the result.
 
         Goal fields (SkillPlace.action): arm '' or 'none' lets the skill find
-        the holding hand (holding_arm); height 0 is PLACE_HEIGHT.
+        the holding hand (holding_arm); height 0 sets the object down, > 0
+        drops it from the finger contact point that far above the target.
         PLACE_TARGET_FRAME is broadcast while the goal runs and dropped when it
         ends, however it ends.
         """
@@ -165,7 +242,6 @@ class PlaceSkill:
         height = float(goal.height)
         if not math.isfinite(height) or height < 0.0:
             return run.abort(f'invalid height {goal.height!r}: metres above the target, >= 0')
-        height = height or PLACE_HEIGHT
         # built in the background while perception runs
         self._reach_model_start()
 
@@ -211,7 +287,7 @@ class PlaceSkill:
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
-        return run.succeed(f'released the {arm} hand above {place!r} ({label})')
+        return run.succeed(f'released the {arm} hand on {place!r} ({label})')
 
     def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome):
         """
@@ -240,8 +316,13 @@ class PlaceSkill:
                 contact_in_grasp = T_off[:3, 3]
         tried = skipped = 0
         # the count of candidates depends on which inputs are known, not on their values
+        bottom = outcome.bottom_in_hand if outcome is not None else None
+        if height <= 0.0 and bottom is None:
+            self.get_logger().warn(
+                f"place: the held object's bottom is unknown; releasing the contact point "
+                f'{SET_DOWN_FALLBACK_M * 100:.0f}cm above {place!r}, the object drops from there')
         n = len(release_candidates(top_p, height, hand_quat, (0.0, 0.0, 0.0, 1.0),
-                                   contact_in_grasp))
+                                   contact_in_grasp, bottom))
         for i in range(n):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, 'canceled or timed out during the place'
@@ -262,12 +343,17 @@ class PlaceSkill:
                     return None, f'{outcome.frame} -> pelvis TF lost before the place'
                 grasp_quat = pose_quat(g)
             kind, pose_p, label = release_candidates(
-                top_now, height, hand_quat, grasp_quat, contact_in_grasp)[i]
+                top_now, height, hand_quat, grasp_quat, contact_in_grasp, bottom)[i]
             frame = frames[kind]
             pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
                       if top_w is not None else None)
+            # world +Z is up; without a world anchor the pelvis +Z stands in for it
+            pre_w = raised(pose_w, PRE_RELEASE_CLEARANCE_M) if pose_w is not None else None
+            pre_p = (self._transform_pose(pre_w, self.world_frame, 'pelvis')
+                     if pre_w is not None else None) or raised(pose_p, PRE_RELEASE_CLEARANCE_M)
             why = self.reach_check(
-                frame, [(pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
+                frame, [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
+                        (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
                 None)
             if why:
                 self.get_logger().info(f'place: skipping {label}: {why}')
@@ -280,7 +366,7 @@ class PlaceSkill:
             self.get_logger().info(
                 f'place: the IK reaches the release pose ({label}); moving {frame} there')
             tried += 1
-            if self._reach_release(run, gh, frame, pose_p, pose_w, label):
+            if self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label):
                 return label, None
         halt = self.arm_halt_reason()
         if halt is not None:
@@ -288,31 +374,64 @@ class PlaceSkill:
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return None, 'canceled or timed out during the place'
         return None, (f'no release pose above {place!r} is reachable for the {arm} hand '
-                      f'({skipped} the IK does not reach, {tried} the arm stopped short of)')
+                      f'({skipped} the IK does not reach, {tried} the arm stopped short of); '
+                      + reach_hint(top_p, arm))
 
-    def _reach_release(self, run, gh, frame, pose_p, pose_w, label):
+    def _reach_release(self, run, gh, frame, pre, release, label):
         """
-        Carry `frame` to the release pose, then servo it on within RELEASE_LIN_TOL; return reached.
+        Carry `frame` above the release pose, descend onto it and servo it on; return reached.
 
-        `pose_p`: the pose in the live pelvis frame; `pose_w`: the same in
-        self.world_frame, or None (one direct move, no drift fixes). The carry
-        is planned (the hand crosses the workspace with the object); the drift
-        fixes after it are unplanned and bounded (RELEASE_MAX_SHIFT_M).
+        `pre`, `release`: (pose in the live pelvis frame, the same in
+        self.world_frame or None) of the pre-release and release poses. The
+        carry to `pre` is planned (the hand crosses the workspace with the
+        object); the descent is straight and unplanned, re-resolved into the
+        live pelvis frame per step; the drift fixes after it are unplanned and
+        bounded (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A
+        descent or drift fix that fails backs up to `pre` (_back_up).
         """
+        pre_p, pre_w = pre
+        pose_p, pose_w = release
         if not self.servo_frame_to_world(
-                frame, pose_w, pose_p, outer_gh=gh,
+                frame, pre_w, pre_p, outer_gh=gh,
                 duration_sec=min(PLACE_MOVE_SEC, run.remaining()),
                 max_iter=PLACE_CARRY_ITER, lin_tol=APPROACH_LIN_TOL,
                 ang_tol=APPROACH_ANG_TOL, do_plan=True,
                 stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                label=f'carry to the release pose ({label})'):
+                label=f'carry above the release pose ({label})'):
             return False
-        if pose_w is None or self.arm_halt_reason() is not None:
-            return pose_w is None
-        return self.servo_frame_to_world(
-            frame, pose_w, pose_p, outer_gh=gh,
-            duration_sec=min(SERVO_DURATION_SEC, run.remaining()),
-            max_iter=SERVO_MAX_ITER, lin_tol=RELEASE_LIN_TOL, ang_tol=SERVO_ANG_TOL,
-            do_plan=False, stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-            label=f'onto the release pose ({label})',
-            progress_min=CONTACT_PROGRESS_M, max_shift=RELEASE_MAX_SHIFT_M)
+        if self._straight_line_move(
+                frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
+                DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,
+                f'descent to the release pose ({label})', target_w=pose_w):
+            if pose_w is None:
+                return True
+            if self.arm_halt_reason() is None and self.servo_frame_to_world(
+                    frame, pose_w, pose_p, outer_gh=gh,
+                    duration_sec=min(SERVO_DURATION_SEC, run.remaining()),
+                    max_iter=SERVO_MAX_ITER, lin_tol=RELEASE_LIN_TOL,
+                    ang_tol=SERVO_ANG_TOL, do_plan=False,
+                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                    label=f'onto the release pose ({label})',
+                    progress_min=CONTACT_PROGRESS_M, max_shift=RELEASE_MAX_SHIFT_M):
+                return True
+        self._back_up(frame, pre_p, pre_w, label)
+        return False
+
+    def _back_up(self, frame, pre_p, pre_w, label):
+        """
+        Climb `frame` straight back to the pre-release pose, best-effort.
+
+        Runs after a cancel or the timeout too (its own goal stand-ins), so the
+        hand is not left low over the target; skipped while the arms are halted.
+        """
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            self.get_logger().warn(f'place: not backing up, arm halted: {halt}')
+            return
+        if not self._straight_line_move(
+                frame, pre_p, SimpleNamespace(remaining=lambda: float('inf')),
+                SimpleNamespace(is_cancel_requested=False), DESCENT_STEP_M,
+                LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
+                APPROACH_ANG_TOL, f'back up to the pre-release pose ({label})',
+                target_w=pre_w):
+            self.get_logger().warn('place: back-up to the pre-release pose incomplete')

@@ -596,20 +596,25 @@ in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
 `pick_place`.
 
-`/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) releases what a
-hand holds above a named target, without grasping first: arms to `prep`, the
-target found in the head camera (Gemini box, SAM mask), the holding hand to the
-first release pose it reaches above the target's top face (10 cm up by default,
-then 5 cm higher twice), and the hand opened. At each height: the hand's orientation at
-its last grasp (world-anchored, when that hand made the node's last grasp), then
-top-down, then its current orientation; a planned carry, then unplanned world-frame
-drift fixes to within 5 mm. Every pose is solved on `golem_upper_ik`'s IK model first, and one the
-IK does not reach is skipped without moving the arm; with none reachable the
-goal aborts where the arm is, saying so. The object drops from there: the skill neither lowers it onto the
-target nor retreats. With no `arm`, the hand is the one whose gripper holds
-something, else the hand of the node's last grasp, else the closest to the
-target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not on the G1
-or under `golem_upper_ik`.
+`/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) sets down what a
+hand holds on a named target, without grasping first: arms to `prep`, the target
+found in the head camera (Gemini box, SAM mask), a planned carry to 8 cm above the
+release pose, a straight unplanned world-anchored descent, unplanned world-frame
+drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
+release pose leaves the held object's bottom (from the grasp: the support seen
+around the object, `GraspOutcome.bottom_in_hand`) 1 cm above the target's top face,
+its centre over the face's centre, in the orientation of the grasp; without that
+bottom, or in the other orientations (top-down, then the hand's current one), the
+finger contact point goes 10 cm above the face and the object drops. With
+`height` > 0 the contact point goes `height` above the face, then 5 cm higher twice.
+Every pre-release and release pose is solved on `golem_upper_ik`'s IK model first,
+and one the IK does not reach is skipped without moving the arm; a descent that
+fails backs up to the pre-release pose; with none reached the goal aborts saying
+where the target is in the pelvis frame and which way it is likely out of reach.
+The skill does not retreat after the release. With no `arm`, the hand is the one
+whose gripper holds something, else the hand of the node's last grasp, else the
+closest to the target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not
+on the G1 or under `golem_upper_ik`.
 
 Every arm move is one goal on `/grasp_frame_target` (`GraspFrameTarget`, the
 interface `golem_upper_ik` and `lmg_deploy` both serve), and a relative move

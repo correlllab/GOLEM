@@ -6,7 +6,7 @@ No ROS graph is needed; importing the skill needs the workspace's messages.
 
 from types import SimpleNamespace
 
-from geometry_msgs.msg import Pose, Quaternion
+from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
 import pytest
 
@@ -16,7 +16,8 @@ from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import EMPTY_GRIP_MAX_MM, OPEN_GRIP_MIN_MM, SERVO_MAX_ITER
 from golem_skills.skills.pick_place import PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
-                                       PlaceSkill, RELEASE_LIN_TOL, holding_arm,
+                                       PlaceSkill, RELEASE_LIN_TOL, SET_DOWN_FALLBACK_M,
+                                       SET_DOWN_GAP_M, holding_arm, reach_hint,
                                        release_candidates, release_pose)
 
 TOP = (0.50, -0.20, -0.10)
@@ -107,51 +108,121 @@ def test_when_the_grippers_do_not_decide_the_last_grasps_hand_releases(apertures
 
 
 class _ArmNode:
-    """Stand in for the skills node's arm moves: record each servo and answer from a script."""
+    """Stand in for the skills node's arm moves: record each move and answer from a script."""
 
-    def __init__(self, answers=(), halt=None):
-        """`answers`: what each servo_frame_to_world call returns, in order (default True)."""
-        self.answers = list(answers)
+    def __init__(self, servo=(), lines=(), halt=None):
+        """`servo`, `lines`: what each servo / straight-line move returns, in order (else True)."""
+        self.servo, self.lines = list(servo), list(lines)
         self.halt = halt
-        self.servos = []
+        self.moves = []
 
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, **kwargs):
-        """Record the call's plan flag, iterations and tolerance; return the next answer."""
-        self.servos.append((world_pose is not None, kwargs['do_plan'], kwargs['max_iter'],
-                            kwargs['lin_tol']))
-        return self.answers.pop(0) if self.answers else True
+        """Record the call; return the next scripted answer."""
+        self.moves.append(('servo', fallback_pose.position.z, kwargs['do_plan'],
+                           kwargs['max_iter'], kwargs['lin_tol']))
+        return self.servo.pop(0) if self.servo else True
+
+    def _straight_line_move(self, frame, target, run, gh, *args, **kwargs):
+        """Record the line's end height; return the next scripted answer."""
+        self.moves.append(('line', target.position.z, gh.is_cancel_requested))
+        return self.lines.pop(0) if self.lines else True
 
     def arm_halt_reason(self):
         """Return the scripted halt."""
         return self.halt
 
+    def _back_up(self, *args):
+        """Back up as the skill does."""
+        return PlaceSkill._back_up(self, *args)
+
+    def get_logger(self):
+        """Return a logger that drops what it is told."""
+        return SimpleNamespace(info=lambda text: None, warn=lambda text: None)
+
+
+PRE_Z, RELEASE_Z = 0.18, 0.10
+
 
 def _reach(node, world=True):
     """Run _reach_release on `node` with a long budget; return what it returns."""
     run = SimpleNamespace(remaining=lambda: 600.0)
-    pose = Pose(orientation=Quaternion(w=1.0))
-    return PlaceSkill._reach_release(node, run, None, 'right_graspgenx_frame', pose,
-                                     pose if world else None, 'test')
+    gh = SimpleNamespace(is_cancel_requested=False)
+    pre = Pose(position=Point(z=PRE_Z), orientation=Quaternion(w=1.0))
+    pose = Pose(position=Point(z=RELEASE_Z), orientation=Quaternion(w=1.0))
+    return PlaceSkill._reach_release(node, run, gh, 'right_graspgenx_frame',
+                                     (pre, pre if world else None),
+                                     (pose, pose if world else None), 'test')
 
 
-def test_the_release_pose_is_carried_to_planned_then_servoed_on_unplanned():
-    """A planned single carry, then unplanned drift fixes to RELEASE_LIN_TOL."""
+def test_a_planned_carry_above_then_a_straight_descent_then_drift_fixes():
+    """Carry planned to the pre-release pose, descend straight, servo on to RELEASE_LIN_TOL."""
     node = _ArmNode()
     assert _reach(node)
-    (_, plan0, iter0, _), (_, plan1, iter1, tol1) = node.servos
-    assert plan0 and iter0 == 1
-    assert not plan1 and iter1 == SERVO_MAX_ITER and tol1 == RELEASE_LIN_TOL
+    carry, descent, fix = node.moves
+    assert carry[:4] == ('servo', PRE_Z, True, 1)
+    assert descent[:2] == ('line', RELEASE_Z)
+    assert fix == ('servo', RELEASE_Z, False, SERVO_MAX_ITER, RELEASE_LIN_TOL)
 
 
-def test_a_carry_that_stops_short_gives_the_pose_up_without_drift_fixes():
+def test_a_carry_that_stops_short_gives_the_pose_up_without_descending():
     """A failed carry returns False and sends nothing more."""
-    node = _ArmNode(answers=[False])
+    node = _ArmNode(servo=[False])
     assert not _reach(node)
-    assert len(node.servos) == 1
+    assert len(node.moves) == 1
 
 
-def test_without_a_world_anchor_the_carry_is_the_only_move():
-    """No world pose: one direct planned move, nothing to servo on."""
+def test_a_failed_descent_backs_up_to_the_pre_release_pose():
+    """A descent that stops short climbs back to the pre-release pose, uncancelable."""
+    node = _ArmNode(lines=[False])
+    assert not _reach(node)
+    assert node.moves[-1] == ('line', PRE_Z, False)
+
+
+def test_a_halted_arm_does_not_back_up():
+    """With the arms halted after a failed descent, nothing more is sent."""
+    node = _ArmNode(lines=[False], halt='heartbeat lost')
+    assert not _reach(node)
+    assert [m[0] for m in node.moves] == ['servo', 'line']
+
+
+def test_without_a_world_anchor_there_are_no_drift_fixes():
+    """No world pose: the carry and the descent, nothing to servo on."""
     node = _ArmNode()
     assert _reach(node, world=False)
-    assert len(node.servos) == 1
+    assert [m[0] for m in node.moves] == ['servo', 'line']
+
+
+def test_set_down_puts_the_objects_bottom_a_gap_above_the_top_face():
+    """Height 0 with the object's bottom: a set-down pose first, its bottom SET_DOWN_GAP_M up."""
+    bottom = np.array([0.0, 0.01, 0.16])
+    cands = release_candidates(TOP, 0.0, HAND_QUAT, GRASP_QUAT, (0.0, 0.0, 0.1146), bottom)
+    assert [kind for kind, _, _ in cands] == [GRASP, GRASP, PINCH]
+    _, pose, label = cands[0]
+    assert label.startswith('set down')
+    placed = (pose_to_matrix(pose) @ np.append(bottom, 1.0))[:3]
+    np.testing.assert_allclose(placed, np.array(TOP) + [0.0, 0.0, SET_DOWN_GAP_M], atol=1e-9)
+    np.testing.assert_allclose(pose_quat(pose), GRASP_QUAT, atol=1e-9)
+    # the others release the contact point at the fallback height
+    np.testing.assert_allclose(pose_xyz(cands[2][1]),
+                               np.array(TOP) + [0.0, 0.0, SET_DOWN_FALLBACK_M], atol=1e-9)
+
+
+def test_set_down_without_the_bottom_releases_at_the_fallback_height_once():
+    """Height 0 without the object's bottom: one round at SET_DOWN_FALLBACK_M, as grasped first."""
+    cands = release_candidates(TOP, 0.0, HAND_QUAT, GRASP_QUAT, (0.0, 0.0, 0.1146), None)
+    assert [label.split(',')[0] for _, _, label in cands] == [
+        'as grasped', 'top-down', 'hand orientation kept']
+    assert all(f'{SET_DOWN_FALLBACK_M * 100:.0f}cm above' in label for _, _, label in cands)
+
+
+@pytest.mark.parametrize('top, arm, words', [
+    ((0.80, -0.2, 0.0), 'right', 'too far ahead'),
+    ((0.10, -0.2, 0.0), 'right', 'too close'),
+    ((0.40, 0.30, 0.0), 'right', 'across the body'),
+    ((0.40, -0.30, 0.0), 'left', 'across the body'),
+    ((0.40, -0.20, 0.0), 'right', 'not known'),
+])
+def test_the_reach_hint_says_where_the_target_is_and_which_way(top, arm, words):
+    """The hint gives the target's pelvis position and the likely direction out of reach."""
+    hint = reach_hint(top, arm)
+    assert f'({top[0]:.2f}, {top[1]:.2f}, {top[2]:.2f})' in hint and words in hint

@@ -664,12 +664,13 @@ fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
 up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
-result, not a failure. The look (H1-2: hand cameras) moves the open hand straight to
+result, not a failure. The look (H1-2: hand cameras) moves the open hand, planned and pointing down as in its look posture, to
 where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
 frame (when that sees nothing, an aimed look from the profile's look poses): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
-one object height (within 15 mm) above the target's and its centre within 25 mm of the
-target's; the result gives the measured offset, and an object seen beside the tower or
+one object height (within 15 mm) above the target's and its centre within 45 mm of the
+target's (two looks' error included); a verified object is remembered where the hand
+released it, at the height the look saw; the result gives the measured offset, and an object seen beside the tower or
 off its top fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
 verified" and the memory keeps the release point. With no `arm`, the hand is the one
 whose gripper holds something, else the hand of the node's last grasp, else the

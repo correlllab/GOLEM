@@ -39,6 +39,7 @@ from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
 from ..look_aim import aim_error, aimed_candidates
 from ..perception_utils import pose_to_matrix
 from ..robots import ARMS
+from ..target_memory import memory_key
 
 
 # m, nearest depth a look keeps: beyond the Magpie pads' deepest reach ahead of
@@ -50,6 +51,9 @@ LOOK_MIN_DEPTH_M = 0.16
 LOOK_SETTLE_SEC = 0.5
 # s of robot time to wait for a hand frame captured after the settle
 LOOK_FRAME_WAIT_SEC = 3.0
+# other known objects a look frame refreshes in the memory at most (one box query and
+# one mask each), so a long-running node does not make every look slow
+MEMORY_REFRESH_MAX = 8
 # (m, rad) the reach check must bring an aimed look's pinch pose within: looser than a
 # posture's, since the camera only needs to be near the pose (the frame's TF places
 # what it sees), and the planned move often pins the wrist yaw 10-25 mm short
@@ -148,17 +152,21 @@ def posture_pose(p):
 class HandLook:
     """Look for a target with the hand cameras."""
 
-    def find_target(self, obj, run, gh, arms, head):
+    def find_target(self, obj, run, gh, arms, head, fresh_ok=False):
         """
         Find `obj` by the detection order; return (Found, None) or (None, why).
 
         `arms`: the arms whose hand cameras may look (hands that hold nothing);
         `head`: a callable returning the head camera's (obj_cloud, scene, error).
         The order: an object the memory says is held is refused at once; the head
-        camera; when it does not see `obj` and the memory hints where it is, a
-        hand camera aimed there (aimed_look); then the fixed look postures
-        (hand_look). What is found is written to the memory (remember_seen).
+        camera; with `fresh_ok`, a fresh memory entry (target_memory's fresh(): a
+        Found whose obj_cloud is None and whose entry carries the top); when the
+        memory hints where it is, a hand camera aimed there (aimed_look); then the
+        fixed look postures (hand_look). What is found is written to the memory
+        (remember_seen). Found.camera says which rule found it ('memory' for a
+        fresh entry).
         """
+        self.object_memory.note(obj)
         entry = self.object_memory.recall(obj)
         if entry is not None and entry.held_by is not None:
             if not self._hand_empty(entry.held_by):
@@ -175,6 +183,15 @@ class HandLook:
         why = [f'head camera: {err}']
         if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.robot.look_postures:
             return None, why[0]
+        if fresh_ok:
+            fresh, stale = self.object_memory.fresh(obj, self.robot_now(),
+                                                    self.pelvis_in_world())
+            if fresh is not None:
+                self.get_logger().info(
+                    f'look: {obj!r} from a fresh memory entry ({fresh.source}, '
+                    f'{self.robot_now() - fresh.stamp:.0f} s ago); no look needed')
+                return Found(None, None, 'memory', None, fresh), None
+            why.append(f'memory not fresh: {stale}')
         hint, no_hint = self.object_memory.hint(obj, self.robot_now(), self.pelvis_in_world())
         sight = None
         if hint is not None:
@@ -216,13 +233,23 @@ class HandLook:
         return aperture is not None and grip_failure(aperture) is not None
 
     def remember_seen(self, obj, obj_cloud, source):
-        """Write `obj`'s cloud centroid (pelvis) to the memory, anchored; return the Entry."""
-        c = np.asarray(obj_cloud, dtype=float).mean(axis=0)
-        w = self._transform_pose(pose_at(c), 'pelvis', self.world_frame)
-        point, frame = ((w.position.x, w.position.y, w.position.z), self.world_frame) \
-            if w is not None else (tuple(c), 'pelvis')
+        """
+        Write `obj`'s cloud centroid and top-face centre to the memory, anchored; return the Entry.
+
+        The top-face centre is place's (place.top_face_centre), so a fresh entry can
+        stand in for the place target's detection.
+        """
+        from .place import top_face_centre
+        cloud = np.asarray(obj_cloud, dtype=float)
+        c, top = cloud.mean(axis=0), top_face_centre(cloud)
+        cw = self._transform_pose(pose_at(c), 'pelvis', self.world_frame)
+        tw = self._transform_pose(pose_at(top), 'pelvis', self.world_frame)
+        if cw is not None and tw is not None:
+            point, top, frame = (_xyz(cw), _xyz(tw), self.world_frame)
+        else:
+            point, top, frame = tuple(c), tuple(top), 'pelvis'
         return self.object_memory.remember(obj, point, frame, self.robot_now(), source,
-                                           self.pelvis_in_world())
+                                           self.pelvis_in_world(), top=top)
 
     def pelvis_in_world(self):
         """Return the pelvis origin's (x, y, z) in the world frame, or None."""
@@ -341,11 +368,16 @@ class HandLook:
         for arm in arms:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, 'canceled or timed out during the hand-camera look'
-            sight, reason = self._sight(obj, arm, after, gh)
+            frame = self._wait_frame(arm, after)
+            if frame is None:
+                why.append(f'{arm}: no hand-camera frame within {LOOK_FRAME_WAIT_SEC:.0f} s')
+                continue
+            sight, reason = self._sight(obj, arm, frame, after, gh)
             if sight is None:
                 why.append(f'{arm}: {reason}')
             else:
                 sightings[arm] = sight
+            self._refresh_others(obj, arm, frame, after, gh)
         if not sightings:
             return None, (f'the {" and ".join(arms)} hand camera(s) did not find {obj!r} '
                           f'from {where}: {"; ".join(why)}')
@@ -360,15 +392,24 @@ class HandLook:
                 f'look: both hand cameras see {obj!r}; the {arm} hand is nearer')
         return sightings[arm], None
 
-    def _sight(self, obj, arm, after, gh):
-        """Find `obj` in `arm`'s hand frame after `after`; (Sighting, None) or (None, why)."""
+    def _wait_frame(self, arm, after):
+        """Return `arm`'s first hand frame stamped after `after`, waiting LOOK_FRAME_WAIT_SEC."""
         deadline = self.robot_now() + LOOK_FRAME_WAIT_SEC
         frame = self.hand_frame(arm, after=after)
         while frame is None and self.robot_now() < deadline:
             self.get_clock().sleep_for(RclpyDuration(seconds=0.1))
             frame = self.hand_frame(arm, after=after)
-        if frame is None:
-            return None, f'no hand-camera frame within {LOOK_FRAME_WAIT_SEC:.0f} s'
+        return frame
+
+    def _sight(self, obj, arm, frame, after, gh, ref=None):
+        """
+        Find `obj` in `arm`'s hand `frame`: (Sighting, None) or (None, why).
+
+        Of several instances, the one nearest `ref` (pelvis frame; the hand when
+        None). A box within EDGE_MARGIN_PX of the image's edge is left out: the
+        object may be cut there, and its top face with it.
+        """
+        from .place import box_at_edge
         readings = self.servo_box_source.boxes(arm, obj, frame.color, frame.info, after, gh)
         if not readings:
             return None, 'no box'
@@ -376,15 +417,21 @@ class HandLook:
             frame = self.hand_frame(arm, stamp=readings[0].stamp)
             if frame is None:
                 return None, 'the box is for a frame no longer cached'
-        hand = self._transform_pose(pose_at((0.0, 0.0, 0.0)), self.robot.grasp_frames[arm],
-                                    'pelvis')
-        ref = (np.zeros(3) if hand is None
-               else np.array([hand.position.x, hand.position.y, hand.position.z]))
-        centres = [self._box_centre_pelvis(frame, r.box) for r in readings]
+        whole = [r for r in readings
+                 if not box_at_edge(r.box, frame.info.width, frame.info.height)]
+        if not whole:
+            return None, (f'{len(readings)} box(es), each cut by the image edge '
+                          f'({[[round(v) for v in r.box] for r in readings]})')
+        if ref is None:
+            hand = self._transform_pose(pose_at((0.0, 0.0, 0.0)),
+                                        self.robot.grasp_frames[arm], 'pelvis')
+            ref = (np.zeros(3) if hand is None
+                   else np.array([hand.position.x, hand.position.y, hand.position.z]))
+        centres = [self._box_centre_pelvis(frame, r.box) for r in whole]
         idx = nearest_index(centres, ref)
         if idx is None:
-            return None, f'{len(readings)} box(es), none with depth beyond {LOOK_MIN_DEPTH_M} m'
-        box = readings[idx].box
+            return None, f'{len(whole)} box(es), none with depth beyond {LOOK_MIN_DEPTH_M} m'
+        box = whole[idx].box
         mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         if mask is None:
             return None, 'no mask'
@@ -403,6 +450,33 @@ class HandLook:
             f'{0 if scene is None else len(scene)} scene points')
         return Sighting(arm, obj_cloud, scene, list(box), len(readings)), None
 
+    def _refresh_others(self, obj, arm, frame, after, gh):
+        """
+        Write to the memory every other known object `arm`'s hand `frame` shows whole.
+
+        With the `memory_refresh` parameter, for the object names the memory knows
+        (at most MEMORY_REFRESH_MAX, held ones left out), the same box source,
+        mask and lift as the target's; each costs one box query and one mask.
+        """
+        if not bool(self.get_parameter('memory_refresh').value):
+            return
+        names = [n for n in self.object_memory.names()
+                 if memory_key(n) != memory_key(obj)
+                 and (self.object_memory.recall(n) is None
+                      or self.object_memory.recall(n).held_by is None)]
+        seen = []
+        for name in names[:MEMORY_REFRESH_MAX]:
+            if gh.is_cancel_requested:
+                return
+            e = self.object_memory.recall(name)
+            ref = None if e is None else self.memory_point_in_pelvis(e)
+            sight, _ = self._sight(name, arm, frame, after, gh, ref)
+            if sight is not None:
+                self.remember_seen(name, sight.obj_cloud, f'{arm}_hand')
+                seen.append(name)
+        if seen:
+            self.get_logger().info(f'look: the {arm} hand camera also saw {seen}; remembered')
+
     def _box_centre_pelvis(self, frame, box):
         """Return the median pelvis-frame point of a box's central quarter on a frame, or None."""
         mask = box_quarter_mask(frame.depth.shape, box)
@@ -410,3 +484,8 @@ class HandLook:
             return None
         pts = self.frame_to_cloud(frame, mask, 'pelvis', LOOK_MIN_DEPTH_M)
         return None if pts is None or len(pts) == 0 else np.median(pts, axis=0)
+
+
+def _xyz(pose):
+    """Return a Pose's position as (x, y, z)."""
+    return (pose.position.x, pose.position.y, pose.position.z)

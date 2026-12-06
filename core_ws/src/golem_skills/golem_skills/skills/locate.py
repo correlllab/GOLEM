@@ -3,10 +3,13 @@ Find a named object and remember where it is, without moving toward it (/skill/l
 
 LocateSkill is a mixin of SkillsNode. The goal runs the grasp's detection order
 (HandLook.find_target): the arms to 'prep', the head camera, then a hand camera aimed
-where the object memory last saw it, then the fixed look postures, with every hand the
-memory does not say holds something. What it finds is written to the memory, so a
-caller standing back from a table, where the head camera sees the whole top, fills it
-before stepping in; a grasp or place from there starts from an aimed look.
+where the object memory last saw it, then the fixed look postures: goal.arm's hand
+only, or with no arm a sweep of both hands' look postures, leaving out a hand the
+memory says holds something. Every hand frame also refreshes the memory for the
+other objects it knows (memory_refresh). What it finds is written to the memory, so a
+caller fills it before a grasp or place: from a step back, where the head camera sees a
+table's whole top, or at the table with both hands free and open; a grasp or place
+then starts from the memory.
 """
 
 from geometry_msgs.msg import PointStamped
@@ -33,8 +36,12 @@ class LocateSkill:
         # arms out of the head camera's view, as the grasp does before it looks
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
+        arm = gh.request.arm.strip().lower()
+        if arm not in ('', 'none') + ARMS:
+            return run.abort(f'invalid arm {gh.request.arm!r}')
+        arms = [arm] if arm in ARMS else list(ARMS)
         found, err = self.find_target(
-            obj, run, gh, [a for a in ARMS if self.object_memory.held_by(a) is None],
+            obj, run, gh, [a for a in arms if self.object_memory.held_by(a) is None],
             lambda: self.detect_object_cloud(obj, run, gh))
         if err:
             return run.abort(err)

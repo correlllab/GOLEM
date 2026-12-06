@@ -607,25 +607,32 @@ hand image; place looks with the free hand. The result names the camera that
 found the target.
 
 The skills node keeps an object memory (`target_memory.py`): the last point where
-each named object was seen, anchored in `camera_init`, with its age and source.
-Every detection writes it, a grasp marks the object held by its arm (a later
-grasp or place of it is refused, saying so), and a place moves it to the
-release point. An entry is only a hint where to look, never a grasp target: it
-is refused after 15 min or once the pelvis has moved more than 2.5 m since (the
-world frame drifts about 2 % of the path walked). The detection order of grasp,
-place and `/skill/locate` is: the head camera; then, when the memory has the
-object, a hand camera aimed at it (`look_aim.py`: of the profile's `look_poses`,
-each reached in the sim, the one that puts the point nearest the middle of the
-image band the Magpie fingers leave visible, the arm on its side first; poses the
-reach check refuses are tried last, since it refuses some the planned move reaches); then the fixed look postures (the hand
-straight down 0.22 m ahead of the pelvis, over its own column; the looking hand
-opens first, since closed fingers hide the image). Place looks only with the free hand, and with neither when it cannot
-tell which hand holds. `/skill/locate` (`SkillLocate`: `target_object`; the
-result's `position` in the pelvis frame, `anchored` in the memory's frame and
-the `camera`) runs that order without moving toward the object: from a step
-back, where the head sees a table's whole top, it fills the memory before the
-robot steps in. A grasp that sees its object but reaches no candidate ends
-saying where it is and which way it is out of reach, and the memory keeps it. The post-grasp lift goes along the pelvis's up stated in
+each named object was seen and its top-face centre, anchored in `camera_init`, with
+its age and source. Every detection writes it, every hand-camera look frame also
+refreshes the other objects the node knows by name (`memory_refresh`, default true:
+one box query and one mask each, at most 8), a grasp marks the object held by its arm
+(a later grasp or place of it is refused, saying so, until that gripper reads empty
+or a grasp is asked of that hand), and a place moves it to the release point. A box
+cut by a hand image's edge is no sighting. An entry aims a look for 15 min or until
+the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
+stands in for a detection as a place target only while FRESH: seen by a hand camera
+at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
+placed since. The detection order of grasp, place and `/skill/locate` is: the head
+camera; for place, a fresh entry; when the memory has the object, a hand camera
+aimed at it (`look_aim.py`: of the profile's `look_poses`, each reached in the sim,
+the one that puts the point nearest the middle of the image band the Magpie fingers
+leave visible, the arm on its side first; poses the reach check refuses are tried
+last, since it refuses some the planned move reaches); then the fixed look postures
+(the hand straight down 0.22 m ahead of the pelvis, over its own column; the looking
+hand opens first, since closed fingers hide the image); else an abort saying where
+the memory places it. Place looks only with the free hand, and with neither when it
+cannot tell which hand holds. `/skill/locate` (`SkillLocate`: `target_object`, an
+optional `arm`; the result's `position` in the pelvis frame, `anchored` in the
+memory's frame and the `camera`) runs that order without moving toward the object:
+from a step back, where the head sees a table's whole top, or at the table with
+both hands free, it fills the memory before a grasp or place. A grasp that sees its
+object but reaches no candidate ends saying where it is and which way it is out of
+reach, and the memory keeps it. The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
@@ -633,12 +640,14 @@ run on it (the head camera does not see the RoboCasa counter tops), nor has
 
 `/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) sets down what a
 hand holds on a named target, without grasping first: arms to `prep`, the target
-found in the head camera (Gemini box, SAM mask), a planned carry to 8 cm above the
-release pose, a straight unplanned world-anchored descent, unplanned world-frame
+found in the head camera (Gemini box, SAM mask), a carry to 8 cm above the release
+pose as the grasp's approach (a straight take-off, then a straight transit, unplanned;
+planned only from where that stops short), a straight unplanned world-anchored descent, unplanned world-frame
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 1 cm above the target's top face,
-its centre over the face's centre, in the orientation of the grasp; without that
+its centre over the face's centre, in the orientation of the grasp, then turned up to
+45 deg about the vertical (the object level in each); without that
 bottom, or in the other orientations (top-down, then the hand's current one), the
 finger contact point goes 10 cm above the face and the object drops. With
 `height` > 0 the contact point goes `height` above the face, then 5 cm higher twice.

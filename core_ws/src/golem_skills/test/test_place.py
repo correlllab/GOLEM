@@ -6,12 +6,14 @@ No ROS graph is needed; importing the skill needs the workspace's messages.
 
 from types import SimpleNamespace
 
+from builtin_interfaces.msg import Time
 from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
 import pytest
 
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.grasp_synthesis.top_down import top_down_pose
+from golem_skills.robots import robot_profile
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (APPROACH_CLEARANCE_M, EMPTY_GRIP_MAX_MM,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
@@ -398,3 +400,49 @@ def test_the_pre_release_pose_is_above_in_an_upside_down_world():
     assert pre_p.position.z == pytest.approx(RELEASE_Z + PRE_RELEASE_CLEARANCE_M)
     assert pre_w.position.z == pytest.approx(-(RELEASE_Z + PRE_RELEASE_CLEARANCE_M))
     assert node._above(pose, PRE_RELEASE_CLEARANCE_M, False)[1] is None
+
+
+class _LookNode:
+    """Stand in for the holding hand's look: a posture move, a clock and a scripted sighting."""
+
+    def __init__(self, sight):
+        """`sight`: what _sight returns, (Sighting or None, why or None)."""
+        self.robot = robot_profile('h12')
+        self.sight = sight
+        self.calls = []
+
+    def goto_posture(self, name, posture, outer_gh=None):
+        """Record the posture and its arms; reach it."""
+        self.calls.append(('posture', posture))
+        return True
+
+    def get_clock(self):
+        """Return a clock whose sleep returns at once and whose now is zero."""
+        return SimpleNamespace(sleep_for=lambda d: None,
+                               now=lambda: SimpleNamespace(to_msg=lambda: Time(sec=0)))
+
+    def _sight(self, obj, arm, after, gh):
+        """Record the sighting asked for; return the script."""
+        self.calls.append(('sight', arm))
+        return self.sight
+
+
+def test_the_holding_hand_looks_from_its_look_posture_without_opening():
+    """The holding arm goes to its look posture (the other at prep) and its camera looks."""
+    node = _LookNode(('seen', None))
+    sight, why = PlaceSkill._look_holding(node, 'blue block', 'right', None,
+                                          SimpleNamespace(is_cancel_requested=False))
+    assert sight == 'seen' and why is None
+    (_, posture), sight_call = node.calls
+    assert posture['right'] == node.robot.look_postures['right']
+    assert posture['left'] == node.robot.prep_posture['left']
+    assert sight_call == ('sight', 'right')
+    assert not hasattr(node, 'open_gripper')
+
+
+def test_a_holding_hand_that_does_not_see_the_target_says_why():
+    """No sighting: the reason names the holding hand."""
+    node = _LookNode((None, 'no box'))
+    sight, why = PlaceSkill._look_holding(node, 'blue block', 'right', None,
+                                          SimpleNamespace(is_cancel_requested=False))
+    assert sight is None and why == 'holding right: no box'

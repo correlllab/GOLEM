@@ -603,7 +603,7 @@ for the target, the H1-2's grasp looks with a hand camera (`skills/hand_look.py`
 the requested arm, or both without one, goes to its look posture (the profile's
 `look_postures`, a planned move, the other arm at `prep`), and the same pipeline
 (the box source's boxes, SAM, the aligned depth at the frame's stamp) runs on the
-hand image; place looks with the free hand. The result names the camera that
+hand image; place looks with the free hand, then with the holding hand from its look posture without opening it. The result names the camera that
 found the target. The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not

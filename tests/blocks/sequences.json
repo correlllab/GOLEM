@@ -1,16 +1,14 @@
 {
-  "_comment": "Stacking sequences for stack_harness.py. Each step is one skill call (STEP_SKILLS: grasp, place, step); 'tower' is the expected final tower, bottom to top. 'defaults' fill every sequence: its group (the default run set is group 'default'), its stance at the table (edge_distance: m from the pelvis back to the table's near edge, world x = 0.20; y: m, world; yaw: rad, 0 facing +x) and the stance tolerances. A step may carry its own 'stance', reached by /skill/step before it. The robot faces +x, so +y (red, yellow) is its left: the left arm reaches the left column and the middle (green, orange), the right arm the right column (blue, purple) and the middle. The default group needs no stepping; group 'handover' moves blocks across through the middle column.",
+  "_comment": "Stacking sequences for stack_harness.py. Each step is one skill call (STEP_SKILLS: grasp, place, step); 'tower' is the expected final tower, bottom to top. 'defaults' fill every sequence: its group (the default run set is group 'default'), its stance band at the table (edge_min..edge_max: m from the pelvis back to the table's near edge, world x = 0.20; y +- y_tol: m, world; yaw +- yaw_tol: rad, 0 facing +x). A step may carry its own 'stance', reached by /skill/step before it. The robot faces +x, so +y (red, yellow) is its left: the left arm reaches the left column and the middle (green, orange), the right arm the right column (blue, purple) and the middle. The default group needs no stepping; group 'handover' moves blocks across through the middle column.",
   "defaults": {
     "group": "default",
     "stance": {
-      "edge_distance": 0.22,
+      "edge_min": 0.15,
+      "edge_max": 0.25,
       "y": 0.0,
-      "yaw": 0.0
-    },
-    "stance_tol": {
-      "edge_distance": 0.04,
-      "y": 0.04,
-      "yaw": 0.08
+      "y_tol": 0.05,
+      "yaw": 0.0,
+      "yaw_tol": 0.1
     }
   },
   "sequences": [
@@ -188,9 +186,12 @@
       "name": "handover_left_to_right",
       "group": "handover",
       "stance": {
-        "edge_distance": 0.22,
+        "edge_min": 0.15,
+        "edge_max": 0.25,
         "y": 0.1,
-        "yaw": 0.0
+        "y_tol": 0.05,
+        "yaw": 0.0,
+        "yaw_tol": 0.1
       },
       "tower": [
         "block_blue",
@@ -216,9 +217,12 @@
           "arm": "right",
           "top_down": true,
           "stance": {
-            "edge_distance": 0.22,
+            "edge_min": 0.15,
+            "edge_max": 0.25,
             "y": -0.1,
-            "yaw": 0.0
+            "y_tol": 0.05,
+            "yaw": 0.0,
+            "yaw_tol": 0.1
           }
         },
         {
@@ -245,9 +249,12 @@
       "name": "handover_back_row",
       "group": "handover",
       "stance": {
-        "edge_distance": 0.22,
+        "edge_min": 0.15,
+        "edge_max": 0.25,
         "y": 0.1,
-        "yaw": 0.0
+        "y_tol": 0.05,
+        "yaw": 0.0,
+        "yaw_tol": 0.1
       },
       "tower": [
         "block_purple",
@@ -273,9 +280,12 @@
           "arm": "right",
           "top_down": true,
           "stance": {
-            "edge_distance": 0.22,
+            "edge_min": 0.15,
+            "edge_max": 0.25,
             "y": -0.1,
-            "yaw": 0.0
+            "y_tol": 0.05,
+            "yaw": 0.0,
+            "yaw_tol": 0.1
           }
         },
         {

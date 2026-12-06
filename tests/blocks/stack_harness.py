@@ -16,15 +16,18 @@
           DIR/report.md; exits 0 when at least PASS_RATE of the runs pass. A grasp step's
           "visual_servo": true, or --visual-servo for every grasp of the run, asks
           SkillGrasp for the hand-camera servo; each record and the report say which.
-          At each run's start the record notes which blocks lie fully inside the head
-          camera's image ("head_view", from its camera_info, TF and ground truth).
+          Once the run's first stance is reached (the arms at /skill/step's 'prep') the
+          record notes which blocks lie fully inside the head camera's image and each
+          block's centre pixel in all three cameras ("head_view", "camera_views", from
+          their camera_info, TF and ground truth).
           Without --sequences the run set is --group's sequences (default "default").
           The stance phase (off with --no-stance): before a sequence's first step, and
           before any step carrying its own "stance", the harness steps the robot with
-          /skill/step until its ground-truth pelvis is within the sequence's stance_tol
-          of the stance (edge distance to the table's near edge, y, yaw), at most
-          MAX_STANCE_STEPS goals; the test side plays a caller with perfect knowledge of
-          the pose here. A stance not reached (a REFUSED step included) fails the run as
+          /skill/step until its ground-truth pelvis is inside the sequence's stance band
+          (edge distance to the table's near edge between edge_min and edge_max, y within
+          y_tol of y, yaw within yaw_tol of yaw), at most MAX_STANCE_STEPS goals
+          (reach_stance has the order); the test side plays a caller with perfect
+          knowledge of the pose here. A stance not reached (a REFUSED step included) fails the run as
           "stance" and runs none of its skill steps. A "step" step counts as done when it
           ends within STEP_DONE_TOL of its target by ground truth, whatever its outcome.
 
@@ -80,8 +83,10 @@ REST_Z = TABLE_HEIGHT + BLOCK_SIDE / 2  # m, a block's centre resting on the tab
 
 PINCH_FRAMES = {"left": "left_grasp_frame", "right": "right_grasp_frame"}  # golem_skills.robots.H12
 SLAM_FRAME = "camera_init"  # FAST-LIO's odometry frame
-HEAD_FRAME = "head_color_optical_frame"
-HEAD_INFO_TOPIC = "/realsense/head/color/camera_info"
+# camera -> its colour optical frame (golem_robocasa/realsense_profile.yaml)
+CAMERA_FRAMES = {"head": "head_color_optical_frame", "left_hand": "left_hand_color_optical_frame",
+                 "right_hand": "right_hand_color_optical_frame"}
+INFO_TOPIC = "/realsense/{}/color/camera_info"
 SEQUENCES = os.path.join(HERE, "sequences.json")
 
 PASS_RATE = 0.8  # fraction of runs that must pass for exit 0
@@ -104,7 +109,14 @@ WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives
 WALL_SLACK = 60.0
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
-MAX_STANCE_STEPS = 4  # /skill/step goals the stance phase may send before it gives up
+MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
+BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
+# m past the band's near limit a forward approach aims: /skill/step shortens a forward goal
+# to stop about 0.20 m from the mapped edge, inside the band
+APPROACH_OVERSHOOT = 0.2
+APPROACH_MAX = 0.8  # m, the longest forward approach goal
+BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translation
+STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
 # SkillStep's outcome constants (custom_ros_messages/action/SkillStep.action)
 STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED"}
@@ -148,28 +160,50 @@ def stance_of(T_world_pelvis):
             "yaw": P.yaw(T_world_pelvis)}
 
 
-def stance_error(stance, nominal):
-    """Return nominal minus stance per key (m, m, rad wrapped to [-pi, pi])."""
-    return {"edge_distance": nominal["edge_distance"] - stance["edge_distance"],
-            "y": nominal["y"] - stance["y"],
-            "yaw": math.remainder(nominal["yaw"] - stance["yaw"], 2 * math.pi)}
+def stance_error(stance, band):
+    """Return how far stance is outside band per key (0 inside; signed: + means move toward larger values).
 
-
-def stance_ok(stance, nominal, tol):
-    """Return whether every key of stance is within tol of nominal."""
-    return all(abs(v) <= tol[k] for k, v in stance_error(stance, nominal).items())
-
-
-def stance_step(stance, nominal):
-    """Return the /skill/step goal (dx, dy, dyaw) in the base frame that moves stance to nominal.
-
-    World target: x = TABLE_NEAR_X - edge_distance, y, yaw. The translation is rotated
-    into the base frame at the current yaw; dyaw is the wrapped yaw difference.
+    band: {"edge_min", "edge_max": m, "y": m, "y_tol": m, "yaw": rad, "yaw_tol": rad}.
     """
-    dX = stance["edge_distance"] - nominal["edge_distance"]  # world +x: farther from the edge -> forward
-    dY = nominal["y"] - stance["y"]
+    e = stance["edge_distance"]
+    dy = band["y"] - stance["y"]
+    dyaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
+    return {"edge_distance": band["edge_min"] - e if e < band["edge_min"] else (
+                band["edge_max"] - e if e > band["edge_max"] else 0.0),
+            "y": dy if abs(dy) > band["y_tol"] else 0.0,
+            "yaw": dyaw if abs(dyaw) > band["yaw_tol"] else 0.0}
+
+
+def stance_ok(stance, band):
+    """Return whether stance lies inside band."""
+    return not any(stance_error(stance, band).values())
+
+
+def stance_action(stance, band):
+    """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
+
+    One axis per goal, judged by ground truth: a yaw error over BIG_YAW (or any yaw error
+    once the rest is inside) first, since a yawed robot's side-step runs at an angle to
+    the table; then the edge distance (forward: aim APPROACH_OVERSHOOT past the band's
+    near limit, which /skill/step shortens to its clearance; back: to the band's middle);
+    then y, toward the band's centre, rotated into the base frame.
+    """
+    err = stance_error(stance, band)
+    if not any(err.values()):
+        return "ok", (0.0, 0.0, 0.0)
+    exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
+    if err["yaw"] and (abs(err["yaw"]) > BIG_YAW or not (err["edge_distance"] or err["y"])):
+        return "yaw", (0.0, 0.0, exact_yaw)
     c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
-    return c * dX + s * dY, -s * dX + c * dY, stance_error(stance, nominal)["yaw"]
+    if err["edge_distance"]:
+        e = stance["edge_distance"]
+        if e > band["edge_max"]:
+            dX = min(e - band["edge_min"] + APPROACH_OVERSHOOT, APPROACH_MAX)  # world +x
+        else:
+            dX = e - (band["edge_min"] + band["edge_max"]) / 2  # < 0: back
+        return "edge", (c * dX, -s * dX, 0.0)
+    dY = band["y"] - stance["y"]
+    return "y", (s * dY, c * dY, 0.0)
 
 
 def step_residual(T0, T1, dx, dy, dyaw):
@@ -300,10 +334,12 @@ class Harness:
         self.node = Node("blocks_stack_harness", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.out = out
         self.step_timeout = step_timeout
+        self.backed_off = False  # whether this bringup's stance phase has stepped back once
         self.visual_servo = visual_servo  # True: every grasp goal asks for the hand-camera servo
-        self.head_info = None
-        self.node.create_subscription(CameraInfo, HEAD_INFO_TOPIC,
-                                      lambda m: setattr(self, "head_info", m), qos_profile_sensor_data)
+        self.infos = {}  # camera -> CameraInfo
+        for cam in CAMERA_FRAMES:
+            self.node.create_subscription(CameraInfo, INFO_TOPIC.format(cam),
+                                          lambda m, c=cam: self.infos.__setitem__(c, m), qos_profile_sensor_data)
         self.t = None  # s of sim time, the newest ground truth
         self.gt = []  # (t, pelvis 4x4, {body: 4x4}), every GT_SAMPLE_S, since the run's start
         self.grip = {"left": [], "right": []}  # (sim t, aperture mm)
@@ -447,16 +483,18 @@ class Harness:
         dyaw = math.degrees(math.remainder(P.yaw(rf) - P.yaw(rg), 2 * math.pi))
         return {"xy": float(np.linalg.norm(d[:2])), "z": float(d[2]), "yaw_deg": dyaw}
 
-    def head_view(self):
-        """Return ({"sees": [...], "misses": [...]}, the blocks fully inside the head image or not), or None.
+    def camera_view(self, camera):
+        """Return which blocks lie fully inside `camera`'s image and each block's centre pixel, or None.
 
-        From the head camera_info, TF head optical frame <- pelvis and the newest ground truth.
+        From its camera_info, TF optical frame <- pelvis and the newest ground truth:
+        {"sees": [...], "misses": [...], "centre_px": {block: [u, v] or None}, "image": [w, h]}.
         """
-        T = self.lookup(HEAD_FRAME, "pelvis")
-        if T is None or self.head_info is None or not self.gt:
+        T = self.lookup(CAMERA_FRAMES[camera], "pelvis")
+        info = self.infos.get(camera)
+        if T is None or info is None or not self.gt:
             return None
-        k = self.head_info.k
-        cam = P.Camera(k[0], k[4], k[2], k[5], self.head_info.width, self.head_info.height)
+        k = info.k
+        cam = P.Camera(k[0], k[4], k[2], k[5], info.width, info.height)
         _, pelvis, cubes = self.latest()
         T_cam_world = T @ P.invert(pelvis)
         sees = sorted(b for b, Tb in cubes.items() if P.fully_in_image(cam, T_cam_world, Tb, BLOCK_SIDE))
@@ -633,33 +671,49 @@ class Harness:
                        moved=[float(result.moved_dx), float(result.moved_dy), float(result.moved_dyaw)])
         return out
 
-    def reach_stance(self, nominal, tol):
-        """Step the robot into `nominal` within `tol` from ground truth; return the stance record.
+    def reach_stance(self, band):
+        """Step the robot into the stance band from ground truth; return the stance record.
 
-        The test side plays a caller with perfect knowledge of the pelvis pose here. Sends at
-        most MAX_STANCE_STEPS /skill/step goals; a REFUSED step ends the phase at once.
+        The test side plays a caller with perfect knowledge of the pelvis pose here. Once
+        per bringup (and again when a forward step answers that the map has not seen the
+        edge) it first steps back BACKOFF_DX, so the navigation map sees the table's edge;
+        then stance_action's corrections, one goal each, REACHED and BLOCKED alike, at
+        most MAX_STANCE_STEPS goals in all. A REFUSED step or one with no result ends it.
         """
         t0, w0 = self.latest()[0], time.time()
         before = stance_of(self.latest()[1])
-        rec = {"nominal": nominal, "tol": tol, "before": before, "steps": [], "reached": False, "message": ""}
-        for _ in range(MAX_STANCE_STEPS + 1):
-            now = stance_of(self.latest()[1])
-            if stance_ok(now, nominal, tol):
-                rec["reached"] = True
-                break
-            if len(rec["steps"]) == MAX_STANCE_STEPS:
-                rec["message"] = f"stance not reached in {MAX_STANCE_STEPS} steps"
-                break
-            dx, dy, dyaw = stance_step(now, nominal)
-            st = {"skill": "step", "dx": dx, "dy": dy, "dyaw": dyaw}
-            s = self.run_step(st, {"held": None, "placed": []}, (None, None))
+        rec = {"band": band, "before": before, "steps": [], "reached": False, "message": ""}
+
+        def send(kind, dx, dy, dyaw):
+            """Send one step goal and record it; return its record."""
+            s = self.run_step({"skill": "step", "dx": dx, "dy": dy, "dyaw": dyaw},
+                              {"held": None, "placed": []}, (None, None))
+            s["kind"] = kind
+            s["stance_after"] = stance_of(self.latest()[1])
             rec["steps"].append(s)
-            print(f"[stack_harness] stance step ({dx:+.3f}, {dy:+.3f}, {dyaw:+.3f}): {s.get('outcome')} "
-                  f"{s['message']!r}", flush=True)
-            if s.get("outcome") == "REFUSED" or s.get("outcome") is None:
+            print(f"[stack_harness] stance {kind} ({dx:+.3f}, {dy:+.3f}, {dyaw:+.3f}): {s.get('outcome')} "
+                  f"{s['message']!r} -> edge {s['stance_after']['edge_distance']:.3f} y "
+                  f"{s['stance_after']['y']:+.3f} yaw {s['stance_after']['yaw']:+.3f}", flush=True)
+            return s
+
+        while len(rec["steps"]) < MAX_STANCE_STEPS:
+            if not self.backed_off:
+                s = send("backoff", BACKOFF_DX, 0.0, 0.0)
+                self.backed_off = True
+            else:
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band)
+                if kind == "ok":
+                    break
+                s = send(kind, dx, dy, dyaw)
+                if STEP_BACK_FIRST in (s["message"] or ""):
+                    self.backed_off = False
+            if s.get("outcome") in (None, "REFUSED"):
                 rec["message"] = f"step {s.get('outcome') or 'failed'}: {s['message']}"
                 break
         rec["after"] = stance_of(self.latest()[1])
+        rec["reached"] = stance_ok(rec["after"], band)
+        if not rec["reached"] and not rec["message"]:
+            rec["message"] = f"stance not reached in {MAX_STANCE_STEPS} steps"
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
@@ -690,14 +744,13 @@ class Harness:
                        robot_fell=why == "robot_fell")
             return rec
         rec["visual_servo"] = self.visual_servo
-        rec["head_view"] = self.head_view()
         t_start = self.latest()[0]
         ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
         state = {"held": None, "placed": []}
         for k, step in enumerate(seq["steps"]):
             want = seq["stance"] if k == 0 else step.get("stance")
             if use_stance and want is not None:
-                st = self.reach_stance(want, seq["stance_tol"])
+                st = self.reach_stance(want)
                 rec["stances"].append(st)
                 if not st["reached"]:
                     rec["stance_failed"] = True
@@ -705,6 +758,12 @@ class Harness:
                     rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
                                      for x in seq["steps"][k:]]
                     break
+            if k == 0:
+                views = {cam: self.camera_view(cam) for cam in CAMERA_FRAMES}
+                rec["head_view"], rec["camera_views"] = views["head"], views
+                print(f"[stack_harness] camera views: " + "; ".join(
+                    f"{cam} sees {v['sees']} centres {v['centre_px']}" if v else f"{cam} unknown"
+                    for cam, v in views.items()), flush=True)
             s = self.run_step(step, state, ref)
             rec["steps"].append(s)
             print(f"[stack_harness] {seq['name']}#{index} {step['skill']} "
@@ -773,8 +832,8 @@ def stance_stats(records):
         return {"phases": 0}
 
     def err(when, key):
-        """Return the median |error| of `key` against the nominal, before or after."""
-        return median([abs(stance_error(st[when], st["nominal"])[key]) for st in sts if st.get(when)])
+        """Return the median distance of `key` outside the band, before or after."""
+        return median([abs(stance_error(st[when], st["band"])[key]) for st in sts if st.get(when)])
 
     outcomes = {}
     for st in sts:
@@ -871,7 +930,7 @@ def report_text(summary):
 
 
 def load_sequences(path=SEQUENCES):
-    """Return the sequences in `path`, each with the file's defaults ("group", "stance", "stance_tol") filled in."""
+    """Return the sequences in `path`, each with the file's defaults ("group", "stance") filled in."""
     with open(path) as f:
         data = json.load(f)
     defaults = data.get("defaults", {})

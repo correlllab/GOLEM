@@ -64,12 +64,19 @@ wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 The robot shuffles while the leg policy engages, so its start pose at the table varies
 between runs. Before a sequence's first step, and before any step that carries its own
 `stance`, the harness reads the true pelvis pose, computes its stance (distance back to
-the table's near edge at world x = 0.20, y, yaw) and sends `/skill/step` goals until it is
-within the sequence's `stance_tol`, at most four. Here the test side plays a caller
-with perfect knowledge of the robot's pose (ground truth); the skill itself only sees its
-odometry. A stance not reached, or a step the skill refuses, fails the run as `stance`
-before any grasp. A `step` counts as done when it ends within 4 cm and 0.08 rad of its
-target by ground truth, whatever outcome the skill reported (both are recorded).
+the table's near edge at world x = 0.20, y, yaw) and steps the robot with `/skill/step`
+into the sequence's stance band (`edge_min`..`edge_max`, `y` +- `y_tol`, `yaw` +- `yaw_tol`).
+Here the test side plays a caller with perfect knowledge of the robot's pose (ground
+truth); the skill itself only sees its odometry and map. Once per bringup, and again when
+a forward step says the map has not seen the edge, it first steps back 0.4 m so the
+navigation map sees the table's edge; then one axis per goal: a large yaw first, then
+the edge distance (forward: one long goal the skill shortens at its clearance from the
+mapped edge), then y, at most six goals. REACHED and BLOCKED are treated alike and the
+result is judged by ground truth. A stance not reached, or a step the skill refuses,
+fails the run as `stance` before any grasp. A `step` in a sequence counts as done when it
+ends within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
+reported (both are recorded). The record also holds, at the first stance, each camera's
+view of the blocks (`camera_views`: blocks fully in the image, each centre pixel).
 Sequences carry a `group`: the default run set is the five no-step sequences; `handover`
 moves a block from the left column to the right through the middle with a side-step.
 

@@ -108,7 +108,8 @@ TIMEOUT_NAV_SEC = 60.0
 STEP_PARAMS = {
     'step_gain_lin': (1.0, '1/s: m/s commanded per m of remaining translation'),
     'step_gain_ang': (1.0, '1/s: rad/s commanded per rad of remaining yaw'),
-    'step_max_vx': (0.25, 'm/s forward command limit'),
+    'step_max_vx': (0.15, 'm/s forward command limit: at 0.25 the legs walked on 0.15 m '
+                          'and more after the stop, toward the table'),
     'step_max_vx_back': (0.25, 'm/s backward command limit'),
     'step_max_vy': (0.30, 'm/s lateral command limit'),
     'step_max_wz': (0.40, 'rad/s yaw command limit'),
@@ -150,6 +151,9 @@ STEP_PARAMS = {
         0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
              'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
              'not raise the share of turns ending in tolerance there'),
+    'step_forward_coast': (
+        0.12, 'm a forward pass stops short of its target: ALMI walks on 0.12-0.15 m after a '
+              'forward pass at 0.15 m/s stops (measured in the sim on ground truth)'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -228,6 +232,7 @@ class StepConfig:
     filter_sec: float
     stop_lead: float
     yaw_springback: float
+    forward_coast: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -804,6 +809,10 @@ class StepSkill:
         eyaw0 = self._step_err(cfg)[2]
         overturn = (math.copysign(cfg.yaw_springback, eyaw0) if abs(eyaw0) > cfg.ang_tol
                     else 0.0)
+        # m: the legs walk on after a forward pass stops, so it stops short by
+        # step_forward_coast, and a short pass (within twice the tolerance) not at all
+        ex0 = self._step_err(cfg)[0]
+        undershoot = min(cfg.forward_coast, max(0.0, ex0 - 2.0 * cfg.lin_tol))
         self.get_logger().info(f'step: {phase} from error {_fmt(self._step_err(cfg))}')
         while True:
             self._step_check(run, cfg)
@@ -813,7 +822,7 @@ class StepSkill:
             while samples[0][0] < now - cfg.filter_sec:
                 samples.popleft()
             err = base_error(mean_pose(samples), self._step_target)
-            err = (err[0], err[1], err[2] + overturn)
+            err = (err[0] - undershoot, err[1], err[2] + overturn)
             ahead = base_error(predicted_pose(samples, cfg.stop_lead),
                                self._step_target)
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):

@@ -26,6 +26,8 @@ it says nothing about perception.
 ```bash
 tests/blocks/test_blocks_stack.sh                          # every sequence, 3 runs each
 tests/blocks/test_blocks_stack.sh --sequences left_only --runs 1
+tests/blocks/test_blocks_stack.sh --group handover          # the sequences that step between grasps
+tests/blocks/test_blocks_stack.sh --no-stance              # skip the stance phase
 tests/blocks/test_blocks_stack.sh --visual-servo           # every grasp with the hand-camera servo
 tests/blocks/test_blocks_stack.sh --keep                   # leave the stack up afterwards
 tests/blocks/test_blocks_stack.sh --no-harness             # the stack only, to call skills by hand
@@ -49,6 +51,7 @@ wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 | File | What it is |
 |---|---|
 | `projection.py` | cube projection (exact per-pixel ray/box visibility), name mapping, prompt parsing, Gemini reply format; numpy only |
+| `test_harness.py` | host unit tests of the harness's stance maths, classification, records and sequences |
 | `test_projection.py` | host unit tests of `projection.py`, the Gemini round trip against `golem_skills`' own `gemini_boxes` |
 | `standin_perception.py` | the `gemini_query` / `sam_segment` stand-ins, with a start-up self-check of the frame convention and opt-in noise knobs (`jitter_px`, `mask_grow_px`, `latency_s`) |
 | `stack_harness.py` | runs and scores the sequences (`run`), lists them (`list`), engages the legs (`engage`) |
@@ -56,13 +59,35 @@ wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 | `blocks_sim.py` | the sim role: `golem_sim.py --h12 --task Blocks`, stopped by `OUT/stop` |
 | `test_blocks_stack.sh` | the host entry point |
 
+## The stance phase
+
+The robot shuffles while the leg policy engages, so its start pose at the table varies
+between runs. Before a sequence's first step, and before any step that carries its own
+`stance`, the harness reads the true pelvis pose, computes its stance (distance back to
+the table's near edge at world x = 0.20, y, yaw) and steps the robot with `/skill/step`
+into the sequence's stance band (`edge_min`..`edge_max`, `y` +- `y_tol`, `yaw` +- `yaw_tol`).
+Here the test side plays a caller with perfect knowledge of the robot's pose (ground
+truth); the skill itself only sees its odometry and map. Once per bringup, and again when
+a forward step says the map has not seen the edge, it first steps back 0.4 m so the
+navigation map sees the table's edge; then one axis per goal: a large yaw first, then
+the edge distance (forward: one long goal the skill shortens at its clearance from the
+mapped edge), then y, at most six goals. REACHED and BLOCKED are treated alike and the
+result is judged by ground truth. A stance not reached, or a step the skill refuses,
+fails the run as `stance` before any grasp. A `step` in a sequence counts as done when it
+ends within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
+reported (both are recorded). The record also holds, at the first stance, each camera's
+view of the blocks (`camera_views`: blocks fully in the image, each centre pixel).
+Sequences carry a `group`: the default run set is the five no-step sequences; `handover`
+moves a block from the left column to the right through the middle with a side-step.
+
 ## The report
 
 `OUT/blocks/runs/<sequence>-<n>.json` holds one run: each step's skill result, wall and
 sim durations, whether the visual servo was on, which blocks lay fully inside the head
 camera's image at the run's start (`head_view`), the measurements below, the final tower check per level and the tower
 blocks' heights over time (10 Hz). `OUT/blocks/summary.json` and `report.md` hold the
-pass rate per sequence, a "Head camera sees: ..." line per layout, the failure classes with counts and the medians of:
+pass rate per sequence, a "Head camera sees: ..." line per layout, each run's stance
+lines (edge distance, y, yaw before -> after, steps, seconds) with the stance statistics, the failure classes with counts and the medians of:
 
 - the grasped block's position and tilt in the arm's pinch frame (`<arm>_grasp_frame`)
   right after the grasp returns, and how often the block left the table;
@@ -80,6 +105,7 @@ truth trajectories first and the skill's result message second:
 
 | Class | Meaning |
 |---|---|
+| `stance` | the stance was not reached (or a `step` in the sequence fell short of its target); no skill step ran after it |
 | `robot_fell` | the true pelvis dropped below 0.77 m or tilted over 15° (the remaining runs stop) |
 | `halt` | the skill halted on the heartbeat or an estop |
 | `timeout` | a skill hit its timeout, or the harness's wall guard cancelled it |

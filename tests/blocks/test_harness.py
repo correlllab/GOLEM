@@ -1,0 +1,154 @@
+"""Test stack_harness.py's pure parts on the host (numpy only): stance maths, classification, records, sequences.
+
+    python3 -m unittest discover -s tests/blocks
+"""
+import json
+import math
+import os
+import unittest
+
+import numpy as np
+
+import projection as P
+import stack_harness as H
+
+
+def pelvis(x, y, yaw):
+    """Return a world <- pelvis transform at (x, y) m, yawed yaw rad, 1 m up."""
+    return P.pose_to_matrix([x, y, 1.0, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)])
+
+
+BAND = {"edge_min": 0.15, "edge_max": 0.25, "y": 0.0, "y_tol": 0.05, "yaw": 0.0, "yaw_tol": 0.10}
+
+
+class TestStance(unittest.TestCase):
+    """The stance from a pelvis pose, the band and the next correction."""
+
+    def test_stance_of(self):
+        """A pelvis at x = -0.02 facing +x stands 0.22 m back from the edge at x = 0.20."""
+        st = H.stance_of(pelvis(-0.02, 0.05, 0.1))
+        self.assertAlmostEqual(st["edge_distance"], 0.22)
+        self.assertAlmostEqual(st["y"], 0.05)
+        self.assertAlmostEqual(st["yaw"], 0.1)
+
+    def test_band(self):
+        """Inside the band is ok; past either edge limit, the y or the yaw tolerance is not."""
+        self.assertTrue(H.stance_ok(H.stance_of(pelvis(0.0, 0.04, 0.09)), BAND))
+        for x, y, yaw in ((-0.10, 0, 0), (0.10, 0, 0), (0, 0.08, 0), (0, 0, 0.2)):
+            self.assertFalse(H.stance_ok(H.stance_of(pelvis(x, y, yaw)), BAND))
+
+    def test_ok(self):
+        """A stance inside the band needs no step."""
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.0)), BAND)[0], "ok")
+
+    def test_far_approach(self):
+        """A robot far back approaches with one forward goal past the band's near limit, capped."""
+        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(-0.42, 0.0, 0.0)), BAND)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.62 - 0.15 + H.APPROACH_OVERSHOOT)
+        self.assertEqual((dy, dyaw), (0.0, 0.0))
+        _, (dx, _, _) = H.stance_action(H.stance_of(pelvis(-2.0, 0.0, 0.0)), BAND)
+        self.assertEqual(dx, H.APPROACH_MAX)
+
+    def test_too_close_backs_to_middle(self):
+        """A robot too close steps back to the band's middle."""
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.10, 0.0, 0.0)), BAND)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.10 - 0.20)
+
+    def test_big_yaw_first(self):
+        """A large yaw error is turned out before any translation."""
+        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(-0.5, 0.2, -0.4)), BAND)
+        self.assertEqual(kind, "yaw")
+        self.assertAlmostEqual(dyaw, 0.4)
+        self.assertEqual((dx, dy), (0.0, 0.0))
+
+    def test_small_yaw_last(self):
+        """A small yaw error outside the tolerance waits for the translations, then is turned out."""
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), BAND)[0], "edge")
+        kind, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.12)), BAND)
+        self.assertEqual(kind, "yaw")
+        self.assertAlmostEqual(dyaw, -0.12)
+
+    def test_side_step_yawed(self):
+        """A side-step toward the band's y, for a robot yawed within tolerance, is rotated into its base frame."""
+        yaw = 0.08
+        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(0.0, -0.10, yaw)), {**BAND, "y": 0.10})
+        self.assertEqual(kind, "y")
+        self.assertAlmostEqual(dx, math.sin(yaw) * 0.20)
+        self.assertAlmostEqual(dy, math.cos(yaw) * 0.20)
+        # applied from that pose the step lands at world y = 0.10
+        T0 = pelvis(0.0, -0.10, yaw)
+        c, s = math.cos(yaw), math.sin(yaw)
+        self.assertAlmostEqual(-0.10 + s * dx + c * dy, 0.10)
+        self.assertAlmostEqual(c * dx - s * dy, 0.0)
+        self.assertEqual(H.step_residual(T0, pelvis(c * dx - s * dy, -0.10 + s * dx + c * dy, yaw), dx, dy, dyaw)[1], 0.0)
+
+    def test_yaw_wraps(self):
+        """A yaw near +-pi gives the short turn."""
+        _, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(0, 0, math.pi - 0.1)), {**BAND, "yaw": -math.pi + 0.1})
+        self.assertAlmostEqual(dyaw, 0.2)
+
+
+class TestClassify(unittest.TestCase):
+    """Failure classes."""
+
+    def test_stance_class(self):
+        """A stance not reached is 'stance', ahead of every step class but a fall."""
+        rec = {"stance_failed": True, "steps": [{"skill": "grasp", "not_run": True, "success": False}]}
+        self.assertEqual(H.classify_run(rec), "stance")
+        self.assertEqual(H.classify_run({**rec, "robot_fell": True}), "robot_fell")
+
+    def test_step_not_done(self):
+        """A step skill short of its target by ground truth is 'stance', even when it reported success."""
+        rec = {"steps": [{"skill": "step", "success": True, "done": False}]}
+        self.assertEqual(H.classify_run(rec), "stance")
+
+    def test_step_done_despite_stalled(self):
+        """A STALLED step within tolerance by ground truth lets classification go on to the next step."""
+        rec = {"steps": [{"skill": "step", "success": False, "done": True, "outcome": "STALLED"},
+                         {"skill": "grasp", "success": False, "message": "no mask for 'red block'"}]}
+        self.assertEqual(H.classify_run(rec), "detect")
+
+    def test_messages(self):
+        """golem_skills' messages map to their classes."""
+        self.assertEqual(H.message_class("no mask for 'red block'"), "detect")
+        self.assertEqual(H.message_class("the gripper closed on nothing (2.0 mm)"), "empty_grip")
+        self.assertEqual(H.message_class("arm halted during the place: x"), "halt")
+
+
+class TestRecords(unittest.TestCase):
+    """Records and sequences."""
+
+    def test_json_safe(self):
+        """A record with numpy scalars and arrays serialises through to_json."""
+        rec = {"a": np.bool_(True), "b": np.float64(1.5), "c": np.arange(3), "d": [np.int64(2)]}
+        self.assertEqual(json.loads(json.dumps(rec, default=H.to_json)), {"a": True, "b": 1.5, "c": [0, 1, 2], "d": [2]})
+
+    def test_report_with_stances(self):
+        """A summary with a stance phase reports its line and statistics."""
+        st = {"band": BAND, "before": H.stance_of(pelvis(-0.2, 0.05, 0.1)),
+              "after": H.stance_of(pelvis(-0.02, 0.0, 0.0)), "steps": [{"outcome": "STALLED"}],
+              "reached": True, "message": "", "sim_s": 12.0}
+        rec = {"sequence": "s", "run": 0, "passed": False, "failure": "detect", "steps": [], "stances": [st],
+               "head_view": None}
+        text = H.report_text({**H.summarise([rec]), "visual_servo": False, "stance_phase": True})
+        self.assertIn("edge 0.400->0.220 m", text)
+        self.assertIn("1 stance phases, 100% reached", text)
+        json.dumps(H.summarise([rec]), default=H.to_json)
+
+    def test_sequences(self):
+        """The default group is the five no-step sequences; every sequence has a stance and a tower."""
+        seqs = H.load_sequences()
+        default = H.select(seqs, "all", "default")
+        self.assertEqual(len(default), 5)
+        self.assertEqual(len(H.select(seqs, "all", "all")), len(seqs))
+        self.assertTrue(all({"edge_min", "edge_max", "y", "y_tol", "yaw_tol"} <= set(s["stance"]) and s["tower"]
+                            for s in seqs))
+        self.assertTrue(any(s["group"] == "handover" for s in seqs))
+        with self.assertRaises(KeyError):
+            H.select(seqs, "nope", "default")
+
+
+if __name__ == "__main__":
+    unittest.main()

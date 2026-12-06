@@ -229,6 +229,17 @@ it empties it.
 
 ---
 
+## Reset the skills' memory (`/golem_skills/reset_memory`)
+
+Forget every object the skills node remembers, every hold ("held in the right
+hand") and the last grasp's outcome, at the start of an episode or after moving
+objects by hand. Refused (success false) while a skill goal runs; the reply says
+what it cleared. The grippers are not touched.
+
+```bash
+ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger
+```
+
 ## Frontier exploration (`/skill/frontier_explore`)
 
 Autonomous frontier-based exploration over the slam_toolbox `/map`. Needs nav2 +

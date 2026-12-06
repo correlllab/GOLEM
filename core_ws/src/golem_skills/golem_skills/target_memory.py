@@ -111,6 +111,15 @@ class ObjectMemory:
         with self._lock:
             self._names.setdefault(memory_key(name), name)
 
+    def clear(self):
+        """Forget every object, its entry and its hold; return (entries, holds) forgotten."""
+        with self._lock:
+            held = sum(1 for e in self._entries.values() if e.held_by is not None)
+            n = len(self._names)
+            self._entries = {}
+            self._names = {}
+        return n, held
+
     def names(self):
         """Return every object name the memory knows (remembered or noted), oldest first."""
         with self._lock:

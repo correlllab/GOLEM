@@ -622,7 +622,10 @@ cut by a hand image's edge is no sighting. An entry aims a look for 15 min or un
 the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
 stands in for a detection as a place target only while FRESH: seen by a hand camera
 at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
-placed since. The detection order of grasp, place and `/skill/locate` is: the head
+placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
+forgets every remembered object, every hold and the last grasp's outcome (for a new
+episode, or after objects were moved by hand); it is refused while a skill goal
+runs, and its reply says what it cleared. The detection order of grasp, place and `/skill/locate` is: the head
 camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: of the profile's `look_poses`, each reached in the sim,
 the one that puts the point nearest the middle of the image band the Magpie fingers

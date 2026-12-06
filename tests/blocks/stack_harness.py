@@ -1,6 +1,6 @@
 """Run block-stacking sequences through /skill/grasp and /skill/place and score them from ground truth (ros container).
 
-    python3 stack_harness.py run --out DIR [--sequences a,b] [--runs N] [--step-timeout S]
+    python3 stack_harness.py run --out DIR [--sequences a,b] [--runs N] [--step-timeout S] [--visual-servo]
     python3 stack_harness.py list
     python3 stack_harness.py engage --out DIR
 
@@ -13,7 +13,11 @@
           the blocks at rest at their start poses and the robot standing, send each
           step's skill goal, wait SETTLE_S of sim time, score the tower and classify a
           failure. Writes DIR/runs/<sequence>-<n>.json, DIR/summary.json and
-          DIR/report.md; exits 0 when at least PASS_RATE of the runs pass.
+          DIR/report.md; exits 0 when at least PASS_RATE of the runs pass. A grasp step's
+          "visual_servo": true, or --visual-servo for every grasp of the run, asks
+          SkillGrasp for the hand-camera servo; each record and the report say which.
+          At each run's start the record notes which blocks lie fully inside the head
+          camera's image ("head_view", from its camera_info, TF and ground truth).
 
 Ground truth comes from /sim/ground_truth, the sim's opt-in experiment surface
 (GOLEM_SIM_EXPERIMENT=1, test side only); the robot stack never reads it. Durations
@@ -67,6 +71,8 @@ REST_Z = TABLE_HEIGHT + BLOCK_SIDE / 2  # m, a block's centre resting on the tab
 
 PINCH_FRAMES = {"left": "left_grasp_frame", "right": "right_grasp_frame"}  # golem_skills.robots.H12
 SLAM_FRAME = "camera_init"  # FAST-LIO's odometry frame
+HEAD_FRAME = "head_color_optical_frame"
+HEAD_INFO_TOPIC = "/realsense/head/color/camera_info"
 SEQUENCES = os.path.join(HERE, "sequences.json")
 
 PASS_RATE = 0.8  # fraction of runs that must pass for exit 0
@@ -215,13 +221,14 @@ def engage(out):
 class Harness:
     """Run sequences against the stack: ground truth, gripper states, TF and the skill actions."""
 
-    def __init__(self, out, step_timeout):
+    def __init__(self, out, step_timeout, visual_servo=False):
         """Start the node (sim time), its subscriptions, TF and the action clients."""
         import rclpy
         from rclpy.action import ActionClient
         from rclpy.node import Node
         from rclpy.parameter import Parameter
         from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+        from sensor_msgs.msg import CameraInfo
         from std_msgs.msg import Bool, String
         from std_srvs.srv import Trigger
         from tf2_ros import Buffer, TransformListener
@@ -232,6 +239,10 @@ class Harness:
         self.node = Node("blocks_stack_harness", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.out = out
         self.step_timeout = step_timeout
+        self.visual_servo = visual_servo  # True: every grasp goal asks for the hand-camera servo
+        self.head_info = None
+        self.node.create_subscription(CameraInfo, HEAD_INFO_TOPIC,
+                                      lambda m: setattr(self, "head_info", m), qos_profile_sensor_data)
         self.t = None  # s of sim time, the newest ground truth
         self.gt = []  # (t, pelvis 4x4, {body: 4x4}), every GT_SAMPLE_S, since the run's start
         self.grip = {"left": [], "right": []}  # (sim t, aperture mm)
@@ -368,6 +379,24 @@ class Harness:
         dyaw = math.degrees(math.remainder(P.yaw(rf) - P.yaw(rg), 2 * math.pi))
         return {"xy": float(np.linalg.norm(d[:2])), "z": float(d[2]), "yaw_deg": dyaw}
 
+    def head_view(self):
+        """Return ({"sees": [...], "misses": [...]}, the blocks fully inside the head image or not), or None.
+
+        From the head camera_info, TF head optical frame <- pelvis and the newest ground truth.
+        """
+        T = self.lookup(HEAD_FRAME, "pelvis")
+        if T is None or self.head_info is None or not self.gt:
+            return None
+        k = self.head_info.k
+        cam = P.Camera(k[0], k[4], k[2], k[5], self.head_info.width, self.head_info.height)
+        _, pelvis, cubes = self.latest()
+        T_cam_world = T @ P.invert(pelvis)
+        sees = sorted(b for b, Tb in cubes.items() if P.fully_in_image(cam, T_cam_world, Tb, BLOCK_SIDE))
+        centres = {b: P.centre_pixel(cam, T_cam_world, Tb) for b, Tb in cubes.items()}
+        return {"sees": sees, "misses": sorted(set(cubes) - set(sees)),
+                "centre_px": {b: None if c is None else [round(c[0]), round(c[1])] for b, c in centres.items()},
+                "image": [cam.width, cam.height]}
+
     # -- goals
 
     def _grasp_goal(self, step):
@@ -377,6 +406,7 @@ class Harness:
         g.target_object = step["target_object"]
         g.arm = step.get("arm", "")
         g.top_down = bool(step.get("top_down", False))
+        g.visual_servo = bool(step.get("visual_servo", False) or self.visual_servo)
         g.timeout.sec = int(self.step_timeout)
         return g
 
@@ -531,6 +561,8 @@ class Harness:
             rec.update(error=why, failure="robot_fell" if why == "robot_fell" else "skill_error",
                        robot_fell=why == "robot_fell")
             return rec
+        rec["visual_servo"] = self.visual_servo
+        rec["head_view"] = self.head_view()
         t_start = self.latest()[0]
         ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
         state = {"held": None, "placed": []}
@@ -626,14 +658,26 @@ def summarise(records):
     n = len(records)
     return {"runs": n, "passed": sum(r["passed"] for r in records),
             "pass_rate": sum(r["passed"] for r in records) / n if n else 0.0,
-            "sequences": seqs, "failures": failures, "medians": m}
+            "sequences": seqs, "failures": failures, "medians": m,
+            "run_list": [{"run": f"{r['sequence']}#{r['run']}", "passed": r["passed"], "failure": r.get("failure"),
+                          "head_sees": (r.get("head_view") or {}).get("sees"),
+                          "head_misses": (r.get("head_view") or {}).get("misses")} for r in records]}
 
 
 def report_text(summary):
     """Return the summary as report.md text."""
     lines = ["# Blocks stacking report", "",
-             f"{summary['passed']}/{summary['runs']} runs passed ({summary['pass_rate']:.0%}; gate {PASS_RATE:.0%}).",
-             "", "| sequence | passed | runs |", "|---|---|---|"]
+             f"{summary['passed']}/{summary['runs']} runs passed ({summary['pass_rate']:.0%}; gate {PASS_RATE:.0%}); "
+             f"visual servo {'on' if summary.get('visual_servo') else 'off'}.", ""]
+    views = {(tuple(r["head_sees"]), tuple(r["head_misses"])) for r in summary["run_list"] if r["head_sees"] is not None}
+    for sees, misses in sorted(views):
+        lines.append(f"Head camera sees: {', '.join(sees) or 'none'}; not fully: {', '.join(misses) or 'none'}.")
+    if not views:
+        lines.append("Head camera sees: unknown (no head camera_info or TF at the runs' start).")
+    lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
+    lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
+              f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
+    lines += ["", "| sequence | passed | runs |", "|---|---|---|"]
     lines += [f"| {k} | {v['passed']} | {v['runs']} |" for k, v in summary["sequences"].items()]
     lines += ["", "## Failure classes", "", "| class | runs |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in sorted(summary["failures"].items(), key=lambda kv: -kv[1])] or ["| none | 0 |"]
@@ -662,7 +706,7 @@ def run(args):
             return 2
         seqs = [s for s in seqs if s["name"] in names]
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
-    h = Harness(args.out, args.step_timeout)
+    h = Harness(args.out, args.step_timeout, args.visual_servo)
     records = []
     try:
         if not h.wait_until(lambda: bool(h.gt), 30.0):
@@ -687,6 +731,7 @@ def run(args):
         pass
     finally:
         summary = summarise(records)
+        summary["visual_servo"] = args.visual_servo
         with open(os.path.join(args.out, "summary.json"), "w") as f:
             json.dump(summary, f, indent=1, default=to_json)
         text = report_text(summary)
@@ -706,6 +751,8 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0, help="s of robot time per skill goal")
     parser.add_argument("--list", action="store_true", help="print the sequences and exit")
+    parser.add_argument("--visual-servo", action="store_true",
+                        help="ask every grasp for the hand-camera visual servo (SkillGrasp.visual_servo)")
     a = parser.parse_args()
     if a.list or a.role == "list":
         for s in load_sequences():

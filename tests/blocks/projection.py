@@ -22,10 +22,13 @@ BODIES = tuple(f"block_{c}" for c in COLOURS)
 # Words that name a block without a colour: such a name matches all six.
 GENERIC_WORDS = ("block", "blocks", "cube", "cubes")
 
-# The prompts golem_skills sends to gemini_query: base.GEMINI_GRASP_PROMPT (one box) and
-# skills/grasp_detection.GEMINI_MULTI_GRASP_PROMPT (a box per instance); group 1 is {obj}.
+# The prompts golem_skills sends to gemini_query: base.GEMINI_GRASP_PROMPT (one box),
+# skills/grasp_detection.GEMINI_MULTI_GRASP_PROMPT (a box per instance) and
+# skills/grasp_servo.GEMINI_SERVO_PROMPT (one box as a bare object, {} when not visible,
+# on a hand-camera image); group 1 is {obj}.
 SINGLE_PROMPT = re.compile(r"^Locate the (.+?) so a segmentation model", re.S)
 MULTI_PROMPT = re.compile(r"^Locate EVERY visible (.+?) so a segmentation", re.S)
+SERVO_PROMPT = re.compile(r"^A robot gripper is about to pick up the (.+?) in this hand-camera image", re.S)
 
 # m, a ray nearer than this to the camera does not count as a hit.
 NEAR = 1e-3
@@ -210,12 +213,26 @@ def bodies_for(name, bodies=BODIES):
 
 
 def parse_prompt(prompt):
-    """Return ("single" | "multi", object name) for a golem_skills locate prompt, or None."""
-    for kind, pattern in (("multi", MULTI_PROMPT), ("single", SINGLE_PROMPT)):
+    """Return ("single" | "multi" | "servo", object name) for a golem_skills locate prompt, or None."""
+    for kind, pattern in (("multi", MULTI_PROMPT), ("single", SINGLE_PROMPT), ("servo", SERVO_PROMPT)):
         m = pattern.match((prompt or "").strip())
         if m:
             return kind, m.group(1).strip()
     return None
+
+
+def box_2d(box, width, height):
+    """Return pixel box [x1, y1, x2, y2] as Gemini's box_2d [y1, x1, y2, x2], integers 0-1000."""
+    def norm(v, size):
+        """Return pixel coordinate v as an integer 0-1000 of size."""
+        return int(np.clip(round(v / size * 1000.0), 0, 1000))
+    x1, y1, x2, y2 = box
+    return [norm(y1, height), norm(x1, width), norm(y2, height), norm(x2, width)]
+
+
+def servo_reply(box, width, height):
+    """Return the servo prompt's reply: one bare {"box_2d": ...} object, "{}" for no box."""
+    return json.dumps({} if box is None else {"box_2d": box_2d(box, width, height)})
 
 
 def gemini_reply(boxes, width, height, label):
@@ -224,11 +241,22 @@ def gemini_reply(boxes, width, height, label):
     The convention perception_utils.gemini_boxes reads: y first, normalised to 0-1000 of
     the image's height (y) and width (x), integers. No boxes give "[]".
     """
-    entries = []
-    for x1, y1, x2, y2 in boxes:
-        def norm(v, size):
-            """Return pixel coordinate v as an integer 0-1000 of size."""
-            return int(np.clip(round(v / size * 1000.0), 0, 1000))
-        entries.append({"box_2d": [norm(y1, height), norm(x1, width), norm(y2, height), norm(x2, width)],
-                        "label": label, "score": 0.99})
-    return json.dumps(entries)
+    return json.dumps([{"box_2d": box_2d(b, width, height), "label": label, "score": 0.99} for b in boxes])
+
+
+def fully_in_image(cam, T_cam_world, T_world_cube, side):
+    """Return whether all 8 corners of a cube are in front of the camera and inside its image."""
+    p = (T_cam_world @ T_world_cube @ _cube_corners(side / 2.0).T).T[:, :3]
+    if np.any(p[:, 2] <= NEAR):
+        return False
+    u = cam.fx * p[:, 0] / p[:, 2] + cam.cx
+    v = cam.fy * p[:, 1] / p[:, 2] + cam.cy
+    return bool(np.all((u >= -0.5) & (u <= cam.width - 0.5) & (v >= -0.5) & (v <= cam.height - 0.5)))
+
+
+def centre_pixel(cam, T_cam_world, T_world_cube):
+    """Return a cube centre's pixel (u, v), or None when it is behind the camera."""
+    c = (T_cam_world @ T_world_cube)[:3, 3]
+    if c[2] <= NEAR:
+        return None
+    return float(cam.fx * c[0] / c[2] + cam.cx), float(cam.fy * c[1] / c[2] + cam.cy)

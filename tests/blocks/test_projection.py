@@ -91,6 +91,37 @@ class TestProjection(unittest.TestCase):
         centre = (box[0] + box[2] - 1) / 2.0
         self.assertAlmostEqual(centre, 320 - 500 * 0.1 / 1.0, delta=1.5)
 
+    def test_straddling_image_plane(self):
+        """A cube partly behind the camera shows the pixels whose rays hit its front part, nothing else."""
+        mask, box = P.visible_mask(CAM, EYE, {"a": cube(0.0, 0.03, 0.01)}, "a", SIDE)
+        self.assertIsNotNone(mask)
+        # The rays that hit it point down (+y) at the part 0.005-0.055 m below and in front.
+        rays = CAM.rays(0, 0, CAM.width, CAM.height)
+        self.assertFalse(mask[0, :].any())  # the top row looks up, above the cube
+        self.assertTrue(mask[-1, 320])
+        self.assertTrue(np.array_equal(mask, np.isfinite(P.ray_box_depth(rays, cube(0.0, 0.03, 0.01), SIDE / 2))))
+
+    def test_camera_inside_cube(self):
+        """A camera inside a cube sees it on every pixel."""
+        mask, box = P.visible_mask(CAM, EYE, {"a": cube(0, 0, 0.01)}, "a", SIDE)
+        self.assertTrue(mask.all())
+        self.assertEqual(box, [0, 0, 640, 360])
+
+    def test_very_close(self):
+        """A cube 2 cm ahead fills the image, and a cube behind it is hidden."""
+        cubes = {"near": cube(0, 0, 0.05), "far": cube(0, 0, 0.3)}
+        near, _ = P.visible_mask(CAM, EYE, cubes, "near", SIDE)
+        self.assertGreater(near.mean(), 0.5)
+        self.assertEqual(P.visible_mask(CAM, EYE, cubes, "far", SIDE), (None, None))
+
+    def test_fully_in_image(self):
+        """A cube in front and inside the image is fully in it; one past the edge or behind is not."""
+        self.assertTrue(P.fully_in_image(CAM, EYE, cube(0, 0, 1.0), SIDE))
+        self.assertFalse(P.fully_in_image(CAM, EYE, cube(0.64, 0, 1.0), SIDE))
+        self.assertFalse(P.fully_in_image(CAM, EYE, cube(0, 0, 0.01), SIDE))
+        self.assertEqual(P.centre_pixel(CAM, EYE, cube(0, 0, 1.0)), (320.0, 180.0))
+        self.assertIsNone(P.centre_pixel(CAM, EYE, cube(0, 0, -1.0)))
+
     def test_pose_round_trip(self):
         """pose_to_matrix and matrix_to_pose invert each other."""
         q = np.array([0.9, 0.1, -0.3, 0.2])
@@ -118,6 +149,8 @@ class TestNames(unittest.TestCase):
         multi = "Locate EVERY visible green block so a segmentation model can be prompted with ..."
         self.assertEqual(P.parse_prompt(single), ("single", "red block"))
         self.assertEqual(P.parse_prompt(multi), ("multi", "green block"))
+        servo = "A robot gripper is about to pick up the blue block in this hand-camera image. Return ..."
+        self.assertEqual(P.parse_prompt(servo), ("servo", "blue block"))
         self.assertIsNone(P.parse_prompt("Describe the scene"))
 
 
@@ -130,7 +163,8 @@ class TestGeminiReply(unittest.TestCase):
         if real is not None:
             return real(text, w, h)
         out = []
-        for e in json.loads(text):
+        data = json.loads(text)
+        for e in ([data] if isinstance(data, dict) and data else data or []):
             y1, x1, y2, x2 = e["box_2d"]
             out.append([x1 / 1000 * w, y1 / 1000 * h, x2 / 1000 * w, y2 / 1000 * h])
         return out
@@ -141,6 +175,16 @@ class TestGeminiReply(unittest.TestCase):
         back = self.boxes_back(P.gemini_reply([box], 640, 360, "red block"), 640, 360)
         self.assertEqual(len(back), 1)
         self.assertTrue(np.allclose(back[0], box, atol=0.7))
+
+    def test_servo_reply(self):
+        """The servo reply is one bare object that gemini_boxes reads as one box, and {} reads as none."""
+        box = [100, 50, 140, 90]
+        back = self.boxes_back(P.servo_reply(box, 424, 240), 424, 240)
+        self.assertEqual(len(back), 1)
+        self.assertTrue(np.allclose(back[0], box, atol=0.7))
+        self.assertEqual(P.servo_reply(None, 424, 240), "{}")
+        if load_gemini_boxes() is not None:
+            self.assertEqual(load_gemini_boxes()("{}", 424, 240), [])
 
     def test_empty(self):
         """No boxes encode to [] and decode to none."""

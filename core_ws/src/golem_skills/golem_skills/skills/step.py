@@ -130,9 +130,9 @@ STEP_PARAMS = {
              'pose itself; in the sim any lead stopped the motion early, the velocity being '
              'mostly the pelvis sway'),
     'step_yaw_springback': (
-        0.06, 'rad a turn springs back after the legs stop (measured on the H1-2 in the sim: '
-              '0.03-0.07 rad after a 0.2 rad turn); a pass that turns aims this far past '
-              'the target'),
+        0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
+             'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
+             'not raise the share of turns ending in tolerance there'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '

@@ -87,16 +87,19 @@ FALL_SPEED = 0.2  # m/s down: a held block falling (the release fallback)
 GT_SAMPLE_S = 0.02  # s of sim time between kept ground-truth samples
 WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives up
 WALL_SLACK = 60.0
+STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 FAILURE_CLASSES = ("detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
                    "tower_knocked", "toppled_after_release", "robot_fell", "halt", "timeout", "skill_error")
 # Lower-case fragments of a skill's result message that name its failure class.
+# The messages are golem_skills' (skills/grasp.py, grasp_reach.py, place.py, base.py).
 MESSAGE_CLASSES = (
-    ("halt", ("heartbeat", "halt", "estop")),
-    ("timeout", ("timed out", "timeout", "deadline")),
-    ("detect", ("not found", "not visible", "no mask", "segment", "detect", "no object", "no cloud",
-                "gemini", "no box", "no target")),
-    ("out_of_reach", ("reach", "ik ", "unreachable", "no pose", "no grasp")),
+    ("halt", ("halted", "estop", "heartbeat")),
+    ("timeout", ("timed out", "skill timeout", "canceled")),
+    ("detect", ("no mask", "detection", "place target:", "no object", "not visible")),
+    ("out_of_reach", ("no reachable", "is reachable", "unreachable")),
+    ("empty_grip", ("closed on nothing", "did not close")),
+    ("lost_in_carry", ("lost in the lift",)),
 )
 
 
@@ -152,11 +155,15 @@ def classify_run(rec):
     if rec.get("robot_fell"):
         return "robot_fell"
     for s in rec["steps"]:
+        if s.get("not_run"):
+            break
         if s.get("wall_timeout"):
             return "timeout"
         cls = message_class(s.get("message")) if not s.get("success") else None
         if s["skill"] == "grasp":
             if cls in ("halt", "timeout", "detect", "out_of_reach"):
+                return cls
+            if cls == "lost_in_carry" and s.get("lifted"):
                 return cls
             if not s.get("lifted"):
                 return "empty_grip"
@@ -214,7 +221,8 @@ class Harness:
         from rclpy.action import ActionClient
         from rclpy.node import Node
         from rclpy.parameter import Parameter
-        from std_msgs.msg import String
+        from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+        from std_msgs.msg import Bool, String
         from std_srvs.srv import Trigger
         from tf2_ros import Buffer, TransformListener
         from custom_ros_messages.action import SkillGrasp, SkillPlace
@@ -230,7 +238,12 @@ class Harness:
         self.node.create_subscription(String, "/sim/ground_truth", self._on_gt, 50)
         for arm in ("left", "right"):
             self.node.create_subscription(GripperState, f"/{arm}/gripper/state",
-                                          lambda m, a=arm: self._on_grip(a, m), 10)
+                                          lambda m, a=arm: self._on_grip(a, m), qos_profile_sensor_data)
+        # The stand-in's latched readiness (standin_perception.READY_TOPIC).
+        self.standin_ready = False
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.node.create_subscription(Bool, "/blocks_standin/ready",
+                                      lambda m: setattr(self, "standin_ready", bool(m.data)), latched)
         self.tf = Buffer()
         self.tf_node = Node("blocks_stack_harness_tf", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.tf_listener = TransformListener(self.tf, self.tf_node, spin_thread=True)
@@ -460,7 +473,8 @@ class Harness:
                 rec["max_z"] = max(zs) if zs else None
                 rec["lifted"] = bool(zs) and max(zs) > REST_Z + LIFT_Z
                 T = self.lookup("pelvis", PINCH_FRAMES[arm])
-                if T is not None and body in cubes1:
+                # Only a held block has a meaningful pose in the pinch frame.
+                if success and rec["lifted"] and T is not None and body in cubes1:
                     rel = P.invert(pelvis1 @ T) @ cubes1[body]
                     rec["in_pinch"] = {"xyz": [float(v) for v in rel[:3, 3]], "tilt_deg": P.tilt_deg(rel),
                                        "dist": float(np.linalg.norm(rel[:3, 3]))}
@@ -528,6 +542,11 @@ class Harness:
                   f"{'ok' if s['success'] else 'FAILED'} {s['message']!r}", flush=True)
             if not self.standing():
                 rec["robot_fell"] = True
+            if not s["success"] or rec.get("robot_fell"):
+                # The rest of the sequence depends on this step: record it as not run.
+                done = len(rec["steps"])
+                rec["steps"] += [{"skill": st["skill"], "step": st, "not_run": True, "success": False}
+                                 for st in seq["steps"][done:]]
                 break
         if not self.wait_sim(SETTLE_S):
             rec["error"] = "the sim stalled while settling"
@@ -554,6 +573,15 @@ class Harness:
 
 # ---------------------------------------------------------------- report
 
+def to_json(value):
+    """Return a numpy scalar or array as plain Python, for json.dump's default."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
+
+
 def median(values):
     """Return the median of the non-None values, or None."""
     v = [x for x in values if x is not None]
@@ -571,7 +599,7 @@ def summarise(records):
     for r in records:
         if not r["passed"]:
             failures[r.get("failure", "skill_error")] = failures.get(r.get("failure", "skill_error"), 0) + 1
-    steps = [s for r in records for s in r["steps"]]
+    steps = [s for r in records for s in r["steps"] if not s.get("not_run")]
     grasps = [s for s in steps if s["skill"] == "grasp"]
     places = [s for s in steps if s["skill"] == "place"]
 
@@ -640,12 +668,16 @@ def run(args):
         if not h.wait_until(lambda: bool(h.gt), 30.0):
             print("[stack_harness] no /sim/ground_truth: run the sim with GOLEM_SIM_EXPERIMENT=1", file=sys.stderr)
             return 1
+        if not h.wait_until(lambda: h.standin_ready, STANDIN_WAIT_S):
+            print(f"[stack_harness] the stand-in perception did not pass its self-check within {STANDIN_WAIT_S:.0f} s "
+                  "of sim time (see standin.log)", file=sys.stderr)
+            return 1
         for i in range(args.runs):
             for seq in seqs:
                 rec = h.run_sequence(seq, i)
                 records.append(rec)
                 with open(os.path.join(args.out, "runs", f"{seq['name']}-{i}.json"), "w") as f:
-                    json.dump(rec, f, indent=1)
+                    json.dump(rec, f, indent=1, default=to_json)
                 print(f"[stack_harness] {seq['name']}#{i}: "
                       f"{'PASS' if rec['passed'] else 'FAIL ' + rec.get('failure', '')}", flush=True)
                 if rec.get("robot_fell"):
@@ -656,7 +688,7 @@ def run(args):
     finally:
         summary = summarise(records)
         with open(os.path.join(args.out, "summary.json"), "w") as f:
-            json.dump(summary, f, indent=1)
+            json.dump(summary, f, indent=1, default=to_json)
         text = report_text(summary)
         with open(os.path.join(args.out, "report.md"), "w") as f:
             f.write(text)

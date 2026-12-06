@@ -25,10 +25,14 @@ the request's JPEG, which drops the pixels the grey gripper or arm covers.
 Start-up self-check: it serves nothing until, in one live frame, every cube with at least
 min_pixels projected has at least check_fraction of them in its colour (a wrong frame
 convention or a stale TF fails it); each failed check logs an error, retried every 2 s.
+When no cube projects into the image the check cannot be made: it logs a warning with
+each cube's centre pixel and serves (every cube then answers as not visible).
+Readiness is latched on /blocks_standin/ready (std_msgs/Bool, transient local).
 
 Parameters (all off by default): jitter_px (px, uniform box jitter on Gemini boxes),
 mask_grow_px (px, >0 dilates, <0 erodes the SAM mask), latency_s (s of wall time added
-before each reply); min_pixels, hue_tol_deg, min_saturation, check_fraction, box_inside.
+before each reply), overlay_dir (each answer's image with its masks and boxes drawn,
+saved as NNN_<kind>_<object>.png); min_pixels, hue_tol_deg, min_saturation, check_fraction, box_inside.
 """
 import colorsys
 import json
@@ -45,11 +49,11 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.duration import Duration
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -70,6 +74,7 @@ CAMERA_FRAME = "head_color_optical_frame"
 BASE_FRAME = "pelvis"
 COLOR_TOPIC = "/realsense/head/color/image_raw/compressed"
 INFO_TOPIC = "/realsense/head/color/camera_info"
+READY_TOPIC = "/blocks_standin/ready"
 GT_KEEP_S = 5.0  # s of sim time of ground truth kept for stamp matching
 GT_MAX_SKEW_S = 0.1  # s of sim time: a farther ground-truth sample does not match an image
 
@@ -88,7 +93,8 @@ class StandinPerception(Node):
         super().__init__("standin_perception",
                          parameter_overrides=[Parameter("use_sim_time", value=True)])
         p = {"jitter_px": 0.0, "mask_grow_px": 0, "latency_s": 0.0, "min_pixels": 30,
-             "hue_tol_deg": 15.0, "min_saturation": 0.3, "check_fraction": 0.5, "box_inside": 0.8}
+             "hue_tol_deg": 15.0, "min_saturation": 0.3, "check_fraction": 0.5, "box_inside": 0.8,
+             "overlay_dir": ""}
         for k, v in p.items():
             self.declare_parameter(k, v)
         self.rng = np.random.default_rng()
@@ -97,11 +103,18 @@ class StandinPerception(Node):
         self.info = None
         self.last_image = None
         self.ready = False
+        self.checks = 0  # self-check attempts with a scene
+        self.answers = 0  # answers so far, numbering the overlays
+        # Latched readiness: true once the self-check has passed (stack_harness waits on it).
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.ready_pub = self.create_publisher(Bool, READY_TOPIC, latched)
+        self.ready_pub.publish(Bool(data=False))
         group = ReentrantCallbackGroup()
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self, spin_thread=False)
         self.create_subscription(String, "/sim/ground_truth", self._on_gt, 50, callback_group=group)
-        self.create_subscription(CameraInfo, INFO_TOPIC, self._on_info, 10, callback_group=group)
+        self.create_subscription(CameraInfo, INFO_TOPIC, self._on_info, qos_profile_sensor_data,
+                                 callback_group=group)
         self.create_subscription(CompressedImage, COLOR_TOPIC, self._on_image, qos_profile_sensor_data,
                                  callback_group=group)
         from custom_ros_messages.srv import GeminiQuery, SamSegment
@@ -205,16 +218,51 @@ class StandinPerception(Node):
             checked.append(f"{b} {frac:.2f}")
             if frac < self._param("check_fraction"):
                 bad.append(b)
+        if self.checks < 3 or not bad:
+            self._overlay(scene[3], "selfcheck", "ok" if checked and not bad else ("failed" if bad else "unverified"),
+                          [(m, P.mask_box(m)) for m, _ in masks.values()])
+        self.checks += 1
         if not checked:
-            self.get_logger().error("self-check failed: no block projects into the head camera; "
-                                    "refusing to serve (check the camera frame and the pelvis pose)")
+            # Nothing to check the frames against: serve (the skills then see no block), and say
+            # where each block projects, so a layout outside the camera's view is plain.
+            cam, T_cam_world, cubes, _ = scene
+            where = []
+            for blk, T in cubes.items():
+                c = (T_cam_world @ T)[:3, 3]
+                px = (f"px ({cam.fx * c[0] / c[2] + cam.cx:.0f}, {cam.fy * c[1] / c[2] + cam.cy:.0f})"
+                      if c[2] > 0 else "behind the camera")
+                where.append(f"{blk} {px}")
+            self.get_logger().warn(
+                f"self-check unverified: no block projects into the {cam.width}x{cam.height} head image "
+                f"({', '.join(where)}); serving, every block answers as not visible")
+            self.ready = True
+            self.ready_pub.publish(Bool(data=True))
             return
         if bad:
             self.get_logger().error(f"self-check failed: projected masks off their colour for {bad} "
                                     f"({', '.join(checked)}); refusing to serve: wrong frame convention or TF?")
             return
         self.ready = True
+        self.ready_pub.publish(Bool(data=True))
         self.get_logger().info(f"self-check passed ({', '.join(checked)}); serving gemini_query and sam_segment")
+
+    def _overlay(self, rgb, kind, obj, masks):
+        """Save rgb with each (mask, box) drawn into overlay_dir as NNN_<kind>_<obj>.png, when overlay_dir is set."""
+        d = self._param("overlay_dir")
+        if not d:
+            return
+        os.makedirs(d, exist_ok=True)
+        img = rgb.copy()
+        for mask, box in masks:
+            img[mask] = (0.5 * img[mask] + 0.5 * np.array([255, 0, 255])).astype(np.uint8)
+            if box is not None:
+                x1, y1, x2, y2 = (int(round(v)) for v in box)
+                cv2.rectangle(img, (x1, y1), (x2 - 1, y2 - 1), (0, 255, 255), 1)
+        with self.lock:
+            self.answers += 1
+            n = self.answers
+        name = f"{n:03d}_{kind}_{obj.replace(' ', '_')[:40]}.png"
+        cv2.imwrite(os.path.join(d, name), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
 
     def _delay(self):
         """Sleep latency_s of wall time, the knob that mimics model latency."""
@@ -251,9 +299,11 @@ class StandinPerception(Node):
                 if j > 0:
                     box += self.rng.uniform(-j, j, 4)
                 found.append((n, b, [float(v) for v in box]))
-        found.sort(reverse=True)
+        found.sort(key=lambda f: -f[0])
         if kind == "single":
             found = found[:1]
+        masks = self._masks(scene, [f[1] for f in found])
+        self._overlay(scene[3], "gemini", obj, [(masks[b][0], box) for _, b, box in found])
         resp.response = P.gemini_reply([f[2] for f in found], cam.width, cam.height, obj)
         resp.message = "stand-in"
         self.get_logger().info(
@@ -293,6 +343,7 @@ class StandinPerception(Node):
             if best is None or key > best[0]:
                 best = (key, b, gated)
         if best is None:
+            self._overlay(scene[3], "sam_none", req.text or "none", [])
             resp.message = f"no visible block for {req.text!r}" + (f" inside box {[round(v) for v in box]}" if box else "")
             self.get_logger().info(f"sam_segment {req.text!r} box {box}: {resp.message}")
             return resp
@@ -308,6 +359,7 @@ class StandinPerception(Node):
         out.encoding, out.is_bigendian, out.step = "mono8", 0, cam.width
         out.data = m8.tobytes()
         resp.mask, resp.success, resp.score = out, True, 1.0
+        self._overlay(scene[3], "sam", req.text or body, [(m8 > 0, box)])
         resp.message = f"stand-in: {body}"
         self.get_logger().info(f"sam_segment {req.text!r} box {box}: {body} {int((m8 > 0).sum())} px "
                                f"box {P.mask_box(m8 > 0)}")

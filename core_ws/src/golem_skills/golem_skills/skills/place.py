@@ -261,14 +261,6 @@ def carry_waypoints(cur, pre, release):
     return out
 
 
-def holding_look_posture(robot, arm):
-    """Return the holding hand's look posture (its own moved HOLDING_LOOK_BACK_M back)."""
-    posture = dict(look_posture(robot, [arm]))
-    x, *rest = posture[arm]
-    posture[arm] = (x - HOLDING_LOOK_BACK_M, *rest)
-    return posture
-
-
 def reach_hint(top, arm):
     """
     Return where the place target is for `arm`, and which way it is likely out of reach.
@@ -416,15 +408,33 @@ class PlaceSkill:
 
         The free hand's look sees only its own side of the workspace, so a
         target on the holding hand's side is looked for from the holding
-        hand's look posture moved back (holding_look_posture). Unlike hand_look, the
-        hand is not opened: it holds the object, whose points lie nearer the
-        camera than LOOK_MIN_DEPTH_M and are dropped with the fingers'.
+        hand's look posture (planned, the other arm at 'prep'), then
+        HOLDING_LOOK_BACK_M back by a straight unplanned move, which the
+        planner refuses as a posture (IK failure: the wrist yaw is at its limit
+        there); the camera looks from wherever that move stops. Unlike
+        hand_look, the hand is not opened: it holds the object, whose points
+        lie nearer the camera than LOOK_MIN_DEPTH_M and are dropped with the
+        fingers'.
         """
-        if not self.goto_posture(f'look {arm} (holding)', holding_look_posture(self.robot, arm),
+        if not self.goto_posture(f'look {arm} (holding)', look_posture(self.robot, [arm]),
                                  outer_gh=gh):
             halt = self.arm_halt_reason()
             if halt is not None or gh.is_cancel_requested:
                 return None, f'the move to the holding {arm} hand\'s look posture failed'
+        frame = self.robot.pinch_frames[arm]
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is not None:
+            back = copy.deepcopy(cur)
+            back.position.x -= HOLDING_LOOK_BACK_M
+            if not self._straight_line_move(
+                    frame, back, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
+                    DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                    'holding look: back from the look posture'):
+                halt = self.arm_halt_reason()
+                if halt is not None or gh.is_cancel_requested:
+                    return None, f'the holding {arm} hand\'s move back failed: {halt}'
+                self.get_logger().warn('place: the holding look stopped short of its move '
+                                       'back; looking from there')
         self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
         after = stamp_tuple(self.get_clock().now().to_msg())
         sight, why = self._sight(obj, arm, after, gh)

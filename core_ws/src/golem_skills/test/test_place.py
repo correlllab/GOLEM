@@ -18,7 +18,7 @@ from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (APPROACH_CLEARANCE_M, EMPTY_GRIP_MAX_MM,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
-from golem_skills.skills.place import (GRASP, HOLDING_LOOK_BACK_M, PINCH, PLACE_HEIGHT_STEP,
+from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP,
                                        PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_HEIGHT_M,
@@ -403,19 +403,24 @@ def test_the_pre_release_pose_is_above_in_an_upside_down_world():
     assert node._above(pose, PRE_RELEASE_CLEARANCE_M, False)[1] is None
 
 
-class _LookNode:
+class _LookNode(_ArmNode):
     """Stand in for the holding hand's look: a posture move, a clock and a scripted sighting."""
 
-    def __init__(self, sight):
+    def __init__(self, sight, **kwargs):
         """`sight`: what _sight returns, (Sighting or None, why or None)."""
+        super().__init__(**kwargs)
         self.robot = robot_profile('h12')
         self.sight = sight
-        self.calls = []
 
     def goto_posture(self, name, posture, outer_gh=None):
-        """Record the posture and its arms; reach it."""
-        self.calls.append(('posture', posture))
+        """Record the posture; reach it."""
+        self.moves.append(('posture', posture))
         return True
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the right hand at its look posture."""
+        x, y, z = self.robot.look_postures['right'][:3]
+        return Pose(position=Point(x=x, y=y, z=z), orientation=Quaternion(w=1.0))
 
     def get_clock(self):
         """Return a clock whose sleep returns at once and whose now is zero."""
@@ -424,28 +429,37 @@ class _LookNode:
 
     def _sight(self, obj, arm, after, gh):
         """Record the sighting asked for; return the script."""
-        self.calls.append(('sight', arm))
+        self.moves.append(('sight', arm))
         return self.sight
 
 
-def test_the_holding_hand_looks_from_its_look_posture_without_opening():
-    """The holding arm goes to its look posture (the other at prep) and its camera looks."""
+def _look(node):
+    """Run _look_holding for the right hand; return what it returns."""
+    return PlaceSkill._look_holding(node, 'blue block', 'right',
+                                    SimpleNamespace(remaining=lambda: 600.0),
+                                    SimpleNamespace(is_cancel_requested=False))
+
+
+def test_the_holding_hand_looks_from_back_of_its_look_posture_without_opening():
+    """The holding arm goes to its look posture, then straight back, and its camera looks."""
     node = _LookNode(('seen', None))
-    sight, why = PlaceSkill._look_holding(node, 'blue block', 'right', None,
-                                          SimpleNamespace(is_cancel_requested=False))
-    assert sight == 'seen' and why is None
-    (_, posture), sight_call = node.calls
-    look = node.robot.look_postures['right']
-    assert posture['right'][0] == pytest.approx(look[0] - HOLDING_LOOK_BACK_M)
-    assert posture['right'][1:] == look[1:]
+    assert _look(node) == ('seen', None)
+    (_, posture), back, sight = node.moves
+    assert posture['right'] == node.robot.look_postures['right']
     assert posture['left'] == node.robot.prep_posture['left']
-    assert sight_call == ('sight', 'right')
+    assert back[0] == 'line'
+    assert sight == ('sight', 'right')
     assert not hasattr(node, 'open_gripper')
+
+
+def test_a_move_back_that_stops_short_still_looks():
+    """The look is from wherever the move back stopped, unless the arms halted."""
+    node = _LookNode(('seen', None), lines=[False])
+    assert _look(node) == ('seen', None)
+    node = _LookNode(('seen', None), lines=[False], halt='heartbeat lost')
+    assert _look(node)[0] is None
 
 
 def test_a_holding_hand_that_does_not_see_the_target_says_why():
     """No sighting: the reason names the holding hand."""
-    node = _LookNode((None, 'no box'))
-    sight, why = PlaceSkill._look_holding(node, 'blue block', 'right', None,
-                                          SimpleNamespace(is_cancel_requested=False))
-    assert sight is None and why == 'holding right: no box'
+    assert _look(_LookNode((None, 'no box'))) == (None, 'holding right: no box')

@@ -227,6 +227,8 @@ def test_the_reach_check_follows_the_take_off_transit_and_descent():
     labels = [label for _, label, _, _ in wps]
     assert labels[0] == 'take-off' and 'pre-release pose' in labels
     assert labels[-1] == 'release pose' and wps[-1][2] == (RELEASE_LIN_TOL, SERVO_ANG_TOL)
+    # every transit step must be reached, so a wrist pinned on the way fails the check
+    assert all(tol is not None for _, label, tol, _ in wps if label.startswith('transit'))
     top = max(p.position.z for p, _, _, _ in wps)
     assert top == pytest.approx(PRE_Z + APPROACH_CLEARANCE_M)
     i = labels.index('pre-release pose')

@@ -247,7 +247,7 @@ def carry_waypoints(cur, pre, release):
     `cur`, `pre`, `release`: the hand's pose now, the pre-release and the
     release pose, pelvis frame. The take-off and transit are laid out as
     GraspSkill._approach_pregrasp lays them out, the descent in DESCENT_STEP_M
-    steps; the take-off's top and the pre-release pose must be reached within
+    steps; the take-off's top and every transit step must be reached within
     the approach tolerances, the release pose within RELEASE_LIN_TOL.
     """
     approach_tol = (APPROACH_LIN_TOL, APPROACH_ANG_TOL)
@@ -262,8 +262,10 @@ def carry_waypoints(cur, pre, release):
     transit = line_waypoints(start, pre, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
     for k, wp in enumerate(transit, 1):
         last = k == len(transit)
+        # each transit step must be reached: a wrist pinned at its limit on the
+        # way stops the straight carry there
         out.append((wp, 'pre-release pose' if last else f'transit {k}/{len(transit)}',
-                    approach_tol if last else None, False))
+                    approach_tol, False))
     descent = line_waypoints(pre, release, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD)
     for k, wp in enumerate(descent, 1):
         last = k == len(descent)

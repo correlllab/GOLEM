@@ -82,7 +82,6 @@ from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import stamp_tuple
-from ..look_aim import AIM_PIXEL
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix, quat_to_rot
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
@@ -95,12 +94,13 @@ from .grasp import EXTENT_PERCENTILE
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
-# m: the gap left between the held object's bottom and the target's top face at
-# release. The arm has no contact sensing and holds its pose within about 1 mm
-# (RELEASE_LIN_TOL is the servo's), and the bottom and top estimates each err by
-# millimetres, so the gap keeps the object off the tower it would press on; a
-# 5 cm cube dropped 1 cm settles flat. Unmeasured in the sim.
-SET_DOWN_GAP_M = 0.01
+# m: the gap aimed for between the held object's bottom and the target's top face
+# at release. The arm has no contact sensing, so the gap keeps the object off the
+# tower it would press on. Aimed at 1 cm, the Blocks sim measured -0.1, -0.1 and
+# -2.9 mm at the gripper's opening (the bottom 0-3 mm into the target, the
+# estimates' error eating the gap; the cubes still stood); 2 cm puts the
+# measured gap near +1 cm, and a 5 cm cube dropped 1 cm settles flat.
+SET_DOWN_GAP_M = 0.02
 # m: the finger contact point above the target's top face when the held object's
 # bottom is unknown. Assumes the object reaches at most 9 cm below the contact
 # point (a 5 cm cube grasped anywhere on it reaches 5 cm), so the fingers and
@@ -140,13 +140,19 @@ RETREAT_HEIGHT_M = 0.10
 RELEASE_OPEN_WAIT_SEC = 2.0
 # ---- the verification look after the release (_verify_place) ----
 # m: the hand camera's depth to the placed object's top face for the verification
-# frame. Past hand_look.LOOK_MIN_DEPTH_M (0.16), which drops what is nearer as the
-# fingers, by about a cube's height, and near enough that a 5 cm cube spans about
-# 45 px of the 256 px image (fx about 231 px for the 58 deg field): well inside the
-# visible band (look_aim.VISIBLE_U, 0.50-0.86 of the width, about 92 px). From the
-# release the hand climbs RETREAT_HEIGHT_M, then moves straight to the pose that
-# puts the top there (verify_pose). Unmeasured in the sim.
-VERIFY_DEPTH_M = 0.25
+# frame, past hand_look.LOOK_MIN_DEPTH_M (0.16), which drops what is nearer as the
+# fingers. In the Blocks sim at 0.25 m the cube's box (its top and the side facing
+# the robot) was 59 px wide of the 92 px band the fingers leave (look_aim.VISIBLE_U);
+# 0.30 m narrows it to about 49 px, so it fits the band with room for the arm's
+# error. From the release the hand climbs RETREAT_HEIGHT_M, then moves straight to
+# the pose that puts the top there (verify_pose).
+VERIFY_DEPTH_M = 0.30
+# (u, v) image fractions the verification aims the expected top-face centre at.
+# The cube's box reaches about 16 px (0.06) toward the fingers' side past its top
+# face's centre (the side facing the robot shows): aimed at look_aim.AIM_PIXEL
+# (0.68) the box began at u 129 of 256, cut by the finger links' edge (130), in the
+# Blocks sim. 0.74 puts the box at about u 151-201, inside the band.
+VERIFY_AIM = (0.74, 0.50)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera
 VERIFY_DEFAULT_HEIGHT_M = 0.05
@@ -348,15 +354,14 @@ def reach_hint(top, arm, what='target top'):
     return f'{where}: which way it is out of reach is not known'
 
 
-def verify_pose(cur, top, T_pinch_cam, k, size, aim=AIM_PIXEL, depth=VERIFY_DEPTH_M):
+def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEPTH_M):
     """
     Return the pinch-frame Pose, `cur`'s orientation kept, whose camera sees `top` at `aim`.
 
     `cur`: the hand's pinch pose now; `top`: the expected top-face centre, both pelvis
     frame, m; `T_pinch_cam`: the camera's 4x4 pose in the pinch frame; `k`: its 3x3
     intrinsics, row-major; `size`: the image's (width, height), px; `aim`: (u, v)
-    as fractions of the image (look_aim.AIM_PIXEL: the middle of the band the
-    fingers leave visible); `depth`: m along the optical axis. Closed form: the
+    as fractions of the image (VERIFY_AIM); `depth`: m along the optical axis. Closed form: the
     camera is placed so that `top` is at that pixel and depth.
     """
     R = quat_to_rot(*pose_quat(cur))

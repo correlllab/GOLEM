@@ -652,7 +652,7 @@ pose as the grasp's approach (a straight take-off, then a straight transit, unpl
 planned only from where that stops short), a straight unplanned world-anchored descent, unplanned world-frame
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
-around the object, `GraspOutcome.bottom_in_hand`) 1 cm above the target's top face,
+around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
 45 deg about the vertical (the object level in each); without that
 bottom, or in the other orientations (top-down, then the hand's current one), the
@@ -665,7 +665,7 @@ where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
 up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) moves the open hand straight to
-where its camera sees the expected top 0.25 m away and runs the looks' pipeline on one
+where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
 frame: seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 one object height (within 15 mm) above the target's and its centre within 25 mm of the

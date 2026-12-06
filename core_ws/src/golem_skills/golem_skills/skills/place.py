@@ -286,8 +286,15 @@ class PlaceSkill:
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
         cloud, _, err = self.detect_object_cloud(place, run, gh)
+        seen_by = 'head camera'
         if err:
-            return run.abort(f'place target: {err}')
+            # the free hand's camera looks for what the head camera cannot see
+            if not self.robot.look_postures:
+                return run.abort(f'place target: {err}')
+            sight, why = self.hand_look(place, self._free_arms(requested), run, gh)
+            if sight is None:
+                return run.abort(f'place target: head camera: {err}; {why}')
+            cloud, seen_by = sight.obj_cloud, f'{sight.arm} hand camera'
         # (x, y, z_top), pelvis frame
         top_p = top_face_centre(cloud)
         top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
@@ -301,7 +308,8 @@ class PlaceSkill:
             if self.robot.hand == 'magpie' else {},
             outcome.arm if outcome is not None else None, self._closest_arm(top_p))
         self.get_logger().info(
-            f'place: {place!r} top face at pelvis ({top_p[0]:.3f}, {top_p[1]:.3f}, '
+            f'place: {place!r} (found by the {seen_by}) top face at pelvis '
+            f'({top_p[0]:.3f}, {top_p[1]:.3f}, '
             f'{top_p[2]:.3f}), world anchor {"ok" if top_w is not None else "UNAVAILABLE"}; '
             f'releasing the {arm} hand ({why})')
 
@@ -328,8 +336,24 @@ class PlaceSkill:
         run.feedback.phase, run.feedback.progress = 'retreat', 0.95
         gh.publish_feedback(run.feedback)
         err = self._retreat(run, gh, arm, frame, opened_at)
-        return run.succeed(f'released the {arm} hand on {place!r} ({label}); '
+        return run.succeed(f'released the {arm} hand on {place!r} (found by the {seen_by}; '
+                           f'{label}); '
                            + (f'retreat failed: {err}' if err else 'retreated to prep'))
+
+    def _free_arms(self, requested):
+        """
+        Return the arms whose hand may look for the place target: every arm but the holding one.
+
+        The holding hand is the requested one, else the one whose gripper holds
+        something, else the hand of the node's last grasp (holding_arm); with
+        none of those known, both look.
+        """
+        outcome = getattr(self, '_last_grasp_outcome', None)
+        holder, _ = holding_arm(
+            requested, {a: self.gripper_aperture(a) for a in ARMS}
+            if self.robot.hand == 'magpie' else {},
+            outcome.arm if outcome is not None else None, None)
+        return [a for a in ARMS if a != holder]
 
     def _retreat(self, run, gh, arm, frame, opened_at):
         """

@@ -121,8 +121,9 @@ sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup h12_sim.launch.py use_rviz
     # The legs: confirm the policy and wait for the band's release.
     python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out 2>&1 | tee /out/engage.log
     [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
-    # The perception stand-ins, on ground truth.
-    python3 -u /home/code/tests/blocks/standin_perception.py > /out/standin.log 2>&1 &
+    # The perception stand-ins, on ground truth, saving an overlay per answer in /out/standin.
+    python3 -u /home/code/tests/blocks/standin_perception.py --ros-args -p overlay_dir:=/out/standin \
+        > /out/standin.log 2>&1 &
     STANDIN=\$!
     # golem_skills as the bringup would start it, with the H1-2's Nav2 footprint.
     python3 - > /out/skills_params.yaml <<'PY'

@@ -28,7 +28,9 @@
           y_tol of y, yaw within yaw_tol of yaw), at most MAX_STANCE_STEPS goals
           (reach_stance has the order); the test side plays a caller with perfect
           knowledge of the pose here. A stance not reached (a REFUSED step included) fails the run as
-          "stance" and runs none of its skill steps. A "step" step counts as done when it
+          "stance" and runs none of its skill steps, unless it is marginal (within
+          STANCE_MARGIN beyond the band's far limit or of its y, never nearer than its near
+          limit, yaw inside): then the sequence runs and the record says "stance_marginal". A "step" step counts as done when it
           ends within STEP_DONE_TOL of its target by ground truth, whatever its outcome.
 
 Ground truth comes from /sim/ground_truth, the sim's opt-in experiment surface
@@ -58,6 +60,7 @@ import argparse
 import json
 import math
 import os
+import re
 import statistics
 import sys
 import time
@@ -109,6 +112,7 @@ WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives
 WALL_SLACK = 60.0
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
+STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
 MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 # m past the band's near limit a forward approach aims: /skill/step shortens a forward goal
@@ -130,14 +134,21 @@ FAILURE_CLASSES = ("stance", "detect", "out_of_reach", "empty_grip", "lost_in_ca
                    "tower_knocked", "toppled_after_release", "robot_fell", "halt", "timeout", "skill_error")
 # Lower-case fragments of a skill's result message that name its failure class.
 # The messages are golem_skills' (skills/grasp.py, grasp_reach.py, place.py, base.py).
+# Detection failures name the hand cameras' miss ("did not find") or the place target
+# ("place target: ..."); they may carry a reach hint for a remembered point, so detect is
+# matched before out_of_reach. reach_direction keeps the hint's direction.
 MESSAGE_CLASSES = (
     ("halt", ("halted", "estop", "heartbeat")),
     ("timeout", ("timed out", "skill timeout", "canceled")),
-    ("detect", ("no mask", "detection", "place target:", "no object", "not visible")),
-    ("out_of_reach", ("no reachable", "is reachable", "unreachable")),
+    ("detect", ("did not find", "no box", "place target:", "no mask", "detection", "no hand camera",
+                "no hand-camera frame", "not visible")),
+    ("out_of_reach", ("no reachable", "is reachable", "unreachable", "likely too", "across the body")),
     ("empty_grip", ("closed on nothing", "did not close")),
     ("lost_in_carry", ("lost in the lift",)),
 )
+# place.reach_hint's directions, as they appear in a message
+REACH_DIRECTIONS = ("too far ahead", "too close", "across the body")
+FOUND_BY = re.compile(r"found by the ([a-z_ ]+?)[;)]")
 
 
 def message_class(message):
@@ -147,6 +158,41 @@ def message_class(message):
         if any(w in m for w in words):
             return cls
     return None
+
+
+def reach_direction(message):
+    """Return the reach hint's direction in a skill message ("too far ahead" ...), "unknown", or None without a hint."""
+    m = message or ""
+    for d in REACH_DIRECTIONS:
+        if d in m:
+            return d
+    return "unknown" if "out of reach is not known" in m else None
+
+
+def released_arm(message):
+    """Return the hand a place's success message names ("released the left hand ..."), or None."""
+    m = re.search(r"released the (left|right) hand", message or "")
+    return m.group(1) if m else None
+
+
+def stance_marginal(stance, band):
+    """Return whether a stance outside the band is close enough to run the sequence anyway.
+
+    Marginal: at most STANCE_MARGIN beyond the band's far limit (never nearer than its near
+    limit: the hand-camera looks miss blocks there), y within y_tol + STANCE_MARGIN, yaw
+    within its tolerance.
+    """
+    e = stance["edge_distance"]
+    dy = abs(band["y"] - stance["y"])
+    dyaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
+    return (band["edge_min"] <= e <= band["edge_max"] + STANCE_MARGIN
+            and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= band["yaw_tol"])
+
+
+def found_by(message):
+    """Return what found a grasp's or place's target per its message ("left hand camera", "fresh memory", ...), or None."""
+    m = FOUND_BY.search(message or "")
+    return m.group(1) if m else None
 
 
 def start_pose(body):
@@ -183,7 +229,7 @@ def stance_ok(stance, band):
     return not any(stance_error(stance, band).values())
 
 
-def stance_action(stance, band):
+def stance_action(stance, band, skip=()):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
 
     One axis per goal, judged by ground truth: a yaw error over BIG_YAW (or any yaw error
@@ -191,9 +237,10 @@ def stance_action(stance, band):
     the table; then the edge distance (from more than APPROACH_FROM beyond the band, aim
     APPROACH_OVERSHOOT past its near limit, which /skill/step shortens to its clearance;
     otherwise to the band's middle);
-    then y, toward the band's centre, rotated into the base frame.
+    then y, toward the band's centre, rotated into the base frame. Axes in `skip` (the
+    skill had no room for them) count as inside.
     """
-    err = stance_error(stance, band)
+    err = {k: (0.0 if k in skip else v) for k, v in stance_error(stance, band).items()}
     if not any(err.values()):
         return "ok", (0.0, 0.0, 0.0)
     exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
@@ -260,6 +307,8 @@ def classify_run(rec):
     for s in rec["steps"]:
         if s.get("not_run"):
             break
+        if s["skill"] == "locate":
+            continue  # a failed locate only leaves the memory emptier; the grasp or place says what failed
         if s.get("wall_timeout"):
             return "timeout"
         cls = message_class(s.get("message")) if not s.get("success") else None
@@ -273,10 +322,12 @@ def classify_run(rec):
             if not s.get("success"):
                 return "skill_error"
         elif s["skill"] == "place":
-            if s.get("dropped_before"):
-                return "lost_in_carry"
+            # A place that aborted on its own message (detection, reach, a halt) failed there,
+            # whatever happened to the block it held.
             if cls in ("halt", "timeout", "detect", "out_of_reach"):
                 return cls
+            if s.get("dropped_before"):
+                return "lost_in_carry"
             if s.get("knocked"):
                 return "tower_knocked"
             if not s.get("success") and s.get("release") is None:
@@ -367,11 +418,18 @@ class Harness:
             "grasp": (ActionClient(self.node, SkillGrasp, "/skill/grasp"), self._grasp_goal),
             "place": (ActionClient(self.node, SkillPlace, "/skill/place"), self._place_goal),
         }
+        # Newer skills: a custom_ros_messages without one leaves it out, and a step that
+        # calls it fails ("no <skill> skill").
         try:
             from custom_ros_messages.action import SkillStep
             self.skills["step"] = (ActionClient(self.node, SkillStep, "/skill/step"), self._step_goal)
         except ImportError:
-            pass  # a custom_ros_messages without SkillStep: sequences and stances that step fail as stance
+            pass
+        try:
+            from custom_ros_messages.action import SkillLocate
+            self.skills["locate"] = (ActionClient(self.node, SkillLocate, "/skill/locate"), self._locate_goal)
+        except ImportError:
+            pass
 
     # -- callbacks and waits
 
@@ -582,6 +640,12 @@ class Harness:
                 best, arm = d, a
         return arm
 
+    @staticmethod
+    def _gap_at(span, t, held, target):
+        """Return the held block's bottom minus the target's top (m) at the sample nearest sim time t."""
+        at = min(span, key=lambda x: abs(x[0] - t))[2]
+        return float(at[held][2, 3] - at[target][2, 3] - BLOCK_SIDE)
+
     def gripper_open_time(self, arm, t0, t1):
         """Return the sim time in [t0, t1] the gripper opened RELEASE_OPEN_MM past its narrowest, or None."""
         lo = None
@@ -613,15 +677,22 @@ class Harness:
                "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
                "loc_error": self.loc_error(ref)}
         span = self.samples_between(t0, t1)
-        if step["skill"] == "step":
+        if step["skill"] in ("grasp", "place"):
+            rec["found_by"] = found_by(message)
+            rec["reach_direction"] = reach_direction(message)
+        if step["skill"] == "locate":
+            rec.update(self._locate_record(step, result, pelvis1, cubes1))
+        elif step["skill"] == "step":
             rec.update(self._step_record(step, result, pelvis0, pelvis1))
         elif step["skill"] == "grasp":
             body = target_body(step["target_object"])
             rec["block"] = body
             state["held"] = None
             if body:
+                # The hand the goal named, else the one whose pinch frame ends nearest the block
+                # (after a grasp, the hand that holds it).
                 arm = self.arm_for(step, body)
-                rec["arm"] = arm
+                rec["arm"] = rec["arm_used"] = arm
                 zs = [c[body][2, 3] for _, _, c in span if body in c]
                 rec["max_z"] = max(zs) if zs else None
                 rec["lifted"] = bool(zs) and max(zs) > REST_Z + LIFT_Z
@@ -629,7 +700,10 @@ class Harness:
                 # Only a held block has a meaningful pose in the pinch frame.
                 if success and rec["lifted"] and T is not None and body in cubes1:
                     rel = P.invert(pelvis1 @ T) @ cubes1[body]
-                    rec["in_pinch"] = {"xyz": [float(v) for v in rel[:3, 3]], "tilt_deg": P.tilt_deg(rel),
+                    # tilt_deg: the held block's tilt from resting on a face, world frame (its
+                    # axes against the pinch frame's depend on the grasp's yaw)
+                    rec["in_pinch"] = {"xyz": [float(v) for v in rel[:3, 3]],
+                                       "tilt_deg": P.tilt_from_up_deg(cubes1[body]),
                                        "dist": float(np.linalg.norm(rel[:3, 3]))}
                 if rec["lifted"]:
                     state["held"], state["arm"] = body, arm
@@ -638,7 +712,8 @@ class Harness:
         elif step["skill"] == "place":
             target = target_body(step["place_target"])
             held = state.get("held")
-            arm = step.get("arm") or state.get("arm") or "right"
+            arm = released_arm(message) or step.get("arm") or state.get("arm") or "right"
+            rec["arm_used"] = released_arm(message) or state.get("arm")
             rec.update(block=held, target=target, arm=arm, release=None)
             placed = state["placed"]
             # A placed block (the tower so far, its top the target) that moved during the step.
@@ -647,10 +722,15 @@ class Harness:
             if held:
                 t_open = self.gripper_open_time(arm, t0, t1)
                 t_fall = self.fall_time(held, t0, t1)
-                # The block falling before the gripper opened was lost in the carry.
-                carried = held in span[0][2] and span[0][2][held][2, 3] > REST_Z + LIFT_Z if span else False
-                rec["dropped_before"] = bool(not carried or (
-                    t_fall is not None and (t_open is None or t_fall < t_open - 0.1)))
+                # Lost in the carry: the block hung above the table at the step's start and fell
+                # before the gripper opened. A place that never opened and dropped nothing is not.
+                carried = bool(span) and held in span[0][2] and span[0][2][held][2, 3] > REST_Z + LIFT_Z
+                rec["carried_at_start"] = carried
+                # The arm lowering the block is not a fall: with the gripper opening, the block
+                # was dropped before only if it was already below the target's top then.
+                rec["dropped_before"] = bool(carried and (
+                    (t_open is None and t_fall is not None)
+                    or (t_open is not None and target and span and self._gap_at(span, t_open, held, target) < -DROP_Z)))
                 tr, source = (t_open, "gripper") if t_open is not None else (t_fall, "fall")
                 if tr is not None and target and span:
                     at = min(span, key=lambda x: abs(x[0] - tr))[2]
@@ -659,11 +739,42 @@ class Harness:
                         "t": tr - t0, "source": source, "dxy": float(np.linalg.norm(d[:2])),
                         "gap": float(d[2] - BLOCK_SIDE),
                         "target_moved": float(np.linalg.norm(at[target][:3, 3] - cubes0[target][:3, 3]))}
-                if target and target not in placed:
-                    placed.append(target)
-                placed.append(held)
-            state["held"] = None
+                if rec["release"] is not None:
+                    if target and target not in placed:
+                        placed.append(target)
+                    placed.append(held)
+            if rec["release"] is not None or not success:
+                state["held"] = None
         return rec
+
+    def _locate_record(self, step, result, pelvis, cubes):
+        """Return a locate's camera and its position's error against the block's true centre, pelvis frame.
+
+        The error is the returned point (pelvis frame at detection) minus the true centre
+        in the pelvis frame at the result: {"xy": m, "z": m}; the robot stands still between.
+        """
+        body = target_body(step["target_object"])
+        out = {"block": body, "camera": None, "position": None, "error": None}
+        if result is None:
+            return out
+        out["camera"] = result.camera or None
+        if result.success and body in cubes:
+            p = result.position.point
+            est = np.array([p.x, p.y, p.z])
+            true = (P.invert(pelvis) @ cubes[body])[:3, 3]
+            out["position"] = [float(v) for v in est]
+            out["error"] = {"xy": float(np.linalg.norm(est[:2] - true[:2])), "z": float(est[2] - true[2]),
+                            "frame": result.position.header.frame_id}
+        return out
+
+    def _locate_goal(self, step):
+        """Return a SkillLocate goal: the object, the arm ('' = head, then both hands)."""
+        from custom_ros_messages.action import SkillLocate
+        g = SkillLocate.Goal()
+        g.target_object = step["target_object"]
+        g.arm = step.get("arm", "")
+        g.timeout.sec = int(self.step_timeout)
+        return g
 
     def _step_record(self, step, result, pelvis0, pelvis1):
         """Return a step's outcome, moved_* and its ground-truth residual; done when within STEP_DONE_TOL."""
@@ -703,17 +814,22 @@ class Harness:
                   f"{s['stance_after']['y']:+.3f} yaw {s['stance_after']['yaw']:+.3f}", flush=True)
             return s
 
+        skip = set()  # axes /skill/step had no room for ("no room": forward toward the table)
         while len(rec["steps"]) < MAX_STANCE_STEPS:
             if not self.backed_off:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
             else:
-                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band)
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip)
                 if kind == "ok":
                     break
                 s = send(kind, dx, dy, dyaw)
                 if STEP_BACK_FIRST in (s["message"] or ""):
                     self.backed_off = False
+            if s.get("outcome") == "REFUSED" and s["message"].startswith("no room") and s["kind"] in ("edge", "y"):
+                # the skill keeps its clearance from the table: go on with the other axes
+                skip.add("edge_distance" if s["kind"] == "edge" else "y")
+                continue
             if s.get("outcome") is None or (s["outcome"] == "REFUSED" and "odometry" not in s["message"]):
                 rec["message"] = f"step {s.get('outcome') or 'failed'}: {s['message']}"
                 break
@@ -765,7 +881,11 @@ class Harness:
             if use_stance and want is not None:
                 st = self.reach_stance(want)
                 rec["stances"].append(st)
-                if not st["reached"]:
+                st["marginal"] = not st["reached"] and stance_marginal(st["after"], want)
+                if st["marginal"]:
+                    # Run anyway, flagged, to learn what a marginal stance costs.
+                    rec["stance_marginal"] = True
+                elif not st["reached"]:
                     rec["stance_failed"] = True
                     rec["error"] = st["message"]
                     rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
@@ -784,12 +904,15 @@ class Harness:
                   f"{'ok' if s['success'] else 'FAILED'} {s['message']!r}", flush=True)
             if not self.standing():
                 rec["robot_fell"] = True
-            if not (s.get("done") if step["skill"] == "step" else s["success"]) or rec.get("robot_fell"):
+            ok = s.get("done") if step["skill"] == "step" else (True if step["skill"] == "locate" else s["success"])
+            if not ok or rec.get("robot_fell"):
                 # The rest of the sequence depends on this step: record it as not run.
                 done = len(rec["steps"])
                 rec["steps"] += [{"skill": st["skill"], "step": st, "not_run": True, "success": False}
                                  for st in seq["steps"][done:]]
                 break
+        locates = [x for x in rec["steps"] if x["skill"] == "locate" and not x.get("not_run")]
+        rec["locates"] = {"sent": len(locates), "found": sum(bool(x["success"]) for x in locates)}
         if not self.wait_sim(SETTLE_S):
             rec["error"] = "the sim stalled while settling"
         t_end, pelvis, final = self.latest()
@@ -835,7 +958,29 @@ def stance_line(st):
     b, a = st["before"], st.get("after") or st["before"]
     return (f"edge {b['edge_distance']:.3f}->{a['edge_distance']:.3f} m, y {b['y']:+.3f}->{a['y']:+.3f} m, "
             f"yaw {math.degrees(b['yaw']):+.1f}->{math.degrees(a['yaw']):+.1f} deg, {len(st['steps'])} steps, "
-            f"{st.get('sim_s', 0.0):.1f} s" + ("" if st["reached"] else f", NOT reached ({st['message']})"))
+            f"{st.get('sim_s', 0.0):.1f} s" + ("" if st["reached"] else (
+                f", marginal ({st['message']})" if st.get("marginal") else f", NOT reached ({st['message']})")))
+
+
+def step_line(x):
+    """Return one skill call of a run as a line: skill, target, result, the measurements that matter."""
+    st = x.get("step", {})
+    what = st.get("target_object") or st.get("place_target") or ""
+    ok = x.get("done") if x["skill"] == "step" else x.get("success")
+    out = f"{x['skill']} {what}: {'ok' if ok else 'FAILED'}"
+    if x["skill"] == "locate":
+        e = x.get("error")
+        out += f" ({x.get('camera')}" + (f", error xy {e['xy'] * 100:.1f} cm z {e['z'] * 100:+.1f} cm)" if e else ")")
+    if x.get("found_by"):
+        out += f", found by the {x['found_by']}"
+    if x.get("reach_direction"):
+        out += f", reach: {x['reach_direction']}"
+    r = x.get("release")
+    if r:
+        out += f", release dxy {r['dxy'] * 100:.1f} cm gap {r['gap'] * 100:+.1f} cm ({r['source']})"
+    if x["skill"] != "locate" and not ok:
+        out += f": {x.get('message')!r}"
+    return out
 
 
 def stance_stats(records):
@@ -894,14 +1039,39 @@ def summarise(records):
         "loc_error_xy": median([s["loc_error"]["xy"] for s in steps if s.get("loc_error")]),
         "loc_error_yaw_deg": median([abs(s["loc_error"]["yaw_deg"]) for s in steps if s.get("loc_error")]),
     }
+    kinds = {}
+    for x in steps:
+        k = kinds.setdefault(x["skill"], {"sent": 0, "success": 0})
+        k["sent"] += 1
+        k["success"] += int(bool(x.get("done") if x["skill"] == "step" else x.get("success")))
+    found = {}
+    for x in grasps + places:
+        key = f"{x['skill']}: {x.get('found_by') or 'not found'}"
+        found[key] = found.get(key, 0) + 1
+    locs = [x for x in steps if x["skill"] == "locate"]
+    errs = [x["error"] for x in locs if x.get("error")]
+    cams = {}
+    for x in locs:
+        cams[x.get("camera") or "none"] = cams.get(x.get("camera") or "none", 0) + 1
+
+    def stats(vals):
+        """Return {"mean", "worst" (largest |v|), "n"} of the values, or None."""
+        v = [x for x in vals if x is not None]
+        return {"mean": sum(v) / len(v), "worst": max(v, key=abs), "n": len(v)} if v else None
+
     n = len(records)
-    return {"runs": n, "passed": sum(r["passed"] for r in records),
+    extra = {"skills": kinds, "found_by": found,
+             "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs])},
+             "release": {"dxy": stats([r["dxy"] for r in rel]), "gap": stats([r["gap"] for r in rel])}}
+    return {**extra, "runs": n, "passed": sum(r["passed"] for r in records),
             "pass_rate": sum(r["passed"] for r in records) / n if n else 0.0,
             "sequences": seqs, "failures": failures, "medians": m, "stance": stance_stats(records),
             "run_list": [{"run": f"{r['sequence']}#{r['run']}", "passed": r["passed"], "failure": r.get("failure"),
                           "head_sees": (r.get("head_view") or {}).get("sees"),
                           "head_misses": (r.get("head_view") or {}).get("misses"),
-                          "stances": [stance_line(st) for st in r.get("stances", [])]} for r in records]}
+                          "stances": [stance_line(st) for st in r.get("stances", [])],
+                          "locates": r.get("locates"),
+                          "steps": [step_line(x) for x in r["steps"] if not x.get("not_run")]} for r in records]}
 
 
 def report_text(summary):
@@ -918,6 +1088,23 @@ def report_text(summary):
     lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
     lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
               f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
+    lines += ["", "## Skill calls", "", "| skill | sent | succeeded |", "|---|---|---|"]
+    lines += [f"| {k} | {v['sent']} | {v['success']} |" for k, v in summary.get("skills", {}).items()]
+    lines += ["", f"Targets found by: {summary.get('found_by')}."]
+    loc = summary.get("locate") or {}
+    if loc.get("xy"):
+        lines.append(f"Locate: cameras {loc['cameras']}; error xy mean {loc['xy']['mean'] * 100:.1f} cm, worst "
+                     f"{loc['xy']['worst'] * 100:.1f} cm; z mean {loc['z']['mean'] * 100:+.1f} cm, worst "
+                     f"{loc['z']['worst'] * 100:+.1f} cm (n {loc['xy']['n']}).")
+    rel = summary.get("release") or {}
+    if rel.get("dxy"):
+        lines.append(f"Release: dxy mean {rel['dxy']['mean'] * 100:.1f} cm, worst {rel['dxy']['worst'] * 100:.1f} cm; "
+                     f"gap mean {rel['gap']['mean'] * 100:+.1f} cm, worst {rel['gap']['worst'] * 100:+.1f} cm "
+                     f"(n {rel['dxy']['n']}).")
+    lines += ["", "## Runs", ""]
+    for r in summary["run_list"]:
+        lines.append(f"- {r['run']}: {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])}; locates {r.get('locates')}")
+        lines += [f"  - {x}" for x in r.get("steps", [])]
     lines += ["", "## Stances", ""]
     for r in summary["run_list"]:
         lines += [f"- {r['run']}: {line}" for line in r["stances"]] or [f"- {r['run']}: no stance phase"]
@@ -947,7 +1134,14 @@ def load_sequences(path=SEQUENCES):
     with open(path) as f:
         data = json.load(f)
     defaults = data.get("defaults", {})
-    return [{**defaults, **seq} for seq in data["sequences"]]
+    out = []
+    for seq in data["sequences"]:
+        seq = {**defaults, **seq}
+        # "locate": the blocks to find, hands free, before the first grasp (/skill/locate each)
+        seq["steps"] = ([{"skill": "locate", "target_object": o, "arm": ""} for o in seq.get("locate", [])]
+                        + seq["steps"])
+        out.append(seq)
+    return out
 
 
 def select(seqs, names, group):

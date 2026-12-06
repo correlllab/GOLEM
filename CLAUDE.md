@@ -591,7 +591,12 @@ on `/joint_states`), starts from its `home` posture, and plans for
 broadcasts both on `/tf_static`, the grasp frame from `golem_upper_ik`'s
 profile; their offsets are from the URDF, unmeasured). The G1 refuses `graspgenx*` (GraspGenX has no Dex3-1 model) and
 `visual_servo` (no hand cameras) before the arm moves, so it runs
-`heuristic`, `antipodal`, `centroid` and `top_down`. The H1-2's `visual_servo`
+`heuristic`, `antipodal`, `centroid` and `top_down`. `top_down` (both robots) is a
+family of approaches from above, pitched 80-50 deg and turned up to 45 deg about the
+vertical with the closing axis horizontal; the grasp checks them on the reach model
+(approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
+takes the one whose arm stays furthest from its joint limits, stopping at the first
+0.1 rad clear, and aborts before moving when none is reachable. The H1-2's `visual_servo`
 reads each hand camera's colour, aligned depth (paired by stamp) and intrinsics
 from its own `/realsense/<arm>_hand/` topics; the node's `servo_box_source`
 parameter picks what boxes the target there (`gemini`, the default, through

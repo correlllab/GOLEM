@@ -69,6 +69,21 @@ class TestStance(unittest.TestCase):
         self.assertAlmostEqual(dyaw, 0.4)
         self.assertEqual((dx, dy), (0.0, 0.0))
 
+    def test_skip_axis(self):
+        """An axis the skill had no room for counts as inside: the next correction is another axis."""
+        st = H.stance_of(pelvis(-0.07, 0.10, 0.0))  # edge 0.27, y off by 0.10
+        self.assertEqual(H.stance_action(st, BAND)[0], "edge")
+        self.assertEqual(H.stance_action(st, BAND, {"edge_distance"})[0], "y")
+
+    def test_marginal(self):
+        """Just beyond the far limit (or y) is marginal; nearer than the near limit, or far off, is not."""
+        band = {**BAND, "edge_min": 0.19, "edge_max": 0.23}
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.045, 0.0, 0.0)), band))  # edge 0.245
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.06, 0.0)), band))  # y 0.06
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.03, 0.0, 0.0)), band))  # edge 0.17: near side
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.07, 0.0, 0.0)), band))  # edge 0.27
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.0, 0.3)), band))  # yaw
+
     def test_small_yaw_last(self):
         """A small yaw error outside the tolerance waits for the translations, then is turned out."""
         self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), BAND)[0], "edge")
@@ -116,6 +131,44 @@ class TestClassify(unittest.TestCase):
                          {"skill": "grasp", "success": False, "message": "no mask for 'red block'"}]}
         self.assertEqual(H.classify_run(rec), "detect")
 
+    def test_place_abort_is_not_lost_in_carry(self):
+        """A place that aborts on detection before the arm moves is 'detect', not 'lost_in_carry'."""
+        rec = {"steps": [{"skill": "grasp", "success": True, "lifted": True},
+                         {"skill": "place", "success": False, "dropped_before": False, "carried_at_start": True,
+                          "message": "place target: the left and right hand camera(s) did not find 'red block' "
+                                     "from look left: no box"}]}
+        self.assertEqual(H.classify_run(rec), "detect")
+
+    def test_reach_out_of_reach(self):
+        """A release pose out of reach is 'out_of_reach', its direction kept."""
+        msg = ("no release pose above 'red block' is reachable for the left hand (2 the IK does not reach, 0 the "
+               "arm stopped short of); target top at pelvis (0.52, 0.20, -0.20) m: likely too far ahead (x > 0.45 m), "
+               "step closer")
+        rec = {"steps": [{"skill": "grasp", "success": True, "lifted": True},
+                         {"skill": "place", "success": False, "message": msg}]}
+        self.assertEqual(H.classify_run(rec), "out_of_reach")
+        self.assertEqual(H.reach_direction(msg), "too far ahead")
+        self.assertIsNone(H.reach_direction("released the left hand"))
+
+    def test_locates_skipped(self):
+        """A failed locate does not classify the run; the grasp after it does."""
+        rec = {"steps": [{"skill": "locate", "success": False, "message": "x"},
+                         {"skill": "grasp", "success": True, "lifted": False}]}
+        self.assertEqual(H.classify_run(rec), "empty_grip")
+
+    def test_released_arm(self):
+        """The place's message names the hand it opened."""
+        self.assertEqual(H.released_arm("released the right hand on 'blue block' (found by the fresh memory)"), "right")
+        self.assertIsNone(H.released_arm("place target: no box"))
+
+    def test_found_by(self):
+        """found_by reads the camera or the memory from grasp and place messages."""
+        self.assertEqual(H.found_by("grasped 'red block' (found by the left hand camera) with top_down"),
+                         "left hand camera")
+        self.assertEqual(H.found_by("released the right hand on 'blue block' (found by the fresh memory; set down)"),
+                         "fresh memory")
+        self.assertIsNone(H.found_by("no mask"))
+
     def test_messages(self):
         """golem_skills' messages map to their classes."""
         self.assertEqual(H.message_class("no mask for 'red block'"), "detect")
@@ -152,6 +205,12 @@ class TestRecords(unittest.TestCase):
         self.assertTrue(all({"edge_min", "edge_max", "y", "y_tol", "yaw_tol"} <= set(s["stance"]) and s["tower"]
                             for s in seqs))
         self.assertTrue(any(s["group"] == "handover" for s in seqs))
+        for q in default:
+            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.19, 0.23))
+            self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] in ("grasp", "place")))
+        left = next(s for s in seqs if s["name"] == "left_only")
+        self.assertEqual([x["skill"] for x in left["steps"][:3]], ["locate"] * 3)
+        self.assertEqual({x["target_object"] for x in left["steps"][:3]}, {"red block", "yellow block", "green block"})
         with self.assertRaises(KeyError):
             H.select(seqs, "nope", "default")
 

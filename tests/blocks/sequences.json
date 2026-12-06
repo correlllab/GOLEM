@@ -1,10 +1,10 @@
 {
-  "_comment": "Stacking sequences for stack_harness.py. Each step is one skill call (STEP_SKILLS: grasp, place, step); 'tower' is the expected final tower, bottom to top. 'defaults' fill every sequence: its group (the default run set is group 'default'), its stance band at the table (edge_min..edge_max: m from the pelvis back to the table's near edge, world x = 0.20; y +- y_tol: m, world; yaw +- yaw_tol: rad, 0 facing +x). A step may carry its own 'stance', reached by /skill/step before it. The robot faces +x, so +y (red, yellow) is its left: the left arm reaches the left column and the middle (green, orange), the right arm the right column (blue, purple) and the middle. The default group needs no stepping; group 'handover' moves blocks across through the middle column.",
+  "_comment": "Stacking sequences for stack_harness.py. Each step is one skill call (STEP_SKILLS: grasp, place, step); 'tower' is the expected final tower, bottom to top. 'defaults' fill every sequence: its group (the default run set is group 'default'), its stance band at the table (edge_min..edge_max: m from the pelvis back to the table's near edge, world x = 0.20; y +- y_tol: m, world; yaw +- yaw_tol: rad, 0 facing +x). A step may carry its own 'stance', reached by /skill/step before it. The robot faces +x, so +y (red, yellow) is its left column. The default group's names say which blocks it stacks (left column, right column, ...), not which arm: its grasps and places leave 'arm' empty, so the skill chooses the hand, and need no stepping; group 'handover' moves blocks across through the middle column with explicit arms. 'locate' lists the blocks the harness finds with /skill/locate, hands free, before the first grasp.",
   "defaults": {
     "group": "default",
     "stance": {
-      "edge_min": 0.15,
-      "edge_max": 0.22,
+      "edge_min": 0.19,
+      "edge_max": 0.23,
       "y": 0.0,
       "y_tol": 0.05,
       "yaw": 0.0,
@@ -19,29 +19,34 @@
         "block_yellow",
         "block_green"
       ],
+      "locate": [
+        "yellow block",
+        "red block",
+        "green block"
+      ],
       "steps": [
         {
           "skill": "grasp",
           "target_object": "yellow block",
-          "arm": "left",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "red block",
-          "arm": "left",
+          "arm": "",
           "height": 0.0
         },
         {
           "skill": "grasp",
           "target_object": "green block",
-          "arm": "left",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "yellow block",
-          "arm": "left",
+          "arm": "",
           "height": 0.0
         }
       ]
@@ -53,29 +58,34 @@
         "block_purple",
         "block_orange"
       ],
+      "locate": [
+        "purple block",
+        "blue block",
+        "orange block"
+      ],
       "steps": [
         {
           "skill": "grasp",
           "target_object": "purple block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "blue block",
-          "arm": "right",
+          "arm": "",
           "height": 0.0
         },
         {
           "skill": "grasp",
           "target_object": "orange block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "purple block",
-          "arm": "right",
+          "arm": "",
           "height": 0.0
         }
       ]
@@ -87,29 +97,34 @@
         "block_red",
         "block_blue"
       ],
+      "locate": [
+        "red block",
+        "green block",
+        "blue block"
+      ],
       "steps": [
         {
           "skill": "grasp",
           "target_object": "red block",
-          "arm": "left",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "green block",
-          "arm": "left",
+          "arm": "",
           "height": 0.0
         },
         {
           "skill": "grasp",
           "target_object": "blue block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "red block",
-          "arm": "right",
+          "arm": "",
           "height": 0.0
         }
       ]
@@ -121,29 +136,34 @@
         "block_green",
         "block_orange"
       ],
+      "locate": [
+        "green block",
+        "blue block",
+        "orange block"
+      ],
       "steps": [
         {
           "skill": "grasp",
           "target_object": "green block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "blue block",
-          "arm": "right",
+          "arm": "",
           "height": 0.0
         },
         {
           "skill": "grasp",
           "target_object": "orange block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "green block",
-          "arm": "right",
+          "arm": "",
           "height": 0.0
         }
       ]
@@ -155,29 +175,34 @@
         "block_yellow",
         "block_purple"
       ],
+      "locate": [
+        "yellow block",
+        "orange block",
+        "purple block"
+      ],
       "steps": [
         {
           "skill": "grasp",
           "target_object": "yellow block",
-          "arm": "left",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "orange block",
-          "arm": "left",
+          "arm": "",
           "height": 0.0
         },
         {
           "skill": "grasp",
           "target_object": "purple block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {
           "skill": "place",
           "place_target": "yellow block",
-          "arm": "right",
+          "arm": "",
           "height": 0.0
         }
       ]
@@ -186,8 +211,8 @@
       "name": "handover_left_to_right",
       "group": "handover",
       "stance": {
-        "edge_min": 0.15,
-        "edge_max": 0.22,
+        "edge_min": 0.19,
+        "edge_max": 0.23,
         "y": 0.1,
         "y_tol": 0.05,
         "yaw": 0.0,
@@ -197,6 +222,12 @@
         "block_blue",
         "block_red",
         "block_orange"
+      ],
+      "locate": [
+        "red block",
+        "green block",
+        "blue block",
+        "orange block"
       ],
       "steps": [
         {
@@ -217,8 +248,8 @@
           "arm": "right",
           "top_down": true,
           "stance": {
-            "edge_min": 0.15,
-            "edge_max": 0.22,
+            "edge_min": 0.19,
+            "edge_max": 0.23,
             "y": -0.1,
             "y_tol": 0.05,
             "yaw": 0.0,
@@ -249,8 +280,8 @@
       "name": "handover_back_row",
       "group": "handover",
       "stance": {
-        "edge_min": 0.15,
-        "edge_max": 0.22,
+        "edge_min": 0.19,
+        "edge_max": 0.23,
         "y": 0.1,
         "y_tol": 0.05,
         "yaw": 0.0,
@@ -260,6 +291,12 @@
         "block_purple",
         "block_yellow",
         "block_green"
+      ],
+      "locate": [
+        "yellow block",
+        "orange block",
+        "purple block",
+        "green block"
       ],
       "steps": [
         {
@@ -280,8 +317,8 @@
           "arm": "right",
           "top_down": true,
           "stance": {
-            "edge_min": 0.15,
-            "edge_max": 0.22,
+            "edge_min": 0.19,
+            "edge_max": 0.23,
             "y": -0.1,
             "y_tol": 0.05,
             "yaw": 0.0,

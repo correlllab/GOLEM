@@ -99,6 +99,16 @@ def make_candidates(poses, labels, arm, scores=None, total=None,
         attempts=attempts)
 
 
+def reordered(cands, order):
+    """Return `cands` with only the candidates at indices `order`, in that order."""
+    return Candidates(
+        grasps=[cands.grasps[i] for i in order],
+        scores=[cands.scores[i] for i in order],
+        labels=[cands.labels[i] for i in order],
+        tiers=[cands.tiers[i] for i in order],
+        total=cands.total, gripper_width=cands.gripper_width, attempts=cands.attempts)
+
+
 def pose_at(point):
     """Return an identity-orientation Pose at `point` (x, y, z array-like)."""
     pose = Pose()

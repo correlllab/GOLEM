@@ -5,10 +5,9 @@ Hold the machinery every skill shares: clients, camera caches, perception, motio
 SkillsBase is the node every skill mixin plugs into (SkillsNode in node.py
 inherits from it and from every mixin under skills/). It owns:
 
-  * the clients: /grasp_frame_target (the arm controller, golem_upper_ik or
-    lmg_deploy) and the measured grasp-frame poses it publishes, the per-arm
-    gripper services, gemini_query, sam_segment and graspgen, and the node's
-    own /skill/grasp (for pick_place);
+  * the clients: /grasp_frame_target (the arm controller) and the measured
+    grasp-frame poses it publishes, the per-arm gripper services,
+    gemini_query, sam_segment and graspgen, and the node's own /skill/grasp (for pick_place);
   * the head-camera caches (color, aligned depth, intrinsics), the hand
     cameras' yolo_server bundles (each frame with its aligned depth and
     intrinsics) and TF;
@@ -69,8 +68,7 @@ from .perception_utils import (
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
-from .robots import (ARM_CONTROLLERS, ARMS, DEFAULT_ARM_CONTROLLER, DEFAULT_ROBOT, ROBOTS,
-                     arm_of, postures, robot_profile)
+from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -198,11 +196,11 @@ def bounded_shift(position, anchor, max_shift):
 # settled hold is recognized, and well below real motion.
 ARM_MOVE_STABLE_EPS_LIN = 0.0005    # m
 ARM_MOVE_STABLE_EPS_ANG = 0.002     # rad
-# Unchanged feedbacks in a row (25 Hz from both arm controllers) that end a
+# Unchanged feedbacks in a row (25 Hz from the arm controller) that end a
 # move early: the arm has settled short of the controller's own tolerance
-# (golem_upper_ik's configs' threshold_linear and threshold_angular, lmg_deploy's
-# grasp_frame_target tolerance), where it would hover until the goal's
-# timeout. The grasp and pick_place skills pass it to every move they command.
+# (golem_upper_ik's configs' threshold_linear and threshold_angular), where
+# it would hover until the goal's timeout. The grasp and pick_place skills
+# pass it to every move they command.
 ARM_MOVE_STABLE_STOP_MSGS = 20
 
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
@@ -215,6 +213,11 @@ NOT_REACHED = GraspFrameTarget.Result.NOT_REACHED
 # s of robot time a posture move may take, planning, the path and the hold
 # included (the controllers' default is 5 s)
 POSTURE_TIMEOUT_SEC = 60.0
+# m, rad: a posture move that ends within these counts as reached
+# (goto_posture). golem_upper_ik pins the staging postures' wrist yaw at its
+# limit, 1-3 mm short of the posture.
+POSTURE_LIN_TOL = 0.01
+POSTURE_ANG_TOL = 0.05
 # s of robot time to wait for a measured grasp-frame pose published after the request
 GRASP_POSE_WAIT_SEC = 0.5
 
@@ -350,24 +353,11 @@ class SkillsBase(Node):
             'robot', DEFAULT_ROBOT, ParameterDescriptor(
                 description=f'robot the skills drive, one of {sorted(ROBOTS)}',
                 read_only=True)).value)
-        # The controller serving /grasp_frame_target (robots.ARM_CONTROLLERS):
-        # the postures the skills move the arms to are ones it reaches. Read once.
-        arm_controller = self.declare_parameter(
-            'arm_controller', DEFAULT_ARM_CONTROLLER, ParameterDescriptor(
-                description='controller serving /grasp_frame_target, one of '
-                            f'{list(ARM_CONTROLLERS)}',
-                read_only=True)).value
-        self.postures = postures(self.robot, arm_controller)
         # TF frame a detected target is anchored in and re-resolved from before
         # each arm move (servo_frame_to_world), which cancels what the pelvis
         # moved in between
-        self.world_frame = self.postures.world_frame
-        self.arm_controller = str(arm_controller).strip().lower()
-        # whether that controller plans a `plan: true` goal's path (lmg_deploy
-        # moves straight to every target)
-        self.arm_plans = self.arm_controller != 'lmg_deploy'
-        self.get_logger().info(
-            f'golem_skills: robot {self.robot.name}, arm controller {arm_controller}')
+        self.world_frame = SLAM_FRAME
+        self.get_logger().info(f'golem_skills: robot {self.robot.name}')
 
         # The hand the robot grasps with (hands.py): the Magpie gripper's
         # services below, or the Dex3-1 driver's open and close.
@@ -445,8 +435,7 @@ class SkillsBase(Node):
         self.graspgen_cli = self.create_client(
             GraspGen, 'graspgen', callback_group=self._cb_group)
 
-        # the arm controller's grasp-frame action (golem_upper_ik's
-        # frame_task_server or lmg_deploy's marl_deploy_node)
+        # the arm controller's grasp-frame action
         self.grasp_target_cli = ActionClient(
             self, GraspFrameTarget, '/grasp_frame_target', callback_group=self._cb_group)
         # arm -> (measured pinch-frame Pose in the pelvis frame, robot time it
@@ -1139,8 +1128,7 @@ class SkillsBase(Node):
         goal too.
 
         `duration_sec` is the goal's timeout, s of robot time (planning and
-        the path included). `do_plan` asks golem_upper_ik for a planned path
-        (lmg_deploy ignores it).
+        the path included). `do_plan` asks the controller for a planned path.
 
         `label` names what the move is for (e.g. 'contact descent') and is in
         every log line of the move.
@@ -1413,12 +1401,11 @@ class SkillsBase(Node):
         """
         Move both pinch frames to `posture` with one /grasp_frame_target goal; return reached.
 
-        `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in
-        self.postures.frame (robots.Postures: self.postures.prep, staging),
-        resolved into the pelvis frame as the pelvis is now; `name` names it in
-        the log. Planned by default, since the arms start wherever
-        the last move left them (lmg_deploy ignores `plan`). Reached within
-        self.postures.lin_tol / ang_tol. Pass the skill goal handle as
+        `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
+        pelvis frame (the profile's prep_posture or staging_postures); `name`
+        names it in the log. Planned by default, since the arms start wherever
+        the last move left them. Reached within POSTURE_LIN_TOL /
+        POSTURE_ANG_TOL. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
         """
         targets = {}
@@ -1426,22 +1413,11 @@ class SkillsBase(Node):
             targets[arm] = Pose(
                 position=Point(x=float(x), y=float(y), z=float(z)),
                 orientation=Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw)))
-        frame = self.postures.frame
-        if frame != 'pelvis':
-            # where the posture is in the pelvis frame now
-            resolved = {arm: self._transform_pose(pose, frame, 'pelvis')
-                        for arm, pose in targets.items()}
-            if None in resolved.values():
-                self.get_logger().warn(
-                    f'posture {name!r}: no TF {frame!r} -> pelvis; sending its poses as '
-                    'pelvis-frame poses')
-            else:
-                targets = resolved
         ok = self._send_grasp_move(targets, timeout_sec, outer_gh, plan,
                                    tag=f'posture {name!r}',
                                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                                   lin_tol=self.postures.lin_tol,
-                                   ang_tol=self.postures.ang_tol)
+                                   lin_tol=POSTURE_LIN_TOL,
+                                   ang_tol=POSTURE_ANG_TOL)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 

@@ -163,11 +163,9 @@ CONTACT_MAX_SHIFT_M = 0.01
 APPROACH_LIN_TOL = 0.025
 APPROACH_ANG_TOL = 0.10
 # Every candidate is approached in three straight-line, unplanned stages of
-# short goals (_straight_line_move), so neither arm controller strays far from
-# the line between the goals. In the H1-2 sim, golem_upper_ik's IK follows a
-# 3 cm step within about 7 mm of the line, and lmg_deploy's policy, which takes
-# the arms along its own joint-space path, within about 2 cm (over 30 cm off a
-# 16 cm move):
+# short goals (_straight_line_move), so the arm controller does not stray far
+# from the line between the goals. In the H1-2 sim, golem_upper_ik's IK follows
+# a 3 cm step within about 7 mm of the line:
 #   1. take off straight up (pelvis +Z), holding the orientation, to
 #      APPROACH_CLEARANCE_M above the higher of the hand and the pre-grasp;
 #   2. transit to the pre-grasp, position and orientation interpolated;
@@ -381,7 +379,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         # planned, because the arms start wherever the last skill left them.
         # The only failure without a retreat: the skill has not moved the arm
         # yet.
-        if not self.goto_posture('prep', self.postures.prep, outer_gh=gh):
+        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
 
         def fail(message):
@@ -410,7 +408,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         # posture above the workspace for a steep top-down approach, with the
         # other arm at prep. Other methods start from prep.
         if method.staged:
-            if not self.goto_posture(f'staging {arm}', self.postures.staging[arm],
+            if not self.goto_posture(f'staging {arm}', self.robot.staging_postures[arm],
                                      outer_gh=gh):
                 return fail(f'move to the {arm} staging posture failed')
 
@@ -425,8 +423,8 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         # the run_telemetry target is the object centroid in the world frame
         if targets.centroid_w is not None:
             self._note_run_target(targets.centroid_w)
-        reset = ((f'staging {arm}', self.postures.staging[arm]) if method.staged
-                 else ('prep', self.postures.prep))
+        reset = ((f'staging {arm}', self.robot.staging_postures[arm]) if method.staged
+                 else ('prep', self.robot.prep_posture))
         obstacles = scene_obstacles(scene, obj_cloud) if method.reach_check else None
         contact, err = self._reach_candidate(run, gh, goal, obj, arm, cands,
                                              targets, reset,

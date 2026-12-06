@@ -20,8 +20,8 @@ from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HE
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_HEIGHT_M,
                                        SET_DOWN_FALLBACK_M,
-                                       SET_DOWN_GAP_M, carry_waypoints, holding_arm,
-                                       reach_hint,
+                                       SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
+                                       holding_arm, reach_hint,
                                        release_candidates, release_pose, top_face_centre)
 
 TOP = (0.50, -0.20, -0.10)
@@ -235,17 +235,25 @@ def test_the_reach_check_follows_the_take_off_transit_and_descent():
 
 
 def test_set_down_puts_the_objects_bottom_a_gap_above_the_top_face():
-    """Height 0 with the object's bottom: a set-down pose first, its bottom SET_DOWN_GAP_M up."""
+    """Height 0 with the object's bottom: set-down poses first, the bottom SET_DOWN_GAP_M up."""
     bottom = np.array([0.0, 0.01, 0.16])
     cands = release_candidates(TOP, 0.0, HAND_QUAT, GRASP_QUAT, (0.0, 0.0, 0.1146), bottom)
-    assert [kind for kind, _, _ in cands] == [GRASP, GRASP, PINCH]
-    _, pose, label = cands[0]
-    assert label.startswith('set down')
-    placed = (pose_to_matrix(pose) @ np.append(bottom, 1.0))[:3]
-    np.testing.assert_allclose(placed, np.array(TOP) + [0.0, 0.0, SET_DOWN_GAP_M], atol=1e-9)
-    np.testing.assert_allclose(pose_quat(pose), GRASP_QUAT, atol=1e-9)
+    n = len(SET_DOWN_YAWS_DEG)
+    assert [kind for kind, _, _ in cands] == [GRASP] * n + [GRASP, PINCH]
+    assert SET_DOWN_YAWS_DEG[0] == 0.0
+    np.testing.assert_allclose(pose_quat(cands[0][1]), GRASP_QUAT, atol=1e-9)
+    for (_, pose, label), yaw in zip(cands[:n], SET_DOWN_YAWS_DEG):
+        assert label.startswith('set down')
+        placed = (pose_to_matrix(pose) @ np.append(bottom, 1.0))[:3]
+        np.testing.assert_allclose(placed, np.array(TOP) + [0.0, 0.0, SET_DOWN_GAP_M], atol=1e-9)
+        # turned `yaw` about the vertical only: the axes keep their height components
+        R0, R = pose_to_matrix(cands[0][1])[:3, :3], pose_to_matrix(pose)[:3, :3]
+        np.testing.assert_allclose(R[2], R0[2], atol=1e-9)
+        x0, x = R0[:2, 0], R[:2, 0]
+        assert np.degrees(np.arctan2(x0[0] * x[1] - x0[1] * x[0], x0 @ x)) == \
+            pytest.approx(yaw, abs=1e-6)
     # the others release the contact point at the fallback height
-    np.testing.assert_allclose(pose_xyz(cands[2][1]),
+    np.testing.assert_allclose(pose_xyz(cands[n + 1][1]),
                                np.array(TOP) + [0.0, 0.0, SET_DOWN_FALLBACK_M], atol=1e-9)
 
 

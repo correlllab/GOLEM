@@ -62,12 +62,14 @@ from types import SimpleNamespace
 import numpy as np
 
 from geometry_msgs.msg import Pose, Quaternion
+from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
+from ..hand_camera import stamp_tuple
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
@@ -75,6 +77,7 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, line_waypoints)
 from .grasp_markers import approach_target_tf
+from .hand_look import LOOK_SETTLE_SEC
 from .grasp import EXTENT_PERCENTILE
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
@@ -96,6 +99,14 @@ SET_DOWN_FALLBACK_M = PLACE_HEIGHT
 # its limit over the middle column (Blocks sim: the carry stopped 26-46 mm short).
 # Unmeasured beyond that.
 SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
+# px: a place target's box this near its hand image's edge may be cut there,
+# its top face out of view; the top-face estimate from such a cloud read 6 cm
+# low in the Blocks sim (a 67 px sliver of the orange block at the image's
+# bottom row), which would press the held block into the target
+EDGE_MARGIN_PX = 2
+# m the free hand climbs for a second look when the first saw nothing whole:
+# from higher its camera sees a wider patch. Unmeasured in the sim.
+FREE_LOOK_RAISE_M = 0.15
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -274,6 +285,13 @@ def carry_waypoints(cur, pre, release):
     return out
 
 
+def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
+    """Return whether pixel box [x1, y1, x2, y2] reaches within `margin` px of the image's edge."""
+    x1, y1, x2, y2 = (float(v) for v in box)
+    return (min(x1, y1) <= margin or x2 >= width - 1 - margin
+            or y2 >= height - 1 - margin)
+
+
 def reach_hint(top, arm):
     """
     Return where the place target is for `arm`, and which way it is likely out of reach.
@@ -360,7 +378,14 @@ class PlaceSkill:
             # the free hand's camera looks for what the head camera cannot see
             if not self.robot.look_postures:
                 return run.abort(f'place target: {err}')
-            sight, why = self.hand_look(place, self._free_arms(requested), run, gh)
+            free = self._free_arms(requested)
+            sight, why = self.hand_look(place, free, run, gh)
+            if sight is not None and self._cut_by_edge(sight):
+                sight, why = None, (f'the {sight.arm} hand camera sees {place!r} cut by its '
+                                    f'image edge (box {[round(v) for v in sight.box]})')
+            if sight is None and len(free) == 1:
+                sight, higher = self._look_higher(place, free[0], run, gh)
+                why = f'{why}; {higher}' if sight is None else why
             if sight is None:
                 return run.abort(f'place target: head camera: {err}; {why}')
             cloud, seen_by = sight.obj_cloud, f'{sight.arm} hand camera'
@@ -408,6 +433,41 @@ class PlaceSkill:
         return run.succeed(f'released the {arm} hand on {place!r} (found by the {seen_by}; '
                            f'{label}); '
                            + (f'retreat failed: {err}' if err else 'retreated to prep'))
+
+    def _cut_by_edge(self, sight):
+        """Return whether `sight`'s box touches its hand image's edge (its latest frame's size)."""
+        frame = self.hand_frame(sight.arm)
+        if frame is None:
+            return False
+        return box_at_edge(sight.box, frame.info.width, frame.info.height)
+
+    def _look_higher(self, obj, arm, run, gh):
+        """
+        Look for `obj` with the free hand FREE_LOOK_RAISE_M up; (Sighting, None) or (None, why).
+
+        The hand is where hand_look left it, open, at its look posture; it
+        climbs straight up (unplanned, as far as it gets) so its camera sees a
+        wider patch of the table, and a sighting cut by the image edge is
+        refused again.
+        """
+        frame = self.robot.pinch_frames[arm]
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is None:
+            return None, f'no pose of {frame} to look higher from'
+        if not self._straight_line_move(
+                frame, raised(cur, FREE_LOOK_RAISE_M), run, gh, DESCENT_STEP_M,
+                LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
+                APPROACH_ANG_TOL, 'raised look'):
+            halt = self.arm_halt_reason()
+            if halt is not None or gh.is_cancel_requested:
+                return None, f'the {arm} hand\'s climb for a higher look failed'
+        self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
+        sight, why = self._sight(obj, arm, stamp_tuple(self.get_clock().now().to_msg()), gh)
+        if sight is None:
+            return None, f'raised {arm}: {why}'
+        if self._cut_by_edge(sight):
+            return None, f'raised {arm}: {obj!r} cut by the image edge'
+        return sight, None
 
     def _above(self, pose_p, dz, anchored):
         """

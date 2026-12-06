@@ -21,7 +21,7 @@ from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HE
                                        RETREAT_HEIGHT_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
-                                       holding_arm, reach_hint,
+                                       box_at_edge, holding_arm, reach_hint,
                                        release_candidates, release_pose, top_face_centre)
 
 TOP = (0.50, -0.20, -0.10)
@@ -408,3 +408,15 @@ def test_the_pre_release_pose_is_above_in_an_upside_down_world():
     assert pre_p.position.z == pytest.approx(RELEASE_Z + PRE_RELEASE_CLEARANCE_M)
     assert pre_w.position.z == pytest.approx(-(RELEASE_Z + PRE_RELEASE_CLEARANCE_M))
     assert node._above(pose, PRE_RELEASE_CLEARANCE_M, False)[1] is None
+
+
+@pytest.mark.parametrize('box, cut', [
+    ([178, 253, 204, 256], True),     # the orange block's sliver on the bottom row
+    ([163, 120, 200, 150], False),
+    ([230, 100, 255, 140], True),
+    ([0, 100, 30, 140], True),
+    ([100, 0, 130, 40], True),
+])
+def test_a_box_at_the_image_edge_is_cut(box, cut):
+    """A box within EDGE_MARGIN_PX of a 256x256 image's edge counts as cut."""
+    assert box_at_edge(box, 256, 256) is cut

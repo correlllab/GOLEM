@@ -96,6 +96,11 @@ SET_DOWN_FALLBACK_M = PLACE_HEIGHT
 # its limit over the middle column (Blocks sim: the carry stopped 26-46 mm short).
 # Unmeasured beyond that.
 SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
+# px: a place target's box this near its hand image's edge may be cut there,
+# its top face out of view; the top-face estimate from such a cloud read 6 cm
+# low in the Blocks sim (a 67 px sliver of the orange block at the image's
+# bottom row), which would press the held block into the target
+EDGE_MARGIN_PX = 2
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -274,6 +279,13 @@ def carry_waypoints(cur, pre, release):
     return out
 
 
+def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
+    """Return whether pixel box [x1, y1, x2, y2] reaches within `margin` px of the image's edge."""
+    x1, y1, x2, y2 = (float(v) for v in box)
+    return (min(x1, y1) <= margin or x2 >= width - 1 - margin
+            or y2 >= height - 1 - margin)
+
+
 def reach_hint(top, arm):
     """
     Return where the place target is for `arm`, and which way it is likely out of reach.
@@ -360,7 +372,11 @@ class PlaceSkill:
             # the free hand's camera looks for what the head camera cannot see
             if not self.robot.look_postures:
                 return run.abort(f'place target: {err}')
-            sight, why = self.hand_look(place, self._free_arms(requested), run, gh)
+            free = self._free_arms(requested)
+            sight, why = self.hand_look(place, free, run, gh)
+            if sight is not None and self._cut_by_edge(sight):
+                sight, why = None, (f'the {sight.arm} hand camera sees {place!r} cut by its '
+                                    f'image edge (box {[round(v) for v in sight.box]})')
             if sight is None:
                 return run.abort(f'place target: head camera: {err}; {why}')
             cloud, seen_by = sight.obj_cloud, f'{sight.arm} hand camera'
@@ -408,6 +424,13 @@ class PlaceSkill:
         return run.succeed(f'released the {arm} hand on {place!r} (found by the {seen_by}; '
                            f'{label}); '
                            + (f'retreat failed: {err}' if err else 'retreated to prep'))
+
+    def _cut_by_edge(self, sight):
+        """Return whether `sight`'s box touches its hand image's edge (its latest frame's size)."""
+        frame = self.hand_frame(sight.arm)
+        if frame is None:
+            return False
+        return box_at_edge(sight.box, frame.info.width, frame.info.height)
 
     def _above(self, pose_p, dz, anchored):
         """

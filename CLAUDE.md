@@ -600,8 +600,10 @@ run on it (the head camera does not see the RoboCasa counter tops), nor has
 hand holds above a named target, without grasping first: arms to `prep`, the
 target found in the head camera (Gemini box, SAM mask), the holding hand to the
 first release pose it reaches above the target's top face (10 cm up by default,
-then 5 cm higher twice), and the hand opened. At each height the hand's orientation
-is kept, then top-down. Every pose is solved on `golem_upper_ik`'s IK model first, and one the
+then 5 cm higher twice), and the hand opened. At each height: the hand's orientation at
+its last grasp (world-anchored, when that hand made the node's last grasp), then
+top-down, then its current orientation; a planned carry, then unplanned world-frame
+drift fixes to within 5 mm. Every pose is solved on `golem_upper_ik`'s IK model first, and one the
 IK does not reach is skipped without moving the arm; with none reachable the
 goal aborts where the arm is, saying so. The object drops from there: the skill neither lowers it onto the
 target nor retreats. With no `arm`, the hand is the one whose gripper holds

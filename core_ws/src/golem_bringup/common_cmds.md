@@ -350,8 +350,10 @@ ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
 | `timeout` | `0` / omitted = no deadline |
 
 The skill tries release poses in order until the arm reaches one: `height` above the
-top face, then 5 cm higher twice, at each height with the hand's orientation kept, then
-top-down. It solves the
+top face, then 5 cm higher twice; at each height first with the hand's orientation at
+its last grasp (when that hand made the node's last grasp: a cube grasped top-down is
+released level), then top-down, then with its current orientation. The hand is carried
+there by a planned move, then servoed onto the pose within 5 mm. It solves the
 IK for each pose before moving and skips one the IK does not reach, so a target out of
 the holding hand's reach aborts without moving the arm (`no release pose above ... is
 reachable for the left hand`): walk closer, or hold the object in the other hand. The

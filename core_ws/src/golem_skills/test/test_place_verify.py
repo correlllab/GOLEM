@@ -1,0 +1,208 @@
+"""
+Test /skill/place's verification look: where the hand looks from, the verdict and its messages.
+
+The look runs on stand-in nodes; no ROS graph is needed. Importing the skill needs the
+workspace's messages.
+"""
+
+from types import SimpleNamespace
+
+from builtin_interfaces.msg import Time
+from geometry_msgs.msg import Point, Pose, Quaternion
+import numpy as np
+import pytest
+
+from golem_skills.look_aim import AIM_PIXEL, project
+from golem_skills.perception_utils import pose_quat, pose_xyz, quat_to_rot
+from golem_skills.skills.place import (PlaceSkill, RETREAT_HEIGHT_M, VERIFY_DEPTH_M,
+                                       VERIFY_MAX_OFFSET_M, VERIFY_MIN_RISE_M,
+                                       VERIFY_RISE_TOL_M, place_result, place_verdict,
+                                       verify_pose)
+
+# a camera 3 cm behind and 2 cm above the pinch point, looking along the pinch +X
+# (the hand's approach), its image x along the pinch +Y: a stand-in for the Magpie's
+T_PINCH_CAM = np.array([[0.0, 0.0, 1.0, -0.03],
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.02],
+                        [0.0, 0.0, 0.0, 1.0]])
+K = [231.0, 0.0, 128.0, 0.0, 231.0, 128.0, 0.0, 0.0, 1.0]
+SIZE = (256, 256)
+# the pinch frame pointing straight down (+X down), as a top-down release leaves it
+DOWN = Quaternion(x=0.0, y=0.7071068, z=0.0, w=0.7071068)
+TARGET_TOP = np.array([0.40, -0.20, -0.11])
+CUBE = 0.05
+
+
+def _hand(z=0.05):
+    """Return the hand over the target, pointing down, at pelvis height `z`."""
+    return Pose(position=Point(x=0.40, y=-0.20, z=z), orientation=DOWN)
+
+
+def test_the_verification_pose_puts_the_expected_top_at_the_aim_pixel():
+    """verify_pose keeps the orientation and puts the top at AIM_PIXEL, VERIFY_DEPTH_M deep."""
+    top = TARGET_TOP + [0.0, 0.0, CUBE]
+    goal = verify_pose(_hand(), top, T_PINCH_CAM, K, SIZE)
+    np.testing.assert_allclose(pose_quat(goal), pose_quat(_hand()), atol=1e-9)
+    u, v, d = project(top, pose_xyz(goal), quat_to_rot(*pose_quat(goal)), T_PINCH_CAM, K)
+    assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(AIM_PIXEL, abs=1e-6)
+    assert d == pytest.approx(VERIFY_DEPTH_M, abs=1e-9)
+    # the hand stands above the placed top
+    assert pose_xyz(goal)[2] > top[2] + 0.15
+
+
+def test_a_block_set_on_the_target_is_on_it():
+    """One cube height up and 14 mm across: on the target, with the offset in the text."""
+    on, text = place_verdict(TARGET_TOP + [0.014, 0.0, CUBE], TARGET_TOP, CUBE)
+    assert on and 'centre 14 mm' in text and 'dx +14' in text and 'top +50 mm' in text
+
+
+def test_a_block_beside_the_tower_is_not_on_it():
+    """At table height, its top below the target's: not on it, and the text says so."""
+    on, text = place_verdict(TARGET_TOP + [0.07, 0.0, -0.05], TARGET_TOP, CUBE)
+    assert on is False and 'table height' in text
+
+
+def test_a_block_off_the_targets_centre_is_not_on_it():
+    """The right height but its centre past VERIFY_MAX_OFFSET_M: off the target."""
+    on, text = place_verdict(TARGET_TOP + [VERIFY_MAX_OFFSET_M + 0.005, 0.0, CUBE],
+                             TARGET_TOP, CUBE)
+    assert on is False and 'off the target' in text
+
+
+def test_a_block_too_high_is_not_resting_on_it():
+    """A top more than VERIFY_RISE_TOL_M above the expected height: not resting on it."""
+    on, text = place_verdict(TARGET_TOP + [0.0, 0.0, CUBE + VERIFY_RISE_TOL_M + 0.005],
+                             TARGET_TOP, CUBE)
+    assert on is False and 'not resting' in text
+
+
+def test_without_a_height_the_top_must_rise_above_the_target():
+    """Without the object's height, a top VERIFY_MIN_RISE_M up counts; level with it does not."""
+    assert place_verdict(TARGET_TOP + [0.0, 0.0, VERIFY_MIN_RISE_M + 0.01], TARGET_TOP, None)[0]
+    assert place_verdict(TARGET_TOP + [0.0, 0.0, 0.0], TARGET_TOP, None)[0] is False
+
+
+def test_the_result_messages():
+    """On: success with the offset; off: failure naming it; not seen: success, not verified."""
+    ok, msg = place_result('released', 'purple block', 'blue block', (True, 'centre 9 mm'))
+    assert ok and "verified on 'blue block': centre 9 mm" in msg
+    ok, msg = place_result('released', 'purple block', 'blue block', (False, 'table height'))
+    assert not ok and "'purple block' is not on 'blue block': table height" in msg
+    ok, msg = place_result('released', 'purple block', 'blue block', (None, 'not verified: x'))
+    assert ok and 'placed, not verified: x' in msg
+    ok, msg = place_result('released', 'purple block', 'blue block', None)
+    assert ok and 'not verified' in msg
+
+
+class _VerifyNode:
+    """Stand in for the skills node during the verification look."""
+
+    def __init__(self, sight=None, line_ok=True, cameras=True, halt=None):
+        """Script the sighting (cloud or None), the move, the hand cameras and a halt."""
+        self.robot = SimpleNamespace(
+            look_postures={'right': (0.2, -0.2, 0.1)} if cameras else {},
+            pinch_frames={'right': 'right_grasp_frame'})
+        self.world_frame = 'camera_init'
+        self.sight, self.line_ok, self.halt = sight, line_ok, halt
+        self.calls, self.remembered = [], []
+
+    def _transform_pose(self, pose, source, target):
+        """Treat the world frame as the pelvis frame."""
+        return pose
+
+    def _camera_model(self, arm):
+        """Return the stand-in camera."""
+        return (T_PINCH_CAM, K, SIZE), None
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand after the climb."""
+        return _hand(0.05 + RETREAT_HEIGHT_M)
+
+    def _straight_line_move(self, frame, target, run, gh, *args, **kwargs):
+        """Record the move to look; return the scripted answer."""
+        self.calls.append(('line', pose_xyz(target)))
+        return self.line_ok
+
+    def arm_halt_reason(self):
+        """Return the scripted halt."""
+        return self.halt
+
+    def get_clock(self):
+        """Return a clock whose sleep returns at once and whose now is zero."""
+        return SimpleNamespace(sleep_for=lambda d: None,
+                               now=lambda: SimpleNamespace(to_msg=lambda: Time(sec=0)))
+
+    def _wait_frame(self, arm, after):
+        """Return a stand-in frame."""
+        return 'frame'
+
+    def _sight(self, obj, arm, frame, after, gh, ref=None):
+        """Record the look; return the scripted sighting."""
+        self.calls.append(('sight', obj, tuple(np.round(ref, 3))))
+        if self.sight is None:
+            return None, 'no box'
+        return SimpleNamespace(obj_cloud=self.sight), None
+
+    def remember_seen(self, obj, cloud, source):
+        """Record the memory entry written."""
+        self.remembered.append((obj, source))
+
+    def get_logger(self):
+        """Return a logger that drops what it is told."""
+        return SimpleNamespace(info=lambda text: None, warn=lambda text: None)
+
+
+def _cube_top(centre_top):
+    """Return a top-face cloud of a cube whose top-face centre is `centre_top`."""
+    g = np.arange(-0.02, 0.0201, 0.004)
+    gx, gy = np.meshgrid(g, g)
+    return np.stack([gx.ravel(), gy.ravel(), np.zeros(gx.size)], axis=1) + centre_top
+
+
+def _verify(node, name='purple block', height=CUBE):
+    """Run _verify_place for the right hand on the target; return its (on, text)."""
+    return PlaceSkill._verify_place(
+        node, SimpleNamespace(remaining=lambda: 600.0),
+        SimpleNamespace(is_cancel_requested=False), 'right', name, 'blue block',
+        TARGET_TOP, None, height)
+
+
+def test_a_seen_block_on_the_target_is_remembered_from_the_hand_camera_and_on():
+    """The hand moves to look, the camera sees the block on the target, the memory takes it."""
+    node = _VerifyNode(sight=_cube_top(TARGET_TOP + [0.01, 0.0, CUBE]))
+    on, text = _verify(node)
+    assert on and 'centre 10 mm' in text
+    assert [c[0] for c in node.calls] == ['line', 'sight']
+    assert node.calls[1][2] == tuple(np.round(TARGET_TOP + [0.0, 0.0, CUBE], 3))
+    assert node.remembered == [('purple block', 'right_hand')]
+
+
+def test_a_seen_block_beside_the_tower_is_not_on_it_and_is_remembered_where_it_is():
+    """Seen at table height: not on the target; the memory still takes where it lies."""
+    node = _VerifyNode(sight=_cube_top(TARGET_TOP + [0.08, 0.0, -0.05]))
+    on, text = _verify(node)
+    assert on is False and 'table height' in text
+    assert node.remembered == [('purple block', 'right_hand')]
+
+
+def test_an_unseen_block_is_not_verified_and_the_memory_is_left_alone():
+    """No sighting: not verified, and nothing replaces the release point."""
+    node = _VerifyNode(sight=None)
+    on, text = _verify(node)
+    assert on is None and 'not verified' in text and 'no box' in text
+    assert node.remembered == []
+
+
+def test_no_name_no_camera_or_a_halt_means_no_look():
+    """Without the object's name, a hand camera, or with the arms halted, nothing looks."""
+    for node, name in ((_VerifyNode(), None), (_VerifyNode(cameras=False), 'purple block'),
+                       (_VerifyNode(line_ok=False, halt='heartbeat lost'), 'purple block')):
+        on, text = _verify(node, name=name)
+        assert on is None and 'not verified' in text
+        assert not any(c[0] == 'sight' for c in node.calls)
+
+
+def test_a_move_to_look_that_stops_short_still_looks():
+    """The camera looks from wherever the move stopped, unless the arms halted."""
+    node = _VerifyNode(sight=_cube_top(TARGET_TOP + [0.0, 0.0, CUBE]), line_ok=False)
+    assert _verify(node)[0] is True

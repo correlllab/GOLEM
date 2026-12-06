@@ -624,8 +624,10 @@ the one that puts the point nearest the middle of the image band the Magpie fing
 leave visible, the arm on its side first; poses the reach check refuses are tried
 last, since it refuses some the planned move reaches); then the fixed look postures
 (the hand straight down 0.22 m ahead of the pelvis, over its own column; the looking
-hand opens first, since closed fingers hide the image); else an abort saying where
-the memory places it. Place looks only with the free hand, and with neither when it
+hand opens first, since closed fingers hide the image); for a grasp, a fresh entry
+then stands in as its coarse target (its point, which top_down grasps as the centroid,
+and the bottom seen under it, so the height is known); else an abort saying where the
+memory places it. Place looks only with the free hand, and with neither when it
 cannot tell which hand holds. `/skill/locate` (`SkillLocate`: `target_object`, an
 optional `arm`; the result's `position` in the pelvis frame, `anchored` in the
 memory's frame and the `camera`) runs that order without moving toward the object:
@@ -656,7 +658,15 @@ and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
-up and goes to `prep`; a retreat that fails is named in the result, not a failure. With no `arm`, the hand is the one
+up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
+result, not a failure. The look (H1-2: hand cameras) moves the open hand straight to
+where its camera sees the expected top 0.25 m away and runs the looks' pipeline on one
+frame: seen, the object is written to the object memory as a hand-camera sighting (a
+following place onto it finds it fresh) and judged on the target when its top stands
+one object height (within 15 mm) above the target's and its centre within 25 mm of the
+target's; the result gives the measured offset, and an object seen beside the tower or
+off its top fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
+verified" and the memory keeps the release point. With no `arm`, the hand is the one
 whose gripper holds something, else the hand of the node's last grasp, else the
 closest to the target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not
 on the G1 or under `golem_upper_ik`.

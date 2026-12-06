@@ -385,9 +385,15 @@ Set down what a hand already holds on a named target: the arms go to `prep`, the
 target is found in the head camera (Gemini + SAM), the holding hand is carried
 to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
 the grasp approaches; the planner finishes a carry that stops short), descends straight
-down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs 10 cm straight up and the arms go
-to `prep`, out of the head camera's view (a retreat that fails is named in the result's
-message; the release still succeeded). It does not grasp first.
+down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
+10 cm straight up, moves to where its camera sees the placed object from 0.25 m, looks,
+and the arms go to `prep`, out of the head camera's view (a retreat that fails is named
+in the result's message; the release still succeeded). The look verifies the place: the
+result says `verified on '<target>': centre .. mm from the target's ..., top .. mm above
+the target's`, or the goal fails with `... is not on '<target>': ...` when the object
+lies beside the tower or off its top, or says `placed, not verified: ...` when the
+camera did not see it. A seen object is remembered from the hand camera, so the next
+place onto it needs no look. It does not grasp first.
 
 ```bash
 # set what a hand holds down on the purple block; the skill finds the holding hand

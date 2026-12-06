@@ -13,6 +13,7 @@ a HandFrame to one point in the camera's optical frame.
 from collections import deque
 from dataclasses import dataclass
 import threading
+from typing import Optional
 
 import numpy as np
 
@@ -64,11 +65,15 @@ class HandFrame:
     depth: np.ndarray
     # sensor_msgs/CameraInfo of the colour stream
     info: object
+    # the optical frame the depth is in, when a header other than the colour
+    # one names it (the head camera's depth); None: the colour header's
+    optical_frame: Optional[str] = None
 
     @property
     def frame_id(self):
-        """Return the optical frame: the colour header's, else the intrinsics'."""
-        return self.color.header.frame_id or self.info.header.frame_id or None
+        """Return the optical frame: optical_frame, else the colour header's or intrinsics'."""
+        return (self.optical_frame or self.color.header.frame_id
+                or self.info.header.frame_id or None)
 
     @property
     def stamp(self):
@@ -183,7 +188,36 @@ def box_point(frame, box, min_depth, max_depth):
     """
     if frame is None or box is None:
         return None
-    h, w = frame.depth.shape
+    mask = box_quarter_mask(frame.depth.shape, box)
+    if mask is None:
+        return None
+    pts = _deproject(frame, mask, min_depth, max_depth)
+    if len(pts) == 0:
+        return None
+    return np.median(pts, axis=0)
+
+
+def lift(frame, mask, T, min_depth, max_depth):
+    """
+    Return the (N, 3) points [m] of `mask`'s pixels of `frame`, in the frame `T` maps into.
+
+    `mask`: HxW bool on the colour grid, or None for every pixel; `T`: the 4x4
+    transform from the camera's optical frame into the target frame, at the
+    frame's stamp. Pixels with depth outside (`min_depth`, `max_depth`) are
+    dropped. None when the mask is off the depth grid.
+    """
+    if mask is None:
+        mask = np.ones(frame.depth.shape, dtype=bool)
+    elif mask.shape != frame.depth.shape:
+        return None
+    pts = _deproject(frame, mask, min_depth, max_depth)
+    T = np.asarray(T, dtype=float)
+    return (pts @ T[:3, :3].T + T[:3, 3]).astype(np.float32)
+
+
+def box_quarter_mask(shape, box):
+    """Return the HxW bool mask of the central quarter of pixel box [x1, y1, x2, y2], or None."""
+    h, w = shape
     cx_box = (box[0] + box[2]) / 2.0
     cy_box = (box[1] + box[3]) / 2.0
     half_w = max(1.0, abs(box[2] - box[0]) * 0.25)
@@ -194,10 +228,7 @@ def box_point(frame, box, min_depth, max_depth):
         return None
     mask = np.zeros((h, w), dtype=bool)
     mask[v0:v1, u0:u1] = True
-    pts = _deproject(frame, mask, min_depth, max_depth)
-    if len(pts) == 0:
-        return None
-    return np.median(pts, axis=0)
+    return mask
 
 
 def mask_array(mask_msg):

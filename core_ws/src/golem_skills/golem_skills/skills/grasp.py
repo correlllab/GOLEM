@@ -53,6 +53,7 @@ from .grasp_detection import GraspDetection, perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
 from .grasp_reach import GraspReach, scene_obstacles
 from .grasp_servo import GraspServo
+from .hand_look import HandLook, look_arms
 
 
 # ---- failure retreat (_retreat_after_failure) -------------------------------
@@ -396,7 +397,7 @@ class _Contact:
     pose_w: object
 
 
-class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
+class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach):
     """Provide /skill/grasp's execute callback and its pipeline to SkillsNode."""
 
     def _exec_grasp(self, gh):
@@ -468,8 +469,18 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return fail('detection canceled or timed out')
         obj_cloud, scene, err = self.segment_object(obj, box, gh)
+        seen_by = 'head camera'
         if err:
-            return fail(err)
+            # what the head camera cannot see (below its image, behind an
+            # edge), a hand camera looks for from above (hand_look.py)
+            if not self.robot.look_postures:
+                return fail(err)
+            self.get_logger().warn(f'grasp: head camera: {err}; looking with the hand camera')
+            sight, why = self.hand_look(obj, look_arms(arm, self.robot.look_postures), run, gh)
+            if sight is None:
+                return fail(f'head camera: {err}; {why}')
+            obj_cloud, scene, arm = sight.obj_cloud, sight.scene, sight.arm
+            seen_by = f'{arm} hand camera'
         centroid_p = obj_cloud.mean(axis=0)
         bottom = self._anchor_point(held_object_bottom(obj_cloud, scene))
         # no arm requested: the arm whose gripper is closest to the object
@@ -552,7 +563,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
                   else f'NOT lifted: {outcome.lift_error}')
         return run.succeed(
-            f'grasped {obj!r} with {method.name} candidate '
+            f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted})')
 

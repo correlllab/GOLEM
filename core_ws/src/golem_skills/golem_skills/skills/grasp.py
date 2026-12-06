@@ -103,10 +103,13 @@ LIFT_HEIGHT = 0.10
 # is an ABSOLUTE offset from that anchor, so rung errors do not accumulate and
 # each rung pulls the hand back onto the grasp's own vertical.
 #
-# The anchor is in self.world_frame whenever the grasp had a world TF, so +Z is
-# gravity up and each rung is re-servoed against the measured world pose
-# (_servo_pose). A pelvis +Z pull would follow the torso, which pitches and
-# sways under the balancing lower body, and drag the held object sideways.
+# The anchor is in self.world_frame whenever the grasp had a world TF, and each
+# rung is re-servoed against the measured world pose (_servo_pose). "Up" there is
+# the pelvis's +Z at the lift's start stated in the world frame (lift_up), not the
+# world frame's +Z: FAST-LIO's camera_init is the H1-2 MID-360's raw frame, which
+# is mounted upside down, so its +Z points at the floor. Fixing the direction
+# once keeps the later rungs off the torso, which pitches and sways under the
+# balancing lower body and would drag the held object sideways.
 LIFT_STEP = 0.05
 # s of commanded motion per rung
 LIFT_STEP_DURATION_SEC = 4.0
@@ -190,6 +193,21 @@ def held_object_bottom(obj_cloud, scene):
         return None
     return np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]),
                      float(np.median(s[band, 2]))])
+
+
+def lift_up(transform_pose, world_frame):
+    """
+    Return the pelvis's +Z as a unit vector in `world_frame`, or None without the TF.
+
+    `transform_pose(pose, source, target)` is SkillsBase._transform_pose.
+    """
+    o = transform_pose(pose_at((0.0, 0.0, 0.0)), 'pelvis', world_frame)
+    t = transform_pose(pose_at((0.0, 0.0, 1.0)), 'pelvis', world_frame)
+    if o is None or t is None:
+        return None
+    v = np.array([t.position.x - o.position.x, t.position.y - o.position.y,
+                  t.position.z - o.position.z])
+    return v / np.linalg.norm(v)
 
 
 def point_in_hand(point, hand_pose):
@@ -985,10 +1003,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             return matrix_to_pose(pose_to_matrix(pose_gx) @ T_off)
 
         world_ok = outcome.frame == self.world_frame
+        up = lift_up(self._transform_pose, self.world_frame) if world_ok else None
+        if world_ok and up is None:
+            return f'TF pelvis -> {self.world_frame} unavailable, so up is unknown'
         n_rungs = max(1, int(round(LIFT_HEIGHT / LIFT_STEP)))
         self.get_logger().info(
             f'lift: {lift_frame} {LIFT_HEIGHT * 100:.0f}cm up '
-            f'({"gravity" if world_ok else "pelvis"} +Z) in {n_rungs} x '
+            f'({"pelvis +Z, in " + self.world_frame if world_ok else "pelvis +Z"}) '
+            f'in {n_rungs} x '
             f'{LIFT_STEP * 100:.0f}cm rungs from the executed grasp pose'
             + ('' if world_ok else ' — NO world anchor, drift compensation OFF'))
         for k in range(1, n_rungs + 1):
@@ -996,7 +1018,12 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return 'canceled or timed out during post-grasp lift'
             dz = min(k * LIFT_STEP, LIFT_HEIGHT)
             rung = copy.deepcopy(outcome.pose)
-            rung.position.z += dz
+            if up is None:
+                rung.position.z += dz
+            else:
+                rung.position.x += dz * float(up[0])
+                rung.position.y += dz * float(up[1])
+                rung.position.z += dz * float(up[2])
             if not self._servo_pose(
                     lift_frame, to_pinch(rung), world_ok, gh, do_plan=False,
                     duration_sec=LIFT_STEP_DURATION_SEC,

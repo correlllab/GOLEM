@@ -80,10 +80,20 @@ view of the blocks (`camera_views`: blocks fully in the image, each centre pixel
 Sequences carry a `group`: the default run set is the five no-step sequences; `handover`
 moves a block from the left column to the right through the middle with a side-step.
 
+## Locating first
+
+Each sequence's `locate` list names the blocks it uses. Before the first grasp, hands
+free, the harness calls `/skill/locate` on each, which fills the skills node's object
+memory (head camera, then the hand cameras), and records which camera found each block and
+how far the returned position (pelvis frame) is from the block's true centre. A failed
+locate does not stop the sequence; the grasp or place after it says what failed.
+
 ## The report
 
 `OUT/blocks/runs/<sequence>-<n>.json` holds one run: each step's skill result, wall and
-sim durations, whether the visual servo was on, which blocks lay fully inside the head
+sim durations, what found a grasp's or place's target (`found_by`: a hand camera, the
+head camera or the fresh memory, from the skill's message), the reach hint's direction
+when a target was out of reach, whether the visual servo was on, which blocks lay fully inside the head
 camera's image at the run's start (`head_view`), the measurements below, the final tower check per level and the tower
 blocks' heights over time (10 Hz). `OUT/blocks/summary.json` and `report.md` hold the
 pass rate per sequence, a "Head camera sees: ..." line per layout, each run's stance

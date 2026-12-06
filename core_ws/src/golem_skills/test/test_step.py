@@ -14,6 +14,7 @@ from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.skills.step import (base_error, bound_move, compose, corridor_room,
+                                      seen_from_far,
                                       default_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
@@ -140,39 +141,52 @@ def test_the_corridor_room_finds_the_table_ahead_and_a_wall_beside():
 
 def test_a_forward_step_is_shortened_to_the_room_before_the_mapped_table():
     """With the table mapped 0.5 m ahead a 0.5 m step is cut to 0.5 - clearance."""
-    dx, dy, why = bound_move(0.5, 0.0, dict(NONE, **{'+x': 0.5}), None, CFG)
+    dx, dy, why = bound_move(0.5, 0.0, dict(NONE, **{'+x': 0.5}), None, True, CFG)
     assert dx == pytest.approx(0.5 - CFG.forward_clearance) and dy == 0.0
     assert why and 'cut to' in why[0]
-    assert bound_move(0.2, 0.0, dict(NONE, **{'+x': 0.5}), None, CFG)[:2] == (0.2, 0.0)
+    assert bound_move(0.2, 0.0, dict(NONE, **{'+x': 0.5}), None, True, CFG)[:2] == (0.2, 0.0)
 
 
 def test_the_camera_counts_only_beyond_its_blind_range():
     """A camera edge beyond view_near bounds; one inside it is ignored when the map has nearer."""
     far = CFG.forward_view_near + 0.05
-    assert bound_move(0.5, 0.0, NONE, far, CFG)[0] == pytest.approx(far - CFG.forward_clearance)
+    got = bound_move(0.5, 0.0, NONE, far, False, CFG)[0]
+    assert got == pytest.approx(far - CFG.forward_clearance)
     near = CFG.forward_view_near - 0.05
-    dx, _, _ = bound_move(0.5, 0.0, dict(NONE, **{'+x': 0.3}), near, CFG)
+    dx, _, _ = bound_move(0.5, 0.0, dict(NONE, **{'+x': 0.3}), near, True, CFG)
     assert dx == pytest.approx(0.3 - CFG.forward_clearance)
 
 
 def test_an_unmapped_edge_in_the_cameras_blind_range_allows_no_forward_step():
-    """The camera sees a support 0.45 m ahead but the map's nearest is farther: no step."""
-    dx, _, why = bound_move(0.1, 0.0, dict(NONE, **{'+x': 0.49}), 0.453, CFG)
+    """The camera sees a support 0.45 m ahead and the map never saw it from far: no step."""
+    dx, _, why = bound_move(0.1, 0.0, dict(NONE, **{'+x': 0.32}), 0.453, False, CFG)
     assert dx == 0.0 and 'step back' in why[0]
 
 
 def test_a_blind_forward_step_is_capped():
     """Without a mapped or seen obstacle a forward step is capped at forward_blind_max."""
-    assert bound_move(0.5, 0.0, NONE, None, CFG)[0] == CFG.forward_blind_max
+    assert bound_move(0.5, 0.0, NONE, None, False, CFG)[0] == CFG.forward_blind_max
+    assert bound_move(0.5, 0.0, dict(NONE, **{'+x': 0.9}), None, False, CFG)[0] == \
+        CFG.forward_blind_max
+
+
+def test_an_obstacle_counts_as_seen_from_far_only_from_behind_in_line():
+    """A pose 0.4 m behind in the same corridor counts; one beside or turned away does not."""
+    pose = (1.0, 0.0, 0.0)
+    assert seen_from_far([(0.6, 0.05, 0.1)], pose, CFG)
+    assert not seen_from_far([(0.6, 0.4, 0.0)], pose, CFG)
+    assert not seen_from_far([(0.6, 0.0, 1.0)], pose, CFG)
+    assert not seen_from_far([(1.2, 0.0, 0.0)], pose, CFG)
+    assert not seen_from_far([], pose, CFG)
 
 
 def test_side_and_back_steps_are_bounded_by_the_map():
     """A wall 0.5 m right cuts a 0.3 m right step; one 0.5 m behind cuts a 0.4 m step back."""
-    dx, dy, why = bound_move(0.0, -0.3, dict(NONE, **{'-y': 0.5}), None, CFG)
+    dx, dy, why = bound_move(0.0, -0.3, dict(NONE, **{'-y': 0.5}), None, False, CFG)
     assert dy == pytest.approx(-(0.5 - CFG.side_clearance)) and len(why) == 1
-    dx, dy, _ = bound_move(-0.4, 0.0, dict(NONE, **{'-x': 0.5}), None, CFG)
+    dx, dy, _ = bound_move(-0.4, 0.0, dict(NONE, **{'-x': 0.5}), None, False, CFG)
     assert dx == pytest.approx(-(0.5 - CFG.back_clearance))
-    assert bound_move(0.0, 0.3, NONE, None, CFG)[:2] == (0.0, 0.3)
+    assert bound_move(0.0, 0.3, NONE, None, False, CFG)[:2] == (0.0, 0.3)
 
 
 # --- the loop on a stub node -----------------------------------------------------
@@ -237,6 +251,7 @@ class StubNode(StepSkill):
         self.edge = None
         # world x of a mapped table's near edge ahead (the stub faces +x), or None
         self.table_x = None
+        self.trusted = True
         self.hooks = []
         self._arm_halt_reason = None
         self._step_own = __import__('collections').deque(maxlen=40)
@@ -300,6 +315,10 @@ class StubNode(StepSkill):
         if self.table_x is not None:
             room['+x'] = max(0.0, self.table_x - self.pose[0])
         return room
+
+    def _step_map_trusted(self, cfg):
+        """Return the test's verdict on the map ahead."""
+        return self.trusted
 
     def _step_edge_ahead(self, dy, cfg):
         """Return the test's support edge."""

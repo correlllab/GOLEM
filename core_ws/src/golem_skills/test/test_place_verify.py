@@ -97,13 +97,13 @@ def test_the_result_messages():
 class _VerifyNode:
     """Stand in for the skills node during the verification look."""
 
-    def __init__(self, sight=None, line_ok=True, cameras=True, halt=None):
-        """Script the sighting (cloud or None), the move, the hand cameras and a halt."""
+    def __init__(self, sight=None, line_ok=True, cameras=True, halt=None, aimed=None):
+        """Script the sightings (from above, then aimed), the move, the cameras, a halt."""
         self.robot = SimpleNamespace(
             look_postures={'right': (0.2, -0.2, 0.1)} if cameras else {},
             pinch_frames={'right': 'right_grasp_frame'})
         self.world_frame = 'camera_init'
-        self.sight, self.line_ok, self.halt = sight, line_ok, halt
+        self.sight, self.line_ok, self.halt, self.aimed = sight, line_ok, halt, aimed
         self.calls, self.remembered = [], []
 
     def _transform_pose(self, pose, source, target):
@@ -141,9 +141,16 @@ class _VerifyNode:
         self.calls.append(('sight', obj, tuple(np.round(ref, 3))))
         if self.sight is None:
             return None, 'no box'
-        return SimpleNamespace(obj_cloud=self.sight), None
+        return SimpleNamespace(obj_cloud=self.sight, scene=None), None
 
-    def remember_seen(self, obj, cloud, source):
+    def aimed_look(self, obj, point_p, arms, run, gh):
+        """Record the aimed look; return its scripted sighting."""
+        self.calls.append(('aimed', tuple(arms)))
+        if self.aimed is None:
+            return None, 'no box'
+        return SimpleNamespace(obj_cloud=self.aimed, scene=None), None
+
+    def remember_seen(self, obj, cloud, source, scene=None):
         """Record the memory entry written."""
         self.remembered.append((obj, source))
 
@@ -186,11 +193,20 @@ def test_a_seen_block_beside_the_tower_is_not_on_it_and_is_remembered_where_it_i
 
 
 def test_an_unseen_block_is_not_verified_and_the_memory_is_left_alone():
-    """No sighting: not verified, and nothing replaces the release point."""
+    """No sighting from above nor aimed: not verified, and nothing replaces the release point."""
     node = _VerifyNode(sight=None)
     on, text = _verify(node)
-    assert on is None and 'not verified' in text and 'no box' in text
+    assert on is None and 'not verified' in text and 'aimed look: no box' in text
+    assert [c[0] for c in node.calls] == ['line', 'sight', 'aimed']
     assert node.remembered == []
+
+
+def test_the_aimed_look_verifies_what_the_view_from_above_missed():
+    """Nothing from above, then the aimed look sees the block on the target: verified."""
+    node = _VerifyNode(sight=None, aimed=_cube_top(TARGET_TOP + [0.0, 0.0, CUBE]))
+    on, text = _verify(node)
+    assert on is True
+    assert node.remembered == [('purple block', 'right_hand')]
 
 
 def test_no_name_no_camera_or_a_halt_means_no_look():
@@ -199,7 +215,7 @@ def test_no_name_no_camera_or_a_halt_means_no_look():
                        (_VerifyNode(line_ok=False, halt='heartbeat lost'), 'purple block')):
         on, text = _verify(node, name=name)
         assert on is None and 'not verified' in text
-        assert not any(c[0] == 'sight' for c in node.calls)
+        assert not any(c[0] in ('sight', 'aimed') for c in node.calls)
 
 
 def test_a_move_to_look_that_stops_short_still_looks():

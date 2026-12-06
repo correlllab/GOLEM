@@ -75,6 +75,15 @@ class TestStance(unittest.TestCase):
         self.assertEqual(H.stance_action(st, BAND)[0], "edge")
         self.assertEqual(H.stance_action(st, BAND, {"edge_distance"})[0], "y")
 
+    def test_marginal(self):
+        """Just beyond the far limit (or y) is marginal; nearer than the near limit, or far off, is not."""
+        band = {**BAND, "edge_min": 0.19, "edge_max": 0.23}
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.045, 0.0, 0.0)), band))  # edge 0.245
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.06, 0.0)), band))  # y 0.06
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.03, 0.0, 0.0)), band))  # edge 0.17: near side
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.07, 0.0, 0.0)), band))  # edge 0.27
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.0, 0.3)), band))  # yaw
+
     def test_small_yaw_last(self):
         """A small yaw error outside the tolerance waits for the translations, then is turned out."""
         self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), BAND)[0], "edge")
@@ -147,6 +156,11 @@ class TestClassify(unittest.TestCase):
                          {"skill": "grasp", "success": True, "lifted": False}]}
         self.assertEqual(H.classify_run(rec), "empty_grip")
 
+    def test_released_arm(self):
+        """The place's message names the hand it opened."""
+        self.assertEqual(H.released_arm("released the right hand on 'blue block' (found by the fresh memory)"), "right")
+        self.assertIsNone(H.released_arm("place target: no box"))
+
     def test_found_by(self):
         """found_by reads the camera or the memory from grasp and place messages."""
         self.assertEqual(H.found_by("grasped 'red block' (found by the left hand camera) with top_down"),
@@ -191,6 +205,9 @@ class TestRecords(unittest.TestCase):
         self.assertTrue(all({"edge_min", "edge_max", "y", "y_tol", "yaw_tol"} <= set(s["stance"]) and s["tower"]
                             for s in seqs))
         self.assertTrue(any(s["group"] == "handover" for s in seqs))
+        for q in default:
+            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.19, 0.23))
+            self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] in ("grasp", "place")))
         left = next(s for s in seqs if s["name"] == "left_only")
         self.assertEqual([x["skill"] for x in left["steps"][:3]], ["locate"] * 3)
         self.assertEqual({x["target_object"] for x in left["steps"][:3]}, {"red block", "yellow block", "green block"})

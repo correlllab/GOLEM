@@ -77,11 +77,12 @@ class TestStance(unittest.TestCase):
 
     def test_marginal(self):
         """Just beyond the far limit (or y) is marginal; nearer than the near limit, or far off, is not."""
-        band = {**BAND, "edge_min": 0.19, "edge_max": 0.23}
-        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.045, 0.0, 0.0)), band))  # edge 0.245
+        band = {**BAND, "edge_min": 0.17, "edge_max": 0.27}
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.085, 0.0, 0.0)), band))  # edge 0.285
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.035, 0.0, 0.0)), band))  # edge 0.165
         self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.06, 0.0)), band))  # y 0.06
-        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.03, 0.0, 0.0)), band))  # edge 0.17: near side
-        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.07, 0.0, 0.0)), band))  # edge 0.27
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.045, 0.0, 0.0)), band))  # edge 0.155
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.10, 0.0, 0.0)), band))  # edge 0.30
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.0, 0.3)), band))  # yaw
 
     def test_small_yaw_last(self):
@@ -206,7 +207,7 @@ class TestRecords(unittest.TestCase):
                             for s in seqs))
         self.assertTrue(any(s["group"] == "handover" for s in seqs))
         for q in default:
-            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.19, 0.23))
+            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.17, 0.27))
             self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] in ("grasp", "place")))
         left = next(s for s in seqs if s["name"] == "left_only")
         self.assertEqual([x["skill"] for x in left["steps"][:3]], ["locate"] * 3)

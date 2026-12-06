@@ -189,9 +189,10 @@ class _Node:
 
 
 def _cands(centroid=(0.38, -0.20, -0.21)):
-    """Return top_down's candidates for a cube at `centroid` (pelvis), right arm."""
-    cloud = np.asarray(centroid) + (np.random.default_rng(1).random((500, 3)) - 0.5) * 0.04
-    cloud += np.asarray(centroid) - cloud.mean(axis=0)
+    """Return top_down's candidates for a 4 cm cube's top face at `centroid`, right arm."""
+    g = np.linspace(-0.02, 0.02, 21)
+    top = np.array([(x, y, 0.02) for x in g for y in g])
+    cloud = top + np.asarray(centroid) - [0.0, 0.0, 0.02]
     inp = SynthesisInput(obj='red block', arm='right', cloud=cloud, scene=None,
                          min_pitch_deg=0.0, plan_grasp=None, log=_Log(), gripper_name=None)
     cands, err = METHODS['top_down'].synthesize(inp)
@@ -199,15 +200,26 @@ def _cands(centroid=(0.38, -0.20, -0.21)):
     return cands
 
 
-def test_the_grasp_takes_the_first_approach_with_margin_and_says_so():
-    """The rule's pitch is checked first; the first clear one leads, logged and noted."""
+def test_an_approach_square_to_the_object_wins_over_a_turned_one_with_more_margin():
+    """Yaw 0 squares the jaws with the cube: it is taken at 0.04 rad over yaw +15 at 0.2."""
     node = _Node({(60, 0): ok(0.04), (60, 15): ReachResult(None, 0.2, 'right_wrist_yaw_joint')})
     cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
     assert err is None
-    assert node.asked == [(60, 0), (60, 15)]
-    assert cands.labels == ['top_down-60deg-yaw+15', 'top_down-60deg-yaw+0']
-    assert 'pitched 60 deg, yaw +15 deg' in note and 'right_wrist_yaw_joint' in note
-    assert any('2 of 2 checked reachable' in line for line in node.log.lines)
+    assert node.asked == [(60, 0), (70, 0), (50, 0), (80, 0)]
+    assert cands.labels == ['top_down-60deg-yaw+0']
+    assert 'pitched 60 deg, yaw +0 deg' in note
+    assert any('0 deg off the object\'s sides' in line for line in node.log.lines)
+
+
+def test_the_fixed_yaws_stand_in_least_misaligned_first_above_the_margin_floor():
+    """With no square approach reachable, the least turned yaw clear of the floor leads."""
+    node = _Node({(60, 15): ok(0.03), (60, -15): ok(0.06), (60, 45): ok(0.4)})
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    assert err is None
+    assert node.asked[:4] == [(60, 0), (70, 0), (50, 0), (80, 0)]
+    assert node.asked[4:] == [(60, 15), (60, -15)]
+    assert cands.labels == ['top_down-60deg-yaw-15', 'top_down-60deg-yaw+15']
+    assert 'yaw -15 deg' in note
 
 
 def test_the_default_approach_adds_no_note():

@@ -139,7 +139,9 @@ def test_top_down_contact_on_the_centre():
                                                        TOP_DOWN_YAWS_DEG, grasp_centre)
     cloud = _box_cloud(OBJ, (0.03, 0.03, 0.03))
     cands, _ = METHODS['top_down'].synthesize(_input(cloud))
-    assert len(cands.grasps) == len(TOP_DOWN_PITCHES_DEG) * len(TOP_DOWN_YAWS_DEG)
+    # the fixed yaws, plus the cube's own axis when the noisy cloud puts it off them
+    assert len(cands.grasps) in (len(TOP_DOWN_PITCHES_DEG) * len(TOP_DOWN_YAWS_DEG),
+                                 len(TOP_DOWN_PITCHES_DEG) * (len(TOP_DOWN_YAWS_DEG) + 1))
     seen = set()
     for g in cands.grasps:
         R = pose_to_matrix(g.pose)[:3, :3]
@@ -151,7 +153,7 @@ def test_top_down_contact_on_the_centre():
         np.testing.assert_allclose(R[:, 0], [-math.sin(math.radians(yaw)),
                                              math.cos(math.radians(yaw)), 0.0], atol=1e-9)
         seen.add((round(pitch), round(yaw)))
-    assert seen == {(p, a) for p in TOP_DOWN_PITCHES_DEG for a in TOP_DOWN_YAWS_DEG}
+    assert seen >= {(p, a) for p in TOP_DOWN_PITCHES_DEG for a in TOP_DOWN_YAWS_DEG}
     assert cands.attempts == 2
 
 

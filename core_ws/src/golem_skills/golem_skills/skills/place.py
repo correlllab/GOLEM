@@ -156,11 +156,14 @@ VERIFY_AIM = (0.74, 0.50)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera
 VERIFY_DEFAULT_HEIGHT_M = 0.05
-# m: the placed object's top-face centre may lie at most this far, horizontally, from
-# the target's: a cube's centre past half its width from the target's centre has
-# its centre of mass over the target's edge (5 cm cubes: 25 mm), so a larger offset
-# is not resting on the target. Unmeasured in the sim.
-VERIFY_MAX_OFFSET_M = 0.025
+# m: the placed object's top-face centre, as the verification look measures it, may
+# lie at most this far, horizontally, from the target's as remembered. Physically a
+# 5 cm cube is off its target past 25 mm, but the two measurements come from
+# different looks: in the Blocks sim the look measured 26 mm where the ground truth
+# was 9 mm (the target's own locate was within 2 mm), so the bound only catches a
+# block that missed by more than the measurements err; the height catches one
+# beside the tower.
+VERIFY_MAX_OFFSET_M = 0.045
 # m: the placed object's top may differ by this much from one object height above
 # the target's top: the set-down gap (SET_DOWN_GAP_M) has closed by then, the two
 # top-face estimates each err by a few mm, and a block resting tilted on the
@@ -536,6 +539,8 @@ class PlaceSkill:
                 arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
                 self.pelvis_in_world())
         height_held = mine.height if mine is not None else None
+        # where the placed object's bottom centre is, from the hand at the opening
+        bottom_w = self._placed_bottom(arm, mine)
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
@@ -548,7 +553,7 @@ class PlaceSkill:
         def verify():
             """Look at the placed object from above, between the climb and 'prep'."""
             verdict['result'] = self._verify_place(
-                run, gh, arm, placed, place, top_p, top_w, height_held)
+                run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w)
 
         err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify)
         done = (f'released the {arm} hand on {place!r} (found by the {seen_by}; {label}); '
@@ -556,7 +561,55 @@ class PlaceSkill:
         ok, message = place_result(done, placed, place, verdict.get('result'))
         return run.succeed(message) if ok else run.abort(message)
 
-    def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height):
+    def _placed_bottom(self, arm, outcome):
+        """
+        Return (the placed object's bottom-centre point, its frame) from the hand now, or None.
+
+        The measured GraspGenX frame at the opening with the grasp's
+        bottom_in_hand: the release's own accuracy (1-9 mm in the Blocks sim),
+        better than a look's, anchored in the world frame when TF has it.
+        """
+        if outcome is None or outcome.bottom_in_hand is None:
+            return None
+        hand = self.measured_frame_pose(self.robot.grasp_frames[arm])
+        if hand is None:
+            return None
+        p = (pose_to_matrix(hand) @ np.append(outcome.bottom_in_hand, 1.0))[:3]
+        w = self._transform_pose(pose_at(p), 'pelvis', self.world_frame)
+        if w is None:
+            return tuple(float(v) for v in p), 'pelvis'
+        return (w.position.x, w.position.y, w.position.z), self.world_frame
+
+    def _remember_placed(self, name, arm, sight, bottom):
+        """
+        Write `name` to the memory from a verification sighting; return the Entry.
+
+        Its height from the sighting's top; where it stands horizontally from
+        `bottom` (_placed_bottom's), which the release knows better than a look
+        from another pose (in the Blocks sim the look's centre erred by 2-3 cm),
+        else the sighting's.
+        """
+        point = None
+        if bottom is not None:
+            point, frame = bottom
+            if frame != 'pelvis':
+                b = self._transform_pose(pose_at(point), frame, 'pelvis')
+                point = None if b is None else (b.position.x, b.position.y, b.position.z)
+        if point is None:
+            return self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene)
+        bottom_p = np.asarray(point, dtype=float)
+        top_p = np.array([bottom_p[0], bottom_p[1], float(top_face_centre(sight.obj_cloud)[2])])
+        mid_p = 0.5 * (bottom_p + top_p)
+        ws = [self._transform_pose(pose_at(q), 'pelvis', self.world_frame)
+              for q in (mid_p, top_p, bottom_p)]
+        if all(w is not None for w in ws):
+            xyz, f = [(w.position.x, w.position.y, w.position.z) for w in ws], self.world_frame
+        else:
+            xyz, f = [tuple(float(v) for v in q) for q in (mid_p, top_p, bottom_p)], 'pelvis'
+        return self.object_memory.remember(name, xyz[0], f, self.robot_now(), f'{arm}_hand',
+                                           self.pelvis_in_world(), top=xyz[1], bottom=xyz[2])
+
+    def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height, bottom=None):
         """
         Look at `name`, just placed on `target`, with `arm`'s camera; return (on, text).
 
@@ -568,8 +621,10 @@ class PlaceSkill:
         the looks' pipeline on it (hand_look._sight, with its edge refusals); when
         that sees nothing, the aimed look (the profile's look poses, planned). A
         sighting replaces the release point in the object memory with a hand-camera
-        entry (its top included), which a following place onto it finds fresh. `top_p`,
-        `top_w`: the target's top face at detection, pelvis and world frame (None).
+        entry (its top included), which a following place onto it finds fresh; on
+        the target, its horizontal position is the release's (`bottom`, from
+        _placed_bottom, or None). `top_p`, `top_w`: the target's top face at
+        detection, pelvis and world frame (None).
         """
         if name is None:
             return None, 'not verified: the memory does not say what the hand held'
@@ -616,8 +671,8 @@ class PlaceSkill:
             why = why if sight is not None else f'{why}; aimed look: {aimed}'
         if sight is None:
             return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
-        self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene)
         on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height)
+        self._remember_placed(name, arm, sight, bottom if on else None)
         self.get_logger().info(f'place: verification of {name!r} on {target!r}: '
                                f'{"on it" if on else "NOT on it"}: {text}')
         return on, text

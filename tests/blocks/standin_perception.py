@@ -25,6 +25,8 @@ the request's JPEG, which drops the pixels the grey gripper or arm covers.
 Start-up self-check: it serves nothing until, in one live frame, every cube with at least
 min_pixels projected has at least check_fraction of them in its colour (a wrong frame
 convention or a stale TF fails it); each failed check logs an error, retried every 2 s.
+When no cube projects into the image the check cannot be made: it logs a warning with
+each cube's centre pixel and serves (every cube then answers as not visible).
 Readiness is latched on /blocks_standin/ready (std_msgs/Bool, transient local).
 
 Parameters (all off by default): jitter_px (px, uniform box jitter on Gemini boxes),
@@ -217,12 +219,24 @@ class StandinPerception(Node):
             if frac < self._param("check_fraction"):
                 bad.append(b)
         if self.checks < 3 or not bad:
-            self._overlay(scene[3], "selfcheck", "ok" if not bad and checked else "failed",
+            self._overlay(scene[3], "selfcheck", "ok" if checked and not bad else ("failed" if bad else "unverified"),
                           [(m, P.mask_box(m)) for m, _ in masks.values()])
         self.checks += 1
         if not checked:
-            self.get_logger().error("self-check failed: no block projects into the head camera; "
-                                    "refusing to serve (check the camera frame and the pelvis pose)")
+            # Nothing to check the frames against: serve (the skills then see no block), and say
+            # where each block projects, so a layout outside the camera's view is plain.
+            cam, T_cam_world, cubes, _ = scene
+            where = []
+            for blk, T in cubes.items():
+                c = (T_cam_world @ T)[:3, 3]
+                px = (f"px ({cam.fx * c[0] / c[2] + cam.cx:.0f}, {cam.fy * c[1] / c[2] + cam.cy:.0f})"
+                      if c[2] > 0 else "behind the camera")
+                where.append(f"{blk} {px}")
+            self.get_logger().warn(
+                f"self-check unverified: no block projects into the {cam.width}x{cam.height} head image "
+                f"({', '.join(where)}); serving, every block answers as not visible")
+            self.ready = True
+            self.ready_pub.publish(Bool(data=True))
             return
         if bad:
             self.get_logger().error(f"self-check failed: projected masks off their colour for {bad} "

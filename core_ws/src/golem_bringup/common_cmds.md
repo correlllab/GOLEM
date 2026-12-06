@@ -173,6 +173,33 @@ Ctrl-C on a `send_goal` cancels that arm motion; the e-stop stops everything.
 
 ---
 
+## Step (`/skill/step`)
+
+Walk the base a short way in its own frame at the goal's start (x forward, y left,
+yaw counter-clockwise), arms at `prep`. Nav2 must be idle: the skill drives
+`/cmd_vel` itself and aborts if another publisher sends on it. The move is shortened
+to the room golem_slam's OctoMap leaves around the body (the message then starts
+`shortened:`). To walk up to a table: step back 0.4 m once so the map sees its edge,
+then ask more than the room; the robot stops 0.20-0.25 m from the edge.
+
+```bash
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dy: 0.2}" --feedback                                    # 0.2 m to the left
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dx: -0.15}" --feedback                                  # 0.15 m back
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dyaw: 0.2}" --feedback                                  # turn 0.2 rad left
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dx: 0.6}" --feedback                                    # up to the table, 0.20 m from its edge
+```
+
+In the RoboCasa Blocks task a 0.2 m side-step takes 7-20 s of sim time and ends within
+4 cm / 0.08 rad about four times in five; at the spawn every forward step is refused until
+the robot has stepped back far enough for the map to see the table's edge. The result's `outcome` is REACHED (0), BLOCKED, STALLED, TIMEOUT, CANCELED, HALTED or
+REFUSED (6), and `moved_dx`, `moved_dy`, `moved_dyaw` are what the base moved.
+
+---
+
 ## Frontier exploration (`/skill/frontier_explore`)
 
 Autonomous frontier-based exploration over the slam_toolbox `/map`. Needs nav2 +

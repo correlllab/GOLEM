@@ -53,6 +53,7 @@ from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillCloseDoor, SkillOpenDoor, SkillCloseLid, SkillOpenLid,
     SkillNavigate, SkillGrasp, SkillPickPlace, SkillPlace, SkillPress, SkillSlideRack,
+    SkillStep,
     SkillTurnLever, SkillTwistKnob, SkillFrontierExplore,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
@@ -246,6 +247,7 @@ SKILL_ACTIONS = {
     'turn_lever':  (SkillTurnLever,  '/skill/turn_lever'),
     'twist_knob':  (SkillTwistKnob,  '/skill/twist_knob'),
     'frontier_explore': (SkillFrontierExplore, '/skill/frontier_explore'),
+    'step':        (SkillStep,       '/skill/step'),
 }
 
 

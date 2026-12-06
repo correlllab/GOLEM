@@ -154,13 +154,17 @@ STEP_PARAMS = {
     'step_forward_coast': (
         0.12, 'm a forward pass stops short of its target: ALMI walks on 0.12-0.15 m after a '
               'forward pass at 0.15 m/s stops (measured in the sim on ground truth)'),
+    'step_camera_edge_offset': (
+        0.0, 'm added to the head camera\'s support edge (beyond its blind range it read a '
+             'table edge 0.616 m away for a true 0.632 m in the sim)'),
     'step_approach_far': (
         0.30, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
               'this distance from it, then creeps on in pulses (guess)'),
-    'step_creep_band': (0.03, 'm past the asked distance from the obstacle at which the creep '
+    'step_creep_band': (0.04, 'm past the asked distance from the obstacle at which the creep '
                               'stops'),
-    'step_creep_pulse': (0.5, 's of robot time of each creep pulse at the slowest forward '
-                              'command (guess)'),
+    'step_creep_pulse': (0.3, 's of robot time of each creep pulse at the slowest forward '
+                              'command (in the sim a pulse moved the base 0.03-0.11 m, the '
+                              'walk-on after it included)'),
     'step_creep_max': (6, 'creep pulses before the approach ends STALLED'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
@@ -202,7 +206,7 @@ STEP_PARAMS = {
               'skill drives, it steps back and the goal ends BLOCKED (in the sim the pelvis '
               '0.08 m from a 0.75 m table edge is clear of it, at the edge the thighs touch)'),
     'step_forward_clearance': (
-        0.16, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
+        0.17, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
               'it ends there, so asking for more than the room is how a caller walks up to a '
               'table (in the sim the H1-2 reaches the Blocks with its pelvis 0.20-0.25 m '
               'from the edge, stands clear 0.08 m from it, and its thighs touch at the edge)'),
@@ -244,6 +248,7 @@ class StepConfig:
     stop_lead: float
     yaw_springback: float
     forward_coast: float
+    camera_edge_offset: float
     approach_far: float
     creep_band: float
     creep_pulse: float
@@ -388,6 +393,22 @@ def passes_target(err, ahead):
     """
     w = (1.0, 1.0, YAW_LEVER_M)
     return sum(a * e * k * k for a, e, k in zip(ahead, err, w)) < 0.0
+
+
+def approach_anchor(mapped, trusted, edge_x, cfg):
+    """
+    Return (m to the obstacle ahead an approach is measured from, its source), or (None, '').
+
+    The head camera's support edge (nearest_edge_ahead) when it is beyond its blind range:
+    it reads a table's edge within 0.02 m there; else the map's obstacle ahead when it was
+    seen from far, which reads 0.03-0.10 m nearer than the true edge and nearer still after
+    many moves.
+    """
+    if edge_x is not None and edge_x >= cfg.forward_view_near:
+        return edge_x, 'head camera'
+    if mapped is not None and trusted:
+        return mapped, 'map'
+    return None, ''
 
 
 def settle_action(residual_ok, corrections_used, max_corrections):
@@ -784,7 +805,12 @@ class StepSkill:
                                   'nearer ahead of the pelvis; stepped back')
 
     def _step_still_ahead(self, run, cfg):
-        """Publish zeros until the base is still; return the map's mean room ahead then (m)."""
+        """
+        Publish zeros until the base is still; return the mean distance to the obstacle (m).
+
+        The distance is the approach's anchor (the obstacle's distance from the start pose)
+        less how far odometry says the base has walked toward it.
+        """
         start = self.robot_now()
         samples, ahead = [], []
         while True:
@@ -793,10 +819,8 @@ class StepSkill:
             self._step_publish((0.0, 0.0, 0.0))
             now = self.robot_now()
             samples.append((now, *self._step_odom(cfg)))
-            room = self._step_map_room(cfg)['+x']
-            if room is None:
-                raise _StepEnd(R.HALTED, 'the obstacle ahead left the map during the approach')
-            ahead.append((now, room))
+            ahead.append((now, self._step_anchor
+                          - relative(self._step_start, samples[-1][1:])[0]))
             if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
                 recent = [a for t, a in ahead if t >= now - cfg.filter_sec]
                 return sum(recent) / len(recent)
@@ -806,7 +830,7 @@ class StepSkill:
 
     def _step_creep(self, run, cfg, approach):
         """
-        Walk forward in pulses until the map's room ahead is within creep_band of `approach`.
+        Walk forward in pulses until the obstacle ahead is within creep_band of `approach`.
 
         Return the room ahead (m) at the end. Each pulse commands the slowest forward walk
         for creep_pulse s, then waits for the base to be still: the legs walk on after a
@@ -989,6 +1013,7 @@ class StepSkill:
         self._step_last_pose = None
         self._step_start = None
         self._step_cut = None
+        self._step_anchor = None
         cfg = self._step_config()
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
             return self._step_finish(run, R.REFUSED, f'non-finite move ({dx}, {dy}, {dyaw})')
@@ -1017,6 +1042,8 @@ class StepSkill:
                     raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
             room = self._step_map_room(cfg)
             edge = self._step_edge_ahead(dy, cfg) if dx > 0.0 else None
+            if edge is not None:
+                edge += cfg.camera_edge_offset
             rooms = ', '.join(f'{k} {"-" if v is None else f"{v:.2f}"}'
                               for k, v in room.items())
             self.get_logger().info(
@@ -1037,15 +1064,16 @@ class StepSkill:
             # A forward move that ends near a mapped obstacle walks in two stages: to
             # step_approach_far from it, then creeps in pulses measured on the map
             approach = None
-            if dx > 0.0 and room['+x'] is not None and self._step_map_trusted(cfg):
-                final = room['+x'] - dx
-                if final < cfg.approach_far:
-                    approach = max(final, cfg.forward_clearance)
-                    dx = max(0.0, room['+x'] - cfg.approach_far)
-                    self._step_target = compose(self._step_start, dx, dy, dyaw)
-                    self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
-                    self.get_logger().info(f'step: approach to {approach:.2f} m from the '
-                                           f'obstacle {room["+x"]:.2f} m ahead: first {dx:.2f} m')
+            near, source = approach_anchor(room['+x'], self._step_map_trusted(cfg), edge, cfg)
+            if dx > 0.0 and near is not None and near - dx < cfg.approach_far:
+                approach = max(near - dx, cfg.forward_clearance)
+                # m from the start pose to the obstacle, measured from there on odometry
+                self._step_anchor = near
+                dx = max(0.0, near - cfg.approach_far)
+                self._step_target = compose(self._step_start, dx, dy, dyaw)
+                self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
+                self.get_logger().info(f'step: approach to {approach:.2f} m from the obstacle '
+                                       f'{near:.2f} m ahead ({source}): first {dx:.2f} m')
 
             self._step_wait_quiet(run, cfg)
             if through_nav:

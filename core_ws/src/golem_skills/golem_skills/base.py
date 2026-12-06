@@ -9,8 +9,8 @@ inherits from it and from every mixin under skills/). It owns:
     grasp-frame poses it publishes, the per-arm gripper services,
     gemini_query, sam_segment and graspgen, and the node's own /skill/grasp (for pick_place);
   * the head-camera caches (color, aligned depth, intrinsics), the hand
-    cameras' yolo_server bundles (each frame with its aligned depth and
-    intrinsics) and TF;
+    cameras' recent frames (hand_camera.HandCameraCache: color, aligned depth
+    and intrinsics, paired by stamp in hand_frame) and TF;
   * the executor-safe call plumbing (_wait_future, _call_service,
     _send_action) and the per-goal context _Run;
   * the perception pipeline (query_gemini, segment, detect_object_cloud,
@@ -48,7 +48,6 @@ from sensor_msgs_py import point_cloud2
 from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
                      TransformListener, TransformException)
 
-from custom_ros_messages.msg import DetectionBundle
 from custom_ros_messages.srv import GeminiQuery, SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
@@ -66,6 +65,8 @@ from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
     gemini_boxes,
 )
+from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
+from .hand_camera import HandCameraCache
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
@@ -74,16 +75,14 @@ from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
 CAMERA_NS = '/realsense/head'
-# color (JPEG), depth aligned to the color grid (compressedDepth, uint16 mm), intrinsics
-COLOR_IMAGE_TOPIC = f'{CAMERA_NS}/color/image_raw/compressed'
-DEPTH_IMAGE_TOPIC = f'{CAMERA_NS}/aligned_depth_to_color/image_raw/compressedDepth'
-CAMERA_INFO_TOPIC = f'{CAMERA_NS}/color/camera_info'
-# yolo_server's DetectionBundle per hand camera; the visual servo reads the
-# grasping arm's bundle, which carries that camera's aligned depth and intrinsics
-ARM_DETECTION_TOPICS = {
-    'left':  '/realsense/left_hand/color/image_raw/compressed/detections',
-    'right': '/realsense/right_hand/color/image_raw/compressed/detections',
-}
+# The RealSense streams under a camera namespace, head and hands alike: color
+# (JPEG), depth aligned to the color grid (compressedDepth, uint16 mm), intrinsics
+COLOR_STREAM = 'color/image_raw/compressed'
+DEPTH_STREAM = 'aligned_depth_to_color/image_raw/compressedDepth'
+CAMERA_INFO_STREAM = 'color/camera_info'
+COLOR_IMAGE_TOPIC = f'{CAMERA_NS}/{COLOR_STREAM}'
+DEPTH_IMAGE_TOPIC = f'{CAMERA_NS}/{DEPTH_STREAM}'
+CAMERA_INFO_TOPIC = f'{CAMERA_NS}/{CAMERA_INFO_STREAM}'
 
 # per-arm gripper namespace: the magpie driver and the sims serve <ns>/set_position,
 # <ns>/set_force, <ns>/open and <ns>/close and publish <ns>/state; the driver
@@ -532,7 +531,6 @@ class SkillsBase(Node):
         self._latest_depth = None
         # color CameraInfo (intrinsics and optical frame)
         self._latest_caminfo = None
-        self._latest_arm_detections = {arm: None for arm in ARM_DETECTION_TOPICS}
         self.create_subscription(
             CompressedImage, COLOR_IMAGE_TOPIC, self._on_color_image,
             qos_profile_sensor_data, callback_group=self._cb_group)
@@ -542,11 +540,38 @@ class SkillsBase(Node):
         self.create_subscription(
             CameraInfo, CAMERA_INFO_TOPIC, self._on_caminfo,
             qos_profile_sensor_data, callback_group=self._cb_group)
-        for arm, topic in ARM_DETECTION_TOPICS.items():
-            self.create_subscription(
-                DetectionBundle, topic,
-                lambda msg, a=arm: self._on_arm_detections(a, msg),
-                qos_profile_sensor_data, callback_group=self._cb_group)
+        # arm -> its hand camera's recent frames, for the visual servo (none
+        # on a robot without hand cameras)
+        self._hand_cams = {}
+        for arm, ns in self.robot.hand_camera_ns.items():
+            cam = self._hand_cams[arm] = HandCameraCache()
+            for typ, stream, cb in ((CompressedImage, COLOR_STREAM, cam.add_color),
+                                    (CompressedImage, DEPTH_STREAM, cam.add_depth),
+                                    (CameraInfo, CAMERA_INFO_STREAM, cam.set_info)):
+                self.create_subscription(typ, f'{ns}/{stream}', cb,
+                                         qos_profile_sensor_data,
+                                         callback_group=self._cb_group)
+        # What locates the servo's target in a hand-camera frame
+        # (box_sources.py); read once, since a source subscribes at start-up
+        box_source = self.declare_parameter(
+            'servo_box_source', 'gemini', ParameterDescriptor(
+                description=('what boxes the visual servo\'s target in the hand-camera '
+                             f'frame, one of {sorted(BOX_SOURCES)}: gemini asks the '
+                             'gemini_query service, detections reads a detector\'s '
+                             'DetectionBundle topic per hand camera '
+                             '(servo_detection_topic_<arm>)'),
+                read_only=True)).value
+        detection_topics = {
+            arm: self.declare_parameter(
+                f'servo_detection_topic_{arm}', f'{ns}/{COLOR_STREAM}/{DETECTIONS_SUFFIX}',
+                ParameterDescriptor(
+                    description=(f'DetectionBundle topic of the {arm} hand camera, read '
+                                 'with servo_box_source detections; the default is '
+                                 'yolo_server\'s'),
+                    read_only=True)).value
+            for arm, ns in self.robot.hand_camera_ns.items()}
+        self.servo_box_source = make_box_source(
+            box_source, self, detection_topics, self._cb_group)
 
         # With `wait_for_services`, wait for the perception and hand services
         # and the arm actions, 10 s in total; a missing one is not fatal.
@@ -592,6 +617,11 @@ class SkillsBase(Node):
         self.declare_parameter('contact_offset', CONTACT_OFFSET, ParameterDescriptor(
             description=('metres the open-loop contact move stops short of the '
                          'grasp pose along its approach axis (0 = full pose)')))
+        self.declare_parameter('servo_box_only', False, ParameterDescriptor(
+            description=('true: the visual servo lifts the central quarter of the '
+                         'box instead of a SAM mask of it, for a box source without '
+                         'a segmenter (grasp_servo.GraspServo._servo_measure says '
+                         'what that loses); read per goal')))
         self.declare_parameter('servo_depth', VISUAL_SERVO_DEPTH_M, ParameterDescriptor(
             description=('deepest visual-servo camera->object depth [m]; the servo '
                          'stops shallower when the closing fingertips would reach '
@@ -609,10 +639,6 @@ class SkillsBase(Node):
         """Cache the latest head-camera color CameraInfo."""
         self._latest_caminfo = msg
 
-    def _on_arm_detections(self, arm, msg: DetectionBundle):
-        """Cache the latest hand-camera YOLO DetectionBundle for `arm`."""
-        self._latest_arm_detections[arm] = msg
-
     def latest_image(self):
         """Return the latest head-camera color frame (CompressedImage), or None."""
         return self._latest_image
@@ -621,9 +647,23 @@ class SkillsBase(Node):
         """Return the latest head-camera color CameraInfo, or None."""
         return self._latest_caminfo
 
-    def latest_arm_detections(self, arm):
-        """Return the latest hand-camera YOLO DetectionBundle for `arm`, or None."""
-        return self._latest_arm_detections.get(arm)
+    def hand_frame(self, arm, after=None, stamp=None):
+        """
+        Return `arm`'s hand-camera HandFrame (color, aligned depth, intrinsics), or None.
+
+        With `stamp` ((sec, nanosec)), the frame captured then; otherwise the
+        newest one stamped strictly after `after`. Its depth is the one stamped
+        nearest the color frame, within hand_camera.HAND_PAIR_MAX_SKEW_SEC; a
+        frame without one is not returned (warned, throttled).
+        """
+        cam = self._hand_cams.get(arm)
+        if cam is None:
+            return None
+        frame, why = cam.frame(after=after, stamp=stamp)
+        if why is not None:
+            self.get_logger().warn(f'{arm} hand camera: {why}',
+                                   throttle_duration_sec=2.0)
+        return frame
 
     def publish_tf(self, transform):
         """
@@ -980,110 +1020,6 @@ class SkillsBase(Node):
     def scene_to_cloud(self, target_frame='pelvis'):
         """Back-project the whole latest head depth frame into an (N, 3) scene cloud, or None."""
         return self._depth_to_cloud(None, target_frame)
-
-    @staticmethod
-    def bundle_camera_frame(bundle):
-        """Return the optical frame of `bundle`'s depth (camera_info's as fallback), or None."""
-        if bundle is None:
-            return None
-        return (bundle.depth_image.header.frame_id
-                or bundle.camera_info.header.frame_id or None)
-
-    def bundle_detection_point(self, bundle, det, min_depth=DEPTH_MIN_M):
-        """
-        Back-project detection `det` of `bundle` to one (x, y, z) point, or None.
-
-        The point is in the bundle camera's own optical frame
-        (bundle_camera_frame). It uses only what the bundle carries
-        (yolo_server attaches each camera's aligned depth and intrinsics), so
-        it works for any camera the detector runs on; that is what the
-        hand-camera visual servo relies on. The depth must be aligned to the
-        color grid the boxes were measured in.
-
-        Takes the median over the CENTRAL QUARTER of the box, as the grasp
-        skill's _box_point_pelvis does: box edges pick up background depth,
-        which on a small part is the support surface and would bias the range.
-
-        `min_depth` [m] replaces DEPTH_MIN_M, which suits the head camera and
-        would clip a hand camera that is deliberately closer to its target.
-        """
-        if bundle is None or det is None:
-            return None
-        depth, info = self._bundle_depth(bundle, 'bundle_detection_point')
-        if depth is None:
-            return None
-        h, w = depth.shape
-        cx_box = (det.bbox_min.x + det.bbox_max.x) / 2.0
-        cy_box = (det.bbox_min.y + det.bbox_max.y) / 2.0
-        half_w = max(1.0, abs(det.bbox_max.x - det.bbox_min.x) * 0.25)
-        half_h = max(1.0, abs(det.bbox_max.y - det.bbox_min.y) * 0.25)
-        u0, u1 = max(0, int(round(cx_box - half_w))), min(w, int(round(cx_box + half_w)))
-        v0, v1 = max(0, int(round(cy_box - half_h))), min(h, int(round(cy_box + half_h)))
-        if u1 <= u0 or v1 <= v0:
-            return None
-        mask = np.zeros((h, w), dtype=bool)
-        mask[v0:v1, u0:u1] = True
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        pts = deproject_mask(mask, depth, fx, fy, cx, cy, min_depth, DEPTH_MAX_M)
-        if pts is None or len(pts) == 0:
-            return None
-        return np.median(pts, axis=0)
-
-    def _bundle_depth(self, bundle, caller):
-        """
-        Return (depth [m] HxW, camera_info) of DetectionBundle `bundle`.
-
-        Returns (None, None), with a warning naming `caller`, when the bundle
-        carries no depth, it does not decode, or it is not on the color grid.
-        """
-        depth_msg, info = bundle.depth_image, bundle.camera_info
-        if not depth_msg.data or not info.width or not info.height:
-            self.get_logger().warn(
-                f'{caller}: bundle carries no depth/caminfo — is yolo_server new '
-                'enough to attach them?')
-            return None, None
-        try:
-            depth = decode_compressed_depth_image(depth_msg).astype(np.float32) / 1000.0
-        except (ValueError, TypeError) as e:
-            self.get_logger().warn(f'{caller}: depth decode failed: {e}')
-            return None, None
-        if (int(info.height), int(info.width)) != depth.shape:
-            self.get_logger().warn(
-                f'{caller}: depth {depth.shape[0]}x{depth.shape[1]} != caminfo '
-                f'{info.height}x{info.width} — depth is not aligned to the color '
-                'grid the boxes were measured in')
-            return None, None
-        return depth, info
-
-    def bundle_mask_point(self, bundle, mask_msg, min_depth=DEPTH_MIN_M,
-                          support_m=0.01):
-        """
-        Return one on-object (x, y, z) point of a mono8 mask on `bundle`'s color grid, or None.
-
-        Back-projects the mask with the bundle's aligned depth (bundle camera
-        optical frame) and takes the masked point nearest the mask's 3-D
-        centroid, median-averaged with its neighbours within `support_m` [m].
-        Unlike the centroid, that point lies on the part even when the part is
-        bent or hollow.
-        """
-        if bundle is None or mask_msg is None:
-            return None
-        depth, info = self._bundle_depth(bundle, 'bundle_mask_point')
-        if depth is None:
-            return None
-        mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
-                .reshape(mask_msg.height, mask_msg.width) > 127)
-        if mask.shape != depth.shape:
-            self.get_logger().warn(
-                f'bundle_mask_point: mask {mask.shape} != depth {depth.shape}')
-            return None
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        pts = deproject_mask(mask, depth, fx, fy, cx, cy, min_depth, DEPTH_MAX_M)
-        if pts is None or len(pts) == 0:
-            return None
-        nearest = pts[np.argmin(np.linalg.norm(pts - pts.mean(axis=0), axis=1))]
-        near = pts[np.linalg.norm(pts - nearest, axis=1) <= support_m]
-        return np.median(near, axis=0)
 
     def plan_grasp(self, cloud, frame, gripper_name, scene_cloud=None, arm=''):
         """

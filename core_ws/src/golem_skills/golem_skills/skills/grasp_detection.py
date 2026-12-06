@@ -9,9 +9,6 @@ depth, are the object cloud. The same path runs in the sim and on the robot.
 
 import numpy as np
 
-from geometry_msgs.msg import Point
-from custom_ros_messages.msg import Detection
-
 from ..base import GEMINI_TIMEOUT_SEC
 from ..grasp_synthesis.common import pose_at
 from ..perception_utils import gemini_boxes
@@ -147,12 +144,3 @@ class GraspDetection:
         if obj_cloud is None:
             return None, None, f'{obj!r} mask produced no usable cloud'
         return obj_cloud, self.scene_to_cloud(target_frame='pelvis'), None
-
-
-def box_detection(obj, box):
-    """Wrap a pixel-xyxy `box` as a custom_ros_messages Detection of class `obj`."""
-    det = Detection()
-    det.cls = obj
-    det.bbox_min = Point(x=float(box[0]), y=float(box[1]), z=0.0)
-    det.bbox_max = Point(x=float(box[2]), y=float(box[3]), z=0.0)
-    return det

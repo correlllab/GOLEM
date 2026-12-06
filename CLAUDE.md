@@ -591,7 +591,14 @@ on `/joint_states`), starts from its `home` posture, and plans for
 broadcasts both on `/tf_static`, the grasp frame from `golem_upper_ik`'s
 profile; their offsets are from the URDF, unmeasured). The G1 refuses `graspgenx*` (GraspGenX has no Dex3-1 model) and
 `visual_servo` (no hand cameras) before the arm moves, so it runs
-`heuristic`, `antipodal`, `centroid` and `top_down`. Its execution was run
+`heuristic`, `antipodal`, `centroid` and `top_down`. The H1-2's `visual_servo`
+reads each hand camera's colour, aligned depth (paired by stamp) and intrinsics
+from its own `/realsense/<arm>_hand/` topics; the node's `servo_box_source`
+parameter picks what boxes the target there (`gemini`, the default, through
+`gemini_query`; `detections`, any detector's `DetectionBundle` per hand camera,
+`servo_detection_topic_<arm>`, yolo_server's by default), and `servo_box_only`
+(default false) lifts the box without SAM (`skills/grasp_servo.py`,
+`box_sources.py`). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
 `pick_place`.

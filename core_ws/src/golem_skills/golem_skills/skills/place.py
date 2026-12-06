@@ -10,10 +10,11 @@ cancelling pelvis sway since the detection -> open the hand.
 The carry is the grasp's approach (GraspSkill._approach_pregrasp): a straight
 take-off up the pelvis's +Z to APPROACH_CLEARANCE_M above the higher of the
 hand and the pre-release pose, then a straight transit to the pre-release
-pose, both in short unplanned goals, world-anchored. Near the table the
-planner refuses goals a few centimetres above the blocks (the OctoMap and the
-head cloud are padded, and it does not model the held object), so it is used
-only when the straight carry stops short, from wherever the hand stopped.
+pose, both in short unplanned goals, world-anchored; one that stops short gives
+the pose up for the next, from wherever the hand stopped. The planner is not
+used near the table: it refuses goals a few centimetres above the blocks (the
+OctoMap and the head cloud are padded, it does not model the held object), and
+a planned goal it cannot solve halts the arms for the whole goal.
 
 With the goal's `height` 0 (the default) the object is set down: the release
 pose puts the held object's bottom (GraspOutcome.bottom_in_hand) SET_DOWN_GAP_M
@@ -176,11 +177,6 @@ VERIFY_MIN_RISE_M = 0.02
 PLACE_HEIGHT_STEP = 0.05
 # heights tried with a goal's height > 0, from it upward
 PLACE_HEIGHT_TRIES = 3
-# s of robot time one move to a release pose may take, planning included (a
-# planned carry across the workspace, as a posture move)
-PLACE_MOVE_SEC = 60.0
-# arm goals of the planned carry (when the straight one stops short): one
-PLACE_CARRY_ITER = 1
 # m: the release pose's world-frame tolerance, met by drift fixes after the carry,
 # so the object lands on a 5 cm block's top; the arm holds about 1 mm. Unmeasured
 # in the sim and on the real H1-2.
@@ -841,7 +837,7 @@ class PlaceSkill:
         `pre`, `release`: (pose in the live pelvis frame, the same in
         self.world_frame or None) of the pre-release and release poses. The
         carry to `pre` is straight and unplanned (_approach_pregrasp: take-off,
-        then transit), and planned only when that stops short; the descent is
+        then transit), a carry that stops short gives the pose up; the descent is
         straight and unplanned, re-resolved into the live pelvis frame per
         step; the drift fixes after it are unplanned and bounded
         (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A descent
@@ -850,18 +846,9 @@ class PlaceSkill:
         pre_p, pre_w = pre
         pose_p, pose_w = release
         if not self._approach_pregrasp(frame, pre_p, run, gh, pregrasp_w=pre_w):
-            if gh.is_cancel_requested or run.remaining() <= 0.0 or self.arm_halt_reason():
-                return False
             self.get_logger().warn(
-                f'place: the straight carry ({label}) stopped short; planning the rest')
-            if not self.servo_frame_to_world(
-                    frame, pre_w, pre_p, outer_gh=gh,
-                    duration_sec=min(PLACE_MOVE_SEC, run.remaining()),
-                    max_iter=PLACE_CARRY_ITER, lin_tol=APPROACH_LIN_TOL,
-                    ang_tol=APPROACH_ANG_TOL, do_plan=True,
-                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                    label=f'planned carry above the release pose ({label})'):
-                return False
+                f'place: the straight carry ({label}) stopped short; trying the next pose')
+            return False
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
                 DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,

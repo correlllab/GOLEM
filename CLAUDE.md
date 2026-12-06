@@ -603,7 +603,7 @@ for the target, the H1-2's grasp looks with a hand camera (`skills/hand_look.py`
 the requested arm, or both without one, goes to its look posture (the profile's
 `look_postures`, a planned move, the other arm at `prep`), and the same pipeline
 (the box source's boxes, SAM, the aligned depth at the frame's stamp) runs on the
-hand image; place looks with the free hand. The result names the camera that
+hand image; place looks with the free hand, and refuses a target cut by that image's edge. The result names the camera that
 found the target. The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
@@ -618,7 +618,8 @@ planned only from where that stops short), a straight unplanned world-anchored d
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 1 cm above the target's top face,
-its centre over the face's centre, in the orientation of the grasp; without that
+its centre over the face's centre, in the orientation of the grasp, then turned up to
+45 deg about the vertical (the object level in each); without that
 bottom, or in the other orientations (top-down, then the hand's current one), the
 finger contact point goes 10 cm above the face and the object drops. With
 `height` > 0 the contact point goes `height` above the face, then 5 cm higher twice.

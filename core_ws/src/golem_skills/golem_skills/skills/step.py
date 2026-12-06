@@ -111,6 +111,10 @@ STEP_PARAMS = {
     'step_stall_lin': (0.01, 'm: the least gain on the translation error that counts as '
                              'progress'),
     'step_stall_ang': (0.02, 'rad: the least gain on the yaw error that counts as progress'),
+    'step_filter_sec': (0.6, 's of robot time of odometry averaged for the stop decision: '
+                             'the pelvis sways several cm and rad with each step'),
+    'step_max_corrections': (2, 'correction passes after the first settle when the residual is '
+                                'outside tolerance'),
     'step_zero_sec': (0.5, 's of robot time of zero commands after the motion'),
     'step_still_sec': (1.0, 's of robot time the base must stay still before the residual '
                             'is measured'),
@@ -148,6 +152,8 @@ class StepConfig:
     stall_sec: float
     stall_lin: float
     stall_ang: float
+    filter_sec: float
+    max_corrections: int
     zero_sec: float
     still_sec: float
     still_lin: float
@@ -235,7 +241,15 @@ def velocity_command(err, cfg):
     return cmd
 
 
-def settle_action(residual_ok, corrections_used, max_corrections=1):
+def mean_pose(samples):
+    """Return the mean (x, y, yaw) of `samples` ((t, x, y, yaw) each), yaw on the circle."""
+    xs = [p[1] for p in samples]
+    ys = [p[2] for p in samples]
+    yaw = math.atan2(sum(math.sin(p[3]) for p in samples), sum(math.cos(p[3]) for p in samples))
+    return (sum(xs) / len(xs), sum(ys) / len(ys), yaw)
+
+
+def settle_action(residual_ok, corrections_used, max_corrections):
     """Return 'done', 'correct' or 'give_up' from a settle's residual check."""
     if residual_ok:
         return 'done'
@@ -526,10 +540,16 @@ class StepSkill:
         """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
         t0 = self.robot_now()
+        # (t, x, y, yaw) of the last cfg.filter_sec: the pelvis sways with every step
+        samples = deque()
         self.get_logger().info(f'step: {phase} from error {_fmt(self._step_err(cfg))}')
         while True:
             self._step_check(run, cfg)
-            err = self._step_err(cfg)
+            now = self.robot_now()
+            samples.append((now, *self._step_odom(cfg)))
+            while samples[0][0] < now - cfg.filter_sec:
+                samples.popleft()
+            err = base_error(mean_pose(samples), self._step_target)
             if within_tolerance(err, cfg):
                 self.get_logger().info(f'step: {phase} in tolerance after '
                                        f'{self.robot_now() - t0:.1f} s: {_fmt(err)}')
@@ -655,12 +675,13 @@ class StepSkill:
             while True:
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
-                action = settle_action(within_tolerance(residual, cfg), corrections)
+                action = settle_action(within_tolerance(residual, cfg), corrections,
+                                       cfg.max_corrections)
                 if action == 'done':
                     return self._step_finish(run, R.REACHED, 'reached: residual '
                                              + _fmt(residual))
                 if action == 'give_up':
-                    raise _StepEnd(R.STALLED, 'settled outside tolerance after a correction: '
+                    raise _StepEnd(R.STALLED, 'settled outside tolerance after the corrections: '
                                               'residual ' + _fmt(residual))
                 corrections += 1
                 phase = 'correct'

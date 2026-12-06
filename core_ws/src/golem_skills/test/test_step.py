@@ -72,11 +72,11 @@ def test_an_axis_inside_its_tolerance_is_not_amplified():
     assert cmd[1] == 0.0 and cmd[2] > 0.0
 
 
-def test_settle_corrects_once_then_gives_up():
-    """One correction pass after a residual outside tolerance, then the goal fails."""
-    assert settle_action(True, 0) == 'done'
-    assert settle_action(False, 0) == 'correct'
-    assert settle_action(False, 1) == 'give_up'
+def test_settle_corrects_up_to_its_limit_then_gives_up():
+    """Corrections up to the limit after a residual outside tolerance, then the goal fails."""
+    assert settle_action(True, 0, 1) == 'done'
+    assert settle_action(False, 0, 1) == 'correct'
+    assert settle_action(False, 1, 1) == 'give_up'
 
 
 def test_still_needs_the_whole_window():

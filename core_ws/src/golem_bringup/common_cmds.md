@@ -200,6 +200,30 @@ REFUSED (6), and `moved_dx`, `moved_dy`, `moved_dyaw` are what the base moved.
 
 ---
 
+## Locate (`/skill/locate`)
+
+Find a named object and remember where it is, without moving toward it: arms to
+`prep`, the head camera, then a hand camera aimed where the skills' object memory last
+saw it, then the fixed hand-camera look postures. The memory feeds the next grasp or
+place of that object an aimed look when the head camera cannot see it. At a table the
+head camera sees the whole top only from about 0.5 m back, so locate from there, then
+step in:
+
+```bash
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep "{dx: -0.4}"
+ros2 action send_goal /skill/locate custom_ros_messages/action/SkillLocate \
+  "{target_object: 'red block'}" --feedback                 # repeat per object
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep "{dx: 0.6}"
+ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
+  "{target_object: 'red block', arm: 'left', top_down: true}" --feedback
+```
+
+The result has `position` (pelvis frame), `anchored` (`camera_init`) and `camera`
+(`head`, `left_hand` or `right_hand`). The memory lives in the skills node: restarting
+it empties it.
+
+---
+
 ## Frontier exploration (`/skill/frontier_explore`)
 
 Autonomous frontier-based exploration over the slam_toolbox `/map`. Needs nav2 +

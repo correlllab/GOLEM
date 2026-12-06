@@ -206,7 +206,7 @@ def stance_ok(stance, band):
     return not any(stance_error(stance, band).values())
 
 
-def stance_action(stance, band):
+def stance_action(stance, band, skip=()):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
 
     One axis per goal, judged by ground truth: a yaw error over BIG_YAW (or any yaw error
@@ -214,9 +214,10 @@ def stance_action(stance, band):
     the table; then the edge distance (from more than APPROACH_FROM beyond the band, aim
     APPROACH_OVERSHOOT past its near limit, which /skill/step shortens to its clearance;
     otherwise to the band's middle);
-    then y, toward the band's centre, rotated into the base frame.
+    then y, toward the band's centre, rotated into the base frame. Axes in `skip` (the
+    skill had no room for them) count as inside.
     """
-    err = stance_error(stance, band)
+    err = {k: (0.0 if k in skip else v) for k, v in stance_error(stance, band).items()}
     if not any(err.values()):
         return "ok", (0.0, 0.0, 0.0)
     exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
@@ -616,6 +617,12 @@ class Harness:
                 best, arm = d, a
         return arm
 
+    @staticmethod
+    def _gap_at(span, t, held, target):
+        """Return the held block's bottom minus the target's top (m) at the sample nearest sim time t."""
+        at = min(span, key=lambda x: abs(x[0] - t))[2]
+        return float(at[held][2, 3] - at[target][2, 3] - BLOCK_SIDE)
+
     def gripper_open_time(self, arm, t0, t1):
         """Return the sim time in [t0, t1] the gripper opened RELEASE_OPEN_MM past its narrowest, or None."""
         lo = None
@@ -693,8 +700,11 @@ class Harness:
                 # before the gripper opened. A place that never opened and dropped nothing is not.
                 carried = bool(span) and held in span[0][2] and span[0][2][held][2, 3] > REST_Z + LIFT_Z
                 rec["carried_at_start"] = carried
-                rec["dropped_before"] = bool(carried and t_fall is not None
-                                             and (t_open is None or t_fall < t_open - 0.1))
+                # The arm lowering the block is not a fall: with the gripper opening, the block
+                # was dropped before only if it was already below the target's top then.
+                rec["dropped_before"] = bool(carried and (
+                    (t_open is None and t_fall is not None)
+                    or (t_open is not None and target and span and self._gap_at(span, t_open, held, target) < -DROP_Z)))
                 tr, source = (t_open, "gripper") if t_open is not None else (t_fall, "fall")
                 if tr is not None and target and span:
                     at = min(span, key=lambda x: abs(x[0] - tr))[2]
@@ -778,17 +788,22 @@ class Harness:
                   f"{s['stance_after']['y']:+.3f} yaw {s['stance_after']['yaw']:+.3f}", flush=True)
             return s
 
+        skip = set()  # axes /skill/step had no room for ("no room": forward toward the table)
         while len(rec["steps"]) < MAX_STANCE_STEPS:
             if not self.backed_off:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
             else:
-                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band)
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip)
                 if kind == "ok":
                     break
                 s = send(kind, dx, dy, dyaw)
                 if STEP_BACK_FIRST in (s["message"] or ""):
                     self.backed_off = False
+            if s.get("outcome") == "REFUSED" and s["message"].startswith("no room") and s["kind"] in ("edge", "y"):
+                # the skill keeps its clearance from the table: go on with the other axes
+                skip.add("edge_distance" if s["kind"] == "edge" else "y")
+                continue
             if s.get("outcome") is None or (s["outcome"] == "REFUSED" and "odometry" not in s["message"]):
                 rec["message"] = f"step {s.get('outcome') or 'failed'}: {s['message']}"
                 break

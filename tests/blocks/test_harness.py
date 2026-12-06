@@ -69,6 +69,12 @@ class TestStance(unittest.TestCase):
         self.assertAlmostEqual(dyaw, 0.4)
         self.assertEqual((dx, dy), (0.0, 0.0))
 
+    def test_skip_axis(self):
+        """An axis the skill had no room for counts as inside: the next correction is another axis."""
+        st = H.stance_of(pelvis(-0.07, 0.10, 0.0))  # edge 0.27, y off by 0.10
+        self.assertEqual(H.stance_action(st, BAND)[0], "edge")
+        self.assertEqual(H.stance_action(st, BAND, {"edge_distance"})[0], "y")
+
     def test_small_yaw_last(self):
         """A small yaw error outside the tolerance waits for the translations, then is turned out."""
         self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), BAND)[0], "edge")

@@ -65,7 +65,8 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_RAD, OPEN_GRIP_MIN_MM, SERVO_ANG_TOL,
                     SERVO_DURATION_SEC, SERVO_LIN_TOL, SERVO_MAX_ITER, grip_failure)
 from .grasp_markers import approach_target_tf
-from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME
+from .grasp import EXTENT_PERCENTILE
+from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
 # m: the gap left between the held object's bottom and the target's top face at
@@ -120,6 +121,25 @@ RELEASE_MAX_SHIFT_M = 0.03
 # the frames a release pose is for: the arm's pinch-point frame, or its
 # GraspGenX-convention frame (robots.RobotProfile.pinch_frames, grasp_frames)
 PINCH, GRASP = 'pinch', 'grasp'
+
+
+def top_face_centre(cloud):
+    """
+    Return (x, y, z_top) of `cloud`'s top face, its x and y the band's extent midpoint.
+
+    As pick_place._top_face_point, whose z_top and band it uses, but x and y
+    are the midpoint of the band's robust extents (EXTENT_PERCENTILE cut at
+    each end) instead of its mean: the band takes in the top strip of a box's
+    camera-facing side, which pulls the mean toward the camera, while the
+    strip lies within the top face's extents.
+    """
+    x, y, z_top = _top_face_point(cloud)
+    top = cloud[cloud[:, 2] > z_top - TOP_FACE_BAND]
+    if len(top) == 0:
+        return np.array([x, y, z_top])
+    lo = np.percentile(top[:, :2], EXTENT_PERCENTILE, axis=0)
+    hi = np.percentile(top[:, :2], 100.0 - EXTENT_PERCENTILE, axis=0)
+    return np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), z_top])
 
 
 def release_pose(target, quat, point_in_hand):
@@ -269,7 +289,7 @@ class PlaceSkill:
         if err:
             return run.abort(f'place target: {err}')
         # (x, y, z_top), pelvis frame
-        top_p = _top_face_point(cloud)
+        top_p = top_face_centre(cloud)
         top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
         self.publish_tf(approach_target_tf(
             self.world_frame if top_w is not None else 'pelvis',

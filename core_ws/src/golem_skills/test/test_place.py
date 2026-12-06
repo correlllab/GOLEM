@@ -14,12 +14,12 @@ from golem_skills.base import SKILL_ACTIONS
 from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import EMPTY_GRIP_MAX_MM, OPEN_GRIP_MIN_MM, SERVO_MAX_ITER
-from golem_skills.skills.pick_place import PLACE_HEIGHT
+from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, RELEASE_LIN_TOL, RETREAT_HEIGHT_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, holding_arm, reach_hint,
-                                       release_candidates, release_pose)
+                                       release_candidates, release_pose, top_face_centre)
 
 TOP = (0.50, -0.20, -0.10)
 HAND_QUAT = (0.1359, 0.2319, 0.0340, 0.9626)
@@ -301,3 +301,25 @@ def test_a_halted_arm_does_not_retreat():
     node = _RetreatNode(halt='heartbeat lost')
     assert 'halted' in _retreat(node)
     assert node.moves == []
+
+
+def _cube_seen_from_the_camera(centre, edge=0.05, step=0.002, seen_front=0.6):
+    """Return a cube's top face and the top `seen_front` of its camera-facing (-x) side."""
+    h = edge / 2
+    span = np.arange(-h, h + 1e-9, step)
+    gx, gy = np.meshgrid(span, span)
+    top = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, h)], axis=1)
+    gy, gz = np.meshgrid(span, np.arange(h - seen_front * edge, h, step))
+    front = np.stack([np.full(gy.size, -h), gy.ravel(), gz.ravel()], axis=1)
+    return np.concatenate([top, front]) + centre
+
+
+def test_the_top_face_centre_is_not_pulled_toward_the_camera():
+    """The band's mean leans toward the camera by millimetres; the extent midpoint does not."""
+    centre = np.array([0.45, -0.15, -0.075])
+    cloud = _cube_seen_from_the_camera(centre)
+    biased = _top_face_point(cloud)
+    assert centre[0] - biased[0] > 0.003
+    fixed = top_face_centre(cloud)
+    np.testing.assert_allclose(fixed[:2], centre[:2], atol=0.001)
+    assert fixed[2] == biased[2]

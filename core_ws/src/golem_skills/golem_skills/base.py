@@ -71,6 +71,7 @@ from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
 from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
+from .balance_guard import LEG_STATE_MAX_AGE_SEC, leg_limit_reason, load_leg_limits
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -473,6 +474,8 @@ class SkillsBase(Node):
         self._last_beat = None
         self._safety_latched = False
         self._arm_halt_reason = None
+        # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
+        self._leg_limits = load_leg_limits(self.robot.name)
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
@@ -1203,6 +1206,36 @@ class SkillsBase(Node):
             return f'safety heartbeat silent for {silent:.1f} s'
         return self._arm_halt_reason
 
+    def balance_halt_reason(self):
+        """
+        Return why the legs are too close to a limit for the arms to keep moving, or None.
+
+        SAFETY: a move in flight is canceled while this returns a reason
+        (_arm_move_halt_reason), so a reach that leans the robot toward a leg
+        joint's estop limit stops before golem_safety latches. It does not
+        latch: the skill's own moves back toward its posture still run.
+        Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
+        """
+        if not self._leg_limits:
+            return None
+        now = self.robot_now()
+        with self._joints_lock:
+            positions = {name: v[0] for name, v in self._joints.items()
+                         if name in self._leg_limits
+                         and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
+        return leg_limit_reason(positions, self._leg_limits)
+
+    def _arm_move_halt_reason(self):
+        """Return why the arm move in flight must stop: an arm halt, or the balance guard."""
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return halt
+        balance = self.balance_halt_reason()
+        if balance is not None:
+            self.get_logger().error(f'arm move canceled: {balance}',
+                                    throttle_duration_sec=1.0)
+        return balance
+
     def _note_arm_move_status(self, response, what):
         """
         Latch an arm halt for the rest of the goal after a failed arm move `what`.
@@ -1306,7 +1339,7 @@ class SkillsBase(Node):
         response = self._send_action(
             self.grasp_target_cli, goal, feedback_cb=_log_feedback,
             result_timeout=float(duration_sec) + 10.0, outer_gh=outer_gh,
-            stop_event=stable_event, halt_check=self.arm_halt_reason)
+            stop_event=stable_event, halt_check=self._arm_move_halt_reason)
         self._note_arm_move_status(response, f'arm move {tag!r}')
         stable_stopped = stable_event is not None and stable_event.is_set()
         succeeded = (response is not None

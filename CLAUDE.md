@@ -614,18 +614,22 @@ acceptance; the result adds an `outcome` and the `moved_*` the base did) walks t
 base a short way, a side-step, a step back or a small turn, so grasp and place
 stay atomic. The target is anchored in `odom` (`level_odom`'s `odom ->
 base_footprint`), the arms go to `prep` first, and the skill drives `/cmd_vel`
-itself at 20 Hz, proportional on the live error, scaled up near the target so
-the leg policy's processed command stays above its walk threshold (the H1-2
-ALMI's numbers are parameters), then publishes zeros, waits for the base to be
-still and allows one correction (tolerance 3 cm, 0.05 rad). It drives `/cmd_vel`
-only while Nav2 is idle: it waits for 1.2 s with no other publisher and aborts
-`BLOCKED` on one during the move. It also stops on a false or silent heartbeat,
-odometry older than 0.3 s, a stall (3 s without progress), a cancel or its
-deadline, and publishes zero on every exit. A forward step is refused
-(`REFUSED`) when it would bring the pelvis within `step_forward_clearance` of a
-support edge the head camera sees, or beyond 0.10 m without one. Moves over
+itself at 20 Hz on the odometry averaged over 0.6 s (the pelvis sways with every
+step), scaled up to the smallest command the leg policy walks on per direction
+(`step_min_cmd`, measured on ALMI), re-arming a gait that fades. It then
+publishes zeros, waits for the base to be still, and corrects up to four times,
+at once if the base drifts (ALMI keeps stepping after a zero command). Tolerance
+4 cm and 0.08 rad: in the RoboCasa Blocks task about four moves in five end
+`REACHED`, a 0.2 m side-step in 7-20 s. It drives `/cmd_vel` only while Nav2 is
+idle: it waits for 1.2 s with no other publisher and aborts `BLOCKED` on one
+during the move. It also stops on a false or silent heartbeat, odometry older
+than 0.3 s, a stall (4 s without progress), a cancel or its deadline, and
+publishes zero on every exit. A forward step is refused (`REFUSED`) when the
+head camera sees a support nearer than 0.5 m ahead (it sees a table top no
+nearer than 0.45 m, so the edge may be closer), when it would bring the pelvis
+within 0.15 m of a farther edge, or beyond 0.10 m with none in view. Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
-not up). Not yet run in the sim.
+not up). Not run on the real robot.
 
 Every arm move is one goal on `/grasp_frame_target` (`GraspFrameTarget`, the
 interface `golem_upper_ik` and `lmg_deploy` both serve), and a relative move

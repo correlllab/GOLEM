@@ -189,7 +189,9 @@ ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
   "{dyaw: 0.2}" --feedback                                  # turn 0.2 rad left
 ```
 
-The result's `outcome` is REACHED (0), BLOCKED, STALLED, TIMEOUT, CANCELED, HALTED or
+In the RoboCasa Blocks task a 0.2 m side-step takes 7-20 s of sim time and ends within
+4 cm / 0.08 rad about four times in five; at the spawn every forward step is refused (the
+table is inside the head camera's blind range). The result's `outcome` is REACHED (0), BLOCKED, STALLED, TIMEOUT, CANCELED, HALTED or
 REFUSED (6), and `moved_dx`, `moved_dy`, `moved_dyaw` are what the base moved.
 
 ---

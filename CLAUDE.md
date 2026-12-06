@@ -611,7 +611,8 @@ Every pre-release and release pose is solved on `golem_upper_ik`'s IK model firs
 and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
-The skill does not retreat after the release. With no `arm`, the hand is the one
+After the release the hand waits for the gripper to read open, climbs 10 cm straight
+up and goes to `prep`; a retreat that fails is named in the result, not a failure. With no `arm`, the hand is the one
 whose gripper holds something, else the hand of the node's last grasp, else the
 closest to the target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not
 on the G1 or under `golem_upper_ik`.

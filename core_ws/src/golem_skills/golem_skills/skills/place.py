@@ -1,5 +1,5 @@
 """
-Execute /skill/place: release the object a hand holds above a named place target.
+Execute /skill/place: set the object a hand holds down on a named place target.
 
 prep -> detect the place target (Gemini box, SAM mask) -> a planned carry to
 a pre-release pose PRE_RELEASE_CLEARANCE_M above the release pose -> a straight,
@@ -30,6 +30,13 @@ of is given up for the next; a descent that had started backs up to the
 pre-release pose first, so the hand is not left low over the target. With none
 reached the goal aborts saying where the target is (reach_hint).
 
+After the hand opens (_retreat): the skill waits for the gripper to be open,
+climbs the hand RETREAT_HEIGHT_M straight up (world +Z, unplanned) and moves
+the arms to 'prep' (planned), so the hand leaves the stack and the head
+camera's view. A retreat that fails, the timeout included, leaves the release
+a success and is named in the result's message; a gripper that did not read
+open is not climbed, since the climb would lift the object off the target.
+
 The hand that releases is the goal's `arm`, else the one hand whose gripper
 holds something, else the hand of the node's last grasp, else the hand closest
 to the target (holding_arm).
@@ -55,8 +62,8 @@ from ..grasp_synthesis.top_down import top_down_pose
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
-                    LINEAR_APPROACH_SEG_RAD, SERVO_ANG_TOL, SERVO_DURATION_SEC,
-                    SERVO_LIN_TOL, SERVO_MAX_ITER, grip_failure)
+                    LINEAR_APPROACH_SEG_RAD, OPEN_GRIP_MIN_MM, SERVO_ANG_TOL,
+                    SERVO_DURATION_SEC, SERVO_LIN_TOL, SERVO_MAX_ITER, grip_failure)
 from .grasp_markers import approach_target_tf
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME
 
@@ -87,6 +94,12 @@ DESCENT_STEP_SEC = 6.0
 REACH_NEAR_X = 0.20
 REACH_FAR_X = 0.55
 REACH_ACROSS_M = 0.10
+# m the hand climbs straight up after the release, clear of a 5 cm block's top
+# with the open fingers before the planned move to 'prep' sweeps sideways
+RETREAT_HEIGHT_M = 0.10
+# s of robot time to wait for the Magpie's state to read open after the open
+# command's own settle; the climb waits for it
+RELEASE_OPEN_WAIT_SEC = 2.0
 # m: each further try releases this much higher above the target's top face
 PLACE_HEIGHT_STEP = 0.05
 # heights tried with a goal's height > 0, from it upward
@@ -274,30 +287,73 @@ class PlaceSkill:
 
         if not run.phase('place', 0.4):
             return run.result
-        label, err = self._carry_to_release(run, gh, arm, place, top_p, top_w, height,
-                                            outcome if outcome is not None
-                                            and outcome.arm == arm else None)
+        mine = outcome if outcome is not None and outcome.arm == arm else None
+        frame, label, err = self._carry_to_release(
+            run, gh, arm, place, top_p, top_w, height, mine)
         if err:
             return run.abort(err)
 
         if not run.phase('release', 0.9):
             return run.result
+        opened_at = self.robot_now()
         if not self.open_gripper(arm):
-            return run.abort('gripper open failed')
+            # the hand still holds the object low over the target: lift it clear
+            err = self._retreat(run, gh, arm, frame, None)
+            return run.abort('gripper open failed' + (f'; retreat: {err}' if err else ''))
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
-        return run.succeed(f'released the {arm} hand on {place!r} ({label})')
+        # published directly: run.phase would end the goal at the deadline, and the
+        # object is already released
+        run.feedback.phase, run.feedback.progress = 'retreat', 0.95
+        gh.publish_feedback(run.feedback)
+        err = self._retreat(run, gh, arm, frame, opened_at)
+        return run.succeed(f'released the {arm} hand on {place!r} ({label}); '
+                           + (f'retreat failed: {err}' if err else 'retreated to prep'))
+
+    def _retreat(self, run, gh, arm, frame, opened_at):
+        """
+        Climb `frame` RETREAT_HEIGHT_M up, then the arms to 'prep'; return why not, or None.
+
+        `opened_at`: robot time the gripper was told to open, or None when it
+        did not open (the climb then lifts what it holds). With a Magpie the
+        climb waits until its state reads at least OPEN_GRIP_MIN_MM after
+        `opened_at`, and is not made when it does not. Skipped while the arms
+        are halted.
+        """
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return f'arm halted: {halt}'
+        if opened_at is not None and self.robot.hand == 'magpie':
+            width = self.gripper_aperture_since(arm, opened_at, RELEASE_OPEN_WAIT_SEC)
+            if width is None or width < OPEN_GRIP_MIN_MM:
+                return ('the gripper did not read open ('
+                        + ('no state' if width is None else f'{width:.1f} mm')
+                        + '); the hand stays at the release pose')
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is None:
+            return f'no pose of {frame}'
+        cur_w = self._transform_pose(cur, 'pelvis', self.world_frame)
+        if not self._straight_line_move(
+                frame, raised(cur, RETREAT_HEIGHT_M), run, gh, DESCENT_STEP_M,
+                LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
+                APPROACH_ANG_TOL, 'climb after the release',
+                target_w=raised(cur_w, RETREAT_HEIGHT_M) if cur_w is not None else None):
+            return f'the climb of {RETREAT_HEIGHT_M * 100:.0f}cm stopped short'
+        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+            return "the move to 'prep' failed"
+        return None
 
     def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome):
         """
-        Move `arm`'s hand to the first release pose it reaches; return (its label, None).
+        Move `arm`'s hand to the first release pose it reaches; return (frame, label, None).
 
-        (None, reason) when none is reached, on a cancel, the timeout or an arm
-        halt. `top_p`: the place point in the pelvis frame at detection;
-        `top_w`: the same in self.world_frame, or None without a world anchor;
-        `height`: m above it for the first try; `outcome`: the GraspOutcome of
-        this hand's last grasp, or None.
+        `frame` is the one moved there; (None, None, reason) when none is
+        reached, on a cancel, the timeout or an arm halt. `top_p`: the place
+        point in the pelvis frame at detection; `top_w`: the same in
+        self.world_frame, or None without a world anchor; `height`: the goal's
+        (0: set down); `outcome`: the GraspOutcome of this hand's last grasp,
+        or None.
         """
         frames = {PINCH: self.robot.pinch_frames[arm], GRASP: self.robot.grasp_frames[arm]}
         hand = self._frame_pose_in_pelvis(frames[PINCH])
@@ -325,22 +381,22 @@ class PlaceSkill:
                                    contact_in_grasp, bottom))
         for i in range(n):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, 'canceled or timed out during the place'
+                return None, None, 'canceled or timed out during the place'
             halt = self.arm_halt_reason()
             if halt is not None:
-                return None, f'arm halted during the place: {halt}'
+                return None, None, f'arm halted during the place: {halt}'
             # the world-anchored place point and grasp where the pelvis is now
             top_now = top_p
             if top_w is not None:
                 p = self._transform_pose(top_w, self.world_frame, 'pelvis')
                 if p is None:
-                    return None, f'{self.world_frame} -> pelvis TF lost before the place'
+                    return None, None, f'{self.world_frame} -> pelvis TF lost before the place'
                 top_now = np.array([p.position.x, p.position.y, p.position.z])
             grasp_quat = None
             if contact_in_grasp is not None:
                 g = self._transform_pose(outcome.pose, outcome.frame, 'pelvis')
                 if g is None:
-                    return None, f'{outcome.frame} -> pelvis TF lost before the place'
+                    return None, None, f'{outcome.frame} -> pelvis TF lost before the place'
                 grasp_quat = pose_quat(g)
             kind, pose_p, label = release_candidates(
                 top_now, height, hand_quat, grasp_quat, contact_in_grasp, bottom)[i]
@@ -367,15 +423,16 @@ class PlaceSkill:
                 f'place: the IK reaches the release pose ({label}); moving {frame} there')
             tried += 1
             if self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label):
-                return label, None
+                return frame, label, None
         halt = self.arm_halt_reason()
         if halt is not None:
-            return None, f'arm halted during the place: {halt}'
+            return None, None, f'arm halted during the place: {halt}'
         if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, 'canceled or timed out during the place'
-        return None, (f'no release pose above {place!r} is reachable for the {arm} hand '
-                      f'({skipped} the IK does not reach, {tried} the arm stopped short of); '
-                      + reach_hint(top_p, arm))
+            return None, None, 'canceled or timed out during the place'
+        return None, None, (
+            f'no release pose above {place!r} is reachable for the {arm} hand '
+            f'({skipped} the IK does not reach, {tried} the arm stopped short of); '
+            + reach_hint(top_p, arm))
 
     def _reach_release(self, run, gh, frame, pre, release, label):
         """

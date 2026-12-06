@@ -16,7 +16,8 @@ from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import EMPTY_GRIP_MAX_MM, OPEN_GRIP_MIN_MM, SERVO_MAX_ITER
 from golem_skills.skills.pick_place import PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
-                                       PlaceSkill, RELEASE_LIN_TOL, SET_DOWN_FALLBACK_M,
+                                       PlaceSkill, RELEASE_LIN_TOL, RETREAT_HEIGHT_M,
+                                       SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, holding_arm, reach_hint,
                                        release_candidates, release_pose)
 
@@ -226,3 +227,77 @@ def test_the_reach_hint_says_where_the_target_is_and_which_way(top, arm, words):
     """The hint gives the target's pelvis position and the likely direction out of reach."""
     hint = reach_hint(top, arm)
     assert f'({top[0]:.2f}, {top[1]:.2f}, {top[2]:.2f})' in hint and words in hint
+
+
+class _RetreatNode(_ArmNode):
+    """Stand in for the retreat: a Magpie whose state reads `width`, a hand pose, a posture."""
+
+    def __init__(self, width=106.0, posture=True, hand='magpie', **kwargs):
+        """`width`: the gripper's aperture after the open (mm) or None; `posture`: prep reached."""
+        super().__init__(**kwargs)
+        self.robot = SimpleNamespace(hand=hand, prep_posture={})
+        self.world_frame = 'camera_init'
+        self.width, self.posture = width, posture
+
+    def gripper_aperture_since(self, arm, since, wait_sec):
+        """Return the scripted aperture."""
+        return self.width
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand at the release height."""
+        return Pose(position=Point(z=RELEASE_Z), orientation=Quaternion(w=1.0))
+
+    def _transform_pose(self, pose, source, target):
+        """Treat the world frame as the pelvis frame."""
+        return pose
+
+    def goto_posture(self, name, posture, outer_gh=None):
+        """Record the posture move; return the scripted answer."""
+        self.moves.append(('posture', name))
+        return self.posture
+
+
+def _retreat(node, opened_at=1.0):
+    """Run _retreat on `node`; return its reason."""
+    return PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False), 'right',
+                               'right_graspgenx_frame', opened_at)
+
+
+def test_the_retreat_climbs_straight_up_then_goes_to_prep():
+    """An open gripper: a RETREAT_HEIGHT_M climb, then the planned move to prep."""
+    node = _RetreatNode()
+    assert _retreat(node) is None
+    climb, prep = node.moves
+    assert climb[0] == 'line'
+    assert climb[1] == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+    assert prep == ('posture', 'prep')
+
+
+@pytest.mark.parametrize('width', [None, 50.0])
+def test_a_gripper_that_does_not_read_open_is_not_climbed(width):
+    """A Magpie still around the object stays put: the climb would lift the object off."""
+    node = _RetreatNode(width=width)
+    assert 'did not read open' in _retreat(node)
+    assert node.moves == []
+
+
+def test_a_dex3_climbs_without_an_aperture():
+    """A Dex3-1 has no aperture to wait for."""
+    node = _RetreatNode(width=None, hand='dex3')
+    assert _retreat(node) is None
+
+
+def test_a_failed_climb_or_prep_is_reported():
+    """The climb stopping short skips prep; a failed prep is named."""
+    node = _RetreatNode(lines=[False])
+    assert 'stopped short' in _retreat(node)
+    assert [m[0] for m in node.moves] == ['line']
+    assert 'prep' in _retreat(_RetreatNode(posture=False))
+
+
+def test_a_halted_arm_does_not_retreat():
+    """With the arms halted nothing moves."""
+    node = _RetreatNode(halt='heartbeat lost')
+    assert 'halted' in _retreat(node)
+    assert node.moves == []

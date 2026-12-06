@@ -50,6 +50,12 @@ class TestStance(unittest.TestCase):
         _, (dx, _, _) = H.stance_action(H.stance_of(pelvis(-2.0, 0.0, 0.0)), BAND)
         self.assertEqual(dx, H.APPROACH_MAX)
 
+    def test_just_beyond_aims_middle(self):
+        """A robot just beyond the band steps to its middle, not past it."""
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(-0.06, 0.0, 0.0)), BAND)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.26 - 0.20)
+
     def test_too_close_backs_to_middle(self):
         """A robot too close steps back to the band's middle."""
         kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.10, 0.0, 0.0)), BAND)

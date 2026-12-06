@@ -115,6 +115,10 @@ BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table
 # to stop about 0.20 m from the mapped edge, inside the band
 APPROACH_OVERSHOOT = 0.2
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
+# m past the band's far limit beyond which a forward correction is an approach (aimed past
+# the band, for the skill to shorten); nearer, it aims at the band's middle, since a goal
+# the skill cuts to a few cm ends BLOCKED or REFUSED without moving
+APPROACH_FROM = 0.15
 BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translation
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
@@ -184,8 +188,9 @@ def stance_action(stance, band):
 
     One axis per goal, judged by ground truth: a yaw error over BIG_YAW (or any yaw error
     once the rest is inside) first, since a yawed robot's side-step runs at an angle to
-    the table; then the edge distance (forward: aim APPROACH_OVERSHOOT past the band's
-    near limit, which /skill/step shortens to its clearance; back: to the band's middle);
+    the table; then the edge distance (from more than APPROACH_FROM beyond the band, aim
+    APPROACH_OVERSHOOT past its near limit, which /skill/step shortens to its clearance;
+    otherwise to the band's middle);
     then y, toward the band's centre, rotated into the base frame.
     """
     err = stance_error(stance, band)
@@ -197,10 +202,10 @@ def stance_action(stance, band):
     c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
     if err["edge_distance"]:
         e = stance["edge_distance"]
-        if e > band["edge_max"]:
+        if e > band["edge_max"] + APPROACH_FROM:
             dX = min(e - band["edge_min"] + APPROACH_OVERSHOOT, APPROACH_MAX)  # world +x
         else:
-            dX = e - (band["edge_min"] + band["edge_max"]) / 2  # < 0: back
+            dX = e - (band["edge_min"] + band["edge_max"]) / 2  # to the middle, either way
         return "edge", (c * dX, -s * dX, 0.0)
     dY = band["y"] - stance["y"]
     return "y", (s * dY, c * dY, 0.0)
@@ -678,7 +683,9 @@ class Harness:
         per bringup (and again when a forward step answers that the map has not seen the
         edge) it first steps back BACKOFF_DX, so the navigation map sees the table's edge;
         then stance_action's corrections, one goal each, REACHED and BLOCKED alike, at
-        most MAX_STANCE_STEPS goals in all. A REFUSED step or one with no result ends it.
+        most MAX_STANCE_STEPS goals in all. A step with no result, or REFUSED for anything but
+        stale odometry, ends it; a HALTED step (or one refused on stale odometry) is retried
+        after 1 s of sim time. Reached means inside the band by ground truth at the end.
         """
         t0, w0 = self.latest()[0], time.time()
         before = stance_of(self.latest()[1])
@@ -707,12 +714,18 @@ class Harness:
                 s = send(kind, dx, dy, dyaw)
                 if STEP_BACK_FIRST in (s["message"] or ""):
                     self.backed_off = False
-            if s.get("outcome") in (None, "REFUSED"):
+            if s.get("outcome") is None or (s["outcome"] == "REFUSED" and "odometry" not in s["message"]):
                 rec["message"] = f"step {s.get('outcome') or 'failed'}: {s['message']}"
                 break
+            if s["outcome"] in ("HALTED", "REFUSED"):
+                # odometry briefly stale (the skill's 0.3 s limit): give it a second, then go on
+                rec["message"] = s["message"]
+                self.wait_sim(1.0)
         rec["after"] = stance_of(self.latest()[1])
         rec["reached"] = stance_ok(rec["after"], band)
-        if not rec["reached"] and not rec["message"]:
+        if rec["reached"]:
+            rec["message"] = ""
+        elif not rec["message"]:
             rec["message"] = f"stance not reached in {MAX_STANCE_STEPS} steps"
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec

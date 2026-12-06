@@ -385,9 +385,9 @@ aborts, which reads as a servo failure when it is really budget starvation.
 Set down what a hand already holds on a named target: the arms go to `prep`, the
 target is found in the head camera (Gemini + SAM), the holding hand is carried
 to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
-the grasp approaches; the planner finishes a carry that stops short), descends straight
+the grasp approaches; a carry that stops short gives that pose up for the next), descends straight
 down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
-10 cm straight up, moves to where its camera sees the placed object from 0.25 m, looks,
+10 cm straight up, moves to where its camera sees the placed object from 0.30 m, looks,
 and the arms go to `prep`, out of the head camera's view (a retreat that fails is named
 in the result's message; the release still succeeded). The look verifies the place: the
 result says `verified on '<target>': centre .. mm from the target's ..., top .. mm above
@@ -418,7 +418,7 @@ ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
 Set down (`height` 0) needs the object grasped by this node's `/skill/grasp` with the
 same hand: the grasp records where the object's bottom is in the hand (the support
 seen around it), and the first release pose, in the grasp's orientation, leaves that
-bottom 1 cm above the target's top face with the object's centre over the face's
+bottom 2 cm above the target's top face with the object's centre over the face's
 centre, then the same turned up to 45 deg about the vertical where the wrist cannot hold
 the grasp's heading. Without it (another node grasped, or the support was hidden) and for the
 other orientations (top-down, then the hand's current one) the finger contact point

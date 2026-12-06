@@ -32,7 +32,7 @@ the skill then aborts instead of trying more candidates or retreating.
 import copy
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import numpy as np
@@ -566,16 +566,24 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         # do not look.
         found, err = self.find_target(
             obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
-                           if self.object_memory.held_by(a) is None], head)
+                           if self.object_memory.held_by(a) is None], head, fresh_last=True)
         if err:
             return fail(err)
         obj_cloud, scene = found.obj_cloud, found.scene
         seen_by = 'head camera' if found.arm is None else f'{found.arm} hand camera'
+        if found.camera == 'memory':
+            # a fresh memory entry stands in for the cloud: its centroid is the
+            # grasp's coarse target, its bottom and top the object's height
+            seen_by = f'fresh memory entry ({found.entry.source})'
+            obj_cloud, bottom_p, held_height, err = self._memory_target(found.entry)
+            if err:
+                return fail(err)
+        else:
+            bottom_p = held_object_bottom(obj_cloud, scene)
+            held_height = object_height(obj_cloud, bottom_p)
         if arm is None and found.arm is not None:
             arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
-        bottom_p = held_object_bottom(obj_cloud, scene)
-        held_height = object_height(obj_cloud, bottom_p)
         bottom = self._anchor_point(bottom_p)
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
@@ -669,7 +677,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         reason, held = self._grip_check(arm, self.robot_now())
         if reason is not None:
             self._last_grasp_outcome = None
-            self.remember_seen(obj, obj_cloud, found.camera)
+            if found.camera != 'memory':
+                self.remember_seen(obj, obj_cloud, found.camera)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
@@ -678,6 +687,29 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted}{choice})')
+
+    def _memory_target(self, entry):
+        """
+        Return (cloud, bottom, height, None) of a fresh memory entry, pelvis frame, or an error.
+
+        The cloud is the entry's point alone (the top-view cloud's centroid, about
+        1.5 cm above a 5 cm cube's centre in the Blocks sim), which top_down grasps
+        as the object's centroid; methods that need the object's shape find too
+        little there. The bottom and the height are None when the entry has no
+        bottom.
+        """
+        pts = {'point': entry.point, 'top': entry.top, 'bottom': entry.bottom}
+        out = {}
+        for k, v in pts.items():
+            if v is None:
+                out[k] = None
+                continue
+            out[k] = self.memory_point_in_pelvis(replace(entry, point=v))
+            if out[k] is None:
+                return None, None, None, f'TF {entry.frame} -> pelvis unavailable'
+        height = (float(out['top'][2] - out['bottom'][2])
+                  if out['top'] is not None and out['bottom'] is not None else None)
+        return np.asarray(out['point'], dtype=float)[None, :], out['bottom'], height, None
 
     def _anchor_point(self, point_p):
         """

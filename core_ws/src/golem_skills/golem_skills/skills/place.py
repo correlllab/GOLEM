@@ -90,6 +90,12 @@ SET_DOWN_GAP_M = 0.01
 # point (a 5 cm cube grasped anywhere on it reaches 5 cm), so the fingers and
 # the object stay off the target; the object drops the rest.
 SET_DOWN_FALLBACK_M = PLACE_HEIGHT
+# deg, the turns about the vertical of the set-down poses, in the order tried: a
+# level object stays level and centred on the target in each (a cube looks the
+# same every 90 deg), and the grasp's own heading pins the right wrist's yaw at
+# its limit over the middle column (Blocks sim: the carry stopped 26-46 mm short).
+# Unmeasured beyond that.
+SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -174,6 +180,8 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
     m from it up to the finger contact point at the first try, or 0 to set the
     object down (one round: SET_DOWN_GAP_M under the object with
     `bottom_in_grasp`, else the contact point SET_DOWN_FALLBACK_M above);
+    The set-down poses turn the grasp about the vertical through the object's
+    bottom by each of SET_DOWN_YAWS_DEG, the object level in each.
     `hand_quat`: the hand's pinch-frame orientation (x, y, z, w) to keep, or
     None when it is unknown; `grasp_quat`: the GraspGenX frame's orientation at
     the releasing hand's last grasp, pelvis frame, or None; `contact_in_grasp`:
@@ -189,9 +197,11 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
     if height <= 0.0:
         heights = [SET_DOWN_FALLBACK_M]
         if as_grasped and bottom_in_grasp is not None:
-            out.append((GRASP, release_pose(top + [0.0, 0.0, SET_DOWN_GAP_M], grasp_quat,
-                                            bottom_in_grasp),
-                        f'set down as grasped, {SET_DOWN_GAP_M * 100:.0f}cm under the object'))
+            for yaw in SET_DOWN_YAWS_DEG:
+                out.append((GRASP, release_pose(top + [0.0, 0.0, SET_DOWN_GAP_M],
+                                                yawed(grasp_quat, yaw), bottom_in_grasp),
+                            f'set down as grasped{f" turned {yaw:+.0f}deg" if yaw else ""}, '
+                            f'{SET_DOWN_GAP_M * 100:.0f}cm under the object'))
             as_grasped = False
     else:
         heights = [height + k * PLACE_HEIGHT_STEP for k in range(PLACE_HEIGHT_TRIES)]
@@ -206,6 +216,17 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
             out.append((PINCH, release_pose(contact, hand_quat, (0.0, 0.0, 0.0)),
                         f'hand orientation kept, {where}'))
     return out
+
+
+def yawed(quat, deg):
+    """Return the orientation `quat` (x, y, z, w) turned `deg` about its frame's +Z (pelvis up)."""
+    a = math.radians(deg)
+    T = pose_to_matrix(Pose(orientation=Quaternion(
+        x=float(quat[0]), y=float(quat[1]), z=float(quat[2]), w=float(quat[3]))))
+    Rz = np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0],
+                   [0.0, 0.0, 1.0]])
+    T[:3, :3] = Rz @ T[:3, :3]
+    return pose_quat(matrix_to_pose(T))
 
 
 def raised(pose, dz):
@@ -226,7 +247,7 @@ def carry_waypoints(cur, pre, release):
     `cur`, `pre`, `release`: the hand's pose now, the pre-release and the
     release pose, pelvis frame. The take-off and transit are laid out as
     GraspSkill._approach_pregrasp lays them out, the descent in DESCENT_STEP_M
-    steps; the take-off's top and the pre-release pose must be reached within
+    steps; the take-off's top and every transit step must be reached within
     the approach tolerances, the release pose within RELEASE_LIN_TOL.
     """
     approach_tol = (APPROACH_LIN_TOL, APPROACH_ANG_TOL)
@@ -241,8 +262,10 @@ def carry_waypoints(cur, pre, release):
     transit = line_waypoints(start, pre, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
     for k, wp in enumerate(transit, 1):
         last = k == len(transit)
+        # each transit step must be reached: a wrist pinned at its limit on the
+        # way stops the straight carry there
         out.append((wp, 'pre-release pose' if last else f'transit {k}/{len(transit)}',
-                    approach_tol if last else None, False))
+                    approach_tol, False))
     descent = line_waypoints(pre, release, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD)
     for k, wp in enumerate(descent, 1):
         last = k == len(descent)

@@ -23,9 +23,11 @@ from .robots import ARMS
 # (u, v) as fractions of the image's width and height the point is aimed at: the middle
 # of the band the fingers leave visible
 AIM_PIXEL = (0.68, 0.50)
-# fractions of the image width and height a projected point must fall within
+# fractions of the image width and height a projected point must fall within: the
+# band the fingers leave, and in v clear of the image's edges by about half a cube
+# (19 px of 256 at 0.30 m), so the whole cube is in the image
 VISIBLE_U = (0.50, 0.86)
-VISIBLE_V = (0.0, 1.0)
+VISIBLE_V = (0.10, 0.90)
 
 
 def project(point, pinch_pos, R_pinch, T_pinch_cam, k):

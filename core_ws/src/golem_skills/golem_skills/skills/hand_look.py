@@ -258,8 +258,8 @@ class HandLook:
 
         `point_p`: where the memory places `obj`, (x, y, z) pelvis frame, m. The tries
         are the profile's look_poses that put the point in the camera's visible band,
-        best first (look_aim.aimed_candidates); one the reach check refuses is skipped
-        without moving, and the first that sees `obj` is returned.
+        best first (look_aim.aimed_candidates), the ones the reach check passes before
+        the ones it refuses; the first that sees `obj` is returned.
         """
         arms = [a for a in arms if a in self.robot.look_poses]
         if not arms:
@@ -271,16 +271,22 @@ class HandLook:
             point_p, usable, lambda a, p: aim_error(point_p, p, *cams[a][0]))
         if not tries and usable:
             why.append('no look pose puts the remembered point in a hand image')
+        # The reach model (golem_upper_ik's IK stepped from the measured arm) refuses
+        # some of these poses that the planned move reaches (in the Blocks sim it
+        # stopped 240 mm short of the staging orientation's poses, each reached
+        # there), so a refused pose is tried after the ones it passes, not dropped.
+        checked = []
         for arm, pose in tries:
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, 'canceled or timed out during the aimed look'
             label = f'aimed look {arm} ({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f})'
             refused = self.reach_check(
                 self.robot.pinch_frames[arm],
                 [(posture_pose(pose), label, AIM_REACH_TOL, False)], None)
             if refused:
-                why.append(f'{label}: {refused}')
-                continue
+                self.get_logger().info(f'look: the reach model refuses {label}: {refused}')
+            checked.append((bool(refused), arm, pose, label))
+        for _, arm, pose, label in sorted(checked, key=lambda c: c[0]):
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None, 'canceled or timed out during the aimed look'
             posture = {a: pose if a == arm else self.robot.prep_posture[a] for a in ARMS}
             sight, reason = self._look_from(
                 obj, [arm], label, posture,

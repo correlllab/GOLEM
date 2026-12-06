@@ -4,7 +4,8 @@
 robosuite env, not a RoboCasa kitchen, around the robot the runner registers
 (``H1_2`` or ``G1Dex3``), so every robot0_/gripper0_ name the bridges resolve
 is the kitchen tasks'. The arena is the Blank task's (blank_env.BlankArena: a
-floor and a light) with a fixed table in front of the robot and BLOCKS on it,
+floor and a light) inside four plain walls, with a fixed table in front of the
+robot and BLOCKS on it,
 each a cube on a free joint, at the same poses every run. The table is placed
 for the H1-2, whose grippers reach every block with the arm of its side (the
 middle column with either); the G1 stands further back from a table at its
@@ -68,7 +69,27 @@ BLOCKS = (
     ("block_purple", (0.55, 0.15, 0.70, 1.0), 0.17, -0.20),
 )
 
-# Geom group of the table and the blocks: the sims' viewer and cameras draw
+# The room's walls (m, world): the inner faces at x = ROOM_BACK_X and ROOM_FRONT_X and
+# y = ROOM_RIGHT_Y and ROOM_LEFT_Y, each wall ROOM_WALL_THICKNESS thick and ROOM_WALL_HEIGHT
+# high. They give the head MID-360 surfaces within the navigation scan's 3 m range in every
+# direction, so FAST-LIO and SLAM lock on as in the kitchens. The floor behind the origin
+# leaves room for GOLEM_SPAWN_BACKOFF (up to about 2 m) and a step back, and each side and
+# beyond the table (far edge x = 1.00) leaves about 2 m to step and turn. The distances
+# differ left/right and front/back, so no rotation of the room maps it onto itself and a
+# scan matcher cannot confuse orientations.
+ROOM_BACK_X = -2.70
+ROOM_FRONT_X = 3.20
+ROOM_RIGHT_Y = -2.10
+ROOM_LEFT_Y = 2.40
+ROOM_WALL_THICKNESS = 0.10
+ROOM_WALL_HEIGHT = 2.50
+# Opaque (the lidar's caster skips alpha-0 geoms), a pale grey-blue unlike the floor, the
+# table and the blocks.
+ROOM_WALL_RGBA = (0.80, 0.83, 0.88, 1.0)
+# Not "wall_": BlankArena removes geoms with that prefix (EmptyArena's visual walls).
+ROOM_WALL_PREFIX = "room_wall_"
+
+# Geom group of the walls, the table and the blocks: the sims' viewer and cameras draw
 # groups 1 and 2 and hide group 0, and robosuite recolours group-0 geoms. The
 # geoms still collide; group only sets visibility.
 _GROUP = "2"
@@ -79,6 +100,22 @@ def _fmt(values):
     return " ".join(f"{v:.9g}" for v in values)
 
 
+def room_walls():
+    """Return {wall geom name: (centre, half-size)} (m, world) for the room's four walls."""
+    t, h = ROOM_WALL_THICKNESS, ROOM_WALL_HEIGHT
+    cx = (ROOM_BACK_X + ROOM_FRONT_X) / 2.0
+    cy = (ROOM_RIGHT_Y + ROOM_LEFT_Y) / 2.0
+    # The x walls run past the y walls' outer faces, so the corners are closed.
+    half_x = (ROOM_FRONT_X - ROOM_BACK_X) / 2.0 + t
+    half_y = (ROOM_LEFT_Y - ROOM_RIGHT_Y) / 2.0
+    return {
+        f"{ROOM_WALL_PREFIX}back": ((ROOM_BACK_X - t / 2.0, cy, h / 2.0), (t / 2.0, half_y, h / 2.0)),
+        f"{ROOM_WALL_PREFIX}front": ((ROOM_FRONT_X + t / 2.0, cy, h / 2.0), (t / 2.0, half_y, h / 2.0)),
+        f"{ROOM_WALL_PREFIX}right": ((cx, ROOM_RIGHT_Y - t / 2.0, h / 2.0), (half_x, t / 2.0, h / 2.0)),
+        f"{ROOM_WALL_PREFIX}left": ((cx, ROOM_LEFT_Y + t / 2.0, h / 2.0), (half_x, t / 2.0, h / 2.0)),
+    }
+
+
 def block_positions():
     """Return {block name: its start position (m, world)}, BLOCK_DROP above the table."""
     z = TABLE_HEIGHT + BLOCK_SIDE / 2.0 + BLOCK_DROP
@@ -86,19 +123,27 @@ def block_positions():
 
 
 class BlocksArena(BlankArena):
-    """Build the Blank arena with the table and the blocks.
+    """Build the Blank arena with the room's walls, the table and the blocks.
 
     They are added after Arena.__init__, so robosuite's collision-geom
     recolouring leaves their colours alone.
     """
 
     def __init__(self):
-        """Load the Blank arena, then add the table and BLOCKS."""
+        """Load the Blank arena, then add the walls, the table and BLOCKS."""
         super().__init__()
+        self._add_walls()
         self._add_table()
         positions = block_positions()
         for name, rgba, _, _ in BLOCKS:
             self._add_block(name, rgba, positions[name])
+
+    def _add_walls(self):
+        """Add the room's four walls to the world as fixed geoms."""
+        for name, (pos, half) in room_walls().items():
+            ET.SubElement(self.worldbody, "geom", {
+                "name": name, "type": "box", "pos": _fmt(pos), "size": _fmt(half),
+                "rgba": _fmt(ROOM_WALL_RGBA), "group": _GROUP})
 
     def _add_table(self):
         """Add the table's slab and four legs to the world as fixed geoms."""
@@ -133,7 +178,7 @@ class BlocksArena(BlankArena):
 
 
 class Blocks(FixedTask, ManipulationEnv):
-    """Stand the robot at a table with six coloured blocks on it."""
+    """Stand the robot in a walled room at a table with six coloured blocks on it."""
 
     ROBOT_BASE_POS = ROBOT_BASE_POS
     ROBOT_BASE_ORI = ROBOT_BASE_ORI

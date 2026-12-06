@@ -87,7 +87,8 @@ releases it.
 alone on a floor under a light, standing at the origin facing +x and held by
 the elastic band as in a kitchen (`golem_robocasa/blank_env.py`); it refuses
 `--layout` and `--style`.
-`--task Blocks` (any case) adds a table in front of the robot with six
+`--task Blocks` (any case) closes the floor with four plain walls 2.1-3.2 m from
+the robot (for the lidar) and adds a table in front of the robot with six
 coloured 5 cm blocks on it, in two rows of three, at the same poses every run
 (`golem_robocasa/blocks_env.py`); it has no success check and refuses
 `--layout` and `--style` too. The table is placed for the H1-2; with `--g1`

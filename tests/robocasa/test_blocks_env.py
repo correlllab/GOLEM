@@ -1,8 +1,9 @@
 """Check the Blocks task (golem_robocasa/blocks_env.py) for both robots.
 
-The env builds, holds the floor, the robot, the table and the six blocks, each block a
+The env builds, holds the floor, the room's four walls, the robot, the table and the six blocks, each block a
 different colour and drawn by the cameras; each robot spawns facing the table and clear of it,
-as golem_sim spawns it (its robot module's spawn()); and the blocks come to rest on the table
+as golem_sim spawns it (its robot module's spawn()), inside walls that leave room to back off
+and step around; the room is not symmetric about the robot; and the blocks come to rest on the table
 where they started. The robot is frozen at its spawn pose while the blocks settle: the test
 steps only the blocks' joints.
 
@@ -32,6 +33,15 @@ DRAWN_GROUPS = {1, 2}
 ARENA_MOCAP_BODIES = {"left_eef_target", "right_eef_target"}
 ROBOT_PREFIXES = ("robot0_", "gripper0_")
 TABLE_GEOMS = {"table_top"} | {f"table_leg_{i}" for i in range(4)}
+WALL_GEOMS = set(blocks_env.room_walls())
+# m: the least floor the walls must leave behind the origin (GOLEM_SPAWN_BACKOFF's 2 m and a
+# step), to each side of the robot and beyond the table's far edge.
+MIN_BACK_CLEARANCE = 2.5
+MIN_SIDE_CLEARANCE = 2.0
+MIN_FRONT_CLEARANCE = 2.0
+# m: the farthest a wall may stand from the origin, so the 3 m navigation scan sees it.
+MAX_WALL_DISTANCE = 3.0
+MIN_WALL_HEIGHT = 2.2
 BLOCK_NAMES = tuple(name for name, _, _, _ in blocks_env.BLOCKS)
 
 
@@ -102,8 +112,8 @@ class _BlocksChecks:
         """Take the spawned robot from `build` (shared by every test of the class)."""
         self.env, self.model, self.data, self.pelvis = type(self).build()
 
-    def test_scene_is_the_floor_the_robot_the_table_and_the_blocks(self):
-        """The scene holds only the floor, the robot, the table's five geoms and one geom per block."""
+    def test_scene_is_the_floor_the_walls_the_robot_the_table_and_the_blocks(self):
+        """The scene holds only the floor, the four walls, the robot, the table's five geoms and one geom per block."""
         model = self.model
         others = {}
         for geom in range(model.ngeom):
@@ -112,7 +122,8 @@ class _BlocksChecks:
                 others.setdefault(body, set()).add(
                     mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom))
         self.assertEqual(set(others), {"world"} | ARENA_MOCAP_BODIES | set(BLOCK_NAMES))
-        self.assertEqual(others["world"], {"floor"} | TABLE_GEOMS)
+        self.assertEqual(others["world"], {"floor"} | WALL_GEOMS | TABLE_GEOMS)
+        self.assertEqual(len(WALL_GEOMS), 4)
         for name in BLOCK_NAMES:
             self.assertEqual(others[name], {name})
 
@@ -136,6 +147,61 @@ class _BlocksChecks:
             geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
             self.assertIn(int(model.geom_group[geom]), DRAWN_GROUPS)
             self.assertEqual(model.geom_bodyid[geom], 0)
+
+    def _wall_extents(self):
+        """Return {wall name: (min corner, max corner)} (m, world) of each wall box as compiled."""
+        model, data = self.model, self.data
+        out = {}
+        for name in WALL_GEOMS:
+            geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
+            np.testing.assert_allclose(data.geom_xmat[geom], np.eye(3).ravel(), atol=1e-9)
+            pos, half = data.geom_xpos[geom], model.geom_size[geom]
+            out[name] = (pos - half, pos + half)
+        return out
+
+    def test_walls_are_opaque_drawn_colliding_boxes(self):
+        """Each wall is a fixed, opaque, colliding box in a drawn group, at least MIN_WALL_HEIGHT high."""
+        model = self.model
+        for name, (lo, hi) in self._wall_extents().items():
+            geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
+            self.assertEqual(model.geom_type[geom], mujoco.mjtGeom.mjGEOM_BOX, name)
+            self.assertEqual(model.geom_bodyid[geom], 0, name)
+            self.assertIn(int(model.geom_group[geom]), DRAWN_GROUPS, name)
+            self.assertEqual(float(model.geom_rgba[geom][3]), 1.0, name)
+            self.assertNotEqual((model.geom_contype[geom], model.geom_conaffinity[geom]), (0, 0), name)
+            self.assertLessEqual(float(lo[2]), 0.0, name)
+            self.assertGreaterEqual(float(hi[2]), MIN_WALL_HEIGHT, name)
+
+    def test_walls_enclose_the_spawn_and_the_table_with_room_to_move(self):
+        """The walls close the room around the robot and the table, with the stated floor on every side, within scan range."""
+        walls = self._wall_extents()
+        lo = {k.removeprefix(blocks_env.ROOM_WALL_PREFIX): v[0] for k, v in walls.items()}
+        hi = {k.removeprefix(blocks_env.ROOM_WALL_PREFIX): v[1] for k, v in walls.items()}
+        back, front = float(hi["back"][0]), float(lo["front"][0])
+        right, left = float(hi["right"][1]), float(lo["left"][1])
+        pos = self.data.xpos[self.pelvis]
+        table_far_x = blocks_env.TABLE_NEAR_X + blocks_env.TABLE_SIZE[0]
+        self.assertGreaterEqual(-back, MIN_BACK_CLEARANCE)
+        self.assertGreaterEqual(front - table_far_x, MIN_FRONT_CLEARANCE)
+        self.assertGreaterEqual(min(left - pos[1], pos[1] - right), MIN_SIDE_CLEARANCE)
+        for d in (-back, front - table_far_x, -right, left):
+            self.assertLessEqual(d, MAX_WALL_DISTANCE)
+        # Closed (to 1 nm, float rounding): the side walls span the end walls' full width, and the end walls the room's.
+        for side in ("right", "left"):
+            self.assertLessEqual(float(lo[side][0]), float(lo["back"][0]) + 1e-9)
+            self.assertGreaterEqual(float(hi[side][0]), float(hi["front"][0]) - 1e-9)
+        for end in ("back", "front"):
+            self.assertLessEqual(float(lo[end][1]), right + 1e-9)
+            self.assertGreaterEqual(float(hi[end][1]), left - 1e-9)
+
+    def test_the_room_is_not_symmetric_about_the_robot(self):
+        """The left and right walls, and the front and back walls, stand at different distances from the origin."""
+        walls = self._wall_extents()
+        p = blocks_env.ROOM_WALL_PREFIX
+        back, front = -float(walls[p + "back"][1][0]), float(walls[p + "front"][0][0])
+        right, left = -float(walls[p + "right"][1][1]), float(walls[p + "left"][0][1])
+        self.assertGreater(abs(left - right), 0.2)
+        self.assertGreater(abs(front - back), 0.2)
 
     def test_signals_are_stubbed(self):
         """The task reports no success, zero reward and a non-empty language goal."""

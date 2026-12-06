@@ -87,8 +87,9 @@ def _parser() -> argparse.ArgumentParser:
     sim_common.add_common_args(
         parser,
         task_help="RoboCasa env name (e.g. TurnOnToasterOven), Battery for the "
-                  "battery workcell (CL_Assets/mujoco_assets/battery), or Blank for "
-                  "the robot alone on a floor (no --layout or --style). "
+                  "battery workcell (CL_Assets/mujoco_assets/battery), Blank for "
+                  "the robot alone on a floor, or Blocks for the robot at a table "
+                  "of coloured blocks (neither takes --layout or --style). "
                   "Omit to launch a random registered kitchen task.",
     )
     parser.add_argument(
@@ -114,7 +115,7 @@ def make_robot(name):
 
 def sim_loop(robot, task, viewer=True, layout=None, style=None, seed=None, duration=0.0,
              band_lowering=True):
-    """Run robot (a SimRobot) in task (a RoboCasa kitchen, Battery or Blank) until stopped.
+    """Run robot (a SimRobot) in task (a RoboCasa kitchen, Battery, Blank or Blocks) until stopped.
 
     The loop steps the env's own MjData (never env.step()) and drives:
       - the robot's SimInterface : Unitree DDS rt/lowstate and rt/lowcmd (and what else the

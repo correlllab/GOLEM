@@ -13,10 +13,11 @@ import numpy as np
 
 import battery_env
 import blank_env
+import blocks_env
 import sim_common
 
-# The --task hooks passed to resolve_task, one per runner, each claiming the Battery and Blank tasks.
-OWN_TASKS = battery_env.TASKS + blank_env.TASKS
+# The --task hooks passed to resolve_task, one per runner, each claiming the Battery, Blank and Blocks tasks.
+OWN_TASKS = battery_env.TASKS + blank_env.TASKS + blocks_env.TASKS
 H12_TASKS = {'tag': 'golem_sim', 'robot_task': lambda name: sim_common.canonical_task(name, OWN_TASKS)}
 G1_TASKS = {'tag': 'golem_sim', 'robot_task': lambda name: sim_common.canonical_task(name, OWN_TASKS)}
 
@@ -73,6 +74,12 @@ class ResolveTaskTests(unittest.TestCase):
         for hooks in (H12_TASKS, G1_TASKS):
             for name in ('blank', 'Blank', 'BLANK'):
                 self.assertEqual(_resolve(name, **hooks), ('Blank', ''), (hooks['tag'], name))
+
+    def test_blocks_resolves_in_any_case_for_both_robots(self):
+        """Blocks resolves in any letter case for both runners."""
+        for hooks in (H12_TASKS, G1_TASKS):
+            for name in ('blocks', 'Blocks', 'BLOCKS'):
+                self.assertEqual(_resolve(name, **hooks), ('Blocks', ''), (hooks['tag'], name))
 
     def test_battery_resolves_in_any_case_for_both_robots(self):
         """Battery resolves in any letter case for both runners."""

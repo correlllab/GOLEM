@@ -12,6 +12,7 @@ import robosuite_common
 import sim_common
 import battery_env  # registers the Battery env
 import blank_env  # registers the Blank env
+import blocks_env  # registers the Blocks env
 from h12_sensors import H12Sensors
 from magpie_hand_bridge import MagpieHandBridge
 from mujoco_env import BandLowering, ElasticBand, FallLogger
@@ -169,8 +170,8 @@ class H12Robot:
 
     name = "h12"
     label = "the H1-2"
-    own_tasks = battery_env.TASKS + blank_env.TASKS
-    no_kitchen = blank_env.TASKS
+    own_tasks = battery_env.TASKS + blank_env.TASKS + blocks_env.TASKS
+    no_kitchen = blank_env.TASKS + blocks_env.TASKS
     gil_switch_s = None
 
     def __init__(self):

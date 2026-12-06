@@ -184,8 +184,11 @@ STEP_PARAMS = {
                                   'unmeasured)'),
     'step_back_clearance': (0.30, 'm the pelvis keeps from a mapped obstacle behind the body '
                                   '(unmeasured)'),
-    'step_body_half_depth': (0.15, 'm: half the depth of the body\'s corridor for a sideways '
-                                   'move, ahead of and behind the pelvis (unmeasured)'),
+    'step_body_front': (0.08, 'm ahead of the pelvis the body\'s corridor for a sideways move '
+                              'reaches: a table edge 0.15 m or more ahead, whose cells centre '
+                              '0.10 m or more ahead, is not beside the body'),
+    'step_body_back': (0.15, 'm behind the pelvis the body\'s corridor for a sideways move '
+                             'reaches (unmeasured)'),
     'step_stop_distance': (
         0.08, 'm: SAFETY: when a mapped obstacle comes this near ahead of the pelvis while the '
               'skill drives, it steps back and the goal ends BLOCKED (in the sim the pelvis '
@@ -245,7 +248,8 @@ class StepConfig:
     map_seen_distance: float
     side_clearance: float
     back_clearance: float
-    body_half_depth: float
+    body_front: float
+    body_back: float
     stop_distance: float
     forward_clearance: float
     forward_blind_max: float
@@ -453,8 +457,8 @@ def corridor_room(points, cfg):
 
     `points`: (N, 3) occupied cell centres in base_footprint (z up from the floor), or None.
     An obstacle counts between OBSTACLE_MIN_Z and OBSTACLE_MAX_Z, ahead or behind within
-    cfg.body_half_width of the body's centre line, beside within cfg.body_half_depth of the
-    pelvis; it starts cfg.map_offset nearer than its centre.
+    cfg.body_half_width of the body's centre line, beside from cfg.body_back behind the pelvis
+    to cfg.body_front ahead of it; it starts cfg.map_offset nearer than its centre.
     """
     room = {'+x': None, '-x': None, '+y': None, '-y': None}
     if points is None or len(points) == 0:
@@ -462,10 +466,11 @@ def corridor_room(points, cfg):
     pts = np.asarray(points, dtype=float)
     pts = pts[np.all(np.isfinite(pts), axis=1)
               & (pts[:, 2] > OBSTACLE_MIN_Z) & (pts[:, 2] < OBSTACLE_MAX_Z)]
+    beside = (pts[:, 0] < cfg.body_front) & (pts[:, 0] > -cfg.body_back)
     along = {'+x': (pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
              '-x': (-pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
-             '+y': (pts[:, 1], np.abs(pts[:, 0]) < cfg.body_half_depth),
-             '-y': (-pts[:, 1], np.abs(pts[:, 0]) < cfg.body_half_depth)}
+             '+y': (pts[:, 1], beside),
+             '-y': (-pts[:, 1], beside)}
     for key, (dist, beside) in along.items():
         d = dist[beside & (dist > 0.0)]
         if len(d):

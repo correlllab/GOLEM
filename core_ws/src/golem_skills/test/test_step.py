@@ -14,7 +14,7 @@ from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.skills.step import (base_error, compose, default_config, forward_refusal,
-                                      is_still, nearest_edge_ahead, processed_norm,
+                                      is_still, nearest_edge_ahead,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, velocity_command)
 
@@ -54,13 +54,14 @@ def test_the_command_is_clamped_to_the_limits():
         (-CFG.max_vx_back, -CFG.max_vy, -CFG.max_wz))
 
 
-@pytest.mark.parametrize('err', [(0.04, 0.0, 0.0), (0.0, -0.04, 0.0), (0.0, 0.0, 0.07),
+@pytest.mark.parametrize('err', [(0.04, 0.0, 0.0), (-0.04, 0.0, 0.0), (0.0, 0.04, 0.0),
+                                 (0.0, -0.04, 0.0), (0.0, 0.0, 0.07), (0.0, 0.0, -0.07),
                                  (0.03, 0.03, 0.06)])
-def test_a_small_error_is_raised_above_the_walk_threshold(err):
-    """Outside tolerance the processed command keeps the walk margin, on any axis or combined."""
+def test_a_small_error_is_raised_to_the_walking_minimum(err):
+    """Outside tolerance one axis reaches its direction's minimum; the direction is kept."""
     cmd = velocity_command(err, CFG)
-    assert processed_norm(cmd, CFG) == pytest.approx(CFG.walk_margin, rel=1e-6)
-    assert processed_norm(cmd, CFG) > CFG.walk_threshold
+    reach = [abs(v) / CFG.min_cmd[2 * i + (v < 0.0)] for i, v in enumerate(cmd) if v]
+    assert max(reach) == pytest.approx(1.0)
     for e, c in zip(err, cmd):
         assert c == 0.0 or math.copysign(1.0, c) == math.copysign(1.0, e)
 

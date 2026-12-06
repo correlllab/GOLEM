@@ -429,3 +429,22 @@ def test_a_fading_gait_is_rearmed_and_the_step_reached():
     result, _ = _run(node, dyaw=0.6)
     assert result.outcome == R.REACHED, result.message
     assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_a_drift_after_the_stop_is_corrected():
+    """A base that creeps 0.15 m forward after its first stop is driven back and reached."""
+    node = StubNode()
+    state = {'moved': False, 'crept': 0.0}
+
+    def creep(n):
+        """Creep forward at 0.15 m/s for 1 s once the first motion has stopped."""
+        if n.cmd != (0.0, 0.0, 0.0):
+            state['moved'] = True
+        elif state['moved'] and state['crept'] < 0.15:
+            n.pose[0] += 0.0075
+            state['crept'] += 0.0075
+    node.hooks.append(creep)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+    assert state['crept'] >= 0.15
+    assert abs(node.pose[0]) <= CFG.lin_tol

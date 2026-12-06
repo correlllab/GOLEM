@@ -126,7 +126,15 @@ class HandLook:
             return None, 'no hand camera to look with'
         names = ' and '.join(arms)
         if not self.goto_posture(f'look {names}', look_posture(self.robot, arms), outer_gh=gh):
-            return None, f'the move to the {names} look posture failed'
+            # The look needs the camera above the workspace, not the exact
+            # posture: the wrist yaw can pin at its limit a few cm short, and
+            # the frame's own TF places what it sees. Only a halt stops it.
+            halt = self.arm_halt_reason()
+            if halt is not None or gh.is_cancel_requested:
+                return None, f'the move to the {names} look posture failed: {halt or "canceled"}'
+            self.get_logger().warn(
+                f'look: the {names} look posture was not reached; looking from where the '
+                'hand stopped')
         self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
         after = stamp_tuple(self.get_clock().now().to_msg())
         sightings, why = {}, []

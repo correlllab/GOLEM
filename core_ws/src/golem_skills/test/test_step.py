@@ -139,6 +139,13 @@ def test_the_corridor_room_finds_the_table_ahead_and_a_wall_beside():
     assert corridor_room(None, CFG) == NONE
 
 
+def test_a_table_edge_ahead_is_not_beside_the_body():
+    """At a stance 0.15 m from a table its edge cells bound the step ahead, not a side-step."""
+    room = corridor_room(_cells(0.1, 1.0, -0.6, 0.6, 0.72), CFG)
+    assert room['+x'] == pytest.approx(0.1)
+    assert room['+y'] is None and room['-y'] is None
+
+
 def test_a_forward_step_is_shortened_to_the_room_before_the_mapped_table():
     """With the table mapped 0.5 m ahead a 0.5 m step is cut to 0.5 - clearance."""
     dx, dy, why = bound_move(0.5, 0.0, dict(NONE, **{'+x': 0.5}), None, True, CFG)

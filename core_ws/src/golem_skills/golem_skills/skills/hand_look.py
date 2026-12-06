@@ -117,14 +117,20 @@ class HandLook:
         """
         Look for `obj` with the hand cameras of `arms`; return (Sighting, None) or (None, reason).
 
-        Moves the arms (look_posture), so a caller that holds something
-        passes only its free arm. With both arms looking and both cameras
+        Opens the looking hands and moves the arms (look_posture), so a caller
+        that holds something passes only its free arm. With both arms looking and both cameras
         finding `obj`, the sighting of the hand nearest it is returned.
         """
         arms = [a for a in arms if a in self.robot.look_postures]
         if not arms:
             return None, 'no hand camera to look with'
         names = ' and '.join(arms)
+        # Closed fingers swing into the hand camera's image and hide the near
+        # half of what it sees, so a looking hand opens first; the caller looks
+        # only with hands that hold nothing.
+        for arm in arms:
+            if not self.open_gripper(arm):
+                return None, f'the {arm} gripper did not open for the look'
         if not self.goto_posture(f'look {names}', look_posture(self.robot, arms), outer_gh=gh):
             # The look needs the camera above the workspace, not the exact
             # posture: the wrist yaw can pin at its limit a few cm short, and

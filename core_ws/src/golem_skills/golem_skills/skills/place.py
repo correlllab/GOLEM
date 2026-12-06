@@ -62,12 +62,14 @@ from types import SimpleNamespace
 import numpy as np
 
 from geometry_msgs.msg import Pose, Quaternion
+from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
+from ..hand_camera import stamp_tuple
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
@@ -75,6 +77,7 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, line_waypoints)
 from .grasp_markers import approach_target_tf
+from .hand_look import LOOK_SETTLE_SEC, look_posture
 from .grasp import EXTENT_PERCENTILE
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
@@ -337,7 +340,13 @@ class PlaceSkill:
             # the free hand's camera looks for what the head camera cannot see
             if not self.robot.look_postures:
                 return run.abort(f'place target: {err}')
-            sight, why = self.hand_look(place, self._free_arms(requested), run, gh)
+            free = self._free_arms(requested)
+            sight, why = self.hand_look(place, free, run, gh)
+            if sight is None:
+                holder = [a for a in ARMS if a not in free and a in self.robot.look_postures]
+                if holder:
+                    sight, why2 = self._look_holding(place, holder[0], run, gh)
+                    why = f'{why}; {why2}' if sight is None else why
             if sight is None:
                 return run.abort(f'place target: head camera: {err}; {why}')
             cloud, seen_by = sight.obj_cloud, f'{sight.arm} hand camera'
@@ -385,6 +394,26 @@ class PlaceSkill:
         return run.succeed(f'released the {arm} hand on {place!r} (found by the {seen_by}; '
                            f'{label}); '
                            + (f'retreat failed: {err}' if err else 'retreated to prep'))
+
+    def _look_holding(self, obj, arm, run, gh):
+        """
+        Look for `obj` with the holding hand's camera, grip kept; (Sighting, None) or (None, why).
+
+        The free hand's look sees only its own side of the workspace, so a
+        target on the holding hand's side is looked for from the holding
+        hand's look posture (the other arm at 'prep'). Unlike hand_look, the
+        hand is not opened: it holds the object, whose points lie nearer the
+        camera than LOOK_MIN_DEPTH_M and are dropped with the fingers'.
+        """
+        if not self.goto_posture(f'look {arm} (holding)', look_posture(self.robot, [arm]),
+                                 outer_gh=gh):
+            halt = self.arm_halt_reason()
+            if halt is not None or gh.is_cancel_requested:
+                return None, f'the move to the holding {arm} hand\'s look posture failed'
+        self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
+        after = stamp_tuple(self.get_clock().now().to_msg())
+        sight, why = self._sight(obj, arm, after, gh)
+        return (sight, None) if sight is not None else (None, f'holding {arm}: {why}')
 
     def _above(self, pose_p, dz, anchored):
         """

@@ -13,13 +13,15 @@ import pytest
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
-from golem_skills.skills.grasp import EMPTY_GRIP_MAX_MM, OPEN_GRIP_MIN_MM, SERVO_MAX_ITER
+from golem_skills.skills.grasp import (APPROACH_CLEARANCE_M, EMPTY_GRIP_MAX_MM,
+                                       OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_HEIGHT_M,
                                        SET_DOWN_FALLBACK_M,
-                                       SET_DOWN_GAP_M, holding_arm, reach_hint,
+                                       SET_DOWN_GAP_M, carry_waypoints, holding_arm,
+                                       reach_hint,
                                        release_candidates, release_pose, top_face_centre)
 
 TOP = (0.50, -0.20, -0.10)
@@ -112,9 +114,9 @@ def test_when_the_grippers_do_not_decide_the_last_grasps_hand_releases(apertures
 class _ArmNode:
     """Stand in for the skills node's arm moves: record each move and answer from a script."""
 
-    def __init__(self, servo=(), lines=(), halt=None):
-        """`servo`, `lines`: what each servo / straight-line move returns, in order (else True)."""
-        self.servo, self.lines = list(servo), list(lines)
+    def __init__(self, servo=(), lines=(), carry=(), halt=None):
+        """`servo`, `lines`, `carry`: what each such move returns, in order (else True)."""
+        self.servo, self.lines, self.carry = list(servo), list(lines), list(carry)
         self.lines_w = []
         self.halt = halt
         self.moves = []
@@ -130,6 +132,11 @@ class _ArmNode:
         self.moves.append(('line', target.position.z, gh.is_cancel_requested))
         self.lines_w.append(target_w)
         return self.lines.pop(0) if self.lines else True
+
+    def _approach_pregrasp(self, frame, pre, run, gh, pregrasp_w=None):
+        """Record the straight carry (take-off and transit) to `pre`; return the next answer."""
+        self.moves.append(('carry', pre.position.z))
+        return self.carry.pop(0) if self.carry else True
 
     def arm_halt_reason(self):
         """Return the scripted halt."""
@@ -158,21 +165,36 @@ def _reach(node, world=True):
                                      (pose, pose if world else None), 'test')
 
 
-def test_a_planned_carry_above_then_a_straight_descent_then_drift_fixes():
-    """Carry planned to the pre-release pose, descend straight, servo on to RELEASE_LIN_TOL."""
+def test_a_straight_carry_above_then_a_straight_descent_then_drift_fixes():
+    """Carry straight to the pre-release pose, descend straight, servo on to RELEASE_LIN_TOL."""
     node = _ArmNode()
     assert _reach(node)
     carry, descent, fix = node.moves
-    assert carry[:4] == ('servo', PRE_Z, True, 1)
+    assert carry == ('carry', PRE_Z)
     assert descent[:2] == ('line', RELEASE_Z)
     assert fix == ('servo', RELEASE_Z, False, SERVO_MAX_ITER, RELEASE_LIN_TOL)
 
 
+def test_a_straight_carry_that_stops_short_is_finished_by_a_planned_move():
+    """The planner is asked only for what the straight carry did not reach."""
+    node = _ArmNode(carry=[False])
+    assert _reach(node)
+    assert [m[0] for m in node.moves] == ['carry', 'servo', 'line', 'servo']
+    assert node.moves[1][:4] == ('servo', PRE_Z, True, 1)
+
+
 def test_a_carry_that_stops_short_gives_the_pose_up_without_descending():
-    """A failed carry returns False and sends nothing more."""
-    node = _ArmNode(servo=[False])
+    """Straight and planned carries both failing: False, and no descent."""
+    node = _ArmNode(carry=[False], servo=[False])
     assert not _reach(node)
-    assert len(node.moves) == 1
+    assert [m[0] for m in node.moves] == ['carry', 'servo']
+
+
+def test_a_halted_carry_is_not_planned():
+    """A straight carry stopped by an arm halt asks the planner nothing."""
+    node = _ArmNode(carry=[False], halt='heartbeat lost')
+    assert not _reach(node)
+    assert [m[0] for m in node.moves] == ['carry']
 
 
 def test_a_failed_descent_backs_up_to_the_pre_release_pose():
@@ -186,14 +208,30 @@ def test_a_halted_arm_does_not_back_up():
     """With the arms halted after a failed descent, nothing more is sent."""
     node = _ArmNode(lines=[False], halt='heartbeat lost')
     assert not _reach(node)
-    assert [m[0] for m in node.moves] == ['servo', 'line']
+    assert [m[0] for m in node.moves] == ['carry', 'line']
 
 
 def test_without_a_world_anchor_there_are_no_drift_fixes():
     """No world pose: the carry and the descent, nothing to servo on."""
     node = _ArmNode()
     assert _reach(node, world=False)
-    assert [m[0] for m in node.moves] == ['servo', 'line']
+    assert [m[0] for m in node.moves] == ['carry', 'line']
+
+
+def test_the_reach_check_follows_the_take_off_transit_and_descent():
+    """carry_waypoints rises above the hand, ends the transit at pre and the descent at release."""
+    cur = Pose(position=Point(x=0.2, y=-0.3, z=0.0), orientation=Quaternion(w=1.0))
+    pre = Pose(position=Point(x=0.45, y=-0.15, z=PRE_Z), orientation=Quaternion(w=1.0))
+    rel = Pose(position=Point(x=0.45, y=-0.15, z=RELEASE_Z), orientation=Quaternion(w=1.0))
+    wps = carry_waypoints(cur, pre, rel)
+    labels = [label for _, label, _, _ in wps]
+    assert labels[0] == 'take-off' and 'pre-release pose' in labels
+    assert labels[-1] == 'release pose' and wps[-1][2] == (RELEASE_LIN_TOL, SERVO_ANG_TOL)
+    top = max(p.position.z for p, _, _, _ in wps)
+    assert top == pytest.approx(PRE_Z + APPROACH_CLEARANCE_M)
+    i = labels.index('pre-release pose')
+    assert all(p.position.z <= PRE_Z + 1e-9 for p, _, _, _ in wps[i:])
+    assert pose_xyz(wps[i][0]) == pytest.approx(pose_xyz(pre))
 
 
 def test_set_down_puts_the_objects_bottom_a_gap_above_the_top_face():

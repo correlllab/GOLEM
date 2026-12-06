@@ -56,6 +56,7 @@ TF the detect-time pelvis point is used, with one direct move and no drift fixes
 """
 
 import copy
+from dataclasses import replace
 import math
 from types import SimpleNamespace
 
@@ -286,15 +287,16 @@ def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
             or y2 >= height - 1 - margin)
 
 
-def reach_hint(top, arm):
+def reach_hint(top, arm, what='target top'):
     """
-    Return where the place target is for `arm`, and which way it is likely out of reach.
+    Return where a target point is for `arm`, and which way it is likely out of reach.
 
-    `top`: (x, y, z) of the target's top face, m, pelvis frame. The direction
-    comes from the REACH_* bounds; inside them it is not told.
+    `top`: (x, y, z) of the point (the place target's top face; the grasp passes the
+    object's centre and names it in `what`), m, pelvis frame. The direction comes
+    from the REACH_* bounds; inside them it is not told.
     """
     x, y, z = (float(v) for v in top)
-    where = f'target top at pelvis ({x:.2f}, {y:.2f}, {z:.2f}) m'
+    where = f'{what} at pelvis ({x:.2f}, {y:.2f}, {z:.2f}) m'
     side = 1.0 if arm == 'left' else -1.0
     if x > REACH_FAR_X:
         return f'{where}: likely too far ahead (x > {REACH_FAR_X:.2f} m), step closer'
@@ -366,22 +368,23 @@ class PlaceSkill:
         # failure here leaves everything where it was.
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
-        cloud, _, err = self.detect_object_cloud(place, run, gh)
-        seen_by = 'head camera'
+        # the head camera, then the FREE hand's camera (aimed where the memory last
+        # saw the target, else from its fixed look posture): the holding hand is not
+        # re-aimed, which would swing the held object
+        found, err = self.find_target(
+            place, run, gh, self._free_arms(requested),
+            lambda: self.detect_object_cloud(place, run, gh), fresh_ok=True)
         if err:
-            # the free hand's camera looks for what the head camera cannot see
-            if not self.robot.look_postures:
-                return run.abort(f'place target: {err}')
-            free = self._free_arms(requested)
-            sight, why = self.hand_look(place, free, run, gh)
-            if sight is not None and self._cut_by_edge(sight):
-                sight, why = None, (f'the {sight.arm} hand camera sees {place!r} cut by its '
-                                    f'image edge (box {[round(v) for v in sight.box]})')
-            if sight is None:
-                return run.abort(f'place target: head camera: {err}; {why}')
-            cloud, seen_by = sight.obj_cloud, f'{sight.arm} hand camera'
-        # (x, y, z_top), pelvis frame
-        top_p = top_face_centre(cloud)
+            return run.abort(f'place target: {err}')
+        seen_by = {'head': 'head camera', 'memory': 'fresh memory'}.get(
+            found.camera, f'{found.arm} hand camera')
+        # (x, y, z_top), pelvis frame: from the cloud, or the fresh entry's top
+        if found.obj_cloud is not None:
+            top_p = top_face_centre(found.obj_cloud)
+        else:
+            top_p = self.memory_point_in_pelvis(replace(found.entry, point=found.entry.top))
+            if top_p is None:
+                return run.abort(f'place target: TF {found.entry.frame} -> pelvis unavailable')
         top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
         self.publish_tf(approach_target_tf(
             self.world_frame if top_w is not None else 'pelvis',
@@ -413,6 +416,14 @@ class PlaceSkill:
             # the hand still holds the object low over the target: lift it clear
             err = self._retreat(run, gh, arm, frame, None)
             return run.abort('gripper open failed' + (f'; retreat: {err}' if err else ''))
+        # what this hand held now stands where it was released (the pinch point)
+        released = self.measured_frame_pose(self.robot.pinch_frames[arm])
+        if released is not None:
+            w = self._transform_pose(released, 'pelvis', self.world_frame)
+            p, f = (w, self.world_frame) if w is not None else (released, 'pelvis')
+            self.object_memory.release(
+                arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
+                self.pelvis_in_world())
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
@@ -424,13 +435,6 @@ class PlaceSkill:
         return run.succeed(f'released the {arm} hand on {place!r} (found by the {seen_by}; '
                            f'{label}); '
                            + (f'retreat failed: {err}' if err else 'retreated to prep'))
-
-    def _cut_by_edge(self, sight):
-        """Return whether `sight`'s box touches its hand image's edge (its latest frame's size)."""
-        frame = self.hand_frame(sight.arm)
-        if frame is None:
-            return False
-        return box_at_edge(sight.box, frame.info.width, frame.info.height)
 
     def _above(self, pose_p, dz, anchored):
         """
@@ -450,14 +454,19 @@ class PlaceSkill:
 
         The holding hand is the requested one, else the one whose gripper holds
         something, else the hand of the node's last grasp (holding_arm); with
-        none of those known, both look.
+        none of those known, neither looks: a looking hand opens, and the
+        holding one would drop what it holds. A hand the object memory says
+        holds something never looks.
         """
         outcome = getattr(self, '_last_grasp_outcome', None)
         holder, _ = holding_arm(
             requested, {a: self.gripper_aperture(a) for a in ARMS}
             if self.robot.hand == 'magpie' else {},
             outcome.arm if outcome is not None else None, None)
-        return [a for a in ARMS if a != holder]
+        if holder is None:
+            return []
+        return [a for a in ARMS
+                if a != holder and self.object_memory.held_by(a) is None]
 
     def _retreat(self, run, gh, arm, frame, opened_at):
         """

@@ -485,22 +485,33 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self._retreat_after_failure(arm, gh)
             return run.abort(message)
 
-        box = self.detect_object(obj, run, gh, arm)
-        if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return fail('detection canceled or timed out')
-        obj_cloud, scene, err = self.segment_object(obj, box, gh)
-        seen_by = 'head camera'
+        def head():
+            """Box, segment and lift the target in the head camera."""
+            box = self.detect_object(obj, run, gh, arm)
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None, None, 'detection canceled or timed out'
+            return self.segment_object(obj, box, gh)
+
+        # A grasp the caller asks of a hand opens that hand (the pre-open below), so
+        # what the memory says it holds is let go where it was last seen.
+        held = self.object_memory.held_by(arm) if arm is not None else None
+        if held is not None:
+            self.get_logger().warn(
+                f'grasp: the memory says the {arm} hand holds {held!r}; the grasp opens it')
+            self.object_memory.let_go(held)
+        # The head camera first; what it cannot see (below its image, behind an
+        # edge) a hand camera looks for, aimed where the memory last saw it, else
+        # from the fixed look postures (hand_look.py). Hands that hold something
+        # do not look.
+        found, err = self.find_target(
+            obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
+                           if self.object_memory.held_by(a) is None], head)
         if err:
-            # what the head camera cannot see (below its image, behind an
-            # edge), a hand camera looks for from above (hand_look.py)
-            if not self.robot.look_postures:
-                return fail(err)
-            self.get_logger().warn(f'grasp: head camera: {err}; looking with the hand camera')
-            sight, why = self.hand_look(obj, look_arms(arm, self.robot.look_postures), run, gh)
-            if sight is None:
-                return fail(f'head camera: {err}; {why}')
-            obj_cloud, scene, arm = sight.obj_cloud, sight.scene, sight.arm
-            seen_by = f'{arm} hand camera'
+            return fail(err)
+        obj_cloud, scene = found.obj_cloud, found.scene
+        seen_by = 'head camera' if found.arm is None else f'{found.arm} hand camera'
+        if arm is None and found.arm is not None:
+            arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
         bottom = self._anchor_point(held_object_bottom(obj_cloud, scene))
         # no arm requested: the arm whose gripper is closest to the object
@@ -539,6 +550,12 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                                              targets, reset,
                                              method.reach_check, obstacles)
         if err:
+            if err.startswith('no reachable grasp'):
+                # seen but out of reach: say where it is and which way, so the
+                # caller can step; the detection stays in the memory, so the
+                # next call aims a look there
+                from .place import reach_hint
+                err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
             # A failed walk ends with the arms reset and a halted
             # arm must not move, so only a servo cut short retreats.
             if contact is not None:
@@ -567,6 +584,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx],
             bottom_in_hand=self._bottom_in_hand(arm, bottom))
         self._last_grasp_outcome = outcome
+        self.object_memory.hold(obj, arm, self.robot_now())
 
         # Lift the object clear of what it stood on, then check it came along.
         if not run.phase('lift', 0.9):
@@ -578,6 +596,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         reason, held = self._grip_check(arm, self.robot_now())
         if reason is not None:
             self._last_grasp_outcome = None
+            self.remember_seen(obj, obj_cloud, found.camera)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None

@@ -490,6 +490,13 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return None, None, 'detection canceled or timed out'
             return self.segment_object(obj, box, gh)
 
+        # A grasp the caller asks of a hand opens that hand (the pre-open below), so
+        # what the memory says it holds is let go where it was last seen.
+        held = self.object_memory.held_by(arm) if arm is not None else None
+        if held is not None:
+            self.get_logger().warn(
+                f'grasp: the memory says the {arm} hand holds {held!r}; the grasp opens it')
+            self.object_memory.let_go(held)
         # The head camera first; what it cannot see (below its image, behind an
         # edge) a hand camera looks for, aimed where the memory last saw it, else
         # from the fixed look postures (hand_look.py). Hands that hold something

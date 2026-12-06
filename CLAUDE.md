@@ -598,7 +598,14 @@ parameter picks what boxes the target there (`gemini`, the default, through
 `gemini_query`; `detections`, any detector's `DetectionBundle` per hand camera,
 `servo_detection_topic_<arm>`, yolo_server's by default), and `servo_box_only`
 (default false) lifts the box without SAM (`skills/grasp_servo.py`,
-`box_sources.py`). Its execution was run
+`box_sources.py`). When the head camera gives no box, mask or cloud
+for the target, the H1-2's grasp looks with a hand camera (`skills/hand_look.py`):
+the requested arm, or both without one, goes to its look posture (the profile's
+`look_postures`, a planned move, the other arm at `prep`), and the same pipeline
+(the box source's boxes, SAM, the aligned depth at the frame's stamp) runs on the
+hand image; place looks with the free hand. The result names the camera that
+found the target. The post-grasp lift goes along the pelvis's up stated in
+`camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
 `pick_place`.

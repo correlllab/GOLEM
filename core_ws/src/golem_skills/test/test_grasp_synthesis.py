@@ -133,16 +133,17 @@ def test_every_method_produces_valid_candidates(name):
     _assert_valid(cands)
 
 
-def test_top_down_contact_on_centroid():
-    """Every top_down candidate puts the contact point on the centroid, closing horizontally."""
-    from golem_skills.grasp_synthesis.top_down import TOP_DOWN_PITCHES_DEG, TOP_DOWN_YAWS_DEG
+def test_top_down_contact_on_the_centre():
+    """Every top_down candidate puts the contact point on grasp_centre, closing horizontally."""
+    from golem_skills.grasp_synthesis.top_down import (TOP_DOWN_PITCHES_DEG,
+                                                       TOP_DOWN_YAWS_DEG, grasp_centre)
     cloud = _box_cloud(OBJ, (0.03, 0.03, 0.03))
     cands, _ = METHODS['top_down'].synthesize(_input(cloud))
     assert len(cands.grasps) == len(TOP_DOWN_PITCHES_DEG) * len(TOP_DOWN_YAWS_DEG)
     seen = set()
     for g in cands.grasps:
         R = pose_to_matrix(g.pose)[:3, :3]
-        np.testing.assert_allclose(_contact(g.pose), cloud.mean(axis=0), atol=1e-6)
+        np.testing.assert_allclose(_contact(g.pose), grasp_centre(cloud)[0], atol=1e-6)
         assert abs(R[2, 0]) < 1e-9
         pitch = math.degrees(math.asin(-R[2, 2]))
         yaw = math.degrees(math.atan2(R[1, 2], R[0, 2]))

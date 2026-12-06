@@ -1,7 +1,9 @@
 """
-Synthesize the steep grasps from above at the object-cloud mean (the `top_down` method).
+Synthesize the steep grasps from above at the object's centre (the `top_down` method).
 
-Every candidate puts the finger contact point on the centroid and approaches
+Every candidate puts the finger contact point on the object's centre (grasp_centre:
+the midpoint of the cloud's robust horizontal extents, midway between its top and
+the support under it when that is known) and approaches
 from above and in front, pitched one of TOP_DOWN_PITCHES_DEG below horizontal
 and turned one of TOP_DOWN_YAWS_DEG about the vertical, with the closing axis
 horizontal in each, so a cube is held and released level. The executor checks
@@ -25,7 +27,7 @@ import math
 
 import numpy as np
 
-from .common import grasp_pose, make_candidates
+from .common import extent_midpoint, grasp_pose, make_candidates
 
 # deg below horizontal (90 = straight down), steepest first. The first is the
 # default approach. 40 deg is left out: in the sweep it widened no level's
@@ -46,6 +48,26 @@ TOP_DOWN_RULE_REF_Z_M = -0.21
 TOP_DOWN_RULE_X_PER_Z = 0.5
 # candidates the executor may move the arm for, best first; the rest are only checked
 TOP_DOWN_ATTEMPTS = 2
+# percentile of the cloud's z taken as the object's top (grasp.object_height's)
+TOP_PERCENTILE = 95
+
+
+def grasp_centre(cloud, bottom_z=None):
+    """
+    Return (the point the contact goes to, how its height was found), pelvis frame.
+
+    Horizontally the midpoint of the cloud's robust extents (common.extent_midpoint),
+    not its mean, which leans toward the camera by the visible side face. In height
+    the middle between the cloud's top (TOP_PERCENTILE) and `bottom_z` (m, the
+    support under the object) when that is known, else the cloud's mean z.
+    """
+    pts = np.asarray(cloud, dtype=float)
+    xy = extent_midpoint(pts)
+    if bottom_z is None:
+        return np.array([xy[0], xy[1], float(pts[:, 2].mean())]), 'the cloud mean (no bottom)'
+    top = float(np.percentile(pts[:, 2], TOP_PERCENTILE))
+    return (np.array([xy[0], xy[1], 0.5 * (top + bottom_z)]),
+            f'midway between its top {top:.3f} and bottom {bottom_z:.3f}')
 
 
 def top_down_pose(contact, pitch_deg=TOP_DOWN_PITCH_DEG, yaw_deg=0.0):
@@ -92,15 +114,15 @@ def approach_order(contact, min_pitch_deg=0.0):
 
 def synthesize(inp):
     """Return (Candidates, None) with the family in checking order, or (None, reason)."""
-    c = inp.centroid
+    c, height = grasp_centre(inp.cloud, inp.bottom_z)
     order = approach_order(c, inp.min_pitch_deg)
     if not order:
         return None, (f'top_down grasps for {inp.obj!r} are pitched at most '
                       f'{TOP_DOWN_PITCHES_DEG[0]:.0f} deg down, below the requested '
                       f'{inp.min_pitch_deg:.0f} deg')
     inp.log.info(
-        f'grasp[top_down]: {inp.obj!r} at centroid ({c[0]:.3f}, {c[1]:.3f}, '
-        f'{c[2]:.3f}) pelvis; {len(order)} approaches, the rule names '
+        f'grasp[top_down]: {inp.obj!r} centre ({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}) pelvis '
+        f'(the extents\' midpoint; height {height}); {len(order)} approaches, the rule names '
         f'{top_down_rule(c):.0f} deg below horizontal')
     return make_candidates([top_down_pose(c, p, a) for p, a in order],
                            [f'top_down-{p:.0f}deg-yaw{a:+.0f}' for p, a in order],

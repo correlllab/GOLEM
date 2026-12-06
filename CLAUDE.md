@@ -592,7 +592,9 @@ broadcasts both on `/tf_static`, the grasp frame from `golem_upper_ik`'s
 profile; their offsets are from the URDF, unmeasured). The G1 refuses `graspgenx*` (GraspGenX has no Dex3-1 model) and
 `visual_servo` (no hand cameras) before the arm moves, so it runs
 `heuristic`, `antipodal`, `centroid` and `top_down`. `top_down` (both robots) is a
-family of approaches from above, pitched 80-50 deg and turned up to 45 deg about the
+family of approaches from above at the object's centre (its cloud's robust extents'
+midpoint, which a visible side face does not pull toward the camera as it does the
+mean; in height midway between its top and the support under it when that is seen), pitched 80-50 deg and turned up to 45 deg about the
 vertical with the closing axis horizontal; the grasp checks them on the reach model
 (approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
 takes the one whose arm stays furthest from its joint limits, stopping at the first

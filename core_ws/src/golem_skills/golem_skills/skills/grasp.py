@@ -46,7 +46,7 @@ from custom_ros_messages.action import SkillGrasp
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
-from ..grasp_synthesis.common import pose_at
+from ..grasp_synthesis.common import EXTENT_PERCENTILE, pose_at, robust_extents
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
 from ..perception_utils import (approach_pose, matrix_to_pose, pose_quat,
@@ -177,8 +177,6 @@ SUPPORT_MAX_UNSEEN_M = 0.06
 SUPPORT_ABOVE_LOW_M = 0.01
 # scene points the ring needs at the support's height, fewer is no support seen
 SUPPORT_MIN_POINTS = 20
-# percentile cut at each end of the object cloud's extents, against depth speckle
-EXTENT_PERCENTILE = 2.0
 
 
 def held_object_bottom(obj_cloud, scene):
@@ -196,8 +194,7 @@ def held_object_bottom(obj_cloud, scene):
     obj = np.asarray(obj_cloud, dtype=float)
     if scene is None or len(obj) == 0 or len(scene) == 0:
         return None
-    lo = np.percentile(obj, EXTENT_PERCENTILE, axis=0)
-    hi = np.percentile(obj, 100.0 - EXTENT_PERCENTILE, axis=0)
+    lo, hi = robust_extents(obj)
     s = np.asarray(scene, dtype=float)
     dx = np.maximum(np.maximum(lo[0] - s[:, 0], s[:, 0] - hi[0]), 0.0)
     dy = np.maximum(np.maximum(lo[1] - s[:, 1], s[:, 1] - hi[1]), 0.0)
@@ -637,7 +634,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not run.phase('approach_grasp', 0.4):
             return run.result
         cands, err = self.get_grasp_candidates(method, goal, obj, arm,
-                                               obj_cloud, scene)
+                                               obj_cloud, scene, bottom_p)
         if err:
             return fail(err)
 
@@ -724,9 +721,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         """
         Return (cloud, bottom, height, None) of a fresh memory entry, pelvis frame, or an error.
 
-        The cloud is the entry's point alone (the top-view cloud's centroid, about
-        1.5 cm above a 5 cm cube's centre in the Blocks sim), which top_down grasps
-        as the object's centroid; methods that need the object's shape find too
+        The cloud is one point: the entry's top-face centre (its horizontal
+        position the midpoint of the top face's robust extents, place.top_face_centre)
+        at the top's height when the entry has a bottom, so top_down grasps midway
+        between the two; without a bottom, or without a top, the entry's point (the
+        sighting cloud's mean). Methods that need the object's shape find too
         little there. The bottom and the height are None when the entry has no
         bottom.
         """
@@ -741,7 +740,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return None, None, None, f'TF {entry.frame} -> pelvis unavailable'
         height = (float(out['top'][2] - out['bottom'][2])
                   if out['top'] is not None and out['bottom'] is not None else None)
-        return np.asarray(out['point'], dtype=float)[None, :], out['bottom'], height, None
+        point = np.asarray(out['point'], dtype=float)
+        if out['top'] is not None:
+            point = np.array([out['top'][0], out['top'][1],
+                              out['top'][2] if out['bottom'] is not None else point[2]])
+        return point[None, :], out['bottom'], height, None
 
     def _anchor_point(self, point_p):
         """
@@ -828,13 +831,18 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             return f'visual_servo needs hand cameras, and the {name} has none'
         return None
 
-    def get_grasp_candidates(self, method, goal, obj, arm, obj_cloud, scene):
-        """Run `method` on the segmented object; return (Candidates, None) or (None, reason)."""
+    def get_grasp_candidates(self, method, goal, obj, arm, obj_cloud, scene, bottom=None):
+        """
+        Run `method` on the segmented object; return (Candidates, None) or (None, reason).
+
+        `bottom`: the point under the object's centre on its support (pelvis), or None.
+        """
         inp = SynthesisInput(
             obj=obj, arm=arm, cloud=obj_cloud, scene=scene,
             min_pitch_deg=float(goal.min_downward_pitch_deg or 0.0),
             plan_grasp=self.plan_grasp, log=self.get_logger(),
-            gripper_name=self.robot.graspgen_gripper)
+            gripper_name=self.robot.graspgen_gripper,
+            bottom_z=None if bottom is None else float(bottom[2]))
         cands, err = method.synthesize(inp)
         if err is None and not cands.grasps:
             err = f'{method.name} produced no grasp for {obj!r}'

@@ -24,6 +24,29 @@ GRIPPER_BASE_TO_CONTACT_M = 0.1146
 
 PLANNING_FRAME = 'pelvis'
 
+# percentile cut at each end of an object cloud's extents, against depth speckle and
+# the mask's bleed (robust_extents)
+EXTENT_PERCENTILE = 2.0
+
+
+def robust_extents(points):
+    """
+    Return (lo, hi): the per-axis EXTENT_PERCENTILE and 100 - EXTENT_PERCENTILE of `points`.
+
+    `points`: (N, k) array. A cube's visible faces (its top, and the side facing
+    the camera) span its whole footprint, so the extents' midpoint is its centre,
+    where the points' mean leans toward the camera.
+    """
+    pts = np.asarray(points, dtype=float)
+    return (np.percentile(pts, EXTENT_PERCENTILE, axis=0),
+            np.percentile(pts, 100.0 - EXTENT_PERCENTILE, axis=0))
+
+
+def extent_midpoint(points):
+    """Return the (x, y) midpoint of `points`' robust horizontal extents (robust_extents)."""
+    lo, hi = robust_extents(np.asarray(points, dtype=float)[:, :2])
+    return 0.5 * (lo + hi)
+
 
 @dataclass
 class SynthesisInput:
@@ -46,6 +69,8 @@ class SynthesisInput:
     # gripper_name the graspgen service plans for (robots.RobotProfile.graspgen_gripper);
     # None on a robot GraspGenX has no gripper model of
     gripper_name: Optional[str]
+    # m, pelvis z of the object's bottom (the support found under it), or None
+    bottom_z: Optional[float] = None
 
     @property
     def centroid(self):

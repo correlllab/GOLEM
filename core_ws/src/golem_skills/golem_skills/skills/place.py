@@ -80,7 +80,7 @@ from rclpy.duration import Duration as RclpyDuration
 from custom_ros_messages.action import SkillPlace
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
-from ..grasp_synthesis.common import pose_at
+from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import stamp_tuple
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix, quat_to_rot
@@ -91,7 +91,6 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, line_waypoints)
 from .grasp_markers import approach_target_tf
 from .hand_look import LOOK_SETTLE_SEC
-from .grasp import EXTENT_PERCENTILE
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
@@ -204,9 +203,8 @@ def top_face_centre(cloud):
     top = cloud[cloud[:, 2] > z_top - TOP_FACE_BAND]
     if len(top) == 0:
         return np.array([x, y, z_top])
-    lo = np.percentile(top[:, :2], EXTENT_PERCENTILE, axis=0)
-    hi = np.percentile(top[:, :2], 100.0 - EXTENT_PERCENTILE, axis=0)
-    return np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), z_top])
+    xy = extent_midpoint(top)
+    return np.array([xy[0], xy[1], z_top])
 
 
 def release_pose(target, quat, point_in_hand):

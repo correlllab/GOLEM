@@ -562,8 +562,9 @@ class PlaceSkill:
 
         `on`: True on the target, False not on it, None not verified (`text` says
         why). Run after the release's climb, the hand open over the tower: the hand
-        moves straight (unplanned, as far as it gets) to the pose that sees the
-        expected top at the image's aim pixel (verify_pose), takes a frame and runs
+        moves (planned, the other arm at 'prep') to the pose with its look
+        posture's orientation that sees the expected top at the image's aim pixel
+        (verify_pose), looking from wherever that move stops, takes a frame and runs
         the looks' pipeline on it (hand_look._sight, with its edge refusals); when
         that sees nothing, the aimed look (the profile's look poses, planned). A
         sighting replaces the release point in the object memory with a hand-camera
@@ -587,12 +588,15 @@ class PlaceSkill:
         cur = self._frame_pose_in_pelvis(frame)
         if model is None or cur is None:
             return None, f'not verified: {why or f"no pose of {frame}"}'
-        goal = verify_pose(cur, expected, *model)
-        goal_w = self._transform_pose(goal, 'pelvis', self.world_frame)
-        if not self._straight_line_move(
-                frame, goal, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
-                DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-                'verification look', target_w=goal_w):
+        # the look posture's orientation (the hand straight down, its wrist yaw
+        # clear of the limit the release orientation often pins), at the position
+        # that puts the expected top at VERIFY_AIM
+        q = self.robot.look_postures[arm][3:]
+        goal = verify_pose(Pose(orientation=Quaternion(
+            x=float(q[0]), y=float(q[1]), z=float(q[2]), w=float(q[3]))), expected, *model)
+        posture = {a: ((goal.position.x, goal.position.y, goal.position.z) + tuple(q)
+                       if a == arm else self.robot.prep_posture[a]) for a in ARMS}
+        if not self.goto_posture(f'verification look {arm}', posture, outer_gh=gh):
             halt = self.arm_halt_reason()
             if halt is not None or gh.is_cancel_requested:
                 return None, f'not verified: the move to look failed ({halt or "canceled"})'
@@ -605,9 +609,7 @@ class PlaceSkill:
             return None, 'not verified: no hand-camera frame'
         sight, why = self._sight(name, arm, hand_frame, after, gh, ref=expected)
         if sight is None and self.arm_halt_reason() is None and not gh.is_cancel_requested:
-            # the release orientation kept, the wrist yaw often pins short of the
-            # pose (Blocks sim: 33 mm short, the block on the fingers' edge); the
-            # profile's look poses, each reached in the sim, are tried next
+            # the profile's look poses, each reached in the sim, are tried next
             self.get_logger().info(f'place: verification from above saw nothing ({why}); '
                                    'aiming a look pose at the placed object')
             sight, aimed = self.aimed_look(name, expected, [arm], run, gh)

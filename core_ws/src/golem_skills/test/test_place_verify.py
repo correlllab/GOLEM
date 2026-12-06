@@ -100,7 +100,9 @@ class _VerifyNode:
     def __init__(self, sight=None, line_ok=True, cameras=True, halt=None, aimed=None):
         """Script the sightings (from above, then aimed), the move, the cameras, a halt."""
         self.robot = SimpleNamespace(
-            look_postures={'right': (0.2, -0.2, 0.1)} if cameras else {},
+            look_postures={'right': (0.2, -0.2, 0.1, 0.0, 0.7071068, 0.0, 0.7071068)}
+            if cameras else {},
+            prep_posture={'left': 'left prep', 'right': 'right prep'},
             pinch_frames={'right': 'right_grasp_frame'})
         self.world_frame = 'camera_init'
         self.sight, self.line_ok, self.halt, self.aimed = sight, line_ok, halt, aimed
@@ -118,9 +120,9 @@ class _VerifyNode:
         """Return the hand after the climb."""
         return _hand(0.05 + RETREAT_HEIGHT_M)
 
-    def _straight_line_move(self, frame, target, run, gh, *args, **kwargs):
-        """Record the move to look; return the scripted answer."""
-        self.calls.append(('line', pose_xyz(target)))
+    def goto_posture(self, name, posture, outer_gh=None):
+        """Record the planned move to look; return the scripted answer."""
+        self.calls.append(('line', posture))
         return self.line_ok
 
     def arm_halt_reason(self):
@@ -222,3 +224,15 @@ def test_a_move_to_look_that_stops_short_still_looks():
     """The camera looks from wherever the move stopped, unless the arms halted."""
     node = _VerifyNode(sight=_cube_top(TARGET_TOP + [0.0, 0.0, CUBE]), line_ok=False)
     assert _verify(node)[0] is True
+
+
+def test_the_verification_look_uses_the_look_posture_orientation_and_prep_for_the_other():
+    """The looking arm goes to a pose with its look posture's orientation; the other to prep."""
+    node = _VerifyNode(sight=_cube_top(TARGET_TOP + [0.0, 0.0, CUBE]))
+    _verify(node)
+    posture = node.calls[0][1]
+    assert posture['left'] == 'left prep'
+    assert posture['right'][3:] == node.robot.look_postures['right'][3:]
+    u, v, d = project(TARGET_TOP + [0.0, 0.0, CUBE], posture['right'][:3],
+                      quat_to_rot(*posture['right'][3:]), T_PINCH_CAM, K)
+    assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(VERIFY_AIM, abs=1e-6)

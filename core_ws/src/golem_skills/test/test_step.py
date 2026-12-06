@@ -116,12 +116,20 @@ def test_the_edge_ahead_skips_the_floor_and_the_hands():
 
 
 def test_a_forward_step_toward_a_table_is_refused_with_the_room_left():
-    """With the table edge 5 cm past the clearance a 0.1 m step is refused, 0.04 m is not."""
-    edge = CFG.forward_clearance + 0.05
-    why = forward_refusal(0.10, edge, CFG)
+    """With a far table edge 5 cm past the clearance a 0.1 m step is refused, 0.04 m is not."""
+    edge = CFG.forward_view_near + 0.05
+    cfg = default_config()
+    cfg.forward_clearance = CFG.forward_view_near
+    why = forward_refusal(0.10, edge, cfg)
     assert why is not None and 'only 0.05 m of room ahead' in why
-    assert forward_refusal(0.04, edge, CFG) is None
-    assert forward_refusal(-0.3, edge, CFG) is None
+    assert forward_refusal(0.04, edge, cfg) is None
+    assert forward_refusal(-0.3, edge, cfg) is None
+
+
+def test_an_edge_inside_the_cameras_blind_range_refuses_every_forward_step():
+    """A support seen nearer than forward_view_near refuses even a small forward step."""
+    why = forward_refusal(0.03, CFG.forward_view_near - 0.05, CFG)
+    assert why is not None and 'no room ahead' in why
 
 
 def test_a_blind_forward_step_is_capped():
@@ -381,8 +389,8 @@ def test_an_exception_still_ends_with_zeros():
 def test_a_forward_step_into_the_table_is_refused_before_moving():
     """A +x step with too little room is REFUSED without any motion command."""
     node = StubNode()
-    node.edge = CFG.forward_clearance + 0.05
-    result, _ = _run(node, dx=0.2)
+    node.edge = 0.453
+    result, _ = _run(node, dx=0.1)
     assert result.outcome == R.REFUSED and 'room ahead' in result.message
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
 
@@ -401,3 +409,23 @@ def test_a_long_move_without_nav2_fails_clearly():
     result, _ = _run(node, dx=-1.0)
     assert result.outcome == R.HALTED and 'Nav2' in result.message
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def test_a_fading_gait_is_rearmed_and_the_step_reached():
+    """A base that moves only for 0.8 s after each rise from zero still reaches the target."""
+    node = StubNode()
+    state = {'rise': None}
+
+    def send(cmd):
+        """Follow the command only within 0.8 s of its rise from zero."""
+        node.sent.append(cmd)
+        if cmd == (0.0, 0.0, 0.0):
+            state['rise'] = None
+        elif state['rise'] is None:
+            state['rise'] = node.t
+        node.cmd = cmd if state['rise'] is not None and node.t - state['rise'] < 0.8 \
+            else (0.0, 0.0, 0.0)
+    node._step_send = send
+    result, _ = _run(node, dyaw=0.6)
+    assert result.outcome == R.REACHED, result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)

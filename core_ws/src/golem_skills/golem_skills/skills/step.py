@@ -90,12 +90,12 @@ STEP_PARAMS = {
     'step_gain_ang': (1.0, '1/s: rad/s commanded per rad of remaining yaw (guess)'),
     'step_max_vx': (0.25, 'm/s forward command limit'),
     'step_max_vx_back': (0.25, 'm/s backward command limit'),
-    'step_max_vy': (0.50, 'm/s lateral command limit'),
+    'step_max_vy': (0.30, 'm/s lateral command limit'),
     'step_max_wz': (0.40, 'rad/s yaw command limit'),
     'step_lin_tol': (0.03, 'm: the base is at the target within this translation'),
     'step_ang_tol': (0.05, 'rad: the base is at the target within this yaw'),
     'step_min_cmd': (
-        [0.10, 0.15, 0.50, 0.18, 0.40, 0.30],
+        [0.15, 0.15, 0.20, 0.20, 0.40, 0.40],
         'smallest command (m/s, m/s, rad/s) the leg policy walks on usefully, per direction: '
         '[+vx, -vx, +vy, -vy, +wz, -wz]; outside tolerance a command is scaled up, keeping '
         'its direction, until one axis reaches its minimum, or the robot stands short of '
@@ -106,8 +106,11 @@ STEP_PARAMS = {
                           'through Nav2'),
     'step_odom_timeout': (0.3, 's of robot time: odom -> base_footprint older than this '
                                'stops the move'),
-    'step_stall_sec': (3.0, 's of robot time of commanded motion without progress that '
+    'step_stall_sec': (4.0, 's of robot time of commanded motion without progress that '
                             'stops the move as stalled (guess)'),
+    'step_rearm_sec': (1.0, 's of robot time without progress after which the command drops '
+                            'to zero for step_rearm_pause, so the leg policy starts a new gait'),
+    'step_rearm_pause': (0.4, 's of robot time of zero command that re-arms the gait'),
     'step_stall_lin': (0.01, 'm: the least gain on the translation error that counts as '
                              'progress'),
     'step_stall_ang': (0.02, 'rad: the least gain on the yaw error that counts as progress'),
@@ -123,8 +126,12 @@ STEP_PARAMS = {
     'step_quiet_sec': (1.2, 's of robot time with no /cmd_vel from another publisher before '
                             'the move (the smoother stops about 1 s after a Nav2 goal)'),
     'step_forward_clearance': (
-        0.25, 'm the pelvis keeps from the near edge of a support the head camera sees '
-              'ahead (guess)'),
+        0.15, 'm the pelvis keeps from the near edge of a support the head camera sees '
+              'ahead'),
+    'step_forward_view_near': (
+        0.50, 'm: a support seen nearer than this ahead of the pelvis may reach closer than '
+              'the head camera sees (on the H1-2 at a 0.75 m table it sees no nearer than '
+              '0.45 m), so every forward step is refused'),
     'step_forward_blind_max': (0.10, 'm: longest +x move when the head camera sees no '
                                      'support ahead'),
     'step_body_half_width': (0.30, 'm: half the width of the corridor ahead checked for a '
@@ -150,6 +157,8 @@ class StepConfig:
     max_ang: float
     odom_timeout: float
     stall_sec: float
+    rearm_sec: float
+    rearm_pause: float
     stall_lin: float
     stall_ang: float
     filter_sec: float
@@ -161,6 +170,7 @@ class StepConfig:
     quiet_sec: float
     forward_clearance: float
     forward_blind_max: float
+    forward_view_near: float
     body_half_width: float
     nav_wait: float
 
@@ -326,8 +336,9 @@ def forward_refusal(dx, edge_x, cfg):
     """
     Return why a move of dx (m forward) is refused, or None when it is allowed.
 
-    `edge_x`: nearest_edge_ahead's answer. With an edge, the pelvis must stay
-    cfg.forward_clearance from it; without one, dx is capped at cfg.forward_blind_max.
+    `edge_x`: nearest_edge_ahead's answer. An edge nearer than cfg.forward_view_near refuses
+    every forward step; a farther one must stay cfg.forward_clearance from the pelvis;
+    without one, dx is capped at cfg.forward_blind_max.
     """
     if dx <= 0.0:
         return None
@@ -336,6 +347,9 @@ def forward_refusal(dx, edge_x, cfg):
             return (f'the head camera sees no support ahead, so a forward step is capped at '
                     f'{cfg.forward_blind_max:.2f} m (asked {dx:.2f} m)')
         return None
+    if edge_x < cfg.forward_view_near:
+        return (f'a support is seen {edge_x:.2f} m ahead, inside the {cfg.forward_view_near:.2f} '
+                'm the head camera cannot see past, so its edge may be nearer: no room ahead')
     room = edge_x - cfg.forward_clearance
     if dx > room:
         return (f'only {max(0.0, room):.2f} m of room ahead (support edge {edge_x:.2f} m '
@@ -539,6 +553,7 @@ class StepSkill:
     def _step_drive(self, run, cfg, phase):
         """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
+        rearm = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
         t0 = self.robot_now()
         # (t, x, y, yaw) of the last cfg.filter_sec: the pelvis sways with every step
         samples = deque()
@@ -557,6 +572,18 @@ class StepSkill:
             if watch.update(self.robot_now(), err):
                 raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f} s '
                                           'while commanded to move (against something?)')
+            if rearm.update(now, err):
+                # ALMI's gait fades on a steady small command (its turn above all) and starts
+                # again only when the command rises through its walk threshold
+                self.get_logger().info(f'step: no progress for {cfg.rearm_sec:.1f} s, '
+                                       're-arming the gait')
+                pause_end = now + cfg.rearm_pause
+                while self.robot_now() < pause_end:
+                    self._step_check(run, cfg)
+                    self._step_publish((0.0, 0.0, 0.0))
+                    self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+                rearm = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
+                continue
             self._step_publish(velocity_command(err, cfg))
             self._step_feedback(run, phase, err, self._step_total)
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())

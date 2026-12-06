@@ -13,7 +13,8 @@ import pytest
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
-from golem_skills.skills.step import (base_error, bound_move, compose, corridor_room,
+from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
+                                      corridor_room,
                                       seen_from_far,
                                       default_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
@@ -175,6 +176,14 @@ def test_a_blind_forward_step_is_capped():
     assert bound_move(0.5, 0.0, NONE, None, False, CFG)[0] == CFG.forward_blind_max
     assert bound_move(0.5, 0.0, dict(NONE, **{'+x': 0.9}), None, False, CFG)[0] == \
         CFG.forward_blind_max
+
+
+def test_an_approach_is_measured_from_the_camera_beyond_its_blind_range_else_the_map():
+    """The camera's edge wins beyond view_near; else a trusted map; else nothing."""
+    far = CFG.forward_view_near + 0.1
+    assert approach_anchor(0.4, True, far, CFG) == (far, 'head camera')
+    assert approach_anchor(0.4, True, 0.45, CFG) == (0.4, 'map')
+    assert approach_anchor(0.4, False, 0.45, CFG) == (None, '')
 
 
 def test_an_obstacle_counts_as_seen_from_far_only_from_behind_in_line():
@@ -477,13 +486,15 @@ def test_a_forward_step_into_the_table_is_refused_before_moving():
 
 
 def test_a_step_to_the_table_is_shortened_and_says_so():
-    """Asking 0.5 m toward a table mapped 0.45 m ahead ends at the clearance, marked shortened."""
+    """Asking 0.5 m toward a table mapped 0.45 m ahead creeps up to the clearance, marked so."""
     node = StubNode()
     node.table_x = 0.45
-    result, _ = _run(node, dx=0.5)
+    result, gh = _run(node, dx=0.5)
     assert result.outcome == R.REACHED, result.message
-    assert result.message.startswith('shortened: forward 0.50 m cut to 0.25 m')
-    assert result.moved_dx == pytest.approx(0.45 - CFG.forward_clearance, abs=CFG.lin_tol)
+    assert result.message.startswith('shortened: forward 0.50 m cut to 0.28 m')
+    assert 'from the obstacle ahead' in result.message and 'approach' in gh.feedback
+    ahead = node.table_x - node.pose[0]
+    assert CFG.stop_distance <= ahead <= CFG.forward_clearance + CFG.creep_band
 
 
 def test_a_lurch_toward_the_table_steps_back_and_blocks():

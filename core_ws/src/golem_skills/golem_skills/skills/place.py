@@ -40,11 +40,22 @@ reached the goal aborts saying where the target is (reach_hint).
 
 After the hand opens (_retreat): the skill waits for the gripper to be open,
 climbs the hand RETREAT_HEIGHT_M straight up (the pelvis's +Z, world-anchored,
-unplanned) and moves
-the arms to 'prep' (planned), so the hand leaves the stack and the head
-camera's view. A retreat that fails, the timeout included, leaves the release
-a success and is named in the result's message; a gripper that did not read
-open is not climbed, since the climb would lift the object off the target.
+unplanned), looks at what it placed (_verify_place) and moves the arms to
+'prep' (planned), so the hand leaves the stack and the head camera's view. A
+retreat that fails, the timeout included, leaves the release a success and is
+named in the result's message; a gripper that did not read open is not
+climbed, since the climb would lift the object off the target.
+
+The verification look: the open hand moves straight to the pose whose camera
+sees the placed object's expected top (the target's top plus the object's
+height) at the aim pixel, VERIFY_DEPTH_M away (verify_pose), and the looks'
+pipeline runs on one frame. Seen, the object is written to the object memory as
+a hand-camera sighting (so a following place onto it finds a fresh target) and
+judged (place_verdict): on the target the goal succeeds with the measured
+offset; beside it, at table height or off the target's top, the goal fails
+once the arms are at 'prep'. Not seen (no box, or one cut by the image's or the
+fingers' edge), or without a hand camera (the G1), the goal succeeds as
+"placed, not verified" and the memory keeps the release point.
 
 The hand that releases is the goal's `arm`, else the one hand whose gripper
 holds something, else the hand of the node's last grasp, else the hand closest
@@ -63,19 +74,23 @@ from types import SimpleNamespace
 import numpy as np
 
 from geometry_msgs.msg import Pose, Quaternion
+from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
-from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix
+from ..hand_camera import stamp_tuple
+from ..look_aim import AIM_PIXEL
+from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix, quat_to_rot
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
                     CONTACT_PROGRESS_M, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, line_waypoints)
 from .grasp_markers import approach_target_tf
+from .hand_look import LOOK_SETTLE_SEC
 from .grasp import EXTENT_PERCENTILE
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
@@ -123,6 +138,31 @@ RETREAT_HEIGHT_M = 0.10
 # s of robot time to wait for the Magpie's state to read open after the open
 # command's own settle; the climb waits for it
 RELEASE_OPEN_WAIT_SEC = 2.0
+# ---- the verification look after the release (_verify_place) ----
+# m: the hand camera's depth to the placed object's top face for the verification
+# frame. Past hand_look.LOOK_MIN_DEPTH_M (0.16), which drops what is nearer as the
+# fingers, by about a cube's height, and near enough that a 5 cm cube spans about
+# 45 px of the 256 px image (fx about 231 px for the 58 deg field): well inside the
+# visible band (look_aim.VISIBLE_U, 0.50-0.86 of the width, about 92 px). From the
+# release the hand climbs RETREAT_HEIGHT_M, then moves straight to the pose that
+# puts the top there (verify_pose). Unmeasured in the sim.
+VERIFY_DEPTH_M = 0.25
+# m: the object height assumed when the grasp did not measure one (a 5 cm cube),
+# only to aim the verification camera
+VERIFY_DEFAULT_HEIGHT_M = 0.05
+# m: the placed object's top-face centre may lie at most this far, horizontally, from
+# the target's: a cube's centre past half its width from the target's centre has
+# its centre of mass over the target's edge (5 cm cubes: 25 mm), so a larger offset
+# is not resting on the target. Unmeasured in the sim.
+VERIFY_MAX_OFFSET_M = 0.025
+# m: the placed object's top may differ by this much from one object height above
+# the target's top: the set-down gap (SET_DOWN_GAP_M) has closed by then, the two
+# top-face estimates each err by a few mm, and a block resting tilted on the
+# target's edge stands 1-2 cm off. Unmeasured in the sim.
+VERIFY_RISE_TOL_M = 0.015
+# m: without a measured object height, the placed top must stand at least this far
+# above the target's: a block beside the tower on the table stands lower
+VERIFY_MIN_RISE_M = 0.02
 # m: each further try releases this much higher above the target's top face
 PLACE_HEIGHT_STEP = 0.05
 # heights tried with a goal's height > 0, from it upward
@@ -308,6 +348,71 @@ def reach_hint(top, arm, what='target top'):
     return f'{where}: which way it is out of reach is not known'
 
 
+def verify_pose(cur, top, T_pinch_cam, k, size, aim=AIM_PIXEL, depth=VERIFY_DEPTH_M):
+    """
+    Return the pinch-frame Pose, `cur`'s orientation kept, whose camera sees `top` at `aim`.
+
+    `cur`: the hand's pinch pose now; `top`: the expected top-face centre, both pelvis
+    frame, m; `T_pinch_cam`: the camera's 4x4 pose in the pinch frame; `k`: its 3x3
+    intrinsics, row-major; `size`: the image's (width, height), px; `aim`: (u, v)
+    as fractions of the image (look_aim.AIM_PIXEL: the middle of the band the
+    fingers leave visible); `depth`: m along the optical axis. Closed form: the
+    camera is placed so that `top` is at that pixel and depth.
+    """
+    R = quat_to_rot(*pose_quat(cur))
+    R_cam = R @ T_pinch_cam[:3, :3]
+    w, h = size
+    p_cam = np.array([(aim[0] * w - k[2]) * depth / k[0],
+                      (aim[1] * h - k[5]) * depth / k[4], depth])
+    cam = np.asarray(top, dtype=float) - R_cam @ p_cam
+    pinch = cam - R @ T_pinch_cam[:3, 3]
+    out = copy.deepcopy(cur)
+    out.position.x, out.position.y, out.position.z = (float(v) for v in pinch)
+    return out
+
+
+def place_verdict(placed_top, target_top, height):
+    """
+    Return (whether the placed object rests on the target, what was measured).
+
+    `placed_top`, `target_top`: (x, y, z) of the two top-face centres, one z-up frame
+    (pelvis), m; `height`: the placed object's height (m), or None. On the target:
+    its top VERIFY_RISE_TOL_M from `height` above the target's (without `height`, at
+    least VERIFY_MIN_RISE_M above) and its centre within VERIFY_MAX_OFFSET_M.
+    """
+    d = np.asarray(placed_top, dtype=float) - np.asarray(target_top, dtype=float)
+    off, rise = float(np.hypot(d[0], d[1])), float(d[2])
+    text = (f'centre {off * 1000:.0f} mm from the target\'s (dx {d[0] * 1000:+.0f}, '
+            f'dy {d[1] * 1000:+.0f} mm, pelvis), top {rise * 1000:+.0f} mm above the target\'s')
+    if height is not None:
+        if abs(rise - height) > VERIFY_RISE_TOL_M:
+            where = ('lower: beside it, at table height' if rise < height
+                     else 'higher: not resting on it')
+            return False, f'{text}, {height * 1000:.0f} mm expected ({where})'
+    elif rise < VERIFY_MIN_RISE_M:
+        return False, f'{text}, at least {VERIFY_MIN_RISE_M * 1000:.0f} mm expected (beside it)'
+    if off > VERIFY_MAX_OFFSET_M:
+        return False, f'{text}: off the target (more than {VERIFY_MAX_OFFSET_M * 1000:.0f} mm)'
+    return True, text
+
+
+def place_result(done, placed, target, verdict):
+    """
+    Return (whether the goal succeeds, its result message).
+
+    `done`: what the release and retreat did; `placed`: the placed object's name
+    (or None); `verdict`: _verify_place's (on, text), or None when it did not run
+    (the climb after the release did not finish). Only an object seen off the
+    target fails the goal; one not seen is "placed, not verified".
+    """
+    on, text = verdict or (None, 'not verified: the climb after the release did not finish')
+    if on is False:
+        return False, f'{done}; but {placed!r} is not on {target!r}: {text}'
+    if on is None:
+        return True, f'{done}; placed, {text}'
+    return True, f'{done}; verified on {target!r}: {text}'
+
+
 def holding_arm(requested, apertures, last_grasp_arm, closest):
     """
     Return (the arm that releases, why it was chosen).
@@ -417,13 +522,15 @@ class PlaceSkill:
             err = self._retreat(run, gh, arm, frame, None)
             return run.abort('gripper open failed' + (f'; retreat: {err}' if err else ''))
         # what this hand held now stands where it was released (the pinch point)
+        placed = None
         released = self.measured_frame_pose(self.robot.pinch_frames[arm])
         if released is not None:
             w = self._transform_pose(released, 'pelvis', self.world_frame)
             p, f = (w, self.world_frame) if w is not None else (released, 'pelvis')
-            self.object_memory.release(
+            placed = self.object_memory.release(
                 arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
                 self.pelvis_in_world())
+        height_held = mine.height if mine is not None else None
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
@@ -431,10 +538,73 @@ class PlaceSkill:
         # object is already released
         run.feedback.phase, run.feedback.progress = 'retreat', 0.95
         gh.publish_feedback(run.feedback)
-        err = self._retreat(run, gh, arm, frame, opened_at)
-        return run.succeed(f'released the {arm} hand on {place!r} (found by the {seen_by}; '
-                           f'{label}); '
-                           + (f'retreat failed: {err}' if err else 'retreated to prep'))
+        verdict = {}
+
+        def verify():
+            """Look at the placed object from above, between the climb and 'prep'."""
+            verdict['result'] = self._verify_place(
+                run, gh, arm, placed, place, top_p, top_w, height_held)
+
+        err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify)
+        done = (f'released the {arm} hand on {place!r} (found by the {seen_by}; {label}); '
+                + (f'retreat failed: {err}' if err else 'retreated to prep'))
+        ok, message = place_result(done, placed, place, verdict.get('result'))
+        return run.succeed(message) if ok else run.abort(message)
+
+    def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height):
+        """
+        Look at `name`, just placed on `target`, with `arm`'s camera; return (on, text).
+
+        `on`: True on the target, False not on it, None not verified (`text` says
+        why). Run after the release's climb, the hand open over the tower: the hand
+        moves straight (unplanned, as far as it gets) to the pose that sees the
+        expected top at the image's aim pixel (verify_pose), takes a frame and runs
+        the looks' pipeline on it (hand_look._sight, with its edge refusals). A
+        sighting replaces the release point in the object memory with a hand-camera
+        entry (its top included), which a following place onto it finds fresh. `top_p`,
+        `top_w`: the target's top face at detection, pelvis and world frame (None).
+        """
+        if name is None:
+            return None, 'not verified: the memory does not say what the hand held'
+        if arm not in self.robot.look_postures:
+            return None, f'not verified: the {arm} hand has no camera'
+        target_now = top_p
+        if top_w is not None:
+            p = self._transform_pose(top_w, self.world_frame, 'pelvis')
+            if p is None:
+                return None, f'not verified: {self.world_frame} -> pelvis TF lost'
+            target_now = np.array([p.position.x, p.position.y, p.position.z])
+        expected = np.asarray(target_now, dtype=float) + [
+            0.0, 0.0, height if height is not None else VERIFY_DEFAULT_HEIGHT_M]
+        model, why = self._camera_model(arm)
+        frame = self.robot.pinch_frames[arm]
+        cur = self._frame_pose_in_pelvis(frame)
+        if model is None or cur is None:
+            return None, f'not verified: {why or f"no pose of {frame}"}'
+        goal = verify_pose(cur, expected, *model)
+        goal_w = self._transform_pose(goal, 'pelvis', self.world_frame)
+        if not self._straight_line_move(
+                frame, goal, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
+                DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                'verification look', target_w=goal_w):
+            halt = self.arm_halt_reason()
+            if halt is not None or gh.is_cancel_requested:
+                return None, f'not verified: the move to look failed ({halt or "canceled"})'
+            self.get_logger().warn('place: the verification look stopped short; looking '
+                                   'from there')
+        self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
+        after = stamp_tuple(self.get_clock().now().to_msg())
+        hand_frame = self._wait_frame(arm, after)
+        if hand_frame is None:
+            return None, 'not verified: no hand-camera frame'
+        sight, why = self._sight(name, arm, hand_frame, after, gh, ref=expected)
+        if sight is None:
+            return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
+        self.remember_seen(name, sight.obj_cloud, f'{arm}_hand')
+        on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height)
+        self.get_logger().info(f'place: verification of {name!r} on {target!r}: '
+                               f'{"on it" if on else "NOT on it"}: {text}')
+        return on, text
 
     def _above(self, pose_p, dz, anchored):
         """
@@ -468,7 +638,7 @@ class PlaceSkill:
         return [a for a in ARMS
                 if a != holder and self.object_memory.held_by(a) is None]
 
-    def _retreat(self, run, gh, arm, frame, opened_at):
+    def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None):
         """
         Climb `frame` RETREAT_HEIGHT_M up, then the arms to 'prep'; return why not, or None.
 
@@ -476,7 +646,9 @@ class PlaceSkill:
         did not open (the climb then lifts what it holds). With a Magpie the
         climb waits until its state reads at least OPEN_GRIP_MIN_MM after
         `opened_at`, and is not made when it does not. Skipped while the arms
-        are halted.
+        are halted. `after_climb`: called once the climb is done, before
+        'prep' (the verification look); whatever it does, the arms then go to
+        'prep', so the hand is never left over the tower.
         """
         halt = self.arm_halt_reason()
         if halt is not None:
@@ -496,6 +668,8 @@ class PlaceSkill:
                 LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
                 APPROACH_ANG_TOL, 'climb after the release', target_w=up_w):
             return f'the climb of {RETREAT_HEIGHT_M * 100:.0f}cm stopped short'
+        if after_climb is not None:
+            after_climb()
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
         return None

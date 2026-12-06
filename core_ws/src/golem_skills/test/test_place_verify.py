@@ -12,9 +12,9 @@ from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
 import pytest
 
-from golem_skills.look_aim import AIM_PIXEL, project
+from golem_skills.look_aim import project
 from golem_skills.perception_utils import pose_quat, pose_xyz, quat_to_rot
-from golem_skills.skills.place import (PlaceSkill, RETREAT_HEIGHT_M, VERIFY_DEPTH_M,
+from golem_skills.skills.place import (PlaceSkill, RETREAT_HEIGHT_M, VERIFY_AIM, VERIFY_DEPTH_M,
                                        VERIFY_MAX_OFFSET_M, VERIFY_MIN_RISE_M,
                                        VERIFY_RISE_TOL_M, place_result, place_verdict,
                                        verify_pose)
@@ -39,12 +39,12 @@ def _hand(z=0.05):
 
 
 def test_the_verification_pose_puts_the_expected_top_at_the_aim_pixel():
-    """verify_pose keeps the orientation and puts the top at AIM_PIXEL, VERIFY_DEPTH_M deep."""
+    """verify_pose keeps the orientation and puts the top at VERIFY_AIM, VERIFY_DEPTH_M deep."""
     top = TARGET_TOP + [0.0, 0.0, CUBE]
     goal = verify_pose(_hand(), top, T_PINCH_CAM, K, SIZE)
     np.testing.assert_allclose(pose_quat(goal), pose_quat(_hand()), atol=1e-9)
     u, v, d = project(top, pose_xyz(goal), quat_to_rot(*pose_quat(goal)), T_PINCH_CAM, K)
-    assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(AIM_PIXEL, abs=1e-6)
+    assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(VERIFY_AIM, abs=1e-6)
     assert d == pytest.approx(VERIFY_DEPTH_M, abs=1e-9)
     # the hand stands above the placed top
     assert pose_xyz(goal)[2] > top[2] + 0.15

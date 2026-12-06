@@ -386,7 +386,7 @@ target is found in the head camera (Gemini + SAM), the holding hand is carried
 to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
 the grasp approaches; the planner finishes a carry that stops short), descends straight
 down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
-10 cm straight up, moves to where its camera sees the placed object from 0.25 m, looks,
+10 cm straight up, moves to where its camera sees the placed object from 0.30 m, looks,
 and the arms go to `prep`, out of the head camera's view (a retreat that fails is named
 in the result's message; the release still succeeded). The look verifies the place: the
 result says `verified on '<target>': centre .. mm from the target's ..., top .. mm above

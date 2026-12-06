@@ -660,7 +660,7 @@ where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
 up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) moves the open hand straight to
-where its camera sees the expected top 0.25 m away and runs the looks' pipeline on one
+where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
 frame: seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 one object height (within 15 mm) above the target's and its centre within 25 mm of the

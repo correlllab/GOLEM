@@ -61,12 +61,11 @@ from magpie_msgs.msg import GripperState
 from std_srvs.srv import Trigger
 
 from .perception_utils import (
-    decode_compressed_depth_image, deproject_mask, transform_points,
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
     gemini_boxes,
 )
 from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
-from .hand_camera import HandCameraCache
+from .hand_camera import HandCameraCache, HandFrame, lift, make_hand_frame
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
@@ -932,6 +931,48 @@ class SkillsBase(Node):
         scene = self.scene_to_cloud(target_frame='pelvis')
         return obj_cloud, scene, None
 
+    def head_frame(self):
+        """Return the latest head-camera HandFrame (color, aligned depth, intrinsics), or None."""
+        color, depth_msg, info = self._latest_image, self._latest_depth, self._latest_caminfo
+        if color is None or depth_msg is None or info is None:
+            self.get_logger().error('head_frame: missing color, depth or caminfo')
+            return None
+        frame, why = make_hand_frame(color, depth_msg, info)
+        if frame is None:
+            self.get_logger().error(f'head_frame: {why}')
+            return None
+        # the depth's header names the optical frame the aligned depth is in
+        return HandFrame(color, frame.depth, info, depth_msg.header.frame_id or None)
+
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M):
+        """
+        Back-project `mask` of a HandFrame into (N, 3) points in `target_frame`, or None.
+
+        `mask` is bool HxW on the color grid, or None for every pixel with
+        depth in (`min_depth`, DEPTH_MAX_M) [m]. The camera's pose is TF's at
+        the frame's color stamp, so a camera that moved since is placed where
+        it took the frame; TF's latest when the stamp is not (yet) in the buffer.
+        None when TF has neither or the mask is off the depth grid.
+        """
+        cam_frame = frame.frame_id
+        tf = None
+        for when in (Time.from_msg(frame.color.header.stamp), Time()):
+            try:
+                tf = self.tf_buffer.lookup_transform(
+                    target_frame, cam_frame, when, timeout=RclpyDuration(seconds=0.5))
+                break
+            except TransformException as e:
+                self.get_logger().warn(
+                    f'frame_to_cloud: TF {cam_frame!r} -> {target_frame!r} at '
+                    f'{"the frame stamp" if when.nanoseconds else "latest"} failed: {e}')
+        if tf is None:
+            return None
+        pts = lift(frame, mask, transform_to_matrix(tf.transform), min_depth, DEPTH_MAX_M)
+        if pts is None:
+            self.get_logger().error(
+                f'frame_to_cloud: mask {mask.shape} != depth {frame.depth.shape}')
+        return pts
+
     def _depth_to_cloud(self, mask, target_frame):
         """
         Back-project `mask` with the latest head depth into (N, 3) points in `target_frame`.
@@ -939,32 +980,8 @@ class SkillsBase(Node):
         `mask` is bool HxW on the color grid, or None for every valid pixel.
         Returns None when depth, intrinsics or TF are unavailable.
         """
-        depth_msg, info = self._latest_depth, self._latest_caminfo
-        if depth_msg is None or info is None:
-            self.get_logger().error('_depth_to_cloud: missing depth or caminfo')
-            return None
-        try:
-            depth = decode_compressed_depth_image(depth_msg).astype(np.float32) / 1000.0
-        except (ValueError, TypeError) as e:
-            self.get_logger().error(f'_depth_to_cloud: depth decode failed: {e}')
-            return None
-        if mask is None:
-            mask = np.ones(depth.shape, dtype=bool)
-        elif depth.shape != mask.shape:
-            self.get_logger().error(
-                f'_depth_to_cloud: mask {mask.shape} != depth {depth.shape}')
-            return None
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        pts_cam = deproject_mask(mask, depth, fx, fy, cx, cy, DEPTH_MIN_M, DEPTH_MAX_M)
-        cam_frame = depth_msg.header.frame_id or info.header.frame_id
-        try:
-            tf = self.tf_buffer.lookup_transform(
-                target_frame, cam_frame, Time(), timeout=RclpyDuration(seconds=1.0))
-        except TransformException as e:
-            self.get_logger().error(
-                f'_depth_to_cloud: TF {cam_frame!r} -> {target_frame!r} failed: {e}')
-            return None
-        return transform_points(pts_cam, transform_to_matrix(tf.transform)).astype(np.float32)
+        frame = self.head_frame()
+        return None if frame is None else self.frame_to_cloud(frame, mask, target_frame)
 
     def mask_to_cloud(self, mask_msg, target_frame='pelvis'):
         """

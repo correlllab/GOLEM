@@ -71,6 +71,10 @@ class RobotProfile:
     # aligned_depth_to_color/image_raw/compressedDepth and color/camera_info;
     # empty without hand cameras
     hand_camera_ns: dict = field(default_factory=dict)
+    # arm -> pinch-frame pose (as prep_posture) from which the arm's hand camera
+    # looks down at the workspace for a target the head camera cannot see
+    # (skills/hand_look.py); empty without hand cameras
+    look_postures: dict = field(default_factory=dict)
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -103,6 +107,18 @@ H12 = RobotProfile(
     hand='magpie',
     hand_cameras=True,
     hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},
+    # The staging postures' orientation (approach 10 deg forward of straight
+    # down, the wrist yaw at its limit), 5 cm back and 4.5 cm higher: the finger
+    # links hide the half of the hand image toward the robot, so the hand sits
+    # behind the row nearest the robot to see it. Measured in the RoboCasa Blocks
+    # task (5 cm cubes in rows 0.27 and 0.37 m ahead of the pelvis, columns at
+    # y = +/-0.20 and 0, table top 0.215 m below the pelvis): each hand camera
+    # sees both cubes of its own column whole and the middle column's far cube,
+    # the near one at the image's occluded edge. Unmeasured on the real H1-2.
+    look_postures={
+        'left': (0.2500, 0.2000, 0.1000, -0.0017, 0.6429, -0.0032, 0.7660),
+        'right': (0.2500, -0.2000, 0.1000, 0.0017, 0.6429, 0.0032, 0.7660),
+    },
 )
 
 # m from a grasp frame's origin to its finger contact point along its +Z: the

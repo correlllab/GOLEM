@@ -4,9 +4,11 @@ Locate the visual servo's target in a hand-camera frame: the pluggable box sourc
 A BoxSource answers one question: given the object's name and a hand
 camera's colour frame (CompressedImage) with its CameraInfo, where is the
 object, as a pixel box [x1, y1, x2, y2] on that camera's colour grid, and on
-which frame (its stamp)? The servo (skills/grasp_servo.py) knows only this
-interface; the node's `servo_box_source` parameter picks the implementation
-once, at start-up (make_box_source):
+which frame (its stamp)? box() gives the one box the servo
+(skills/grasp_servo.py) steers by; boxes() gives one per visible instance, for
+the hand-camera look that finds a grasp or place target (skills/hand_look.py).
+Both know only this interface; the node's `servo_box_source` parameter picks
+the implementation once, at start-up (make_box_source):
 
   * `gemini` (default): ask the gemini_query service for a box on the frame
     (GEMINI_SERVO_PROMPT). Any server of that service that answers in the
@@ -76,6 +78,17 @@ class BoxSource:
         """
         raise NotImplementedError
 
+    def boxes(self, arm, obj, image, info, after, gh):
+        """
+        Return a BoxReading per visible instance of `obj` in `arm`'s hand camera ([] for none).
+
+        The arguments are box()'s; every reading is for one frame. By default
+        box()'s one reading; a source that can tell instances apart returns
+        them all.
+        """
+        reading = self.box(arm, obj, image, info, after, gh)
+        return [] if reading is None else [reading]
+
 
 class GeminiBoxSource(BoxSource):
     """Ask the gemini_query service for the box on the given frame."""
@@ -94,6 +107,16 @@ class GeminiBoxSource(BoxSource):
         if not boxes:
             return None
         return BoxReading(list(boxes[0]), stamp_tuple(image.header.stamp))
+
+    def boxes(self, arm, obj, image, info, after, gh):
+        """Return Gemini's box of every visible `obj` on `image` (the multi-instance prompt)."""
+        from .skills.grasp_detection import GEMINI_MULTI_GRASP_PROMPT
+        if info is None or not info.width or not info.height:
+            return []
+        txt = self._node.query_gemini(GEMINI_MULTI_GRASP_PROMPT.format(obj=obj), image=image,
+                                      timeout_sec=SERVO_GEMINI_TIMEOUT_SEC, outer_gh=gh)
+        stamp = stamp_tuple(image.header.stamp)
+        return [BoxReading(list(b), stamp) for b in gemini_boxes(txt, info.width, info.height)]
 
 
 class DetectionsBoxSource(BoxSource):
@@ -129,20 +152,34 @@ class DetectionsBoxSource(BoxSource):
         with self._lock:
             self._last_centre.pop(arm, None)
 
-    def box(self, arm, obj, image, info, after, gh):
-        """Return the matching detection of the newest bundle stamped after `after`, or None."""
+    def _matches(self, arm, obj, after):
+        """Return (the matching pixel boxes of `arm`'s newest bundle after `after`, its stamp)."""
         with self._lock:
             bundle = self._latest.get(arm)
-            ref = self._last_centre.get(arm)
         if bundle is None:
-            return None
+            return [], None
         stamp = stamp_tuple(bundle.rgb_image.header.stamp)
         if stamp == (0, 0) or (after is not None and stamp <= after):
-            return None
-        boxes = [[d.bbox_min.x, d.bbox_min.y, d.bbox_max.x, d.bbox_max.y]
-                 for d in bundle.detections if same_object(d.cls, obj)]
+            return [], None
+        return ([[d.bbox_min.x, d.bbox_min.y, d.bbox_max.x, d.bbox_max.y]
+                 for d in bundle.detections if same_object(d.cls, obj)], bundle)
+
+    def boxes(self, arm, obj, image, info, after, gh):
+        """Return every matching detection of the newest bundle stamped after `after`."""
+        boxes, bundle = self._matches(arm, obj, after)
+        if not boxes:
+            return []
+        stamp = stamp_tuple(bundle.rgb_image.header.stamp)
+        return [BoxReading([float(v) for v in b], stamp) for b in boxes]
+
+    def box(self, arm, obj, image, info, after, gh):
+        """Return the matching detection of the newest bundle stamped after `after`, or None."""
+        boxes, bundle = self._matches(arm, obj, after)
         if not boxes:
             return None
+        stamp = stamp_tuple(bundle.rgb_image.header.stamp)
+        with self._lock:
+            ref = self._last_centre.get(arm)
         if ref is None:
             size = info if info is not None and info.width else bundle.camera_info
             ref = (size.width / 2.0, size.height / 2.0)

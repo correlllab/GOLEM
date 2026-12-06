@@ -6,7 +6,8 @@ known point in the skills' world frame (FAST-LIO's camera_init), the robot time 
 written, what wrote it (a camera, a place, or a grasp holding it) and the pelvis's
 world position then. The grasp, place and locate skills write it on every successful
 detection, a grasp marks the object held by its arm, and a place moves it to where the
-hand released it.
+hand released it. A hold the gripper no longer reads (it closed on nothing or opened)
+is let go by the reader (hand_look.find_target).
 
 The trust policy (hint): an entry is a hint for WHERE TO LOOK, never a grasp or release
 target; the skills always detect again before they move toward an object. It is refused
@@ -105,6 +106,14 @@ class ObjectMemory:
                         None if pelvis is None else tuple(float(v) for v in pelvis))
                     return e.name
         return None
+
+    def let_go(self, name):
+        """Mark `name` no longer held, its point left where it was last seen."""
+        key = memory_key(name)
+        with self._lock:
+            e = self._entries.get(key)
+            if e is not None:
+                self._entries[key] = replace(e, held_by=None)
 
     def held_by(self, arm):
         """Return the name of the object `arm` holds, or None."""

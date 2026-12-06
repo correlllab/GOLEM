@@ -161,8 +161,13 @@ class HandLook:
         """
         entry = self.object_memory.recall(obj)
         if entry is not None and entry.held_by is not None:
-            return None, (f'{obj!r} is held in the {entry.held_by} hand; release it first '
-                          '(the memory says so)')
+            if not self._hand_empty(entry.held_by):
+                return None, (f'{obj!r} is held in the {entry.held_by} hand; release it '
+                              'first (the memory says so)')
+            self.get_logger().info(
+                f'look: the {entry.held_by} gripper holds nothing now; {obj!r} is no '
+                'longer held')
+            self.object_memory.let_go(obj)
         obj_cloud, scene, err = head()
         if err is None:
             return Found(obj_cloud, scene, 'head', None, self.remember_seen(
@@ -196,6 +201,14 @@ class HandLook:
         camera = f'{sight.arm}_hand'
         return Found(sight.obj_cloud, sight.scene, camera, sight.arm,
                      self.remember_seen(obj, sight.obj_cloud, camera)), None
+
+    def _hand_empty(self, arm):
+        """Return whether `arm`'s Magpie gripper reads empty or open (False when unknown)."""
+        from .grasp import grip_failure
+        if self.robot.hand != 'magpie':
+            return False
+        aperture = self.gripper_aperture(arm)
+        return aperture is not None and grip_failure(aperture) is not None
 
     def remember_seen(self, obj, obj_cloud, source):
         """Write `obj`'s cloud centroid (pelvis) to the memory, anchored; return the Entry."""

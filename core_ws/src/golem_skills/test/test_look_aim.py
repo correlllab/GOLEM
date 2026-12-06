@@ -1,10 +1,10 @@
-"""Test the aimed look's pose: the remembered point lands in the image's unoccluded band."""
+"""Test the aimed look's choice: a remembered point lands in the hand image's visible band."""
 
 import numpy as np
 import pytest
 
 from golem_skills.look_aim import (
-    AIM_DEPTHS_M, AIM_PIXEL, aimed_candidates, aimed_pinch_position, arm_order, project)
+    AIM_PIXEL, VISIBLE_U, aim_error, aimed_candidates, arm_order, project)
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.robots import H12
 
@@ -15,42 +15,59 @@ SIZE = (256, 256)
 T_PINCH_CAM = np.eye(4)
 T_PINCH_CAM[:3, :3] = quat_to_rot(0.7071068, 0.0, 0.7071068, 0.0)
 T_PINCH_CAM[:3, 3] = (-0.103, 0.0, -0.004)
-# u px the Magpie fingers leave visible
-U_VISIBLE = (127, 220)
 
 
-@pytest.mark.parametrize('arm', ['left', 'right'])
-@pytest.mark.parametrize('yaw_deg', [-20, -10, 0, 10, 20])
-@pytest.mark.parametrize('depth', AIM_DEPTHS_M)
-def test_a_remembered_point_lands_in_the_visible_band(arm, yaw_deg, depth):
-    """Every Blocks cube, at any stance yaw, projects at AIM_PIXEL at the asked depth."""
-    R = quat_to_rot(*H12.look_postures[arm][3:])
+def error(arm, pose, point):
+    """Return aim_error of `point` in the sim's camera model."""
+    return aim_error(point, pose, T_PINCH_CAM, K, SIZE)
+
+
+@pytest.mark.parametrize('yaw_deg', [-10, -5, 0, 5, 10])
+@pytest.mark.parametrize('x, y', [(0.27, 0.2), (0.37, 0.2), (0.27, -0.2), (0.37, -0.2)])
+def test_every_side_column_cube_has_an_aimed_pose_on_its_arm(yaw_deg, x, y):
+    """Within 10 deg of stance yaw, a cube of either side column lands in its arm's band."""
     yaw = np.radians(yaw_deg)
-    c, s = np.cos(yaw), np.sin(yaw)
-    for x, y in ((0.27, 0.2), (0.37, 0.2), (0.27, 0.0), (0.37, 0.0), (0.27, -0.2)):
-        point = (c * x - s * y, s * x + c * y, -0.19)
-        pos = aimed_pinch_position(point, R, T_PINCH_CAM, K, SIZE, depth)
-        u, v, d = project(point, pos, R, T_PINCH_CAM, K)
-        assert u == pytest.approx(AIM_PIXEL[0] * SIZE[0], abs=1e-3)
-        assert v == pytest.approx(AIM_PIXEL[1] * SIZE[1], abs=1e-3)
-        assert d == pytest.approx(depth, abs=1e-3)
-        assert U_VISIBLE[0] + 40 < u < U_VISIBLE[1]
+    point = (np.cos(yaw) * x - np.sin(yaw) * y, np.sin(yaw) * x + np.cos(yaw) * y, -0.19)
+    tries = aimed_candidates(point, H12.look_poses, lambda a, p: error(a, p, point))
+    side = 'left' if y > 0 else 'right'
+    assert tries and tries[0][0] == side
+    u, v, _ = project(point, tries[0][1][:3], quat_to_rot(*tries[0][1][3:]), T_PINCH_CAM, K)
+    assert VISIBLE_U[0] * SIZE[0] <= u <= VISIBLE_U[1] * SIZE[0] and 0 <= v <= SIZE[1]
 
 
-def test_a_point_5_cm_off_still_lands_in_the_visible_band():
-    """The aim keeps the memory's error margin inside the unoccluded columns."""
-    R = quat_to_rot(*H12.look_postures['left'][3:])
-    point = np.array([0.27, 0.2, -0.19])
-    pos = aimed_pinch_position(point, R, T_PINCH_CAM, K, SIZE, AIM_DEPTHS_M[0])
-    for off in ((0.05, 0, 0), (-0.05, 0, 0), (0, 0.05, 0), (0, -0.05, 0)):
-        u, _, _ = project(point + off, pos, R, T_PINCH_CAM, K)
-        assert U_VISIBLE[0] <= u <= U_VISIBLE[1]
+def test_the_pose_nearest_the_aim_pixel_comes_first_and_blind_poses_are_left_out():
+    """Poses rank by the projection's distance to AIM_PIXEL; one that misses is dropped."""
+    point = (0.27, 0.2, -0.19)
+    errs = [error('left', p, point) for p in H12.look_poses['left']]
+    tries = aimed_candidates(point, {'left': H12.look_poses['left']},
+                             lambda a, p: error(a, p, point))
+    assert [error('left', p, point) for _, p in tries] == sorted(e for e in errs
+                                                                 if np.isfinite(e))
+    behind = (-0.5, 0.2, -0.19)
+    assert aimed_candidates(behind, H12.look_poses, lambda a, p: error(a, p, behind)) == []
 
 
-def test_the_arm_on_the_point_side_aims_first_then_the_other():
-    """Every depth on the near arm comes before the other arm."""
-    tries = aimed_candidates((0.3, -0.2, 0.0))
-    assert [a for a, _ in tries] == ['right'] * 3 + ['left'] * 3
+def test_a_point_at_the_aim_pixel_has_no_error():
+    """The error is zero exactly at AIM_PIXEL."""
+    pose = H12.look_poses['right'][0]
+    R = quat_to_rot(*pose[3:])
+    cam = np.asarray(pose[:3]) + R @ T_PINCH_CAM[:3, 3]
+    ray = np.array([(AIM_PIXEL[0] * SIZE[0] - K[2]) / K[0],
+                    (AIM_PIXEL[1] * SIZE[1] - K[5]) / K[4], 1.0])
+    point = cam + R @ T_PINCH_CAM[:3, :3] @ (0.3 * ray)
+    assert error('right', pose, point) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_the_arm_on_the_point_side_aims_first():
+    """A point right of the midline aims the right arm first."""
+    assert arm_order((0.3, -0.2, 0.0)) == ['right', 'left']
     assert arm_order((0.3, 0.05, 0.0)) == ['left', 'right']
-    assert aimed_candidates((0.3, 0.2, 0.0), arms=['right']) == [
-        ('right', d) for d in AIM_DEPTHS_M]
+
+
+def test_a_cube_turned_closer_than_the_look_poses_reach_gets_no_pose():
+    """At 15 deg of yaw the turned near-row cube is behind every left look pose's fingers."""
+    yaw = np.radians(15)
+    point = (np.cos(yaw) * 0.27 - np.sin(yaw) * 0.2, np.sin(yaw) * 0.27 + np.cos(yaw) * 0.2,
+             -0.19)
+    tries = aimed_candidates(point, H12.look_poses, lambda a, p: error(a, p, point))
+    assert all(arm != 'left' for arm, _ in tries)

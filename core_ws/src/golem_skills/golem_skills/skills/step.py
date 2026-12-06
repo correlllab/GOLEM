@@ -86,22 +86,28 @@ TIMEOUT_SEC_PER_RAD = 10.0
 TIMEOUT_NAV_SEC = 60.0
 
 # name -> (default, description) of the skill's parameters, declared by _step_init.
-# Defaults marked "guess" are unmeasured in the sim and on the real H1-2.
+# Values measured on the H1-2 (ALMI) in the RoboCasa Blocks task say so; all are unmeasured
+# on the real H1-2.
 STEP_PARAMS = {
-    'step_gain_lin': (1.0, '1/s: m/s commanded per m of remaining translation (guess)'),
-    'step_gain_ang': (1.0, '1/s: rad/s commanded per rad of remaining yaw (guess)'),
+    'step_gain_lin': (1.0, '1/s: m/s commanded per m of remaining translation'),
+    'step_gain_ang': (1.0, '1/s: rad/s commanded per rad of remaining yaw'),
     'step_max_vx': (0.25, 'm/s forward command limit'),
     'step_max_vx_back': (0.25, 'm/s backward command limit'),
     'step_max_vy': (0.30, 'm/s lateral command limit'),
     'step_max_wz': (0.40, 'rad/s yaw command limit'),
-    'step_lin_tol': (0.03, 'm: the base is at the target within this translation'),
-    'step_ang_tol': (0.05, 'rad: the base is at the target within this yaw'),
+    'step_lin_tol': (0.04, 'm: the base is at the target within this translation (in the sim '
+                           'ALMI settles within 3 cm two times in three, 4 cm four in five)'),
+    'step_ang_tol': (0.08, 'rad: the base is at the target within this yaw (ALMI settles a turn '
+                           'within 0.05 rad about two times in three)'),
     'step_min_cmd': (
         [0.15, 0.15, 0.20, 0.20, 0.40, 0.40],
         'smallest command (m/s, m/s, rad/s) the leg policy walks on usefully, per direction: '
-        '[+vx, -vx, +vy, -vy, +wz, -wz]; outside tolerance a command is scaled up, keeping '
-        'its direction, until one axis reaches its minimum, or the robot stands short of '
-        'the target'),
+        '[+vx, -vx, +vy, -vy, +wz, -wz]. Measured on ground truth in the sim: vx 0.1 gives '
+        '0.01-0.03 m/s, 0.2 gives 0.13-0.16; vy 0.2 gives 0.08-0.11 m/s (left slower than '
+        'right) and more than 0.35 gives less; a steady wz up to 0.4 settles to under 0.03 '
+        'rad/s, the turn coming from each new gait\'s first steps. Outside tolerance a '
+        'command is scaled up, keeping its direction, until one axis reaches its minimum, '
+        'or the robot stands short of the target'),
     'step_max_lin': (0.5, 'm: longest translation driven on /cmd_vel directly; longer moves '
                           'go through Nav2'),
     'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
@@ -109,7 +115,7 @@ STEP_PARAMS = {
     'step_odom_timeout': (0.3, 's of robot time: odom -> base_footprint older than this '
                                'stops the move'),
     'step_stall_sec': (4.0, 's of robot time of commanded motion without progress that '
-                            'stops the move as stalled (guess)'),
+                            'stops the move as stalled'),
     'step_rearm_sec': (1.0, 's of robot time without progress after which the command drops '
                             'to zero for step_rearm_pause, so the leg policy starts a new gait'),
     'step_rearm_pause': (0.4, 's of robot time of zero command that re-arms the gait'),
@@ -134,13 +140,15 @@ STEP_PARAMS = {
     'step_zero_sec': (0.5, 's of robot time of zero commands after the motion'),
     'step_still_sec': (1.0, 's of robot time the base must stay still before the residual '
                             'is measured'),
-    'step_still_lin': (0.005, 'm the base may move in the still window'),
+    'step_still_lin': (0.005, 'm the base may move in the still window (ALMI standing sways '
+                              'less in the sim)'),
     'step_still_ang': (0.01, 'rad the base may turn in the still window'),
     'step_quiet_sec': (1.2, 's of robot time with no /cmd_vel from another publisher before '
                             'the move (the smoother stops about 1 s after a Nav2 goal)'),
     'step_forward_clearance': (
         0.15, 'm the pelvis keeps from the near edge of a support the head camera sees '
-              'ahead'),
+              'ahead; in the sim the H1-2 first lifts on a 0.75 m table with its pelvis about '
+              'at the edge'),
     'step_forward_view_near': (
         0.50, 'm: a support seen nearer than this ahead of the pelvis may reach closer than '
               'the head camera sees (on the H1-2 at a 0.75 m table it sees no nearer than '
@@ -148,7 +156,7 @@ STEP_PARAMS = {
     'step_forward_blind_max': (0.10, 'm: longest +x move when the head camera sees no '
                                      'support ahead'),
     'step_body_half_width': (0.30, 'm: half the width of the corridor ahead checked for a '
-                                   'support (guess)'),
+                                   'support (unmeasured)'),
     'step_nav_wait': (2.0, 's of steady time to wait for the Nav2 action server'),
 }
 

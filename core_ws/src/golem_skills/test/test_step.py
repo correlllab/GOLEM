@@ -56,9 +56,9 @@ def test_the_command_is_clamped_to_the_limits():
         (-CFG.max_vx_back, -CFG.max_vy, -CFG.max_wz))
 
 
-@pytest.mark.parametrize('err', [(0.04, 0.0, 0.0), (-0.04, 0.0, 0.0), (0.0, 0.04, 0.0),
-                                 (0.0, -0.04, 0.0), (0.0, 0.0, 0.07), (0.0, 0.0, -0.07),
-                                 (0.03, 0.03, 0.06)])
+@pytest.mark.parametrize('err', [(0.06, 0.0, 0.0), (-0.06, 0.0, 0.0), (0.0, 0.06, 0.0),
+                                 (0.0, -0.06, 0.0), (0.0, 0.0, 0.1), (0.0, 0.0, -0.1),
+                                 (0.04, 0.04, 0.09)])
 def test_a_small_error_is_raised_to_the_walking_minimum(err):
     """Outside tolerance one axis reaches its direction's minimum; the direction is kept."""
     cmd = velocity_command(err, CFG)

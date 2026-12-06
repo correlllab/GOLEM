@@ -119,9 +119,10 @@ STEP_PARAMS = {
     'step_filter_sec': (0.6, 's of robot time of odometry averaged for the stop decision: '
                              'the pelvis sways several cm and rad with each step'),
     'step_stop_lead': (
-        0.3, 's: the motion stops when the base, moving on at its current velocity for '
-             'this long beyond the averaging lag, would be inside tolerance: the leg policy '
-             'coasts on after a zero command'),
+        0.0, 's after the middle of the averaging window at which the base, moving on at '
+             'its least-squares velocity, is predicted for the stop decision. 0: the averaged '
+             'pose itself; in the sim any lead stopped the motion early, the velocity being '
+             'mostly the pelvis sway'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -611,7 +612,7 @@ class StepSkill:
             while samples[0][0] < now - cfg.filter_sec:
                 samples.popleft()
             err = base_error(mean_pose(samples), self._step_target)
-            ahead = base_error(predicted_pose(samples, cfg.filter_sec / 2.0 + cfg.stop_lead),
+            ahead = base_error(predicted_pose(samples, cfg.stop_lead),
                                self._step_target)
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):
                 self.get_logger().info(f'step: {phase} stops after {now - t0:.1f} s at '

@@ -173,6 +173,27 @@ Ctrl-C on a `send_goal` cancels that arm motion; the e-stop stops everything.
 
 ---
 
+## Step (`/skill/step`)
+
+Walk the base a short way in its own frame at the goal's start (x forward, y left,
+yaw counter-clockwise), arms at `prep`. Nav2 must be idle: the skill drives
+`/cmd_vel` itself and aborts if another publisher sends on it. A forward step toward
+a table the head camera sees is refused when it leaves too little room.
+
+```bash
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dy: 0.2}" --feedback                                    # 0.2 m to the left
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dx: -0.15}" --feedback                                  # 0.15 m back
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dyaw: 0.2}" --feedback                                  # turn 0.2 rad left
+```
+
+The result's `outcome` is REACHED (0), BLOCKED, STALLED, TIMEOUT, CANCELED, HALTED or
+REFUSED (6), and `moved_dx`, `moved_dy`, `moved_dyaw` are what the base moved.
+
+---
+
 ## Frontier exploration (`/skill/frontier_explore`)
 
 Autonomous frontier-based exploration over the slam_toolbox `/map`. Needs nav2 +

@@ -1,0 +1,696 @@
+"""
+Execute /skill/step: move the base a short distance by walking (a side-step, a step back, a turn).
+
+The move (dx, dy, dyaw) is in base_footprint as it is when the goal is accepted
+(x forward, y left), and its target is anchored in `odom` then: golem_slam's level_odom
+publishes odom -> base_footprint, smooth where `map` can jump. The skill:
+
+  prep -> both arms to 'prep' (a held object rides there), unless they are already there;
+  forward room -> a +x move is refused when it would bring the pelvis closer than
+      `step_forward_clearance` to the near edge of a support the head camera sees
+      (reach_model.support_edges), or farther than `step_forward_blind_max` without one;
+  wait_cmd_vel_quiet -> no /cmd_vel from another publisher (Nav2's velocity smoother, a
+      teleop) for `step_quiet_sec`: the leg node follows the last message from any
+      publisher, so two publishers would alternate;
+  navigate -> only a move over the direct caps (`step_max_lin`, `step_max_ang`): one Nav2
+      NavigateToPose goal in `map`, then the quiet wait again;
+  step -> /cmd_vel at STEP_RATE_HZ from the live error (velocity_command) until the base is
+      within tolerance;
+  settle -> zeros for `step_zero_sec`, then until odometry shows the base still for
+      `step_still_sec`; the residual is measured there;
+  correct -> one more step and settle when the residual is outside tolerance.
+
+The command law, the error, the stop and settle decisions and the forward bound are pure
+functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
+sim's /clock under use_sim_time); the odometry's age is the node's clock minus the TF stamp.
+
+The leg policy's walk threshold and command gain (H1-2 ALMI, golem_lowerbody_rl's
+config/h12/policies/almi.yaml `command:` block) are parameters, so a policy with other
+numbers needs only a parameter change.
+"""
+
+from collections import deque
+from dataclasses import dataclass
+import math
+import threading
+
+from action_msgs.msg import GoalStatus
+from custom_ros_messages.action import SkillStep
+from geometry_msgs.msg import Pose, Quaternion, Twist
+from nav2_msgs.action import NavigateToPose
+import numpy as np
+from rclpy.action import ActionClient
+from rclpy.time import Time
+from rcl_interfaces.msg import ParameterDescriptor
+from tf2_ros import TransformException
+
+from ..base import _Run, POSTURE_ANG_TOL, POSTURE_LIN_TOL
+from ..perception_utils import quat_geodesic
+from ..reach_model import support_edges
+from ..robots import ARMS
+
+
+# frames: level_odom's smooth odometry frame, its floor-projected pelvis, the SLAM map
+ODOM_FRAME = 'odom'
+BASE_FRAME = 'base_footprint'
+MAP_FRAME = 'map'
+CMD_VEL_TOPIC = '/cmd_vel'
+NAVIGATE_ACTION = '/navigate_to_pose'
+# Hz of the command loop; the leg node zeroes a /cmd_vel older than 0.5 s
+STEP_RATE_HZ = 20.0
+# own /cmd_vel messages remembered, to tell them from another publisher's
+OWN_CMD_MEMORY = 40
+# zero Twists published on every exit, so one lost message cannot leave motion
+EXIT_ZEROS = 3
+# s of robot time the quiet wait and the still wait may last before the goal fails
+QUIET_MAX_WAIT_SEC = 6.0
+STILL_MAX_WAIT_SEC = 6.0
+# s of steady time a Nav2 goal may take to be accepted
+NAV_ACCEPT_SEC = 10.0
+# m above the floor (base_footprint z) a scene point must be to count as an obstacle
+# ahead: above the floor's depth noise, below the head
+OBSTACLE_MIN_Z = 0.10
+OBSTACLE_MAX_Z = 1.60
+# m: scene points this close to a hand's pinch frame are the hand (at 'prep' the head
+# camera sees both, about 0.25 m ahead of the pelvis)
+HAND_CLEAR_M = 0.15
+# m: scene points nearer than this ahead of the pelvis are the robot's own body
+SELF_X_M = 0.05
+# default goal timeout (step_timeout): s of robot time, plus s per m and per rad
+TIMEOUT_BASE_SEC = 20.0
+TIMEOUT_SEC_PER_M = 20.0
+TIMEOUT_SEC_PER_RAD = 10.0
+# extra s of robot time for a move through Nav2
+TIMEOUT_NAV_SEC = 60.0
+
+# name -> (default, description) of the skill's parameters, declared by _step_init.
+# Defaults marked "guess" are unmeasured in the sim and on the real H1-2.
+STEP_PARAMS = {
+    'step_gain_lin': (1.0, '1/s: m/s commanded per m of remaining translation (guess)'),
+    'step_gain_ang': (1.0, '1/s: rad/s commanded per rad of remaining yaw (guess)'),
+    'step_max_vx': (0.25, 'm/s forward command limit, below the velocity smoother max 0.30'),
+    'step_max_vx_back': (0.15, 'm/s backward command limit, below the smoother min -0.20'),
+    'step_max_vy': (0.18, 'm/s lateral command limit, below the smoother max 0.20'),
+    'step_max_wz': (0.40, 'rad/s yaw command limit, below the smoother max 0.50'),
+    'step_lin_tol': (0.03, 'm: the base is at the target within this translation'),
+    'step_ang_tol': (0.05, 'rad: the base is at the target within this yaw'),
+    'step_walk_threshold': (
+        0.1, "norm of the leg policy's processed command at which it walks (ALMI's "
+             'onset_reset.rise in config/h12/policies/almi.yaml); below it the robot stands'),
+    'step_policy_gain': (
+        [1.5, 1.0, 2.0], "the leg policy's command gain on (vx, vy, wz) (ALMI's command.gain)"),
+    'step_policy_clip': (1.0, "the leg policy's clip of the gained command (ALMI's "
+                              'command.clip)'),
+    'step_walk_margin': (
+        0.15, 'processed-command norm the skill keeps while outside tolerance, above '
+              'step_walk_threshold so the robot does not dither standing near the target '
+              '(guess)'),
+    'step_max_lin': (0.5, 'm: longest translation driven on /cmd_vel directly; longer moves '
+                          'go through Nav2'),
+    'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
+                          'through Nav2'),
+    'step_odom_timeout': (0.3, 's of robot time: odom -> base_footprint older than this '
+                               'stops the move'),
+    'step_stall_sec': (3.0, 's of robot time of commanded motion without progress that '
+                            'stops the move as stalled (guess)'),
+    'step_stall_lin': (0.01, 'm: the least gain on the translation error that counts as '
+                             'progress'),
+    'step_stall_ang': (0.02, 'rad: the least gain on the yaw error that counts as progress'),
+    'step_zero_sec': (0.5, 's of robot time of zero commands after the motion'),
+    'step_still_sec': (1.0, 's of robot time the base must stay still before the residual '
+                            'is measured'),
+    'step_still_lin': (0.005, 'm the base may move in the still window'),
+    'step_still_ang': (0.01, 'rad the base may turn in the still window'),
+    'step_quiet_sec': (1.2, 's of robot time with no /cmd_vel from another publisher before '
+                            'the move (the smoother stops about 1 s after a Nav2 goal)'),
+    'step_forward_clearance': (
+        0.25, 'm the pelvis keeps from the near edge of a support the head camera sees '
+              'ahead (guess)'),
+    'step_forward_blind_max': (0.10, 'm: longest +x move when the head camera sees no '
+                                     'support ahead'),
+    'step_body_half_width': (0.30, 'm: half the width of the corridor ahead checked for a '
+                                   'support (guess)'),
+    'step_nav_wait': (2.0, 's of steady time to wait for the Nav2 action server'),
+}
+
+
+@dataclass
+class StepConfig:
+    """Hold the skill's parameters (STEP_PARAMS, without the `step_` prefix)."""
+
+    gain_lin: float
+    gain_ang: float
+    max_vx: float
+    max_vx_back: float
+    max_vy: float
+    max_wz: float
+    lin_tol: float
+    ang_tol: float
+    walk_threshold: float
+    policy_gain: tuple
+    policy_clip: float
+    walk_margin: float
+    max_lin: float
+    max_ang: float
+    odom_timeout: float
+    stall_sec: float
+    stall_lin: float
+    stall_ang: float
+    zero_sec: float
+    still_sec: float
+    still_lin: float
+    still_ang: float
+    quiet_sec: float
+    forward_clearance: float
+    forward_blind_max: float
+    body_half_width: float
+    nav_wait: float
+
+
+def default_config():
+    """Return a StepConfig of STEP_PARAMS' defaults."""
+    return StepConfig(**{k[len('step_'):]: (tuple(v[0]) if isinstance(v[0], list) else v[0])
+                         for k, v in STEP_PARAMS.items()})
+
+
+def wrap_angle(a):
+    """Return angle `a` (rad) wrapped to [-pi, pi)."""
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def compose(pose, dx, dy, dyaw):
+    """Return the planar pose (x, y, yaw) reached by moving (dx, dy, dyaw) in `pose`'s frame."""
+    x, y, yaw = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    return (x + c * dx - s * dy, y + s * dx + c * dy, wrap_angle(yaw + dyaw))
+
+
+def relative(pose, other):
+    """Return `other` (x, y, yaw) expressed in `pose`'s frame, both in one parent frame."""
+    x, y, yaw = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    ddx, ddy = other[0] - x, other[1] - y
+    return (c * ddx + s * ddy, -s * ddx + c * ddy, wrap_angle(other[2] - yaw))
+
+
+def base_error(live, target):
+    """
+    Return (ex, ey, eyaw): the target's offset from the live base, in the live base frame.
+
+    `live`, `target`: (x, y, yaw) in odom (m, rad).
+    """
+    return relative(live, target)
+
+
+def within_tolerance(err, cfg):
+    """Return whether error (ex, ey, eyaw) is inside cfg's translation and yaw tolerance."""
+    return math.hypot(err[0], err[1]) <= cfg.lin_tol and abs(err[2]) <= cfg.ang_tol
+
+
+def processed_norm(cmd, cfg):
+    """Return the norm of `cmd` (vx, vy, wz) as the leg policy processes it: gained, clipped."""
+    p = np.clip(np.asarray(cmd, dtype=float) * np.asarray(cfg.policy_gain, dtype=float),
+                -cfg.policy_clip, cfg.policy_clip)
+    return float(np.linalg.norm(p))
+
+
+def _clamp(cmd, cfg):
+    """Return `cmd` (vx, vy, wz) clamped to cfg's per-axis limits."""
+    vx, vy, wz = cmd
+    return (min(max(vx, -cfg.max_vx_back), cfg.max_vx),
+            min(max(vy, -cfg.max_vy), cfg.max_vy),
+            min(max(wz, -cfg.max_wz), cfg.max_wz))
+
+
+def velocity_command(err, cfg):
+    """
+    Return the /cmd_vel (vx m/s, vy m/s, wz rad/s) for error (ex, ey, eyaw), live base frame.
+
+    Zero inside tolerance. Otherwise proportional on each axis still outside its tolerance
+    (an axis inside it gets 0, so the rescale below cannot amplify its residual), clamped to
+    the limits, then scaled up, keeping its direction, until the processed command's norm is
+    cfg.walk_margin: below the leg policy's walk threshold the robot stands and never
+    arrives.
+    """
+    if within_tolerance(err, cfg):
+        return (0.0, 0.0, 0.0)
+    ex, ey, eyaw = err
+    cmd = (cfg.gain_lin * ex if abs(ex) > cfg.lin_tol / 2.0 else 0.0,
+           cfg.gain_lin * ey if abs(ey) > cfg.lin_tol / 2.0 else 0.0,
+           cfg.gain_ang * eyaw if abs(eyaw) > cfg.ang_tol else 0.0)
+    if cmd == (0.0, 0.0, 0.0):
+        # each axis is near its tolerance and the sum is not: drive the full error
+        cmd = (cfg.gain_lin * ex, cfg.gain_lin * ey, cfg.gain_ang * eyaw)
+    cmd = _clamp(cmd, cfg)
+    norm = processed_norm(cmd, cfg)
+    if 0.0 < norm < cfg.walk_margin:
+        k = cfg.walk_margin / norm
+        cmd = _clamp(tuple(v * k for v in cmd), cfg)
+    return cmd
+
+
+def settle_action(residual_ok, corrections_used, max_corrections=1):
+    """Return 'done', 'correct' or 'give_up' from a settle's residual check."""
+    if residual_ok:
+        return 'done'
+    return 'correct' if corrections_used < max_corrections else 'give_up'
+
+
+def is_still(samples, window, lin_eps, ang_eps):
+    """
+    Return whether the base stayed still over the last `window` s of `samples`.
+
+    `samples`: (t s, x m, y m, yaw rad) in time order. Still when they span at least
+    `window` and every sample in the window is within lin_eps / ang_eps of the newest.
+    """
+    if not samples or samples[-1][0] - samples[0][0] < window:
+        return False
+    t_end, x, y, yaw = samples[-1]
+    for t, sx, sy, syaw in reversed(samples):
+        if t < t_end - window:
+            break
+        if math.hypot(sx - x, sy - y) > lin_eps or abs(wrap_angle(syaw - yaw)) > ang_eps:
+            return False
+    return True
+
+
+class StallWatch:
+    """Tell when commanded motion makes no progress on the error for `seconds`."""
+
+    def __init__(self, seconds, lin_progress, ang_progress):
+        """Watch for `seconds` (s) without a gain of lin_progress (m) or ang_progress (rad)."""
+        self.seconds = seconds
+        self.lin_progress = lin_progress
+        self.ang_progress = ang_progress
+        self._best = None
+        self._since = None
+
+    def update(self, t, err):
+        """Record error (ex, ey, eyaw) at time `t` (s); return whether the motion has stalled."""
+        lin, ang = math.hypot(err[0], err[1]), abs(err[2])
+        if self._best is None:
+            self._best, self._since = (lin, ang), t
+            return False
+        if lin < self._best[0] - self.lin_progress or ang < self._best[1] - self.ang_progress:
+            self._best, self._since = (min(lin, self._best[0]), min(ang, self._best[1])), t
+            return False
+        return t - self._since >= self.seconds
+
+
+def nearest_edge_ahead(points, hands, dy, cfg):
+    """
+    Return the x (m, base frame) of the nearest support edge in the corridor ahead, or None.
+
+    `points`: (N, 3) head-camera scene in base_footprint (z up from the floor); `hands`:
+    the hands' (x, y, z) in the same frame, whose points are left out; `dy`: the move's
+    lateral part, which widens the corridor (|y| within cfg.body_half_width of the path).
+    Edges are reach_model.support_edges' near x per y slice.
+    """
+    if points is None or len(points) == 0:
+        return None
+    pts = np.asarray(points, dtype=float)
+    pts = pts[np.all(np.isfinite(pts), axis=1)]
+    keep = ((pts[:, 2] > OBSTACLE_MIN_Z) & (pts[:, 2] < OBSTACLE_MAX_Z)
+            & (pts[:, 0] > SELF_X_M)
+            & (pts[:, 1] > min(0.0, dy) - cfg.body_half_width)
+            & (pts[:, 1] < max(0.0, dy) + cfg.body_half_width))
+    for h in hands:
+        keep &= np.linalg.norm(pts - np.asarray(h, dtype=float), axis=1) > HAND_CLEAR_M
+    edges = support_edges(pts[keep])
+    if not edges:
+        return None
+    return min(near for near, _height in edges.values())
+
+
+def forward_refusal(dx, edge_x, cfg):
+    """
+    Return why a move of dx (m forward) is refused, or None when it is allowed.
+
+    `edge_x`: nearest_edge_ahead's answer. With an edge, the pelvis must stay
+    cfg.forward_clearance from it; without one, dx is capped at cfg.forward_blind_max.
+    """
+    if dx <= 0.0:
+        return None
+    if edge_x is None:
+        if dx > cfg.forward_blind_max:
+            return (f'the head camera sees no support ahead, so a forward step is capped at '
+                    f'{cfg.forward_blind_max:.2f} m (asked {dx:.2f} m)')
+        return None
+    room = edge_x - cfg.forward_clearance
+    if dx > room:
+        return (f'only {max(0.0, room):.2f} m of room ahead (support edge {edge_x:.2f} m '
+                f'ahead of the pelvis, clearance {cfg.forward_clearance:.2f} m); asked '
+                f'{dx:.2f} m')
+    return None
+
+
+def default_timeout(dx, dy, dyaw, through_nav):
+    """Return the goal deadline (s of robot time) used when goal.timeout is zero."""
+    t = (TIMEOUT_BASE_SEC + TIMEOUT_SEC_PER_M * math.hypot(dx, dy)
+         + TIMEOUT_SEC_PER_RAD * abs(dyaw))
+    return t + (TIMEOUT_NAV_SEC if through_nav else 0.0)
+
+
+def _yaw(q):
+    """Return the yaw (rad) of quaternion `q` (a geometry_msgs Quaternion)."""
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+class _StepEnd(Exception):
+    """End the step goal with an outcome (SkillStep.Result constant) and a message."""
+
+    def __init__(self, outcome, message):
+        """Hold the outcome and the message."""
+        super().__init__(message)
+        self.outcome = outcome
+        self.message = message
+
+
+R = SkillStep.Result
+
+
+class StepSkill:
+    """Provide /skill/step's execute callback to SkillsNode."""
+
+    def _step_init(self):
+        """Declare the parameters, the /cmd_vel publisher and watcher, and the Nav2 client."""
+        for name, (default, description) in STEP_PARAMS.items():
+            self.declare_parameter(name, default, ParameterDescriptor(description=description))
+        self._step_cmd_pub = self.create_publisher(Twist, CMD_VEL_TOPIC, 10)
+        self._step_own = deque(maxlen=OWN_CMD_MEMORY)
+        self._step_own_lock = threading.Lock()
+        # robot time of the last /cmd_vel another publisher sent, or None
+        self._step_foreign_t = None
+        self.create_subscription(Twist, CMD_VEL_TOPIC, self._step_on_cmd_vel, 10,
+                                 callback_group=self._cb_group)
+        self._step_nav = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
+                                      callback_group=self._cb_group)
+
+    def _step_config(self):
+        """Return the StepConfig of the current parameter values."""
+        values = {}
+        for name in STEP_PARAMS:
+            v = self.get_parameter(name).value
+            values[name[len('step_'):]] = tuple(v) if not isinstance(v, (int, float)) else v
+        return StepConfig(**values)
+
+    # --- /cmd_vel -------------------------------------------------------------
+
+    @staticmethod
+    def _step_key(vx, vy, wz):
+        """Return the key a Twist's (vx, vy, wz) is remembered and matched by."""
+        return (round(vx, 6), round(vy, 6), round(wz, 6))
+
+    def _step_publish(self, cmd):
+        """Publish `cmd` (vx, vy, wz) on /cmd_vel, remembering it as the skill's own."""
+        cmd = tuple(float(v) for v in cmd)
+        with self._step_own_lock:
+            self._step_own.append(self._step_key(*cmd))
+        self._step_send(cmd)
+
+    def _step_send(self, cmd):
+        """Send `cmd` (vx, vy, wz) as a Twist on /cmd_vel."""
+        msg = Twist()
+        msg.linear.x, msg.linear.y, msg.angular.z = cmd
+        self._step_cmd_pub.publish(msg)
+
+    def _step_on_cmd_vel(self, msg):
+        """Record the time of a /cmd_vel that is not one the skill published."""
+        key = self._step_key(msg.linear.x, msg.linear.y, msg.angular.z)
+        with self._step_own_lock:
+            if key in self._step_own:
+                return
+        self._step_foreign_t = self.robot_now()
+
+    def _step_foreign_since(self, t):
+        """Return whether another publisher sent /cmd_vel after robot time `t`."""
+        f = self._step_foreign_t
+        return f is not None and f > t
+
+    # --- poses ----------------------------------------------------------------
+
+    def _step_base_pose(self, parent=ODOM_FRAME):
+        """
+        Return ((x, y, yaw) of base_footprint in `parent`, age s), or (None, why).
+
+        The age is the node's clock (the sim's /clock under use_sim_time) minus the
+        transform's stamp.
+        """
+        try:
+            tf = self.tf_buffer.lookup_transform(parent, BASE_FRAME, Time())
+        except TransformException as e:
+            return None, f'no {parent} -> {BASE_FRAME} TF ({e})'
+        t = tf.transform.translation
+        age = (self.get_clock().now() - Time.from_msg(tf.header.stamp)).nanoseconds * 1e-9
+        return ((t.x, t.y, _yaw(tf.transform.rotation)), age), None
+
+    def _step_odom(self, cfg):
+        """Return the live (x, y, yaw) in odom; raise _StepEnd HALTED when stale or missing."""
+        got, why = self._step_base_pose()
+        if got is None:
+            raise _StepEnd(R.HALTED, f'odometry lost: {why}')
+        pose, age = got
+        # SAFETY: a move steered on stale odometry walks blind: stop it
+        if age > cfg.odom_timeout:
+            raise _StepEnd(R.HALTED, f'odometry stale: {ODOM_FRAME} -> {BASE_FRAME} is '
+                                     f'{age:.2f} s old (limit {cfg.odom_timeout:.2f} s)')
+        self._step_last_pose = pose
+        return pose
+
+    def _step_arms_at_prep(self):
+        """Return whether both pinch frames are at the profile's 'prep' within tolerance."""
+        for arm in ARMS:
+            p = self.measured_frame_pose(self.robot.pinch_frames[arm])
+            if p is None:
+                return False
+            x, y, z, qx, qy, qz, qw = self.robot.prep_posture[arm]
+            lin = math.dist((p.position.x, p.position.y, p.position.z), (x, y, z))
+            q = p.orientation
+            if lin > POSTURE_LIN_TOL or quat_geodesic((q.x, q.y, q.z, q.w),
+                                                      (qx, qy, qz, qw)) > POSTURE_ANG_TOL:
+                return False
+        return True
+
+    def _step_edge_ahead(self, dy, cfg):
+        """Return the nearest support edge ahead (m, base frame) the head camera sees, or None."""
+        cloud = self.scene_to_cloud(BASE_FRAME)
+        if cloud is None:
+            return None
+        hands = []
+        for arm in ARMS:
+            got = self._transform_pose(
+                Pose(orientation=Quaternion(w=1.0)), self.robot.pinch_frames[arm], BASE_FRAME)
+            if got is not None:
+                hands.append((got.position.x, got.position.y, got.position.z))
+        return nearest_edge_ahead(cloud, hands, dy, cfg)
+
+    # --- phases ---------------------------------------------------------------
+
+    def _step_check(self, run, cfg, nav=False):
+        """
+        Raise _StepEnd when the move must stop: cancel, deadline, heartbeat, another publisher.
+
+        `nav`: while Nav2 drives, its /cmd_vel is expected and not checked.
+        """
+        if run._gh.is_cancel_requested:
+            raise _StepEnd(R.CANCELED, 'canceled')
+        if self.robot_now() > run.deadline:
+            raise _StepEnd(R.TIMEOUT, 'skill timeout')
+        # SAFETY: no motion without a live golem_safety heartbeat (the node's arm halt)
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            raise _StepEnd(R.HALTED, f'halted: {halt}')
+        # SAFETY: another /cmd_vel publisher alternates with this one at the leg node
+        if not nav and self._step_foreign_since(self._step_started):
+            raise _StepEnd(R.BLOCKED, 'another publisher sent /cmd_vel during the step '
+                                      '(an active Nav2 goal or a teleop?)')
+
+    def _step_feedback(self, run, phase, err, total):
+        """Publish feedback `phase` with the remaining error `err` and progress against `total`."""
+        fb = run.feedback
+        fb.phase = phase
+        fb.remaining_distance = float(math.hypot(err[0], err[1]))
+        fb.remaining_yaw = float(abs(err[2]))
+        left = fb.remaining_distance + abs(err[2]) * 0.3
+        fb.progress = float(min(1.0, max(0.0, 1.0 - left / total))) if total > 0 else 1.0
+        run._gh.publish_feedback(fb)
+
+    def _step_wait_quiet(self, run, cfg):
+        """Wait until no other publisher has sent /cmd_vel for cfg.quiet_sec, else raise."""
+        self._step_feedback(run, 'wait_cmd_vel_quiet', self._step_err(cfg), self._step_total)
+        start = self.robot_now()
+        while True:
+            self._step_check(run, cfg, nav=True)
+            now = self.robot_now()
+            last = self._step_foreign_t
+            quiet_from = start if last is None or last < start else last
+            if now - quiet_from >= cfg.quiet_sec:
+                self._step_started = now
+                return
+            if now - start > QUIET_MAX_WAIT_SEC:
+                raise _StepEnd(R.BLOCKED, 'another publisher keeps sending /cmd_vel (an '
+                                          'active Nav2 goal or a teleop?): cancel it first')
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_err(self, cfg):
+        """Return the live error to the target (ex, ey, eyaw), live base frame."""
+        return base_error(self._step_odom(cfg), self._step_target)
+
+    def _step_drive(self, run, cfg, phase):
+        """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
+        watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
+        while True:
+            self._step_check(run, cfg)
+            err = self._step_err(cfg)
+            if within_tolerance(err, cfg):
+                return
+            if watch.update(self.robot_now(), err):
+                raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f} s '
+                                          'while commanded to move (against something?)')
+            self._step_publish(velocity_command(err, cfg))
+            self._step_feedback(run, phase, err, self._step_total)
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_settle(self, run, cfg):
+        """Publish zeros until the base is still; return the residual error (ex, ey, eyaw)."""
+        start = self.robot_now()
+        samples = []
+        while True:
+            self._step_check(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            now = self.robot_now()
+            pose = self._step_odom(cfg)
+            self._step_feedback(run, 'settle', base_error(pose, self._step_target),
+                                self._step_total)
+            if now - start >= cfg.zero_sec:
+                samples.append((now, *pose))
+                if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
+                    return base_error(pose, self._step_target)
+            if now - start > cfg.zero_sec + STILL_MAX_WAIT_SEC:
+                raise _StepEnd(R.STALLED, 'the base did not come to rest after the step')
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_navigate(self, run, cfg, dx, dy, dyaw):
+        """Move most of the way with one Nav2 goal in `map`; raise _StepEnd when it fails."""
+        got, why = self._step_base_pose(MAP_FRAME)
+        if got is None:
+            raise _StepEnd(R.HALTED, f'no map pose for the Nav2 goal: {why}')
+        if not self._step_nav.wait_for_server(timeout_sec=cfg.nav_wait):
+            raise _StepEnd(R.HALTED, f'Nav2 {NAVIGATE_ACTION} is not available; a move of '
+                                     f'{math.hypot(dx, dy):.2f} m / {abs(dyaw):.2f} rad is over '
+                                     f'the direct caps ({cfg.max_lin:.2f} m, {cfg.max_ang:.2f} '
+                                     'rad)')
+        x, y, yaw = compose(got[0], dx, dy, dyaw)
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = MAP_FRAME
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x, goal.pose.pose.position.y = x, y
+        goal.pose.pose.orientation.z = math.sin(yaw / 2.0)
+        goal.pose.pose.orientation.w = math.cos(yaw / 2.0)
+        self._step_feedback(run, 'navigate', self._step_err(cfg), self._step_total)
+        # SAFETY: _send_action cancels the Nav2 goal on the server when the skill is
+        # canceled, the deadline passes or the heartbeat halt fires
+        response = self._send_action(self._step_nav, goal, accept_timeout=NAV_ACCEPT_SEC,
+                                     result_timeout=run.remaining(), outer_gh=run._gh,
+                                     halt_check=self.arm_halt_reason)
+        if response is None:
+            self._step_check(run, cfg, nav=True)
+            raise _StepEnd(R.HALTED, 'the Nav2 goal was rejected or did not finish')
+        if response.status != GoalStatus.STATUS_SUCCEEDED:
+            raise _StepEnd(R.HALTED, f'the Nav2 goal ended with status {response.status}')
+
+    # --- the goal -------------------------------------------------------------
+
+    def _exec_step(self, gh):
+        """
+        Move the base by goal (dx, dy, dyaw); return the SkillStep result.
+
+        SAFETY: zero /cmd_vel is published on every exit (success, failure, cancel, an
+        exception), so the leg node never keeps walking on the skill's last command.
+        """
+        goal = gh.request
+        run = _Run(self, gh, SkillStep, 'step')
+        dx, dy, dyaw = float(goal.dx), float(goal.dy), float(goal.dyaw)
+        self._step_last_pose = None
+        self._step_start = None
+        cfg = self._step_config()
+        if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
+            return self._step_finish(run, R.REFUSED, f'non-finite move ({dx}, {dy}, {dyaw})')
+        lin, ang = math.hypot(dx, dy), abs(dyaw)
+        if lin <= cfg.lin_tol and ang <= cfg.ang_tol:
+            return self._step_finish(run, R.REACHED, 'nothing to move: the move is inside '
+                                                     'the tolerance')
+        through_nav = lin > cfg.max_lin or ang > cfg.max_ang
+        timeout = self._timeout_sec(goal, default=default_timeout(dx, dy, dyaw, through_nav))
+        run.deadline = self.robot_now() + timeout
+        self._step_total = lin + ang * 0.3
+        self._step_started = self.robot_now()
+        try:
+            got, why = self._step_base_pose()
+            if got is None or got[1] > cfg.odom_timeout:
+                raise _StepEnd(R.REFUSED, 'no fresh odometry: ' + (
+                    why or f'{ODOM_FRAME} -> {BASE_FRAME} is {got[1]:.2f} s old'))
+            self._step_start = self._step_last_pose = got[0]
+            self._step_target = compose(got[0], dx, dy, dyaw)
+
+            self._step_check(run, cfg, nav=True)
+            self._step_feedback(run, 'prep', (dx, dy, dyaw), self._step_total)
+            if not self._step_arms_at_prep():
+                if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+                    self._step_check(run, cfg, nav=True)
+                    raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
+            if dx > 0.0:
+                why = forward_refusal(dx, self._step_edge_ahead(dy, cfg), cfg)
+                if why is not None:
+                    raise _StepEnd(R.REFUSED, why)
+
+            self._step_wait_quiet(run, cfg)
+            if through_nav:
+                self._step_navigate(run, cfg, dx, dy, dyaw)
+                self._step_wait_quiet(run, cfg)
+                err = self._step_err(cfg)
+                if math.hypot(err[0], err[1]) > cfg.max_lin or abs(err[2]) > cfg.max_ang:
+                    raise _StepEnd(R.HALTED, 'Nav2 ended over the direct caps from the target '
+                                             f'({math.hypot(err[0], err[1]):.2f} m, '
+                                             f'{abs(err[2]):.2f} rad)')
+            corrections = 0
+            phase = 'step'
+            while True:
+                self._step_drive(run, cfg, phase)
+                residual = self._step_settle(run, cfg)
+                action = settle_action(within_tolerance(residual, cfg), corrections)
+                if action == 'done':
+                    return self._step_finish(run, R.REACHED, 'reached: residual '
+                                             + _fmt(residual))
+                if action == 'give_up':
+                    raise _StepEnd(R.STALLED, 'settled outside tolerance after a correction: '
+                                              'residual ' + _fmt(residual))
+                corrections += 1
+                phase = 'correct'
+        except _StepEnd as end:
+            return self._step_finish(run, end.outcome, end.message)
+        finally:
+            # SAFETY: stop the legs whatever ended the goal
+            for _ in range(EXIT_ZEROS):
+                self._step_publish((0.0, 0.0, 0.0))
+
+    def _step_finish(self, run, outcome, message):
+        """End the goal with `outcome` and `message`; fill in what the base moved."""
+        moved = (0.0, 0.0, 0.0)
+        if self._step_start is not None and self._step_last_pose is not None:
+            got, _ = self._step_base_pose()
+            live = got[0] if got is not None else self._step_last_pose
+            moved = relative(self._step_start, live)
+        message = f'{message}; moved {_fmt(moved)}'
+        if outcome == R.REACHED:
+            result = run.succeed(message)
+        else:
+            result = run.abort(message)
+        result.outcome = R.CANCELED if run._gh.is_cancel_requested else outcome
+        result.moved_dx, result.moved_dy, result.moved_dyaw = (float(v) for v in moved)
+        return result
+
+
+def _fmt(err):
+    """Return (x, y, yaw) as 'dx +0.000 m, dy +0.000 m, dyaw +0.000 rad'."""
+    return f'dx {err[0]:+.3f} m, dy {err[1]:+.3f} m, dyaw {err[2]:+.3f} rad'

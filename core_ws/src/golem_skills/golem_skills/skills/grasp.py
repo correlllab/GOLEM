@@ -5,6 +5,9 @@ The flow (_exec_grasp):
 
     prep -> detect_object (Gemini box) -> segment_object (SAM mask -> cloud)
          -> get_grasp_candidates (the selected grasp_synthesis method)
+         -> for a margin-ranked method (top_down), check the candidates on the
+            reach model before the arm moves, approach and lift, and keep the
+            reachable ones, most joint-limit margin first (_rank_by_margin)
          -> per candidate, in the method's order: for a reach-checked method,
             skip it when the IK or the scene says the approach fails
             (grasp_reach.py); take off in Z, transit to the pre-grasp, then
@@ -51,7 +54,7 @@ from ..perception_utils import (approach_pose, matrix_to_pose, pose_quat,
                                 transform_to_matrix)
 from .grasp_detection import GraspDetection, perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
-from .grasp_reach import GraspReach, scene_obstacles
+from .grasp_reach import GraspReach, closest_miss, pick_by_margin, scene_obstacles
 from .grasp_servo import GraspServo
 from .hand_look import HandLook, look_arms
 
@@ -114,10 +117,14 @@ LIFT_STEP = 0.05
 # s of commanded motion per rung
 LIFT_STEP_DURATION_SEC = 4.0
 # The lift drives the robot's PINCH-POINT frame (robots.RobotProfile.pinch_frames),
-# not the GraspGenX gripper-base frame the targets are computed for. The two
-# are GRIPPER_BASE_TO_CONTACT_M (0.1146 m) apart along the approach, so nulling
-# the error at the base would let a wrist orientation residual swing the
-# fingertips through ~0.1146 x ang_tol unnoticed; on a small part held in the
+# not the GraspGenX gripper-base frame the targets are computed for. On the H1-2 the
+# URDF puts the pinch point 0.147 m along the GraspGenX frame's +Z, beyond the
+# 0.1146 m (GRIPPER_BASE_TO_CONTACT_M) the synthesis puts the object at, so with the
+# contact move stopping CONTACT_OFFSET short the pinch point ends about 7 mm beyond
+# the object's centre along the approach; on the G1 the GraspGenX frame is a tool
+# frame 0.1146 m behind the pinch point (robots.CONVENTION_CONTACT_M). Nulling the
+# error at the base would let a wrist orientation residual swing the fingertips
+# through about that distance x ang_tol unnoticed; on a small part held in the
 # fingertips that arc rolls it out of the jaws.
 
 # ---- grip check --------------------------------------------------------------
@@ -369,6 +376,45 @@ def approach_waypoints(cur, pregrasp, contact):
     return out
 
 
+def lift_waypoints(contact):
+    """
+    Return the post-grasp lift from Pose `contact` as GraspReach.reach_check waypoints.
+
+    LIFT_STEP rungs straight up the pelvis's +Z to LIFT_HEIGHT, orientation
+    held, as _lift_grasped lays them out (pelvis frame); the top rung must be
+    reached within the approach tolerances. The held object is not scene.
+    """
+    n = int(round(LIFT_HEIGHT / LIFT_STEP))
+    out = []
+    for k in range(1, n + 1):
+        wp = copy.deepcopy(contact)
+        wp.position.z += LIFT_STEP * k
+        out.append((wp, 'lift top' if k == n else f'lift {k}/{n}',
+                    (APPROACH_LIN_TOL, APPROACH_ANG_TOL) if k == n else None, False))
+    return out
+
+
+def ranked_approach_waypoints(cur, pregrasp, contact):
+    """
+    Return (waypoints, margin indices) of approach_waypoints followed by lift_waypoints.
+
+    The margin indices are the contact (the last axis step) and the lift's top,
+    the configurations the grasp holds the object in.
+    """
+    approach = approach_waypoints(cur, pregrasp, contact)
+    lift = lift_waypoints(contact)
+    return approach + lift, (len(approach) - 1, len(approach) + len(lift) - 1)
+
+
+def approach_choice_text(pitch, yaw, margin, joint):
+    """Return the result message's note of a top_down approach, or '' for the default."""
+    from ..grasp_synthesis.top_down import TOP_DOWN_PITCH_DEG
+    if abs(pitch - TOP_DOWN_PITCH_DEG) < 0.5 and abs(yaw) < 0.5:
+        return ''
+    return (f'; approach pitched {pitch:.0f} deg, yaw {yaw:+.0f} deg, '
+            f'{margin:.2f} rad from the {joint} limit')
+
+
 @dataclass
 class GraspOutcome:
     """
@@ -481,7 +527,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         self.get_logger().info(
             f'grasp: {obj!r} with synthesis method {method.name!r}'
             f'{" + visual servo" if goal.visual_servo else ""}')
-        if method.reach_check:
+        if method.reach_check or method.rank_by_margin:
             # built in the background while perception runs
             self._reach_model_start()
 
@@ -564,13 +610,23 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if err:
             return fail(err)
 
+        obstacles = (scene_obstacles(scene, obj_cloud)
+                     if method.reach_check or method.rank_by_margin else None)
+        choice = ''
+        if method.rank_by_margin:
+            cands, choice, err = self._rank_by_margin(obj, arm, cands, obstacles)
+            if err:
+                # seen but out of reach before the arm moved: say which way
+                from .place import reach_hint
+                return run.abort(
+                    f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}')
+
         targets = self._snapshot_targets(cands, centroid_p)
         # the run_telemetry target is the object centroid in the world frame
         if targets.centroid_w is not None:
             self._note_run_target(targets.centroid_w)
         reset = ((f'staging {arm}', self.robot.staging_postures[arm]) if method.staged
                  else ('prep', self.robot.prep_posture))
-        obstacles = scene_obstacles(scene, obj_cloud) if method.reach_check else None
         contact, err = self._reach_candidate(run, gh, goal, obj, arm, cands,
                                              targets, reset,
                                              method.reach_check, obstacles)
@@ -630,7 +686,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         return run.succeed(
             f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
-            f'{held}; {lifted})')
+            f'{held}; {lifted}{choice})')
 
     def _memory_target(self, entry):
         """
@@ -865,6 +921,67 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         checked = f', {skipped} failed the reach check' if check_reach else ''
         return None, (f'no reachable grasp for {obj!r} '
                       f'(tried {tried}{checked}, of {cands.total})')
+
+    def _rank_by_margin(self, obj, arm, cands, obstacles):
+        """
+        Check `cands` on the reach model before the arm moves; return (Candidates, note, err).
+
+        The candidates are checked in their order (approach, contact and the
+        LIFT_HEIGHT lift; ranked_approach_waypoints), with the hand tested
+        against `obstacles` (scene points near the object), until one keeps its
+        arm's joints MARGIN_ENOUGH_RAD from their limits (pick_by_margin). The
+        Candidates returned hold only those that passed, most margin first;
+        `note` is approach_choice_text's for the first; `err` starts 'no
+        reachable grasp' when none passed, naming the best one's residual. When
+        the check cannot run (no model, no joint state or no hand pose) the
+        candidates come back unchecked, in their order.
+        """
+        from ..grasp_synthesis.common import reordered
+        from ..grasp_synthesis.top_down import pitch_yaw
+        frame = self.robot.grasp_frames[arm]
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is None:
+            self.get_logger().warn(
+                f'grasp: no pose of {frame}; the approaches go unchecked, in their order')
+            return cands, '', None
+        offset = float(self.get_parameter('contact_offset').value)
+
+        def assess(i):
+            """Return candidate i's ReachResult, or None when the check cannot run."""
+            g = approach_pose(cands.grasps[i].pose, GRASP_OFFSET)
+            wps, margin_at = ranked_approach_waypoints(
+                cur, approach_pose(g, -APPROACH_DIST), approach_pose(g, -offset))
+            r = self.reach_assess(frame, wps, obstacles, margin_at)
+            if r is not None:
+                self.get_logger().info(
+                    f'grasp {i} ({cands.labels[i]}): ' + (
+                        f'skipped, {r.why}' if r.why is not None else
+                        f'reachable, {r.margin:.2f} rad from the {r.joint} limit'))
+            return r
+
+        t0 = time.monotonic()
+        order, results = pick_by_margin(assess, len(cands.grasps))
+        took = time.monotonic() - t0
+        if order is None:
+            self.get_logger().warn(
+                'grasp: the approaches go unchecked, in their order (reach check unavailable)')
+            return cands, '', None
+        if not order:
+            best = closest_miss(results)
+            scene = sum(1 for r in results.values() if r.residual is None)
+            miss = ('' if best is None else
+                    f'; the closest, {cands.labels[best]}: {results[best].why}')
+            return cands, '', (
+                f'no reachable grasp for {obj!r} (checked {len(results)} approaches in '
+                f'{took:.1f}s, {scene} of them hitting the scene{miss})')
+        first = order[0]
+        pitch, yaw = pitch_yaw(cands.grasps[first].pose)
+        r = results[first]
+        self.get_logger().info(
+            f'grasp: approach {cands.labels[first]} (pitch {pitch:.0f} deg, yaw {yaw:+.0f} '
+            f'deg), {r.margin:.2f} rad from the {r.joint} limit; {len(order)} of '
+            f'{len(results)} checked reachable, of {len(cands.grasps)}, in {took:.1f}s')
+        return reordered(cands, order), approach_choice_text(pitch, yaw, r.margin, r.joint), None
 
     def _check_candidate_reach(self, arm, targets, idx, obstacles):
         """Return why candidate `idx`'s approach fails the reach check, or None."""

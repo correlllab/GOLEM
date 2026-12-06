@@ -134,15 +134,47 @@ def test_every_method_produces_valid_candidates(name):
 
 
 def test_top_down_contact_on_centroid():
-    """top_down puts the contact point on the centroid, 80 deg down, closing along pelvis +Y."""
+    """Every top_down candidate puts the contact point on the centroid, closing horizontally."""
+    from golem_skills.grasp_synthesis.top_down import TOP_DOWN_PITCHES_DEG, TOP_DOWN_YAWS_DEG
     cloud = _box_cloud(OBJ, (0.03, 0.03, 0.03))
     cands, _ = METHODS['top_down'].synthesize(_input(cloud))
-    assert len(cands.grasps) == 1
-    pose = cands.grasps[0].pose
-    np.testing.assert_allclose(_contact(pose), cloud.mean(axis=0), atol=1e-6)
-    R = pose_to_matrix(pose)[:3, :3]
-    assert math.degrees(math.asin(-R[2, 2])) == pytest.approx(80.0, abs=1e-6)
-    np.testing.assert_allclose(R[:, 0], [0.0, 1.0, 0.0], atol=1e-6)
+    assert len(cands.grasps) == len(TOP_DOWN_PITCHES_DEG) * len(TOP_DOWN_YAWS_DEG)
+    seen = set()
+    for g in cands.grasps:
+        R = pose_to_matrix(g.pose)[:3, :3]
+        np.testing.assert_allclose(_contact(g.pose), cloud.mean(axis=0), atol=1e-6)
+        assert abs(R[2, 0]) < 1e-9
+        pitch = math.degrees(math.asin(-R[2, 2]))
+        yaw = math.degrees(math.atan2(R[1, 2], R[0, 2]))
+        # the closing axis is the approach's heading turned 90 deg toward +Y
+        np.testing.assert_allclose(R[:, 0], [-math.sin(math.radians(yaw)),
+                                             math.cos(math.radians(yaw)), 0.0], atol=1e-9)
+        seen.add((round(pitch), round(yaw)))
+    assert seen == {(p, a) for p in TOP_DOWN_PITCHES_DEG for a in TOP_DOWN_YAWS_DEG}
+    assert cands.attempts == 2
+
+
+def test_top_down_starts_at_the_rule_pitch_and_steps_away_from_it():
+    """The rule's pitch is checked first, yaw 0 first, then the nearest pitches."""
+    from golem_skills.grasp_synthesis.top_down import approach_order, top_down_rule
+    near, mid, far = (0.25, 0.0, -0.21), (0.38, 0.0, -0.21), (0.45, 0.0, -0.21)
+    assert [top_down_rule(c) for c in (near, mid, far)] == [80.0, 60.0, 50.0]
+    # a level higher moves every threshold 2.5 cm out
+    assert top_down_rule((0.30, 0.0, -0.21)) == 70.0
+    assert top_down_rule((0.30, 0.0, -0.16)) == 80.0
+    order = approach_order(mid)
+    assert order[:3] == [(60.0, 0.0), (60.0, 15.0), (60.0, -15.0)]
+    assert [p for p, _ in order[::7]] == [60.0, 70.0, 50.0, 80.0]
+    assert {p for p, _ in approach_order(mid, 65.0)} == {80.0, 70.0}
+
+
+def test_top_down_pose_at_yaw_zero_is_the_default_grasp():
+    """top_down_pose with no pitch or yaw is 80 deg down, closing along pelvis +Y."""
+    from golem_skills.grasp_synthesis.top_down import pitch_yaw, top_down_pose
+    pose = top_down_pose(OBJ)
+    np.testing.assert_allclose(pose_to_matrix(pose)[:3, 0], [0.0, 1.0, 0.0], atol=1e-9)
+    assert pitch_yaw(pose) == pytest.approx((80.0, 0.0))
+    assert pitch_yaw(top_down_pose(OBJ, 50.0, -30.0)) == pytest.approx((50.0, -30.0))
 
 
 def test_heuristic_level_wrist_and_tier_order():
@@ -237,6 +269,11 @@ def test_graspgenx_filtered_keeps_steep_grasps_with_their_roll():
     assert label in cands.labels
     np.testing.assert_allclose(
         pose_to_matrix(cands.grasps[cands.labels.index(label)].pose), T, atol=1e-9)
+
+
+def test_only_top_down_is_ranked_by_margin():
+    """The executor ranks top_down's candidates by joint-limit margin, and no other's."""
+    assert [m.name for m in METHODS.values() if m.rank_by_margin] == ['top_down']
 
 
 def test_only_graspgenx_methods_are_reach_checked():

@@ -14,6 +14,8 @@ This module imports no ROS package, so the child process starts without the node
 """
 
 import time
+from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 import pinocchio as pin
@@ -157,6 +159,22 @@ def support_depth(edges, T, hand):
     return depth
 
 
+@dataclass
+class ReachResult:
+    """Carry ReachModel.assess's verdict on one approach."""
+
+    # why the approach fails, or None when it passes
+    why: Optional[str] = None
+    # rad: the smallest distance of the arm's IK joints to a position limit at the
+    # waypoints asked for (ReachModel.joint_margin); None when the approach fails
+    margin: Optional[float] = None
+    # the joint nearest its limit there; None with `margin`
+    joint: Optional[str] = None
+    # (m, rad) the IK stopped short of the waypoint it failed at; None when it passes
+    # or a scene test failed it
+    residual: Optional[tuple] = None
+
+
 class ReachModel:
     """Follow pelvis-frame waypoints with golem_upper_ik's IK from a measured pose."""
 
@@ -235,9 +253,33 @@ class ReachModel:
         err = task.compute_error(self.ik.configuration_reduced)
         return float(np.linalg.norm(err[:3])), float(np.linalg.norm(err[3:]))
 
-    def check(self, q_body, frame, waypoints, obstacles):
+    def joint_margin(self, arm):
         """
-        Return why the approach along `waypoints` fails from body q `q_body`, or None.
+        Return (rad, joint name): `arm`'s IK joint nearest a position limit, and how near.
+
+        At the IK's current configuration; the arm's joints are the reduced model's
+        joints named `<arm>_...` (both robots' profiles name them so).
+        """
+        model = self.model.model_body_reduced
+        q = self.ik.q_reduced
+        best = (float('inf'), None)
+        for j, name in enumerate(model.names):
+            if not name.startswith(f'{arm}_'):
+                continue
+            i = model.joints[j].idx_q
+            d = float(min(q[i] - model.lowerPositionLimit[i],
+                          model.upperPositionLimit[i] - q[i]))
+            if d < best[0]:
+                best = (d, name)
+        return best
+
+    def check(self, q_body, frame, waypoints, obstacles):
+        """Return why the approach along `waypoints` fails, or None (assess's verdict)."""
+        return self.assess(q_body, frame, waypoints, obstacles).why
+
+    def assess(self, q_body, frame, waypoints, obstacles, margin_at=()):
+        """
+        Return the ReachResult of the approach along `waypoints` from body q `q_body`.
 
         `waypoints`: (4x4 pose, label, (lin_tol, ang_tol) or None, scene) in execution
         order, pelvis frame, for the grasp or pinch frame `frame`, which the IK follows
@@ -246,25 +288,35 @@ class ReachModel:
         as the executor judges it), one without only
         steers the IK, and one with `scene` set must leave the hand out of `obstacles`
         ((N, 3) pelvis-frame points, or None) and above the support extended toward the
-        robot (support_depth).
+        robot (support_depth). The margin is the smallest joint_margin of `frame`'s
+        arm after the waypoints whose indices are in `margin_at`.
         """
         self.start(q_body)
         edges = support_edges(obstacles)
         hand = self.robot.hand
-        for T, label, tol, scene in waypoints:
+        arm = arm_of(self.robot, frame)
+        margin, joint = float('inf'), None
+        for k, (T, label, tol, scene) in enumerate(waypoints):
             if scene:
                 hits = hand_hits(obstacles, T, hand)
                 if hits >= HAND_HIT_POINTS:
-                    return f'the hand would be in the scene at the {label} ({hits} points)'
+                    return ReachResult(
+                        f'the hand would be in the scene at the {label} ({hits} points)')
                 below = support_depth(edges, T, hand)
                 if below > SUPPORT_DEPTH_M:
-                    return (f'the hand would be {below * 1000:.0f} mm below the support seen '
-                            f'ahead of it at the {label}')
+                    return ReachResult(
+                        f'the hand would be {below * 1000:.0f} mm below the support seen '
+                        f'ahead of it at the {label}')
             lin, ang = self.follow(*self.pinch_target(frame, T))
             if tol is not None and (lin > tol[0] or ang > tol[1]):
-                return (f'the IK stops {lin * 1000:.0f} mm / {np.degrees(ang):.0f} deg '
-                        f'short of the {label}')
-        return None
+                return ReachResult(
+                    f'the IK stops {lin * 1000:.0f} mm / {np.degrees(ang):.0f} deg '
+                    f'short of the {label}', residual=(lin, ang))
+            if k in margin_at:
+                m, name = self.joint_margin(arm)
+                if m < margin:
+                    margin, joint = m, name
+        return ReachResult(None, margin if joint is not None else None, joint)
 
 
 def serve(conn, robot):
@@ -273,7 +325,8 @@ def serve(conn, robot):
 
     Sends ('ready', build s) or ('error', reason) once, then for each request
     (joint names, positions, frame, waypoints, obstacles) one ('ok', ReachModel.check's
-    answer) or ('error', reason).
+    answer), for each one with margin_at appended one ('ok', ReachModel.assess's
+    ReachResult), or ('error', reason).
     """
     try:
         t0 = time.monotonic()
@@ -284,12 +337,14 @@ def serve(conn, robot):
         return
     while True:
         try:
-            names, positions, frame, waypoints, obstacles = conn.recv()
+            request = conn.recv()
         except (EOFError, OSError):
             return
         try:
-            reply = ('ok', model.check(model.body_q(names, positions), frame, waypoints,
-                                       obstacles))
+            names, positions, frame, waypoints, obstacles = request[:5]
+            q = model.body_q(names, positions)
+            reply = ('ok', model.check(q, frame, waypoints, obstacles) if len(request) == 5
+                     else model.assess(q, frame, waypoints, obstacles, request[5]))
         except Exception as e:  # noqa: BLE001 - one bad request leaves the model serving
             reply = ('error', f'{type(e).__name__}: {e}')
         conn.send(reply)

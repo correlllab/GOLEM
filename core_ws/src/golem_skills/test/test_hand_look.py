@@ -168,12 +168,12 @@ class _Node(HandLook):
         """Box the target in the camera that sees it, and every other object anywhere."""
         if obj in self.others:
             return [BoxReading(self.others[obj], (5, 0))]
-        return [BoxReading([30.0, 20.0, 50.0, 40.0], (5, 0))] if self.sees[arm] else []
+        return [BoxReading([45.0, 20.0, 65.0, 40.0], (5, 0))] if self.sees[arm] else []
 
     def segment(self, text='', positive_boxes=None, image=None, outer_gh=None):
         """Return a mask of the box."""
         m = np.zeros((H, W), np.uint8)
-        m[20:40, 30:50] = 255
+        m[20:40, 45:65] = 255
         return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes())
 
     def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1):
@@ -321,11 +321,11 @@ def test_locate_is_served():
 
 
 def test_a_look_frame_refreshes_the_other_known_objects_whole_in_it():
-    """Known objects the frame shows whole are remembered; one cut by the edge is not."""
+    """Known objects the frame shows whole are remembered; one cut by the fingers is not."""
     node = _Node({'left': True, 'right': False})
     node.object_memory.note('green block')
     node.object_memory.note('blue block')
-    node.others = {'green block': [10.0, 10.0, 20.0, 20.0], 'blue block': [0.0, 30.0, 10.0, 40.0]}
+    node.others = {'green block': [50.0, 10.0, 60.0, 20.0], 'blue block': [41.0, 30.0, 60.0, 40.0]}
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert why is None
     assert node.object_memory.recall('green block').source == 'left_hand'
@@ -341,7 +341,7 @@ def test_a_look_frame_refreshes_the_other_known_objects_whole_in_it():
 def test_a_target_cut_by_the_image_edge_is_no_sighting():
     """A box touching the image's edge is refused: the top face may be outside it."""
     node = _Node({'left': True, 'right': False})
-    node.others = {'red block': [40.0, 30.0, 60.0, H - 1.0]}
+    node.others = {'red block': [50.0, 30.0, 60.0, H - 1.0]}
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None and 'cut by the image edge' in why
 

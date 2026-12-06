@@ -36,7 +36,7 @@ from rclpy.duration import Duration as RclpyDuration
 from ..base import MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
-from ..look_aim import aim_error, aimed_candidates
+from ..look_aim import VISIBLE_U, aim_error, aimed_candidates
 from ..perception_utils import pose_to_matrix
 from ..robots import ARMS
 from ..target_memory import memory_key
@@ -406,10 +406,12 @@ class HandLook:
         Find `obj` in `arm`'s hand `frame`: (Sighting, None) or (None, why).
 
         Of several instances, the one nearest `ref` (pelvis frame; the hand when
-        None). A box within EDGE_MARGIN_PX of the image's edge is left out: the
-        object may be cut there, and its top face with it.
+        None). A box within EDGE_MARGIN_PX of the image's edge, or of the finger
+        links' edge (look_aim.VISIBLE_U[0] of the width), is left out: the object
+        may be cut there, and its top face with it (in the Blocks sim a cube cut by
+        the fingers to a 13 px strip put its top-face centre 4 cm off).
         """
-        from .place import box_at_edge
+        from .place import box_at_edge, EDGE_MARGIN_PX
         readings = self.servo_box_source.boxes(arm, obj, frame.color, frame.info, after, gh)
         if not readings:
             return None, 'no box'
@@ -417,11 +419,13 @@ class HandLook:
             frame = self.hand_frame(arm, stamp=readings[0].stamp)
             if frame is None:
                 return None, 'the box is for a frame no longer cached'
+        finger_edge = VISIBLE_U[0] * frame.info.width + EDGE_MARGIN_PX
         whole = [r for r in readings
-                 if not box_at_edge(r.box, frame.info.width, frame.info.height)]
+                 if not box_at_edge(r.box, frame.info.width, frame.info.height)
+                 and min(r.box[0], r.box[2]) > finger_edge]
         if not whole:
             return None, (f'{len(readings)} box(es), each cut by the image edge '
-                          f'({[[round(v) for v in r.box] for r in readings]})')
+                          f'or the fingers ({[[round(v) for v in r.box] for r in readings]})')
         if ref is None:
             hand = self._transform_pose(pose_at((0.0, 0.0, 0.0)),
                                         self.robot.grasp_frames[arm], 'pelvis')

@@ -61,12 +61,16 @@ class RobotProfile:
     graspgen_gripper: Optional[str]
     # the hand the grasp closes, one of hands.HANDS
     hand: str
-    # whether each hand carries a camera (yolo_server's hand-camera bundles),
-    # which goal.visual_servo needs
+    # whether each hand carries a camera, which goal.visual_servo needs
     hand_cameras: bool
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
+    # arm -> its hand camera's RealSense namespace, under which the driver (and
+    # the sim) publish color/image_raw/compressed,
+    # aligned_depth_to_color/image_raw/compressedDepth and color/camera_info;
+    # empty without hand cameras
+    hand_camera_ns: dict = field(default_factory=dict)
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -98,6 +102,7 @@ H12 = RobotProfile(
     graspgen_gripper='magpie',
     hand='magpie',
     hand_cameras=True,
+    hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},
 )
 
 # m from a grasp frame's origin to its finger contact point along its +Z: the

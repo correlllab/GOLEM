@@ -5,8 +5,8 @@ GraspServo is a mixin of GraspSkill. At the pre-grasp, servo() drives the
 gripper in pure translation until the target sits at a setpoint in the hand
 camera's optical frame, then the caller closes there. Each measurement is a
 Gemini box on the hand-camera frame, segmented by SAM and lifted with that
-frame's aligned depth; yolo_server's hand-camera bundle supplies the frame,
-its depth and intrinsics, so yolo_server must run for the servo.
+frame's aligned depth. The frame, its depth and intrinsics come straight from
+the hand camera's own topics (SkillsBase.hand_frame), paired by stamp.
 """
 
 import cv2
@@ -18,8 +18,8 @@ from rclpy.duration import Duration as RclpyDuration
 from sensor_msgs.msg import Image
 
 from ..base import DEPTH_MAX_M, ARM_MOVE_STABLE_STOP_MSGS
+from ..hand_camera import box_point, mask_array, mask_point, stamp_tuple
 from ..perception_utils import deproject_mask, gemini_boxes
-from .grasp_detection import box_detection
 from .grasp_markers import approach_target_tf
 
 
@@ -194,7 +194,7 @@ class GraspServo:
         last_z = pred_z = None
         # only frames captured after now count, so the first measurement
         # describes the arm where it is
-        after = _stamp_tuple(self.get_clock().now().to_msg())
+        after = stamp_tuple(self.get_clock().now().to_msg())
         self.get_logger().info(
             f'grasp: visual servo for {obj!r} on the {arm} hand camera — setpoint '
             f'({target[0] * 1000:+.0f}, {target[1] * 1000:+.0f}, '
@@ -212,7 +212,7 @@ class GraspServo:
                     f'{VISUAL_SERVO_TIMEOUT_SEC:.0f}s ({it} iteration(s), tol '
                     f'{VISUAL_SERVO_X_TOL_M * 1000:.2f}/'
                     f'{VISUAL_SERVO_Y_TOL_M * 1000:.0f}mm X/Y)')
-            p_cam, cam_frame, stamp, bundle, floor = self._servo_measure(
+            p_cam, cam_frame, stamp, hframe, floor = self._servo_measure(
                 arm, obj, after, gh)
             # A depth outside the band around the last and the predicted depth
             # is not this object (finger, shadow, background): drop the frame.
@@ -272,7 +272,7 @@ class GraspServo:
                 # The hand is somewhere new: `after` becomes a clock instant
                 # (frames from before the move show the old vantage point) and
                 # the lost-sight wait, stall counters and depth prediction reset.
-                after = _stamp_tuple(self.get_clock().now().to_msg())
+                after = stamp_tuple(self.get_clock().now().to_msg())
                 last_seen = self.robot_now()
                 best_err, stalled = None, 0
                 last_z = pred_z = None
@@ -332,7 +332,7 @@ class GraspServo:
                     f'grasp: visual servo step capped at '
                     f'{VISUAL_SERVO_MAX_STEP_M * 100:.0f}cm (wanted {norm * 100:.1f}cm)')
             self._publish_servo_error(stamp, cam_frame, err)
-            self._publish_servo_image(bundle, p_cam, target, step)
+            self._publish_servo_image(hframe, p_cam, target, step)
             self.get_logger().info(
                 f'grasp: visual servo iter {it}: object at ({p_cam[0] * 1000:+.0f}, '
                 f'{p_cam[1] * 1000:+.0f}, {p_cam[2] * 1000:.0f})mm in {cam_frame} — '
@@ -396,64 +396,56 @@ class GraspServo:
 
     def _servo_measure(self, arm, obj, after, gh):
         """
-        Measure `obj` in `arm`'s hand camera: (optical point, frame_id, stamp, bundle, floor).
+        Measure `obj` in `arm`'s hand camera: (optical point, frame_id, stamp, HandFrame, floor).
 
-        Gemini boxes the latest bundle's rgb frame, SAM segments the box and
-        bundle_mask_point lifts the mask to an on-object point with the
-        bundle's aligned depth; when SAM gives no point, the box's central
-        quarter is used (bundle_detection_point). `floor` is _servo_floor's
-        reading of the SAM mask, None without one. A tuple of Nones when
-        nothing is usable. Only a bundle stamped strictly after `after` counts:
-        `after` is the stamp of the frame last USED, so a frame's correction
-        is never applied twice.
+        Gemini boxes the newest hand-camera frame, SAM segments the box and
+        mask_point lifts the mask to an on-object point with the frame's
+        aligned depth; when SAM gives no point, the box's central quarter is
+        used (box_point). `floor` is _servo_floor's reading of the SAM mask,
+        None without one. A tuple of Nones when nothing is usable. Only a frame
+        stamped strictly after `after` counts: `after` is the stamp of the
+        frame last USED, so a frame's correction is never applied twice.
         """
-        bundle = self.latest_arm_detections(arm)
-        if bundle is None or not bundle.rgb_image.data:
+        frame = self.hand_frame(arm, after=after)
+        if frame is None:
             return None, None, None, None, None
-        stamp = _stamp_tuple(bundle.rgb_image.header.stamp)
-        if stamp <= after:
-            return None, None, None, None, None
-        box = self._gemini_box_on_image(obj, bundle.rgb_image, bundle.camera_info, gh)
+        box = self._gemini_box_on_image(obj, frame.color, frame.info, gh)
         if box is None:
             return None, None, None, None, None
-        mask = self.segment(text=obj, positive_boxes=box,
-                            image=bundle.rgb_image, outer_gh=gh)
-        p = self.bundle_mask_point(bundle, mask, min_depth=VISUAL_SERVO_MIN_DEPTH_M)
-        floor = None if p is None else self._servo_floor(bundle, mask, p)
+        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
+        p = mask_point(frame, mask, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
+        floor = None if p is None else self._servo_floor(frame, mask, p)
         if p is None:
             self.get_logger().warn(
                 f'grasp: visual servo SAM mask for {obj!r} gave no point; '
                 'using the box centre')
-            p = self.bundle_detection_point(bundle, box_detection(obj, box),
-                                            min_depth=VISUAL_SERVO_MIN_DEPTH_M)
+            p = box_point(frame, box, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         if p is None:
             return None, None, None, None, None
-        return p, self.bundle_camera_frame(bundle), stamp, bundle, floor
+        return p, frame.frame_id, frame.stamp, frame, floor
 
-    def _servo_floor(self, bundle, mask_msg, p_obj):
+    def _servo_floor(self, frame, mask_msg, p_obj):
         """
-        Read the depth floor from one hand-camera frame: (floor, height, width) [m], or None.
+        Read the depth floor from one HandFrame: (floor, height, width) [m], or None.
 
         The part's width across the jaws comes from the SAM mask's points,
         its height above the surface from the frame's other pixels
         (surface_height), and the floor from both (servo_depth_floor). None
-        when the frame has no depth or the surface band has too few pixels.
+        when the mask is off the depth grid or the surface band has too few
+        pixels.
         """
-        depth, info = self._bundle_depth(bundle, 'visual servo floor')
-        if depth is None:
+        mask = mask_array(mask_msg)
+        if mask.shape != frame.depth.shape:
             return None
-        mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
-                .reshape(mask_msg.height, mask_msg.width) > 127)
-        if mask.shape != depth.shape:
-            return None
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        obj_pts = deproject_mask(mask, depth, fx, fy, cx, cy,
+        k = frame.info.k
+        fx, fy, cx, cy = k[0], k[4], k[2], k[5]
+        obj_pts = deproject_mask(mask, frame.depth, fx, fy, cx, cy,
                                  VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         if len(obj_pts) == 0:
             return None
         width = part_width(obj_pts)
         height = surface_height(
-            deproject_mask(~mask, depth, fx, fy, cx, cy,
+            deproject_mask(~mask, frame.depth, fx, fy, cx, cy,
                            VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M),
             p_obj, width, VISUAL_SERVO_TARGET_XY_M)
         if height is None:
@@ -505,7 +497,7 @@ class GraspServo:
         self.servo_move_pub.publish(_vec3_stamped(now, 'pelvis', executed))
         self.servo_move_residual_pub.publish(_vec3_stamped(now, 'pelvis', residual))
 
-    def _publish_servo_image(self, bundle, p_cam, target, step=None):
+    def _publish_servo_image(self, frame, p_cam, target, step=None):
         """
         Publish one annotated visual-servo frame on /skill/grasp/servo_image.
 
@@ -516,11 +508,11 @@ class GraspServo:
         never breaks a grasp.
         """
         try:
-            info = bundle.camera_info
-            if not bundle.rgb_image.data or not info.width:
+            info = frame.info
+            if not frame.color.data or not info.width:
                 return
             img = cv2.imdecode(
-                np.frombuffer(bytes(bundle.rgb_image.data), dtype=np.uint8),
+                np.frombuffer(bytes(frame.color.data), dtype=np.uint8),
                 cv2.IMREAD_COLOR)
             if img is None:
                 return
@@ -579,7 +571,7 @@ class GraspServo:
 
             img = np.ascontiguousarray(img)
             msg = Image()
-            msg.header = bundle.rgb_image.header
+            msg.header = frame.color.header
             msg.height, msg.width = int(img.shape[0]), int(img.shape[1])
             msg.encoding = 'bgr8'
             msg.is_bigendian = 0
@@ -655,11 +647,6 @@ def approach_blocked(commanded_m, covered_m):
     """Return whether an inward range step `commanded_m` covering `covered_m` [m] hit something."""
     return (commanded_m >= BLOCKED_MIN_STEP_M
             and covered_m < BLOCKED_FRACTION * commanded_m)
-
-
-def _stamp_tuple(stamp):
-    """Return (sec, nanosec) of a builtin_interfaces/Time, for ordering stamps."""
-    return (stamp.sec, stamp.nanosec)
 
 
 def _step_color(dz):

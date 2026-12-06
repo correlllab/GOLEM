@@ -16,7 +16,8 @@ from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import EMPTY_GRIP_MAX_MM, OPEN_GRIP_MIN_MM, SERVO_MAX_ITER
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
-                                       PlaceSkill, RELEASE_LIN_TOL, RETREAT_HEIGHT_M,
+                                       PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
+                                       RETREAT_HEIGHT_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, holding_arm, reach_hint,
                                        release_candidates, release_pose, top_face_centre)
@@ -114,6 +115,7 @@ class _ArmNode:
     def __init__(self, servo=(), lines=(), halt=None):
         """`servo`, `lines`: what each servo / straight-line move returns, in order (else True)."""
         self.servo, self.lines = list(servo), list(lines)
+        self.lines_w = []
         self.halt = halt
         self.moves = []
 
@@ -123,9 +125,10 @@ class _ArmNode:
                            kwargs['max_iter'], kwargs['lin_tol']))
         return self.servo.pop(0) if self.servo else True
 
-    def _straight_line_move(self, frame, target, run, gh, *args, **kwargs):
+    def _straight_line_move(self, frame, target, run, gh, *args, target_w=None, **kwargs):
         """Record the line's end height; return the next scripted answer."""
         self.moves.append(('line', target.position.z, gh.is_cancel_requested))
+        self.lines_w.append(target_w)
         return self.lines.pop(0) if self.lines else True
 
     def arm_halt_reason(self):
@@ -232,9 +235,16 @@ def test_the_reach_hint_says_where_the_target_is_and_which_way(top, arm, words):
 class _RetreatNode(_ArmNode):
     """Stand in for the retreat: a Magpie whose state reads `width`, a hand pose, a posture."""
 
-    def __init__(self, width=106.0, posture=True, hand='magpie', **kwargs):
-        """`width`: the gripper's aperture after the open (mm) or None; `posture`: prep reached."""
+    def __init__(self, width=106.0, posture=True, hand='magpie', upside_down=False, **kwargs):
+        """
+        Script the gripper, the posture move and the world frame.
+
+        `width`: the gripper's aperture after the open (mm) or None; `posture`:
+        prep reached; `upside_down`: the world frame is the pelvis turned 180
+        deg about x (FAST-LIO's camera_init on the H1-2), else the pelvis.
+        """
         super().__init__(**kwargs)
+        self.upside_down = upside_down
         self.robot = SimpleNamespace(hand=hand, prep_posture={})
         self.world_frame = 'camera_init'
         self.width, self.posture = width, posture
@@ -248,8 +258,15 @@ class _RetreatNode(_ArmNode):
         return Pose(position=Point(z=RELEASE_Z), orientation=Quaternion(w=1.0))
 
     def _transform_pose(self, pose, source, target):
-        """Treat the world frame as the pelvis frame."""
-        return pose
+        """Map between the pelvis and the world frame (a half turn about x is its own inverse)."""
+        if not self.upside_down or source == target:
+            return pose
+        return Pose(position=Point(x=pose.position.x, y=-pose.position.y,
+                                   z=-pose.position.z), orientation=pose.orientation)
+
+    def _above(self, *args):
+        """Raise as the skill does."""
+        return PlaceSkill._above(self, *args)
 
     def goto_posture(self, name, posture, outer_gh=None):
         """Record the posture move; return the scripted answer."""
@@ -323,3 +340,23 @@ def test_the_top_face_centre_is_not_pulled_toward_the_camera():
     fixed = top_face_centre(cloud)
     np.testing.assert_allclose(fixed[:2], centre[:2], atol=0.001)
     assert fixed[2] == biased[2]
+
+
+def test_the_climbs_world_target_is_up_in_an_upside_down_world():
+    """With the world frame's +Z down, the climb's world target is still above the hand."""
+    node = _RetreatNode(upside_down=True)
+    assert _retreat(node) is None
+    target_w = node.lines_w[0]
+    assert target_w.position.z == pytest.approx(-(RELEASE_Z + RETREAT_HEIGHT_M))
+    back = node._transform_pose(target_w, 'camera_init', 'pelvis')
+    assert back.position.z == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+
+
+def test_the_pre_release_pose_is_above_in_an_upside_down_world():
+    """_above raises along the pelvis's +Z, then anchors, whatever way the world's +Z points."""
+    node = _RetreatNode(upside_down=True)
+    pose = Pose(position=Point(x=0.4, y=-0.2, z=RELEASE_Z), orientation=Quaternion(w=1.0))
+    pre_p, pre_w = node._above(pose, PRE_RELEASE_CLEARANCE_M, True)
+    assert pre_p.position.z == pytest.approx(RELEASE_Z + PRE_RELEASE_CLEARANCE_M)
+    assert pre_w.position.z == pytest.approx(-(RELEASE_Z + PRE_RELEASE_CLEARANCE_M))
+    assert node._above(pose, PRE_RELEASE_CLEARANCE_M, False)[1] is None

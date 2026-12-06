@@ -31,7 +31,8 @@ pre-release pose first, so the hand is not left low over the target. With none
 reached the goal aborts saying where the target is (reach_hint).
 
 After the hand opens (_retreat): the skill waits for the gripper to be open,
-climbs the hand RETREAT_HEIGHT_M straight up (world +Z, unplanned) and moves
+climbs the hand RETREAT_HEIGHT_M straight up (the pelvis's +Z, world-anchored,
+unplanned) and moves
 the arms to 'prep' (planned), so the hand leaves the stack and the head
 camera's view. A retreat that fails, the timeout included, leaves the release
 a success and is named in the result's message; a gripper that did not read
@@ -80,7 +81,7 @@ SET_DOWN_GAP_M = 0.01
 # point (a 5 cm cube grasped anywhere on it reaches 5 cm), so the fingers and
 # the object stay off the target; the object drops the rest.
 SET_DOWN_FALLBACK_M = PLACE_HEIGHT
-# m: the pre-release pose is this far above the release pose (world +Z), so the
+# m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
 PRE_RELEASE_CLEARANCE_M = 0.08
@@ -199,7 +200,11 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
 
 
 def raised(pose, dz):
-    """Return a copy of `pose` `dz` m higher along its frame's +Z."""
+    """
+    Return a copy of `pose` `dz` m along its frame's +Z.
+
+    Up only in a z-up frame (pelvis); self.world_frame's +Z may point anywhere.
+    """
     out = copy.deepcopy(pose)
     out.position.z += dz
     return out
@@ -340,6 +345,18 @@ class PlaceSkill:
                            f'{label}); '
                            + (f'retreat failed: {err}' if err else 'retreated to prep'))
 
+    def _above(self, pose_p, dz, anchored):
+        """
+        Return (`pose_p` raised `dz` m, the same in self.world_frame or None).
+
+        Up is the pelvis's +Z, and the raised pose is anchored after: the
+        world frame's +Z may point anywhere (FAST-LIO's camera_init is upside
+        down on the H1-2). Without `anchored`, or the TF, the second is None.
+        """
+        up_p = raised(pose_p, dz)
+        return up_p, (self._transform_pose(up_p, 'pelvis', self.world_frame)
+                      if anchored else None)
+
     def _free_arms(self, requested):
         """
         Return the arms whose hand may look for the place target: every arm but the holding one.
@@ -377,12 +394,11 @@ class PlaceSkill:
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
             return f'no pose of {frame}'
-        cur_w = self._transform_pose(cur, 'pelvis', self.world_frame)
+        up_p, up_w = self._above(cur, RETREAT_HEIGHT_M, True)
         if not self._straight_line_move(
-                frame, raised(cur, RETREAT_HEIGHT_M), run, gh, DESCENT_STEP_M,
+                frame, up_p, run, gh, DESCENT_STEP_M,
                 LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
-                APPROACH_ANG_TOL, 'climb after the release',
-                target_w=raised(cur_w, RETREAT_HEIGHT_M) if cur_w is not None else None):
+                APPROACH_ANG_TOL, 'climb after the release', target_w=up_w):
             return f'the climb of {RETREAT_HEIGHT_M * 100:.0f}cm stopped short'
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
@@ -447,10 +463,7 @@ class PlaceSkill:
             frame = frames[kind]
             pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
                       if top_w is not None else None)
-            # world +Z is up; without a world anchor the pelvis +Z stands in for it
-            pre_w = raised(pose_w, PRE_RELEASE_CLEARANCE_M) if pose_w is not None else None
-            pre_p = (self._transform_pose(pre_w, self.world_frame, 'pelvis')
-                     if pre_w is not None else None) or raised(pose_p, PRE_RELEASE_CLEARANCE_M)
+            pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
             why = self.reach_check(
                 frame, [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
                         (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],

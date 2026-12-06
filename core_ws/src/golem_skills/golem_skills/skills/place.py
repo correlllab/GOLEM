@@ -11,19 +11,13 @@ The release poses are tried in order until the arm reaches one. Each puts the
 finger contact point over the top face: `height` above it, then
 PLACE_HEIGHT_STEP higher each time, PLACE_HEIGHT_TRIES heights in all.
 
-Under lmg_deploy the first poses are ones its arm policy trained on
-(pool_release_poses): at each height, the orientations of the policy's training
-goals nearest the release point (goal_pool.GoalPool, from the pool shipped with
-the policy), the ones turned least from the hand's first. The policy reaches a
-pose only near those goals, which is less than the arm's kinematics allow.
-Then, and under golem_upper_ik from the start (release_candidates): at each
-height the hand's orientation kept (its orientation at 'prep'), then top-down
-(pick_place's release pose).
+At each height the hand's orientation is kept (its orientation at 'prep'),
+then top-down (pick_place's release pose) (release_candidates).
 
 Every pose is first solved on golem_upper_ik's IK model from the measured
 joints (GraspReach.reach_check), and one the IK does not reach is skipped
 without moving the arm. A pose the arm then stops short of is given up for the
-next; under lmg_deploy as soon as the arm stops moving.
+next.
 
 The hand that releases is the goal's `arm`, else the one hand whose gripper
 holds something, else the hand of the node's last grasp, else the hand closest
@@ -41,18 +35,12 @@ import numpy as np
 
 from geometry_msgs.msg import Point, Pose, Quaternion
 
-from ament_index_python.packages import get_package_share_directory
-from rclpy.duration import Duration as RclpyDuration
-from rclpy.time import Time
-
 from custom_ros_messages.action import SkillPlace
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
-from ..goal_pool import GoalPool, load_pool_files
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
-from ..perception_utils import pose_quat, pose_xyz, transform_to_matrix
-from ..robots import ARMS, STANCE_FRAME
+from ..robots import ARMS
 from .grasp import APPROACH_ANG_TOL, APPROACH_LIN_TOL, grip_failure
 from .grasp_markers import approach_target_tf
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME
@@ -67,12 +55,6 @@ PLACE_HEIGHT_TRIES = 3
 PLACE_MOVE_SEC = 60.0
 # arm goals per release pose: the one carry, no drift fixes after it
 PLACE_SERVO_ITER = 1
-# m: a training goal of lmg_deploy's policy counts for a release point when its
-# pinch point is within this of it. The pool has about 0.14 standing goals per
-# cm^3 of the workspace, so a point inside it has a dozen within this radius.
-POOL_NEAR_M = 0.03
-# trained orientations tried at each height
-POOL_ORIENTATIONS = 2
 # the frames a release pose is for: the arm's pinch-point frame, or its
 # GraspGenX-convention frame (robots.RobotProfile.pinch_frames, grasp_frames)
 PINCH, GRASP = 'pinch', 'grasp'
@@ -101,32 +83,6 @@ def release_candidates(top, height, hand_quat):
                 orientation=Quaternion(x=qx, y=qy, z=qz, w=qw)),
                 f'hand orientation kept, {where}'))
         out.append((GRASP, top_down_pose(contact), f'top-down, {where}'))
-    return out
-
-
-def pool_release_poses(pool, arm, top, height, prefer):
-    """
-    Return the release poses over `top` that lmg_deploy's policy trained on, in the order tried.
-
-    `pool`: the policy's goal_pool.GoalPool; `top`: (x, y, z) of the place
-    target's top face in the stance frame, m; `height`: m from it up to the
-    finger contact point at the first try; `prefer`: the hand's pinch-frame
-    orientation (x, y, z, w) in the stance frame. Each entry is (the pinch
-    frame's Pose in the stance frame, a label): per height, the contact point
-    with up to POOL_ORIENTATIONS orientations of the training goals within
-    POOL_NEAR_M of it, the ones turned least from `prefer` first; a height with
-    no goal that near has none.
-    """
-    out = []
-    for k in range(PLACE_HEIGHT_TRIES):
-        above = height + k * PLACE_HEIGHT_STEP
-        contact = np.asarray(top, dtype=float) + [0.0, 0.0, above]
-        for qx, qy, qz, qw in pool.orientations_near(arm, contact, prefer, POOL_NEAR_M,
-                                                     POOL_ORIENTATIONS):
-            out.append((Pose(
-                position=Point(x=float(contact[0]), y=float(contact[1]), z=float(contact[2])),
-                orientation=Quaternion(x=qx, y=qy, z=qz, w=qw)),
-                f'trained orientation, {above * 100:.0f}cm above'))
     return out
 
 
@@ -188,7 +144,7 @@ class PlaceSkill:
         # Arms out of the head camera's view before the detection image, the
         # held object with them. The skill has not moved the arm yet, so a
         # failure here leaves everything where it was.
-        if not self.goto_posture('prep', self.postures.prep, outer_gh=gh):
+        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
         cloud, _, err = self.detect_object_cloud(place, run, gh)
         if err:
@@ -241,34 +197,24 @@ class PlaceSkill:
                 f'place: no TF for {frames[PINCH]}; trying the top-down release poses only')
         hand_quat = None if hand is None else (
             hand.orientation.x, hand.orientation.y, hand.orientation.z, hand.orientation.w)
-        trained = self._trained_release_poses(arm, top_w, height, hand)
         tried = skipped = 0
-        for i in range(len(trained) + len(release_candidates(top_p, height, hand_quat))):
+        for i in range(len(release_candidates(top_p, height, hand_quat))):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, 'canceled or timed out during the place'
             halt = self.arm_halt_reason()
             if halt is not None:
                 return None, f'arm halted during the place: {halt}'
-            if i < len(trained):
-                # a pose in the stance frame, where the pelvis is now
-                pose_w, label = trained[i]
-                frame = frames[PINCH]
-                pose_p = self._transform_pose(pose_w, self.world_frame, 'pelvis')
-                if pose_p is None:
+            # the world-anchored place point where the pelvis is now
+            top_now = top_p
+            if top_w is not None:
+                p = self._transform_pose(top_w, self.world_frame, 'pelvis')
+                if p is None:
                     return None, f'{self.world_frame} -> pelvis TF lost before the place'
-            else:
-                # the world-anchored place point where the pelvis is now
-                top_now = top_p
-                if top_w is not None:
-                    p = self._transform_pose(top_w, self.world_frame, 'pelvis')
-                    if p is None:
-                        return None, f'{self.world_frame} -> pelvis TF lost before the place'
-                    top_now = np.array([p.position.x, p.position.y, p.position.z])
-                kind, pose_p, label = release_candidates(
-                    top_now, height, hand_quat)[i - len(trained)]
-                frame = frames[kind]
-                pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
-                          if top_w is not None else None)
+                top_now = np.array([p.position.x, p.position.y, p.position.z])
+            kind, pose_p, label = release_candidates(top_now, height, hand_quat)[i]
+            frame = frames[kind]
+            pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
+                      if top_w is not None else None)
             why = self.reach_check(
                 frame, [(pose_p, 'release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False)],
                 None)
@@ -283,15 +229,12 @@ class PlaceSkill:
             self.get_logger().info(
                 f'place: the IK reaches the release pose ({label}); moving {frame} there')
             tried += 1
-            # Planned where the controller plans: the hand carries the object
-            # across the workspace. Unplanned otherwise, so a hand that stops
-            # short ends the move at once (the stable stop) and not at its
-            # timeout.
+            # Planned: the hand carries the object across the workspace.
             if self.servo_frame_to_world(
                     frame, pose_w, pose_p, outer_gh=gh,
                     duration_sec=min(PLACE_MOVE_SEC, run.remaining()),
                     max_iter=PLACE_SERVO_ITER, lin_tol=APPROACH_LIN_TOL,
-                    ang_tol=APPROACH_ANG_TOL, do_plan=self.arm_plans,
+                    ang_tol=APPROACH_ANG_TOL, do_plan=True,
                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                     label=f'carry to the release pose ({label})'):
                 return label, None
@@ -302,48 +245,3 @@ class PlaceSkill:
             return None, 'canceled or timed out during the place'
         return None, (f'no release pose above {place!r} is reachable for the {arm} hand '
                       f'({skipped} the IK does not reach, {tried} the arm stopped short of)')
-
-    def _trained_release_poses(self, arm, top_w, height, hand):
-        """
-        Return pool_release_poses for `arm` over the place point, or [] when there are none.
-
-        None apply unless the controller is lmg_deploy, the place point is
-        anchored in its stance frame (`top_w`) and the hand's pose (`hand`,
-        pelvis frame) is known. A pool that cannot be read is logged once.
-        """
-        if top_w is None or hand is None or self.world_frame != STANCE_FRAME:
-            return []
-        pool = self._goal_pool()
-        hand_w = self._transform_pose(hand, 'pelvis', self.world_frame)
-        if pool is None or hand_w is None:
-            return []
-        poses = pool_release_poses(pool, arm, pose_xyz(top_w), height, pose_quat(hand_w))
-        self.get_logger().info(
-            f"place: {len(poses)} release pose(s) among the policy's training goals")
-        return poses
-
-    def _goal_pool(self):
-        """
-        Return lmg_deploy's GoalPool for this robot, read once; None when it does not apply.
-
-        None under another arm controller, and (logged once) when lmg_deploy's
-        policy folder or the wrist -> pinch frame transforms on TF are missing.
-        """
-        if self.arm_controller != 'lmg_deploy':
-            return None
-        if getattr(self, '_goal_pool_cache', None) is None:
-            try:
-                wrists, poses, standing = load_pool_files(
-                    get_package_share_directory('lmg_deploy'), self.robot.name)
-                offsets = {
-                    a: transform_to_matrix(self.tf_buffer.lookup_transform(
-                        wrists[a], self.robot.pinch_frames[a], Time(),
-                        timeout=RclpyDuration(seconds=1.0)).transform)
-                    for a in ARMS}
-                self._goal_pool_cache = GoalPool(poses, standing, offsets)
-            except Exception as e:  # noqa: BLE001 - without the pool the generic poses are tried
-                self.get_logger().warn(
-                    f"place: lmg_deploy's goal pool is unavailable ({type(e).__name__}: {e}); "
-                    'trying release poses without it')
-                self._goal_pool_cache = False
-        return self._goal_pool_cache or None

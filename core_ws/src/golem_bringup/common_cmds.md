@@ -326,37 +326,46 @@ aborts, which reads as a servo failure when it is really budget starvation.
 
 ## Place (`/skill/place`)
 
-Release what a hand already holds above a named target: the arms go to `prep`, the
-target is found in the head camera (Gemini + SAM), the holding hand moves to a reachable
-pose above the target's top face, and the gripper opens. It does not grasp first, lower
-the object onto the target or retreat afterwards.
+Set down what a hand already holds on a named target: the arms go to `prep`, the
+target is found in the head camera (Gemini + SAM), the holding hand is carried (planned)
+to 8 cm above the release pose, descends straight down to it, is servoed onto it within
+5 mm, and the gripper opens. Then the hand climbs 10 cm straight up and the arms go
+to `prep`, out of the head camera's view (a retreat that fails is named in the result's
+message; the release still succeeded). It does not grasp first.
 
 ```bash
-# release whatever a hand holds above the purple block; the skill finds the holding hand
+# set what a hand holds down on the purple block; the skill finds the holding hand
 ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
   "{place_target: 'purple block', timeout: {sec: 120, nanosec: 0}}" --feedback
 ```
 
 ```bash
-# the left hand, released 15 cm above the bowl's rim
+# the left hand, released with its finger contact point 15 cm above the bowl's rim
 ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
   "{place_target: 'blue bowl', arm: 'left', height: 0.15}" --feedback
 ```
 
 | Field | Meaning |
 |---|---|
-| `place_target` | what to release above; located with Gemini + SAM, its **top face** is the place point |
+| `place_target` | what to place on; located with Gemini + SAM, its **top face** is the place point |
 | `arm` | `left` / `right`: the hand that holds the object. `""` / `"none"` / omitted = auto: the one hand whose gripper holds something, else the hand of the node's last grasp, else the hand closest to the target |
-| `height` | metres from the top face up to the finger contact point at release; `0` / omitted = 0.10 |
+| `height` | `0` / omitted = set the object down; > 0 = metres from the top face up to the finger contact point at release (a drop) |
 | `timeout` | `0` / omitted = no deadline |
 
-The skill tries release poses in order until the arm reaches one: `height` above the
-top face, then 5 cm higher twice, at each height with the hand's orientation kept, then
-top-down. It solves the
-IK for each pose before moving and skips one the IK does not reach, so a target out of
-the holding hand's reach aborts without moving the arm (`no release pose above ... is
-reachable for the left hand`): walk closer, or hold the object in the other hand. The
-result's message names the pose it released from.
+Set down (`height` 0) needs the object grasped by this node's `/skill/grasp` with the
+same hand: the grasp records where the object's bottom is in the hand (the support
+seen around it), and the first release pose, in the grasp's orientation, leaves that
+bottom 1 cm above the target's top face with the object's centre over the face's
+centre. Without it (another node grasped, or the support was hidden) and for the
+other orientations (top-down, then the hand's current one) the finger contact point
+goes 10 cm above the face and the object drops. With `height` > 0 the poses are
+`height` above the face, then 5 cm higher twice, in the same three orientations. The
+skill solves the IK for each pose before moving and skips one the IK does not reach,
+so a target out of the holding hand's reach aborts without moving the arm, with the
+target's pelvis position and the likely direction (`... too far ahead ..., step
+closer`): walk, or hold the object in the other hand. A descent that stops short
+backs up to the pre-release pose before the next pose is tried. The result's message
+names the pose it released from.
 
 ---
 

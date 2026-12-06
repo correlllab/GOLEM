@@ -1,0 +1,688 @@
+"""Run block-stacking sequences through /skill/grasp and /skill/place and score them from ground truth (ros container).
+
+    python3 stack_harness.py run --out DIR [--sequences a,b] [--runs N] [--step-timeout S]
+    python3 stack_harness.py list
+    python3 stack_harness.py engage --out DIR
+
+  engage  wait for the sim to log the elastic band's release (DIR/sim.log), calling
+          /lowerbody/confirm_engage once a second until the leg node accepts it
+          (tests/g1/test_sim_nav.SimDriver.wait_band_released); exit 1 on a timeout or
+          a refused launch (DIR/launch.log).
+  list    print the sequences in sequences.json.
+  run     for each sequence and run: open both grippers, /sim/reset_objects, wait for
+          the blocks at rest at their start poses and the robot standing, send each
+          step's skill goal, wait SETTLE_S of sim time, score the tower and classify a
+          failure. Writes DIR/runs/<sequence>-<n>.json, DIR/summary.json and
+          DIR/report.md; exits 0 when at least PASS_RATE of the runs pass.
+
+Ground truth comes from /sim/ground_truth, the sim's opt-in experiment surface
+(GOLEM_SIM_EXPERIMENT=1, test side only); the robot stack never reads it. Durations
+and settling waits are on sim time ("t" of /sim/ground_truth); the wall-clock guards
+(WALL_GUARD) only fire when the sim stalls.
+
+A run passes when every block of the expected tower rests on the one below it at the
+end: its centre within half a side horizontally of the lower block's centre, its
+height within STACK_TOL_Z of the stacked height, tilted under MAX_BLOCK_TILT_DEG from
+resting on a face, and still (moved under STILL_TOL over the last STILL_S).
+A failed run gets the first failure class (FAILURE_CLASSES) found in step order; see
+classify_run.
+
+Measurements per skill call (each record's "steps"): result success/message, wall and
+sim duration; for a grasp, the target's pose in the arm's pinch frame right after the
+goal returns (TF pelvis -> <arm>_grasp_frame, golem_skills.robots H12.pinch_frames,
+with the ground-truth pelvis) and whether it left the table; for a place, the release
+instant (the gripper opening on /<arm>/gripper/state by RELEASE_OPEN_MM, else the held
+block starting to fall), the horizontal offset of the held block's centre from the
+target's and the vertical gap from its bottom to the target's top at that instant, and
+how far the target moved before it; for both, the ground-truth pelvis displacement and
+yaw change, and the localisation error at the step's end: FAST-LIO's pelvis (TF
+camera_init -> pelvis) minus ground truth, each relative to its pose at the run's start.
+"""
+import argparse
+import json
+import math
+import os
+import statistics
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import projection as P  # noqa: E402
+
+# The Blocks task, copied from golem_robocasa/blocks_env.py (TABLE_NEAR_X, TABLE_HEIGHT,
+# BLOCK_SIDE, BLOCK_DROP, BLOCKS' x from the near edge and y), which the ros container
+# does not mount; keep them in step.
+TABLE_NEAR_X = 0.20  # m, world
+TABLE_HEIGHT = 0.75  # m, world
+BLOCK_SIDE = 0.05  # m
+BLOCK_DROP = 0.001  # m, the start gap under each block
+BLOCK_START_XY = {
+    "block_red": (0.07, 0.20), "block_green": (0.07, 0.00), "block_blue": (0.07, -0.20),
+    "block_yellow": (0.17, 0.20), "block_orange": (0.17, 0.00), "block_purple": (0.17, -0.20),
+}
+REST_Z = TABLE_HEIGHT + BLOCK_SIDE / 2  # m, a block's centre resting on the table
+
+PINCH_FRAMES = {"left": "left_grasp_frame", "right": "right_grasp_frame"}  # golem_skills.robots.H12
+SLAM_FRAME = "camera_init"  # FAST-LIO's odometry frame
+SEQUENCES = os.path.join(HERE, "sequences.json")
+
+PASS_RATE = 0.8  # fraction of runs that must pass for exit 0
+SETTLE_S = 3.0  # s of sim time after the last step before scoring
+STILL_S = 1.0  # s of sim time a tower block must be still before the score
+STILL_TOL = 0.005  # m a still block may move in STILL_S
+STACK_TOL_Z = 0.01  # m from the stacked height
+MAX_BLOCK_TILT_DEG = 10.0
+START_TOL = 0.01  # m from a block's start pose after a reset
+REST_SPEED = 0.01  # m/s: a block slower than this is at rest
+MIN_PELVIS_Z = 0.77  # m, the H1-2 standing (tests/sim/test_sim_stack.py ROBOTS)
+MAX_PELVIS_TILT_DEG = 15.0
+LIFT_Z = 0.02  # m above the rest height: the block left the table
+DROP_Z = 0.03  # m below its carried height: a held block fell
+KNOCK_TOL = 0.01  # m a placed block may move before it counts as knocked
+RELEASE_OPEN_MM = 3.0  # mm the gripper opens past its closed width at the release
+FALL_SPEED = 0.2  # m/s down: a held block falling (the release fallback)
+GT_SAMPLE_S = 0.02  # s of sim time between kept ground-truth samples
+WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives up
+WALL_SLACK = 60.0
+
+FAILURE_CLASSES = ("detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
+                   "tower_knocked", "toppled_after_release", "robot_fell", "halt", "timeout", "skill_error")
+# Lower-case fragments of a skill's result message that name its failure class.
+MESSAGE_CLASSES = (
+    ("halt", ("heartbeat", "halt", "estop")),
+    ("timeout", ("timed out", "timeout", "deadline")),
+    ("detect", ("not found", "not visible", "no mask", "segment", "detect", "no object", "no cloud",
+                "gemini", "no box", "no target")),
+    ("out_of_reach", ("reach", "ik ", "unreachable", "no pose", "no grasp")),
+)
+
+
+def message_class(message):
+    """Return the failure class a skill's result message names, or None."""
+    m = (message or "").lower()
+    for cls, words in MESSAGE_CLASSES:
+        if any(w in m for w in words):
+            return cls
+    return None
+
+
+def start_pose(body):
+    """Return a block's start centre (m, world)."""
+    dx, y = BLOCK_START_XY[body]
+    return np.array([TABLE_NEAR_X + dx, y, REST_Z + BLOCK_DROP])
+
+
+def target_body(name):
+    """Return the one block body a skill's object name means, or None."""
+    bodies = P.bodies_for(name)
+    return bodies[0] if bodies and len(bodies) == 1 else None
+
+
+# ---------------------------------------------------------------- scoring (pure)
+
+def tower_check(final, history_tail, tower):
+    """Return (ok, per-level notes) for the expected tower at the end of a run.
+
+    final: {body: 4x4 world}; history_tail: [(t, {body: 4x4})] over the last STILL_S.
+    """
+    notes, ok = [], True
+    for below, above in zip(tower, tower[1:]):
+        Tb, Ta = final[below], final[above]
+        dxy = float(np.linalg.norm(Ta[:2, 3] - Tb[:2, 3]))
+        dz = float(Ta[2, 3] - Tb[2, 3] - BLOCK_SIDE)
+        tilt = P.tilt_from_up_deg(Ta)
+        moved = max((float(np.linalg.norm(s[above][:3, 3] - Ta[:3, 3])) for _, s in history_tail), default=0.0)
+        good = dxy <= BLOCK_SIDE / 2 and abs(dz) <= STACK_TOL_Z and tilt <= MAX_BLOCK_TILT_DEG and moved <= STILL_TOL
+        ok &= good
+        notes.append({"block": above, "on": below, "dxy": dxy, "dz": dz, "tilt_deg": tilt, "moved": moved,
+                      "ok": bool(good)})
+    return ok, notes
+
+
+def classify_run(rec):
+    """Return the failure class of a failed run record, from its steps' ground-truth measurements.
+
+    Order: the robot falling anywhere wins; then the steps in order, the first that
+    went wrong; then the final tower (an off-centre release, a knocked tower or a
+    topple after a clean release).
+    """
+    if rec.get("robot_fell"):
+        return "robot_fell"
+    for s in rec["steps"]:
+        if s.get("wall_timeout"):
+            return "timeout"
+        cls = message_class(s.get("message")) if not s.get("success") else None
+        if s["skill"] == "grasp":
+            if cls in ("halt", "timeout", "detect", "out_of_reach"):
+                return cls
+            if not s.get("lifted"):
+                return "empty_grip"
+            if not s.get("success"):
+                return "skill_error"
+        elif s["skill"] == "place":
+            if s.get("dropped_before"):
+                return "lost_in_carry"
+            if cls in ("halt", "timeout", "detect", "out_of_reach"):
+                return cls
+            if s.get("knocked"):
+                return "tower_knocked"
+            if not s.get("success") and s.get("release") is None:
+                return "skill_error"
+            r = s.get("release") or {}
+            if r.get("dxy") is not None and r["dxy"] > BLOCK_SIDE / 2:
+                return "off_target_release"
+        elif not s.get("success"):
+            return cls or "skill_error"
+    if rec.get("knocked_at_end"):
+        return "tower_knocked"
+    if rec.get("steps") and all(s.get("success") for s in rec["steps"]):
+        return "toppled_after_release"
+    return "skill_error"
+
+
+# ---------------------------------------------------------------- ROS side
+
+def engage(out):
+    """Wait for the band's release, confirming the leg policy; return 0 once released."""
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "g1"))
+    import test_sim_bringup as bringup_test
+    import test_sim_nav as nav_test
+
+    class Engager(nav_test.SimDriver):
+        """A SimDriver that records nothing beside its marks."""
+
+        def samples(self, now):
+            """Record nothing."""
+
+    d = Engager(out, "blocks_engage")
+    try:
+        ok = d.wait_band_released(timeout=600.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True)
+        return 0 if ok else 1
+    finally:
+        d.close()
+
+
+class Harness:
+    """Run sequences against the stack: ground truth, gripper states, TF and the skill actions."""
+
+    def __init__(self, out, step_timeout):
+        """Start the node (sim time), its subscriptions, TF and the action clients."""
+        import rclpy
+        from rclpy.action import ActionClient
+        from rclpy.node import Node
+        from rclpy.parameter import Parameter
+        from std_msgs.msg import String
+        from std_srvs.srv import Trigger
+        from tf2_ros import Buffer, TransformListener
+        from custom_ros_messages.action import SkillGrasp, SkillPlace
+        from magpie_msgs.msg import GripperState
+        rclpy.init()
+        self.rclpy = rclpy
+        self.node = Node("blocks_stack_harness", parameter_overrides=[Parameter("use_sim_time", value=True)])
+        self.out = out
+        self.step_timeout = step_timeout
+        self.t = None  # s of sim time, the newest ground truth
+        self.gt = []  # (t, pelvis 4x4, {body: 4x4}), every GT_SAMPLE_S, since the run's start
+        self.grip = {"left": [], "right": []}  # (sim t, aperture mm)
+        self.node.create_subscription(String, "/sim/ground_truth", self._on_gt, 50)
+        for arm in ("left", "right"):
+            self.node.create_subscription(GripperState, f"/{arm}/gripper/state",
+                                          lambda m, a=arm: self._on_grip(a, m), 10)
+        self.tf = Buffer()
+        self.tf_node = Node("blocks_stack_harness_tf", parameter_overrides=[Parameter("use_sim_time", value=True)])
+        self.tf_listener = TransformListener(self.tf, self.tf_node, spin_thread=True)
+        self.reset_cli = self.node.create_client(Trigger, "/sim/reset_objects")
+        self.open_clis = {a: self.node.create_client(Trigger, f"/{a}/gripper/open") for a in ("left", "right")}
+        # The step dispatch: skill -> (action client, goal builder). A new skill is one entry.
+        self.skills = {
+            "grasp": (ActionClient(self.node, SkillGrasp, "/skill/grasp"), self._grasp_goal),
+            "place": (ActionClient(self.node, SkillPlace, "/skill/place"), self._place_goal),
+        }
+
+    # -- callbacks and waits
+
+    def _on_gt(self, msg):
+        """Keep a ground-truth sample every GT_SAMPLE_S of sim time."""
+        d = json.loads(msg.data)
+        t = float(d["t"])
+        if self.t is not None and t < self.t:
+            self.gt.clear()  # the sim restarted
+        self.t = t
+        if "pelvis" not in d or (self.gt and t - self.gt[-1][0] < GT_SAMPLE_S):
+            return
+        cubes = {n: P.pose_to_matrix(p) for n, p in d["objects"].items() if n in BLOCK_START_XY}
+        self.gt.append((t, P.pose_to_matrix(d["pelvis"]), cubes))
+
+    def _on_grip(self, arm, msg):
+        """Keep a gripper aperture (mm) with its sim time."""
+        if self.t is not None:
+            self.grip[arm].append((self.t, float(msg.position)))
+
+    def spin(self, timeout=0.05):
+        """Run one callback."""
+        self.rclpy.spin_once(self.node, timeout_sec=timeout)
+
+    def wait_sim(self, seconds):
+        """Spin for `seconds` of sim time; return False when the sim stalls (WALL_GUARD)."""
+        give_up = time.time() + WALL_GUARD * seconds + WALL_SLACK
+        while self.t is None and time.time() < give_up:
+            self.spin()
+        if self.t is None:
+            return False
+        end = self.t + seconds
+        while self.t < end:
+            if time.time() > give_up:
+                return False
+            self.spin()
+        return True
+
+    def wait_until(self, ready, sim_seconds):
+        """Spin until ready() or `sim_seconds` of sim time pass; return ready()."""
+        give_up = time.time() + WALL_GUARD * sim_seconds + WALL_SLACK
+        while self.t is None and time.time() < give_up:
+            self.spin()
+        end = (self.t or 0.0) + sim_seconds
+        while not ready():
+            if self.t is None or self.t > end or time.time() > give_up:
+                return False
+            self.spin()
+        return True
+
+    def call(self, client, timeout=10.0):
+        """Call a Trigger service; return its response or None."""
+        from std_srvs.srv import Trigger
+        if not client.wait_for_service(timeout_sec=timeout):
+            return None
+        future = client.call_async(Trigger.Request())
+        end = time.time() + timeout
+        while not future.done() and time.time() < end:
+            self.spin()
+        return future.result() if future.done() else None
+
+    def lookup(self, target, source):
+        """Return the latest target <- source transform as a 4x4, or None."""
+        from rclpy.time import Time
+        from tf2_ros import TransformException
+        try:
+            tf = self.tf.lookup_transform(target, source, Time())
+        except TransformException:
+            return None
+        tr, q = tf.transform.translation, tf.transform.rotation
+        return P.pose_to_matrix([tr.x, tr.y, tr.z, q.w, q.x, q.y, q.z])
+
+    # -- state
+
+    def latest(self):
+        """Return the newest kept ground-truth sample (t, pelvis, cubes)."""
+        return self.gt[-1]
+
+    def standing(self):
+        """Return whether the ground-truth pelvis is high and upright enough to stand."""
+        _, pelvis, _ = self.latest()
+        return pelvis[2, 3] >= MIN_PELVIS_Z and P.tilt_deg(pelvis) <= MAX_PELVIS_TILT_DEG
+
+    def blocks_reset(self):
+        """Return whether every block is within START_TOL of its start pose and at rest."""
+        if len(self.gt) < 10:
+            return False
+        (t0, _, c0), (t1, _, c1) = self.gt[-10], self.gt[-1]
+        for b in BLOCK_START_XY:
+            if b not in c1 or np.linalg.norm(c1[b][:3, 3] - start_pose(b)) > START_TOL:
+                return False
+            if np.linalg.norm(c1[b][:3, 3] - c0[b][:3, 3]) / max(t1 - t0, 1e-6) > REST_SPEED:
+                return False
+        return True
+
+    def samples_between(self, t0, t1):
+        """Return the kept samples with t0 <= t <= t1."""
+        return [s for s in self.gt if t0 <= s[0] <= t1]
+
+    def loc_error(self, ref):
+        """Return FAST-LIO's pelvis minus ground truth, relative to `ref` (the run start), or None.
+
+        ref: (FAST-LIO camera_init <- pelvis, ground-truth world <- pelvis) at the run's start.
+        Returns {"xy": m, "z": m, "yaw_deg": deg}.
+        """
+        F = self.lookup(SLAM_FRAME, "pelvis")
+        if F is None or ref[0] is None:
+            return None
+        rf = P.invert(ref[0]) @ F
+        rg = P.invert(ref[1]) @ self.latest()[1]
+        d = rf[:3, 3] - rg[:3, 3]
+        dyaw = math.degrees(math.remainder(P.yaw(rf) - P.yaw(rg), 2 * math.pi))
+        return {"xy": float(np.linalg.norm(d[:2])), "z": float(d[2]), "yaw_deg": dyaw}
+
+    # -- goals
+
+    def _grasp_goal(self, step):
+        """Return a SkillGrasp goal for a grasp step."""
+        from custom_ros_messages.action import SkillGrasp
+        g = SkillGrasp.Goal()
+        g.target_object = step["target_object"]
+        g.arm = step.get("arm", "")
+        g.top_down = bool(step.get("top_down", False))
+        g.timeout.sec = int(self.step_timeout)
+        return g
+
+    def _place_goal(self, step):
+        """Return a SkillPlace goal for a place step."""
+        from custom_ros_messages.action import SkillPlace
+        g = SkillPlace.Goal()
+        g.place_target = step["place_target"]
+        g.arm = step.get("arm", "")
+        g.height = float(step.get("height", 0.0))
+        g.timeout.sec = int(self.step_timeout)
+        return g
+
+    def send(self, step):
+        """Send a step's goal and wait for its result; return (success, message, wall_timeout)."""
+        client, build = self.skills[step["skill"]]
+        if not client.wait_for_server(timeout_sec=30.0):
+            return False, f"no /skill/{step['skill']} server", False
+        future = client.send_goal_async(build(step))
+        guard = time.time() + WALL_GUARD * self.step_timeout + WALL_SLACK
+        while not future.done() and time.time() < guard:
+            self.spin()
+        handle = future.result() if future.done() else None
+        if handle is None or not handle.accepted:
+            return False, "goal rejected", False
+        result = handle.get_result_async()
+        while not result.done() and time.time() < guard:
+            self.spin()
+        if not result.done():
+            cancel = handle.cancel_goal_async()
+            end = time.time() + 5.0
+            while not cancel.done() and time.time() < end:
+                self.spin()
+            return False, "no result within the wall guard", True
+        r = result.result().result
+        return bool(r.success), r.message, False
+
+    # -- one run
+
+    def arm_for(self, step, body):
+        """Return the arm a step uses: its own, else the one whose pinch frame is nearest the block."""
+        if step.get("arm") in ("left", "right"):
+            return step["arm"]
+        _, pelvis, cubes = self.latest()
+        best, arm = None, "right"
+        for a, frame in PINCH_FRAMES.items():
+            T = self.lookup("pelvis", frame)
+            if T is None or body not in cubes:
+                continue
+            d = np.linalg.norm((pelvis @ T)[:3, 3] - cubes[body][:3, 3])
+            if best is None or d < best:
+                best, arm = d, a
+        return arm
+
+    def gripper_open_time(self, arm, t0, t1):
+        """Return the sim time in [t0, t1] the gripper opened RELEASE_OPEN_MM past its narrowest, or None."""
+        lo = None
+        for t, mm in self.grip[arm]:
+            if not t0 <= t <= t1:
+                continue
+            lo = mm if lo is None else min(lo, mm)
+            if mm > lo + RELEASE_OPEN_MM:
+                return t
+        return None
+
+    def fall_time(self, body, t0, t1):
+        """Return the first sim time in [t0, t1] the block falls faster than FALL_SPEED, or None."""
+        s = [x for x in self.samples_between(t0, t1) if body in x[2]]
+        for (ta, _, ca), (tb, _, cb) in zip(s, s[1:]):
+            if (cb[body][2, 3] - ca[body][2, 3]) / max(tb - ta, 1e-6) < -FALL_SPEED:
+                return ta
+        return None
+
+    def run_step(self, step, state, ref):
+        """Run one step; return its record. state: the held block, its arm and the tower placed so far."""
+        t0, pelvis0, cubes0 = self.latest()
+        w0 = time.time()
+        success, message, wall_timeout = self.send(step)
+        t1, pelvis1, cubes1 = self.latest()
+        rec = {"skill": step["skill"], "step": step, "success": success, "message": message,
+               "wall_timeout": wall_timeout, "wall_s": time.time() - w0, "sim_s": t1 - t0,
+               "pelvis_disp": float(np.linalg.norm(pelvis1[:2, 3] - pelvis0[:2, 3])),
+               "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
+               "loc_error": self.loc_error(ref)}
+        span = self.samples_between(t0, t1)
+        if step["skill"] == "grasp":
+            body = target_body(step["target_object"])
+            rec["block"] = body
+            state["held"] = None
+            if body:
+                arm = self.arm_for(step, body)
+                rec["arm"] = arm
+                zs = [c[body][2, 3] for _, _, c in span if body in c]
+                rec["max_z"] = max(zs) if zs else None
+                rec["lifted"] = bool(zs) and max(zs) > REST_Z + LIFT_Z
+                T = self.lookup("pelvis", PINCH_FRAMES[arm])
+                if T is not None and body in cubes1:
+                    rel = P.invert(pelvis1 @ T) @ cubes1[body]
+                    rec["in_pinch"] = {"xyz": [float(v) for v in rel[:3, 3]], "tilt_deg": P.tilt_deg(rel),
+                                       "dist": float(np.linalg.norm(rel[:3, 3]))}
+                if rec["lifted"]:
+                    state["held"], state["arm"] = body, arm
+        elif step["skill"] == "place":
+            target = target_body(step["place_target"])
+            held = state.get("held")
+            arm = step.get("arm") or state.get("arm") or "right"
+            rec.update(block=held, target=target, arm=arm, release=None)
+            placed = state["placed"]
+            # A placed block (the tower so far, its top the target) that moved during the step.
+            rec["knocked"] = any(b in cubes1 and np.linalg.norm(cubes1[b][:3, 3] - cubes0[b][:3, 3]) > KNOCK_TOL
+                                 for b in placed if b != target)
+            if held:
+                t_open = self.gripper_open_time(arm, t0, t1)
+                t_fall = self.fall_time(held, t0, t1)
+                # The block falling before the gripper opened was lost in the carry.
+                carried = held in span[0][2] and span[0][2][held][2, 3] > REST_Z + LIFT_Z if span else False
+                rec["dropped_before"] = bool(not carried or (
+                    t_fall is not None and (t_open is None or t_fall < t_open - 0.1)))
+                tr, source = (t_open, "gripper") if t_open is not None else (t_fall, "fall")
+                if tr is not None and target and span:
+                    at = min(span, key=lambda x: abs(x[0] - tr))[2]
+                    d = at[held][:3, 3] - at[target][:3, 3]
+                    rec["release"] = {
+                        "t": tr - t0, "source": source, "dxy": float(np.linalg.norm(d[:2])),
+                        "gap": float(d[2] - BLOCK_SIDE),
+                        "target_moved": float(np.linalg.norm(at[target][:3, 3] - cubes0[target][:3, 3]))}
+                if target and not placed:
+                    placed.append(target)
+                placed.append(held)
+            state["held"] = None
+        return rec
+
+    def reset(self):
+        """Open both grippers and reset the blocks; return None when ready, else the reason."""
+        for c in self.open_clis.values():
+            self.call(c)
+        self.wait_sim(1.0)
+        if self.call(self.reset_cli) is None:
+            return "no /sim/reset_objects (is GOLEM_SIM_EXPERIMENT=1?)"
+        if not self.wait_until(self.blocks_reset, 10.0):
+            return "the blocks did not come to rest at their start poses"
+        if not self.standing():
+            return "robot_fell"
+        return None
+
+    def run_sequence(self, seq, index):
+        """Run one sequence once; return its record."""
+        rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False}
+        why = self.reset()
+        if why is not None:
+            rec.update(error=why, failure="robot_fell" if why == "robot_fell" else "skill_error",
+                       robot_fell=why == "robot_fell")
+            return rec
+        t_start = self.latest()[0]
+        ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
+        state = {"held": None, "placed": []}
+        for step in seq["steps"]:
+            s = self.run_step(step, state, ref)
+            rec["steps"].append(s)
+            print(f"[stack_harness] {seq['name']}#{index} {step['skill']} "
+                  f"{step.get('target_object') or step.get('place_target')}: "
+                  f"{'ok' if s['success'] else 'FAILED'} {s['message']!r}", flush=True)
+            if not self.standing():
+                rec["robot_fell"] = True
+                break
+        if not self.wait_sim(SETTLE_S):
+            rec["error"] = "the sim stalled while settling"
+        t_end, pelvis, final = self.latest()
+        rec["robot_fell"] = rec.get("robot_fell") or any(
+            p[2, 3] < MIN_PELVIS_Z or P.tilt_deg(p) > MAX_PELVIS_TILT_DEG for _, p, _ in self.samples_between(t_start, t_end))
+        tail = [(t, c) for t, _, c in self.samples_between(t_end - STILL_S, t_end)]
+        ok, notes = tower_check(final, tail, seq["tower"])
+        rec["final_tower"] = notes
+        rec["final_poses"] = {b: P.matrix_to_pose(T) for b, T in final.items()}
+        rec["block_z"] = {b: [[round(t - t_start, 2), round(float(c[b][2, 3]), 4)]
+                              for t, _, c in self.gt[::5] if t >= t_start and b in c] for b in seq["tower"]}
+        rec["passed"] = bool(ok and not rec["robot_fell"])
+        if not rec["passed"]:
+            rec["failure"] = classify_run(rec)
+        return rec
+
+    def close(self):
+        """Destroy the nodes and shut ROS down."""
+        self.tf_node.destroy_node()
+        self.node.destroy_node()
+        self.rclpy.shutdown()
+
+
+# ---------------------------------------------------------------- report
+
+def median(values):
+    """Return the median of the non-None values, or None."""
+    v = [x for x in values if x is not None]
+    return statistics.median(v) if v else None
+
+
+def summarise(records):
+    """Return the summary dict: pass rates per sequence, failure counts and measurement medians."""
+    seqs = {}
+    for r in records:
+        s = seqs.setdefault(r["sequence"], {"runs": 0, "passed": 0})
+        s["runs"] += 1
+        s["passed"] += int(r["passed"])
+    failures = {}
+    for r in records:
+        if not r["passed"]:
+            failures[r.get("failure", "skill_error")] = failures.get(r.get("failure", "skill_error"), 0) + 1
+    steps = [s for r in records for s in r["steps"]]
+    grasps = [s for s in steps if s["skill"] == "grasp"]
+    places = [s for s in steps if s["skill"] == "place"]
+
+    def pinch(i):
+        """Return the median of the pinch-frame offset's axis i (m)."""
+        return median([s["in_pinch"]["xyz"][i] for s in grasps if s.get("in_pinch")])
+
+    rel = [s["release"] for s in places if s.get("release")]
+    m = {
+        "grasp_success": sum(s["success"] for s in grasps) / len(grasps) if grasps else None,
+        "grasp_lifted": sum(bool(s.get("lifted")) for s in grasps) / len(grasps) if grasps else None,
+        "grasp_sim_s": median([s["sim_s"] for s in grasps]),
+        "place_sim_s": median([s["sim_s"] for s in places]),
+        "in_pinch_x": pinch(0), "in_pinch_y": pinch(1), "in_pinch_z": pinch(2),
+        "in_pinch_tilt_deg": median([s["in_pinch"]["tilt_deg"] for s in grasps if s.get("in_pinch")]),
+        "release_dxy": median([r["dxy"] for r in rel]),
+        "release_gap": median([r["gap"] for r in rel]),
+        "release_target_moved": median([r["target_moved"] for r in rel]),
+        "pelvis_disp": median([s["pelvis_disp"] for s in steps]),
+        "pelvis_yaw_deg": median([abs(s["pelvis_yaw_deg"]) for s in steps]),
+        "loc_error_xy": median([s["loc_error"]["xy"] for s in steps if s.get("loc_error")]),
+        "loc_error_yaw_deg": median([abs(s["loc_error"]["yaw_deg"]) for s in steps if s.get("loc_error")]),
+    }
+    n = len(records)
+    return {"runs": n, "passed": sum(r["passed"] for r in records),
+            "pass_rate": sum(r["passed"] for r in records) / n if n else 0.0,
+            "sequences": seqs, "failures": failures, "medians": m}
+
+
+def report_text(summary):
+    """Return the summary as report.md text."""
+    lines = ["# Blocks stacking report", "",
+             f"{summary['passed']}/{summary['runs']} runs passed ({summary['pass_rate']:.0%}; gate {PASS_RATE:.0%}).",
+             "", "| sequence | passed | runs |", "|---|---|---|"]
+    lines += [f"| {k} | {v['passed']} | {v['runs']} |" for k, v in summary["sequences"].items()]
+    lines += ["", "## Failure classes", "", "| class | runs |", "|---|---|"]
+    lines += [f"| {k} | {v} |" for k, v in sorted(summary["failures"].items(), key=lambda kv: -kv[1])] or ["| none | 0 |"]
+    units = {"_s": "s", "_deg": "deg", "grasp_success": "fraction", "grasp_lifted": "fraction"}
+    lines += ["", "## Medians", "", "| measurement | median | unit |", "|---|---|---|"]
+    for k, v in summary["medians"].items():
+        unit = next((u for suffix, u in units.items() if k.endswith(suffix) or k == suffix), "m")
+        lines.append(f"| {k} | {'-' if v is None else f'{v:.4f}'} | {unit} |")
+    return "\n".join(lines) + "\n"
+
+
+def load_sequences():
+    """Return the sequences in sequences.json."""
+    with open(SEQUENCES) as f:
+        return json.load(f)["sequences"]
+
+
+def run(args):
+    """Run the chosen sequences args.runs times each; return the exit code."""
+    seqs = load_sequences()
+    if args.sequences and args.sequences != "all":
+        names = args.sequences.split(",")
+        unknown = set(names) - {s["name"] for s in seqs}
+        if unknown:
+            print(f"[stack_harness] unknown sequences: {sorted(unknown)}", file=sys.stderr)
+            return 2
+        seqs = [s for s in seqs if s["name"] in names]
+    os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
+    h = Harness(args.out, args.step_timeout)
+    records = []
+    try:
+        if not h.wait_until(lambda: bool(h.gt), 30.0):
+            print("[stack_harness] no /sim/ground_truth: run the sim with GOLEM_SIM_EXPERIMENT=1", file=sys.stderr)
+            return 1
+        for i in range(args.runs):
+            for seq in seqs:
+                rec = h.run_sequence(seq, i)
+                records.append(rec)
+                with open(os.path.join(args.out, "runs", f"{seq['name']}-{i}.json"), "w") as f:
+                    json.dump(rec, f, indent=1)
+                print(f"[stack_harness] {seq['name']}#{i}: "
+                      f"{'PASS' if rec['passed'] else 'FAIL ' + rec.get('failure', '')}", flush=True)
+                if rec.get("robot_fell"):
+                    print("[stack_harness] the robot fell; stopping (restart the stack to go on)", flush=True)
+                    raise StopIteration
+    except StopIteration:
+        pass
+    finally:
+        summary = summarise(records)
+        with open(os.path.join(args.out, "summary.json"), "w") as f:
+            json.dump(summary, f, indent=1)
+        text = report_text(summary)
+        with open(os.path.join(args.out, "report.md"), "w") as f:
+            f.write(text)
+        print(text, flush=True)
+        h.close()
+    return 0 if records and summary["pass_rate"] >= PASS_RATE else 1
+
+
+def main():
+    """Parse the role and run it."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("role", nargs="?", default="run", choices=["run", "list", "engage"])
+    parser.add_argument("--out", default="/out/blocks")
+    parser.add_argument("--sequences", default="all", help="comma-separated names, or all")
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--step-timeout", type=float, default=120.0, help="s of robot time per skill goal")
+    parser.add_argument("--list", action="store_true", help="print the sequences and exit")
+    a = parser.parse_args()
+    if a.list or a.role == "list":
+        for s in load_sequences():
+            print(f"{s['name']}: {' <- '.join(s['tower'])} ({len(s['steps'])} steps)")
+        return 0
+    if a.role == "engage":
+        return engage(a.out)
+    return run(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

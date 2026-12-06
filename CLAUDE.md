@@ -624,8 +624,10 @@ the one that puts the point nearest the middle of the image band the Magpie fing
 leave visible, the arm on its side first; poses the reach check refuses are tried
 last, since it refuses some the planned move reaches); then the fixed look postures
 (the hand straight down 0.22 m ahead of the pelvis, over its own column; the looking
-hand opens first, since closed fingers hide the image); else an abort saying where
-the memory places it. Place looks only with the free hand, and with neither when it
+hand opens first, since closed fingers hide the image); for a grasp, a fresh entry
+then stands in as its coarse target (its point, which top_down grasps as the centroid,
+and the bottom seen under it, so the height is known); else an abort saying where the
+memory places it. Place looks only with the free hand, and with neither when it
 cannot tell which hand holds. `/skill/locate` (`SkillLocate`: `target_object`, an
 optional `arm`; the result's `position` in the pelvis frame, `anchored` in the
 memory's frame and the `camera`) runs that order without moving toward the object:

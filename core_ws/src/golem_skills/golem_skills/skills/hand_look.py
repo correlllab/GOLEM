@@ -152,7 +152,7 @@ def posture_pose(p):
 class HandLook:
     """Look for a target with the hand cameras."""
 
-    def find_target(self, obj, run, gh, arms, head, fresh_ok=False):
+    def find_target(self, obj, run, gh, arms, head, fresh_ok=False, fresh_last=False):
         """
         Find `obj` by the detection order; return (Found, None) or (None, why).
 
@@ -163,8 +163,9 @@ class HandLook:
         Found whose obj_cloud is None and whose entry carries the top); when the
         memory hints where it is, a hand camera aimed there (aimed_look); then the
         fixed look postures (hand_look). What is found is written to the memory
-        (remember_seen). Found.camera says which rule found it ('memory' for a
-        fresh entry).
+        (remember_seen). With `fresh_last`, when every camera failed, a fresh
+        entry is the answer after all (the grasp's coarse target). Found.camera
+        says which rule found it ('memory' for a fresh entry).
         """
         self.object_memory.note(obj)
         entry = self.object_memory.recall(obj)
@@ -179,7 +180,7 @@ class HandLook:
         obj_cloud, scene, err = head()
         if err is None:
             return Found(obj_cloud, scene, 'head', None, self.remember_seen(
-                obj, obj_cloud, 'head')), None
+                obj, obj_cloud, 'head', scene)), None
         why = [f'head camera: {err}']
         if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.robot.look_postures:
             return None, why[0]
@@ -219,10 +220,20 @@ class HandLook:
             sight, reason = self.hand_look(obj, arms, run, gh)
             if sight is None:
                 why.append(reason)
+                if fresh_last:
+                    fresh, _ = self.object_memory.fresh(obj, self.robot_now(),
+                                                        self.pelvis_in_world())
+                    if fresh is not None:
+                        self.get_logger().warn(
+                            f'look: no camera sees {obj!r} now ({"; ".join(why)}); '
+                            f'using a fresh memory entry ({fresh.source}, '
+                            f'{self.robot_now() - fresh.stamp:.0f} s ago) as its coarse '
+                            'position')
+                        return Found(None, None, 'memory', None, fresh), None
                 return None, '; '.join(why)
         camera = f'{sight.arm}_hand'
         return Found(sight.obj_cloud, sight.scene, camera, sight.arm,
-                     self.remember_seen(obj, sight.obj_cloud, camera)), None
+                     self.remember_seen(obj, sight.obj_cloud, camera, sight.scene)), None
 
     def _hand_empty(self, arm):
         """Return whether `arm`'s Magpie gripper reads empty or open (False when unknown)."""
@@ -232,24 +243,29 @@ class HandLook:
         aperture = self.gripper_aperture(arm)
         return aperture is not None and grip_failure(aperture) is not None
 
-    def remember_seen(self, obj, obj_cloud, source):
+    def remember_seen(self, obj, obj_cloud, source, scene=None):
         """
         Write `obj`'s cloud centroid and top-face centre to the memory, anchored; return the Entry.
 
         The top-face centre is place's (place.top_face_centre), so a fresh entry can
-        stand in for the place target's detection.
+        stand in for the place target's detection. With the frame's `scene` cloud,
+        the bottom found under the object (grasp.held_object_bottom) too, so a
+        grasp from a fresh entry knows how tall what it holds is.
         """
+        from .grasp import held_object_bottom
         from .place import top_face_centre
         cloud = np.asarray(obj_cloud, dtype=float)
         c, top = cloud.mean(axis=0), top_face_centre(cloud)
-        cw = self._transform_pose(pose_at(c), 'pelvis', self.world_frame)
-        tw = self._transform_pose(pose_at(top), 'pelvis', self.world_frame)
-        if cw is not None and tw is not None:
-            point, top, frame = (_xyz(cw), _xyz(tw), self.world_frame)
+        bottom = held_object_bottom(cloud, scene) if scene is not None else None
+        pts = [c, top] + ([bottom] if bottom is not None else [])
+        ws = [self._transform_pose(pose_at(p), 'pelvis', self.world_frame) for p in pts]
+        if all(w is not None for w in ws):
+            anchored, frame = [_xyz(w) for w in ws], self.world_frame
         else:
-            point, top, frame = tuple(c), tuple(top), 'pelvis'
-        return self.object_memory.remember(obj, point, frame, self.robot_now(), source,
-                                           self.pelvis_in_world(), top=top)
+            anchored, frame = [tuple(p) for p in pts], 'pelvis'
+        return self.object_memory.remember(
+            obj, anchored[0], frame, self.robot_now(), source, self.pelvis_in_world(),
+            top=anchored[1], bottom=anchored[2] if bottom is not None else None)
 
     def pelvis_in_world(self):
         """Return the pelvis origin's (x, y, z) in the world frame, or None."""
@@ -476,7 +492,7 @@ class HandLook:
             ref = None if e is None else self.memory_point_in_pelvis(e)
             sight, _ = self._sight(name, arm, frame, after, gh, ref)
             if sight is not None:
-                self.remember_seen(name, sight.obj_cloud, f'{arm}_hand')
+                self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene)
                 seen.append(name)
         if seen:
             self.get_logger().info(f'look: the {arm} hand camera also saw {seen}; remembered')

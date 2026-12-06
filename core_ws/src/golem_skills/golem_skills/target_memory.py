@@ -78,6 +78,9 @@ class Entry:
     held_by: Optional[str] = None
     # (x, y, z) m in `frame`: the centre of its top face, or None
     top: Optional[tuple] = None
+    # (x, y, z) m in `frame`: the point of its bottom face under its centre (the
+    # support seen around it, grasp.held_object_bottom), or None
+    bottom: Optional[tuple] = None
 
 
 class ObjectMemory:
@@ -90,13 +93,14 @@ class ObjectMemory:
         # key -> the name as first given, for every object remembered or noted
         self._names = {}
 
-    def remember(self, name, point, frame, stamp, source, pelvis=None, top=None):
+    def remember(self, name, point, frame, stamp, source, pelvis=None, top=None, bottom=None):
         """Store where `name` was seen (`source`: one of SOURCES); it is no longer held."""
         if source not in SOURCES:
             raise ValueError(f'unknown memory source {source!r}')
         entry = Entry(name, tuple(float(v) for v in point), frame, float(stamp), source,
                       None if pelvis is None else tuple(float(v) for v in pelvis), None,
-                      None if top is None else tuple(float(v) for v in top))
+                      None if top is None else tuple(float(v) for v in top),
+                      None if bottom is None else tuple(float(v) for v in bottom))
         with self._lock:
             self._entries[memory_key(name)] = entry
             self._names.setdefault(memory_key(name), name)

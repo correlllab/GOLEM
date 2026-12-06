@@ -123,3 +123,25 @@ def test_the_objects_height_is_its_top_above_its_bottom():
     bottom = held_object_bottom(cloud, np.concatenate([_table(), cloud]))
     assert object_height(cloud, bottom) == pytest.approx(EDGE, abs=0.003)
     assert object_height(cloud, None) is None
+
+
+class _MemNode:
+    """Stand in for the grasp reading a memory entry: the world frame is the pelvis frame."""
+
+    def memory_point_in_pelvis(self, entry):
+        """Return the entry's point as is."""
+        return np.asarray(entry.point, dtype=float)
+
+
+def test_a_fresh_entry_gives_the_grasp_its_point_bottom_and_height():
+    """_memory_target: the entry's point as a one-point cloud, its bottom, top minus bottom."""
+    from golem_skills.target_memory import Entry
+    e = Entry('cube', (0.4, -0.1, -0.17), 'camera_init', 0.0, 'right_hand', (0, 0, 0), None,
+              (0.4, -0.1, -0.16), (0.4, -0.1, -0.21))
+    cloud, bottom, height, err = GraspSkill._memory_target(_MemNode(), e)
+    assert err is None and cloud.shape == (1, 3)
+    np.testing.assert_allclose(cloud[0], e.point)
+    np.testing.assert_allclose(bottom, e.bottom)
+    assert height == pytest.approx(0.05)
+    no_bottom = Entry('cube', e.point, e.frame, 0.0, 'right_hand', (0, 0, 0), None, e.top)
+    assert GraspSkill._memory_target(_MemNode(), no_bottom)[1:3] == (None, None)

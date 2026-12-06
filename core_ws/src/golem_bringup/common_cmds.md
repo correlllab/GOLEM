@@ -378,9 +378,10 @@ aborts, which reads as a servo failure when it is really budget starvation.
 ## Place (`/skill/place`)
 
 Set down what a hand already holds on a named target: the arms go to `prep`, the
-target is found in the head camera (Gemini + SAM), the holding hand is carried (planned)
-to 8 cm above the release pose, descends straight down to it, is servoed onto it within
-5 mm, and the gripper opens. Then the hand climbs 10 cm straight up and the arms go
+target is found in the head camera (Gemini + SAM), the holding hand is carried
+to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
+the grasp approaches; the planner finishes a carry that stops short), descends straight
+down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs 10 cm straight up and the arms go
 to `prep`, out of the head camera's view (a retreat that fails is named in the result's
 message; the release still succeeded). It does not grasp first.
 
@@ -407,7 +408,8 @@ Set down (`height` 0) needs the object grasped by this node's `/skill/grasp` wit
 same hand: the grasp records where the object's bottom is in the hand (the support
 seen around it), and the first release pose, in the grasp's orientation, leaves that
 bottom 1 cm above the target's top face with the object's centre over the face's
-centre. Without it (another node grasped, or the support was hidden) and for the
+centre, then the same turned up to 45 deg about the vertical where the wrist cannot hold
+the grasp's heading. Without it (another node grasped, or the support was hidden) and for the
 other orientations (top-down, then the hand's current one) the finger contact point
 goes 10 cm above the face and the object drops. With `height` > 0 the poses are
 `height` above the face, then 5 cm higher twice, in the same three orientations. The

@@ -421,8 +421,9 @@ class HandLook:
                     cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, math.radians(r)),
                                             depth, T, k, size), ('sweep', i, r))
                              for r in LOOK_ROLLS_DEG]
-                    near, far = self.rank_looks(cands, support_z)
-                    # the design's footprints are for roll 0: it goes first while near
+                    # the design's footprints are for roll 0: it is assessed first and goes
+                    # first while near
+                    near, far = self.rank_looks(cands, support_z, in_order=True)
                     near.sort(key=lambda c: (c[2][2] != 0.0, c[3].travel))
                     pick = near[0] if near else (far[0] if far and far_ok else None)
                     if pick is None:
@@ -475,15 +476,16 @@ class HandLook:
         return {a: looks[a] if a in looks else (hands[a] or self.robot.prep_posture[a])
                 for a in ARMS}
 
-    def rank_looks(self, cands, support_z):
+    def rank_looks(self, cands, support_z, in_order=False):
         """
         Return (near, far) look candidates: [(arm, pose, rung, ReachResult)], nearest first.
 
         `cands`: (arm, pose, rung) tries; `support_z`: the support's height (pelvis frame,
         m). The reach model (golem_upper_ik's IK stepped from the measured joints, the
         path a direct move takes) assesses them in order of the hand's turn from its
-        pose now, at most LOOK_ASSESS_MAX, stopping at the first near one that moves no
-        joint more than LOOK_TRAVEL_ENOUGH_RAD. Near: it passes, keeps
+        pose now (with `in_order`, in the order given), at most LOOK_ASSESS_MAX,
+        stopping at the first near one that moves no joint more than
+        LOOK_TRAVEL_ENOUGH_RAD. Near: it passes, keeps
         LOOK_MIN_MARGIN_RAD inside the joint limits, moves no arm joint more than
         LOOK_NEAR_TRAVEL_RAD (its `travel`: the joint that moves most, which is what
         reconfigures the arm; a sum over joints would let many small motions hide one
@@ -498,7 +500,7 @@ class HandLook:
             h = hands.get(c[0])
             return 0.0 if h is None else quat_geodesic(h[3:], c[1][3:])
 
-        order = sorted(cands, key=turn)
+        order = list(cands) if in_order else sorted(cands, key=turn)
         near, far = [], []
         for arm, pose, rung in order[:LOOK_ASSESS_MAX]:
             r = self.reach_assess(self.robot.pinch_frames[arm],

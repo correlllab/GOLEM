@@ -545,3 +545,20 @@ def test_the_aimed_look_without_the_reach_model_plans_every_move():
     node = _aim_node(None)
     node.aimed_look('cube', (0.45, 0.20, -0.107), ['left'], RUN, GH)
     assert node.moves and all(node.plans)
+
+
+def test_the_sweep_keeps_the_design_roll_while_it_is_near():
+    """A sweep step takes roll 0 when its look is near, even if another roll moves less."""
+    def reach(frame, pose):
+        """Pass every look; roll 0 (pinch +Y level) moves 1.0 rad, the others 0.2 rad."""
+        from golem_skills.perception_utils import quat_to_rot
+        level = abs(quat_to_rot(pose.orientation.x, pose.orientation.y, pose.orientation.z,
+                                pose.orientation.w)[2, 1]) < 1e-6
+        return ReachResult(None, 0.3, 'x', travel=1.0 if level else 0.2, travel_joint='y')
+
+    node = _aim_node(reach)
+    node.scene = _table(-0.13)
+    node.hand_look('red block', ['left'], RUN, GH)
+    from golem_skills.perception_utils import quat_to_rot
+    R = quat_to_rot(*node.moves[0][1]['left'][3:])
+    assert abs(R[2, 1]) < 1e-6 and not node.plans[0]

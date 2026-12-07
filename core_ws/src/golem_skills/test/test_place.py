@@ -152,6 +152,8 @@ class _ArmNode:
 
 
 PRE_Z, RELEASE_Z = 0.18, 0.10
+# the H1-2's right prep posture (robots.H12_PREP)
+PREP_POSE = (0.2498, -0.2810, 0.1802, -0.1638, 0.0037, 0.0282, 0.9861)
 
 
 def _reach(node, world=True):
@@ -175,10 +177,10 @@ def test_a_straight_carry_above_then_a_straight_descent_then_drift_fixes():
     assert fix == ('servo', RELEASE_Z, False, SERVO_MAX_ITER, RELEASE_LIN_TOL)
 
 
-def test_a_carry_that_stops_short_gives_the_pose_up_without_planning_or_descending():
-    """A straight carry that stops short returns False: no planned move, no descent."""
+def test_a_carry_that_stops_short_ends_the_place_without_planning_or_descending():
+    """A straight carry that stops short returns None (the place ends holding): no more moves."""
     node = _ArmNode(carry=[False])
-    assert not _reach(node)
+    assert _reach(node) is None
     assert [m[0] for m in node.moves] == ['carry']
 
 
@@ -277,7 +279,9 @@ class _RetreatNode(_ArmNode):
         """
         super().__init__(**kwargs)
         self.upside_down = upside_down
-        self.robot = SimpleNamespace(hand=hand, prep_posture={})
+        self.robot = SimpleNamespace(
+            hand=hand, prep_posture={a: PREP_POSE for a in ('left', 'right')},
+            pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'})
         self.world_frame = 'camera_init'
         self.width, self.posture = width, posture
 
@@ -314,12 +318,13 @@ def _retreat(node, opened_at=1.0):
 
 
 def test_the_retreat_climbs_straight_up_then_goes_to_prep():
-    """An open gripper: a RETREAT_HEIGHT_M climb, then the planned move to prep."""
+    """An open gripper: a RETREAT_HEIGHT_M climb, the hand straight to prep, then the posture."""
     node = _RetreatNode()
     assert _retreat(node) is None
-    climb, prep = node.moves
+    climb, to_prep, prep = node.moves
     assert climb[0] == 'line'
     assert climb[1] == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+    assert to_prep[:2] == ('line', PREP_POSE[2])
     assert prep == ('posture', 'prep')
 
 
@@ -413,7 +418,7 @@ def test_the_verification_runs_between_the_climb_and_prep():
                                SimpleNamespace(is_cancel_requested=False), 'right',
                                'right_graspgenx_frame', 1.0,
                                after_climb=lambda: node.moves.append(('look',))) is None
-    assert [m[0] for m in node.moves] == ['line', 'look', 'posture']
+    assert [m[0] for m in node.moves] == ['line', 'look', 'line', 'posture']
 
 
 def test_a_climb_that_stops_short_does_not_look():

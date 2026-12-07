@@ -15,6 +15,7 @@ slots 0-11 are the legs on both robots.
 """
 
 import collections
+import math
 import os
 
 import yaml
@@ -34,6 +35,26 @@ LEG_WARN_MARGIN_RAD = 0.13
 LEG_TREND_MARGIN_RAD = 0.16
 LEG_TREND_RATE_RAD_S = 0.05
 LEG_TREND_WINDOW_SEC = 0.5
+# rad: inside this margin the guard stops every arm move, relieving or not, and starts
+# none (the estop is 0.04 rad away: a move cannot take effect in time)
+LEG_FLOOR_MARGIN_RAD = 0.04
+# rad: a pull-in after a trip stops once the margin is back at this
+LEG_RECOVERED_MARGIN_RAD = 0.15
+# m: the shoulders' lateral offset from the pelvis, H1-2 (golem_ros2_models' URDF,
+# <arm>_shoulder_pitch_joint at y = +-0.148 with the torso at its hold, 0 rad); an
+# arm's extension is its hand's horizontal distance from that point (arm_extension)
+SHOULDER_Y_M = 0.148
+# m, rad: a direct goal relieves the lean when its hand ends no more than
+# RELIEVE_SLACK_M farther out than it starts and turns at most RELIEVE_MAX_TURN_RAD
+# (one split goal's rotation, base.DIRECT_GOAL_MAX_RAD)
+RELIEVE_SLACK_M = 0.01
+RELIEVE_MAX_TURN_RAD = 0.35
+# m: the pull-in after a trip: steps of PULL_IN_STEP_M toward the shoulder, at most
+# PULL_IN_MAX_M in all, never nearer than PULL_IN_MIN_EXTENSION_M (the H1-2's 'prep'
+# is 0.26 m out)
+PULL_IN_STEP_M = 0.05
+PULL_IN_MAX_M = 0.15
+PULL_IN_MIN_EXTENSION_M = 0.20
 # the profile slots of the 12 leg joints
 LEG_SLOTS = range(12)
 # s of robot time: a leg reading older than this is not judged (its publisher is
@@ -114,11 +135,66 @@ def lean_warning(worst, rate, warn=LEG_WARN_MARGIN_RAD, trend_margin=LEG_TREND_M
         return None
     name, left, q, lo, hi = worst
     if left < warn:
-        why = f'{left:.3f} rad from its limit (warn margin {warn:.2f} rad)'
+        why = f'warn margin {warn:.2f} rad'
     elif left < trend_margin and rate is not None and rate > trend_rate:
-        why = (f'{left:.3f} rad from its limit and closing at {rate:.3f} rad/s '
-               f'(more than {trend_rate:.2f} inside {trend_margin:.2f} rad)')
+        why = (f'closing at {rate:.3f} rad/s, more than {trend_rate:.2f} inside '
+               f'{trend_margin:.2f} rad')
     else:
         return None
-    return (f'off balance: {name} at {q:.3f} rad, {why}; the reach leans the robot too '
-            'far: step closer to the target or sideways toward it')
+    return stance_advice(name, left, why)
+
+
+# m: the step a skill asks its caller for when the stance is marginal: straight back,
+# away from the table. The smallest step that reliably moves the H1-2 on ALMI (the step
+# skill's measurements); it re-places the feet, it is not meant to change the reach.
+STANCE_STEP_M = (-0.06, 0.0)
+
+
+def stance_advice(joint, margin, why=''):
+    """
+    Return the marginal-stance reason with the step a caller can chain.
+
+    Ends with 'step dx=<m> dy=<m>' (robot frame), the phrase the Blocks harness parses
+    from a failed skill's message.
+    """
+    dx, dy = STANCE_STEP_M
+    detail = f'; {why}' if why else ''
+    return (f'the stance is marginal ({joint} {margin:.3f} rad from its limit{detail}): '
+            f'step to re-place the feet (step dx={dx:+.2f} dy={dy:+.2f})')
+
+
+def _side(arm):
+    """Return +1 for the left arm, -1 for the right."""
+    return 1.0 if arm == 'left' else -1.0
+
+
+def arm_extension(arm, pose):
+    """Return `arm`'s extension [m]: its hand's horizontal distance from its shoulder."""
+    return math.hypot(pose.position.x, pose.position.y - _side(arm) * SHOULDER_Y_M)
+
+
+def relieves(arm, start, target, turn):
+    """
+    Return whether a direct goal from Pose `start` to Pose `target` relieves `arm`'s lean.
+
+    `turn`: the rotation between them [rad]. It does when the hand ends at most
+    RELIEVE_SLACK_M farther from the shoulder and turns at most RELIEVE_MAX_TURN_RAD.
+    """
+    return (arm_extension(arm, target) <= arm_extension(arm, start) + RELIEVE_SLACK_M
+            and turn <= RELIEVE_MAX_TURN_RAD)
+
+
+def pull_in(arm, pose, step=PULL_IN_STEP_M, min_extension=PULL_IN_MIN_EXTENSION_M):
+    """
+    Return (x, y) of `pose`'s hand moved `step` m horizontally toward `arm`'s shoulder, or None.
+
+    Height and orientation are the caller's to keep. None when the hand is already at
+    `min_extension` or nearer.
+    """
+    sy = _side(arm) * SHOULDER_Y_M
+    dx, dy = pose.position.x, pose.position.y - sy
+    e = math.hypot(dx, dy)
+    if e <= min_extension + 1e-6:
+        return None
+    k = max(min_extension, e - step) / e
+    return dx * k, sy + dy * k

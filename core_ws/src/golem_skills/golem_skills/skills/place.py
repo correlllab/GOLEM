@@ -7,9 +7,9 @@ unplanned, world-anchored descent to the release pose -> unplanned world-frame
 drift fixes onto it within RELEASE_LIN_TOL, as the grasp's contact move does,
 cancelling pelvis sway since the detection -> open the hand.
 
-The carry is the grasp's approach (GraspSkill._approach_pregrasp): a straight
-take-off up the pelvis's +Z to APPROACH_CLEARANCE_M above the higher of the
-hand and the pre-release pose, then a straight transit to the pre-release
+The carry (_carry): a straight take-off up the pelvis's +Z to the pre-release
+pose's height when the hand is lower (the pre-release pose already clears the
+target by PRE_RELEASE_CLEARANCE_M), then a straight transit to the pre-release
 pose, both in short unplanned goals, world-anchored; one that stops short gives
 the pose up for the next, from wherever the hand stopped. The planner is not
 used near the table: it refuses goals a few centimetres above the blocks (the
@@ -52,9 +52,10 @@ sees the placed object's expected top (the target's top plus the object's
 height) at the aim pixel, VERIFY_DEPTH_M away (verify_pose), and the looks'
 pipeline runs on one frame. Seen, the object is written to the object memory as
 a hand-camera sighting (so a following place onto it finds a fresh target) and
-judged (place_verdict): on the target the goal succeeds with the measured
-offset; beside it, at table height or off the target's top, the goal fails
-once the arms are at 'prep'. Not seen (no box, or one cut by the image's or the
+judged by its height (place_verdict): one object height above the target's top
+the goal succeeds, the look's horizontal offset reported; beside the tower (its
+top too low) or not resting on it (too high), the goal fails once the arms are
+at 'prep'. Not seen (no box, or one cut by the image's or the
 fingers' edge), or without a hand camera (the G1), the goal succeeds as
 "placed, not verified" and the memory keeps the release point.
 
@@ -74,7 +75,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from geometry_msgs.msg import Pose, Quaternion
+from geometry_msgs.msg import Point, Pose, Quaternion
 from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
@@ -83,17 +84,25 @@ from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import stamp_tuple
-from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix, quat_to_rot
+from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz,
+                                quat_geodesic, quat_to_rot)
 from ..robots import ARMS
-from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
-                    CONTACT_PROGRESS_M, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
+                    LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
-                    SERVO_MAX_ITER, grip_failure, line_waypoints)
+                    SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints,
+                    step_phrase)
 from .grasp_markers import approach_target_tf
-from .hand_look import LOOK_SETTLE_SEC
+from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
+from ..look_aim import aimed_poses
+from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_SETTLE_SEC,
+                        posture_pose)
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
+# golem_slam's level_odom frame: gravity-aligned, the floor at z = 0; the heights in
+# place's log are given in it (_log_level_height)
+LEVEL_FRAME = 'odom'
 # m: the gap aimed for between the held object's bottom and the target's top face
 # at release. The arm has no contact sensing, so the gap keeps the object off the
 # tower it would press on. Aimed at 1 cm, the Blocks sim measured -0.1, -0.1 and
@@ -117,6 +126,12 @@ SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
 # low in the Blocks sim (a 67 px sliver of the orange block at the image's
 # bottom row), which would press the held block into the target
 EDGE_MARGIN_PX = 2
+# how the carry's transit turns the hand from its orientation at the start to the
+# release orientation (carry_via), in the order the reach check tries them: with the
+# grasp's 50-60 deg approach the slerped turn passes through wrist-pitch limits on
+# the way (Blocks sim, pc/l: every set-down pose refused 25-86 mm short of a transit
+# step), where turning before or after crossing may not
+CARRY_ORDERS = ('turn while moving', 'turn at the end', 'turn first')
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -132,9 +147,18 @@ DESCENT_STEP_SEC = 6.0
 REACH_NEAR_X = 0.20
 REACH_FAR_X = 0.55
 REACH_ACROSS_M = 0.10
-# m the hand climbs straight up after the release, clear of a 5 cm block's top
-# with the open fingers before the planned move to 'prep' sweeps sideways
-RETREAT_HEIGHT_M = 0.10
+# m the hand climbs straight up after the release, its orientation kept: the open
+# fingertips clear the placed block's top (they close 1-2 cm below it) before the
+# hand moves in. Unmeasured.
+RETREAT_HEIGHT_M = 0.04
+# m: with the legs' stance marginal after the climb (SkillsBase.leg_balance), the
+# hand goes to its prep pose in goals this long (and LINEAR_APPROACH_SEG_RAD turned,
+# the balance guard's 0.35 rad), position and orientation both interpolated, so the
+# wrist unwinds toward prep instead of being held against its limit; without, in
+# LINEAR_APPROACH_SEG_M goals. A fixed 8 cm move in at the release orientation pinned
+# left_wrist_yaw_joint in 4 of 5 left releases (Blocks sim, pf/l) with the legs
+# 0.22-0.24 rad from their limits, where it bought nothing.
+RETREAT_MARGINAL_STEP_M = 0.03
 # s of robot time to wait for the Magpie's state to read open after the open
 # command's own settle; the climb waits for it
 RELEASE_OPEN_WAIT_SEC = 2.0
@@ -147,6 +171,23 @@ RELEASE_OPEN_WAIT_SEC = 2.0
 # error. From the release the hand climbs RETREAT_HEIGHT_M, then moves straight to
 # the pose that puts the top there (verify_pose).
 VERIFY_DEPTH_M = 0.30
+# m: a verification look's pinch position may lie at most this far from the hand's
+# after the release's climb (verify_tries); the hand is then over the placed
+# object, and a look farther out leans the robot (an aimed look 0.40 m to the side
+# tipped the H1-2 onto its estop in the Blocks sim). Unmeasured.
+VERIFY_MAX_HAND_SHIFT_M = 0.15
+# m: a verification look's pinch position may lie at most this much farther from the
+# body's vertical axis (horizontally) than the hand after the climb (verify_tries)
+VERIFY_MAX_OUTWARD_M = 0.01
+# rad: a verification look may turn the hand at most this far from its orientation
+# at the release. Every IK solution of a hand-down look near the body lies about 3
+# rad of wrist roll and 1.7-2.5 rad of shoulder from a release pose, so a look that
+# turns the hand much swings the arm, planned or not (lc/g run 2: 1.6 rad turned,
+# the robot tipped); across 60 bringups 77 of 644 moves turning 1 rad or more swung
+# wide, 1 of 152 turning under 0.5 rad
+VERIFY_MAX_TURN_RAD = 0.5
+# looks the verification makes at most (the first straight up from the release)
+VERIFY_MAX_LOOKS = 3
 # (u, v) image fractions the verification aims the expected top-face centre at.
 # The cube's box reaches about 16 px (0.06) toward the fingers' side past its top
 # face's centre (the side facing the robot shows): aimed at look_aim.AIM_PIXEL
@@ -156,19 +197,15 @@ VERIFY_AIM = (0.74, 0.50)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera
 VERIFY_DEFAULT_HEIGHT_M = 0.05
-# m: the placed object's top-face centre, as the verification look measures it, may
-# lie at most this far, horizontally, from the target's as remembered. Physically a
-# 5 cm cube is off its target past 25 mm, but the two measurements come from
-# different looks: in the Blocks sim the look measured 26 mm where the ground truth
-# was 9 mm (the target's own locate was within 2 mm), so the bound only catches a
-# block that missed by more than the measurements err; the height catches one
-# beside the tower.
-VERIFY_MAX_OFFSET_M = 0.045
-# m: the placed object's top may differ by this much from one object height above
-# the target's top: the set-down gap (SET_DOWN_GAP_M) has closed by then, the two
-# top-face estimates each err by a few mm, and a block resting tilted on the
-# target's edge stands 1-2 cm off. Unmeasured in the sim.
-VERIFY_RISE_TOL_M = 0.015
+# fraction of the object's height the placed top may lie from one object height above
+# the target's top; past it, lower is fallen off the target, higher is not resting
+# on it. Half a height splits the two cases with the most room for the estimates'
+# error: a cube beside a 1-block tower has its top level with the target's (rise
+# 0), one on it a height up. In the Blocks sim the estimates erred by -16 to +13 mm
+# on cubes standing on their targets (5 verified places), and the release's own top
+# (the hand's bottom point plus the grasp's height) by 33 mm (pb/l run 0), so it is
+# not a reference.
+VERIFY_RISE_TOL_FRACTION = 0.5
 # m: without a measured object height, the placed top must stand at least this far
 # above the target's: a block beside the tower on the table stands lower
 VERIFY_MIN_RISE_M = 0.02
@@ -227,8 +264,9 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
 
     `top`: (x, y, z) of the place target's top face, m, pelvis frame; `height`:
     m from it up to the finger contact point at the first try, or 0 to set the
-    object down (one round: SET_DOWN_GAP_M under the object with
-    `bottom_in_grasp`, else the contact point SET_DOWN_FALLBACK_M above);
+    object down (with `bottom_in_grasp` and the grasp's orientation the set-down
+    poses alone, SET_DOWN_GAP_M under the object; else one round with the
+    contact point SET_DOWN_FALLBACK_M above);
     The set-down poses turn the grasp about the vertical through the object's
     bottom by each of SET_DOWN_YAWS_DEG, the object level in each.
     `hand_quat`: the hand's pinch-frame orientation (x, y, z, w) to keep, or
@@ -251,7 +289,10 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
                                                 yawed(grasp_quat, yaw), bottom_in_grasp),
                             f'set down as grasped{f" turned {yaw:+.0f}deg" if yaw else ""}, '
                             f'{SET_DOWN_GAP_M * 100:.0f}cm under the object'))
-            as_grasped = False
+            # a 10 cm drop cannot stack a 5 cm cube: with the set-down poses known,
+            # the fallback heights are not tried, and none reached fails the place
+            # still holding the object
+            return out
     else:
         heights = [height + k * PLACE_HEIGHT_STEP for k in range(PLACE_HEIGHT_TRIES)]
     for above in heights:
@@ -289,26 +330,64 @@ def raised(pose, dz):
     return out
 
 
-def carry_waypoints(cur, pre, release):
+def carry_height(cur, pre):
+    """
+    Return the height (m, pelvis frame) the carry's take-off rises to: `cur`'s or `pre`'s, higher.
+
+    The pre-release pose already holds the object PRE_RELEASE_CLEARANCE_M above
+    its release, clear of the target and its lower neighbours, so the take-off
+    adds no clearance of its own: in the Blocks sim the grasp approach's extra
+    APPROACH_CLEARANCE_M put the take-off 48-53 mm beyond the left arm's reach
+    for every set-down pose onto a 2-block stack.
+    """
+    return max(cur.position.z, pre.position.z)
+
+
+def carry_via(start, pre, order):
+    """
+    Return the pose the transit passes on its way from `start` to `pre`, or None.
+
+    `order`: one of CARRY_ORDERS. 'turn while moving' (None): one straight line,
+    the orientation slerped; 'turn at the end': across with `start`'s
+    orientation to `pre`'s position, then the turn there; 'turn first': the turn
+    at `start`'s position, then across with `pre`'s orientation.
+    """
+    if order == 'turn at the end':
+        via = copy.deepcopy(start)
+        via.position = copy.deepcopy(pre.position)
+        return via
+    if order == 'turn first':
+        via = copy.deepcopy(pre)
+        via.position = copy.deepcopy(start.position)
+        return via
+    return None
+
+
+def carry_waypoints(cur, pre, release, order='turn while moving'):
     """
     Return the carry and descent as GraspReach.reach_check waypoints, in execution order.
 
     `cur`, `pre`, `release`: the hand's pose now, the pre-release and the
     release pose, pelvis frame. The take-off and transit are laid out as
-    GraspSkill._approach_pregrasp lays them out, the descent in DESCENT_STEP_M
-    steps; the take-off's top and every transit step must be reached within
-    the approach tolerances, the release pose within RELEASE_LIN_TOL.
+    PlaceSkill._carry lays them out (by way of carry_via's pose for `order`), the
+    descent in DESCENT_STEP_M steps; the take-off's top and every transit step
+    must be reached within the approach tolerances, the release pose within
+    RELEASE_LIN_TOL.
     """
     approach_tol = (APPROACH_LIN_TOL, APPROACH_ANG_TOL)
     out = []
-    lift_z = max(cur.position.z, pre.position.z) + APPROACH_CLEARANCE_M
+    lift_z = carry_height(cur, pre)
     start = cur
     if lift_z - cur.position.z > 1e-3:
         start = raised(cur, lift_z - cur.position.z)
         up = line_waypoints(cur, start, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
         for k, wp in enumerate(up, 1):
             out.append((wp, 'take-off', approach_tol if k == len(up) else None, False))
-    transit = line_waypoints(start, pre, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
+    via = carry_via(start, pre, order)
+    transit = ([] if via is None else
+               line_waypoints(start, via, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD))
+    transit += line_waypoints(via or start, pre, LINEAR_APPROACH_SEG_M,
+                              LINEAR_APPROACH_SEG_RAD)
     for k, wp in enumerate(transit, 1):
         last = k == len(transit)
         # each transit step must be reached: a wrist pinned at its limit on the
@@ -321,6 +400,17 @@ def carry_waypoints(cur, pre, release):
         out.append((wp, 'release pose' if last else f'descent {k}/{len(descent)}',
                     (RELEASE_LIN_TOL, SERVO_ANG_TOL) if last else None, False))
     return out
+
+
+def carry_margin_at(waypoints):
+    """
+    Return the indices of carry_waypoints' waypoints whose joint margin ranks a release.
+
+    Every transit step, the pre-release pose and the descent to the release pose:
+    a wrist pinned at its limit on any of them stops the straight carry short.
+    The take-off, straight up from where the hand is, is left out.
+    """
+    return tuple(k for k, wp in enumerate(waypoints) if wp[1] != 'take-off')
 
 
 def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
@@ -379,23 +469,73 @@ def place_verdict(placed_top, target_top, height):
 
     `placed_top`, `target_top`: (x, y, z) of the two top-face centres, one z-up frame
     (pelvis), m; `height`: the placed object's height (m), or None. On the target:
-    its top VERIFY_RISE_TOL_M from `height` above the target's (without `height`, at
-    least VERIFY_MIN_RISE_M above) and its centre within VERIFY_MAX_OFFSET_M.
+    its top within VERIFY_RISE_TOL_FRACTION of `height` from `height` above the
+    target's (without `height`, at least VERIFY_MIN_RISE_M above). The horizontal
+    offset is reported, not judged: the two centres come from different looks, and
+    in the Blocks sim the look's offset read 26-46 mm where the ground truth was
+    4-21 mm (4 places), while the height told the one block that landed beside its
+    target (-74 mm, 50 expected).
     """
     d = np.asarray(placed_top, dtype=float) - np.asarray(target_top, dtype=float)
     off, rise = float(np.hypot(d[0], d[1])), float(d[2])
-    text = (f'centre {off * 1000:.0f} mm from the target\'s (dx {d[0] * 1000:+.0f}, '
-            f'dy {d[1] * 1000:+.0f} mm, pelvis), top {rise * 1000:+.0f} mm above the target\'s')
+    text = (f'top {rise * 1000:+.0f} mm above the target\'s; centre {off * 1000:.0f} mm from '
+            f'the target\'s as the look measures it (dx {d[0] * 1000:+.0f}, dy '
+            f'{d[1] * 1000:+.0f} mm, pelvis)')
     if height is not None:
-        if abs(rise - height) > VERIFY_RISE_TOL_M:
+        if abs(rise - height) > VERIFY_RISE_TOL_FRACTION * height:
             where = ('lower: beside it, at table height' if rise < height
                      else 'higher: not resting on it')
             return False, f'{text}, {height * 1000:.0f} mm expected ({where})'
     elif rise < VERIFY_MIN_RISE_M:
         return False, f'{text}, at least {VERIFY_MIN_RISE_M * 1000:.0f} mm expected (beside it)'
-    if off > VERIFY_MAX_OFFSET_M:
-        return False, f'{text}: off the target (more than {VERIFY_MAX_OFFSET_M * 1000:.0f} mm)'
     return True, text
+
+
+def look_offsets(cur, pose):
+    """
+    Return (shift m, outward m, turn rad) of a look `pose` from the hand at `cur`, pelvis frame.
+
+    `outward`: how much farther from the body's vertical axis the look is than the
+    hand (negative: nearer); the quantities verify_tries bounds.
+    """
+    shift = float(np.linalg.norm(pose_xyz(pose) - pose_xyz(cur)))
+    outward = float(np.hypot(pose.position.x, pose.position.y)
+                    - np.hypot(cur.position.x, cur.position.y))
+    return shift, outward, quat_geodesic(pose_quat(cur), pose_quat(pose))
+
+
+def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_M,
+                 max_tries=VERIFY_MAX_LOOKS):
+    """
+    Return the verification looks to try, in order: [(kind, pinch Pose)], pelvis frame.
+
+    `cur`: the hand after the release's climb; `straight`: the release orientation's
+    pose over the placed object (verify_pose), first, reached straight from `cur`;
+    `planned`: the look posture's orientation's pose; `aimed`: the aimed look's
+    posture entries (x, y, z, qx, qy, qz, qw). The straight look first, then the
+    others, nearest the body's vertical axis first (the least lean); every look
+    within `max_shift` of the hand and no farther from that axis than the hand is
+    now (VERIFY_MAX_OUTWARD_M) and turned at most VERIFY_MAX_TURN_RAD from the
+    hand's orientation, at most `max_tries` in all. A look farther out leans
+    the robot over a tower it has just leaned to build: in the Blocks sim a
+    straight look 5 cm outward (the hand's distance from the axis 0.447 -> 0.466 m)
+    after a second-level release brought the left ankle roll to its guard, and an
+    aimed look 0.40 m to the side tipped the H1-2 onto its estop.
+    """
+    here = np.array([cur.position.x, cur.position.y, cur.position.z])
+    reach = float(np.hypot(here[0], here[1])) + VERIFY_MAX_OUTWARD_M
+
+    def ok(p):
+        """Return whether pose `p` is near the hand, no farther out and hardly turned from it."""
+        return (np.linalg.norm(pose_xyz(p) - here) <= max_shift
+                and float(np.hypot(p.position.x, p.position.y)) <= reach
+                and quat_geodesic(pose_quat(cur), pose_quat(p)) <= VERIFY_MAX_TURN_RAD)
+
+    out = [('straight', straight)] if ok(straight) else []
+    others = [('look posture', planned)] + [('aimed', posture_pose(p)) for p in aimed]
+    near = [(k, p) for k, p in others if ok(p)]
+    near.sort(key=lambda kp: float(np.hypot(kp[1].position.x, kp[1].position.y)))
+    return (out + near)[:max_tries]
 
 
 def place_result(done, placed, target, verdict):
@@ -403,11 +543,11 @@ def place_result(done, placed, target, verdict):
     Return (whether the goal succeeds, its result message).
 
     `done`: what the release and retreat did; `placed`: the placed object's name
-    (or None); `verdict`: _verify_place's (on, text), or None when it did not run
-    (the climb after the release did not finish). Only an object seen off the
-    target fails the goal; one not seen is "placed, not verified".
+    (or None); `verdict`: _verify_place's (on, text), or None when no look ran
+    and no reason was given. Only an object seen off the target fails the goal;
+    one not seen is "placed, not verified".
     """
-    on, text = verdict or (None, 'not verified: the climb after the release did not finish')
+    on, text = verdict or (None, 'not verified: no look ran')
     if on is False:
         return False, f'{done}; but {placed!r} is not on {target!r}: {text}'
     if on is None:
@@ -508,6 +648,7 @@ class PlaceSkill:
             f'({top_p[0]:.3f}, {top_p[1]:.3f}, '
             f'{top_p[2]:.3f}), world anchor {"ok" if top_w is not None else "UNAVAILABLE"}; '
             f'releasing the {arm} hand ({why})')
+        self._log_level_height(f'target top ({seen_by})', top_p)
 
         if not run.phase('place', 0.4):
             return run.result
@@ -524,18 +665,15 @@ class PlaceSkill:
             # the hand still holds the object low over the target: lift it clear
             err = self._retreat(run, gh, arm, frame, None)
             return run.abort('gripper open failed' + (f'; retreat: {err}' if err else ''))
-        # what this hand held now stands where it was released (the pinch point)
-        placed = None
-        released = self.measured_frame_pose(self.robot.pinch_frames[arm])
-        if released is not None:
-            w = self._transform_pose(released, 'pelvis', self.world_frame)
-            p, f = (w, self.world_frame) if w is not None else (released, 'pelvis')
-            placed = self.object_memory.release(
-                arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
-                self.pelvis_in_world())
         height_held = mine.height if mine is not None else None
         # where the placed object's bottom centre is, from the hand at the opening
         bottom_w = self._placed_bottom(arm, mine)
+        if bottom_w is not None:
+            b = self._transform_pose(pose_at(bottom_w[0]), bottom_w[1], 'pelvis')
+            if b is not None:
+                self._log_level_height('held object bottom at the opening',
+                                       (b.position.x, b.position.y, b.position.z))
+        placed = self._remember_release(arm, bottom_w, height_held)
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
@@ -545,16 +683,100 @@ class PlaceSkill:
         gh.publish_feedback(run.feedback)
         verdict = {}
 
-        def verify():
+        self._log_balance('at the release')
+
+        def verify(marginal_text):
             """Look at the placed object from above, between the climb and 'prep'."""
+            if marginal_text is not None:
+                verdict['result'] = (
+                    None, f'not verified: the stance is marginal ({marginal_text})')
+                return
             verdict['result'] = self._verify_place(
                 run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w)
 
         err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify)
         done = (f'released the {arm} hand on {place!r} (found by the {seen_by}; {label}); '
                 + (f'retreat failed: {err}' if err else 'retreated to prep'))
-        ok, message = place_result(done, placed, place, verdict.get('result'))
+        result = verdict.get('result')
+        if result is None and err:
+            # the look never ran: say what stopped the retreat before it
+            result = (None, f'not verified: {err}')
+        ok, message = place_result(done, placed, place, result)
         return run.succeed(message) if ok else run.abort(message)
+
+    def _remember_release(self, arm, bottom, height):
+        """
+        Write the object `arm` held to the memory where it was released; return its name.
+
+        With `bottom` (_placed_bottom's) and `height`, the entry is its bottom centre
+        with its top `height` above (pelvis up), which fresh() accepts as the next
+        place's target; without them, the pinch point, a hint only.
+        """
+        top = None
+        if bottom is not None and height is not None:
+            point, frame = bottom
+            b = (np.asarray(point, dtype=float) if frame == 'pelvis' else
+                 self.memory_point_in_pelvis(SimpleNamespace(point=point, frame=frame)))
+            if b is not None:
+                t, m = b + [0.0, 0.0, height], b + [0.0, 0.0, 0.5 * height]
+                ws = [self._transform_pose(pose_at(q), 'pelvis', frame) if frame != 'pelvis'
+                      else pose_at(q) for q in (m, t)]
+                if all(w is not None for w in ws):
+                    mid, top = [(w.position.x, w.position.y, w.position.z) for w in ws]
+                    return self.object_memory.release(
+                        arm, mid, frame, self.robot_now(), self.pelvis_in_world(),
+                        top=top, bottom=point)
+        released = self.measured_frame_pose(self.robot.pinch_frames[arm])
+        if released is None:
+            return None
+        w = self._transform_pose(released, 'pelvis', self.world_frame)
+        p, f = (w, self.world_frame) if w is not None else (released, 'pelvis')
+        return self.object_memory.release(
+            arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
+            self.pelvis_in_world())
+
+    def _verify_move(self, run, gh, arm, kind, pose, label):
+        """
+        Move `arm`'s pinch frame to a verification try's `pose` (pelvis); return reached.
+
+        Every try is a short move in free space above the table (within
+        VERIFY_MAX_HAND_SHIFT_M), so it goes as short unplanned goals in a straight
+        line, the orientation slerped (`kind` is for the log): planned, such a
+        move was routed through a wide swing that leaned the robot onto its
+        estop (Blocks sim, lc/g run 2: 7 cm asked, the path 25 cm out and 1.6 rad
+        turned). The other arm stays where it is.
+        """
+        return self._straight_line_move(
+            self.robot.pinch_frames[arm], pose, run, gh, DESCENT_STEP_M,
+            LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+            label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame))
+
+    def _log_balance(self, when):
+        """
+        Log the legs' least margin now (SkillsBase.leg_balance); return (marginal, its text).
+
+        `when` names the moment in the log ('at the release', 'after the climb'),
+        so a run shows how the stance changed between them.
+        """
+        margin, joint, marginal = self.leg_balance()
+        text = ('no fresh leg reading' if margin is None else
+                f'{joint} {margin:.3f} rad from its limit')
+        self.get_logger().info(f'place: legs {when}: {text}'
+                               + (' (marginal)' if marginal else ''))
+        return marginal, text
+
+    def _log_level_height(self, what, point_p):
+        """
+        Log `what`'s height (m) in LEVEL_FRAME, the floor at 0 and +z up, from a pelvis point.
+
+        So a run's log gives the target top's and the held object's believed heights
+        on the same scale as the table's (Blocks: 0.85 m) and the blocks' known
+        sides, to split the set-down gap's error between them. Nothing is logged
+        without the TF (no level_odom).
+        """
+        p = self._transform_pose(pose_at(point_p), 'pelvis', LEVEL_FRAME)
+        if p is not None:
+            self.get_logger().info(f'place: {what} at {LEVEL_FRAME} z {p.position.z:.4f} m')
 
     def _placed_bottom(self, arm, outcome):
         """
@@ -609,12 +831,15 @@ class PlaceSkill:
         Look at `name`, just placed on `target`, with `arm`'s camera; return (on, text).
 
         `on`: True on the target, False not on it, None not verified (`text` says
-        why). Run after the release's climb, the hand open over the tower: the hand
-        moves (planned, the other arm at 'prep') to the pose with its look
-        posture's orientation that sees the expected top at the image's aim pixel
-        (verify_pose), looking from wherever that move stops, takes a frame and runs
-        the looks' pipeline on it (hand_look._sight, with its edge refusals); when
-        that sees nothing, the aimed look (hand_look.aimed_look, planned). A
+        why). Run after the release's climb, the hand open over the tower. The
+        looks, in verify_tries' order, until one sees the object: straight up from
+        the release, its orientation kept, to the pose that sees the expected top
+        at VERIFY_AIM (verify_pose; looking from wherever the move stops); then the
+        look posture's orientation and the aimed look's poses (look_aim.aimed_poses)
+        within VERIFY_MAX_HAND_SHIFT_M of the hand, nearest the body first, each
+        reach-checked and planned. Each look runs the looks' pipeline on one frame
+        (hand_look._sight, with its edge refusals); none seeing it, or none within
+        reach, leaves the place unverified. A
         sighting replaces the release point in the object memory with a hand-camera
         entry (its top included), which a following place onto it finds fresh; on
         the target, its horizontal position is the release's (`bottom`, from
@@ -638,32 +863,61 @@ class PlaceSkill:
         cur = self._frame_pose_in_pelvis(frame)
         if model is None or cur is None:
             return None, f'not verified: {why or f"no pose of {frame}"}'
-        # the look posture's orientation (the hand straight down, its wrist yaw
-        # clear of the limit the release orientation often pins), at the position
-        # that puts the expected top at VERIFY_AIM
+        cams = {arm: model}
+        aimed = [pose for _, pose, _ in aimed_poses(
+            expected - [0.0, 0.0, LOOK_HALF_SIZE_M], LOOK_HALF_SIZE_M,
+            self.robot.look_aim_ladder, cams, LOOK_MIN_DEPTH_M)] \
+            if self.robot.look_aim_ladder else []
         q = self.robot.look_postures[arm][3:]
-        goal = verify_pose(Pose(orientation=Quaternion(
-            x=float(q[0]), y=float(q[1]), z=float(q[2]), w=float(q[3]))), expected, *model)
-        posture = {a: ((goal.position.x, goal.position.y, goal.position.z) + tuple(q)
-                       if a == arm else self.robot.prep_posture[a]) for a in ARMS}
-        if not self.goto_posture(f'verification look {arm}', posture, outer_gh=gh):
-            halt = self.arm_halt_reason()
-            if halt is not None or gh.is_cancel_requested:
-                return None, f'not verified: the move to look failed ({halt or "canceled"})'
-            self.get_logger().warn('place: the verification look stopped short; looking '
-                                   'from there')
-        self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
-        after = stamp_tuple(self.get_clock().now().to_msg())
-        hand_frame = self._wait_frame(arm, after)
-        if hand_frame is None:
-            return None, 'not verified: no hand-camera frame'
-        sight, why = self._sight(name, arm, hand_frame, after, gh, ref=expected)
-        if sight is None and self.arm_halt_reason() is None and not gh.is_cancel_requested:
-            # the aimed look's poses, solved for the expected top, are tried next
-            self.get_logger().info(f'place: verification from above saw nothing ({why}); '
-                                   'aiming a look pose at the placed object')
-            sight, aimed = self.aimed_look(name, expected, [arm], run, gh)
-            why = why if sight is not None else f'{why}; aimed look: {aimed}'
+        look_q = Pose(orientation=Quaternion(x=float(q[0]), y=float(q[1]), z=float(q[2]),
+                                             w=float(q[3])))
+        straight = verify_pose(cur, expected, *model)
+        tries = verify_tries(cur, straight, verify_pose(look_q, expected, *model), aimed)
+        sight, why, stopped = None, 'no look within reach of the hand', False
+        if not tries or tries[0][0] != 'straight':
+            # what verify_tries refused the straight look for, to tell the limits apart
+            shift, outward, turn = look_offsets(cur, straight)
+            why = (f'no look within reach of the hand (the straight look: '
+                   f'{shift * 100:.0f} cm from the hand, {outward * 100:+.0f} cm out, '
+                   f'turned {turn:.2f} rad)') if not tries else why
+            self.get_logger().info(
+                f'place: the straight verification look is refused: {shift * 100:.0f} cm '
+                f'from the hand (at most {VERIFY_MAX_HAND_SHIFT_M * 100:.0f}), '
+                f'{outward * 100:+.0f} cm farther from the body (at most '
+                f'{VERIFY_MAX_OUTWARD_M * 100:.0f}), turned {turn:.2f} rad (at most '
+                f'{VERIFY_MAX_TURN_RAD:.2f})')
+        for i, (kind, pose) in enumerate(tries):
+            if gh.is_cancel_requested or self.arm_halt_reason() is not None:
+                break
+            label = f'verification look {i + 1}/{len(tries)} ({kind})'
+            if kind != 'straight' and self.reach_check(
+                    self.robot.pinch_frames[arm], [(pose, label, AIM_REACH_TOL, False)], None):
+                why = f'{label}: the reach model refuses it'
+                continue
+            if not self._verify_move(run, gh, arm, kind, pose, label):
+                halt = self.arm_halt_reason() or self.balance_halt_reason()
+                if halt is not None or gh.is_cancel_requested:
+                    return None, f'not verified: the move to look failed ({halt or "canceled"})'
+                # looking once more from where it stopped, then no further look: a
+                # move the balance guard stopped is retracted and returns as one
+                # that fell short, and another reach would lean the robot again
+                self.get_logger().warn(f'place: {label} stopped short; looking from there, '
+                                       'and no further')
+                stopped = True
+            self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
+            after = stamp_tuple(self.get_clock().now().to_msg())
+            hand_frame = self._wait_frame(arm, after)
+            if hand_frame is None:
+                why = f'{label}: no hand-camera frame'
+                if stopped:
+                    break
+                continue
+            sight, seen = self._sight(name, arm, hand_frame, after, gh, ref=expected)
+            if sight is not None:
+                break
+            why = f'{label}: {seen}'
+            if stopped:
+                break
         if sight is None:
             return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
         on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height)
@@ -706,15 +960,21 @@ class PlaceSkill:
 
     def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None):
         """
-        Climb `frame` RETREAT_HEIGHT_M up, then the arms to 'prep'; return why not, or None.
+        Climb `frame` up, look, then the hand to 'prep'; return why not, or None.
 
         `opened_at`: robot time the gripper was told to open, or None when it
         did not open (the climb then lifts what it holds). With a Magpie the
         climb waits until its state reads at least OPEN_GRIP_MIN_MM after
         `opened_at`, and is not made when it does not. Skipped while the arms
-        are halted. `after_climb`: called once the climb is done, before
-        'prep' (the verification look); whatever it does, the arms then go to
-        'prep', so the hand is never left over the tower.
+        are halted. The climb (RETREAT_HEIGHT_M, orientation kept) comes first, then
+        the legs' margin is read (SkillsBase.leg_balance). `after_climb(marginal)`:
+        called after the climb, before 'prep' (the verification look), with the
+        stance's text when it is marginal (the look is then not made) or None.
+        Whatever it does, the releasing hand then goes to its prep pose straight
+        (unplanned, position and orientation interpolated; in
+        RETREAT_MARGINAL_STEP_M goals with a marginal stance), then the arms to
+        'prep' (planned, the other arm's move), so the hand is never left over
+        the tower.
         """
         halt = self.arm_halt_reason()
         if halt is not None:
@@ -734,8 +994,26 @@ class PlaceSkill:
                 LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
                 APPROACH_ANG_TOL, 'climb after the release', target_w=up_w):
             return f'the climb of {RETREAT_HEIGHT_M * 100:.0f}cm stopped short'
+        # SAFETY: with the legs near their limits (or no fresh reading) the look's
+        # reach may tip the robot, so none is made; the hand goes in toward prep in
+        # short goals the balance guard lets run while it warns
+        marginal, text = self._log_balance('after the climb')
         if after_climb is not None:
-            after_climb()
+            after_climb(text if marginal else None)
+        # The releasing hand goes to its prep pose straight, in short unplanned goals:
+        # from above the tower that is a short move in free space, which the planner
+        # routed through wide swings that lean the robot (Blocks sim, lc/g run 2).
+        # The planned posture move after it only brings the other arm to prep.
+        p = self.robot.prep_posture[arm]
+        prep = Pose(position=Point(x=float(p[0]), y=float(p[1]), z=float(p[2])),
+                    orientation=Quaternion(x=float(p[3]), y=float(p[4]), z=float(p[5]),
+                                           w=float(p[6])))
+        if not self._straight_line_move(
+                self.robot.pinch_frames[arm], prep, run, gh,
+                RETREAT_MARGINAL_STEP_M if marginal else LINEAR_APPROACH_SEG_M,
+                LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL,
+                APPROACH_ANG_TOL, f"the {arm} hand to 'prep'"):
+            return f"the {arm} hand's move to 'prep' stopped short"
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
         return None
@@ -766,7 +1044,9 @@ class PlaceSkill:
                     'orientation of the grasp')
             else:
                 contact_in_grasp = T_off[:3, 3]
-        tried = skipped = 0
+        tried = 0
+        # m: the smallest IK shortfall of the refused candidates, for the step hint
+        short = None
         # the count of candidates depends on which inputs are known, not on their values
         bottom = outcome.bottom_in_hand if outcome is not None else None
         if height <= 0.0 and bottom is None:
@@ -775,68 +1055,176 @@ class PlaceSkill:
                 f'{SET_DOWN_FALLBACK_M * 100:.0f}cm above {place!r}, the object drops from there')
         n = len(release_candidates(top_p, height, hand_quat, (0.0, 0.0, 0.0, 1.0),
                                    contact_in_grasp, bottom))
-        for i in range(n):
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, None, 'canceled or timed out during the place'
-            halt = self.arm_halt_reason()
-            if halt is not None:
-                return None, None, f'arm halted during the place: {halt}'
+
+        def poses(i):
+            """Return candidate i's (kind, pose_p, label, pose_w, pre_p, pre_w), or an error."""
             # the world-anchored place point and grasp where the pelvis is now
             top_now = top_p
             if top_w is not None:
                 p = self._transform_pose(top_w, self.world_frame, 'pelvis')
                 if p is None:
-                    return None, None, f'{self.world_frame} -> pelvis TF lost before the place'
+                    return f'{self.world_frame} -> pelvis TF lost before the place'
                 top_now = np.array([p.position.x, p.position.y, p.position.z])
             grasp_quat = None
             if contact_in_grasp is not None:
                 g = self._transform_pose(outcome.pose, outcome.frame, 'pelvis')
                 if g is None:
-                    return None, None, f'{outcome.frame} -> pelvis TF lost before the place'
+                    return f'{outcome.frame} -> pelvis TF lost before the place'
                 grasp_quat = pose_quat(g)
             kind, pose_p, label = release_candidates(
                 top_now, height, hand_quat, grasp_quat, contact_in_grasp, bottom)[i]
-            frame = frames[kind]
             pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
                       if top_w is not None else None)
             pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
-            cur = self._frame_pose_in_pelvis(frame)
-            why = self.reach_check(
-                frame, carry_waypoints(cur, pre_p, pose_p) if cur is not None else
-                [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
-                 (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
-                None)
-            if why:
-                self.get_logger().info(f'place: skipping {label}: {why}')
-                skipped += 1
-                continue
+            return kind, pose_p, label, pose_w, pre_p, pre_w
+
+        def assess(i):
+            """Return (ReachResult or None, carry order) of candidate i's best carry."""
+            got = poses(i)
+            if isinstance(got, str):
+                return SimpleNamespace(why=got, residual=None, margin=None), CARRY_ORDERS[0]
+            kind, pose_p, label, _, pre_p, _ = got
+            cur = self._frame_pose_in_pelvis(frames[kind])
+            best = None
+            for order in CARRY_ORDERS if cur is not None else CARRY_ORDERS[:1]:
+                # as the pelvis sees them once the reach has leaned it (the grasp's
+                # allowance, RobotProfile.reach_lean): the carry chases the
+                # world-anchored poses while the robot leans back and turns toward the arm
+                wps = (carry_waypoints(cur, pre_p, pose_p, order) if cur is not None else
+                       [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL),
+                         False),
+                        (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)])
+                r = self.reach_assess(frames[kind], leaned(
+                    wps, lean_transform(self.robot.reach_lean, arm), start='pre-release pose'),
+                    None, carry_margin_at(wps))
+                if r is None:
+                    return None, order
+                if r.why is None and (best is None or best[0].why is not None
+                                      or (r.margin or 0.0) > (best[0].margin or 0.0)):
+                    best = (r, order)
+                elif best is None or (best[0].why is not None and r.residual is not None and (
+                        best[0].residual is None or r.residual[0] < best[0].residual[0])):
+                    best = (r, order)
+                if r.why is None and (r.margin or 0.0) >= MARGIN_ENOUGH_RAD:
+                    break
+            if best[0].why is not None:
+                self.get_logger().info(f'place: skipping {label}: {best[0].why}')
+            else:
+                self.get_logger().info(
+                    f'place: {label} reachable turning the hand '
+                    f'{best[1].replace("turn ", "")}, {best[0].margin or 0.0:.2f} rad from the '
+                    f'{best[0].joint} limit')
+            return best
+
+        # the candidates on the reach model, most joint margin at the release and
+        # along the carry first (a wrist at its limit stops the straight carry short)
+        orders = {}
+
+        def assess_i(i):
+            """Return candidate i's ReachResult for pick_by_margin, keeping its order."""
+            r, orders[i] = assess(i)
+            return r
+
+        ranked, results = pick_by_margin(assess_i, n)
+        if ranked is None:
+            # the check cannot run: the candidates go unchecked, in their order
+            ranked = list(range(n))
+        for r in results.values():
+            if r.why is not None and r.residual is not None:
+                short = r.residual[0] if short is None else min(short, r.residual[0])
+        skipped = sum(1 for r in results.values() if r.why is not None)
+        for i in ranked:
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None, None, 'canceled or timed out during the place'
+            halt = self.arm_halt_reason()
+            if halt is not None:
+                return None, None, f'arm halted during the place: {halt}'
+            got = poses(i)
+            if isinstance(got, str):
+                return None, None, got
+            kind, pose_p, label, pose_w, pre_p, pre_w = got
+            frame, order = frames[kind], orders.get(i, CARRY_ORDERS[0])
             self.publish_tf(approach_target_tf(
                 self.world_frame if pose_w is not None else 'pelvis',
                 pose_w if pose_w is not None else pose_p,
                 self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
             self.get_logger().info(
-                f'place: the IK reaches the release pose ({label}); moving {frame} there')
+                f'place: the IK reaches the release pose ({label}, the carry turning the '
+                f'hand {order.replace("turn ", "")}); moving {frame} there')
             tried += 1
-            if self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label):
+            reached = self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w),
+                                          label, order)
+            if reached:
                 return frame, label, None
+            if reached is None:
+                halt = self.arm_halt_reason()
+                return None, None, (
+                    f'the carry to the release pose ({label}) stopped short'
+                    + (f' ({halt})' if halt else ' (the arm, or the balance guard, stopped it)')
+                    + f'; the {arm} hand still holds the object')
         halt = self.arm_halt_reason()
         if halt is not None:
             return None, None, f'arm halted during the place: {halt}'
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return None, None, 'canceled or timed out during the place'
+        step = ''
+        if short is not None:
+            # the closest candidate's shortfall, rounded up, plus a centimetre, toward
+            # the target (the grasp's step: grasp.step_phrase)
+            length = (math.ceil(short * 100) + 1) / 100.0
+            step = f'; step about {length * 100:.0f} cm toward it ({step_phrase(top_p, length)})'
         return None, None, (
-            f'no release pose above {place!r} is reachable for the {arm} hand '
-            f'({skipped} the IK does not reach, {tried} the arm stopped short of); '
-            + reach_hint(top_p, arm))
+            f'no release pose above {place!r} is reachable for the {arm} hand, which still '
+            f'holds the object ({skipped} the IK does not reach, {tried} the arm stopped '
+            f'short of); ' + reach_hint(top_p, arm) + step)
 
-    def _reach_release(self, run, gh, frame, pre, release, label):
+    def _carry(self, frame, pre_p, run, gh, pre_w=None, order=CARRY_ORDERS[0]):
         """
-        Carry `frame` above the release pose, descend onto it and servo it on; return reached.
+        Carry `frame` up to carry_height, then straight to the pre-release pose; return reached.
 
-        `pre`, `release`: (pose in the live pelvis frame, the same in
+        `pre_p`: the pose in the live pelvis frame; `pre_w`: the same in
+        self.world_frame, or None; `order`: how the transit turns the hand
+        (carry_via). Every leg is short unplanned goals (_straight_line_move),
+        world-anchored with `pre_w`.
+        """
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is None:
+            return False
+        lift_z = carry_height(cur, pre_p)
+        if lift_z - cur.position.z > 1e-3:
+            up_p, up_w = self._above(cur, lift_z - cur.position.z, pre_w is not None)
+            if not self._straight_line_move(
+                    frame, up_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+                    LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                    'take-off (pelvis +Z)', target_w=up_w):
+                return False
+            cur = up_p
+        via = carry_via(cur, pre_p, order)
+        if via is not None and not self._straight_line_move(
+                frame, via, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+                LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                f'transit, {order}',
+                target_w=(self._transform_pose(via, 'pelvis', self.world_frame)
+                          if pre_w is not None else None)):
+            return False
+        return self._straight_line_move(
+            frame, pre_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+            LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+            'transit to the pre-release pose', target_w=pre_w)
+
+    def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0]):
+        """
+        Carry `frame` above the release pose, descend onto it and servo it on.
+
+        Returns True when the release pose is reached, False when the descent or
+        the drift fixes failed (backed up to `pre`; the next pose may be tried),
+        None when the carry stopped short: the place ends there, the object still
+        held, since a carry the balance guard stopped (and retracted) cannot be
+        told from one the arm stopped, and trying the next pose would lean the
+        robot again. `pre`, `release`: (pose in the live pelvis frame, the same in
         self.world_frame or None) of the pre-release and release poses. The
-        carry to `pre` is straight and unplanned (_approach_pregrasp: take-off,
-        then transit), a carry that stops short gives the pose up; the descent is
+        carry to `pre` is straight and unplanned (_carry: take-off, then
+        transit); the descent is
         straight and unplanned, re-resolved into the live pelvis frame per
         step; the drift fixes after it are unplanned and bounded
         (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A descent
@@ -844,10 +1232,9 @@ class PlaceSkill:
         """
         pre_p, pre_w = pre
         pose_p, pose_w = release
-        if not self._approach_pregrasp(frame, pre_p, run, gh, pregrasp_w=pre_w):
-            self.get_logger().warn(
-                f'place: the straight carry ({label}) stopped short; trying the next pose')
-            return False
+        if not self._carry(frame, pre_p, run, gh, pre_w, order):
+            self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
+            return None
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
                 DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,

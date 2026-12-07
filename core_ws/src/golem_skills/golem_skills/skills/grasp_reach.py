@@ -66,13 +66,15 @@ def scene_obstacles(scene, obj_cloud):
     return near[dist > OBJECT_CLEAR_M]
 
 
-def pick_by_margin(assess, n, enough=MARGIN_ENOUGH_RAD, key=None):
+def pick_by_margin(assess, n, enough=MARGIN_ENOUGH_RAD, key=None, want=1):
     """
     Return (candidate indices best first, {index: ReachResult}) from up to `n` assessments.
 
     `assess(i)` returns candidate i's ReachResult, or None when the check cannot run.
-    The candidates are assessed in their order until one passes with a margin of at
-    least `enough` (rad); the passing ones are then ranked by `key(i, result)`
+    The candidates are assessed in their order until one has passed with a margin of
+    at least `enough` (rad) and at least `want` have passed (so a candidate the arm then
+    stops short of has a reachable one after it); the passing ones are then ranked by
+    `key(i, result)`
     (default: margin, most first), so that one comes first unless an earlier one
     ranks higher. Returns (None, results) as soon as a check cannot run; ([],
     results) when none passes.
@@ -83,7 +85,9 @@ def pick_by_margin(assess, n, enough=MARGIN_ENOUGH_RAD, key=None):
         if r is None:
             return None, results
         results[i] = r
-        if r.why is None and r.margin >= enough:
+        passed = sum(1 for v in results.values() if v.why is None)
+        if passed >= want and any(v.why is None and v.margin >= enough
+                                  for v in results.values()):
             break
     passed = [i for i, r in results.items() if r.why is None]
     rank = key or (lambda i, r: -r.margin)

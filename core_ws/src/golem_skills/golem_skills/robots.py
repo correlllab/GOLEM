@@ -84,6 +84,10 @@ class RobotProfile:
     # m, pelvis frame: the support heights the sweep tries in turn when no memory
     # entry and no scene tells the support's height
     look_support_z: tuple = ()
+    # (m back, m out to the reaching arm's side, deg turned toward that side): how far the
+    # standing pelvis moves when one arm reaches out over a table, which the grasp's reach
+    # check allows for (skills/grasp.py, leaned); () for none
+    reach_lean: tuple = ()
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -144,6 +148,11 @@ H12 = RobotProfile(
     look_sweep_designs=H12_LOOK_SWEEP,
     # the Blocks tables' tops, 0.85 m and 0.75 m, under the standing pelvis (0.98 m)
     look_support_z=(-0.132, -0.232),
+    # Measured in the RoboCasa Blocks sim with ALMI standing (ground truth, from the
+    # staging posture to the contact): the right arm reaching the far middle block moved
+    # the pelvis 3.6 cm back, 6.2 cm to the right and turned it 7.6 deg clockwise; the
+    # near middle 4.7 / 6.5 cm and 5.6 deg. Unmeasured on the real H1-2.
+    reach_lean=(0.04, 0.065, 6.5),
 )
 
 # m from a grasp frame's origin to its finger contact point along its +Z: the

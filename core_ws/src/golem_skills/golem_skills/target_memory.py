@@ -16,10 +16,11 @@ moved more than MEMORY_MAX_MOVED_M in the world frame since it was written: the 
 frame drifts about 2 % of the path walked, and the straight distance is a lower bound on
 that path, so past it the drift can exceed the aimed look's margin (AIM_MARGIN_M).
 fresh(): an entry may stand in for a detection, as /skill/place's target (its `top`):
-seen by a hand camera (a close, top-down view of the top face), at most FRESH_MAX_AGE_SEC
-ago, with the pelvis within FRESH_MAX_MOVED_M of where it was then, and not moved since
-(not held, not placed). An entry of an object something was placed on keeps the object's
-own top, not the stack's.
+seen by a hand camera (a close, top-down view of the top face), or set down by
+/skill/place with its top known from the release (the hand at the opening, the grasp's
+bottom point and the object's height), at most FRESH_MAX_AGE_SEC ago, with the pelvis
+within FRESH_MAX_MOVED_M of where it was then, and not moved since (not held). An
+entry of an object something was placed on keeps the object's own top, not the stack's.
 
 This module imports no ROS package.
 """
@@ -50,8 +51,11 @@ FRESH_MAX_AGE_SEC = 180.0
 FRESH_MAX_MOVED_M = 0.15
 # what may write an entry
 SOURCES = ('head', 'left_hand', 'right_hand', 'placed', 'grasped')
-# the sources whose entries fresh() accepts
-FRESH_SOURCES = ('left_hand', 'right_hand')
+# the sources whose entries fresh() accepts: a hand camera's view of the top face, or
+# a place's release with the top known (in the Blocks sim the released blocks stood
+# 1-9 mm from where the release put them; the verification look's own measure of the
+# placed block erred by 26-46 mm), the place's best estimate when no camera sees it
+FRESH_SOURCES = ('left_hand', 'right_hand', 'placed')
 
 
 def memory_key(name):
@@ -138,14 +142,22 @@ class ObjectMemory:
                                   Entry(name, (np.nan,) * 3, '', float(stamp), 'grasped',
                                         None, arm))
 
-    def release(self, arm, point, frame, stamp, pelvis=None):
-        """Put the object `arm` holds at `point`; return its name, or None if none was held."""
+    def release(self, arm, point, frame, stamp, pelvis=None, top=None, bottom=None):
+        """
+        Put the object `arm` holds at `point`; return its name, or None if none was held.
+
+        `top`, `bottom`: its top-face centre and bottom point in `frame`, when the
+        place knows them (then fresh() accepts the entry); None otherwise.
+        """
+        def xyz(v):
+            """Return `v` as a float tuple, or None."""
+            return None if v is None else tuple(float(c) for c in v)
+
         with self._lock:
             for k, e in self._entries.items():
                 if e.held_by == arm:
-                    self._entries[k] = Entry(
-                        e.name, tuple(float(v) for v in point), frame, float(stamp), 'placed',
-                        None if pelvis is None else tuple(float(v) for v in pelvis))
+                    self._entries[k] = Entry(e.name, xyz(point), frame, float(stamp), 'placed',
+                                             xyz(pelvis), None, xyz(top), xyz(bottom))
                     return e.name
         return None
 
@@ -213,7 +225,8 @@ class ObjectMemory:
         if e.held_by is not None:
             return None, f'{name!r} is held in the {e.held_by} hand'
         if e.source not in FRESH_SOURCES or e.top is None:
-            return None, f'{name!r} was last seen by the {e.source}, not a hand camera'
+            return None, (f'{name!r} was last seen by the {e.source}' + (
+                ', its top unknown' if e.source in FRESH_SOURCES else ', not a hand camera'))
         age = now - e.stamp
         if age > FRESH_MAX_AGE_SEC:
             return None, f'{name!r} was seen {age:.0f} s ago, more than {FRESH_MAX_AGE_SEC:.0f} s'

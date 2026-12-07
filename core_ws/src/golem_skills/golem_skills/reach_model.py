@@ -173,6 +173,12 @@ class ReachResult:
     # (m, rad) the IK stopped short of the waypoint it failed at; None when it passes
     # or a scene test failed it
     residual: Optional[tuple] = None
+    # rad: the largest change of one of the arm's IK joints from the start to the end
+    # of the waypoints (the IK steps from the start, as a direct move does); None when
+    # the approach fails
+    travel: Optional[float] = None
+    # the joint that changes most; None with `travel`
+    travel_joint: Optional[str] = None
 
 
 class ReachModel:
@@ -292,6 +298,7 @@ class ReachModel:
         arm after the waypoints whose indices are in `margin_at`.
         """
         self.start(q_body)
+        q0 = np.array(self.ik.q_reduced, dtype=float)
         edges = support_edges(obstacles)
         hand = self.robot.hand
         arm = arm_of(self.robot, frame)
@@ -316,7 +323,28 @@ class ReachModel:
                 m, name = self.joint_margin(arm)
                 if m < margin:
                     margin, joint = m, name
-        return ReachResult(None, margin if joint is not None else None, joint)
+        travel, travel_joint = self.joint_travel(arm, q0)
+        return ReachResult(None, margin if joint is not None else None, joint,
+                           travel=travel, travel_joint=travel_joint)
+
+    def joint_travel(self, arm, q0):
+        """
+        Return (rad, joint name): how far `arm`'s IK joint that moved most is from `q0`.
+
+        `q0`: the reduced model's configuration at the start; the arm's joints are the
+        reduced model's joints named `<arm>_...` (as joint_margin).
+        """
+        model = self.model.model_body_reduced
+        q = self.ik.q_reduced
+        best = (0.0, None)
+        for j, name in enumerate(model.names):
+            if not name.startswith(f'{arm}_'):
+                continue
+            i = model.joints[j].idx_q
+            d = float(abs(q[i] - q0[i]))
+            if best[1] is None or d > best[0]:
+                best = (d, name)
+        return best
 
 
 def serve(conn, robot):

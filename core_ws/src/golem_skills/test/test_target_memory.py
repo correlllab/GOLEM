@@ -69,7 +69,18 @@ def test_a_recent_hand_camera_entry_is_fresh_and_others_are_not():
     m.hold('cube', 'left', 21.0)
     assert 'held' in m.fresh('cube', 22.0, (0, 0, 0))[1]
     m.release('left', (0.4, 0, -0.1), 'camera_init', 23.0, (0, 0, 0))
-    assert 'not a hand camera' in m.fresh('cube', 24.0, (0, 0, 0))[1]
+    assert 'its top unknown' in m.fresh('cube', 24.0, (0, 0, 0))[1]
+
+
+def test_a_release_with_its_top_known_is_fresh():
+    """A place that knows the released object's top writes an entry fresh() accepts."""
+    m = ObjectMemory()
+    m.hold('cube', 'right', 0.0)
+    assert m.release('right', (0.4, -0.2, -0.045), 'camera_init', 10.0, (0, 0, 0),
+                     top=(0.4, -0.2, -0.02), bottom=(0.4, -0.2, -0.07)) == 'cube'
+    e, why = m.fresh('cube', 20.0, (0, 0, 0))
+    assert why is None and e.source == 'placed' and e.top == (0.4, -0.2, -0.02)
+    assert e.bottom == (0.4, -0.2, -0.07) and e.held_by is None
 
 
 def test_noted_and_remembered_names_are_known_once():

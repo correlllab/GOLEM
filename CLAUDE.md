@@ -601,7 +601,13 @@ jaws open; the fixed yaws 0, ±15, ±30, ±45 only when none of those is reachab
 misaligned first; the fixed yaws alone when the footprint has no axis); the grasp checks them on the reach model
 (approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
 takes the one whose arm stays furthest from its joint limits, stopping at the first
-0.1 rad clear, and aborts before moving when none is reachable. The H1-2's `visual_servo`
+0.1 rad clear once two have passed, and aborts before moving when none is reachable. The
+check allows for the standing H1-2 leaning as the arm reaches (the profile's `reach_lean`:
+the pelvis 4 cm back, 6.5 cm out to the reaching arm's side and turned 6.5 deg toward
+it, measured in the sim): the pre-grasp, contact and lift are checked where the
+world-anchored target lies once the pelvis has moved so. With the support under the object
+seen, each grasp is backed off along its approach so the Magpie's closing pads, which swing
+about 2 cm deeper as they close, end 5 mm above the support instead of pressing it. The H1-2's `visual_servo`
 reads each hand camera's colour, aligned depth (paired by stamp) and intrinsics
 from its own `/realsense/<arm>_hand/` topics; the node's `servo_box_source`
 parameter picks what boxes the target there (`gemini`, the default, through
@@ -625,9 +631,10 @@ one box query and one mask each, at most 8), a grasp marks the object held by it
 or a grasp is asked of that hand), and a place moves it to the release point. A box
 cut by a hand image's edge is no sighting. An entry aims a look for 15 min or until
 the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
-stands in for a detection as a place target only while FRESH: seen by a hand camera
-at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
-placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
+stands in for a detection as a place target only while FRESH: seen by a hand camera,
+or set down by `/skill/place` with its top known from the release (the hand at the
+opening, the grasp's bottom point and the object's height), at most 180 s ago, the
+pelvis within 0.15 m of where it was then, not held since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
 forgets every remembered object, every hold and the last grasp's outcome (for a new
 episode, or after objects were moved by hand); it is refused while a skill goal
 runs, and its reply says what it cleared. Before it, grasp, place and `/skill/locate` move the arms to `prep` (out of the head
@@ -639,13 +646,18 @@ camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: a pose solved per rung of the profile's aim ladder, the
 hand pitched 30-75 deg below horizontal and turned toward the midline, that puts the
 point in the image band the Magpie fingers leave visible with the whole object framed,
-the arm on its side first; the reach model ranks them by joint-limit margin, and poses
-it refuses are tried last, since it refuses some the planned move reaches; at most
-three moves); then a sweep (both hands at once, three steps from near to far, solved
-for the support's height: the lowest bottom the memory knows, else the head camera's
-scene, else the 0.85 m and 0.75 m Blocks tables in turn; it stops at the first step
-that finds the object, and takes no step after 60 s; the looking hand opens first,
-since closed fingers hide the image); for a grasp, a fresh entry
+the arm on its side first, each rung at four rolls about the optical axis, plus the
+hand's pose now shifted without turning; the reach model, stepping golem_upper_ik's IK
+from the measured joints, ranks them by the joint that moves most, nearest first: a
+look that moves no arm joint over 1.5 rad, keeps 0.05 rad inside the limits and stays
+8 cm above the support goes as a direct, split move, unplanned; a farther one, planned,
+only when no near one sees it and no hand holds anything; at most three moves); then a
+sweep (both hands at once, three steps from near to far, solved for the support's
+height: the lowest bottom the memory knows, else the head camera's scene, else the
+0.85 m and 0.75 m Blocks tables in turn; each arm's roll chosen the same way, the
+design's roll 0 first while near; it stops at the first step that finds the object,
+and takes no step after 60 s; the looking hand opens first, since closed fingers hide
+the image; an arm that does not look keeps its pose); for a grasp, a fresh entry
 then stands in as its coarse target (its point, which top_down grasps as the centroid,
 and the bottom seen under it, so the height is known); else an abort saying where the
 memory places it. Place looks only with the free hand, and with neither when it
@@ -664,30 +676,36 @@ run on it (the head camera does not see the RoboCasa counter tops), nor has
 `/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) sets down what a
 hand holds on a named target, without grasping first: arms to `prep`, the target
 found in the head camera (Gemini box, SAM mask), a carry to 8 cm above the release
-pose as the grasp's approach (a straight take-off, then a straight transit, unplanned;
+pose (a straight take-off to that height when the hand is lower, then a straight transit, unplanned;
 a carry that stops short gives the pose up for the next), a straight unplanned world-anchored descent, unplanned world-frame
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
-45 deg about the vertical (the object level in each); without that
-bottom, or in the other orientations (top-down, then the hand's current one), the
-finger contact point goes 10 cm above the face and the object drops. With
+45 deg about the vertical (the object level in each), and nothing else: none of
+them reachable fails the place, the object still held, saying which way to step.
+Only without that bottom (or without this hand's grasp) do the grasp's orientation,
+top-down and the hand's current one put the finger contact point 10 cm above the
+face, and the object drops. With
 `height` > 0 the contact point goes `height` above the face, then 5 cm higher twice.
 Every pre-release and release pose is solved on `golem_upper_ik`'s IK model first,
 and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
-After the release the hand waits for the gripper to read open, climbs 10 cm straight
-up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
-result, not a failure. The look (H1-2: hand cameras) moves the open hand, planned and pointing down as in its look posture, to
-where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
-frame (when that sees nothing, the aimed look at the expected top): seen, the object is written to the object memory as a hand-camera sighting (a
+After the release the hand waits for the gripper to read open, climbs 4 cm straight
+up, looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
+arms to `prep`; a retreat that fails is named in the
+result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
+its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
+the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
+the aimed look's poses within 0.15 m of the hand, no farther from the body than it and turned at most 0.5 rad from the release orientation (a look that turns the hand more swings the arm), nearest the body first (3 looks at
+most, each in short unplanned goals: planned, such a short move was routed through a
+wide swing that tipped the robot over; a move that stops short ends the looks): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
-one object height (within 15 mm) above the target's and its centre within 45 mm of the
-target's (two looks' error included); a verified object is remembered where the hand
-released it, at the height the look saw; the result gives the measured offset, and an object seen beside the tower or
-off its top fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
+within half the object's height of one object height above the target's top; the look's horizontal offset is
+reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified
+object is remembered where the hand released it, at the height the look saw; an
+object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
 verified" and the memory keeps the release point. With no `arm`, the hand is the one
 whose gripper holds something, else the hand of the node's last grasp, else the
 closest to the target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not
@@ -756,14 +774,24 @@ beat (until the node restarts) and when the last beat is older than
 `heartbeat_timeout` (0.5 s), and it cancels the move in flight on the server,
 so the skill fails with the halt reason. Grippers, navigation and
 `frontier_explore` do not depend on it.
-SAFETY: a balance guard (`balance_guard.py`) also cancels the arm goal in flight
-once a leg joint on `/joint_states` comes within 0.13 rad of its limit in
-`golem_safety`'s robot profile, or within 0.16 rad while that margin shrinks faster
-than 0.05 rad/s (the arm's reach leaning the standing robot toward an estop; clean
-reaches in the Blocks sim stay 0.155 rad inside), and the stopped arms then go back
-to where the move started in short direct goals the guard does not stop (a stopped
-arm held out kept the robot leaning into two falls). It does not latch: the move
-fails and the skill's own moves back toward its posture still run.
+SAFETY: a balance guard (`balance_guard.py`) watches the leg joints on `/joint_states`
+against `golem_safety`'s robot profile during every arm goal. It warns within 0.13 rad of
+a limit, or within 0.16 rad while that margin shrinks faster than 0.05 rad/s (clean
+reaches in the Blocks sim stay 0.155 rad inside). While it warns, an unplanned goal that
+brings each hand no farther from its shoulder (within 1 cm) and turns it at most 0.35 rad
+runs on (it relieves the lean); every other goal, planned ones included, is stopped, and
+within 0.04 rad of a limit every goal stops. A stopped move never sends a hand outward: a
+hand whose start is nearer its shoulder goes back there, any other is pulled straight in
+toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orientation,
+until the margin is back at 0.15 rad. Nothing latches: the move fails, and a skill goal
+that then fails ends its message with the guard's reason, "the stance is marginal (<joint>
+<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.06 dy=+0.00)",
+the step its caller can chain before retrying. While the guard warns, a posture move
+(`goto_posture`, e.g. to `prep`) is not planned: a hand already at its posture stays, the
+others go straight in short unplanned goals when each ends no farther from its shoulder,
+and a posture that would take a hand outward is refused with that reason. `leg_balance()`
+returns the least margin, its joint and whether the stance is marginal (under 0.16 rad),
+for a skill deciding whether to make a move that leans.
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —

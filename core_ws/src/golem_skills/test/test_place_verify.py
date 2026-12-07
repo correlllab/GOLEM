@@ -142,8 +142,8 @@ class _VerifyNode:
         return (T_PINCH_CAM, K, SIZE), None
 
     def _frame_pose_in_pelvis(self, frame):
-        """Return the hand after the climb."""
-        return _hand(0.05 + RETREAT_HEIGHT_M)
+        """Return the hand after the climb, out to the side of the target as after a reach."""
+        return CLIMBED
 
     def _straight_line_move(self, frame, target, run, gh, *args, **kwargs):
         """Record the straight move to look; return the scripted answer."""
@@ -193,6 +193,11 @@ class _VerifyNode:
         return SimpleNamespace(info=lambda text: None, warn=lambda text: None)
 
 
+# the hand after the release's climb, farther from the body than the target (as an
+# arm reaching to a tower stands), so the looks over the target are inward of it
+CLIMBED = Pose(position=Point(x=0.42, y=-0.26, z=0.05 + RETREAT_HEIGHT_M), orientation=DOWN)
+
+
 def _cube_top(centre_top):
     """Return a top-face cloud of a cube whose top-face centre is `centre_top`."""
     g = np.arange(-0.02, 0.0201, 0.004)
@@ -217,7 +222,7 @@ def test_the_first_look_is_straight_up_from_the_release():
     on, text = _verify(node)
     assert on and 'top +50 mm' in text
     assert [c[0] for c in node.calls] == ['straight', 'sight']
-    goal = verify_pose(_hand(0.05 + RETREAT_HEIGHT_M), ON_TOP, T_PINCH_CAM, K, SIZE)
+    goal = verify_pose(CLIMBED, ON_TOP, T_PINCH_CAM, K, SIZE)
     np.testing.assert_allclose(node.calls[0][1], pose_xyz(goal), atol=1e-9)
     assert node.calls[1][2] == tuple(np.round(ON_TOP, 3))
     assert node.remembered == [('purple block', 'right_hand')]
@@ -381,3 +386,14 @@ def test_the_verification_judges_against_the_release_when_the_bottom_is_known():
     bottom = (tuple(TARGET_TOP + [0.0, 0.0, -0.016]), 'pelvis')
     on, text = _verify(node, bottom=bottom)
     assert on is True
+
+
+def test_a_look_farther_out_than_the_hand_is_not_made():
+    """verify_tries drops any look, the straight one too, that moves the hand outward."""
+    cur = _hand(0.15)
+    q = tuple(pose_quat(_hand()))
+    outward = Pose(position=Point(x=0.40, y=-0.26, z=0.20), orientation=DOWN)
+    inward = (0.36, -0.18, 0.20) + q
+    tries = verify_tries(cur, outward, outward, [inward])
+    assert [k for k, _ in tries] == ['aimed']
+    assert verify_tries(cur, outward, outward, []) == []

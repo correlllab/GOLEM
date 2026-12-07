@@ -157,6 +157,9 @@ VERIFY_DEPTH_M = 0.30
 # object, and a look farther out leans the robot (an aimed look 0.40 m to the side
 # tipped the H1-2 onto its estop in the Blocks sim). Unmeasured.
 VERIFY_MAX_HAND_SHIFT_M = 0.15
+# m: a verification look's pinch position may lie at most this much farther from the
+# body's vertical axis (horizontally) than the hand after the climb (verify_tries)
+VERIFY_MAX_OUTWARD_M = 0.01
 # looks the verification makes at most (the first straight up from the release)
 VERIFY_MAX_LOOKS = 3
 # (u, v) image fractions the verification aims the expected top-face centre at.
@@ -441,17 +444,26 @@ def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_
     `cur`: the hand after the release's climb; `straight`: the release orientation's
     pose over the placed object (verify_pose), first, reached straight from `cur`;
     `planned`: the look posture's orientation's pose; `aimed`: the aimed look's
-    posture entries (x, y, z, qx, qy, qz, qw). After the straight look, the others
-    whose position lies within `max_shift` of the hand's, nearest the body's vertical
-    axis first (the least lean), at most `max_tries` looks in all. A look farther out
-    leans the robot over: in the Blocks sim an aimed look 0.40 m to the side
-    (pitch 45, yaw 45) tipped the H1-2 onto its estop.
+    posture entries (x, y, z, qx, qy, qz, qw). The straight look first, then the
+    others, nearest the body's vertical axis first (the least lean); every look
+    within `max_shift` of the hand and no farther from that axis than the hand is
+    now (VERIFY_MAX_OUTWARD_M), at most `max_tries` in all. A look farther out leans
+    the robot over a tower it has just leaned to build: in the Blocks sim a
+    straight look 5 cm outward (the hand's distance from the axis 0.447 -> 0.466 m)
+    after a second-level release brought the left ankle roll to its guard, and an
+    aimed look 0.40 m to the side tipped the H1-2 onto its estop.
     """
     here = np.array([cur.position.x, cur.position.y, cur.position.z])
-    out = [('straight', straight)]
+    reach = float(np.hypot(here[0], here[1])) + VERIFY_MAX_OUTWARD_M
+
+    def ok(p):
+        """Return whether pose `p` is near the hand and no farther out than it."""
+        return (np.linalg.norm(pose_xyz(p) - here) <= max_shift
+                and float(np.hypot(p.position.x, p.position.y)) <= reach)
+
+    out = [('straight', straight)] if ok(straight) else []
     others = [('look posture', planned)] + [('aimed', posture_pose(p)) for p in aimed]
-    near = [(k, p) for k, p in others
-            if np.linalg.norm(pose_xyz(p) - here) <= max_shift]
+    near = [(k, p) for k, p in others if ok(p)]
     near.sort(key=lambda kp: float(np.hypot(kp[1].position.x, kp[1].position.y)))
     return (out + near)[:max_tries]
 

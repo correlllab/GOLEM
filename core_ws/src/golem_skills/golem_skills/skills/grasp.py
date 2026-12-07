@@ -1127,6 +1127,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             if halt is not None:
                 return None, f'arm halted during the approach: {halt}'
             self.get_logger().warn(f'grasp {i}: {why}; resetting to {reset[0]!r}')
+            # a hand stopped low near the object first rises clear of it: the planned
+            # reset from there failed in the Blocks sim (a far block, 2 cm short)
+            self._retreat_after_failure(arm, gh)
             if not self.goto_posture(*reset, outer_gh=gh):
                 halt = self.arm_halt_reason()
                 return None, (f'arm halted during the reset to {reset[0]!r}: {halt}'
@@ -1555,7 +1558,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
     def _retreat_after_failure(self, arm, gh):
         """
-        Lift `arm`'s hand FAILURE_RETRACT_M straight up (pelvis +Z) before a failure is reported.
+        Lift `arm`'s hand FAILURE_RETRACT_M straight up (pelvis +Z), before a failure or a reset.
 
         Shared with pick_place. Keeps the current orientation (measured):
         re-orienting a stuck arm makes a bad situation worse. Best-effort: the

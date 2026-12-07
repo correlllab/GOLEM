@@ -39,7 +39,7 @@ import numpy as np
 from geometry_msgs.msg import Point, Pose, Quaternion
 from rclpy.duration import Duration as RclpyDuration
 
-from ..base import MIN_GRASP_POINTS
+from ..base import DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
 from ..look_aim import VISIBLE_U, aimed_poses, support_height, sweep_steps
@@ -82,6 +82,27 @@ LOOK_SWEEP_MAX_SEC = 60.0
 SUPPORT_X_M = (0.25, 0.75)
 SUPPORT_Y_M = (-0.40, 0.40)
 SUPPORT_Z_M = (-0.40, 0.0)
+
+# fraction of the image width and height a remembered point may lie outside the head
+# image and still count as in view: half a 5 cm cube at 0.5 m is about 0.1 of the image
+HEAD_VIEW_MARGIN = 0.10
+
+
+def in_head_view(p_cam, k, width, height, margin=HEAD_VIEW_MARGIN, min_depth=DEPTH_MIN_M):
+    """
+    Return whether a point (x, y, z) in the camera's optical frame projects into its image.
+
+    `k`: the 3x3 intrinsics as 9 numbers (CameraInfo.k); `width`, `height` in px.
+    The image is widened by `margin` of its size on each side; a point nearer than
+    `min_depth` (m, along the optical axis) or behind the camera is not in view.
+    """
+    x, y, z = (float(v) for v in p_cam)
+    if z < min_depth:
+        return False
+    u = k[0] * x / z + k[2]
+    v = k[4] * y / z + k[5]
+    return (-margin * width <= u <= (1.0 + margin) * width
+            and -margin * height <= v <= (1.0 + margin) * height)
 
 
 @dataclass
@@ -290,6 +311,44 @@ class HandLook:
         """Return the pelvis origin's (x, y, z) in the world frame, or None."""
         w = self._transform_pose(pose_at((0.0, 0.0, 0.0)), 'pelvis', self.world_frame)
         return None if w is None else (w.position.x, w.position.y, w.position.z)
+
+    def head_may_see(self, obj):
+        """
+        Return (may_see, why): whether the head camera can plausibly see `obj` now.
+
+        False only when the memory has a usable entry for it (hint()) and that point
+        does not project into the head image (in_head_view): at a table the head
+        sees over the blocks. Without an entry, the head's intrinsics or a TF, True.
+        """
+        entry, no_hint = self.object_memory.hint(obj, self.robot_now(), self.pelvis_in_world())
+        if entry is None:
+            return True, no_hint
+        info = self.latest_caminfo()
+        point_p = self.memory_point_in_pelvis(entry)
+        if info is None or point_p is None or not info.header.frame_id:
+            return True, 'no head intrinsics or TF to project the remembered point'
+        cam = self._transform_pose(pose_at(point_p), 'pelvis', info.header.frame_id)
+        if cam is None:
+            return True, f'TF pelvis -> {info.header.frame_id} unavailable'
+        p_cam = (cam.position.x, cam.position.y, cam.position.z)
+        if in_head_view(p_cam, list(info.k), info.width, info.height):
+            return True, 'the remembered point is in the head image'
+        return False, (f'the remembered point (pelvis {point_p[0]:.2f}, {point_p[1]:.2f}, '
+                       f'{point_p[2]:.2f}) lies outside the head image')
+
+    def clear_head_view(self, obj, gh):
+        """
+        Move the arms to 'prep' (out of the head camera's view) when the head may see `obj`.
+
+        Returns whether the arms may go on to the detection: True also when the
+        prep is skipped because the head cannot see `obj` (head_may_see), so the
+        hand look starts from where the arms are.
+        """
+        may_see, why = self.head_may_see(obj)
+        if not may_see:
+            self.get_logger().info(f"look: no 'prep' before detecting {obj!r}: {why}")
+            return True
+        return self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh)
 
     def memory_point_in_pelvis(self, entry, point=None):
         """Return a memory Entry's point (or `point`, in its frame) in the pelvis frame now."""

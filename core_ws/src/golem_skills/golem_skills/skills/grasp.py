@@ -789,6 +789,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             return run.abort(err)
 
         if not run.phase('close_gripper', 0.75):
+            self._leave_contact(arm, gh, obj)
             return run.result
         self.get_clock().sleep_for(RclpyDuration(seconds=PRE_CLOSE_SETTLE_SEC))
         closed_at = self.robot_now()
@@ -817,6 +818,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         # Lift the object clear of what it stood on, then check it came along.
         if not run.phase('lift', 0.9):
+            self._leave_contact(arm, gh, obj)
             return run.result
         outcome.lift_error = self._lift_grasped(outcome, run, gh)
         halt = self.arm_halt_reason()
@@ -1628,6 +1630,22 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             duration_sec=duration_sec, max_iter=SERVO_MAX_ITER,
             lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL, do_plan=do_plan, label=label,
             stable_stop_msgs=stable_stop_msgs)
+
+    def _leave_contact(self, arm, gh, obj):
+        """
+        Open `arm`'s hand and climb it straight up after the goal ended with it at the object.
+
+        A goal that ends (its timeout, a cancel) between the contact and the lift would
+        leave the hand closed low beside the object and its neighbours, where only a
+        planned move could take it out and the planner refuses (Blocks sim: beside a
+        tower). The hand lets go (the memory with it) and climbs unplanned first.
+        """
+        self._last_grasp_outcome = None
+        if self.object_memory.held_by(arm) == obj:
+            self.object_memory.let_go(obj)
+        if self.arm_halt_reason() is None:
+            self.open_gripper(arm, OPEN_PERCENT)
+        self._retreat_after_failure(arm, gh)
 
     def _retreat_after_failure(self, arm, gh):
         """

@@ -401,6 +401,42 @@ def test_a_refusal_by_the_scene_alone_asks_for_the_other_arm_not_a_step():
     assert 'no base step changes that: try the other arm' in err
 
 
+class _LeaveNode:
+    """Stand in for the node's hand, memory and retreat after a goal ends at the object."""
+
+    _leave_contact = GraspSkill._leave_contact
+
+    def __init__(self):
+        """Hold 'red block' in the right hand."""
+        from golem_skills.target_memory import ObjectMemory
+        self.object_memory = ObjectMemory()
+        self.object_memory.remember('red block', (0.3, -0.2, -0.1), 'camera_init', 0.0, 'head')
+        self.object_memory.hold('red block', 'right', 1.0)
+        self._last_grasp_outcome = object()
+        self.calls = []
+
+    def arm_halt_reason(self):
+        """Report no halt."""
+        return None
+
+    def open_gripper(self, arm, percent):
+        """Record the open."""
+        self.calls.append(('open', arm))
+        return True
+
+    def _retreat_after_failure(self, arm, gh):
+        """Record the climb."""
+        self.calls.append(('climb', arm))
+
+
+def test_a_goal_that_ends_at_the_object_opens_the_hand_and_climbs():
+    """After a timeout at the close: open, then the unplanned climb; the hold is dropped."""
+    node = _LeaveNode()
+    node._leave_contact('right', None, 'red block')
+    assert node.calls == [('open', 'right'), ('climb', 'right')]
+    assert node._last_grasp_outcome is None and node.object_memory.held_by('right') is None
+
+
 def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
     """A check that passes only once the pelvis steps 6 cm forward: the phrase says so."""
     node = _Node({})

@@ -54,3 +54,29 @@ def test_jaws_left_open_are_no_grip(aperture_mm):
 def test_no_gripper_state_fails_the_grip():
     """Without a gripper state after the close the skill cannot claim a grasp."""
     assert 'no gripper state' in grip_failure(None)
+
+
+@pytest.mark.parametrize('aperture_mm', [4.4, 8.4, 24.9])
+def test_a_close_far_narrower_than_the_object_is_on_air(aperture_mm):
+    """Against a 50 mm cube, an aperture under half its width is a close on nothing."""
+    assert 'closed on nothing' in grip_failure(aperture_mm, 50.0)
+
+
+@pytest.mark.parametrize('aperture_mm', [25.0, 49.7])
+def test_a_close_near_the_object_width_holds_it(aperture_mm):
+    """An aperture of at least half the object's width holds it."""
+    assert grip_failure(aperture_mm, 50.0) is None
+
+
+def test_the_width_across_the_jaws_follows_the_closing_axis():
+    """A 50 x 20 mm box is 50 mm across jaws closing along x and 20 mm along y."""
+    import numpy as np
+    from golem_skills.grasp_synthesis.top_down import top_down_pose
+    from golem_skills.skills.grasp import closing_width
+    rng = np.random.default_rng(0)
+    cloud = (rng.random((4000, 3)) - 0.5) * [0.05, 0.02, 0.03] + [0.35, -0.2, -0.2]
+    along_y = top_down_pose((0.35, -0.2, -0.2))
+    along_x = top_down_pose((0.35, -0.2, -0.2), 80.0, -90.0)
+    assert closing_width(cloud, along_y) == pytest.approx(19.2, abs=1.0)
+    assert closing_width(cloud, along_x) == pytest.approx(48.0, abs=1.5)
+    assert closing_width(cloud[:2], along_x) is None

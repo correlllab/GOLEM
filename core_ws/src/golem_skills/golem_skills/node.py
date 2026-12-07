@@ -12,9 +12,12 @@ service and action futures, so the node spins on a MultiThreadedExecutor with
 one reentrant callback group: the other threads keep the futures completing.
 """
 
+import threading
+
 import rclpy
 from rclpy.action import ActionServer
 from rclpy.executors import MultiThreadedExecutor
+from std_srvs.srv import Trigger
 
 from .base import SkillsBase, SKILL_ACTIONS
 from .run_telemetry import describe_goal
@@ -22,14 +25,14 @@ from model_server.model_logging import ModelLogger, declare_logging_params
 from .skills import (
     OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
     GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
-    FrontierExploreSkill, StepSkill,
+    FrontierExploreSkill, StepSkill, LocateSkill,
 )
 
 
 class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
                  CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
                  PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill,
-                 StepSkill):
+                 StepSkill, LocateSkill):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -57,6 +60,7 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             'twist_knob': self._exec_turn,
             'frontier_explore': self._exec_frontier_explore,
             'step':       self._exec_step,
+            'locate':     self._exec_locate,
         }
         # frontier_explore validates its fields and runs one goal at a time
         goal_callbacks = {
@@ -74,6 +78,13 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             )
             for name in SKILL_ACTIONS
         }
+
+        # skill goals executing now (pick_place's inner grasp counts too), which
+        # reset_memory refuses to run under
+        self._active_goals = 0
+        self._active_lock = threading.Lock()
+        self.reset_memory_srv = self.create_service(
+            Trigger, '~/reset_memory', self._on_reset_memory, callback_group=self._cb_group)
 
         self.get_logger().info(
             f'golem_skills ready: serving {sorted(self.skill_servers)} on /skill/<name>')
@@ -94,6 +105,8 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             # None unless recording is on, the skill is recorded and no
             # recorder is active (pick_place's inner grasp shares the outer one)
             run_rec = self._start_run_telemetry(label, goal_handle)
+            with self._active_lock:
+                self._active_goals += 1
             try:
                 result = fn(goal_handle)
                 success = bool(getattr(result, 'success', False))
@@ -111,7 +124,34 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
                 self._finish_run_telemetry(run_rec, success=False,
                                            message=result.message)
                 return result
+            finally:
+                with self._active_lock:
+                    self._active_goals -= 1
         return _cb
+
+    def _on_reset_memory(self, request, response):
+        """
+        Forget every remembered object, hold and last grasp outcome; refuse while a goal runs.
+
+        For a new episode, or after objects were moved by hand: the object memory
+        (target_memory.ObjectMemory) and the outcome /skill/place reads
+        (_last_grasp_outcome) start empty. The grippers are not touched.
+        """
+        with self._active_lock:
+            if self._active_goals > 0:
+                response.success = False
+                response.message = (f'refused: {self._active_goals} skill goal(s) executing; '
+                                    'reset when they have ended')
+                return response
+            objects, holds = self.object_memory.clear()
+            outcome = self._last_grasp_outcome
+            self._last_grasp_outcome = None
+        response.success = True
+        response.message = (
+            f'cleared {objects} remembered object(s), {holds} hold(s) and '
+            + ('the last grasp outcome' if outcome is not None else 'no grasp outcome'))
+        self.get_logger().info(f'reset_memory: {response.message}')
+        return response
 
     def _log_head_frame(self, rec, tag):
         """Save the latest head-camera frame captioned with `tag`, when visualization is on."""

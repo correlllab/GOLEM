@@ -4,19 +4,30 @@ Test the place skill's decisions: which release poses it tries, and which hand r
 No ROS graph is needed; importing the skill needs the workspace's messages.
 """
 
+from types import SimpleNamespace
+
+from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
 import pytest
 
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.grasp_synthesis.top_down import top_down_pose
-from golem_skills.perception_utils import pose_quat, pose_xyz
-from golem_skills.skills.grasp import EMPTY_GRIP_MAX_MM, OPEN_GRIP_MIN_MM
-from golem_skills.skills.pick_place import PLACE_HEIGHT
+from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
+from golem_skills.skills.grasp import (APPROACH_CLEARANCE_M, EMPTY_GRIP_MAX_MM,
+                                       OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
+from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
-                                       holding_arm, release_candidates)
+                                       PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
+                                       RETREAT_HEIGHT_M,
+                                       SET_DOWN_FALLBACK_M,
+                                       SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
+                                       box_at_edge, holding_arm, reach_hint,
+                                       release_candidates, release_pose, top_face_centre)
 
 TOP = (0.50, -0.20, -0.10)
 HAND_QUAT = (0.1359, 0.2319, 0.0340, 0.9626)
+# a top-down grasp: the approach (+Z) straight down
+GRASP_QUAT = (0.0, 1.0, 0.0, 0.0)
 # mm: a Magpie aperture that holds something, between empty and open
 HELD_MM = 0.5 * (EMPTY_GRIP_MAX_MM + OPEN_GRIP_MIN_MM)
 
@@ -29,26 +40,48 @@ def test_the_node_serves_skill_place():
     assert (goal.place_target, goal.arm, goal.height) == ('', '', 0.0)
 
 
-def test_release_poses_rise_in_steps_with_the_hand_orientation_first():
-    """Each height is tried with the hand's orientation kept, then top-down, lowest first."""
+def test_release_poses_rise_in_steps_top_down_then_the_hand_orientation():
+    """Without a grasp, each height is tried top-down, then with the hand's orientation kept."""
     cands = release_candidates(TOP, PLACE_HEIGHT, HAND_QUAT)
-    assert [kind for kind, _, _ in cands] == [PINCH, GRASP] * PLACE_HEIGHT_TRIES
+    assert [kind for kind, _, _ in cands] == [GRASP, PINCH] * PLACE_HEIGHT_TRIES
     for k in range(PLACE_HEIGHT_TRIES):
         above = PLACE_HEIGHT + k * PLACE_HEIGHT_STEP
         contact = np.array(TOP) + [0.0, 0.0, above]
-        kind, kept, label = cands[2 * k]
-        # the pinch frame is the finger contact point
-        np.testing.assert_allclose(pose_xyz(kept), contact, atol=1e-12)
-        np.testing.assert_allclose(pose_quat(kept), HAND_QUAT, atol=1e-3)
-        assert f'{above * 100:.0f}cm above' in label
-        _, down, _ = cands[2 * k + 1]
+        _, down, label = cands[2 * k]
         expected = top_down_pose(contact)
         np.testing.assert_allclose(pose_xyz(down), pose_xyz(expected), atol=1e-12)
         np.testing.assert_allclose(pose_quat(down), pose_quat(expected), atol=1e-12)
+        assert f'{above * 100:.0f}cm above' in label
+        _, kept, _ = cands[2 * k + 1]
+        # the pinch frame is the finger contact point
+        np.testing.assert_allclose(pose_xyz(kept), contact, atol=1e-12)
+        np.testing.assert_allclose(pose_quat(kept), HAND_QUAT, atol=1e-3)
+
+
+def test_after_a_grasp_the_orientation_of_the_grasp_comes_first():
+    """With the hand's last grasp, each height starts with the GraspGenX frame as grasped."""
+    contact_in_grasp = (0.0, 0.0, 0.1146)
+    cands = release_candidates(TOP, PLACE_HEIGHT, HAND_QUAT, GRASP_QUAT, contact_in_grasp)
+    assert [kind for kind, _, _ in cands] == [GRASP, GRASP, PINCH] * PLACE_HEIGHT_TRIES
+    kind, pose, label = cands[0]
+    assert label.startswith('as grasped')
+    np.testing.assert_allclose(pose_quat(pose), GRASP_QUAT, atol=1e-9)
+    # the finger contact point, not the GraspGenX origin, is PLACE_HEIGHT above the top
+    contact = pose_to_matrix(pose) @ np.array([*contact_in_grasp, 1.0])
+    np.testing.assert_allclose(contact[:3], np.array(TOP) + [0.0, 0.0, PLACE_HEIGHT], atol=1e-9)
+
+
+def test_a_release_pose_puts_the_hands_point_on_the_target():
+    """release_pose places a point fixed in the hand at the target, with the given orientation."""
+    point = np.array([0.0, 0.02, -0.15])
+    pose = release_pose((0.4, 0.1, 0.2), GRASP_QUAT, point)
+    np.testing.assert_allclose((pose_to_matrix(pose) @ np.append(point, 1.0))[:3],
+                               [0.4, 0.1, 0.2], atol=1e-9)
+    np.testing.assert_allclose(pose_quat(pose), GRASP_QUAT, atol=1e-9)
 
 
 def test_without_the_hands_orientation_only_top_down_poses_are_tried():
-    """With no hand TF the candidates are the top-down poses alone."""
+    """With no hand TF and no grasp the candidates are the top-down poses alone."""
     cands = release_candidates(TOP, 0.2, None)
     assert [kind for kind, _, _ in cands] == [GRASP] * PLACE_HEIGHT_TRIES
 
@@ -76,3 +109,319 @@ def test_when_the_grippers_do_not_decide_the_last_grasps_hand_releases(apertures
     assert holding_arm(None, apertures, 'left', 'right')[0] == 'left'
     arm, why = holding_arm(None, apertures, None, 'right')
     assert arm == 'right' and 'closest' in why
+
+
+class _ArmNode:
+    """Stand in for the skills node's arm moves: record each move and answer from a script."""
+
+    def __init__(self, servo=(), lines=(), carry=(), halt=None):
+        """`servo`, `lines`, `carry`: what each such move returns, in order (else True)."""
+        self.servo, self.lines, self.carry = list(servo), list(lines), list(carry)
+        self.lines_w = []
+        self.halt = halt
+        self.moves = []
+
+    def servo_frame_to_world(self, frame, world_pose, fallback_pose, **kwargs):
+        """Record the call; return the next scripted answer."""
+        self.moves.append(('servo', fallback_pose.position.z, kwargs['do_plan'],
+                           kwargs['max_iter'], kwargs['lin_tol']))
+        return self.servo.pop(0) if self.servo else True
+
+    def _straight_line_move(self, frame, target, run, gh, *args, target_w=None, **kwargs):
+        """Record the line's end height; return the next scripted answer."""
+        self.moves.append(('line', target.position.z, gh.is_cancel_requested))
+        self.lines_w.append(target_w)
+        return self.lines.pop(0) if self.lines else True
+
+    def _approach_pregrasp(self, frame, pre, run, gh, pregrasp_w=None):
+        """Record the straight carry (take-off and transit) to `pre`; return the next answer."""
+        self.moves.append(('carry', pre.position.z))
+        return self.carry.pop(0) if self.carry else True
+
+    def arm_halt_reason(self):
+        """Return the scripted halt."""
+        return self.halt
+
+    def _back_up(self, *args):
+        """Back up as the skill does."""
+        return PlaceSkill._back_up(self, *args)
+
+    def get_logger(self):
+        """Return a logger that drops what it is told."""
+        return SimpleNamespace(info=lambda text: None, warn=lambda text: None)
+
+
+PRE_Z, RELEASE_Z = 0.18, 0.10
+
+
+def _reach(node, world=True):
+    """Run _reach_release on `node` with a long budget; return what it returns."""
+    run = SimpleNamespace(remaining=lambda: 600.0)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    pre = Pose(position=Point(z=PRE_Z), orientation=Quaternion(w=1.0))
+    pose = Pose(position=Point(z=RELEASE_Z), orientation=Quaternion(w=1.0))
+    return PlaceSkill._reach_release(node, run, gh, 'right_graspgenx_frame',
+                                     (pre, pre if world else None),
+                                     (pose, pose if world else None), 'test')
+
+
+def test_a_straight_carry_above_then_a_straight_descent_then_drift_fixes():
+    """Carry straight to the pre-release pose, descend straight, servo on to RELEASE_LIN_TOL."""
+    node = _ArmNode()
+    assert _reach(node)
+    carry, descent, fix = node.moves
+    assert carry == ('carry', PRE_Z)
+    assert descent[:2] == ('line', RELEASE_Z)
+    assert fix == ('servo', RELEASE_Z, False, SERVO_MAX_ITER, RELEASE_LIN_TOL)
+
+
+def test_a_carry_that_stops_short_gives_the_pose_up_without_planning_or_descending():
+    """A straight carry that stops short returns False: no planned move, no descent."""
+    node = _ArmNode(carry=[False])
+    assert not _reach(node)
+    assert [m[0] for m in node.moves] == ['carry']
+
+
+def test_a_failed_descent_backs_up_to_the_pre_release_pose():
+    """A descent that stops short climbs back to the pre-release pose, uncancelable."""
+    node = _ArmNode(lines=[False])
+    assert not _reach(node)
+    assert node.moves[-1] == ('line', PRE_Z, False)
+
+
+def test_a_halted_arm_does_not_back_up():
+    """With the arms halted after a failed descent, nothing more is sent."""
+    node = _ArmNode(lines=[False], halt='heartbeat lost')
+    assert not _reach(node)
+    assert [m[0] for m in node.moves] == ['carry', 'line']
+
+
+def test_without_a_world_anchor_there_are_no_drift_fixes():
+    """No world pose: the carry and the descent, nothing to servo on."""
+    node = _ArmNode()
+    assert _reach(node, world=False)
+    assert [m[0] for m in node.moves] == ['carry', 'line']
+
+
+def test_the_reach_check_follows_the_take_off_transit_and_descent():
+    """carry_waypoints rises above the hand, ends the transit at pre and the descent at release."""
+    cur = Pose(position=Point(x=0.2, y=-0.3, z=0.0), orientation=Quaternion(w=1.0))
+    pre = Pose(position=Point(x=0.45, y=-0.15, z=PRE_Z), orientation=Quaternion(w=1.0))
+    rel = Pose(position=Point(x=0.45, y=-0.15, z=RELEASE_Z), orientation=Quaternion(w=1.0))
+    wps = carry_waypoints(cur, pre, rel)
+    labels = [label for _, label, _, _ in wps]
+    assert labels[0] == 'take-off' and 'pre-release pose' in labels
+    assert labels[-1] == 'release pose' and wps[-1][2] == (RELEASE_LIN_TOL, SERVO_ANG_TOL)
+    # every transit step must be reached, so a wrist pinned on the way fails the check
+    assert all(tol is not None for _, label, tol, _ in wps if label.startswith('transit'))
+    top = max(p.position.z for p, _, _, _ in wps)
+    assert top == pytest.approx(PRE_Z + APPROACH_CLEARANCE_M)
+    i = labels.index('pre-release pose')
+    assert all(p.position.z <= PRE_Z + 1e-9 for p, _, _, _ in wps[i:])
+    assert pose_xyz(wps[i][0]) == pytest.approx(pose_xyz(pre))
+
+
+def test_set_down_puts_the_objects_bottom_a_gap_above_the_top_face():
+    """Height 0 with the object's bottom: set-down poses first, the bottom SET_DOWN_GAP_M up."""
+    bottom = np.array([0.0, 0.01, 0.16])
+    cands = release_candidates(TOP, 0.0, HAND_QUAT, GRASP_QUAT, (0.0, 0.0, 0.1146), bottom)
+    n = len(SET_DOWN_YAWS_DEG)
+    assert [kind for kind, _, _ in cands] == [GRASP] * n + [GRASP, PINCH]
+    assert SET_DOWN_YAWS_DEG[0] == 0.0
+    np.testing.assert_allclose(pose_quat(cands[0][1]), GRASP_QUAT, atol=1e-9)
+    for (_, pose, label), yaw in zip(cands[:n], SET_DOWN_YAWS_DEG):
+        assert label.startswith('set down')
+        placed = (pose_to_matrix(pose) @ np.append(bottom, 1.0))[:3]
+        np.testing.assert_allclose(placed, np.array(TOP) + [0.0, 0.0, SET_DOWN_GAP_M], atol=1e-9)
+        # turned `yaw` about the vertical only: the axes keep their height components
+        R0, R = pose_to_matrix(cands[0][1])[:3, :3], pose_to_matrix(pose)[:3, :3]
+        np.testing.assert_allclose(R[2], R0[2], atol=1e-9)
+        x0, x = R0[:2, 0], R[:2, 0]
+        assert np.degrees(np.arctan2(x0[0] * x[1] - x0[1] * x[0], x0 @ x)) == \
+            pytest.approx(yaw, abs=1e-6)
+    # the others release the contact point at the fallback height
+    np.testing.assert_allclose(pose_xyz(cands[n + 1][1]),
+                               np.array(TOP) + [0.0, 0.0, SET_DOWN_FALLBACK_M], atol=1e-9)
+
+
+def test_set_down_without_the_bottom_releases_at_the_fallback_height_once():
+    """Height 0 without the object's bottom: one round at SET_DOWN_FALLBACK_M, as grasped first."""
+    cands = release_candidates(TOP, 0.0, HAND_QUAT, GRASP_QUAT, (0.0, 0.0, 0.1146), None)
+    assert [label.split(',')[0] for _, _, label in cands] == [
+        'as grasped', 'top-down', 'hand orientation kept']
+    assert all(f'{SET_DOWN_FALLBACK_M * 100:.0f}cm above' in label for _, _, label in cands)
+
+
+@pytest.mark.parametrize('top, arm, words', [
+    ((0.80, -0.2, 0.0), 'right', 'too far ahead'),
+    ((0.10, -0.2, 0.0), 'right', 'too close'),
+    ((0.40, 0.30, 0.0), 'right', 'across the body'),
+    ((0.40, -0.30, 0.0), 'left', 'across the body'),
+    ((0.40, -0.20, 0.0), 'right', 'not known'),
+])
+def test_the_reach_hint_says_where_the_target_is_and_which_way(top, arm, words):
+    """The hint gives the target's pelvis position and the likely direction out of reach."""
+    hint = reach_hint(top, arm)
+    assert f'({top[0]:.2f}, {top[1]:.2f}, {top[2]:.2f})' in hint and words in hint
+
+
+class _RetreatNode(_ArmNode):
+    """Stand in for the retreat: a Magpie whose state reads `width`, a hand pose, a posture."""
+
+    def __init__(self, width=106.0, posture=True, hand='magpie', upside_down=False, **kwargs):
+        """
+        Script the gripper, the posture move and the world frame.
+
+        `width`: the gripper's aperture after the open (mm) or None; `posture`:
+        prep reached; `upside_down`: the world frame is the pelvis turned 180
+        deg about x (FAST-LIO's camera_init on the H1-2), else the pelvis.
+        """
+        super().__init__(**kwargs)
+        self.upside_down = upside_down
+        self.robot = SimpleNamespace(hand=hand, prep_posture={})
+        self.world_frame = 'camera_init'
+        self.width, self.posture = width, posture
+
+    def gripper_aperture_since(self, arm, since, wait_sec):
+        """Return the scripted aperture."""
+        return self.width
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand at the release height."""
+        return Pose(position=Point(z=RELEASE_Z), orientation=Quaternion(w=1.0))
+
+    def _transform_pose(self, pose, source, target):
+        """Map between the pelvis and the world frame (a half turn about x is its own inverse)."""
+        if not self.upside_down or source == target:
+            return pose
+        return Pose(position=Point(x=pose.position.x, y=-pose.position.y,
+                                   z=-pose.position.z), orientation=pose.orientation)
+
+    def _above(self, *args):
+        """Raise as the skill does."""
+        return PlaceSkill._above(self, *args)
+
+    def goto_posture(self, name, posture, outer_gh=None):
+        """Record the posture move; return the scripted answer."""
+        self.moves.append(('posture', name))
+        return self.posture
+
+
+def _retreat(node, opened_at=1.0):
+    """Run _retreat on `node`; return its reason."""
+    return PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False), 'right',
+                               'right_graspgenx_frame', opened_at)
+
+
+def test_the_retreat_climbs_straight_up_then_goes_to_prep():
+    """An open gripper: a RETREAT_HEIGHT_M climb, then the planned move to prep."""
+    node = _RetreatNode()
+    assert _retreat(node) is None
+    climb, prep = node.moves
+    assert climb[0] == 'line'
+    assert climb[1] == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+    assert prep == ('posture', 'prep')
+
+
+@pytest.mark.parametrize('width', [None, 50.0])
+def test_a_gripper_that_does_not_read_open_is_not_climbed(width):
+    """A Magpie still around the object stays put: the climb would lift the object off."""
+    node = _RetreatNode(width=width)
+    assert 'did not read open' in _retreat(node)
+    assert node.moves == []
+
+
+def test_a_dex3_climbs_without_an_aperture():
+    """A Dex3-1 has no aperture to wait for."""
+    node = _RetreatNode(width=None, hand='dex3')
+    assert _retreat(node) is None
+
+
+def test_a_failed_climb_or_prep_is_reported():
+    """The climb stopping short skips prep; a failed prep is named."""
+    node = _RetreatNode(lines=[False])
+    assert 'stopped short' in _retreat(node)
+    assert [m[0] for m in node.moves] == ['line']
+    assert 'prep' in _retreat(_RetreatNode(posture=False))
+
+
+def test_a_halted_arm_does_not_retreat():
+    """With the arms halted nothing moves."""
+    node = _RetreatNode(halt='heartbeat lost')
+    assert 'halted' in _retreat(node)
+    assert node.moves == []
+
+
+def _cube_seen_from_the_camera(centre, edge=0.05, step=0.002, seen_front=0.6):
+    """Return a cube's top face and the top `seen_front` of its camera-facing (-x) side."""
+    h = edge / 2
+    span = np.arange(-h, h + 1e-9, step)
+    gx, gy = np.meshgrid(span, span)
+    top = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, h)], axis=1)
+    gy, gz = np.meshgrid(span, np.arange(h - seen_front * edge, h, step))
+    front = np.stack([np.full(gy.size, -h), gy.ravel(), gz.ravel()], axis=1)
+    return np.concatenate([top, front]) + centre
+
+
+def test_the_top_face_centre_is_not_pulled_toward_the_camera():
+    """The band's mean leans toward the camera by millimetres; the extent midpoint does not."""
+    centre = np.array([0.45, -0.15, -0.075])
+    cloud = _cube_seen_from_the_camera(centre)
+    biased = _top_face_point(cloud)
+    assert centre[0] - biased[0] > 0.003
+    fixed = top_face_centre(cloud)
+    np.testing.assert_allclose(fixed[:2], centre[:2], atol=0.001)
+    assert fixed[2] == biased[2]
+
+
+def test_the_climbs_world_target_is_up_in_an_upside_down_world():
+    """With the world frame's +Z down, the climb's world target is still above the hand."""
+    node = _RetreatNode(upside_down=True)
+    assert _retreat(node) is None
+    target_w = node.lines_w[0]
+    assert target_w.position.z == pytest.approx(-(RELEASE_Z + RETREAT_HEIGHT_M))
+    back = node._transform_pose(target_w, 'camera_init', 'pelvis')
+    assert back.position.z == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+
+
+def test_the_pre_release_pose_is_above_in_an_upside_down_world():
+    """_above raises along the pelvis's +Z, then anchors, whatever way the world's +Z points."""
+    node = _RetreatNode(upside_down=True)
+    pose = Pose(position=Point(x=0.4, y=-0.2, z=RELEASE_Z), orientation=Quaternion(w=1.0))
+    pre_p, pre_w = node._above(pose, PRE_RELEASE_CLEARANCE_M, True)
+    assert pre_p.position.z == pytest.approx(RELEASE_Z + PRE_RELEASE_CLEARANCE_M)
+    assert pre_w.position.z == pytest.approx(-(RELEASE_Z + PRE_RELEASE_CLEARANCE_M))
+    assert node._above(pose, PRE_RELEASE_CLEARANCE_M, False)[1] is None
+
+
+@pytest.mark.parametrize('box, cut', [
+    ([178, 253, 204, 256], True),     # the orange block's sliver on the bottom row
+    ([163, 120, 200, 150], False),
+    ([230, 100, 255, 140], True),
+    ([0, 100, 30, 140], True),
+    ([100, 0, 130, 40], True),
+])
+def test_a_box_at_the_image_edge_is_cut(box, cut):
+    """A box within EDGE_MARGIN_PX of a 256x256 image's edge counts as cut."""
+    assert box_at_edge(box, 256, 256) is cut
+
+
+def test_the_verification_runs_between_the_climb_and_prep():
+    """The retreat climbs, calls the look, then goes to prep, whatever the look found."""
+    node = _RetreatNode()
+    assert PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False), 'right',
+                               'right_graspgenx_frame', 1.0,
+                               after_climb=lambda: node.moves.append(('look',))) is None
+    assert [m[0] for m in node.moves] == ['line', 'look', 'posture']
+
+
+def test_a_climb_that_stops_short_does_not_look():
+    """No climb, no look: the hand may be low over the tower."""
+    node = _RetreatNode(lines=[False])
+    PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                        SimpleNamespace(is_cancel_requested=False), 'right',
+                        'right_graspgenx_frame', 1.0,
+                        after_climb=lambda: node.moves.append(('look',)))
+    assert [m[0] for m in node.moves] == ['line']

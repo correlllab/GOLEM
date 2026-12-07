@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
+import pytest
 
 from golem_skills.robots import robot_profile, SLAM_FRAME
 from golem_skills.skills.grasp import GraspOutcome, GraspSkill, LIFT_HEIGHT, LIFT_STEP
@@ -35,6 +36,10 @@ class _Node:
         """Record the move and say whether it reached."""
         self.moves.append((frame, pose.position.z, world_ok, do_plan))
         return len(self.moves) != self.fail_at
+
+    def _transform_pose(self, pose, source_frame, target_frame):
+        """Return `pose` unchanged: the stand-in's world frame is the pelvis frame."""
+        return pose
 
     def get_logger(self):
         """Return a logger that drops what it is told."""
@@ -85,3 +90,18 @@ def test_no_pinch_offset_a_cancel_or_the_timeout_moves_nothing():
 def test_an_outcome_starts_without_a_lift_error():
     """A GraspOutcome's lift_error is None until a lift sets it."""
     assert GraspOutcome(arm='left', pose=GRASP_POSE, frame='pelvis', score=1.0).lift_error is None
+
+
+def test_the_lift_goes_up_the_pelvis_in_an_upside_down_world_frame():
+    """With the world frame upside down (the raw MID-360's camera_init), up is world -Z."""
+    from golem_skills.skills.grasp import lift_up
+    from golem_skills.perception_utils import matrix_to_pose, pose_to_matrix
+
+    flip = np.diag([1.0, -1.0, -1.0, 1.0])
+
+    def transform_pose(pose, src, dst):
+        """Map a pelvis pose into a world frame turned 180 deg about x."""
+        return matrix_to_pose(flip @ pose_to_matrix(pose))
+
+    assert lift_up(transform_pose, 'camera_init') == pytest.approx([0.0, 0.0, -1.0])
+    assert lift_up(lambda *a: None, 'camera_init') is None

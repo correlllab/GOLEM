@@ -61,12 +61,29 @@ class RobotProfile:
     graspgen_gripper: Optional[str]
     # the hand the grasp closes, one of hands.HANDS
     hand: str
-    # whether each hand carries a camera (yolo_server's hand-camera bundles),
-    # which goal.visual_servo needs
+    # whether each hand carries a camera, which goal.visual_servo needs
     hand_cameras: bool
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
+    # arm -> its hand camera's RealSense namespace, under which the driver (and
+    # the sim) publish color/image_raw/compressed,
+    # aligned_depth_to_color/image_raw/compressedDepth and color/camera_info;
+    # empty without hand cameras
+    hand_camera_ns: dict = field(default_factory=dict)
+    # arm -> pinch-frame pose (as prep_posture) pointing the hand straight down, whose
+    # orientation place's verification look keeps; its keys are the arms whose hand
+    # camera looks (skills/hand_look.py); empty without hand cameras
+    look_postures: dict = field(default_factory=dict)
+    # the aimed look's rungs, tried in order (look_aim.aimed_poses): (pitch deg below
+    # horizontal, yaw deg toward the midline, depth m from the camera to the point)
+    look_aim_ladder: tuple = ()
+    # the sweep's designs (look_aim.sweep_design): (support z m pelvis frame, aim xs m,
+    # aim y m out to the arm's side, pitch deg, yaw deg toward the midline, depth m)
+    look_sweep_designs: tuple = ()
+    # m, pelvis frame: the support heights the sweep tries in turn when no memory
+    # entry and no scene tells the support's height
+    look_support_z: tuple = ()
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -78,6 +95,24 @@ H12_PREP = {
     'left': (0.2498, 0.2810, 0.1802, 0.1638, 0.0037, -0.0282, 0.9861),
     'right': (0.2498, -0.2810, 0.1802, -0.1638, 0.0037, 0.0282, 0.9861),
 }
+
+# The H1-2's hand-camera looks (look_aim.py), designed offline on golem_upper_ik's IK
+# model from 'prep' (reach_model.ReachModel) and the RoboCasa hand camera's model
+# (the 5 cm Blocks cubes in two rows 0.10 m apart, columns at 0 and +/-0.20 m, the
+# robot 0.17-0.27 m from a 0.75 m table's edge and 0.28-0.40 m from a 0.85 m one's,
+# up to 0.06 m sideways and 10 deg of yaw off). Unmeasured on the real H1-2.
+# Aimed: every block at every one of those stances (702) is framed whole by a rung
+# whose pose the IK reaches from 'prep' with the arm's joints 0.05 rad or more inside
+# their limits; the rungs go by how many they serve at 0.85 m.
+H12_LOOK_AIM_LADDER = ((45, 45, 0.32), (30, 30, 0.36), (75, 20, 0.26), (60, 45, 0.26),
+                       (60, 45, 0.32), (45, 20, 0.26))
+# Sweep: three steps, both hands at once, pitched and turned toward the midline to see
+# both rows past the fingers; at 0.85 m (support 0.13 m below the pelvis) it frames
+# 373 of the 378 block-stances above whole (look_aim.cube_box), at 0.75 m (0.23 m
+# below) 319 of 324, the misses at the band's edges; every pose reached from 'prep'
+# 0.10 rad or more inside the joint limits.
+H12_LOOK_SWEEP = ((-0.232, (0.26, 0.38, 0.50), 0.15, 45.0, 30.0, 0.48),
+                  (-0.132, (0.38, 0.50, 0.62), 0.20, 35.0, 30.0, 0.48))
 
 H12 = RobotProfile(
     name='h12',
@@ -98,6 +133,17 @@ H12 = RobotProfile(
     graspgen_gripper='magpie',
     hand='magpie',
     hand_cameras=True,
+    hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},
+    # The hand straight down, 0.22 m ahead of the pelvis and 0.10 m above it, over its
+    # own column: the orientation place's verification look keeps (place.verify_pose);
+    # its keys are the arms that look. Reached in the RoboCasa Blocks sim.
+    look_postures={
+        'left': (0.2200, 0.2000, 0.1000, -0.0020, 0.7072, -0.0030, 0.7070),
+        'right': (0.2200, -0.2000, 0.1000, 0.0020, 0.7072, 0.0030, 0.7070)},
+    look_aim_ladder=H12_LOOK_AIM_LADDER,
+    look_sweep_designs=H12_LOOK_SWEEP,
+    # the Blocks tables' tops, 0.85 m and 0.75 m, under the standing pelvis (0.98 m)
+    look_support_z=(-0.132, -0.232),
 )
 
 # m from a grasp frame's origin to its finger contact point along its +Z: the

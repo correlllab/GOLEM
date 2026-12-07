@@ -412,7 +412,7 @@ def stance_action(stance, band, done=None, edge_only=False):
     kind: "ok" (inside every tolerance: no step), "back_to_turn", "yaw", "edge", "y", or
     "stop" (nothing more this phase may try). Fewest corrections in the cheapest order
     (side-steps and back moves cost the legs' margin most, turns less, forward least):
-      1. one yaw squaring, when the yaw is beyond its tolerance; from nearer the edge than
+      1. one yaw squaring, when the yaw is beyond MARGINAL_YAW; from nearer the edge than
          TURN_MIN_EDGE it first backs straight off to TURN_EDGE ("back_to_turn"): a turn
          there swings the table's corner into the pelvis;
       2. one move forward or back to the band's aim point (its "aim", else its middle), and
@@ -434,7 +434,10 @@ def stance_action(stance, band, done=None, edge_only=False):
         err = {**err, "yaw": 0.0, "y": 0.0}
         if not err["edge_distance"]:
             return "ok", (0.0, 0.0, 0.0)
-    if err["yaw"] and not done.get("yaw"):
+    # Yaw is squared only beyond MARGINAL_YAW: the step skill's small turns near the table make
+    # it worse (−7° became −16°); between yaw_tol and MARGINAL_YAW the stance runs flagged.
+    exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
+    if not edge_only and abs(exact_yaw) > MARGINAL_YAW and not done.get("yaw"):
         if e < TURN_MIN_EDGE and not done.get("back"):
             back = e - TURN_EDGE  # world +x: negative, away from the table
             return "back_to_turn", (c * back, -s * back, 0.0)
@@ -590,7 +593,8 @@ class Harness:
         self.grasp_timeout = grasp_timeout  # s of robot time: a grasp retried after a reach step takes long
         self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
         self.arm_side = True  # --arm-side-stance: side-step so the target is on the working arm's side
-        self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
+        self.runs_started = 0
+        self.base_wandered = False  # runs this bringup has started (the first starts from the spawn)
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
         self.task = task  # the sim's --task, for the records
         self.visual_servo = visual_servo  # True: every grasp goal asks for the hand-camera servo
@@ -1025,13 +1029,14 @@ class Harness:
             s["kind"] = kind
             s["stance_after"] = stance_of(self.latest()[1])
             rec["steps"].append(s)
+            self.check_wandered(math.hypot(dx, dy), s["pelvis_disp"], s["stance_after"], band, kind)
             print(f"[stack_harness] stance {kind} ({dx:+.3f}, {dy:+.3f}, {dyaw:+.3f}): {s.get('outcome')} "
                   f"{s['message']!r} -> edge {s['stance_after']['edge_distance']:.3f} y "
                   f"{s['stance_after']['y']:+.3f} yaw {s['stance_after']['yaw']:+.3f}", flush=True)
             return s
 
         done = {"yaw": False, "back": False, "edge": 0, "y": 0, "y_blocked": False}
-        while len(rec["steps"]) < max_steps:
+        while len(rec["steps"]) < max_steps and not self.base_wandered:
             kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only)
             if kind in ("ok", "stop"):
                 break
@@ -1074,7 +1079,18 @@ class Harness:
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
-    def arm_side_stance(self, step, state, rec, k):
+    def check_wandered(self, request, moved, stance, band, kind=""):
+        """Mark the base as wandered (no more base moves this run) after a move that went more than twice
+        its request (m), or that left the stance outside the band with the yaw beyond MARGINAL_YAW."""
+        yaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
+        out = stance_error(stance, band)["edge_distance"] or abs(band["y"] - stance["y"]) > band["y_tol"]
+        if (request > 0 and moved > 2 * request) or (out and yaw > MARGINAL_YAW):
+            if not self.base_wandered:
+                print(f"[stack_harness] base_wandered after a {kind} move: requested {request:.3f} m, moved "
+                      f"{moved:.3f} m, yaw {yaw:.3f} rad; no further base move this run", flush=True)
+            self.base_wandered = True
+
+    def arm_side_stance(self, step, state, rec, k, band):
         """Before a grasp or place, side-step so the target stands on the working arm's side, and
         bring a far-row target's edge distance to FAR_ROW_EDGE; record each move as an arm_side_step.
 
@@ -1090,34 +1106,48 @@ class Harness:
         local = (P.invert(pelvis) @ cubes[body])[:3, 3]
         arm = step.get("arm") or (state.get("arm") if step["skill"] == "place" else None) \
             or ("left" if local[1] > 0 else "right")
-        legs_marginal = any(STANCE_MARGINAL_MSG in (x.get("message") or "") or x.get("outcome") == "UNSTEADY"
-                            for x in rec["steps"] + [y for st in rec["stances"] + rec["restances"] for y in st["steps"]])
-        dy = arm_side_shift(local[1], arm)
-        if dy is not None and not rec.get("side_step_blocked") and not legs_marginal:
-            p0 = pelvis[:2, 3].copy()
+        # Only the skill's own report of marginal legs stops it (an earlier side-step's outcome does not).
+        legs_marginal = any(STANCE_MARGINAL_MSG in (x.get("message") or "")
+                            for x in rec["steps"] + [y for st in rec["stances"] + rec["restances"] for y in st["steps"]]
+                            + rec.get("arm_side_steps", []))
+        # A place whose target is on the far side of the centre line for the holding hand may take two
+        # steps (up to 2 x ARM_SIDE_MAX_STEP), to undo an earlier move the other way.
+        side = 1.0 if arm == "left" else -1.0
+        tries = 2 if step["skill"] == "place" and side * local[1] < 0 else 1
+        for _ in range(tries):
+            if legs_marginal or self.base_wandered:
+                break
+            local = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
+            dy = arm_side_shift(local[1], arm)
+            if dy is None:
+                break
+            p0 = self.latest()[1][:2, 3].copy()
             r = self.run_step({"skill": "step", "dx": 0.0, "dy": dy, "dyaw": 0.0}, {"held": None, "placed": []},
                               (None, None))
             after = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
+            moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))
             rec.setdefault("arm_side_steps", []).append({
                 "at_step": k, "skill": step["skill"], "arm": arm, "kind": "side", "request": dy,
                 "target_y_before": float(local[1]), "target_y_after": float(after[1]), "outcome": r.get("outcome"),
-                "moved_gt": float(np.linalg.norm(self.latest()[1][:2, 3] - p0))})
-            rec["side_step_blocked"] = r.get("outcome") in ("STALLED", "UNSTEADY")
+                "message": r.get("message"), "moved_gt": moved})
             print(f"[stack_harness] arm-side step {dy:+.3f} m for the {arm} arm: target y {local[1]:+.3f} -> "
-                  f"{after[1]:+.3f} ({r.get('outcome')})", flush=True)
+                  f"{after[1]:+.3f} ({r.get('outcome')}, moved {moved:.3f} m)", flush=True)
+            self.check_wandered(abs(dy), moved, stance_of(self.latest()[1]), band, "arm-side")
+            legs_marginal = STANCE_MARGINAL_MSG in (r.get("message") or "")
         st = stance_of(self.latest()[1])
-        if cubes[body][0, 3] > TABLE_NEAR_X + FAR_ROW_X:
+        if cubes[body][0, 3] > TABLE_NEAR_X + FAR_ROW_X and not self.base_wandered:
             dX = far_row_move(st["edge_distance"])
             if dX is not None:
                 p0 = self.latest()[1][:2, 3].copy()
                 c, s_ = math.cos(st["yaw"]), math.sin(st["yaw"])
                 r = self.run_step({"skill": "step", "dx": c * dX, "dy": -s_ * dX, "dyaw": 0.0},
                                   {"held": None, "placed": []}, (None, None))
+                moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))
                 rec.setdefault("arm_side_steps", []).append({
                     "at_step": k, "skill": step["skill"], "kind": "far_row", "request": dX,
                     "edge_before": st["edge_distance"], "edge_after": stance_of(self.latest()[1])["edge_distance"],
-                    "outcome": r.get("outcome"),
-                    "moved_gt": float(np.linalg.norm(self.latest()[1][:2, 3] - p0))})
+                    "outcome": r.get("outcome"), "message": r.get("message"), "moved_gt": moved})
+                self.check_wandered(abs(dX), moved, stance_of(self.latest()[1]), band, "far-row")
 
     def still_holding(self, state):
         """Return whether the block `state` says is held is above the table by ground truth."""
@@ -1241,6 +1271,7 @@ class Harness:
         rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False,
                "stances": []}
         self.runs_started += 1
+        self.base_wandered = False  # set by a base move that went astray: no further base move this run
         rec["reset"] = {}
         why = self.reset(rec["reset"], place_robot=use_stance)
         if why is not None:
@@ -1269,7 +1300,7 @@ class Harness:
                     if arm:
                         step = {**step, "arm": arm, "arm_rule": f"{target} stands in the {arm} column"}
             if use_stance and self.arm_side and step["skill"] in ("grasp", "place"):
-                self.arm_side_stance(step, state, rec, k)
+                self.arm_side_stance(step, state, rec, k, band)
             if step["skill"] in ("grasp", "place"):
                 # What the skill will cope with: the stance before it, and whether it drifted.
                 now = stance_of(self.latest()[1])
@@ -1277,7 +1308,8 @@ class Harness:
                                                             "drift": stance_drift(now, band)})
                 if rec["skill_stances"][-1]["drift"]:
                     rec["stance_drift"] = rec.get("stance_drift", 0) + 1
-            if use_stance and want is None and needs_restance(stance_of(self.latest()[1]), band, step["skill"]):
+            if (use_stance and want is None and not self.base_wandered
+                    and needs_restance(stance_of(self.latest()[1]), band, step["skill"])):
                 # Only the edge distance is restored before a grasp or place, by one move (two when
                 # the first ends outside the band); no turn or side-step (a turn's back-off strands
                 # the robot where the step skill will not approach); the skill may still refuse
@@ -1345,6 +1377,7 @@ class Harness:
         kinds = [x.get("kind") for st in rec["stances"] + rec["restances"] for x in st["steps"]]
         kinds += [x["kind"] for x in rec["reset"].get("reset_steps", [])]
         rec["arm_side_moves"] = len(rec.get("arm_side_steps", []))
+        rec["base_wandered"] = self.base_wandered
         rec["corrections"] = {"side_steps": kinds.count("y"), "turns": kinds.count("yaw"),
                               "back": kinds.count("back") + kinds.count("back_to_turn") + kinds.count("backoff"),
                               "edge": kinds.count("edge"), "steps": len(kinds)}

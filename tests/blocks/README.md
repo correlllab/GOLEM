@@ -107,7 +107,8 @@ ground truth, as test scaffolding standing in for a caller's own measurement; th
 never see it, and `/skill/step` itself only sees its odometry and map.
 
 A stance inside all three tolerances gets no step. Otherwise the fewest corrections, in
-the cheapest order for the legs' margin: one yaw squaring (backing straight off to 0.40 m
+the cheapest order for the legs' margin: one yaw squaring, only for a yaw beyond 0.17 rad
+(the step skill's small turns near the table make a small yaw worse) (backing straight off to 0.40 m
 first when nearer than 0.30 m: a turn there swings the table's corner into the pelvis);
 one move forward or back to the aim point, and one more if that ended outside the band (a move shorter than the step skill makes,
 its `step_lin_tol` 4 cm plus 1 cm, aims at the band's far side instead); then a side-step
@@ -171,9 +172,12 @@ With `--arm-side-stance on` (the default; recorded in each run), before every gr
 place the harness, as the caller, takes the target's lateral position in the pelvis frame
 (the block to grasp; for a place, the target block) and the working arm (the grasp's, else
 the block's side; for a place, the holding hand). A target less than 0.10 m to that arm's
-side gets one side-step (at most 0.15 m) that puts it 0.14 m to that side; never after a
-side-step in the run that STALLED or was UNSTEADY, nor once the legs' stance was reported
-marginal. A far-row target is then approached to at most 0.30 m from the edge with one
+side gets one side-step (at most 0.15 m) that puts it 0.14 m to that side; a place whose
+target is on the far side of the centre line for the holding hand may take two (up to
+0.30 m, undoing an earlier move the other way). None once a skill or step reported the
+legs' stance marginal. Any base move (restance or arm-side) that went more than twice its
+request, or left the stance outside the band with the yaw beyond 0.17 rad, marks the run
+`base_wandered`: no further base move is sent in it (the skills are still called). A far-row target is then approached to at most 0.30 m from the edge with one
 forward move. Each move is an `arm_side_step` in the run record (target y or edge distance
 before and after, the step's outcome and true displacement), counted per run.
 

@@ -44,10 +44,10 @@ VISIBLE_U = (0.50, 0.86)
 VISIBLE_V = (0.0, 1.0)
 # px a cube's box must keep from VISIBLE_U's and VISIBLE_V's edges (place.EDGE_MARGIN_PX)
 BOX_MARGIN_PX = 2
-# m: the depths along the optical axis a look keeps a point at: nearer, the hand's
-# own fingers are within hand_look.LOOK_MIN_DEPTH_M of a cube's near side; further,
-# a 5 cm cube shrinks below a few hundred mask pixels
-LOOK_DEPTH_M = (0.26, 0.48)
+# m: the depths along the optical axis a look keeps a point at: nearer, a cube's near
+# side comes within hand_look.LOOK_MIN_DEPTH_M (the fingers' reach) of the camera;
+# further, a 5 cm cube shrinks below a few hundred mask pixels
+LOOK_DEPTH_M = (0.20, 0.48)
 # px of a cube's projection (its outline's area) below which a look is not counted on:
 # a few hundred mask pixels lift into a cloud whose top face and footprint hold
 MIN_BOX_AREA_PX = 300
@@ -243,41 +243,47 @@ def sweep_design(designs, support_z):
     return designs[-1][1:]
 
 
-def sweep_targets(designs, support_z, half, arms):
+def sweep_targets(designs, support_z, half, arms, near_steps=()):
     """
-    Return the sweep's steps for a support at `support_z`: [{arm: (point, R at roll 0, depth)}].
+    Return the sweep's steps at `support_z`: [{arm: (point, (pitch, yaw), depth, roll)}].
 
     `designs`: as sweep_design; `half`: m, the half side of the cube the poses aim at
-    the centre of, resting on the support; `arms`: the looking arms. Steps nearest
-    first; each aims every arm at its own side of the midline, `y out` from it, at one
-    of the design's xs, turned toward the midline; the point is pelvis frame, m.
+    the centre of, resting on the support; `arms`: the looking arms; `near_steps`:
+    (aim x m, aim y m out to the arm's side (negative: across the midline), pitch deg,
+    inward yaw deg, depth m, roll deg) steps for the table's near edge, which go
+    first, then the design's steps (roll 0), nearest first. A step across the midline
+    goes only when one arm looks: with both, the hands would cross. The point is
+    pelvis frame, m; angles rad; a roll is the left arm's, mirrored (negated) for the
+    right.
     """
     xs, y_out, pitch, yaw_in, depth = sweep_design(designs, support_z)
+    specs = [tuple(n) for n in near_steps if len(arms) == 1 or n[1] >= 0.0]
+    specs += [(x, y_out, pitch, yaw_in, depth, 0.0) for x in xs]
     steps = []
-    for x in xs:
+    for x, yo, p, yi, d, roll in specs:
         step = {}
         for arm in arms:
             side = 1.0 if arm == 'left' else -1.0
-            step[arm] = ((x, side * y_out, support_z + half),
-                         (math.radians(pitch), inward_yaw(arm, math.radians(yaw_in))), depth)
+            step[arm] = ((x, side * yo, support_z + half),
+                         (math.radians(p), inward_yaw(arm, math.radians(yi))), d,
+                         side * math.radians(roll))
         steps.append(step)
     return steps
 
 
-def sweep_steps(designs, support_z, half, cams, roll=0.0):
+def sweep_steps(designs, support_z, half, cams, near_steps=()):
     """
     Return the sweep's steps for a support at `support_z`: [{arm: pose}], nearest first.
 
     As sweep_targets, each solved (aim_pose) for `cams` (arm -> (T_pinch_cam, k,
-    size)) at `roll` deg about the optical axis; the design's coverage is for roll 0.
+    size)) at its step's roll.
     """
     out = []
-    for step in sweep_targets(designs, support_z, half, list(cams)):
+    for step in sweep_targets(designs, support_z, half, list(cams), near_steps):
         solved = {}
-        for arm, (point, (pitch, yaw), depth) in step.items():
+        for arm, (point, (pitch, yaw), depth, roll) in step.items():
             T, k, size = cams[arm]
-            solved[arm] = aim_pose(point, look_rotation(pitch, yaw, math.radians(roll)),
-                                   depth, T, k, size)
+            solved[arm] = aim_pose(point, look_rotation(pitch, yaw, roll), depth, T, k, size)
         out.append(solved)
     return out
 

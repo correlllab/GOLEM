@@ -238,15 +238,20 @@ def test_both_arms_look_in_one_move_and_the_seeing_camera_wins():
 
 
 def test_the_sweep_goes_from_near_to_far_and_stops_at_the_first_sighting():
-    """Steps go further ahead each time; the sweep ends at the step that finds the object."""
+    """The near steps go first, then the design's further ahead; it ends at the finding step."""
     node = _Node({'left': True, 'right': False})
     node.scene = _table(-0.13)
     node.sees_from = 2
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert why is None and sight.arm == 'left' and len(node.moves) == 2
-    xs = [m[1]['left'][0] for m in node.moves]
-    assert xs[0] < xs[1]
     assert node.moves[0][1]['right'][:3] == (0.0, -0.2, 0.0)  # kept where it is
+    node = _Node({'left': False, 'right': False})
+    node.scene = _table(-0.13)
+    node.hand_look('red block', ['left'], RUN, GH)
+    names = [m[0] for m in node.moves]
+    assert names[0] == 'look sweep 1/7' and len(names) == 7
+    xs = [m[1]['left'][0] for m in node.moves[4:]]
+    assert xs == sorted(xs)
 
 
 def test_no_camera_seeing_it_says_where_the_hands_looked():
@@ -255,8 +260,11 @@ def test_no_camera_seeing_it_says_where_the_hands_looked():
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None and 'no box' in why and 'assumed' in why
     # no memory and no scene: every assumed support's steps, within the sweep's time
-    assert len(node.moves) == min(3 * len(H12.look_support_z), int(LOOK_SWEEP_MAX_SEC // 6) + 1)
-    assert 'sweep step 3/3' in why
+    # one arm: the four near steps and the design's three per support height
+    steps = 4 + 3
+    assert len(node.moves) == min(steps * len(H12.look_support_z),
+                                  int(LOOK_SWEEP_MAX_SEC // 6) + 1)
+    assert f'sweep step {steps}/{steps}' in why
     assert node.moves[0][1]['right'][:3] == (0.0, -0.2, 0.0)  # kept where it is
 
 
@@ -274,7 +282,7 @@ def test_the_sweep_takes_the_support_from_the_memory_then_the_scene():
     (z, source), = node.support_heights()
     assert z == pytest.approx(-0.132, abs=0.005) and 'scene' in source
     node.hand_look('red block', ['left'], RUN, GH)
-    assert len(node.moves) == 3
+    assert len(node.moves) == 4 + 3  # one arm: the four near steps, the design's three
 
 
 def _table(z, n=4000):
@@ -518,13 +526,13 @@ def test_a_far_look_is_planned_and_refused_while_a_hand_holds():
     assert sight is None and not node.moves and 'a hand holds' in why
 
 
-def test_a_look_that_would_dip_to_the_support_is_not_near():
-    """A look whose pinch point ends under the clearance above the support is planned."""
+def test_a_look_that_would_dip_to_the_support_is_dropped():
+    """A look whose pinch point ends under the clearance above the support is not tried."""
     node = _aim_node(lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.2,
                                                      travel_joint='y'))
     near, far = node.rank_looks([('left', (0.3, 0.2, -0.1, 0.0, 0.7071068, 0.0, 0.7071068),
                                   'low')], support_z=-0.13)
-    assert not near and len(far) == 1
+    assert not near and not far
 
 
 def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
@@ -562,3 +570,52 @@ def test_the_sweep_keeps_the_design_roll_while_it_is_near():
     from golem_skills.perception_utils import quat_to_rot
     R = quat_to_rot(*node.moves[0][1]['left'][3:])
     assert abs(R[2, 1]) < 1e-6 and not node.plans[0]
+
+
+def test_a_holding_hand_looks_last_and_never_opens():
+    """When the free hand finds nothing, the hand that holds looks, its gripper closed."""
+    node = _Node({'left': False, 'right': True})
+    node.scene = _table(-0.13)
+    node.reach = lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.4, travel_joint='y')
+    node.object_memory.hold('purple block', 'right', 0.0)
+    found, why = node.find_target('blue block', RUN, GH, ['left'],
+                                  lambda: (None, None, 'no mask'))
+    assert why is None and found.camera == 'right_hand'
+    assert 'right' not in node.opened and 'left' in node.opened
+    looks = [m for m in node.moves if m[1]['right'] != node.moves[0][1]['right']]
+    assert looks, 'the holding hand moved to look'
+
+
+def test_a_refused_look_never_goes_and_the_assessment_reaches_a_later_near_one():
+    """Poses the reach model refuses are not sent; past the first refusals a near one is."""
+    calls = []
+
+    def reach(frame, pose):
+        """Refuse the first 20 assessments, then pass near."""
+        calls.append(1)
+        if len(calls) <= 20:
+            return ReachResult('the IK stops 80 mm short', residual=(0.08, 0.1))
+        return ReachResult(None, 0.3, 'x', travel=0.4, travel_joint='y')
+
+    node = _aim_node(reach)
+    node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert len(calls) > 20 and node.moves and not any(node.plans)
+    node = _aim_node(lambda frame, pose: ReachResult('refused', residual=(0.1, 0.1)))
+    sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert sight is None and not node.moves
+
+
+def test_with_no_near_look_the_hand_goes_back_to_prep_first():
+    """No near look from where the hand is: a near direct move to 'prep', then the looks."""
+    def reach(frame, pose):
+        """Only 'prep' and the looks after it pass near; a look from elsewhere swings far."""
+        at_prep = node.moves and node.moves[-1][0] == 'left back to prep'
+        if at_prep or (pose.position.z > 0.17):
+            return ReachResult(None, 0.3, 'x', travel=0.5, travel_joint='y')
+        return ReachResult(None, 0.3, 'x', travel=2.5, travel_joint='y')
+
+    node = _aim_node(reach)
+    node.object_memory.hold('ball', 'right', 0.0)
+    node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert node.moves[0][0] == 'left back to prep' and node.plans[0] is False
+    assert node.moves[0][1]['left'] == H12.prep_posture['left'] and len(node.moves) > 1

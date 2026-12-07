@@ -140,6 +140,7 @@ TURN_EDGE = 0.40  # m: where the robot backs off to before turning
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
 STANCE_MARGINAL_MSG = "the stance is marginal"  # a skill's failure when the legs' margin is too small
+EDGE_SEEN_BACK = 0.60  # m from the edge: where the "step back first" back-off goes, so the map sees the edge
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
 # SkillStep's outcome constants (custom_ros_messages/action/SkillStep.action)
@@ -496,6 +497,11 @@ def target_body(name):
 
 # ---------------------------------------------------------------- scoring (pure)
 
+def needs_edge_backoff(outcome, message, dx):
+    """Return whether a forward step was refused because the map has not seen the table's edge yet."""
+    return outcome == "REFUSED" and dx > 0 and STEP_BACK_FIRST in (message or "")
+
+
 def offset_vectors(T_block, T_target):
     """Return a block's centre minus a target's (m) in the world frame and in the target block's frame.
 
@@ -629,8 +635,10 @@ class Harness:
         self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
         self.side_step_max = ARM_SIDE_MAX_STEP  # m, --side-step-max
         self.arm_side = True  # --arm-side-stance: side-step so the target is on the working arm's side
-        self.runs_started = 0
-        self.base_wandered = False  # runs this bringup has started (the first starts from the spawn)
+        self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
+        self.base_wandered = False  # set by a base move that went astray, per run
+        self.edge_backoff_done = False  # the once-per-run "step back first" back-off
+        self.run_rec = {}  # the running run's record
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
         self.task = task  # the sim's --task, for the records
         self.visual_servo = visual_servo  # True: every grasp goal asks for the hand-camera servo
@@ -1208,6 +1216,8 @@ class Harness:
                 c, s_ = math.cos(st["yaw"]), math.sin(st["yaw"])
                 r = self.run_step({"skill": "step", "dx": c * dX, "dy": -s_ * dX, "dyaw": 0.0},
                                   {"held": None, "placed": []}, (None, None))
+                if needs_edge_backoff(r.get("outcome"), r.get("message"), dX):
+                    self.edge_seen_backoff(st["edge_distance"] - dX, "far-row move")
                 moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))
                 rec.setdefault("arm_side_steps", []).append({
                     "at_step": k, "skill": step["skill"], "kind": "far_row", "request": dX,
@@ -1221,6 +1231,40 @@ class Harness:
         cubes = self.latest()[2]
         return bool(held) and held in cubes and self.rest_z is not None and left_table(cubes[held][2, 3], self.rest_z)
 
+    def edge_seen_backoff(self, wanted_edge, why):
+        """Do what a "step back that far first" refusal asks, once per run; return whether the forward move ran.
+
+        One backward step to at least EDGE_SEEN_BACK from the edge (so the map sees it), then one
+        forward step to `wanted_edge` (m). Counts against no budget; recorded in the run as
+        "edge_seen_backoff". A backward step refused, failed, HALTED or UNSTEADY ends it there.
+        """
+        if self.edge_backoff_done or self.base_wandered:
+            return False
+        self.edge_backoff_done = True
+        st0 = stance_of(self.latest()[1])
+        entry = {"why": why, "edge_before": st0["edge_distance"], "wanted": wanted_edge}
+        self.run_rec.setdefault("edge_seen_backoff", []).append(entry)
+
+        def move(dX):
+            """Step dX (m, world +x toward the table) at the current yaw; return the step's record."""
+            st = stance_of(self.latest()[1])
+            c, s_ = math.cos(st["yaw"]), math.sin(st["yaw"])
+            return self.run_step({"skill": "step", "dx": c * dX, "dy": -s_ * dX, "dyaw": 0.0},
+                                 {"held": None, "placed": []}, (None, None))
+
+        back = move(min(0.0, st0["edge_distance"] - EDGE_SEEN_BACK))
+        entry.update(back_outcome=back.get("outcome"), edge_far=stance_of(self.latest()[1])["edge_distance"])
+        print(f"[stack_harness] edge_seen_backoff ({why}): back to {entry['edge_far']:.3f} m: {back.get('outcome')}",
+              flush=True)
+        if back.get("outcome") in (None, "REFUSED", "UNSTEADY", "HALTED"):
+            entry["edge_after"] = entry["edge_far"]
+            return False
+        fwd = move(stance_of(self.latest()[1])["edge_distance"] - wanted_edge)
+        entry.update(forward_outcome=fwd.get("outcome"), edge_after=stance_of(self.latest()[1])["edge_distance"])
+        print(f"[stack_harness] edge_seen_backoff: forward to {entry['edge_after']:.3f} m (wanted {wanted_edge:.3f}): "
+              f"{fwd.get('outcome')}", flush=True)
+        return True
+
     def step_and_retry(self, step, first, vec, before, state, ref):
         """Step by `vec` (the skill's reach request), then retry `step` from the state before it.
 
@@ -1232,6 +1276,9 @@ class Harness:
         stance0, p0 = stance_of(self.latest()[1]), self.latest()[1][:2, 3].copy()
         st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": 0.0}, {"held": None, "placed": []},
                            (None, None))
+        if needs_edge_backoff(st.get("outcome"), st.get("message"), vec[0]) and \
+                self.edge_seen_backoff(stance0["edge_distance"] - vec[0], f"reach step for {step['skill']}"):
+            st = {**st, "outcome": "EDGE_SEEN_BACKOFF"}  # the move was made through the back-off
         stance1 = stance_of(self.latest()[1])
         moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))  # m, ground truth
         print(f"[stack_harness] stepped ({vec[0]:+.3f}, {vec[1]:+.3f}) for reach: {st.get('outcome')}; "
@@ -1338,6 +1385,8 @@ class Harness:
                "stances": []}
         self.runs_started += 1
         self.base_wandered = False  # set by a base move that went astray: no further base move this run
+        self.edge_backoff_done = False
+        self.run_rec = rec
         rec["reset"] = {}
         why = self.reset(rec["reset"], place_robot=use_stance)
         if why is not None:

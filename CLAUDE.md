@@ -683,9 +683,11 @@ fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
 up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
-result, not a failure. The look (H1-2: hand cameras) moves the open hand, planned and pointing down as in its look posture, to
-where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
-frame (when that sees nothing, the aimed look at the expected top): seen, the object is written to the object memory as a hand-camera sighting (a
+result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
+its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
+the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
+the aimed look's poses within 0.15 m of the hand, nearest the body first (3 looks at
+most; a look 0.40 m to the side tipped the robot over): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 one object height (within 15 mm) above the target's; the look's horizontal offset is
 reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified

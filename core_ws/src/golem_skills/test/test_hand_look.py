@@ -238,15 +238,20 @@ def test_both_arms_look_in_one_move_and_the_seeing_camera_wins():
 
 
 def test_the_sweep_goes_from_near_to_far_and_stops_at_the_first_sighting():
-    """Steps go further ahead each time; the sweep ends at the step that finds the object."""
+    """The near steps go first, then the design's further ahead; it ends at the finding step."""
     node = _Node({'left': True, 'right': False})
     node.scene = _table(-0.13)
     node.sees_from = 2
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert why is None and sight.arm == 'left' and len(node.moves) == 2
-    xs = [m[1]['left'][0] for m in node.moves]
-    assert xs[0] < xs[1]
     assert node.moves[0][1]['right'][:3] == (0.0, -0.2, 0.0)  # kept where it is
+    node = _Node({'left': False, 'right': False})
+    node.scene = _table(-0.13)
+    node.hand_look('red block', ['left'], RUN, GH)
+    names = [m[0] for m in node.moves]
+    assert names[0] == 'look sweep 1/6' and len(names) == 6
+    xs = [m[1]['left'][0] for m in node.moves[3:]]
+    assert xs == sorted(xs)
 
 
 def test_no_camera_seeing_it_says_where_the_hands_looked():
@@ -255,8 +260,11 @@ def test_no_camera_seeing_it_says_where_the_hands_looked():
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None and 'no box' in why and 'assumed' in why
     # no memory and no scene: every assumed support's steps, within the sweep's time
-    assert len(node.moves) == min(3 * len(H12.look_support_z), int(LOOK_SWEEP_MAX_SEC // 6) + 1)
-    assert 'sweep step 3/3' in why
+    # one arm: the three near steps and the design's three per support height
+    steps = 3 + 3
+    assert len(node.moves) == min(steps * len(H12.look_support_z),
+                                  int(LOOK_SWEEP_MAX_SEC // 6) + 1)
+    assert f'sweep step {steps}/{steps}' in why
     assert node.moves[0][1]['right'][:3] == (0.0, -0.2, 0.0)  # kept where it is
 
 
@@ -274,7 +282,7 @@ def test_the_sweep_takes_the_support_from_the_memory_then_the_scene():
     (z, source), = node.support_heights()
     assert z == pytest.approx(-0.132, abs=0.005) and 'scene' in source
     node.hand_look('red block', ['left'], RUN, GH)
-    assert len(node.moves) == 3
+    assert len(node.moves) == 3 + 3  # one arm: the three near steps, the design's three
 
 
 def _table(z, n=4000):

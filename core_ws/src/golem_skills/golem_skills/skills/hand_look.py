@@ -408,7 +408,7 @@ class HandLook:
         far_ok = self.far_looks_allowed()
         for support_z, source in self.support_heights():
             targets = sweep_targets(self.robot.look_sweep_designs, support_z,
-                                    LOOK_HALF_SIZE_M, list(cams))
+                                    LOOK_HALF_SIZE_M, list(cams), self.robot.look_near_steps)
             for i, step in enumerate(targets, 1):
                 if gh.is_cancel_requested or run.remaining() <= 0.0:
                     return None, 'canceled or timed out during the hand-camera sweep'
@@ -416,15 +416,16 @@ class HandLook:
                     why.append(f'the sweep stopped after {LOOK_SWEEP_MAX_SEC:.0f} s')
                     return None, '; '.join(why)
                 chosen, plan = {}, False
-                for arm, (point, (pitch, yaw), depth) in step.items():
+                for arm, (point, (pitch, yaw), depth, roll) in step.items():
                     T, k, size = cams[arm]
-                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, math.radians(r)),
-                                            depth, T, k, size), ('sweep', i, r))
-                             for r in LOOK_ROLLS_DEG]
-                    # the design's footprints are for roll 0: it is assessed first and goes
+                    rolls = [roll] + [roll + math.radians(r) for r in LOOK_ROLLS_DEG if r]
+                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, r), depth, T, k,
+                                            size), ('sweep', i, round(math.degrees(r), 1)))
+                             for r in rolls]
+                    # the step's design is for its own roll: it is assessed first and goes
                     # first while near
                     near, far = self.rank_looks(cands, support_z, in_order=True)
-                    near.sort(key=lambda c: (c[2][2] != 0.0, c[3].travel))
+                    near.sort(key=lambda c: (c[2][2] != cands[0][2][2], c[3].travel))
                     pick = near[0] if near else (far[0] if far and far_ok else None)
                     if pick is None:
                         why.append(f'{arm}: no near look for sweep step {i} '

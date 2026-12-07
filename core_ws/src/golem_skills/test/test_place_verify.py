@@ -269,3 +269,53 @@ def test_a_block_seen_off_the_target_is_remembered_where_the_look_saw_it():
     node = _VerifyNode(sight=_cube_top(TARGET_TOP + [0.08, 0.0, -0.05]))
     on, _ = _verify(node, bottom=(tuple(TARGET_TOP), 'pelvis'))
     assert on is False and node.remembered == [('purple block', 'right_hand')]
+
+
+class _ReleaseNode:
+    """Stand in for the release's memory write: a hand pose and the memory."""
+
+    def __init__(self):
+        """Hold the right hand's purple block in an empty memory."""
+        self.robot = SimpleNamespace(pinch_frames={'right': 'right_grasp_frame'})
+        self.world_frame = 'camera_init'
+        self.object_memory = ObjectMemory()
+        self.object_memory.hold('purple block', 'right', 0.0)
+
+    def _transform_pose(self, pose, source, target):
+        """Treat the world frame as the pelvis frame."""
+        return pose
+
+    def memory_point_in_pelvis(self, entry):
+        """Return the entry's point as is."""
+        return np.asarray(entry.point, dtype=float)
+
+    def measured_frame_pose(self, frame):
+        """Return the pinch point at the release."""
+        return Pose(position=Point(x=0.4, y=-0.2, z=0.0), orientation=Quaternion(w=1.0))
+
+    def robot_now(self):
+        """Return robot time 5 s."""
+        return 5.0
+
+    def pelvis_in_world(self):
+        """Return the pelvis at the world's origin."""
+        return (0.0, 0.0, 0.0)
+
+
+def test_a_release_with_its_bottom_and_height_is_a_fresh_place_target():
+    """The bottom from the hand and the height give the entry a top that fresh() accepts."""
+    node = _ReleaseNode()
+    bottom = ((0.41, -0.19, -0.07), 'camera_init')
+    assert PlaceSkill._remember_release(node, 'right', bottom, CUBE) == 'purple block'
+    e, why = node.object_memory.fresh('purple block', 10.0, (0.0, 0.0, 0.0))
+    assert why is None and e.source == 'placed'
+    np.testing.assert_allclose(e.top, (0.41, -0.19, -0.02), atol=1e-9)
+
+
+def test_a_release_without_its_bottom_is_only_a_hint():
+    """Without the bottom the entry is the pinch point, which fresh() refuses."""
+    node = _ReleaseNode()
+    assert PlaceSkill._remember_release(node, 'right', None, CUBE) == 'purple block'
+    e = node.object_memory.recall('purple block')
+    assert e.point == (0.4, -0.2, 0.0) and e.top is None
+    assert node.object_memory.fresh('purple block', 10.0, (0.0, 0.0, 0.0))[0] is None

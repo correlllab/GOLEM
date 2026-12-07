@@ -524,18 +524,10 @@ class PlaceSkill:
             # the hand still holds the object low over the target: lift it clear
             err = self._retreat(run, gh, arm, frame, None)
             return run.abort('gripper open failed' + (f'; retreat: {err}' if err else ''))
-        # what this hand held now stands where it was released (the pinch point)
-        placed = None
-        released = self.measured_frame_pose(self.robot.pinch_frames[arm])
-        if released is not None:
-            w = self._transform_pose(released, 'pelvis', self.world_frame)
-            p, f = (w, self.world_frame) if w is not None else (released, 'pelvis')
-            placed = self.object_memory.release(
-                arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
-                self.pelvis_in_world())
         height_held = mine.height if mine is not None else None
         # where the placed object's bottom centre is, from the hand at the opening
         bottom_w = self._placed_bottom(arm, mine)
+        placed = self._remember_release(arm, bottom_w, height_held)
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
@@ -555,6 +547,37 @@ class PlaceSkill:
                 + (f'retreat failed: {err}' if err else 'retreated to prep'))
         ok, message = place_result(done, placed, place, verdict.get('result'))
         return run.succeed(message) if ok else run.abort(message)
+
+    def _remember_release(self, arm, bottom, height):
+        """
+        Write the object `arm` held to the memory where it was released; return its name.
+
+        With `bottom` (_placed_bottom's) and `height`, the entry is its bottom centre
+        with its top `height` above (pelvis up), which fresh() accepts as the next
+        place's target; without them, the pinch point, a hint only.
+        """
+        top = None
+        if bottom is not None and height is not None:
+            point, frame = bottom
+            b = (np.asarray(point, dtype=float) if frame == 'pelvis' else
+                 self.memory_point_in_pelvis(SimpleNamespace(point=point, frame=frame)))
+            if b is not None:
+                t, m = b + [0.0, 0.0, height], b + [0.0, 0.0, 0.5 * height]
+                ws = [self._transform_pose(pose_at(q), 'pelvis', frame) if frame != 'pelvis'
+                      else pose_at(q) for q in (m, t)]
+                if all(w is not None for w in ws):
+                    mid, top = [(w.position.x, w.position.y, w.position.z) for w in ws]
+                    return self.object_memory.release(
+                        arm, mid, frame, self.robot_now(), self.pelvis_in_world(),
+                        top=top, bottom=point)
+        released = self.measured_frame_pose(self.robot.pinch_frames[arm])
+        if released is None:
+            return None
+        w = self._transform_pose(released, 'pelvis', self.world_frame)
+        p, f = (w, self.world_frame) if w is not None else (released, 'pelvis')
+        return self.object_memory.release(
+            arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
+            self.pelvis_in_world())
 
     def _placed_bottom(self, arm, outcome):
         """

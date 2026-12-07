@@ -625,9 +625,10 @@ one box query and one mask each, at most 8), a grasp marks the object held by it
 or a grasp is asked of that hand), and a place moves it to the release point. A box
 cut by a hand image's edge is no sighting. An entry aims a look for 15 min or until
 the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
-stands in for a detection as a place target only while FRESH: seen by a hand camera
-at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
-placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
+stands in for a detection as a place target only while FRESH: seen by a hand camera,
+or set down by `/skill/place` with its top known from the release (the hand at the
+opening, the grasp's bottom point and the object's height), at most 180 s ago, the
+pelvis within 0.15 m of where it was then, not held since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
 forgets every remembered object, every hold and the last grasp's outcome (for a new
 episode, or after objects were moved by hand); it is refused while a skill goal
 runs, and its reply says what it cleared. Before it, grasp, place and `/skill/locate` move the arms to `prep` (out of the head

@@ -682,7 +682,9 @@ drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) t
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
-45 deg about the vertical (the object level in each), and nothing else: none of
+45 deg about the vertical (the object level in each), and nothing else, tried most
+arm joint-limit margin along the carry first; one the IK reaches only within 0.005 rad
+of a joint limit counts as unreachable, and none of
 them reachable fails the place, the object still held, saying which way to step.
 Only without that bottom (or without this hand's grasp) do the grasp's orientation,
 top-down and the hand's current one put the finger contact point 10 cm above the

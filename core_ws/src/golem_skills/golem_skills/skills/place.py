@@ -132,6 +132,16 @@ EDGE_MARGIN_PX = 2
 # the way (Blocks sim, pc/l: every set-down pose refused 25-86 mm short of a transit
 # step), where turning before or after crossing may not
 CARRY_ORDERS = ('turn while moving', 'turn at the end', 'turn first')
+# rad: a release candidate whose carry the IK reaches only with an arm joint nearer
+# its limit than this is refused like one it does not reach. At 0.00 rad (the right
+# wrist pitch or elbow) the carry over the far-middle column at the third level
+# stopped 16-33 mm short, the wrist pinned (Blocks sim, comb/back_row_a and _b);
+# at 0.01-0.03 rad the carries released (ph, comb back_row first places). Unmeasured
+# beyond those runs.
+RELEASE_MARGIN_FLOOR_RAD = 0.005
+# m: the step toward the target asked for when every candidate was refused at a
+# joint limit and none by an IK shortfall (the harness's smallest step that moves)
+AT_LIMIT_STEP_M = 0.06
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -1135,10 +1145,21 @@ class PlaceSkill:
         if ranked is None:
             # the check cannot run: the candidates go unchecked, in their order
             ranked = list(range(n))
+        at_limit = [i for i in ranked if results.get(i) is not None
+                    and results[i].margin is not None
+                    and results[i].margin < RELEASE_MARGIN_FLOOR_RAD]
+        for i in at_limit:
+            self.get_logger().info(
+                f'place: refusing candidate {i}: the IK reaches it only with '
+                f'{results[i].joint} {results[i].margin:.3f} rad from its limit')
+        ranked = [i for i in ranked if i not in at_limit]
         for r in results.values():
             if r.why is not None and r.residual is not None:
                 short = r.residual[0] if short is None else min(short, r.residual[0])
-        skipped = sum(1 for r in results.values() if r.why is not None)
+        skipped = sum(1 for r in results.values() if r.why is not None) + len(at_limit)
+        if short is None and at_limit and not ranked:
+            # reached only at a joint limit: no IK shortfall to size the step from
+            short = AT_LIMIT_STEP_M - 0.01
         for i in ranked:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, None, 'canceled or timed out during the place'
@@ -1181,8 +1202,8 @@ class PlaceSkill:
             step = f'; step about {length * 100:.0f} cm toward it ({step_phrase(top_p, length)})'
         return None, None, (
             f'no release pose above {place!r} is reachable for the {arm} hand, which still '
-            f'holds the object ({skipped} the IK does not reach, {tried} the arm stopped '
-            f'short of); ' + reach_hint(top_p, arm) + step)
+            f'holds the object ({skipped} the IK does not reach or reaches only at a joint '
+            f'limit, {tried} the arm stopped short of); ' + reach_hint(top_p, arm) + step)
 
     def _carry(self, frame, pre_p, run, gh, pre_w=None, order=CARRY_ORDERS[0]):
         """

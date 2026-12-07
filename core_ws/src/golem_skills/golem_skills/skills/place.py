@@ -90,7 +90,8 @@ from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
-                    SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints)
+                    SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints,
+                    step_phrase)
 from .grasp_markers import approach_target_tf
 from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_SETTLE_SEC,
@@ -373,23 +374,6 @@ def reach_hint(top, arm, what='target top'):
         return (f'{where}: across the body from the {arm} arm, step sideways toward it '
                 'or use the other hand')
     return f'{where}: which way it is out of reach is not known'
-
-
-def step_hint(top, arm):
-    """
-    Return the base step that may bring `top` into `arm`'s reach, as the harness parses it.
-
-    `top`: (x, y, z), pelvis frame, m. 'step dx=+0.03 dy=+0.00' (m, robot frame: x
-    forward, y left) for a target past the REACH_* bounds (reach_hint's), toward it
-    until it is inside them; '' when no direction can be told.
-    """
-    x, y = float(top[0]), float(top[1])
-    side = 1.0 if arm == 'left' else -1.0
-    dx = x - REACH_FAR_X if x > REACH_FAR_X else (x - REACH_NEAR_X if x < REACH_NEAR_X else 0.0)
-    dy = y + side * REACH_ACROSS_M if side * y < -REACH_ACROSS_M else 0.0
-    if dx == 0.0 and dy == 0.0:
-        return ''
-    return f'step dx={dx:+.2f} dy={dy:+.2f}'
 
 
 def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEPTH_M):
@@ -901,6 +885,8 @@ class PlaceSkill:
             else:
                 contact_in_grasp = T_off[:3, 3]
         tried = skipped = 0
+        # m: the smallest IK shortfall of the refused candidates, for the step hint
+        short = None
         # the count of candidates depends on which inputs are known, not on their values
         bottom = outcome.bottom_in_hand if outcome is not None else None
         if height <= 0.0 and bottom is None:
@@ -938,11 +924,14 @@ class PlaceSkill:
             # as the pelvis sees them once the reach has leaned it (the grasp's
             # allowance, RobotProfile.reach_lean): the carry chases the world-anchored
             # poses while the robot leans back and turns toward the arm
-            why = self.reach_check(frame, leaned(
+            r = self.reach_assess(frame, leaned(
                 carry_waypoints(cur, pre_p, pose_p) if cur is not None else
                 [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
                  (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
-                lean_transform(self.robot.reach_lean, arm), start='pre-release pose'), None)
+                lean_transform(self.robot.reach_lean, arm), start='pre-release pose'), None, ())
+            why = None if r is None else r.why
+            if why and r.residual is not None:
+                short = r.residual[0] if short is None else min(short, r.residual[0])
             if why:
                 self.get_logger().info(f'place: skipping {label}: {why}')
                 skipped += 1
@@ -961,11 +950,16 @@ class PlaceSkill:
             return None, None, f'arm halted during the place: {halt}'
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return None, None, 'canceled or timed out during the place'
-        step = step_hint(top_p, arm)
+        step = ''
+        if short is not None:
+            # the closest candidate's shortfall, rounded up, plus a centimetre, toward
+            # the target (the grasp's step: grasp.step_phrase)
+            length = (math.ceil(short * 100) + 1) / 100.0
+            step = f'; step about {length * 100:.0f} cm toward it ({step_phrase(top_p, length)})'
         return None, None, (
             f'no release pose above {place!r} is reachable for the {arm} hand, which still '
             f'holds the object ({skipped} the IK does not reach, {tried} the arm stopped '
-            f'short of); ' + reach_hint(top_p, arm) + (f'; {step}' if step else ''))
+            f'short of); ' + reach_hint(top_p, arm) + step)
 
     def _carry(self, frame, pre_p, run, gh, pre_w=None):
         """

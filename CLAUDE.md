@@ -583,7 +583,7 @@ pinch frames' poses in the pelvis frame, by forward kinematics of
 the GraspGenX gripper. The skills know no
 arm controller by name: they use only the shared arm interface
 (`/grasp_frame_target`, `/{left,right}_grasp_frame_pose`). Postures are
-pelvis-frame poses, reached within 10 mm and 0.05 rad, and detected targets are
+pelvis-frame poses, reached within 35 mm and 0.15 rad (the H1-2's postures end pinned at a wrist yaw limit about 2-3 cm short), and detected targets are
 anchored in FAST-LIO's `camera_init`. On the G1 the grasp closes the Dex3-1 through
 `dex_3`'s `/<arm>/hand/{open,close}` (the grip check reads the finger joints
 on `/joint_states`), starts from its `home` posture, and plans for
@@ -630,7 +630,11 @@ at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
 placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
 forgets every remembered object, every hold and the last grasp's outcome (for a new
 episode, or after objects were moved by hand); it is refused while a skill goal
-runs, and its reply says what it cleared. The detection order of grasp, place and `/skill/locate` is: the head
+runs, and its reply says what it cleared. Before it, grasp, place and `/skill/locate` move the arms to `prep` (out of the head
+camera's view) only when the head may see the target: not when the memory has a usable
+entry for it that projects outside the head image (`hand_look.head_may_see`; at a
+table the head sees over the blocks), and then the hand look starts from where the
+arms are. The detection order of grasp, place and `/skill/locate` is: the head
 camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: of the profile's `look_poses`, each reached in the sim,
 the one that puts the point nearest the middle of the image band the Magpie fingers
@@ -729,7 +733,11 @@ runs a direct goal as fast as its joint limits allow (0.5-1.15 m/s for 0.3-0.4 m
 which made the standing H1-2 stumble; planned moves go as one goal. A goal the
 controller aborts for anything but its timeout or a hold pinned at a joint
 limit (the result's `outcome`: `FAILED`, not `NOT_REACHED`) halts the arms for
-the rest of the skill goal. Arm moves need a live
+the rest of the skill goal, except a planning failure (a `FAILED` message that
+starts `planning failed:`: `golem_upper_ik` plans before it moves, so the arms
+have not moved), which fails only that move. A posture whose plan fails is tried again: the hands climb
+5 cm straight up and the plan is asked once more, then the hands take an unplanned
+route over the top (up, across 5 cm above the higher end, down onto the posture). Arm moves need a live
 `/safety/heartbeat`:
 `golem_skills` refuses to send one before the first true beat, after a false
 beat (until the node restarts) and when the last beat is older than

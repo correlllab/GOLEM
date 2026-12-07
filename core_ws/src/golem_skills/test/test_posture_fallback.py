@@ -1,0 +1,105 @@
+"""Test a posture move's fallback after a planning failure."""
+
+import types
+
+from golem_skills.base import POSTURE_RETRY_CLIMB_M, SkillsBase, raised_route
+from golem_skills.grasp_synthesis.common import pose_at
+from golem_skills.robots import robot_profile
+
+PREP = robot_profile('h12').prep_posture
+
+
+class _Log:
+    """Swallow log lines."""
+
+    def info(self, *_a, **_k):
+        """Drop an info line."""
+
+    def warn(self, *_a, **_k):
+        """Drop a warning."""
+
+
+class FakeSkills:
+    """Stand in for SkillsBase's arm moves: each send returns the next scripted result."""
+
+    def __init__(self, script):
+        """Hold the scripted results and the hands' start at a low reach over the table."""
+        self.script = list(script)
+        self.sent = []
+        self._last_planning_failed = False
+        self.robot = robot_profile('h12')
+        self.now = 0.0
+        self.hand = {'left': pose_at((0.30, 0.20, -0.12)), 'right': pose_at((0.35, -0.20, -0.15))}
+        for name in ('goto_posture', '_posture_move', '_posture_fallback'):
+            setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
+
+    def robot_now(self):
+        """Return the fake robot time [s]."""
+        return self.now
+
+    def get_logger(self):
+        """Return a silent logger."""
+        return _Log()
+
+    def measured_frame_pose(self, frame):
+        """Return the hand's start pose."""
+        return self.hand['left' if frame.startswith('left') else 'right']
+
+    def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag, **_kw):
+        """Record the move; return the scripted outcome."""
+        ok, planning = self.script.pop(0)
+        self.sent.append((tag, do_plan, targets))
+        self._last_planning_failed = planning
+        return ok
+
+
+def test_a_reached_posture_sends_one_planned_move():
+    """A posture the plan reaches is one planned move."""
+    s = FakeSkills([(True, False)])
+    assert s.goto_posture('prep', PREP)
+    assert [(t, p) for t, p, _ in s.sent] == [("posture 'prep'", True)]
+
+
+def test_a_pinned_short_posture_is_not_retried():
+    """A move that ends short without a planning failure gets no fallback."""
+    s = FakeSkills([(False, False)])
+    assert not s.goto_posture('prep', PREP)
+    assert len(s.sent) == 1
+
+
+def test_a_planning_failure_climbs_and_replans():
+    """SAFETY: after a planning failure the hands first climb straight up, then re-plan."""
+    s = FakeSkills([(False, True), (True, False), (True, False)])
+    assert s.goto_posture('prep', PREP)
+    tags = [t for t, _, _ in s.sent]
+    assert tags == ["posture 'prep'", "posture 'prep' climb", "posture 'prep' re-plan"]
+    _, planned, climb = s.sent[1]
+    assert not planned
+    for arm, pose in climb.items():
+        assert abs(pose.position.z - (s.hand[arm].position.z + POSTURE_RETRY_CLIMB_M)) < 1e-9
+
+
+def test_two_planning_failures_take_the_raised_route():
+    """A second planning failure takes the three unplanned legs of the raised route."""
+    s = FakeSkills([(False, True), (True, False), (False, True),
+                    (True, False), (True, False), (True, False)])
+    assert s.goto_posture('prep', PREP)
+    assert [p for _, p, _ in s.sent] == [True, False, True, False, False, False]
+    assert s.sent[-1][0] == "posture 'prep' route 3/3"
+
+
+def test_a_failed_climb_ends_the_fallback():
+    """A climb that does not get there ends the posture move without more moves."""
+    s = FakeSkills([(False, True), (False, False)])
+    assert not s.goto_posture('prep', PREP)
+    assert len(s.sent) == 2
+
+
+def test_raised_route_goes_over_the_top():
+    """The route climbs above the higher end, crosses, then descends onto the target."""
+    start, target = pose_at((0.35, -0.20, -0.15)), pose_at((0.25, -0.28, 0.18))
+    up, over, end = raised_route(start, target, 0.05)
+    assert (up.position.x, up.position.y) == (0.35, -0.20)
+    assert abs(up.position.z - 0.23) < 1e-9 and abs(over.position.z - 0.23) < 1e-9
+    assert (over.position.x, over.position.y) == (0.25, -0.28)
+    assert end is target

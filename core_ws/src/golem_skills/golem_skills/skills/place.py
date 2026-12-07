@@ -471,9 +471,10 @@ class PlaceSkill:
         if not run.phase('detect_place_target', 0.0):
             return run.result
         # Arms out of the head camera's view before the detection image, the
-        # held object with them. The skill has not moved the arm yet, so a
-        # failure here leaves everything where it was.
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        # held object with them, unless the memory places the target outside
+        # the head's image (clear_head_view). The skill has not moved the arm
+        # yet, so a failure here leaves everything where it was.
+        if not self.clear_head_view(place, gh):
             return run.abort("move to 'prep' before detection failed")
         # the head camera, then the FREE hand's camera (aimed where the memory last
         # saw the target, else from its fixed look posture): the holding hand is not

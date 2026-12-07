@@ -31,6 +31,7 @@ tests/blocks/test_blocks_stack.sh --no-stance              # skip the stance pha
 tests/blocks/test_blocks_stack.sh --visual-servo           # every grasp with the hand-camera servo
 tests/blocks/test_blocks_stack.sh --keep                   # leave the stack up afterwards
 tests/blocks/test_blocks_stack.sh --no-harness             # the stack only, to call skills by hand
+GOLEM_TEST_VIDEO=1 tests/blocks/test_blocks_stack.sh --sequences right_only --runs 1   # OUT/stack.mp4
 python3 tests/blocks/stack_harness.py --list               # the sequences (host)
 python3 -m unittest discover -s tests/blocks -p 'test_projection.py'   # host, numpy only
 ```
@@ -44,7 +45,11 @@ no `golem_skills` of the bringup's), confirms the leg policy and waits for the b
 release, then starts the stand-ins, `golem_skills` (robot `h12`, sim time, no service
 wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 `docker exec` line for the ros container and stays up until `touch OUT/stop`. It exits
-0 when at least 80 % of the runs pass.
+0 when at least 80 % of the runs pass. With `GOLEM_TEST_VIDEO=1` the run is not headless:
+the MuJoCo viewer and RViz open on the host's display and the host records both into
+`OUT/stack.mp4`, side by side (tests/sim/common.sh), one file per invocation, so film one
+sequence and one run; the script prints the sim's real-time factor at the end, which the
+rendering lowers.
 
 ## Files
 
@@ -59,6 +64,16 @@ wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 | `blocks_sim.py` | the sim role: `golem_sim.py --h12 --task Blocks`, stopped by `OUT/stop` |
 | `test_blocks_stack.sh` | the host entry point |
 
+## Table heights
+
+`--task NAME` picks the sim's Blocks task: `Blocks` (the default, table top at 0.85 m) or
+`Blocks75`, `Blocks80`, `Blocks90` (golem_robocasa/blocks_env.py TABLE_HEIGHTS). Nothing in
+the suite assumes a height: after each reset the harness measures the table top from the
+resting blocks (recorded as `table_top` in each run and in the report header) and judges
+"left the table" and the tower from it. The stance band depends on the height
+(sequences.json `stance_by_task`: 0.30-0.38 m from the edge at 0.85 m, 0.17-0.27 m at
+0.75 m); a task without a band is refused.
+
 ## The stance phase
 
 The robot shuffles while the leg policy engages, so its start pose at the table varies
@@ -70,8 +85,8 @@ Here the test side plays a caller with perfect knowledge of the robot's pose (gr
 truth); the skill itself only sees its odometry and map. Once per bringup, and again when
 a forward step says the map has not seen the edge, it first steps back 0.4 m so the
 navigation map sees the table's edge; then one axis per goal: a large yaw first, then
-the edge distance (forward: one long goal the skill shortens at its clearance from the
-mapped edge), then y, at most six goals. REACHED and BLOCKED are treated alike and the
+the edge distance (forward: one goal planned from ground truth to end in the band's
+middle), then y, at most six goals. REACHED and BLOCKED are treated alike and the
 result is judged by ground truth. A stance not reached, or a step the skill refuses,
 fails the run as `stance` before any grasp. A `step` in a sequence counts as done when it
 ends within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
@@ -93,7 +108,8 @@ bringup between runs; the arms go to `prep` with the first skill call.
 Each sequence's `locate` list names the blocks it uses. Before the first grasp, hands
 free, the harness calls `/skill/locate` on each, which fills the skills node's object
 memory (head camera, then the hand cameras), and records which camera found each block and
-how far the returned position (pelvis frame) is from the block's true centre. A failed
+how far the returned position (pelvis frame) is from the block's true centre; the report
+splits the locates and their errors by camera. A failed
 locate does not stop the sequence; the grasp or place after it says what failed.
 
 ## The report

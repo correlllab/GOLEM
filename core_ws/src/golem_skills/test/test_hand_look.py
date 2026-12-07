@@ -603,3 +603,19 @@ def test_a_refused_look_never_goes_and_the_assessment_reaches_a_later_near_one()
     node = _aim_node(lambda frame, pose: ReachResult('refused', residual=(0.1, 0.1)))
     sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
     assert sight is None and not node.moves
+
+
+def test_with_no_near_look_the_hand_goes_back_to_prep_first():
+    """No near look from where the hand is: a near direct move to 'prep', then the looks."""
+    def reach(frame, pose):
+        """Only 'prep' and the looks after it pass near; a look from elsewhere swings far."""
+        at_prep = node.moves and node.moves[-1][0] == 'left back to prep'
+        if at_prep or (pose.position.z > 0.17):
+            return ReachResult(None, 0.3, 'x', travel=0.5, travel_joint='y')
+        return ReachResult(None, 0.3, 'x', travel=2.5, travel_joint='y')
+
+    node = _aim_node(reach)
+    node.object_memory.hold('ball', 'right', 0.0)
+    node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert node.moves[0][0] == 'left back to prep' and node.plans[0] is False
+    assert node.moves[0][1]['left'] == H12.prep_posture['left'] and len(node.moves) > 1

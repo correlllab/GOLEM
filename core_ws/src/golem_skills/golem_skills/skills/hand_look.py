@@ -435,6 +435,8 @@ class HandLook:
                     # the step's design is for its own roll: it is assessed first and goes
                     # first while near
                     near, far = self.rank_looks(cands, support_z, in_order=True)
+                    if not near and self.recenter(arm, gh):
+                        near, far = self.rank_looks(cands, support_z, in_order=True)
                     near.sort(key=lambda c: (c[2][2] != cands[0][2][2], c[3].travel))
                     pick = near[0] if near else (far[0] if far and far_ok else None)
                     if pick is None:
@@ -484,6 +486,29 @@ class HandLook:
         else:
             sight, why = self.hand_look(obj, holders, run, gh, keep_closed=True)
         return sight, None if sight is not None else f'holding hand: {why}'
+
+    def recenter(self, arm, gh):
+        """
+        Move `arm` back to 'prep' directly when that move is near; return whether it moved.
+
+        For when no look is near from where the hand is (a look before left it turned
+        across the body): the looks are designed from 'prep'. The reach model must pass
+        the move with no arm joint over LOOK_NEAR_TRAVEL_RAD; the other arm keeps its
+        pose. Not when the hand is already within 3 cm and 0.1 rad of 'prep'.
+        """
+        hand = self.hand_poses().get(arm)
+        prep = self.robot.prep_posture[arm]
+        if hand is None or (math.dist(hand[:3], prep[:3]) < 0.03
+                            and quat_geodesic(hand[3:], prep[3:]) < 0.1):
+            return False
+        r = self.reach_assess(self.robot.pinch_frames[arm],
+                              [(posture_pose(prep), 'prep', AIM_REACH_TOL, False)], None, (0,))
+        if r is None or r.why is not None or r.travel is None or r.travel > LOOK_NEAR_TRAVEL_RAD:
+            return False
+        self.get_logger().info(f'look: no near look from where the {arm} hand is; back to '
+                               f"'prep' first (joint travel {r.travel:.2f} rad)")
+        return self.goto_posture(f'{arm} back to prep', self.others_posture({arm: prep}),
+                                 outer_gh=gh, plan=False)
 
     def far_looks_allowed(self):
         """Return whether a far (planned, reconfiguring) look may go: no hand holds anything."""
@@ -623,6 +648,8 @@ class HandLook:
             return None, '; '.join(why)
         support_z = float(point_p[2]) - LOOK_HALF_SIZE_M
         near, far = self.rank_looks(tries, support_z)
+        if not near and any([self.recenter(a, gh) for a in dict.fromkeys(t[0] for t in tries)]):
+            near, far = self.rank_looks(tries, support_z)
         far_ok = self.far_looks_allowed()
         order = [(c, True) for c in near] + ([(c, False) for c in far] if far_ok else [])
         if not order:

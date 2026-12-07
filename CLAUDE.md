@@ -698,7 +698,7 @@ a carry that stops short gives the pose up for the next), a straight unplanned w
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
-its centre over the face's centre, in the orientation of the grasp, then turned up to
+its centre over the face's centre (moved up to 1 cm, half the way, toward the centre of a remembered block under the target, so a tower's upper blocks keep their centre of mass over it: `tower_aim_shift`), in the orientation of the grasp, then turned up to
 45 deg about the vertical (the object level in each), and nothing else, tried most
 arm joint-limit margin along the carry first; those the IK reaches only within 0.005 rad
 of a joint limit are tried last (those at the limit only on the descent first), and a carry

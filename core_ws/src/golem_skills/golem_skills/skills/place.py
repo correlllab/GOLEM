@@ -183,6 +183,21 @@ RETREAT_UNKNOWN_CLIMB_M = 0.10
 # left_wrist_yaw_joint in 4 of 5 left releases (Blocks sim, pf/l) with the legs
 # 0.22-0.24 rad from their limits, where it bought nothing.
 RETREAT_MARGINAL_STEP_M = 0.03
+# m: the most the aim moves off the target's top centre toward the centre of what
+# the target stands on (tower_aim_shift). Blocks sim, 76 releases (b6-b8, pk, pn): none
+# within 1.8 cm of the block below fell, 3 of 16 at 1.9-2.5 cm did, and the release
+# lands about 1.1 cm off its aim, so 1 cm of bias stays inside that limit.
+TOWER_AIM_MAX_SHIFT_M = 0.01
+# fraction of the target's offset from its support taken back by the aim: the new
+# block's centre halfway back toward the support's centre, so the two upper blocks'
+# centre of mass moves a quarter of the way back
+TOWER_AIM_FRACTION = 0.5
+# m: a remembered top within this horizontally of the target's centre, and
+# TOWER_SUPPORT_DZ_M below its top, is the block the target stands on; farther, the
+# target is not on it (a 5 cm block is off its support past 2.5 cm)
+TOWER_SUPPORT_MAX_XY_M = 0.03
+# m: (lowest, highest) depth of a support's top below the target's top
+TOWER_SUPPORT_DZ_M = (0.02, 0.08)
 # s of robot time into the climb after the release that _log_release_trace covers
 RELEASE_TRACE_SEC = 1.0
 # ---- the verification look after the release (_verify_place) ----
@@ -627,6 +642,26 @@ def place_result(done, placed, target, verdict):
     return True, f'{done}; verified on {target!r}: {text}'
 
 
+def tower_aim_shift(target_xy, support_xy):
+    """
+    Return the (dx, dy) m to move the aim off the target's top centre toward its support.
+
+    `target_xy`, `support_xy`: the target's and its support's top centres (m, one
+    frame), or support None. The shift is TOWER_AIM_FRACTION of the support's offset
+    from the target, at most TOWER_AIM_MAX_SHIFT_M; zero without a support or with
+    one farther than TOWER_SUPPORT_MAX_XY_M (not under the target).
+    """
+    if support_xy is None:
+        return np.zeros(2)
+    d = np.asarray(support_xy[:2], dtype=float) - np.asarray(target_xy[:2], dtype=float)
+    n = float(np.linalg.norm(d))
+    if n > TOWER_SUPPORT_MAX_XY_M:
+        return np.zeros(2)
+    shift = TOWER_AIM_FRACTION * d
+    s = float(np.linalg.norm(shift))
+    return shift if s <= TOWER_AIM_MAX_SHIFT_M else shift * (TOWER_AIM_MAX_SHIFT_M / s)
+
+
 def holding_arm(requested, apertures, last_grasp_arm, closest):
     """
     Return (the arm that releases, why it was chosen).
@@ -725,8 +760,9 @@ class PlaceSkill:
         if not run.phase('place', 0.4):
             return run.result
         mine = outcome if outcome is not None and outcome.arm == arm else None
+        aim_p, aim_w = self._tower_aim(place, top_p, top_w)
         frame, label, err = self._carry_to_release(
-            run, gh, arm, place, top_p, top_w, height, mine)
+            run, gh, arm, place, aim_p, aim_w, height, mine)
         if err:
             return run.abort(err)
 
@@ -1164,6 +1200,54 @@ class PlaceSkill:
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
         return None
+
+    def _support_top(self, place, top_p):
+        """
+        Return the pelvis-frame top centre of the remembered block `place` stands on, or None.
+
+        `top_p`: the target's top centre (pelvis). The support is the remembered
+        object (not `place`, not held) whose top lies within TOWER_SUPPORT_MAX_XY_M
+        horizontally and TOWER_SUPPORT_DZ_M below; the nearest when several do.
+        """
+        best, best_d = None, None
+        key = ' '.join(str(place).lower().split())
+        for e in self.object_memory.with_top():
+            if ' '.join(e.name.lower().split()) == key:
+                continue
+            q = self.memory_point_in_pelvis(e, e.top)
+            if q is None:
+                continue
+            dz = float(top_p[2] - q[2])
+            dxy = float(np.hypot(q[0] - top_p[0], q[1] - top_p[1]))
+            if (TOWER_SUPPORT_DZ_M[0] <= dz <= TOWER_SUPPORT_DZ_M[1]
+                    and dxy <= TOWER_SUPPORT_MAX_XY_M and (best_d is None or dxy < best_d)):
+                best, best_d = (e.name, q), dxy
+        return best
+
+    def _tower_aim(self, place, top_p, top_w):
+        """
+        Return the release's aim (pelvis, world pose or None): the top biased onto its support.
+
+        With a remembered support under the target (_support_top), the aim moves
+        tower_aim_shift toward the support's centre, so the blocks above it keep
+        their centre of mass over it; otherwise it is the target's top unchanged.
+        """
+        support = self._support_top(place, top_p)
+        if support is None:
+            return top_p, top_w
+        name, q = support
+        shift = tower_aim_shift(top_p, q)
+        aim_p = np.asarray(top_p, dtype=float) + [shift[0], shift[1], 0.0]
+        aim_w = None
+        if top_w is not None:
+            aim_w = self._transform_pose(pose_at(aim_p), 'pelvis', self.world_frame)
+            if aim_w is None:
+                return top_p, top_w
+        self.get_logger().info(
+            f'place: {place!r} stands {np.hypot(q[0] - top_p[0], q[1] - top_p[1]) * 100:.1f}cm '
+            f'off {name!r}; the aim moves ({shift[0] * 100:+.1f}, {shift[1] * 100:+.1f}) cm '
+            'toward its centre (pelvis)')
+        return aim_p, aim_w
 
     def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome):
         """

@@ -117,7 +117,8 @@ not seen the edge, it first steps back 0.4 m so the navigation map sees the tabl
 At most six goals; REACHED, BLOCKED, STALLED and OVERSHOT alike, the result judged by
 ground truth. A stance not reached fails the run as `stance` before any grasp, unless it
 is marginal (still run, flagged `stance_marginal`): the edge distance within the band's
-marginal range, y within its tolerance plus 2 cm, and yaw within 0.17 rad, a yaw beyond the
+marginal range (at 0.85 m: 0.23-0.40 m, the upper edge soft because the skills answer a
+too-far target with a step hint the reach retry follows), y within its tolerance plus 2 cm, and yaw within 0.17 rad, a yaw beyond the
 band's 0.10 rad also recorded as `stance_marginal_yaw` (rad). A `step` in a sequence counts as done when it ends
 within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
 reported (both are recorded). The record also holds, at the first stance, each camera's
@@ -155,6 +156,14 @@ Each skill goal carries a timeout in robot time: 300 s for a grasp (`--grasp-tim
 grasp retried after a reach step needs it), 120 s for locate, place and step
 (`--step-timeout`). The harness gives up on a goal with no result after three times that
 in wall time plus 60 s.
+
+## Which arm
+
+The default sequences name no arm. The harness, as the caller, names it for a grasp of a
+block standing in the middle column whose place target stands in a side column at that
+moment (from ground truth: blocks already placed count where they now stand): that side's
+arm, since the other cannot reach across the body to the place. Otherwise the skill
+chooses. The hand-over sequences keep their explicit arms.
 
 ## Locating first
 

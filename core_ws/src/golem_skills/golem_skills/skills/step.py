@@ -165,8 +165,10 @@ STEP_PARAMS = {
         0.015, 'm added to the head camera\'s support edge (beyond its blind range it read '
                'a table edge 0.01-0.02 m nearer than the truth in the sim)'),
     'step_approach_far': (
-        0.30, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
-              'this distance from it, then creeps on in pulses (guess)'),
+        0.35, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
+              'this distance from it, then creeps on in pulses: the clearance (0.17 m) plus '
+              'the most the legs walked on after a stop (0.15 m), so the first stage cannot '
+              'carry the base inside the clearance'),
     'step_creep_band': (0.04, 'm past the asked distance from the obstacle at which the creep '
                               'stops'),
     'step_creep_pulse': (0.3, 's of robot time of each creep pulse at the slowest forward '
@@ -187,6 +189,10 @@ STEP_PARAMS = {
     'step_pulse_below_yaw': (0.0, 'rad: a pure turn smaller than this walks in pulses; 0 '
                                   'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
                                   'ran out of time with 0.03 rad turned, or turned back)'),
+    'step_walkon_margin': (0.15, 'm short of its target a translation longer than '
+                                 'step_pulse_below stops its continuous drive, then walks the '
+                                 'rest in pulses: the legs walked on 0.06-0.15 m after a stop '
+                                 'in the sim'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
                                'stance\'s recovery walk (_step_recover)'),
@@ -295,6 +301,7 @@ class StepConfig:
     ramp_down_sec: float
     pulse_below: float
     pulse_below_yaw: float
+    walkon_margin: float
     pulse_sec: float
     recover_min: float
     recover_floor: float
@@ -1465,7 +1472,22 @@ class StepSkill:
                     and getattr(self, '_leg_limits', None):
                 return self._step_recover(run, cfg, dx)
             pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
-            if pulsed:
+            lin = math.hypot(dx, dy)
+            if (approach is None and not pulsed and cfg.pulse_below > 0.0
+                    and lin > abs(dyaw) * YAW_LEVER_M):
+                # SAFETY: the continuous drive stops step_walkon_margin short of the target
+                # along the move, more than the legs were measured to walk on after a stop
+                # (0.06-0.15 m), so it cannot carry the base past the target or the
+                # clearance in front of it; the rest is walked in pulses measured at rest
+                short = min(lin, cfg.walkon_margin)
+                target = self._step_target
+                self._step_target = compose(self._step_start, dx * (1.0 - short / lin),
+                                            dy * (1.0 - short / lin), dyaw)
+                self._step_drive(run, cfg, phase)
+                self._step_target = target
+                pulsed = True
+                self._step_pulses(run, cfg, dx, dy, dyaw)
+            elif pulsed:
                 self._step_pulses(run, cfg, dx, dy, dyaw)
             # the residual's size after each settle (residual_size)
             sizes = []

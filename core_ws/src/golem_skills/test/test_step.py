@@ -792,6 +792,20 @@ def test_a_side_step_on_a_marginal_stance_is_still_stopped():
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
 
 
+def test_a_long_move_drives_short_of_its_target_then_pulses():
+    """A 0.4 m step stops its drive short by the walk-on margin, then pulses; never past."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    node.table_x = 2.0
+    furthest = [0.0]
+    node.hooks.append(lambda n: furthest.__setitem__(0, max(furthest[0], n.pose[0])))
+    result, gh = _run(node, dx=0.40)
+    assert result.outcome == R.REACHED, result.message
+    assert furthest[0] <= 0.40 + CFG.lin_tol
+    pulses = [c for c in node.sent if c == (CFG.min_cmd[0], 0.0, 0.0)]
+    assert pulses
+
+
 def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals():
     """Residuals that grew but end at rest inside tolerance end REACHED, not STALLED."""
     node = StubNode()

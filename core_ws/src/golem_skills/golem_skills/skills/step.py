@@ -195,6 +195,9 @@ STEP_PARAMS = {
                                  'step_pulse_below stops its continuous drive, then walks the '
                                  'rest in pulses: the legs walked on 0.06-0.15 m after a stop '
                                  'in the sim'),
+    'step_pulse_max': (0.08, 'm: the most a pulse was seen to move the base, walk-on included '
+                             '(0.03-0.08 m forward in the sim); no pulse toward an obstacle '
+                             'starts that could end inside step_forward_clearance'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
                                'stance\'s recovery walk (_step_recover)'),
@@ -310,6 +313,7 @@ class StepConfig:
     pulse_below: float
     pulse_below_yaw: float
     walkon_margin: float
+    pulse_max: float
     pulse_sec: float
     recover_min: float
     recover_floor: float
@@ -1054,6 +1058,14 @@ class StepSkill:
             self.get_logger().info(f'step: pulse {pulse}: {left:+.3f} left along the move')
             if left <= tol:
                 return
+            if not turn and ux > 0.0:
+                # SAFETY: as in the approach, no forward pulse that could end inside the
+                # clearance before the obstacle ahead in the map
+                ahead = self._step_map_room(cfg)['+x']
+                if ahead is not None and ahead * ux - cfg.pulse_max < cfg.forward_clearance:
+                    self.get_logger().info(f'step: no pulse: the obstacle is {ahead:.3f} m '
+                                           'ahead')
+                    return
             self._step_leg_check(run, cfg)
             end = self.robot_now() + cfg.pulse_sec
             while self.robot_now() < end:
@@ -1098,6 +1110,13 @@ class StepSkill:
             self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead '
                                    f'(asked {approach:.2f} m) after {pulse} pulses')
             if ahead <= approach + cfg.creep_band:
+                return ahead
+            # SAFETY: a pulse moved the base up to step_pulse_max (walk-on included), so
+            # none starts that could end inside the clearance
+            if ahead - cfg.pulse_max < cfg.forward_clearance:
+                self.get_logger().info(f'step: approach stops {ahead:.3f} m from the obstacle: '
+                                       'one more pulse could end inside the '
+                                       f'{cfg.forward_clearance:.2f} m clearance')
                 return ahead
             if pulse == cfg.creep_max:
                 break

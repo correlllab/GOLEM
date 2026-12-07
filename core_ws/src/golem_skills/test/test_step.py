@@ -518,7 +518,7 @@ def test_a_step_to_the_table_is_shortened_and_says_so():
     assert result.message.startswith('shortened: forward 0.50 m cut to 0.28 m')
     assert 'from the obstacle ahead' in result.message and 'approach' in gh.feedback
     ahead = node.table_x - node.pose[0]
-    assert CFG.stop_distance <= ahead <= CFG.forward_clearance + CFG.creep_band
+    assert CFG.forward_clearance - 1e-6 <= ahead <= CFG.forward_clearance + CFG.pulse_max
 
 
 def test_a_lurch_toward_the_table_steps_back_and_blocks():
@@ -843,3 +843,13 @@ def test_a_step_back_from_a_low_but_steady_stance_runs_as_the_recovery_walk():
     assert result.outcome == R.REACHED and 'recovered' in result.message, result.message
     moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
     assert moving and all(c == (-0.15, 0.0, 0.0) for c in moving)
+
+
+def test_an_approach_stops_before_a_pulse_that_could_end_inside_the_clearance():
+    """0.24 m from a table with a 0.20 m target, no 8 cm pulse is risked past 0.17 m."""
+    node = StubNode()
+    node.table_x = 0.31
+    node.params['step_pulse_below'] = 0.12
+    result, _ = _run(node, dx=0.10)
+    assert result.outcome in (R.REACHED, R.STALLED), result.message
+    assert node.table_x - node.pose[0] >= CFG.forward_clearance - 1e-6

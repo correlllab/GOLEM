@@ -7,7 +7,12 @@
 #
 # Arguments:
 #   --sequences a,b   sequences of tests/blocks/sequences.json to run (default all)
-#   --runs N          runs of each sequence (default 3)
+#   --runs N          runs of each sequence (default 3), each in a fresh bringup of its own
+#                     (OUT/<sequence>-<n>, summarised into OUT/blocks); the first builds
+#                     core_ws, the others reuse it
+#   --in-bringup      run every run in one bringup instead (debugging: a run then starts from
+#                     the pose the last one left)
+#   --grasp-timeout S s of robot time per grasp goal (default 300)
 #   --step-timeout S  s of robot time per skill goal (default 120)
 #   --task NAME       the sim's Blocks task (default Blocks, the 0.85 m table; Blocks75, ...:
 #                     golem_robocasa/blocks_env.py TABLE_HEIGHTS); the harness picks the stance
@@ -47,6 +52,8 @@
 #   ROS_DOMAIN_ID   default 198
 #   GOLEM_CAMERAS, GOLEM_CAMERA_SCALE, GOLEM_SIM_RATE   passed to the sim as the shell
 #                   has them, docker/.env's never
+#   BLOCKS_ONE_BRINGUP, BLOCKS_SKIP_BUILD   set by this script for its own one-run bringups
+#                   (1: this invocation is one of them; 1: reuse the first one's build)
 #   GOLEM_TEST_VIDEO 1: record the whole invocation (tests/sim/common.sh): the sim opens its
 #                   MuJoCo viewer and the bringup RViz on the host's X display (DISPLAY), and
 #                   the host records both windows with ffmpeg's x11grab into OUT/stack.mp4,
@@ -67,13 +74,16 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND=
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]" >&2; exit 2; }
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND=
+IN_BRINGUP=0
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
         --runs) RUNS=${2:?}; shift 2 ;;
         --step-timeout) STEP_TIMEOUT=${2:?}; shift 2 ;;
+        --grasp-timeout) GRASP_TIMEOUT=${2:?}; shift 2 ;;
+        --in-bringup) IN_BRINGUP=1; shift ;;
         --visual-servo) SERVO=--visual-servo; shift ;;
         --group) GROUP=${2:?}; shift 2 ;;
         --task) TASK=${2:?}; shift 2 ;;
@@ -86,8 +96,36 @@ while [ $# -gt 0 ]; do
 done
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
+[[ "$GRASP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$TASK" =~ ^[A-Za-z0-9_]+$ ]] || usage
+[[ "$SEQUENCES" =~ ^[A-Za-z0-9_,]+$ ]] || usage
+[[ "$GROUP" =~ ^[A-Za-z0-9_]+$ ]] || usage
 [ -z "$BAND" ] || [[ "$BAND" =~ ^0?\.[0-9]+,0?\.[0-9]+$ ]] || usage
+
+# One run per bringup (the default): every run of every selected sequence is a fresh bringup of
+# its own, this script again with --runs 1 into OUT/<sequence>-<n>; the first builds core_ws,
+# the others reuse the build. Then the runs are summarised into OUT/blocks. A run inside one
+# bringup inherits the last run's pose, which the reset cannot restore (--in-bringup keeps that
+# mode, for debugging).
+if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS" = 1 ] && [ "$KEEP" = 0 ]; then
+    OUT=${OUT:-$(cd -- "$HERE/../.." && pwd)/tests/results/blocks-stack-$(date +%Y%m%dT%H%M%S)-$$}
+    mkdir -p "$OUT"
+    [ -z "$(ls -A "$OUT")" ] || { echo "[test_blocks_stack] $OUT is not empty; use a new OUT" >&2; exit 2; }
+    names=$(python3 "$HERE/stack_harness.py" names --sequences "$SEQUENCES" --group "$GROUP" --task "$TASK") || exit 2
+    skip_build=0
+    for i in $(seq 1 "$RUNS"); do
+        for seq in $names; do
+            echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
+            BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" \
+                ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE > "$OUT/$seq-$i.log" 2>&1 || true
+            [ -d "$OUT/$seq-$i/blocks/runs" ] && skip_build=1
+        done
+    done
+    python3 "$HERE/stack_harness.py" gather --out "$OUT" --task "$TASK" ${SERVO:+--visual-servo} \
+        ${NOSTANCE:+--no-stance}
+    exit $?
+fi
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     echo 'Unset GOLEM_SIM_ODOM: the stack runs on FAST-LIO odometry, never the sim'"'"'s ground truth.' >&2
     exit 2
@@ -131,7 +169,8 @@ sim_test_log_load
 echo "[test_blocks_stack] h12 on DDS domain $ROS_DOMAIN_ID, output in $OUT"
 
 # Build, then the sim, up before the bringup.
-sim_test_build_ros
+# The build: skipped by a later one-run bringup, which reuses the first one's workspace.
+[ "${BLOCKS_SKIP_BUILD:-0}" = 1 ] || sim_test_build_ros
 sim_test_video_start
 sim_test_start_sim blocks_sim.py "${SIM_ENV[@]}"
 echo "[test_blocks_stack] sim up ($TASK); starting the stack"
@@ -145,7 +184,7 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"

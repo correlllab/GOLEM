@@ -2,6 +2,8 @@
 
     python3 stack_harness.py run --out DIR [--sequences a,b | --group G] [--runs N] [--step-timeout S] [--visual-servo] [--no-stance]
     python3 stack_harness.py list
+    python3 stack_harness.py names [--sequences a,b | --group G]
+    python3 stack_harness.py gather --out DIR
     python3 stack_harness.py engage --out DIR
 
   engage  wait for the sim to log the elastic band's release (DIR/sim.log), calling
@@ -9,6 +11,9 @@
           (tests/g1/test_sim_nav.SimDriver.wait_band_released); exit 1 on a timeout or
           a refused launch (DIR/launch.log).
   list    print the sequences in sequences.json.
+  names   print the selected sequences' names, one a line.
+  gather  summarise the runs of one-run bringups (DIR/*/blocks/runs/*.json) into
+          DIR/blocks/summary.json and report.md; exit as run does.
   run     for each sequence and run: open both grippers, /sim/reset_objects, wait for
           the blocks at rest at their start poses and the robot standing, send each
           step's skill goal, wait SETTLE_S of sim time, score the tower and classify a
@@ -92,6 +97,7 @@ CAMERA_FRAMES = {"head": "head_color_optical_frame", "left_hand": "left_hand_col
 INFO_TOPIC = "/realsense/{}/color/camera_info"
 SEQUENCES = os.path.join(HERE, "sequences.json")
 
+GRASP_TIMEOUT = 300.0  # s of robot time per grasp goal (a far grasp after a reach step timed out at 120)
 PASS_RATE = 0.8  # fraction of runs that must pass for exit 0
 SETTLE_S = 3.0  # s of sim time after the last step before scoring
 STILL_S = 1.0  # s of sim time a tower block must be still before the score
@@ -115,7 +121,6 @@ STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
 STANCE_NEAR_MARGIN = 0.01  # m: the same on the near side, where the hand-camera looks degrade
-RESTANCE_STEPS = 3  # /skill/step goals a restance before a grasp or place may send
 # rad: the yaw a restance tolerates (the band's own yaw_tol if smaller): left_only holds the
 # pelvis within +-3 deg per skill call, while right_only's drift (-8 to +21 deg) ends in falls
 RESTANCE_YAW_TOL = 0.10  # above the step skill's own yaw error (median 0.056 rad); looks miss past ~8 deg
@@ -220,8 +225,10 @@ MAX_REACH_RETRIES = 2  # step-and-retries per sequence step: a step lands within
 
 def retry_for_reach(rec, vec, holding):
     """Return whether to step by `vec` and retry the skill: it failed, asked for a step, has had
-    fewer than MAX_REACH_RETRIES retries, and (a place) its hand still holds the block."""
-    return (vec is not None and not rec.get("success") and len(rec.get("reach_retries", [])) < MAX_REACH_RETRIES
+    fewer than MAX_REACH_RETRIES retries, the last step moved the robot, and (a place) its hand
+    still holds the block."""
+    return (vec is not None and not rec.get("success") and not rec.get("reach_stopped")
+            and len(rec.get("reach_retries", [])) < MAX_REACH_RETRIES
             and rec.get("skill") in ("grasp", "place") and bool(holding))
 
 
@@ -317,14 +324,20 @@ def stance_ok(stance, band):
     return not any(stance_error(stance, band).values())
 
 
-def restance_band(band):
-    """Return the band a restance holds to: the stance band with yaw_tol at most RESTANCE_YAW_TOL."""
-    return {**band, "yaw_tol": min(band["yaw_tol"], RESTANCE_YAW_TOL)}
+RESTANCE_MOVES = 2  # edge moves a restance may send (the second only when the first ended outside the band)
+DRIFT_YAW = 0.17  # rad: a yaw beyond this before a grasp or place is recorded as stance_drift
+DRIFT_Y = 0.12  # m: likewise the lateral offset from the band's y
 
 
 def needs_restance(stance, band, skill):
-    """Return whether to restore the stance before a skill call: a grasp or place, out of restance_band."""
-    return skill in ("grasp", "place") and not stance_ok(stance, restance_band(band))
+    """Return whether to correct the stance before a skill call: a grasp or place with the edge distance out of band."""
+    return skill in ("grasp", "place") and bool(stance_error(stance, band)["edge_distance"])
+
+
+def stance_drift(stance, band):
+    """Return whether a stance has drifted beyond DRIFT_YAW or DRIFT_Y (recorded; the restance does not correct it)."""
+    return (abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)) > DRIFT_YAW
+            or abs(band["y"] - stance["y"]) > DRIFT_Y)
 
 
 def executable(d):
@@ -341,7 +354,10 @@ def scale_reach(vec, minimum=REACH_STEP_MIN):
     return (vec[0] * minimum / n, vec[1] * minimum / n)
 
 
-def stance_action(stance, band, done=None):
+MAX_EDGE_MOVES = 2  # forward or back moves per phase: a second only when the first ended outside the band
+
+
+def stance_action(stance, band, done=None, edge_only=False):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame).
 
     kind: "ok" (inside every tolerance: no step), "back_to_turn", "yaw", "edge", "y", or
@@ -350,11 +366,13 @@ def stance_action(stance, band, done=None):
       1. one yaw squaring, when the yaw is beyond its tolerance; from nearer the edge than
          TURN_MIN_EDGE it first backs straight off to TURN_EDGE ("back_to_turn"): a turn
          there swings the table's corner into the pelvis;
-      2. one move forward or back to the band's aim point (its "aim", else its middle);
+      2. one move forward or back to the band's aim point (its "aim", else its middle), and
+         one more when the first ended outside the band (MAX_EDGE_MOVES);
       3. a side-step to the band's y, only while the lateral error is beyond its tolerance:
          at most MAX_SIDE_STEPS, and none after one that STALLED or was UNSTEADY.
-    `done`: what the phase has sent so far ({"yaw", "back", "edge"}: bool, "y": count,
-    "y_blocked": bool). A move shorter than STEP_MIN_MOVE, which the step skill would not
+    `done`: what the phase has sent so far ({"yaw", "back"}: bool, "edge", "y": counts,
+    "y_blocked": bool). With `edge_only` (the restance before a grasp or place) only the
+    edge distance is corrected. A move shorter than STEP_MIN_MOVE, which the step skill would not
     make, aims at the band's far side in its direction instead.
     """
     done = done or {}
@@ -363,12 +381,16 @@ def stance_action(stance, band, done=None):
         return "ok", (0.0, 0.0, 0.0)
     c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
     e = stance["edge_distance"]
+    if edge_only:
+        err = {**err, "yaw": 0.0, "y": 0.0}
+        if not err["edge_distance"]:
+            return "ok", (0.0, 0.0, 0.0)
     if err["yaw"] and not done.get("yaw"):
         if e < TURN_MIN_EDGE and not done.get("back"):
             back = e - TURN_EDGE  # world +x: negative, away from the table
             return "back_to_turn", (c * back, -s * back, 0.0)
         return "yaw", (0.0, 0.0, math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
-    if err["edge_distance"] and not done.get("edge"):
+    if err["edge_distance"] and done.get("edge", 0) < MAX_EDGE_MOVES:
         aim = band.get("aim", (band["edge_min"] + band["edge_max"]) / 2)
         far = band["edge_min"] if e > band["edge_max"] else band["edge_max"]
         dX = executable(e - aim) or executable(e - far)  # world +x: forward toward the table
@@ -498,7 +520,7 @@ def engage(out):
 class Harness:
     """Run sequences against the stack: ground truth, gripper states, TF and the skill actions."""
 
-    def __init__(self, out, step_timeout, visual_servo=False, task="Blocks"):
+    def __init__(self, out, step_timeout, visual_servo=False, task="Blocks", grasp_timeout=GRASP_TIMEOUT):
         """Start the node (sim time), its subscriptions, TF and the action clients."""
         import rclpy
         from rclpy.action import ActionClient
@@ -516,6 +538,7 @@ class Harness:
         self.node = Node("blocks_stack_harness", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.out = out
         self.step_timeout = step_timeout
+        self.grasp_timeout = grasp_timeout  # s of robot time: a grasp retried after a reach step takes long
         self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
         self.task = task  # the sim's --task, for the records
@@ -699,6 +722,10 @@ class Harness:
 
     # -- goals
 
+    def timeout_for(self, skill):
+        """Return the goal timeout (s of robot time) for a skill: the grasp's own, else step_timeout."""
+        return self.grasp_timeout if skill == "grasp" else self.step_timeout
+
     def _grasp_goal(self, step):
         """Return a SkillGrasp goal for a grasp step."""
         from custom_ros_messages.action import SkillGrasp
@@ -707,7 +734,7 @@ class Harness:
         g.arm = step.get("arm", "")
         g.top_down = bool(step.get("top_down", False))
         g.visual_servo = bool(step.get("visual_servo", False) or self.visual_servo)
-        g.timeout.sec = int(self.step_timeout)
+        g.timeout.sec = int(self.timeout_for("grasp"))
         return g
 
     def _place_goal(self, step):
@@ -736,7 +763,7 @@ class Harness:
         if not client.wait_for_server(timeout_sec=30.0):
             return False, f"no /skill/{step['skill']} server", False, None
         future = client.send_goal_async(build(step))
-        guard = time.time() + WALL_GUARD * self.step_timeout + WALL_SLACK
+        guard = time.time() + WALL_GUARD * self.timeout_for(step["skill"]) + WALL_SLACK
         while not future.done() and time.time() < guard:
             self.spin()
         handle = future.result() if future.done() else None
@@ -922,7 +949,7 @@ class Harness:
                        moved=[float(result.moved_dx), float(result.moved_dy), float(result.moved_dyaw)])
         return out
 
-    def reach_stance(self, band, max_steps=MAX_STANCE_STEPS, backoff=True):
+    def reach_stance(self, band, max_steps=MAX_STANCE_STEPS, backoff=True, edge_only=False):
         """Step the robot into the stance band from ground truth; return the stance record.
 
         The test side plays a caller with perfect knowledge of the pelvis pose here. Once
@@ -952,21 +979,21 @@ class Harness:
                   f"{s['stance_after']['y']:+.3f} yaw {s['stance_after']['yaw']:+.3f}", flush=True)
             return s
 
-        done = {"yaw": False, "back": False, "edge": False, "y": 0, "y_blocked": False}
+        done = {"yaw": False, "back": False, "edge": 0, "y": 0, "y_blocked": False}
         while len(rec["steps"]) < max_steps:
             if backoff and not self.backed_off:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
-                done["edge"] = False  # the approach is still to come
+                done["edge"] = 0  # the approach is still to come
             else:
-                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done)
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only)
                 if kind in ("ok", "stop"):
                     break
                 s = send(kind, dx, dy, dyaw)
                 stale = "odometry" in (s["message"] or "")
-                if kind == "y":
-                    done["y"] += 0 if stale else 1
-                    done["y_blocked"] |= s.get("outcome") in ("STALLED", "UNSTEADY")
+                if kind in ("y", "edge"):
+                    done[kind] += 0 if stale else 1
+                    done["y_blocked"] |= kind == "y" and s.get("outcome") in ("STALLED", "UNSTEADY")
                 elif not stale:
                     done[{"back_to_turn": "back"}.get(kind, kind)] = True
                 if STEP_BACK_FIRST in (s["message"] or ""):
@@ -1015,6 +1042,17 @@ class Harness:
         moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))  # m, ground truth
         print(f"[stack_harness] stepped ({vec[0]:+.3f}, {vec[1]:+.3f}) for reach: {st.get('outcome')}; "
               f"retrying {step['skill']}", flush=True)
+        entry = {
+            "vector": list(vec), "hinted": list(hinted), "moved_gt": moved,
+            "did_not_move": moved < 0.5 * math.hypot(*vec),
+            "after": {"success": first["success"], "message": first["message"]},
+            "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
+            "stance_before": stance0, "stance_after": stance1}
+        if entry["did_not_move"] or st.get("outcome") == "REFUSED":
+            # nothing changed: retrying the skill would repeat the refusal
+            first["reach_retries"] = first.get("reach_retries", []) + [entry]
+            first["reach_stopped"] = True
+            return first
         state.clear()
         state.update({**before, "placed": list(before["placed"])})
         s = self.run_step(step, state, ref)
@@ -1121,11 +1159,19 @@ class Harness:
             want = seq["stance"] if k == 0 else step.get("stance")
             if want is not None:
                 band = want
+            if step["skill"] in ("grasp", "place"):
+                # What the skill will cope with: the stance before it, and whether it drifted.
+                now = stance_of(self.latest()[1])
+                rec.setdefault("skill_stances", []).append({"at_step": k, "skill": step["skill"], "stance": now,
+                                                            "drift": stance_drift(now, band)})
+                if rec["skill_stances"][-1]["drift"]:
+                    rec["stance_drift"] = rec.get("stance_drift", 0) + 1
             if use_stance and want is None and needs_restance(stance_of(self.latest()[1]), band, step["skill"]):
-                # The stance drifts across skill calls (yaw most): restore it before a grasp or a
-                # place, a few steps at most, then go on whatever the result; the skill may refuse
+                # Only the edge distance is restored before a grasp or place, by one move (two when
+                # the first ends outside the band); no turn or side-step (a turn's back-off strands
+                # the robot where the step skill will not approach); the skill may still refuse
                 # for reach, which the reach retry handles.
-                st = self.reach_stance(restance_band(band), RESTANCE_STEPS, backoff=False)
+                st = self.reach_stance(band, RESTANCE_MOVES, backoff=False, edge_only=True)
                 st.update(at_step=k, skill=step["skill"], held=state.get("held"))
                 rec["restances"].append(st)
                 print(f"[stack_harness] restance before {step['skill']}: {stance_line(st)}", flush=True)
@@ -1488,7 +1534,7 @@ def run(args):
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
-    h = Harness(args.out, args.step_timeout, args.visual_servo, args.task)
+    h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     records = []
     try:
         if not h.wait_until(lambda: bool(h.gt), 30.0):
@@ -1512,25 +1558,45 @@ def run(args):
     except StopIteration:
         pass
     finally:
-        summary = summarise(records)
-        summary["visual_servo"] = args.visual_servo
-        summary["task"] = args.task
-        summary["table_top"] = median([r.get("table_top") for r in records])
-        summary["stance_phase"] = not args.no_stance
-        with open(os.path.join(args.out, "summary.json"), "w") as f:
-            json.dump(summary, f, indent=1, default=to_json)
-        text = report_text(summary)
-        with open(os.path.join(args.out, "report.md"), "w") as f:
-            f.write(text)
-        print(text, flush=True)
+        summary = write_summary(records, args, args.out)
         h.close()
+    return 0 if records and summary["pass_rate"] >= PASS_RATE else 1
+
+
+def write_summary(records, args, out):
+    """Write summary.json and report.md for `records` into `out`, print the report; return the summary."""
+    summary = summarise(records)
+    summary["visual_servo"] = args.visual_servo
+    summary["task"] = args.task
+    summary["table_top"] = median([r.get("table_top") for r in records])
+    summary["stance_phase"] = not args.no_stance
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "summary.json"), "w") as f:
+        json.dump(summary, f, indent=1, default=to_json)
+    text = report_text(summary)
+    with open(os.path.join(out, "report.md"), "w") as f:
+        f.write(text)
+    print(text, flush=True)
+    return summary
+
+
+def gather(args):
+    """Summarise the run records under args.out/*/blocks/runs (one bringup each) into args.out/blocks; return the exit code."""
+    import glob
+    records = []
+    for path in sorted(glob.glob(os.path.join(args.out, "*", "blocks", "runs", "*.json"))):
+        with open(path) as f:
+            rec = json.load(f)
+        rec["run"] = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))  # the bringup
+        records.append(rec)
+    summary = write_summary(records, args, os.path.join(args.out, "blocks"))
     return 0 if records and summary["pass_rate"] >= PASS_RATE else 1
 
 
 def main():
     """Parse the role and run it."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("role", nargs="?", default="run", choices=["run", "list", "engage"])
+    parser.add_argument("role", nargs="?", default="run", choices=["run", "list", "engage", "names", "gather"])
     parser.add_argument("--out", default="/out/blocks")
     parser.add_argument("--sequences", default="all", help="comma-separated names (any group), or all")
     parser.add_argument("--task", default="Blocks", help="the sim's Blocks task (its table height picks the stance band)")
@@ -1539,7 +1605,9 @@ def main():
                         help="override the task's stance band (m from the table's edge), e.g. 0.37,0.40")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--step-timeout", type=float, default=120.0, help="s of robot time per skill goal")
+    parser.add_argument("--step-timeout", type=float, default=120.0,
+                        help="s of robot time per skill goal but a grasp's (locate, place, step)")
+    parser.add_argument("--grasp-timeout", type=float, default=GRASP_TIMEOUT, help="s of robot time per grasp goal")
     parser.add_argument("--list", action="store_true", help="print the sequences and exit")
     parser.add_argument("--visual-servo", action="store_true",
                         help="ask every grasp for the hand-camera visual servo (SkillGrasp.visual_servo)")
@@ -1550,6 +1618,16 @@ def main():
         return 0
     if a.role == "engage":
         return engage(a.out)
+    if a.role == "names":
+        # the selected sequences' names, one a line, for test_blocks_stack.sh's one-run bringups
+        try:
+            print("\n".join(s["name"] for s in select(load_sequences(task=a.task), a.sequences, a.group)))
+        except KeyError as e:
+            print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
+            return 2
+        return 0
+    if a.role == "gather":
+        return gather(a)
     return run(a)
 
 

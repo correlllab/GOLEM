@@ -229,6 +229,17 @@ it empties it.
 
 ---
 
+## Reset the skills' memory (`/golem_skills/reset_memory`)
+
+Forget every object the skills node remembers, every hold ("held in the right
+hand") and the last grasp's outcome, at the start of an episode or after moving
+objects by hand. Refused (success false) while a skill goal runs; the reply says
+what it cleared. The grippers are not touched.
+
+```bash
+ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger
+```
+
 ## Frontier exploration (`/skill/frontier_explore`)
 
 Autonomous frontier-based exploration over the slam_toolbox `/map`. Needs nav2 +
@@ -284,7 +295,7 @@ Optional goal fields (omit / `false` / `0` = off):
 
 | Field | Meaning |
 |---|---|
-| `top_down` | use the `top_down` synthesis method for this goal, overriding `grasp_method` (below): grasps from above with the finger contact point on the cloud centroid and the fingers closing along a horizontal axis (pelvis ±Y at yaw 0), pitched 80, 70, 60 or 50° below horizontal (`TOP_DOWN_PITCHES_DEG`) and turned 0, ±15, ±30 or ±45° about the vertical (`TOP_DOWN_YAWS_DEG`). Before the arm moves, the grasp checks them on the reach model (approach, contact and the 10 cm lift, the hand against the scene near the object), starting from the pitch a rule of thumb names for the object's distance, and stops at the first whose arm joints stay 0.1 rad (`MARGIN_ENOUGH_RAD`) from their limits; the reachable ones are tried most margin first, at most two. The log names the chosen pitch, yaw, margin and limiting joint, and so does the result's message when it is not 80°, yaw 0. With none reachable the skill aborts before moving, saying which way the object is out of reach and how far the closest approach fell short. |
+| `top_down` | use the `top_down` synthesis method for this goal, overriding `grasp_method` (below): grasps from above with the finger contact point on the object's centre (the midpoint of its cloud's robust horizontal extents, not the mean, which the visible side face pulls toward the camera; midway between its top and the support seen under it, else the cloud's mean height) and the fingers closing along a horizontal axis (pelvis ±Y at yaw 0), pitched 80, 70, 60 or 50° below horizontal (`TOP_DOWN_PITCHES_DEG`) and turned about the vertical. The yaws come from the top face's footprint (its minimum-area rectangle, `common.top_footprint`): first those within ±45° that close the jaws along one of its sides, across the narrowest side first and never along a side wider than 90 mm (`TOP_DOWN_MAX_SPAN_M`); 0, ±15, ±30, ±45° (`TOP_DOWN_YAWS_DEG`) only when none of those is reachable, least misaligned first unless the margin is under 0.05 rad (`MARGIN_FLOOR_RAD`). A top with too few points or no preferred axis (round) gets the fixed yaws alone. The grip check then expects the footprint's span along the closing axis. Before the arm moves, the grasp checks them on the reach model (approach, contact and the 10 cm lift, the hand against the scene near the object), starting from the pitch a rule of thumb names for the object's distance, and stops at the first whose arm joints stay 0.1 rad (`MARGIN_ENOUGH_RAD`) from their limits; the reachable ones are tried most margin first, at most two. The log names the chosen pitch, yaw, margin and limiting joint, and so does the result's message when it is not 80°, yaw 0. With none reachable the skill aborts before moving, saying which way the object is out of reach and how far the closest approach fell short. |
 | `min_downward_pitch_deg` | every synthesis method keeps only grasps approaching at least this far below horizontal (a *minimum* pitch, not proximity to vertical) |
 | `visual_servo` | at the pre-grasp, close the loop on the arm's hand camera: translate (orientation frozen) until the object sits at a fixed setpoint in the camera optical frame — `VISUAL_SERVO_TARGET_XY_M` = (+12, 0) mm laterally, `VISUAL_SERVO_DEPTH_M` = 0.10 m in range — then close **there** instead of running the contact descent. Tolerances are **per axis**, because the camera axes mean different things to a parallel gripper: 1 mm across the jaws (optical X — what a grasp depends on), 2 mm in range (optical Z — whether the jaws close around the part or above it), 5 mm along the jaws (optical Y — the jaws span 106 mm, so this is the forgiving one). 90 s budget (~50 corrections), and it gives up early if the error stops improving. If it loses sight of the object for 5 s, **or** reads it closer than 5.5 cm on two consecutive frames, it backs straight up 5 cm (pelvis +Z) and keeps servoing — up to twice between the two cases. If it still can't converge the skill **aborts** — there is no open-loop fallback, so the result tells you the grasp was never aligned. Each measurement is a box on the hand camera's colour frame, segmented by SAM and lifted with the aligned depth of the same stamp, read straight from the hand camera's topics (`/realsense/<arm>_hand/...`). The box comes from the node's `servo_box_source`: `gemini` (default, seconds per correction) or `detections` (any detector's `DetectionBundle` per hand camera, `servo_detection_topic_<arm>`, yolo_server's by default; the class must name the target). `servo_box_only:=true` skips SAM and lifts the box's centre, with a conservative depth floor. |
 
@@ -316,8 +327,9 @@ The full sequence runs: pre-grasp standoff → contact move (`APPROACH_DIST −`
 `contact_offset` parameter, default 2.5 cm, = 7.5 cm along the approach) → force close at
 `base.GRIP_FORCE_N` → grip check. A contact move that stops before covering a
 quarter of its path drops that candidate and tries the next, and a close that
-leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`) fails the
-goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
+leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`), or closer than
+half the object's width across the jaws as its cloud measures it
+(`GRIP_MIN_WIDTH_FRACTION`), fails the goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
 the grip again: an object lost in the lift fails the goal, and a lift that stops short
 leaves the grasp a success whose message says why.
 

@@ -592,8 +592,13 @@ broadcasts both on `/tf_static`, the grasp frame from `golem_upper_ik`'s
 profile; their offsets are from the URDF, unmeasured). The G1 refuses `graspgenx*` (GraspGenX has no Dex3-1 model) and
 `visual_servo` (no hand cameras) before the arm moves, so it runs
 `heuristic`, `antipodal`, `centroid` and `top_down`. `top_down` (both robots) is a
-family of approaches from above, pitched 80-50 deg and turned up to 45 deg about the
-vertical with the closing axis horizontal; the grasp checks them on the reach model
+family of approaches from above at the object's centre (its cloud's robust extents'
+midpoint, which a visible side face does not pull toward the camera as it does the
+mean; in height midway between its top and the support under it when that is seen), pitched 80-50 deg and turned up to 45 deg about the
+vertical with the closing axis horizontal (first the yaws that square the jaws with the
+top face's footprint, its narrowest side spanned first and never a side wider than the
+jaws open; the fixed yaws 0, ±15, ±30, ±45 only when none of those is reachable, least
+misaligned first; the fixed yaws alone when the footprint has no axis); the grasp checks them on the reach model
 (approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
 takes the one whose arm stays furthest from its joint limits, stopping at the first
 0.1 rad clear, and aborts before moving when none is reachable. The H1-2's `visual_servo`
@@ -622,7 +627,10 @@ cut by a hand image's edge is no sighting. An entry aims a look for 15 min or un
 the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
 stands in for a detection as a place target only while FRESH: seen by a hand camera
 at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
-placed since. The detection order of grasp, place and `/skill/locate` is: the head
+placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
+forgets every remembered object, every hold and the last grasp's outcome (for a new
+episode, or after objects were moved by hand); it is refused while a skill goal
+runs, and its reply says what it cleared. The detection order of grasp, place and `/skill/locate` is: the head
 camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: of the profile's `look_poses`, each reached in the sim,
 the one that puts the point nearest the middle of the image band the Magpie fingers

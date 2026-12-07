@@ -133,15 +133,18 @@ class _MemNode:
         return np.asarray(entry.point, dtype=float)
 
 
-def test_a_fresh_entry_gives_the_grasp_its_point_bottom_and_height():
-    """_memory_target: the entry's point as a one-point cloud, its bottom, top minus bottom."""
+def test_a_fresh_entry_gives_the_grasp_its_top_centre_bottom_and_height():
+    """_memory_target: the top-face centre at the top's height, its bottom, top minus bottom."""
     from golem_skills.target_memory import Entry
-    e = Entry('cube', (0.4, -0.1, -0.17), 'camera_init', 0.0, 'right_hand', (0, 0, 0), None,
+    e = Entry('cube', (0.39, -0.1, -0.17), 'camera_init', 0.0, 'right_hand', (0, 0, 0), None,
               (0.4, -0.1, -0.16), (0.4, -0.1, -0.21))
     cloud, bottom, height, err = GraspSkill._memory_target(_MemNode(), e)
     assert err is None and cloud.shape == (1, 3)
-    np.testing.assert_allclose(cloud[0], e.point)
+    np.testing.assert_allclose(cloud[0], e.top)
     np.testing.assert_allclose(bottom, e.bottom)
     assert height == pytest.approx(0.05)
+    # without a bottom: the top-face centre horizontally, the entry's point in height
     no_bottom = Entry('cube', e.point, e.frame, 0.0, 'right_hand', (0, 0, 0), None, e.top)
-    assert GraspSkill._memory_target(_MemNode(), no_bottom)[1:3] == (None, None)
+    cloud, bottom, height, _ = GraspSkill._memory_target(_MemNode(), no_bottom)
+    assert (bottom, height) == (None, None)
+    np.testing.assert_allclose(cloud[0], (0.4, -0.1, -0.17))

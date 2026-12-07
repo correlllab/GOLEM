@@ -15,7 +15,9 @@ from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
                                       corridor_room,
-                                      error_growing, legs_steady, seen_from_far,
+                                      cell_key, edge_cells, edge_known, edge_line_cells,
+                                      error_growing,
+                                      legs_steady,
                                       default_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
@@ -199,14 +201,18 @@ def test_an_approach_is_measured_from_the_camera_beyond_its_blind_range_else_the
     assert approach_anchor(0.4, False, 0.45, CFG) == (None, '')
 
 
-def test_an_obstacle_counts_as_seen_from_far_only_from_behind_in_line():
-    """A pose 0.4 m behind in the same corridor counts; one beside or turned away does not."""
-    pose = (1.0, 0.0, 0.0)
-    assert seen_from_far([(0.6, 0.05, 0.1)], pose, CFG)
-    assert not seen_from_far([(0.6, 0.4, 0.0)], pose, CFG)
-    assert not seen_from_far([(0.6, 0.0, 1.0)], pose, CFG)
-    assert not seen_from_far([(1.2, 0.0, 0.0)], pose, CFG)
-    assert not seen_from_far([], pose, CFG)
+def test_an_edge_seen_from_far_stays_trusted_after_a_side_step():
+    """Edge cells remembered from 0.6 m back are trusted from beside them; new cells are not."""
+    table = _cells(0.6, 1.2, -0.6, 0.6, 0.85)
+    far = edge_line_cells(table, table)
+    assert far and all(x == pytest.approx(0.6) for x, _ in far)
+    seen = {cell_key(x, y) for x, y in far}
+    # 0.4 m closer and 0.3 m to the side: the base frame moved, the map frame did not
+    moved = table - [0.4, 0.3, 0.0]
+    assert edge_known(edge_cells(moved, table, CFG), seen)
+    other = _cells(0.3, 0.4, -0.6, 0.6, 0.85)
+    assert not edge_known(edge_cells(other, other, CFG), seen)
+    assert not edge_known([], seen)
 
 
 def test_side_and_back_steps_are_bounded_by_the_map():

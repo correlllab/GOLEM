@@ -140,6 +140,19 @@ def test_the_corridor_room_finds_the_table_ahead_and_a_wall_beside():
     assert corridor_room(None, CFG) == NONE
 
 
+def test_a_table_seen_turned_counts_only_in_the_hips_corridor():
+    """Turned 0.44 rad from a table 0.36 m ahead, its edge reads from the hips' corridor."""
+    yaw = 0.44
+    xs, ys = np.meshgrid(np.arange(0.0, 0.8, 0.02), np.arange(-0.6, 0.6, 0.02))
+    xs, ys = xs.ravel() + 0.36, ys.ravel()
+    c, s = math.cos(yaw), math.sin(yaw)
+    table = np.stack([c * xs + s * ys, -s * xs + c * ys, np.full(xs.size, 0.85)], axis=1)
+    room = corridor_room(table, CFG)
+    corner = 0.36 / c - CFG.hip_half_width * math.tan(yaw)
+    assert room['+x'] == pytest.approx(corner, abs=0.03)
+    assert room['+x'] > 0.36 / c - CFG.body_half_width * math.tan(yaw) + 0.03
+
+
 def test_a_table_edge_ahead_is_not_beside_the_body():
     """At a stance 0.15 m from a table its edge cells bound the step ahead, not a side-step."""
     room = corridor_room(_cells(0.1, 1.0, -0.6, 0.6, 0.72), CFG)

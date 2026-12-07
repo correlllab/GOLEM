@@ -204,6 +204,13 @@ STEP_PARAMS = {
                                   'unmeasured)'),
     'step_back_clearance': (0.30, 'm the pelvis keeps from a mapped obstacle behind the body '
                                   '(unmeasured)'),
+    'step_hip_half_width': (
+        0.18, 'm: half the width of the corridor ahead and behind below step_arm_low_z, where '
+              'only the hips and legs are (unmeasured). With the full 0.30 m a robot turned '
+              '0.44 rad from a table read its edge 0.19 m ahead when the pelvis was 0.36 m '
+              'from it, at the corridor\'s corner'),
+    'step_arm_low_z': (1.0, 'm above the floor: the arms at prep are higher, so obstacles below '
+                            'it, a table top among them, count only in the hips\' corridor'),
     'step_body_front': (0.08, 'm ahead of the pelvis the body\'s corridor for a sideways move '
                               'reaches: a table edge 0.15 m or more ahead, whose cells centre '
                               '0.10 m or more ahead, is not beside the body'),
@@ -276,6 +283,8 @@ class StepConfig:
     map_seen_distance: float
     side_clearance: float
     back_clearance: float
+    hip_half_width: float
+    arm_low_z: float
     body_front: float
     body_back: float
     stop_distance: float
@@ -524,7 +533,8 @@ def corridor_room(points, cfg):
 
     `points`: (N, 3) occupied cell centres in base_footprint (z up from the floor), or None.
     An obstacle counts between OBSTACLE_MIN_Z and OBSTACLE_MAX_Z, ahead or behind within
-    cfg.body_half_width of the body's centre line, beside from cfg.body_back behind the pelvis
+    cfg.hip_half_width of the body's centre line below cfg.arm_low_z and cfg.body_half_width
+    above it, beside from cfg.body_back behind the pelvis
     to cfg.body_front ahead of it; it starts cfg.map_offset nearer than its centre.
     """
     room = {'+x': None, '-x': None, '+y': None, '-y': None}
@@ -534,8 +544,12 @@ def corridor_room(points, cfg):
     pts = pts[np.all(np.isfinite(pts), axis=1)
               & (pts[:, 2] > OBSTACLE_MIN_Z) & (pts[:, 2] < OBSTACLE_MAX_Z)]
     beside = (pts[:, 0] < cfg.body_front) & (pts[:, 0] > -cfg.body_back)
-    along = {'+x': (pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
-             '-x': (-pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
+    # the arms at prep reach the full width, but only above step_arm_low_z: below, at a
+    # table top, only the hips and legs do
+    width = np.where(pts[:, 2] >= cfg.arm_low_z, cfg.body_half_width, cfg.hip_half_width)
+    in_line = np.abs(pts[:, 1]) < width
+    along = {'+x': (pts[:, 0], in_line),
+             '-x': (-pts[:, 0], in_line),
              '+y': (pts[:, 1], beside),
              '-y': (-pts[:, 1], beside)}
     for key, (dist, beside) in along.items():

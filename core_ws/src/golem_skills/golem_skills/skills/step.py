@@ -432,6 +432,16 @@ def legs_steady(worst, rate):
     return worst[1] >= LEG_TREND_MARGIN_RAD and (rate is None or rate <= LEG_TREND_RATE_RAD_S)
 
 
+def residual_size(err):
+    """Return the size of error (ex, ey, eyaw) as m: translation plus yaw on YAW_LEVER_M."""
+    return math.hypot(err[0], err[1]) + abs(err[2]) * YAW_LEVER_M
+
+
+def error_growing(sizes):
+    """Return whether the last three residual sizes each grew: two corrections made it worse."""
+    return len(sizes) >= 3 and sizes[-3] < sizes[-2] < sizes[-1]
+
+
 def settle_action(residual_ok, corrections_used, max_corrections):
     """Return 'done', 'correct' or 'give_up' from a settle's residual check."""
     if residual_ok:
@@ -1179,9 +1189,17 @@ class StepSkill:
             corrections = 0
             phase = 'step'
             residual = self._step_err(cfg)
+            # the residual's size after each settle (residual_size)
+            sizes = []
             while not within_tolerance(residual, cfg):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
+                sizes.append(residual_size(residual))
+                if error_growing(sizes):
+                    raise _StepEnd(R.STALLED, 'the base keeps drifting: the residual grew over '
+                                              'two corrections (' + ', '.join(
+                                                  f'{v:.3f}' for v in sizes) + ' m); now '
+                                   + _fmt(residual))
                 action = settle_action(within_tolerance(residual, cfg), corrections,
                                        cfg.max_corrections)
                 if action == 'done':

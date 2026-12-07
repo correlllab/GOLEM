@@ -15,7 +15,7 @@ from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
                                       corridor_room,
-                                      legs_steady, seen_from_far,
+                                      error_growing, legs_steady, seen_from_far,
                                       default_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
@@ -631,3 +631,21 @@ def test_steady_legs_let_the_step_end_reached():
     _legs(node, lambda t: 0.25)
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.REACHED, result.message
+
+
+def test_two_corrections_that_each_grew_the_error_are_drift():
+    """Growing twice in a row is drift; once, or shrinking, is not."""
+    assert error_growing([0.05, 0.07, 0.10])
+    assert not error_growing([0.05, 0.10])
+    assert not error_growing([0.10, 0.07, 0.09])
+
+
+def test_a_base_drifting_further_after_each_correction_stops_stalled():
+    """Residuals of 0.06, 0.10 and 0.13 m after three settles end the step STALLED, drifting."""
+    node = StubNode()
+    residuals = iter([(0.0, -0.06, 0.0), (0.0, -0.10, 0.0), (0.0, -0.13, 0.0)])
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = lambda run, cfg: next(residuals)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.STALLED and 'keeps drifting' in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)

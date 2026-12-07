@@ -773,8 +773,9 @@ hand whose start is nearer its shoulder goes back there, any other is pulled str
 toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orientation,
 until the margin is back at 0.15 rad. Nothing latches: the move fails, and a skill goal
 that then fails ends its message with the guard's reason, "the stance is marginal (<joint>
-<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.06 dy=+0.00)",
-the step its caller can chain before retrying. While the guard warns, a posture move
+<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.12 dy=+0.00)",
+the step its caller can chain before retrying (a 12 cm walk back, the step skill's
+recovery goal for a marginal stance). While the guard warns, a posture move
 (`goto_posture`, e.g. to `prep`) is not planned: a hand already at its posture stays, the
 others go straight in short unplanned goals when each ends no farther from its shoulder,
 and a posture that would take a hand outward is refused with that reason. `leg_balance()`

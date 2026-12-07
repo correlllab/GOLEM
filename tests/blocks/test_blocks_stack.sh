@@ -13,6 +13,7 @@
 #   --in-bringup      run every run in one bringup instead (debugging: a run then starts from
 #                     the pose the last one left)
 #   --grasp-timeout S s of robot time per grasp goal (default 300)
+#   --side-step-max M the longest arm-side step, m (default 0.15)
 #   --arm-side-stance on|off  before a grasp or place, side-step so the target stands on the
 #                     working arm's side and bring a far-row target within 0.30 m (default on)
 #   --step-timeout S  s of robot time per skill goal (default 120)
@@ -77,8 +78,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND=
-IN_BRINGUP=0 ARM_SIDE=on
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on SIDE_MAX=0.15
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -87,6 +88,7 @@ while [ $# -gt 0 ]; do
         --grasp-timeout) GRASP_TIMEOUT=${2:?}; shift 2 ;;
         --in-bringup) IN_BRINGUP=1; shift ;;
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
+        --side-step-max) SIDE_MAX=${2:?}; shift 2 ;;
         --visual-servo) SERVO=--visual-servo; shift ;;
         --group) GROUP=${2:?}; shift 2 ;;
         --task) TASK=${2:?}; shift 2 ;;
@@ -101,6 +103,7 @@ done
 [[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$GRASP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
+[[ "$SIDE_MAX" =~ ^0?\.[0-9]+$ ]] || usage
 [[ "$TASK" =~ ^[A-Za-z0-9_]+$ ]] || usage
 [[ "$SEQUENCES" =~ ^[A-Za-z0-9_,]+$ ]] || usage
 [[ "$GROUP" =~ ^[A-Za-z0-9_]+$ ]] || usage
@@ -122,7 +125,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE > "$OUT/$seq-$i.log" 2>&1 || true
             [ -d "$OUT/$seq-$i/blocks/runs" ] && skip_build=1
         done
@@ -189,7 +192,7 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"

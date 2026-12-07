@@ -172,9 +172,9 @@ With `--arm-side-stance on` (the default; recorded in each run), before every gr
 place the harness, as the caller, takes the target's lateral position in the pelvis frame
 (the block to grasp; for a place, the target block) and the working arm (the grasp's, else
 the block's side; for a place, the holding hand). A target less than 0.10 m to that arm's
-side gets side-steps of at most 0.10 m toward 0.14 m to that side, up to three (four for a
-place whose target is on the far side of the centre line for the holding hand), each
-re-measured, stopping once the target is 0.10 m to the arm's side; a side-step that leaves
+side gets side-steps of at most 0.15 m (`--side-step-max`) toward 0.14 m to that side, up to
+two per skill call, each re-measured, stopping once the target is 0.10 m to the arm's side
+(a step reporting the legs marginal, or UNSTEADY, ends that call's side-steps only); a side-step that leaves
 the edge distance under 0.26 m is followed by one step back to 0.33 m. No step goal both
 turns and translates: such a goal is sent as a turn, then the translation. None once a skill or step reported the
 legs' stance marginal. Any base move (restance or arm-side) that went more than twice its
@@ -210,9 +210,12 @@ lines (edge distance, y, yaw before -> after, steps, seconds) with the stance st
   fall): `dxy`, the held block's horizontal offset from the target's centre; `gap`, its
   bottom minus the target's top (the set-down height); `target_moved`, how far the target
   had moved since the place began;
+  `offset_world` and `offset_target`: the held block's centre minus the target's, in the
+  world frame and in the target block's own frame;
 - `rest`, sampled at the place's end (the block has landed and the hand retreated):
   `dxy` and `dz` (bottom minus the target's top, about 0 when it rests on it) and the
-  block's tilt;
+  block's tilt, and the same offset vectors; the final tower's levels record each block's
+  offset from the block below and from the base (`from_below`, `from_base`);
 - the true pelvis displacement and yaw change over each skill call;
 - the localisation error: FAST-LIO's pelvis (`camera_init -> pelvis`) minus the true
   pelvis, each relative to the run's start.

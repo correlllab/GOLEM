@@ -288,9 +288,10 @@ def grasp_arm(block_y, target_y):
 
 ARM_SIDE_MIN = 0.10  # m: a target nearer than this to the working arm's side of the pelvis centre line is moved
 ARM_SIDE_AIM = 0.14  # m to the working arm's side where the side-step puts it
-ARM_SIDE_MAX_STEP = 0.10  # m, the longest arm-side step (a 0.15 m step overshot by up to 0.10 m)
-ARM_SIDE_STEPS = 3  # arm-side steps at most per skill call, each re-measured
-ARM_SIDE_STEPS_PLACE_WRONG_SIDE = 4  # for a place whose target is on the other side of the centre line
+# m, the longest arm-side step by default (--side-step-max): 0.10 m steps stalled after 1-4 cm
+# in 13 of 31 tries, 0.15 m steps did better overall
+ARM_SIDE_MAX_STEP = 0.15
+ARM_SIDE_STEPS = 2  # arm-side steps at most per skill call, each re-measured
 ARM_SIDE_EDGE_MIN = 0.26  # m: a side-step that leaves the edge distance under this is followed by a step back
 ARM_SIDE_BACK_TO = 0.33  # m from the edge, where that step back aims
 FAR_ROW_X = 0.12  # m past the table's near edge: a block beyond this stands in the far row
@@ -298,18 +299,18 @@ FAR_ROW_EDGE = 0.30  # m: a far-row target is approached to at most this edge di
 FAR_ROW_AIM = 0.28  # m, where that forward move aims
 
 
-def arm_side_shift(target_y, arm):
+def arm_side_shift(target_y, arm, max_step=ARM_SIDE_MAX_STEP):
     """Return the robot's sideways step (m, + left) that puts a target at pelvis-frame y on the arm's side, or None.
 
     None when the target is already ARM_SIDE_MIN or more to that side, or the step would be
     shorter than the step skill makes. The target ends ARM_SIDE_AIM to that side; the step is
-    at most ARM_SIDE_MAX_STEP (moving the robot by dy moves the target by -dy in its frame).
+    at most max_step (moving the robot by dy moves the target by -dy in its frame).
     """
     side = 1.0 if arm == "left" else -1.0
     if side * target_y >= ARM_SIDE_MIN:
         return None
     dy = target_y - side * ARM_SIDE_AIM
-    dy = max(-ARM_SIDE_MAX_STEP, min(ARM_SIDE_MAX_STEP, dy))
+    dy = max(-max_step, min(max_step, dy))
     return executable(dy)
 
 
@@ -495,6 +496,16 @@ def target_body(name):
 
 # ---------------------------------------------------------------- scoring (pure)
 
+def offset_vectors(T_block, T_target):
+    """Return a block's centre minus a target's (m) in the world frame and in the target block's frame.
+
+    {"offset_world": [x, y, z], "offset_target": [x, y, z]}: the target frame is the block's own
+    axes, so the direction relative to its faces is kept (which edge an upper block overhangs).
+    """
+    d = T_block[:3, 3] - T_target[:3, 3]
+    return {"offset_world": [float(v) for v in d], "offset_target": [float(v) for v in T_target[:3, :3].T @ d]}
+
+
 def tower_check(final, history_tail, tower):
     """Return (ok, per-level notes) for the expected tower at the end of a run.
 
@@ -510,7 +521,8 @@ def tower_check(final, history_tail, tower):
         good = dxy <= BLOCK_SIDE / 2 and abs(dz) <= STACK_TOL_Z and tilt <= MAX_BLOCK_TILT_DEG and moved <= STILL_TOL
         ok &= good
         notes.append({"block": above, "on": below, "dxy": dxy, "dz": dz, "tilt_deg": tilt, "moved": moved,
-                      "ok": bool(good)})
+                      "ok": bool(good), "from_below": offset_vectors(Ta, Tb),
+                      "from_base": offset_vectors(Ta, final[tower[0]])})
     return ok, notes
 
 
@@ -615,6 +627,7 @@ class Harness:
         self.step_timeout = step_timeout
         self.grasp_timeout = grasp_timeout  # s of robot time: a grasp retried after a reach step takes long
         self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
+        self.side_step_max = ARM_SIDE_MAX_STEP  # m, --side-step-max
         self.arm_side = True  # --arm-side-stance: side-step so the target is on the working arm's side
         self.runs_started = 0
         self.base_wandered = False  # runs this bringup has started (the first starts from the spawn)
@@ -989,12 +1002,13 @@ class Harness:
                     rec["release"] = {
                         "t": tr - t0, "source": source, "dxy": float(np.linalg.norm(d[:2])),
                         "gap": float(d[2] - BLOCK_SIDE),
-                        "target_moved": float(np.linalg.norm(at[target][:3, 3] - cubes0[target][:3, 3]))}
+                        "target_moved": float(np.linalg.norm(at[target][:3, 3] - cubes0[target][:3, 3])),
+                        **offset_vectors(at[held], at[target])}
                     # where it came to rest: the step's last sample, the retreat done
                     end = span[-1][2]
                     d = end[held][:3, 3] - end[target][:3, 3]
                     rec["rest"] = {"dxy": float(np.linalg.norm(d[:2])), "dz": float(d[2] - BLOCK_SIDE),
-                                   "tilt_deg": P.tilt_from_up_deg(end[held])}
+                                   "tilt_deg": P.tilt_from_up_deg(end[held]), **offset_vectors(end[held], end[target])}
                 if rec["release"] is not None:
                     if target and target not in placed:
                         placed.append(target)
@@ -1145,22 +1159,18 @@ class Harness:
         local = (P.invert(pelvis) @ cubes[body])[:3, 3]
         arm = step.get("arm") or (state.get("arm") if step["skill"] == "place" else None) \
             or ("left" if local[1] > 0 else "right")
-        # Only the skill's own report of marginal legs stops it (an earlier side-step's outcome does not).
-        legs_marginal = any(STANCE_MARGINAL_MSG in (x.get("message") or "")
-                            for x in rec["steps"] + [y for st in rec["stances"] + rec["restances"] for y in st["steps"]]
-                            + rec.get("arm_side_steps", []))
-        # Up to ARM_SIDE_STEPS steps of at most ARM_SIDE_MAX_STEP toward the aim, each re-measured,
-        # stopping once the target is ARM_SIDE_MIN to the arm's side (a long side-step overshoots);
-        # a side-step that leaves the edge distance under ARM_SIDE_EDGE_MIN is followed by one step
-        # back to ARM_SIDE_BACK_TO. A place whose target is on the far side of the centre line for the
-        # holding hand gets ARM_SIDE_STEPS_PLACE_WRONG_SIDE.
-        side = 1.0 if arm == "left" else -1.0
-        tries = ARM_SIDE_STEPS_PLACE_WRONG_SIDE if step["skill"] == "place" and side * local[1] < 0 else ARM_SIDE_STEPS
+        # Up to ARM_SIDE_STEPS steps of at most side_step_max toward the aim, each re-measured, stopping
+        # once the target is ARM_SIDE_MIN to the arm's side; a side-step that leaves the edge distance
+        # under ARM_SIDE_EDGE_MIN is followed by one step back to ARM_SIDE_BACK_TO. A step reporting the
+        # legs' stance marginal (or UNSTEADY) stops this call's steps only; the next grasp or place
+        # may side-step again.
+        legs_marginal = False
+        tries = ARM_SIDE_STEPS
         for _ in range(tries):
             if legs_marginal or self.base_wandered:
                 break
             local = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
-            dy = arm_side_shift(local[1], arm)
+            dy = arm_side_shift(local[1], arm, self.side_step_max)
             if dy is None:
                 break
             p0 = self.latest()[1][:2, 3].copy()
@@ -1175,7 +1185,8 @@ class Harness:
             print(f"[stack_harness] arm-side step {dy:+.3f} m for the {arm} arm: target y {local[1]:+.3f} -> "
                   f"{after[1]:+.3f} ({r.get('outcome')}, moved {moved:.3f} m)", flush=True)
             self.check_wandered(abs(dy), moved, stance_of(self.latest()[1]), band, "arm-side")
-            legs_marginal = STANCE_MARGINAL_MSG in (r.get("message") or "")
+            legs_marginal = (STANCE_MARGINAL_MSG in (r.get("message") or "")
+                             or r.get("outcome") == "UNSTEADY")
             st = stance_of(self.latest()[1])
             back = arm_side_back(st["edge_distance"])
             if back is not None and not legs_marginal and not self.base_wandered:
@@ -1741,6 +1752,7 @@ def run(args):
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     h.arm_side = args.arm_side_stance == "on"
+    h.side_step_max = args.side_step_max
     records = []
     try:
         if not h.wait_until(lambda: bool(h.gt), 30.0):
@@ -1812,6 +1824,8 @@ def main():
     parser.add_argument("--arm-side-stance", choices=["on", "off"], default="on",
                         help="before a grasp or place, side-step so the target stands on the working arm's side "
                              "and bring a far-row target within 0.30 m of the edge (default on)")
+    parser.add_argument("--side-step-max", type=float, default=ARM_SIDE_MAX_STEP,
+                        help="m, the longest arm-side step (default 0.15)")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0,

@@ -15,7 +15,7 @@ from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
                                       corridor_room,
-                                      seen_from_far,
+                                      error_growing, legs_steady, seen_from_far,
                                       default_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
@@ -262,6 +262,7 @@ class StubNode(StepSkill):
         self.cmd = (0.0, 0.0, 0.0)
         self.last_motion, self.coast_until = (0.0, 0.0, 0.0), 0.0
         self.sent = []
+        self.sent_t = []
         self.odom_age = 0.05
         self.halt = None
         self.edge = None
@@ -313,8 +314,9 @@ class StubNode(StepSkill):
         return False
 
     def _step_send(self, cmd):
-        """Record the command and let the base follow it."""
+        """Record the command and when it was sent, and let the base follow it."""
         self.sent.append(cmd)
+        self.sent_t.append(self.t)
         self.cmd = cmd
 
     def _step_base_pose(self, parent='odom'):
@@ -582,3 +584,68 @@ def test_a_prediction_past_the_target_stops_the_motion():
     assert passes_target((0.05, 0.0, 0.0), (-0.07, 0.0, 0.0))
     assert not passes_target((0.05, 0.0, 0.0), (0.02, 0.0, 0.0))
     assert passes_target((0.0, 0.0, 0.2), (0.0, 0.0, -0.1))
+
+
+def test_legs_are_steady_only_outside_the_guards_trend_margin_and_not_closing():
+    """0.20 rad and still is steady; 0.15 rad, or 0.18 rad closing at 0.1 rad/s, is not."""
+    assert legs_steady(('ankle', 0.20, 0, 0, 0), 0.0)
+    assert legs_steady(('ankle', 0.20, 0, 0, 0), None)
+    assert not legs_steady(('ankle', 0.15, 0, 0, 0), 0.0)
+    assert not legs_steady(('ankle', 0.18, 0, 0, 0), 0.1)
+    assert not legs_steady(None, None)
+
+
+def _legs(node, margin_of_t):
+    """Make the stub's legs report margin_of_t(t) [rad], not closing."""
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    node._step_legs = lambda: (('left_ankle_roll_joint', margin_of_t(node.t), 0.0, -0.26, 0.26),
+                               0.0)
+
+
+def test_a_leg_near_its_limit_during_a_step_ends_it_unsteady_without_a_correction():
+    """The guard tripping during a step ends the goal UNSTEADY at the settle, on zero commands."""
+    node = StubNode()
+    t0 = node.t
+    _legs(node, lambda t: 0.10 if t - t0 > 2.0 else 0.25)
+    result, gh = _run(node, dy=0.3)
+    assert result.outcome == R.UNSTEADY and 'legs unsteady' in result.message
+    assert 'correct' not in gh.feedback
+    last_move = max(i for i, c in enumerate(node.sent) if c != (0.0, 0.0, 0.0))
+    assert node.sent_t[last_move] - t0 < 2.0 + 1.0 / 20.0 + 3.0
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_a_step_that_ends_on_leaning_legs_is_unsteady_not_reached():
+    """Legs 0.15 rad from a limit at the end keep the step from ending REACHED."""
+    node = StubNode()
+    _legs(node, lambda t: 0.15)
+    node._step_leg_check = lambda run, cfg: None
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.UNSTEADY and 'did not stand steady' in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_steady_legs_let_the_step_end_reached():
+    """Legs 0.25 rad from every limit let the step end REACHED."""
+    node = StubNode()
+    _legs(node, lambda t: 0.25)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_two_corrections_that_each_grew_the_error_are_drift():
+    """Growing twice in a row is drift; once, or shrinking, is not."""
+    assert error_growing([0.05, 0.07, 0.10])
+    assert not error_growing([0.05, 0.10])
+    assert not error_growing([0.10, 0.07, 0.09])
+
+
+def test_a_base_drifting_further_after_each_correction_stops_stalled():
+    """Residuals of 0.06, 0.10 and 0.13 m after three settles end the step STALLED, drifting."""
+    node = StubNode()
+    residuals = iter([(0.0, -0.06, 0.0), (0.0, -0.10, 0.0), (0.0, -0.13, 0.0)])
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = lambda run, cfg: next(residuals)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.STALLED and 'keeps drifting' in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)

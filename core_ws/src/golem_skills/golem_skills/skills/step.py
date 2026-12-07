@@ -202,6 +202,12 @@ STEP_PARAMS = {
                                  'refused (deepest start measured 0.149 rad; unmeasured below)'),
     'step_recover_abort': (0.10, 'rad: least leg margin under which a recovery walk stops '
                                  '(least during a measured walk 0.137 rad; unmeasured)'),
+    'step_recover_below': (
+        0.19, 'rad: a straight step back runs as the recovery walk while the least leg margin '
+              'reads under this, steady or not. In the sim a 0.12 m step back from 0.16 rad '
+              'that read steady ran as pulses, the margin fell to 0.128 rad, and on the zero '
+              'command that followed the robot ran 2 m sideways with an ankle roll 0.007 rad '
+              'from its limit; the walk restores about 0.21 rad'),
     'step_recover_speed': (0.15, 'm/s backward of the recovery walk, as measured'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
@@ -308,6 +314,7 @@ class StepConfig:
     recover_min: float
     recover_floor: float
     recover_abort: float
+    recover_below: float
     recover_speed: float
     drift_ratio: float
     max_corrections: int
@@ -1150,7 +1157,9 @@ class StepSkill:
 
     def _step_marginal(self, run, cfg):
         """
-        Return whether the stance is marginal: the legs not steady over MARGINAL_LOOK_SEC.
+        Return whether the stance is marginal: unsteady, or low, over MARGINAL_LOOK_SEC.
+
+        Low is a least leg margin under step_recover_below at any reading.
 
         The margin sways with the stance, so one reading can look steady on a marginal one
         (in the sim 0.155 rad as a 3 s minimum read steady at the goal's start). False with
@@ -1162,7 +1171,9 @@ class StepSkill:
         steady = True
         while self.robot_now() < end:
             self._step_check(run, cfg, nav=True)
-            steady = steady and legs_steady(*self._step_legs())
+            worst, rate = self._step_legs()
+            steady = (steady and legs_steady(worst, rate)
+                      and worst[1] >= cfg.recover_below)
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
         return not steady
 

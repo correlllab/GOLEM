@@ -227,8 +227,9 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
 
     `top`: (x, y, z) of the place target's top face, m, pelvis frame; `height`:
     m from it up to the finger contact point at the first try, or 0 to set the
-    object down (one round: SET_DOWN_GAP_M under the object with
-    `bottom_in_grasp`, else the contact point SET_DOWN_FALLBACK_M above);
+    object down (with `bottom_in_grasp` and the grasp's orientation the set-down
+    poses alone, SET_DOWN_GAP_M under the object; else one round with the
+    contact point SET_DOWN_FALLBACK_M above);
     The set-down poses turn the grasp about the vertical through the object's
     bottom by each of SET_DOWN_YAWS_DEG, the object level in each.
     `hand_quat`: the hand's pinch-frame orientation (x, y, z, w) to keep, or
@@ -251,7 +252,10 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
                                                 yawed(grasp_quat, yaw), bottom_in_grasp),
                             f'set down as grasped{f" turned {yaw:+.0f}deg" if yaw else ""}, '
                             f'{SET_DOWN_GAP_M * 100:.0f}cm under the object'))
-            as_grasped = False
+            # a 10 cm drop cannot stack a 5 cm cube: with the set-down poses known,
+            # the fallback heights are not tried, and none reached fails the place
+            # still holding the object
+            return out
     else:
         heights = [height + k * PLACE_HEIGHT_STEP for k in range(PLACE_HEIGHT_TRIES)]
     for above in heights:

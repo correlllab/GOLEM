@@ -223,11 +223,12 @@ def test_the_reach_check_follows_the_take_off_transit_and_descent():
 
 
 def test_set_down_puts_the_objects_bottom_a_gap_above_the_top_face():
-    """Height 0 with the object's bottom: set-down poses first, the bottom SET_DOWN_GAP_M up."""
+    """Height 0 with the object's bottom: only the set-down poses, its bottom SET_DOWN_GAP_M up."""
     bottom = np.array([0.0, 0.01, 0.16])
     cands = release_candidates(TOP, 0.0, HAND_QUAT, GRASP_QUAT, (0.0, 0.0, 0.1146), bottom)
     n = len(SET_DOWN_YAWS_DEG)
-    assert [kind for kind, _, _ in cands] == [GRASP] * n + [GRASP, PINCH]
+    # no 10 cm drop after them: it cannot stack a 5 cm cube
+    assert [kind for kind, _, _ in cands] == [GRASP] * n
     assert SET_DOWN_YAWS_DEG[0] == 0.0
     np.testing.assert_allclose(pose_quat(cands[0][1]), GRASP_QUAT, atol=1e-9)
     for (_, pose, label), yaw in zip(cands[:n], SET_DOWN_YAWS_DEG):
@@ -240,9 +241,6 @@ def test_set_down_puts_the_objects_bottom_a_gap_above_the_top_face():
         x0, x = R0[:2, 0], R[:2, 0]
         assert np.degrees(np.arctan2(x0[0] * x[1] - x0[1] * x[0], x0 @ x)) == \
             pytest.approx(yaw, abs=1e-6)
-    # the others release the contact point at the fallback height
-    np.testing.assert_allclose(pose_xyz(cands[n + 1][1]),
-                               np.array(TOP) + [0.0, 0.0, SET_DOWN_FALLBACK_M], atol=1e-9)
 
 
 def test_set_down_without_the_bottom_releases_at_the_fallback_height_once():

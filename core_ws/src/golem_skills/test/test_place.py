@@ -511,6 +511,10 @@ class _UnreachableNode:
         self.world_frame = 'camera_init'
         self.residuals = list(residuals)
 
+    def get_parameter(self, name):
+        """Return the node's parameter defaults (the pair correction off)."""
+        return SimpleNamespace(value={'place_pair_correction': False}[name])
+
     def _frame_pose_in_pelvis(self, frame):
         """Return the hand at prep."""
         return Pose(position=Point(x=0.25, y=-0.28, z=0.18), orientation=Quaternion(w=1.0))

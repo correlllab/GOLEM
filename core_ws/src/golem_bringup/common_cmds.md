@@ -205,7 +205,10 @@ REFUSED (6), and `moved_dx`, `moved_dy`, `moved_dyaw` are what the base moved.
 
 Find a named object and remember where it is, without moving toward it: arms to
 `prep`, the head camera, then a hand camera aimed where the skills' object memory last
-saw it, then the fixed hand-camera look postures. The memory feeds the next grasp or
+saw it (a pose solved for that point, the reachable one with the most joint-limit
+margin first), then a sweep of both hand cameras (three steps from near to far, the
+hands pitched and turned toward the midline, solved for the table's height and
+stopping at the first step that finds the object; at most 60 s). The memory feeds the next grasp or
 place of that object an aimed look when the head camera cannot see it. At a table the
 head camera sees the whole top only from about 0.5 m back, so locate from there, then
 step in:
@@ -219,8 +222,8 @@ ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
   "{target_object: 'red block', arm: 'left', top_down: true}" --feedback
 ```
 
-At the table, with both hands free and open, `arm: ''` sweeps both hands' look postures
-when the head does not see the object, and `arm: 'left'` looks with that hand only; every
+At the table, with both hands free and open, `arm: ''` sweeps both hand cameras when
+the head does not see the object, and `arm: 'left'` sweeps with that hand only; every
 hand frame also refreshes the other objects the node already knows, so locating each
 block once fills the memory, and a place right after a grasp can take its target from
 it. The result has `position` (pelvis frame), `anchored` (`camera_init`) and `camera`

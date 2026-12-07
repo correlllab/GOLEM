@@ -456,3 +456,13 @@ def test_look_offsets_give_the_shift_the_outward_move_and_the_turn():
     assert shift == pytest.approx(0.10)
     assert outward == pytest.approx(0.10)
     assert turn == pytest.approx(0.4)
+
+
+def test_the_straight_look_may_lie_farther_from_the_hand_than_the_others():
+    """A straight look 18 cm above the hand, unturned and inward, is kept; another there is not."""
+    cur = Pose(position=Point(x=0.45, y=-0.15, z=0.05), orientation=Quaternion(w=1.0))
+    up = Pose(position=Point(x=0.44, y=-0.15, z=0.23), orientation=Quaternion(w=1.0))
+    tries = verify_tries(cur, up, up, [])
+    assert [k for k, _ in tries] == ['straight']
+    far = Pose(position=Point(x=0.44, y=-0.15, z=0.30), orientation=Quaternion(w=1.0))
+    assert verify_tries(cur, far, up, []) == []

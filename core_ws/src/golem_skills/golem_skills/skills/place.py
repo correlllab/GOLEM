@@ -176,6 +176,11 @@ VERIFY_DEPTH_M = 0.30
 # object, and a look farther out leans the robot (an aimed look 0.40 m to the side
 # tipped the H1-2 onto its estop in the Blocks sim). Unmeasured.
 VERIFY_MAX_HAND_SHIFT_M = 0.15
+# m: the same bound for the straight look, which keeps the release orientation and
+# moves the hand back up over the object: from 3 releases it lay 17-19 cm from the
+# hand, -9 to +1 cm out and unturned (Blocks sim, ph), refused at 15 cm. Its lean
+# is bounded by VERIFY_MAX_OUTWARD_M, not by its distance.
+VERIFY_MAX_STRAIGHT_SHIFT_M = 0.22
 # m: a verification look's pinch position may lie at most this much farther from the
 # body's vertical axis (horizontally) than the hand after the climb (verify_tries)
 VERIFY_MAX_OUTWARD_M = 0.01
@@ -505,7 +510,7 @@ def look_offsets(cur, pose):
 
 
 def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_M,
-                 max_tries=VERIFY_MAX_LOOKS):
+                 max_tries=VERIFY_MAX_LOOKS, straight_shift=VERIFY_MAX_STRAIGHT_SHIFT_M):
     """
     Return the verification looks to try, in order: [(kind, pinch Pose)], pelvis frame.
 
@@ -513,11 +518,12 @@ def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_
     pose over the placed object (verify_pose), first, reached straight from `cur`;
     `planned`: the look posture's orientation's pose; `aimed`: the aimed look's
     posture entries (x, y, z, qx, qy, qz, qw). The straight look first, then the
-    others, nearest the body's vertical axis first (the least lean); every look
-    within `max_shift` of the hand and no farther from that axis than the hand is
-    now (VERIFY_MAX_OUTWARD_M) and turned at most VERIFY_MAX_TURN_RAD from the
-    hand's orientation, at most `max_tries` in all. A look farther out leans
-    the robot over a tower it has just leaned to build: in the Blocks sim a
+    others, nearest the body's vertical axis first (the least lean); the straight
+    look within `straight_shift` of the hand and every other within `max_shift`,
+    each no farther from that axis than the hand is now (VERIFY_MAX_OUTWARD_M) and
+    turned at most VERIFY_MAX_TURN_RAD from the hand's orientation, at most
+    `max_tries` in all. A look farther out leans the robot over a tower it has
+    just leaned to build: in the Blocks sim a
     straight look 5 cm outward (the hand's distance from the axis 0.447 -> 0.466 m)
     after a second-level release brought the left ankle roll to its guard, and an
     aimed look 0.40 m to the side tipped the H1-2 onto its estop.
@@ -525,13 +531,13 @@ def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_
     here = np.array([cur.position.x, cur.position.y, cur.position.z])
     reach = float(np.hypot(here[0], here[1])) + VERIFY_MAX_OUTWARD_M
 
-    def ok(p):
+    def ok(p, shift=max_shift):
         """Return whether pose `p` is near the hand, no farther out and hardly turned from it."""
-        return (np.linalg.norm(pose_xyz(p) - here) <= max_shift
+        return (np.linalg.norm(pose_xyz(p) - here) <= shift
                 and float(np.hypot(p.position.x, p.position.y)) <= reach
                 and quat_geodesic(pose_quat(cur), pose_quat(p)) <= VERIFY_MAX_TURN_RAD)
 
-    out = [('straight', straight)] if ok(straight) else []
+    out = [('straight', straight)] if ok(straight, straight_shift) else []
     others = [('look posture', planned)] + [('aimed', posture_pose(p)) for p in aimed]
     near = [(k, p) for k, p in others if ok(p)]
     near.sort(key=lambda kp: float(np.hypot(kp[1].position.x, kp[1].position.y)))
@@ -882,7 +888,7 @@ class PlaceSkill:
                    f'turned {turn:.2f} rad)') if not tries else why
             self.get_logger().info(
                 f'place: the straight verification look is refused: {shift * 100:.0f} cm '
-                f'from the hand (at most {VERIFY_MAX_HAND_SHIFT_M * 100:.0f}), '
+                f'from the hand (at most {VERIFY_MAX_STRAIGHT_SHIFT_M * 100:.0f}), '
                 f'{outward * 100:+.0f} cm farther from the body (at most '
                 f'{VERIFY_MAX_OUTWARD_M * 100:.0f}), turned {turn:.2f} rad (at most '
                 f'{VERIFY_MAX_TURN_RAD:.2f})')

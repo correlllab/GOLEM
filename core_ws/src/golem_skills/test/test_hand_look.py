@@ -526,13 +526,13 @@ def test_a_far_look_is_planned_and_refused_while_a_hand_holds():
     assert sight is None and not node.moves and 'a hand holds' in why
 
 
-def test_a_look_that_would_dip_to_the_support_is_not_near():
-    """A look whose pinch point ends under the clearance above the support is planned."""
+def test_a_look_that_would_dip_to_the_support_is_dropped():
+    """A look whose pinch point ends under the clearance above the support is not tried."""
     node = _aim_node(lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.2,
                                                      travel_joint='y'))
     near, far = node.rank_looks([('left', (0.3, 0.2, -0.1, 0.0, 0.7071068, 0.0, 0.7071068),
                                   'low')], support_z=-0.13)
-    assert not near and len(far) == 1
+    assert not near and not far
 
 
 def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
@@ -584,3 +584,22 @@ def test_a_holding_hand_looks_last_and_never_opens():
     assert 'right' not in node.opened and 'left' in node.opened
     looks = [m for m in node.moves if m[1]['right'] != node.moves[0][1]['right']]
     assert looks, 'the holding hand moved to look'
+
+
+def test_a_refused_look_never_goes_and_the_assessment_reaches_a_later_near_one():
+    """Poses the reach model refuses are not sent; past the first refusals a near one is."""
+    calls = []
+
+    def reach(frame, pose):
+        """Refuse the first 20 assessments, then pass near."""
+        calls.append(1)
+        if len(calls) <= 20:
+            return ReachResult('the IK stops 80 mm short', residual=(0.08, 0.1))
+        return ReachResult(None, 0.3, 'x', travel=0.4, travel_joint='y')
+
+    node = _aim_node(reach)
+    node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert len(calls) > 20 and node.moves and not any(node.plans)
+    node = _aim_node(lambda frame, pose: ReachResult('refused', residual=(0.1, 0.1)))
+    sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert sight is None and not node.moves

@@ -88,8 +88,10 @@ LOOK_ROLLS_DEG = (0.0, 90.0, -90.0, 180.0)
 LOOK_NEAR_TRAVEL_RAD = 1.5
 # rad: the reach model's assessments stop at the first passing look this near
 LOOK_TRAVEL_ENOUGH_RAD = 0.8
-# looks the reach model assesses at most for one choice (about 0.1-0.3 s each)
-LOOK_ASSESS_MAX = 12
+# looks the reach model assesses at most for one choice (about 0.1-0.3 s each): an aimed
+# look has up to 32 per arm (7 rungs at 4 rolls, 4 no-turn tries), and in the Blocks sim
+# the first 12 by the hand's turn were all refused while a later one was near
+LOOK_ASSESS_MAX = 40
 # rad: a near look keeps every arm joint at least this far inside its limits
 LOOK_MIN_MARGIN_RAD = 0.05
 # m: a direct look keeps the pinch point this far above the support at both ends of
@@ -514,19 +516,22 @@ class HandLook:
         Return (near, far) look candidates: [(arm, pose, rung, ReachResult)], nearest first.
 
         `cands`: (arm, pose, rung) tries; `support_z`: the support's height (pelvis frame,
-        m). The reach model (golem_upper_ik's IK stepped from the measured joints, the
-        path a direct move takes) assesses them in order of the hand's turn from its
-        pose now (with `in_order`, in the order given), at most LOOK_ASSESS_MAX,
-        stopping at the first near one that moves no joint more than
-        LOOK_TRAVEL_ENOUGH_RAD. Near: it passes, keeps
-        LOOK_MIN_MARGIN_RAD inside the joint limits, moves no arm joint more than
-        LOOK_NEAR_TRAVEL_RAD (its `travel`: the joint that moves most, which is what
-        reconfigures the arm; a sum over joints would let many small motions hide one
-        swing) and keeps the pinch point LOOK_SUPPORT_CLEARANCE_M above the support.
-        Far: the rest the reach model assessed, passing ones by travel then refused
-        ones. Without the reach model every candidate is far, in the order given.
+        m). A try whose pinch point would end under LOOK_SUPPORT_CLEARANCE_M above the
+        support is dropped. The reach model (golem_upper_ik's IK stepped from the
+        measured joints, the path a direct move takes) assesses the rest in order of
+        the hand's turn from its pose now (with `in_order`, in the order given), at
+        most LOOK_ASSESS_MAX, stopping at the first near one that moves no joint more
+        than LOOK_TRAVEL_ENOUGH_RAD. Near: it passes, keeps LOOK_MIN_MARGIN_RAD inside
+        the joint limits, moves no arm joint more than LOOK_NEAR_TRAVEL_RAD (its
+        `travel`: the joint that moves most, which is what reconfigures the arm; a sum
+        over joints would let many small motions hide one swing), and the hand starts
+        above the clearance too (a direct move goes about straight). Far: the other
+        tries it passes, by travel. A try it refuses is neither: the IK does not reach
+        it. Without the reach model every try left is far, in the order given.
         """
         hands = self.hand_poses()
+        floor = support_z + LOOK_SUPPORT_CLEARANCE_M
+        cands = [c for c in cands if c[1][2] >= floor]
 
         def turn(c):
             """Return rad the hand turns from its pose now to candidate c's."""
@@ -541,18 +546,19 @@ class HandLook:
                                   None, (0,))
             if r is None:
                 return [], [(a, p, g, None) for a, p, g in cands]
+            if r.why is not None:
+                continue
             h = hands.get(arm)
-            clear = min(pose[2], pose[2] if h is None else h[2]) >= (
-                support_z + LOOK_SUPPORT_CLEARANCE_M)
-            if (r.why is None and r.margin is not None and r.margin >= LOOK_MIN_MARGIN_RAD
-                    and r.travel is not None and r.travel <= LOOK_NEAR_TRAVEL_RAD and clear):
+            if (r.margin is not None and r.margin >= LOOK_MIN_MARGIN_RAD
+                    and r.travel is not None and r.travel <= LOOK_NEAR_TRAVEL_RAD
+                    and (h is None or h[2] >= floor)):
                 near.append((arm, pose, rung, r))
                 if r.travel <= LOOK_TRAVEL_ENOUGH_RAD:
                     break
             else:
                 far.append((arm, pose, rung, r))
         near.sort(key=lambda c: c[3].travel)
-        far.sort(key=lambda c: (c[3].why is not None, c[3].travel or 0.0))
+        far.sort(key=lambda c: c[3].travel if c[3].travel is not None else float('inf'))
         return near, far
 
     def _log_choice(self, what, pick, near):

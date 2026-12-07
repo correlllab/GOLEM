@@ -270,13 +270,14 @@ def self_check_verdict(fractions, own_min=0.5, other_max=0.3, need=2):
     with own >= own_min; it is misplaced when other >= other_max (its mask sits on another
     block: a wrong convention or TF); otherwise it is occluded (by the robot's grey or
     black gripper or arm, or anything without a block's colour). The check passes with no
-    misplaced block and at least min(need, blocks in view) matches: a wrong convention puts
-    no mask on its own colour, while occlusion hides only some.
+    misplaced block and at least min(need, blocks not occluded) matches, and at least one
+    match: a wrong convention puts no mask on its own colour, while the hands at start-up
+    may hide all but one block (and the arms do not move before the check passes).
     """
     matched = sorted(b for b, (own, _) in fractions.items() if own >= own_min)
     misplaced = sorted(b for b, (own, other) in fractions.items() if own < own_min and other >= other_max)
     occluded = sorted(set(fractions) - set(matched) - set(misplaced))
-    passed = not misplaced and len(matched) >= min(need, len(fractions))
+    passed = not misplaced and len(matched) >= max(1, min(need, len(fractions) - len(occluded)))
     return passed, matched, occluded, misplaced
 
 

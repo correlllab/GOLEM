@@ -60,7 +60,8 @@ direction to at least 6 cm: a shorter one is inside the step skill's tolerance a
 not move the robot; a retry whose step moved the pelvis less than half the request is
 logged "did not move") and retries the skill,
 at most twice per sequence step (a step lands within about 4 cm; a place only while its
-hand still holds the block by ground truth). The run record counts `reach_steps`, the
+hand still holds the block by ground truth; never after a step that was REFUSED or did not
+move the robot, which would repeat the same refusal). The run record counts `reach_steps`, the
 call keeps `reach_retries` (each vector, the attempt it followed, the step's outcome, the
 stance before and after), and the report counts runs by the reach steps they needed. A
 failure after the last retry keeps its class.
@@ -108,7 +109,7 @@ never see it, and `/skill/step` itself only sees its odometry and map.
 A stance inside all three tolerances gets no step. Otherwise the fewest corrections, in
 the cheapest order for the legs' margin: one yaw squaring (backing straight off to 0.40 m
 first when nearer than 0.30 m: a turn there swings the table's corner into the pelvis);
-one move forward or back to the aim point (a move shorter than the step skill makes,
+one move forward or back to the aim point, and one more if that ended outside the band (a move shorter than the step skill makes,
 its `step_lin_tol` 4 cm plus 1 cm, aims at the band's far side instead); then a side-step
 only while the lateral error is beyond tolerance, at most two, none after one that
 STALLED or was UNSTEADY. Once per bringup, and again when a forward step says the map has
@@ -121,9 +122,12 @@ reported (both are recorded). The record also holds, at the first stance, each c
 view of the blocks (`camera_views`: blocks fully in the image, each centre pixel), and per
 run the corrections it took (`corrections`: side-steps, turns, back and edge moves).
 
-Before every grasp and place (not before locates) the harness checks the stance again
-(yaw tolerance 0.10 rad) and restores it in the same order with at most three goals, then
-goes on whatever the result. Each is a `restance` in the run record (before and after,
+Before every grasp and place (not before locates) the harness records the stance (and
+`stance_drift` when the yaw is beyond 0.17 rad or the lateral offset beyond 0.12 m) and,
+only when the edge distance is out of the band, restores that alone with one move forward
+or back (two if the first ends outside the band): no turn or side-step, whose back-off can
+strand the robot where the step skill will not approach. Then it goes on whatever the
+result. Each is a `restance` in the run record (before and after,
 steps); a held block lost during one is `lost_in_carry`. A skill that ends "the stance is
 marginal" (its 'step to re-place the feet' is not chained) ends the run as
 `stance_marginal`.
@@ -132,11 +136,23 @@ moves a block from the left column to the right through the middle with a side-s
 
 ## Between runs
 
+Each run is a fresh bringup by default (`--runs N` makes N bringups per sequence, each of
+one run, summarised into `OUT/blocks`; the first builds core_ws and the others reuse it):
+a run inside one bringup starts from the pose the last left, which no reset restores.
+`--in-bringup` keeps all runs in one bringup, for debugging; then:
+
 Each run starts with a reset, recorded in the run's `reset`: both grippers opened and
 waited for open; `/sim/reset_objects` and the blocks at rest at their start poses; the
 skills node's `/golem_skills/reset_memory` (its object memory and hold state survive the
 sim's reset), with a warning when the node does not serve it, in which case restart the
 bringup between runs; the arms go to `prep` with the first skill call.
+
+## Goal timeouts
+
+Each skill goal carries a timeout in robot time: 300 s for a grasp (`--grasp-timeout`; a far
+grasp retried after a reach step needs it), 120 s for locate, place and step
+(`--step-timeout`). The harness gives up on a goal with no result after three times that
+in wall time plus 60 s.
 
 ## Locating first
 

@@ -148,6 +148,13 @@ class TestSelfCheckVerdict(unittest.TestCase):
         self.assertFalse(passed)
         self.assertEqual(misplaced, ["block_blue"])
 
+    def test_all_but_one_occluded(self):
+        """The hands hiding two of three cubes at start-up still pass on the one that matches."""
+        f = {"block_yellow": (0.04, 0.0), "block_orange": (1.0, 0.0), "block_purple": (0.32, 0.01)}
+        passed, matched, occluded, _ = P.self_check_verdict(f)
+        self.assertTrue(passed)
+        self.assertEqual(occluded, ["block_purple", "block_yellow"])
+
     def test_one_in_view(self):
         """With one cube in view, its match suffices."""
         self.assertTrue(P.self_check_verdict({"block_red": (0.8, 0.0)})[0])

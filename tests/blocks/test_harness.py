@@ -52,22 +52,33 @@ class TestStance(unittest.TestCase):
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.0, 0.3)), band))  # yaw
 
     def test_restance_rule(self):
-        """A grasp or place restores a stance out of band or yawed past RESTANCE_YAW_TOL; a locate never does."""
-        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
-        ok = H.stance_of(pelvis(0.20 - 0.31, 0.0, 0.05))
-        self.assertFalse(H.needs_restance(ok, band, "grasp"))
-        yawed = H.stance_of(pelvis(0.20 - 0.31, 0.0, -0.147))  # -8.4 deg: right_only's orange grasp
-        self.assertTrue(H.needs_restance(yawed, band, "grasp"))
-        self.assertTrue(H.needs_restance(yawed, band, "place"))
-        self.assertFalse(H.needs_restance(yawed, band, "locate"))
+        """A grasp or place gets a restance only for the edge distance out of band; yaw and y are only recorded."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        yawed = H.stance_of(pelvis(0.20 - 0.30, 0.0, -0.2))
+        self.assertFalse(H.needs_restance(yawed, band, "grasp"))
+        self.assertTrue(H.stance_drift(yawed, band))
         far = H.stance_of(pelvis(0.20 - 0.40, 0.0, 0.0))
         self.assertTrue(H.needs_restance(far, band, "place"))
-        self.assertEqual(H.restance_band(band)["yaw_tol"], H.RESTANCE_YAW_TOL)
+        self.assertFalse(H.needs_restance(far, band, "locate"))
+        self.assertFalse(H.stance_drift(H.stance_of(pelvis(0.20 - 0.30, 0.11, 0.16)), band))
+        self.assertTrue(H.stance_drift(H.stance_of(pelvis(0.20 - 0.30, 0.13, 0.0)), band))
 
-    def test_stance_marginal_class(self):
-        """A skill's 'the stance is marginal' failure ends the run as stance_marginal."""
-        self.assertEqual(H.classify_run({"stance_marginal_fail": True, "steps": []}), "stance_marginal")
-        self.assertIn(H.STANCE_MARGINAL_MSG, "grasp: the stance is marginal (step dx=-0.06 dy=+0.00)")
+    def test_restance_edge_only(self):
+        """The restance planner moves only along the edge distance, at most twice; never turns or side-steps."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.40, 0.2, 0.3))
+        kind, (dx, dy, dyaw) = H.stance_action(st, band, {}, edge_only=True)
+        self.assertEqual(kind, "edge")
+        self.assertEqual(dyaw, 0.0)
+        self.assertEqual(H.stance_action(st, band, {"edge": 2}, edge_only=True)[0], "stop")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.30, 0.2, 0.3)), band, {}, edge_only=True)[0], "ok")
+
+    def test_second_edge_move(self):
+        """A first edge move that ended outside the band earns one more; a third is not sent."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.17, 0.0, 0.0))  # 11 cm past the aim, below the band
+        self.assertEqual(H.stance_action(st, band, {"edge": 1})[0], "edge")
+        self.assertEqual(H.stance_action(st, band, {"edge": 2})[0], "stop")
 
     def test_lost_in_restance(self):
         """A block lost during a restance step is lost_in_carry."""
@@ -89,7 +100,7 @@ class TestStance(unittest.TestCase):
         kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, done)
         self.assertEqual(kind, "edge")
         self.assertAlmostEqual(dx, 0.50 - 0.28)
-        done["edge"] = True
+        done["edge"] = 2
         self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, done)[0], "y")
         self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, {**done, "y": 2})[0],
                          "stop")
@@ -277,13 +288,15 @@ class TestReachStep(unittest.TestCase):
         self.assertIsNone(H.reach_step(None))
 
     def test_retry_rule(self):
-        """Retry a failed grasp or place that asked for a step, at most twice; never a success or an empty hand."""
+        """Retry a failed grasp or place that asked for a step, at most twice, and not after a step that did
+        not move; never a success or an empty hand."""
         fail = {"skill": "grasp", "success": False}
         self.assertTrue(H.retry_for_reach(fail, (0.03, 0.0), True))
         self.assertFalse(H.retry_for_reach({**fail, "success": True}, (0.03, 0.0), True))
         self.assertTrue(H.retry_for_reach({**fail, "reach_retries": [{}]}, (0.03, 0.0), True))
         self.assertFalse(H.retry_for_reach({**fail, "reach_retries": [{}, {}]}, (0.03, 0.0), True))
         self.assertFalse(H.retry_for_reach(fail, None, True))
+        self.assertFalse(H.retry_for_reach({**fail, "reach_stopped": True}, (0.06, 0.0), True))
         self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))
         self.assertFalse(H.retry_for_reach({"skill": "locate", "success": False}, (0.0, 0.02), True))
 
@@ -332,6 +345,32 @@ class TestSupported(unittest.TestCase):
         self.assertTrue(H.supported(0.9755, rest))  # on two blocks
         self.assertFalse(H.supported(1.081, rest))  # back_row b0: still in the hand
         self.assertFalse(H.supported(0.9, rest))
+
+
+class TestGather(unittest.TestCase):
+    """One-run bringups are summarised together."""
+
+    def test_gather(self):
+        """gather reads <out>/*/blocks/runs/*.json, names each run by its bringup, and writes the report."""
+        import argparse
+        import tempfile
+        with tempfile.TemporaryDirectory() as out:
+            for name, passed in (("left_only-1", True), ("left_only-2", False)):
+                d = os.path.join(out, name, "blocks", "runs")
+                os.makedirs(d)
+                with open(os.path.join(d, "left_only-0.json"), "w") as f:
+                    json.dump({"sequence": "left_only", "run": 0, "passed": passed, "failure": None if passed else
+                               "stance", "steps": []}, f)
+            args = argparse.Namespace(out=out, task="Blocks", visual_servo=False, no_stance=False)
+            with open(os.devnull, "w") as null:
+                import contextlib
+                with contextlib.redirect_stdout(null):
+                    rc = H.gather(args)
+            self.assertEqual(rc, 1)  # 1 of 2 is under the 80% gate
+            with open(os.path.join(out, "blocks", "summary.json")) as f:
+                summary = json.load(f)
+            self.assertEqual((summary["runs"], summary["passed"]), (2, 1))
+            self.assertEqual({r["run"] for r in summary["run_list"]}, {"left_only#left_only-1", "left_only#left_only-2"})
 
 
 class TestRecords(unittest.TestCase):

@@ -190,14 +190,14 @@ PY
 # Stop the video and the sim, print the sim's real-time factors, then pass or fail on the
 # harness's exit.
 sim_test_video_stop
+sim_test_stop_sim
 # The video at robot speed: OUT/stack.mp4 sped up by 1/GOLEM_SIM_RATE into OUT/stack_2x.mp4
-# (named for the default rate 0.5).
+# (named for the default rate 0.5), once the sim is down, so the encode takes no CPU from it.
 if [ "$SIM_TEST_VIDEO" = 1 ] && [ -s "$OUT/stack.mp4" ]; then
     ffmpeg -hide_banner -loglevel warning -nostdin -y -i "$OUT/stack.mp4" -an \
         -filter:v "setpts=${GOLEM_SIM_RATE}*PTS" -c:v libx264 -crf 23 -pix_fmt yuv420p "$OUT/stack_2x.mp4" \
         >> "$OUT/video.log" 2>&1 && echo "[test_blocks_stack] video at robot speed: $OUT/stack_2x.mp4"
 fi
-sim_test_stop_sim
 [ -f "$OUT/blocks/report.md" ] && cat "$OUT/blocks/report.md"
 echo "[test_blocks_stack] sim real-time factor (sim.log, count of 30 s windows):"
 grep -o 'real-time factor [0-9.]*' "$OUT/sim.log" | sort | uniq -c || echo "  none logged"

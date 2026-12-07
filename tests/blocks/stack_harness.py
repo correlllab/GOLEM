@@ -123,7 +123,7 @@ BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translatio
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
 # SkillStep's outcome constants (custom_ros_messages/action/SkillStep.action)
-STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED"}
+STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED", 7: "UNSTEADY"}
 STEP_REFUSED = 6
 
 FAILURE_CLASSES = ("stance", "detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
@@ -836,7 +836,8 @@ class Harness:
         then stance_action's corrections, one goal each, REACHED and BLOCKED alike, at
         most MAX_STANCE_STEPS goals in all. A step with no result, or REFUSED for anything but
         stale odometry, ends it; a HALTED step (or one refused on stale odometry) is retried
-        after 1 s of sim time. Reached means inside the band by ground truth at the end.
+        after 1 s of sim time, an UNSTEADY one (the legs did not settle) after 2 s, counted in
+        "unsteady". Reached means inside the band by ground truth at the end.
         """
         t0, w0 = self.latest()[0], time.time()
         before = stance_of(self.latest()[1])
@@ -877,6 +878,11 @@ class Harness:
                 # odometry briefly stale (the skill's 0.3 s limit): give it a second, then go on
                 rec["message"] = s["message"]
                 self.wait_sim(1.0)
+            elif s["outcome"] == "UNSTEADY":
+                # the legs did not settle inside their margins: a failed attempt; let them settle
+                rec["message"] = s["message"]
+                rec["unsteady"] = rec.get("unsteady", 0) + 1
+                self.wait_sim(2.0)
         rec["after"] = stance_of(self.latest()[1])
         rec["reached"] = stance_ok(rec["after"], band)
         if rec["reached"]:

@@ -60,12 +60,16 @@ from ..reach_model import support_edges
 from ..robots import ARMS
 
 
-# m and rad: how far off the current pose's centre line and heading a pose the map saw an
-# obstacle from far may be and still count for it (seen_from_far)
-SEEN_LATERAL_M = 0.15
-SEEN_YAW_RAD = 0.3
-# poses seen_from_far remembers
-SEEN_MEMORY = 400
+# m: cells within this of the nearest in the forward corridor form the near edge
+# (edge_cells); under the OctoMap's 0.10 m cells, so one row
+EDGE_BAND_M = 0.08
+# m: the slices across the view and the half width of the view edge_line_cells keeps
+EDGE_SLICE_M = 0.10
+EDGE_VIEW_HALF_M = 0.6
+# m: the grid the near-edge cells seen from far are remembered on (edge_known)
+EDGE_GRID_M = 0.05
+# the share of the edge's cells that must have been seen from far for the map to be trusted
+EDGE_KNOWN_SHARE = 0.5
 # m: the lever arm a yaw error counts as when it is weighed with a translation
 YAW_LEVER_M = 0.3
 # frames: level_odom's smooth odometry frame, its floor-projected pelvis, the SLAM map
@@ -98,7 +102,7 @@ HAND_CLEAR_M = 0.15
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
-TIMEOUT_BASE_SEC = 30.0
+TIMEOUT_BASE_SEC = 45.0
 TIMEOUT_SEC_PER_M = 20.0
 TIMEOUT_SEC_PER_RAD = 10.0
 # extra s of robot time for a move through Nav2
@@ -176,9 +180,13 @@ STEP_PARAMS = {
     'step_ramp_down_sec': (0.0, 's of robot time over which a pass\'s last command is scaled '
                                 'down to zero instead of dropping to zero at once'),
     'step_pulse_below': (0.12, 'm: a translation smaller than this walks in pulses '
-                               '(pulse_move); 0 turns pulses off'),
-    'step_pulse_below_yaw': (0.25, 'rad: a pure turn smaller than this walks in pulses; 0 '
-                                   'turns them off'),
+                               '(pulse_move); 0 turns pulses off. In the sim, 5-10 cm moves '
+                               'landed within 0.047 m (x) and 0.035 m (y) at p80 in pulses, '
+                               'against 0.051 and 0.055 m in one timed drive, taking twice as '
+                               'long'),
+    'step_pulse_below_yaw': (0.0, 'rad: a pure turn smaller than this walks in pulses; 0 '
+                                  'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
+                                  'ran out of time with 0.03 rad turned, or turned back)'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
@@ -202,7 +210,8 @@ STEP_PARAMS = {
              'edge, once the edge was seen from 0.6 m)'),
     'step_map_seen_distance': (
         0.55, 'm: the map\'s obstacle ahead bounds a forward step beyond the blind cap only '
-              'once the base stood at least this far from it in the same corridor (in the sim '
+              'where its near-edge cells were seen as the edge from at least this far, '
+              'whatever the base did since (in the sim '
               'the OctoMap missed a table\'s near 0.16 m at the spawn, and held it to 0.03 m '
               'after the robot backed off to 0.64 m)'),
     'step_side_clearance': (0.40, 'm the pelvis keeps sideways from a mapped obstacle beside '
@@ -613,20 +622,74 @@ def corridor_room(points, cfg):
     return room
 
 
-def seen_from_far(records, pose, cfg):
+def edge_cells(base_pts, map_pts, cfg):
     """
-    Return whether the base stood behind `pose` in line with it with an obstacle far ahead.
+    Return the map-frame (x, y) of the cells forming the near edge in the corridor ahead.
 
-    `records`: (x, y, yaw) map-frame poses at which the map's nearest obstacle ahead was at
-    least cfg.map_seen_distance away; `pose`: the base's (x, y, yaw) now. A record counts
-    when it is behind `pose` (or level), within SEEN_LATERAL_M of its centre line and
-    SEEN_YAW_RAD of its heading: from there the lidar mapped the edge now ahead.
+    `base_pts`, `map_pts`: the same (N, 3) cell centres in base_footprint and in the map
+    frame. The edge is the forward corridor's cells (corridor_room's rule) within
+    EDGE_BAND_M of the nearest; an empty list without any.
     """
-    for rec in records:
-        ex, ey, eyaw = relative(pose, rec)
-        if ex <= 0.0 and abs(ey) <= SEEN_LATERAL_M and abs(eyaw) <= SEEN_YAW_RAD:
-            return True
-    return False
+    if base_pts is None or len(base_pts) == 0:
+        return []
+    b = np.asarray(base_pts, dtype=float)
+    keep = (np.all(np.isfinite(b), axis=1) & (b[:, 2] > OBSTACLE_MIN_Z)
+            & (b[:, 2] < OBSTACLE_MAX_Z) & (b[:, 0] > 0.0))
+    width = np.where(b[:, 2] >= cfg.arm_low_z, cfg.body_half_width, cfg.hip_half_width)
+    keep &= np.abs(b[:, 1]) < width
+    if not keep.any():
+        return []
+    near = b[keep, 0].min()
+    edge = keep & (b[:, 0] <= near + EDGE_BAND_M)
+    return [(float(x), float(y)) for x, y in np.asarray(map_pts, dtype=float)[edge, :2]]
+
+
+def edge_line_cells(base_pts, map_pts):
+    """
+    Return the map-frame (x, y) of the nearest cells ahead in every slice across the view.
+
+    The cells, in EDGE_SLICE_M slices of base y within EDGE_VIEW_HALF_M, within EDGE_BAND_M
+    of each slice's nearest ahead: the whole near edge in view, so a side-step later finds
+    its corridor's edge among them.
+    """
+    if base_pts is None or len(base_pts) == 0:
+        return []
+    b = np.asarray(base_pts, dtype=float)
+    m = np.asarray(map_pts, dtype=float)
+    keep = (np.all(np.isfinite(b), axis=1) & (b[:, 2] > OBSTACLE_MIN_Z)
+            & (b[:, 2] < OBSTACLE_MAX_Z) & (b[:, 0] > 0.0)
+            & (np.abs(b[:, 1]) < EDGE_VIEW_HALF_M))
+    slices = np.floor(b[:, 1] / EDGE_SLICE_M).astype(int)
+    out = []
+    for k in np.unique(slices[keep]):
+        sel = keep & (slices == k)
+        near = b[sel, 0].min()
+        pick = sel & (b[:, 0] <= near + EDGE_BAND_M)
+        out.extend((float(x), float(y)) for x, y in m[pick, :2])
+    return out
+
+
+def cell_key(x, y):
+    """Return the EDGE_GRID_M grid key of map-frame point (x, y)."""
+    return (int(math.floor(x / EDGE_GRID_M)), int(math.floor(y / EDGE_GRID_M)))
+
+
+def edge_known(cells, seen):
+    """
+    Return whether most edge `cells` ((x, y), map frame) were seen as the edge from far.
+
+    `seen`: cell_key()s of near-edge cells mapped while the base stood at least
+    step_map_seen_distance from them. A cell counts when its key or a neighbour's is in
+    `seen`; most means at least EDGE_KNOWN_SHARE of them.
+    """
+    if not cells:
+        return False
+    known = 0
+    for x, y in cells:
+        i, j = cell_key(x, y)
+        if any((i + a, j + b) in seen for a in (-1, 0, 1) for b in (-1, 0, 1)):
+            known += 1
+    return known >= EDGE_KNOWN_SHARE * len(cells)
 
 
 def bound_move(dx, dy, room, edge_x, trusted, cfg):
@@ -636,7 +699,7 @@ def bound_move(dx, dy, room, edge_x, trusted, cfg):
     `room`: corridor_room's answer from the map; `edge_x`: the head camera's nearest support
     edge ahead (nearest_edge_ahead), which counts only beyond cfg.forward_view_near, where it
     can see an edge; `trusted`: whether the map's obstacle ahead was seen from far
-    (seen_from_far): the OctoMap holds a near edge only after that. Forward, the nearest
+    (edge_known): the OctoMap holds a near edge only after that. Forward, the nearest
     evidence less cfg.forward_clearance; nothing when the camera sees a support in its blind
     range and the map is not trusted; at most cfg.forward_blind_max when neither the map nor
     the camera is trusted ahead. Back and sideways, the map's room less cfg.back_clearance
@@ -726,8 +789,10 @@ class StepSkill:
         self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
         self._step_map = None
-        # map-frame poses with the map's obstacle ahead far away (seen_from_far)
-        self._step_seen = deque(maxlen=SEEN_MEMORY)
+        # cell_key()s of near-edge cells the map held while the base stood far from them
+        self._step_seen = set()
+        # the near edge's cells ahead at the last _step_map_room, map frame
+        self._step_edge = []
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
@@ -749,19 +814,18 @@ class StepSkill:
         except TransformException:
             return corridor_room(None, cfg)
         T = transform_to_matrix(tf.transform)
-        room = corridor_room(pts @ T[:3, :3].T + T[:3, 3], cfg)
-        # the base's pose in the map frame: the inverse of map -> base_footprint
-        Ti = np.linalg.inv(T)
-        pose = (float(Ti[0, 3]), float(Ti[1, 3]), math.atan2(Ti[1, 0], Ti[0, 0]))
-        self._step_map_pose = pose
+        base_pts = pts @ T[:3, :3].T + T[:3, 3]
+        room = corridor_room(base_pts, cfg)
+        # a table's near edge stays where it is when the base moves: remember its cells
+        # once seen from far, and trust the map wherever the edge ahead is made of them
+        self._step_edge = edge_cells(base_pts, pts, cfg)
         if room['+x'] is not None and room['+x'] >= cfg.map_seen_distance:
-            self._step_seen.append(pose)
+            self._step_seen.update(cell_key(x, y) for x, y in edge_line_cells(base_pts, pts))
         return room
 
     def _step_map_trusted(self, cfg):
-        """Return whether the map's obstacle ahead was seen from far (seen_from_far)."""
-        pose = getattr(self, '_step_map_pose', None)
-        return pose is not None and seen_from_far(self._step_seen, pose, cfg)
+        """Return whether the edge ahead was seen as the edge from far (edge_known)."""
+        return edge_known(self._step_edge, self._step_seen)
 
     def _step_config(self):
         """Return the StepConfig of the current parameter values."""

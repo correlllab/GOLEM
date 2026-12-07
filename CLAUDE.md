@@ -682,7 +682,9 @@ drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) t
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
-45 deg about the vertical (the object level in each), and nothing else: none of
+45 deg about the vertical (the object level in each), and nothing else, tried most
+arm joint-limit margin along the carry first; one the IK reaches only within 0.005 rad
+of a joint limit counts as unreachable, and none of
 them reachable fails the place, the object still held, saying which way to step.
 Only without that bottom (or without this hand's grasp) do the grasp's orientation,
 top-down and the hand's current one put the finger contact point 10 cm above the
@@ -698,7 +700,7 @@ arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
 the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
-the aimed look's poses within 0.15 m of the hand, no farther from the body than it and turned at most 0.5 rad from the release orientation (a look that turns the hand more swings the arm), nearest the body first (3 looks at
+the aimed look's poses within 0.15 m of the hand (the straight look within 0.22 m), no farther from the body than it and turned at most 0.5 rad from the release orientation (a look that turns the hand more swings the arm), nearest the body first (3 looks at
 most, each in short unplanned goals: planned, such a short move was routed through a
 wide swing that tipped the robot over; a move that stops short ends the looks): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
@@ -739,7 +741,7 @@ forward move ending within 0.30 m of the obstacle walks there, then creeps in
 (beyond 0.5 m) or else the map. So, at a table: step back 0.4 m once, then ask a
 forward step longer than the room (e.g. `dx: 0.6`): in the sim it ended 0.14-0.27 m
 from the edge (median 0.17 m; 3 of 11 within 0.16-0.21 m), never nearer than 0.10 m on
-the way. the edge. SAFETY: while it drives, a mapped obstacle nearer than 0.08 m ahead
+the way. SAFETY: while it drives, a mapped obstacle nearer than 0.08 m ahead
 makes it step back and end `BLOCKED` (ALMI can walk on 0.15 m after a stop). The legs are read with
 the balance guard's rule (`balance_guard.lean_warning`) in each settle, before each
 correction and before a gait re-arm: on a trip the step commands zero and ends
@@ -783,7 +785,13 @@ runs on (it relieves the lean); every other goal, planned ones included, is stop
 within 0.04 rad of a limit every goal stops. A stopped move never sends a hand outward: a
 hand whose start is nearer its shoulder goes back there, any other is pulled straight in
 toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orientation,
-until the margin is back at 0.15 rad. Nothing latches: the move fails. `leg_balance()`
+until the margin is back at 0.15 rad. Nothing latches: the move fails, and a skill goal
+that then fails ends its message with the guard's reason, "the stance is marginal (<joint>
+<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.06 dy=+0.00)",
+the step its caller can chain before retrying. While the guard warns, a posture move
+(`goto_posture`, e.g. to `prep`) is not planned: a hand already at its posture stays, the
+others go straight in short unplanned goals when each ends no farther from its shoulder,
+and a posture that would take a hand outward is refused with that reason. `leg_balance()`
 returns the least margin, its joint and whether the stance is marginal (under 0.16 rad),
 for a skill deciding whether to make a move that leans.
 

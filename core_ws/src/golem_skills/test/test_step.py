@@ -15,7 +15,9 @@ from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
                                       corridor_room,
-                                      error_growing, legs_steady, seen_from_far,
+                                      cell_key, edge_cells, edge_known, edge_line_cells,
+                                      error_growing,
+                                      legs_steady,
                                       default_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
@@ -199,14 +201,18 @@ def test_an_approach_is_measured_from_the_camera_beyond_its_blind_range_else_the
     assert approach_anchor(0.4, False, 0.45, CFG) == (None, '')
 
 
-def test_an_obstacle_counts_as_seen_from_far_only_from_behind_in_line():
-    """A pose 0.4 m behind in the same corridor counts; one beside or turned away does not."""
-    pose = (1.0, 0.0, 0.0)
-    assert seen_from_far([(0.6, 0.05, 0.1)], pose, CFG)
-    assert not seen_from_far([(0.6, 0.4, 0.0)], pose, CFG)
-    assert not seen_from_far([(0.6, 0.0, 1.0)], pose, CFG)
-    assert not seen_from_far([(1.2, 0.0, 0.0)], pose, CFG)
-    assert not seen_from_far([], pose, CFG)
+def test_an_edge_seen_from_far_stays_trusted_after_a_side_step():
+    """Edge cells remembered from 0.6 m back are trusted from beside them; new cells are not."""
+    table = _cells(0.6, 1.2, -0.6, 0.6, 0.85)
+    far = edge_line_cells(table, table)
+    assert far and all(x == pytest.approx(0.6) for x, _ in far)
+    seen = {cell_key(x, y) for x, y in far}
+    # 0.4 m closer and 0.3 m to the side: the base frame moved, the map frame did not
+    moved = table - [0.4, 0.3, 0.0]
+    assert edge_known(edge_cells(moved, table, CFG), seen)
+    other = _cells(0.3, 0.4, -0.6, 0.6, 0.85)
+    assert not edge_known(edge_cells(other, other, CFG), seen)
+    assert not edge_known([], seen)
 
 
 def test_side_and_back_steps_are_bounded_by_the_map():
@@ -288,6 +294,9 @@ class StubNode(StepSkill):
         self._step_own_lock = __import__('threading').Lock()
         self._step_foreign_t = None
         self.params = {k: v[0] for k, v in STEP_PARAMS.items()}
+        # the timed drive; test_a_small_move_walks_in_pulses turns pulses on
+        self.params['step_pulse_below'] = 0.0
+        self.params['step_pulse_below_yaw'] = 0.0
 
     def get_parameter(self, name):
         """Return the parameter's default."""
@@ -709,3 +718,23 @@ def test_a_lateral_residual_after_an_overshoot_is_still_corrected():
     assert abs(node.pose[1]) <= CFG.lin_tol
     assert any(c[1] < 0.0 for c in node.sent)
     assert all(c[0] <= 0.0 for c in node.sent)
+
+
+def test_an_approach_past_its_first_stage_is_judged_by_its_distance_not_overshot():
+    """An approach carried past its first stage's target ends REACHED by its distance."""
+    node = StubNode()
+    node.table_x = 0.6
+    node.hooks.append(_after_first_stop(dx=0.10))
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_small_move_walks_in_pulses_and_never_back():
+    """A 0.08 m step walks in pulses at rest; one carried past ends OVERSHOT, not walked back."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    result, gh = _run(node, dx=-0.08)
+    assert result.outcome in (R.REACHED, R.OVERSHOT), result.message
+    assert all(c[0] <= 0.0 for c in node.sent)
+    moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
+    assert moving and all(c == (-CFG.min_cmd[1], 0.0, 0.0) for c in moving)

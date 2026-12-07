@@ -564,3 +564,25 @@ def test_the_carry_moves_by_way_of_the_via_pose():
     gh = SimpleNamespace(is_cancel_requested=False)
     assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre, 'turn at the end')
     assert [m[0] for m in node.moves] == ['line', 'line', 'line']
+
+
+class _AtLimitNode(_UnreachableNode):
+    """Stand in for the reach model reaching every candidate only at a joint limit."""
+
+    def reach_assess(self, frame, waypoints, obstacles, margin_at):
+        """Pass each check with the right wrist pitch at its limit."""
+        from golem_skills.reach_model import ReachResult
+        return ReachResult(margin=0.0, joint='right_wrist_pitch_joint')
+
+
+def test_a_release_reached_only_at_a_joint_limit_is_refused_before_the_carry():
+    """Every candidate at 0 rad of margin: no carry, the object stays held, a step is asked."""
+    node = _AtLimitNode([])
+    run = SimpleNamespace(remaining=lambda: 600.0)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    top = np.array([0.50, 0.02, -0.02])
+    node._reach_release = lambda *a: pytest.fail('the carry must not start')
+    frame, label, err = PlaceSkill._carry_to_release(
+        node, run, gh, 'right', 'yellow block', top, None, 0.10, None)
+    assert frame is None and 'still holds the object' in err
+    assert 'at a joint limit' in err and 'step about 6 cm toward it' in err

@@ -135,14 +135,32 @@ def lean_warning(worst, rate, warn=LEG_WARN_MARGIN_RAD, trend_margin=LEG_TREND_M
         return None
     name, left, q, lo, hi = worst
     if left < warn:
-        why = f'{left:.3f} rad from its limit (warn margin {warn:.2f} rad)'
+        why = f'warn margin {warn:.2f} rad'
     elif left < trend_margin and rate is not None and rate > trend_rate:
-        why = (f'{left:.3f} rad from its limit and closing at {rate:.3f} rad/s '
-               f'(more than {trend_rate:.2f} inside {trend_margin:.2f} rad)')
+        why = (f'closing at {rate:.3f} rad/s, more than {trend_rate:.2f} inside '
+               f'{trend_margin:.2f} rad')
     else:
         return None
-    return (f'off balance: {name} at {q:.3f} rad, {why}; the reach leans the robot too '
-            'far: step closer to the target or sideways toward it')
+    return stance_advice(name, left, why)
+
+
+# m: the step a skill asks its caller for when the stance is marginal: straight back,
+# away from the table. The smallest step that reliably moves the H1-2 on ALMI (the step
+# skill's measurements); it re-places the feet, it is not meant to change the reach.
+STANCE_STEP_M = (-0.06, 0.0)
+
+
+def stance_advice(joint, margin, why=''):
+    """
+    Return the marginal-stance reason with the step a caller can chain.
+
+    Ends with 'step dx=<m> dy=<m>' (robot frame), the phrase the Blocks harness parses
+    from a failed skill's message.
+    """
+    dx, dy = STANCE_STEP_M
+    detail = f'; {why}' if why else ''
+    return (f'the stance is marginal ({joint} {margin:.3f} rad from its limit{detail}): '
+            f'step to re-place the feet (step dx={dx:+.2f} dy={dy:+.2f})')
 
 
 def _side(arm):

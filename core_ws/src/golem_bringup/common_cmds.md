@@ -409,7 +409,8 @@ in the result's message; the release still succeeded). The look verifies the pla
 result says `verified on '<target>': top .. mm above the target's; centre .. mm from
 the target's as the look measures it ...` (that offset is the look's, which errs by a few
 cm), or the goal fails with `... is not on '<target>': ...` when the object's top is not
-within 30 mm of where the release put it (beside the tower, or not resting on it), or says `placed, not verified: ...` when the
+within half its height of one object height above the target's (beside the tower, or
+not resting on it), or says `placed, not verified: ...` when the
 camera did not see it. A seen object is remembered from the hand camera, so the next
 place onto it needs no look. It does not grasp first.
 

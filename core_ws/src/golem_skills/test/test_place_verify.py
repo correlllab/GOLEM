@@ -18,7 +18,7 @@ from golem_skills.perception_utils import pose_quat, pose_xyz, quat_to_rot
 from golem_skills.skills.place import (PlaceSkill, RETREAT_HEIGHT_M, VERIFY_AIM, VERIFY_DEPTH_M,
                                        VERIFY_MAX_HAND_SHIFT_M, VERIFY_MAX_LOOKS,
                                        VERIFY_MIN_RISE_M,
-                                       VERIFY_RISE_TOL_M, place_result, place_verdict,
+                                       VERIFY_RISE_TOL_FRACTION, place_result, place_verdict,
                                        verify_pose, verify_tries)
 
 # a camera 3 cm behind and 2 cm above the pinch point, looking along the pinch +X
@@ -71,9 +71,9 @@ def test_the_looks_horizontal_offset_is_reported_not_judged():
 
 
 def test_a_block_too_high_is_not_resting_on_it():
-    """A top more than VERIFY_RISE_TOL_M above the expected height: not resting on it."""
-    on, text = place_verdict(TARGET_TOP + [0.0, 0.0, CUBE + VERIFY_RISE_TOL_M + 0.005],
-                             TARGET_TOP, CUBE)
+    """A top more than half a height above the expected height: not resting on it."""
+    rise = CUBE * (1 + VERIFY_RISE_TOL_FRACTION) + 0.005
+    on, text = place_verdict(TARGET_TOP + [0.0, 0.0, rise], TARGET_TOP, CUBE)
     assert on is False and 'not resting' in text
 
 
@@ -369,23 +369,12 @@ def test_a_release_without_its_bottom_is_only_a_hint():
     assert node.object_memory.fresh('purple block', 10.0, (0.0, 0.0, 0.0))[0] is None
 
 
-def test_the_release_is_the_height_reference_when_known():
-    """With the release's top: 16 mm under the target-based height is on; 50 mm under fell."""
-    released = TARGET_TOP + [0.0, 0.0, CUBE]
-    on, _ = place_verdict(TARGET_TOP + [0.005, 0.0, CUBE - 0.016], TARGET_TOP, CUBE, released)
-    assert on is True
-    on, text = place_verdict(TARGET_TOP + [0.06, 0.0, 0.0], TARGET_TOP, CUBE, released)
-    assert on is False and 'fallen off it' in text
-    on, text = place_verdict(TARGET_TOP + [0.0, 0.0, CUBE + 0.05], TARGET_TOP, CUBE, released)
-    assert on is False and 'not resting' in text
-
-
-def test_the_verification_judges_against_the_release_when_the_bottom_is_known():
-    """A sighting 16 mm below the target-based height, matching the release: verified on."""
-    node = _VerifyNode(sight=_cube_top(ON_TOP + [0.0, 0.0, -0.016]))
-    bottom = (tuple(TARGET_TOP + [0.0, 0.0, -0.016]), 'pelvis')
-    on, text = _verify(node, bottom=bottom)
-    assert on is True
+def test_the_estimates_error_on_a_standing_block_is_within_half_a_height():
+    """-16 and +13 mm off one height (Blocks sim, on target): on; level with the target: off."""
+    for err in (-0.016, 0.013, -0.024):
+        assert place_verdict(TARGET_TOP + [0.0, 0.0, CUBE + err], TARGET_TOP, CUBE)[0] is True
+    on, text = place_verdict(TARGET_TOP + [0.06, 0.0, 0.0], TARGET_TOP, CUBE)
+    assert on is False and 'table height' in text
 
 
 def test_a_look_farther_out_than_the_hand_is_not_made():

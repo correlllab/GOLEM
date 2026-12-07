@@ -171,15 +171,15 @@ VERIFY_AIM = (0.74, 0.50)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera
 VERIFY_DEFAULT_HEIGHT_M = 0.05
-# m: the placed object's top as the look measures it may differ by this much from
-# where the release put it (the bottom from the hand at the opening, plus the
-# object's height); past it, lower is fallen off the target, higher is not
-# resting on it. A cube that leaves a tower drops by at least its support's
-# height (5 cm), while the estimates disagree by up to 16 mm: in the Blocks sim
-# (pa/l run 0) the look's top stood 16 mm below one cube above the head camera's
-# target top, with the block resting 8.6 mm off centre (ground truth), so the
-# target's remembered top is not the reference when the release's is known.
-VERIFY_RISE_TOL_M = 0.03
+# fraction of the object's height the placed top may lie from one object height above
+# the target's top; past it, lower is fallen off the target, higher is not resting
+# on it. Half a height splits the two cases with the most room for the estimates'
+# error: a cube beside a 1-block tower has its top level with the target's (rise
+# 0), one on it a height up. In the Blocks sim the estimates erred by -16 to +13 mm
+# on cubes standing on their targets (5 verified places), and the release's own top
+# (the hand's bottom point plus the grasp's height) by 33 mm (pb/l run 0), so it is
+# not a reference.
+VERIFY_RISE_TOL_FRACTION = 0.5
 # m: without a measured object height, the placed top must stand at least this far
 # above the target's: a block beside the tower on the table stands lower
 VERIFY_MIN_RISE_M = 0.02
@@ -401,33 +401,26 @@ def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEP
     return out
 
 
-def place_verdict(placed_top, target_top, height, released_top=None):
+def place_verdict(placed_top, target_top, height):
     """
     Return (whether the placed object rests on the target, what was measured).
 
     `placed_top`, `target_top`: (x, y, z) of the two top-face centres, one z-up frame
-    (pelvis), m; `height`: the placed object's height (m), or None; `released_top`:
-    where the release put the object's top (the bottom from the hand plus `height`),
-    or None. On the target: its top within VERIFY_RISE_TOL_M of `released_top`, else
-    of `height` above the target's (without `height`, at least VERIFY_MIN_RISE_M
-    above). The horizontal offset is reported, not judged:
-    the two centres come from different looks, and in the Blocks sim the look's
-    offset read 26-46 mm where the ground truth was 4-21 mm (4 places), while the
-    height told the one block that landed beside its target (-74 mm, 50 expected).
+    (pelvis), m; `height`: the placed object's height (m), or None. On the target:
+    its top within VERIFY_RISE_TOL_FRACTION of `height` from `height` above the
+    target's (without `height`, at least VERIFY_MIN_RISE_M above). The horizontal
+    offset is reported, not judged: the two centres come from different looks, and
+    in the Blocks sim the look's offset read 26-46 mm where the ground truth was
+    4-21 mm (4 places), while the height told the one block that landed beside its
+    target (-74 mm, 50 expected).
     """
     d = np.asarray(placed_top, dtype=float) - np.asarray(target_top, dtype=float)
     off, rise = float(np.hypot(d[0], d[1])), float(d[2])
     text = (f'top {rise * 1000:+.0f} mm above the target\'s; centre {off * 1000:.0f} mm from '
             f'the target\'s as the look measures it (dx {d[0] * 1000:+.0f}, dy '
             f'{d[1] * 1000:+.0f} mm, pelvis)')
-    if released_top is not None:
-        err = float(d[2] + target_top[2] - released_top[2])
-        if abs(err) > VERIFY_RISE_TOL_M:
-            where = ('lower: fallen off it, beside the tower' if err < 0
-                     else 'higher: not resting on it')
-            return False, f'{text}, {err * 1000:+.0f} mm from where the release put it ({where})'
-    elif height is not None:
-        if abs(rise - height) > VERIFY_RISE_TOL_M:
+    if height is not None:
+        if abs(rise - height) > VERIFY_RISE_TOL_FRACTION * height:
             where = ('lower: beside it, at table height' if rise < height
                      else 'higher: not resting on it')
             return False, f'{text}, {height * 1000:.0f} mm expected ({where})'
@@ -795,14 +788,7 @@ class PlaceSkill:
                 break
         if sight is None:
             return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
-        released_top = None
-        if bottom is not None and height is not None:
-            point, frame = bottom
-            b = (np.asarray(point, dtype=float) if frame == 'pelvis' else
-                 self.memory_point_in_pelvis(SimpleNamespace(point=point, frame=frame)))
-            released_top = None if b is None else b + [0.0, 0.0, height]
-        on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height,
-                                 released_top)
+        on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height)
         self._remember_placed(name, arm, sight, bottom if on else None)
         self.get_logger().info(f'place: verification of {name!r} on {target!r}: '
                                f'{"on it" if on else "NOT on it"}: {text}')

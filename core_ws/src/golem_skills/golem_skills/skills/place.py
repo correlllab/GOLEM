@@ -99,6 +99,9 @@ from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
+# golem_slam's level_odom frame: gravity-aligned, the floor at z = 0; the heights in
+# place's log are given in it (_log_level_height)
+LEVEL_FRAME = 'odom'
 # m: the gap aimed for between the held object's bottom and the target's top face
 # at release. The arm has no contact sensing, so the gap keeps the object off the
 # tower it would press on. Aimed at 1 cm, the Blocks sim measured -0.1, -0.1 and
@@ -633,6 +636,7 @@ class PlaceSkill:
             f'({top_p[0]:.3f}, {top_p[1]:.3f}, '
             f'{top_p[2]:.3f}), world anchor {"ok" if top_w is not None else "UNAVAILABLE"}; '
             f'releasing the {arm} hand ({why})')
+        self._log_level_height(f'target top ({seen_by})', top_p)
 
         if not run.phase('place', 0.4):
             return run.result
@@ -652,6 +656,11 @@ class PlaceSkill:
         height_held = mine.height if mine is not None else None
         # where the placed object's bottom centre is, from the hand at the opening
         bottom_w = self._placed_bottom(arm, mine)
+        if bottom_w is not None:
+            b = self._transform_pose(pose_at(bottom_w[0]), bottom_w[1], 'pelvis')
+            if b is not None:
+                self._log_level_height('held object bottom at the opening',
+                                       (b.position.x, b.position.y, b.position.z))
         placed = self._remember_release(arm, bottom_w, height_held)
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
@@ -719,6 +728,19 @@ class PlaceSkill:
             self.robot.pinch_frames[arm], pose, run, gh, DESCENT_STEP_M,
             LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
             label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame))
+
+    def _log_level_height(self, what, point_p):
+        """
+        Log `what`'s height (m) in LEVEL_FRAME, the floor at 0 and +z up, from a pelvis point.
+
+        So a run's log gives the target top's and the held object's believed heights
+        on the same scale as the table's (Blocks: 0.85 m) and the blocks' known
+        sides, to split the set-down gap's error between them. Nothing is logged
+        without the TF (no level_odom).
+        """
+        p = self._transform_pose(pose_at(point_p), 'pelvis', LEVEL_FRAME)
+        if p is not None:
+            self.get_logger().info(f'place: {what} at {LEVEL_FRAME} z {p.position.z:.4f} m')
 
     def _placed_bottom(self, arm, outcome):
         """

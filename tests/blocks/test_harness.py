@@ -407,6 +407,34 @@ def simulate_arms(seq):
     return out
 
 
+class TestArmSide(unittest.TestCase):
+    """The arm-side side-step: which way, how far, when not."""
+
+    def test_middle_target_right_arm(self):
+        """A middle target for the right arm: the robot moves left so it ends 0.14 m to the right."""
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), H.ARM_SIDE_AIM)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -H.ARM_SIDE_AIM)
+
+    def test_already_on_side(self):
+        """A target 0.10 m or more to the arm's side needs no step."""
+        self.assertIsNone(H.arm_side_shift(-0.12, "right"))
+        self.assertIsNone(H.arm_side_shift(0.20, "left"))
+
+    def test_other_side_capped(self):
+        """A target on the other side is moved at most 0.15 m."""
+        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), H.ARM_SIDE_MAX_STEP)
+
+    def test_too_short(self):
+        """A step shorter than the step skill makes is not sent."""
+        self.assertIsNone(H.arm_side_shift(-0.095, "right"))  # would be 0.045 m
+
+    def test_far_row(self):
+        """A far-row target from 0.34 m gets a forward move to 0.28 m; from 0.30 m or nearer, none."""
+        self.assertAlmostEqual(H.far_row_move(0.34), 0.06)
+        self.assertIsNone(H.far_row_move(0.30))
+        self.assertAlmostEqual(H.far_row_move(0.31), 0.08)  # 0.03 is too short: aims 5 cm nearer
+
+
 class TestArmRule(unittest.TestCase):
     """The grasping arm for a middle-column block follows where its place target stands then."""
 

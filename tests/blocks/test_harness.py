@@ -102,6 +102,33 @@ class TestStance(unittest.TestCase):
         """A block lost during a restance step is lost_in_carry."""
         self.assertEqual(H.classify_run({"lost_in_step": "block_red", "steps": []}), "lost_in_carry")
 
+    def test_deadlock_near(self):
+        """0.277 m (just under the 0.28 floor): the step to 0.31 is inside the skill's tolerance,
+        so the goal aims at the band's far side (0.34 m), which the skill will make."""
+        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.277, 0.0, 0.0)), band)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.277 - 0.34)
+        self.assertGreaterEqual(abs(dx), H.STEP_MIN_MOVE)
+
+    def test_deadlock_far(self):
+        """0.343 m (just over the 0.34 top): forward to the middle is too short, so to the near side (0.28 m)."""
+        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.343, 0.0, 0.0)), band)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.343 - 0.28)
+
+    def test_reapproach(self):
+        """When no in-band target is a long enough move, or the skill already said 'inside the
+        tolerance', the edge axis backs off REAPPROACH_BACK instead of repeating the request."""
+        narrow = {**BAND, "edge_min": 0.28, "edge_max": 0.30}
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.31, 0.0, 0.0)), narrow)
+        self.assertEqual(kind, "reapproach")
+        self.assertAlmostEqual(dx, -H.REAPPROACH_BACK)
+        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
+        kind, _ = H.stance_action(H.stance_of(pelvis(0.20 - 0.277, 0.0, 0.0)), band, enlarge={"edge_distance"})
+        self.assertEqual(kind, "reapproach")
+
     def test_yaw_before_distance(self):
         """A yaw past RESTANCE_YAW_TOL is turned out before a distance correction, even inside the band's yaw_tol."""
         band = {**BAND, "yaw_tol": 0.15}
@@ -299,6 +326,20 @@ class TestReachStep(unittest.TestCase):
         recs = [{"sequence": "s", "run": 0, "passed": True, "steps": [], "reach_steps": 2},
                 {"sequence": "s", "run": 1, "passed": False, "failure": "detect", "steps": []}]
         self.assertEqual(H.summarise(recs)["reach_steps"], {"0": {"runs": 1, "passed": 0}, "2": {"runs": 1, "passed": 1}})
+
+
+class TestReleaseSampling(unittest.TestCase):
+    """The release is measured at the open, not mid-fall."""
+
+    def test_three_samples(self):
+        """The gripper starts to open at 117.3 s: the release is the 117.3 sample (gap +24.4 mm),
+        not the later 12.7 mm (mid-fall) or -0.2 mm (landed)."""
+        grip = [(117.1, 47.0), (117.2, 47.0), (117.3, 47.1), (117.4, 52.0), (117.5, 70.0)]
+        t = H.open_start(grip)
+        self.assertEqual(t, 117.3)
+        gaps = [(117.3, 0.0244), (117.5, 0.0127), (117.7, -0.0002)]
+        self.assertEqual(H.sample_at_or_before(gaps, t)[1], 0.0244)
+        self.assertIsNone(H.open_start([(1.0, 47.0), (1.1, 47.2)]))
 
 
 class TestRecords(unittest.TestCase):

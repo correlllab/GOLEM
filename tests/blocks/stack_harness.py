@@ -119,7 +119,14 @@ RESTANCE_STEPS = 3  # /skill/step goals a restance before a grasp or place may s
 # rad: the yaw a restance tolerates (the band's own yaw_tol if smaller): left_only holds the
 # pelvis within +-3 deg per skill call, while right_only's drift (-8 to +21 deg) ends in falls
 RESTANCE_YAW_TOL = 0.08
-MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
+MAX_STANCE_STEPS = 6
+# m: the shortest move /skill/step makes: its step_lin_tol parameter (0.04, golem_skills
+# skills/step.py STEP_PARAMS) plus a margin; a shorter goal is answered "nothing to move:
+# the move is inside the tolerance" and costs a step from the budget for nothing
+STEP_LIN_TOL = 0.04
+STEP_MIN_MOVE = STEP_LIN_TOL + 0.01
+REAPPROACH_BACK = 0.10  # m: the step back when no in-band target is far enough to move to
+INSIDE_TOLERANCE = "inside the tolerance"  # /skill/step's message for a goal it will not move for  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
 BACK_INSIDE = 0.03  # m inside the band's near limit a step back aims
@@ -214,6 +221,33 @@ def retry_for_reach(rec, vec, holding):
             and rec.get("skill") in ("grasp", "place") and bool(holding))
 
 
+OPEN_START_MM = 0.5  # mm: an aperture this close to its narrowest has not started to open
+
+
+def open_start(samples):
+    """Return the sim time the gripper started to open in [(t, aperture mm)], or None.
+
+    The opening is the first sample RELEASE_OPEN_MM past the narrowest so far; its start is
+    the last sample before it still within OPEN_START_MM of that narrowest (the aperture
+    was at rest there), so a release is measured before the block leaves the fingers.
+    """
+    lo = None
+    for i, (t, mm) in enumerate(samples):
+        lo = mm if lo is None else min(lo, mm)
+        if mm > lo + RELEASE_OPEN_MM:
+            for tb, mmb in reversed(samples[:i]):
+                if mmb <= lo + OPEN_START_MM:
+                    return tb
+            return t
+    return None
+
+
+def sample_at_or_before(samples, t):
+    """Return the last (t, ...) sample at or before sim time t (the first when all are later)."""
+    before = [x for x in samples if x[0] <= t]
+    return before[-1] if before else samples[0]
+
+
 def found_by(message):
     """Return what found a grasp's or place's target per its message ("left hand camera", "fresh memory", ...), or None."""
     m = FOUND_BY.search(message or "")
@@ -281,7 +315,13 @@ def needs_restance(stance, band, skill):
     return skill in ("grasp", "place") and not stance_ok(stance, restance_band(band))
 
 
-def stance_action(stance, band, skip=()):
+def executable(d):
+    """Return d (m) as a move /skill/step will make: at least STEP_MIN_MOVE in its direction is
+    left as is, a shorter one is None (the skill answers "inside the tolerance" and stays)."""
+    return d if abs(d) >= STEP_MIN_MOVE else None
+
+
+def stance_action(stance, band, skip=(), enlarge=()):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
 
     One axis per goal, judged by ground truth: a yaw error outside the band or over
@@ -290,6 +330,13 @@ def stance_action(stance, band, skip=()):
     or back to BACK_INSIDE inside its near limit);
     then y, toward the band's centre, rotated into the base frame. Axes in `skip` (the
     skill had no room for them) count as inside.
+
+    A correction shorter than STEP_MIN_MOVE (the step skill would call it inside its
+    tolerance and not move) aims instead at the band's far side in that direction; when
+    that is still too short, or the skill already answered "inside the tolerance" for that
+    axis (`enlarge`), the edge axis backs off REAPPROACH_BACK ("reapproach": the phase's
+    first move, after which the next goal approaches again) and the y axis overshoots to
+    STEP_MIN_MOVE.
     """
     err = {k: (0.0 if k in skip else v) for k, v in stance_error(stance, band).items()}
     if not any(err.values()):
@@ -307,11 +354,23 @@ def stance_action(stance, band, skip=()):
             # forward to the band's middle, planned from ground truth (the skill takes no
             # stopping distance; it only shortens a move that would pass its clearance)
             dX = min(e - (band["edge_min"] + band["edge_max"]) / 2, APPROACH_MAX)
+            far = e - band["edge_min"]
         else:
             # back only just inside: every step overshoots by a few cm and a turn drifts back
             dX = e - (band["edge_min"] + BACK_INSIDE)
+            far = e - band["edge_max"]
+        if "edge_distance" not in enlarge:
+            dX = executable(dX) or executable(far)
+        else:
+            dX = None
+        if dX is None:
+            return "reapproach", (c * -REAPPROACH_BACK, s * REAPPROACH_BACK, 0.0)
         return "edge", (c * dX, -s * dX, 0.0)
     dY = band["y"] - stance["y"]
+    far = dY + math.copysign(band["y_tol"], dY)
+    dY = (executable(dY) or executable(far)) if "y" not in enlarge else None
+    if dY is None:
+        dY = math.copysign(STEP_MIN_MOVE, band["y"] - stance["y"])
     return "y", (s * dY, c * dY, 0.0)
 
 
@@ -709,15 +768,8 @@ class Harness:
         return float(at[held][2, 3] - at[target][2, 3] - BLOCK_SIDE)
 
     def gripper_open_time(self, arm, t0, t1):
-        """Return the sim time in [t0, t1] the gripper opened RELEASE_OPEN_MM past its narrowest, or None."""
-        lo = None
-        for t, mm in self.grip[arm]:
-            if not t0 <= t <= t1:
-                continue
-            lo = mm if lo is None else min(lo, mm)
-            if mm > lo + RELEASE_OPEN_MM:
-                return t
-        return None
+        """Return the sim time in [t0, t1] the gripper started to open (open_start), or None."""
+        return open_start([(t, mm) for t, mm in self.grip[arm] if t0 <= t <= t1])
 
     def fall_time(self, body, t0, t1):
         """Return the first sim time in [t0, t1] the block falls faster than FALL_SPEED, or None."""
@@ -795,12 +847,18 @@ class Harness:
                     or (t_open is not None and target and span and self._gap_at(span, t_open, held, target) < -DROP_Z)))
                 tr, source = (t_open, "gripper") if t_open is not None else (t_fall, "fall")
                 if tr is not None and target and span:
-                    at = min(span, key=lambda x: abs(x[0] - tr))[2]
+                    # at the open: the last sample at or before the aperture starts to grow
+                    at = sample_at_or_before(span, tr)[2]
                     d = at[held][:3, 3] - at[target][:3, 3]
                     rec["release"] = {
                         "t": tr - t0, "source": source, "dxy": float(np.linalg.norm(d[:2])),
                         "gap": float(d[2] - BLOCK_SIDE),
                         "target_moved": float(np.linalg.norm(at[target][:3, 3] - cubes0[target][:3, 3]))}
+                    # where it came to rest: the step's last sample, the retreat done
+                    end = span[-1][2]
+                    d = end[held][:3, 3] - end[target][:3, 3]
+                    rec["rest"] = {"dxy": float(np.linalg.norm(d[:2])), "dz": float(d[2] - BLOCK_SIDE),
+                                   "tilt_deg": P.tilt_from_up_deg(end[held])}
                 if rec["release"] is not None:
                     if target and target not in placed:
                         placed.append(target)
@@ -881,15 +939,21 @@ class Harness:
             return s
 
         skip = set()  # axes /skill/step had no room for ("no room": forward toward the table)
+        enlarge = set()  # axes whose last goal the skill found inside its tolerance
         while len(rec["steps"]) < max_steps:
             if backoff and not self.backed_off:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
             else:
-                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip)
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip, enlarge)
                 if kind == "ok":
                     break
                 s = send(kind, dx, dy, dyaw)
+                axis = {"edge": "edge_distance", "y": "y"}.get(kind)
+                if axis and INSIDE_TOLERANCE in (s["message"] or ""):
+                    enlarge.add(axis)  # never the same request twice: back off and approach again
+                elif kind == "reapproach":
+                    enlarge.discard("edge_distance")
                 if STEP_BACK_FIRST in (s["message"] or ""):
                     self.backed_off = False
             if s.get("outcome") == "REFUSED" and s["message"].startswith("no room") and s["kind"] in ("edge", "y"):
@@ -1126,6 +1190,8 @@ def step_line(x):
     r = x.get("release")
     if r:
         out += f", release dxy {r['dxy'] * 100:.1f} cm gap {r['gap'] * 100:+.1f} cm ({r['source']})"
+    if x.get("rest"):
+        out += f", at rest dxy {x['rest']['dxy'] * 100:.1f} cm dz {x['rest']['dz'] * 100:+.1f} cm"
     if x["skill"] != "locate" and not ok:
         out += f": {x.get('message')!r}"
     return out
@@ -1181,6 +1247,8 @@ def summarise(records):
         "in_pinch_tilt_deg": median([s["in_pinch"]["tilt_deg"] for s in grasps if s.get("in_pinch")]),
         "release_dxy": median([r["dxy"] for r in rel]),
         "release_gap": median([r["gap"] for r in rel]),
+        "rest_dxy": median([x["rest"]["dxy"] for x in places if x.get("rest")]),
+        "rest_dz": median([x["rest"]["dz"] for x in places if x.get("rest")]),
         "release_target_moved": median([r["target_moved"] for r in rel]),
         "pelvis_disp": median([s["pelvis_disp"] for s in steps]),
         "pelvis_yaw_deg": median([abs(s["pelvis_yaw_deg"]) for s in steps]),

@@ -188,6 +188,13 @@ STEP_PARAMS = {
                                   'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
                                   'ran out of time with 0.03 rad turned, or turned back)'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
+    'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
+                               'stance\'s recovery walk (_step_recover)'),
+    'step_recover_floor': (0.14, 'rad: least leg margin under which the recovery walk is '
+                                 'refused (deepest start measured 0.149 rad; unmeasured below)'),
+    'step_recover_abort': (0.10, 'rad: least leg margin under which a recovery walk stops '
+                                 '(least during a measured walk 0.137 rad; unmeasured)'),
+    'step_recover_speed': (0.15, 'm/s backward of the recovery walk, as measured'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -289,6 +296,10 @@ class StepConfig:
     pulse_below: float
     pulse_below_yaw: float
     pulse_sec: float
+    recover_min: float
+    recover_floor: float
+    recover_abort: float
+    recover_speed: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -515,6 +526,15 @@ def pulse_move(dx, dy, dyaw, cfg):
     if lin > abs(dyaw) * YAW_LEVER_M:
         return 0.0 < lin < cfg.pulse_below
     return 0.0 < abs(dyaw) < cfg.pulse_below_yaw
+
+
+def recovery_goal(dx, dy, dyaw, cfg):
+    """
+    Return whether a goal can be the marginal stance's recovery: straight back, far enough.
+
+    It runs as one (_step_recover) only while the legs do not stand steady (legs_steady).
+    """
+    return dx <= -cfg.recover_min and abs(dy) <= cfg.lin_tol and abs(dyaw) <= cfg.ang_tol
 
 
 def settle_action(residual_ok, corrections_used, max_corrections):
@@ -1099,13 +1119,66 @@ class StepSkill:
         and ends the goal without re-arming the gait or correcting.
         """
         worst, rate = self._step_legs()
-        why = lean_warning(worst, rate)
-        if why is None:
-            return
+        if self._step_recovery:
+            # SAFETY: a recovery walk starts on a marginal stance, so the guard's rule would
+            # stop it at once; it stops only under step_recover_abort instead
+            if worst is None or worst[1] >= cfg.recover_abort:
+                return
+            why = (f'{worst[0]} {worst[1]:.3f} rad from its limit during the recovery walk, '
+                   f'under {cfg.recover_abort:.2f} rad')
+        else:
+            why = lean_warning(worst, rate)
+            if why is None:
+                return
         self.get_logger().error(f'step: {why}')
         steady = self._step_hold_steady(run, cfg)
         raise _StepEnd(R.UNSTEADY, 'legs unsteady: ' + why.split(';')[0] + '; zero velocity, '
                        + ('legs steady again' if steady else 'legs still unsteady'))
+
+    def _step_recover(self, run, cfg, dx):
+        """
+        Walk straight back `dx` (m, negative) in one drive to re-place the feet; return the result.
+
+        SAFETY: from a marginal stance (least leg margin 0.149-0.184 rad, H1-2 on ALMI in the
+        RoboCasa Blocks sim) one continuous 0.12 m walk back at 0.15 m/s ended at 0.211-0.217
+        rad in 5 of 5 trials, no estop or fall, the least margin during any recovery walk
+        0.137 rad. So the walk runs below the guard's warn line, from step_recover_floor
+        (0.14 rad; below 0.149 rad unmeasured) down: a start under the floor is refused, a
+        walk that goes under step_recover_abort ends UNSTEADY on zero commands, and the goal
+        ends REACHED only on steady legs. No corrections and no gait re-arms follow it.
+        """
+        worst, _rate = self._step_legs()
+        if worst is not None and worst[1] < cfg.recover_floor:
+            raise _StepEnd(R.REFUSED, f'the stance is too marginal to walk out of: {worst[0]} '
+                                      f'{worst[1]:.3f} rad from its limit, under the recovery '
+                                      f'floor {cfg.recover_floor:.2f} rad')
+        self._step_recovery = True
+        self.get_logger().info('step: recovery walk back '
+                               + ('' if worst is None else
+                                  f'from {worst[0]} {worst[1]:.3f} rad from its limit'))
+        start = self.robot_now()
+        cmd = (-cfg.recover_speed, 0.0, 0.0)
+        while relative(self._step_start, self._step_odom(cfg))[0] > dx:
+            self._step_check(run, cfg)
+            self._step_guard(run, cfg)
+            self._step_leg_check(run, cfg)
+            if self.robot_now() - start > cfg.stall_sec + abs(dx) / cfg.recover_speed:
+                raise _StepEnd(R.STALLED, 'the recovery walk did not get back '
+                                          f'{abs(dx):.2f} m')
+            self._step_publish(cmd)
+            self._step_feedback(run, 'step', self._step_err(cfg), self._step_total)
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+        self._step_recovery = False
+        if not self._step_hold_steady(run, cfg):
+            worst, rate = self._step_legs()
+            raise _StepEnd(R.UNSTEADY, 'recovery walk done, but the legs did not stand steady '
+                           'for ' f'{cfg.steady_sec:.1f} s within {cfg.steady_wait:.1f} s ('
+                           + ('no leg reading' if worst is None else
+                              f'{worst[0]} {worst[1]:.3f} rad from its limit') + ')')
+        worst, _rate = self._step_legs()
+        return self._step_finish(run, R.REACHED, 'recovered: feet re-placed by a walk back'
+                                 + ('' if worst is None else
+                                    f', {worst[0]} {worst[1]:.3f} rad from its limit'))
 
     def _step_hold_steady(self, run, cfg):
         """
@@ -1312,6 +1385,7 @@ class StepSkill:
         self._step_cut = None
         self._step_anchor = None
         cfg = self._step_config()
+        self._step_recovery = False
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
             return self._step_finish(run, R.REFUSED, f'non-finite move ({dx}, {dy}, {dyaw})')
         lin, ang = math.hypot(dx, dy), abs(dyaw)
@@ -1387,6 +1461,9 @@ class StepSkill:
                                              f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
+            if recovery_goal(dx, dy, dyaw, cfg) and not legs_steady(*self._step_legs()) \
+                    and getattr(self, '_leg_limits', None):
+                return self._step_recover(run, cfg, dx)
             pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
             if pulsed:
                 self._step_pulses(run, cfg, dx, dy, dyaw)

@@ -748,7 +748,10 @@ correction and before a gait re-arm: on a trip the step commands zero and ends
 `UNSTEADY`. Two corrections that each grew the error end it `STALLED`. A correction never walks back against
 the goal's direction of travel (ALMI lurched 0.16-0.19 m forward after forward corrections
 from rest): a step that ends past its target beyond tolerance ends `OVERSHOT` (success
-false, `moved_*` filled), after the same steady-legs test.
+false, `moved_*` filled), after the same steady-legs test. On a marginal stance (legs not steady) every
+goal is stopped except a straight step back of at least 0.12 m: it runs as one continuous
+walk at 0.15 m/s, from a least leg margin of 0.14 rad up (refused below), and ends
+`REACHED` only on steady legs (from 0.149-0.184 rad it restored 0.211-0.217 rad in the sim).
 Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
 not up). Not run on the real robot.

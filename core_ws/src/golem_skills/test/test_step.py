@@ -831,3 +831,15 @@ def test_a_stance_steady_only_now_and_then_is_still_marginal():
     node._step_legs = legs
     result, _ = _run(node, dx=-0.12)
     assert result.outcome == R.REACHED and 'recovered' in result.message, result.message
+
+
+def test_a_step_back_from_a_low_but_steady_stance_runs_as_the_recovery_walk():
+    """At a steady 0.17 rad, under step_recover_below, a 0.12 m step back walks, not pulses."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    _marginal_legs(node, 0.17, 0.21)
+    node._step_legs = (lambda f: (lambda: (f()[0], 0.0)))(node._step_legs)
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REACHED and 'recovered' in result.message, result.message
+    moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
+    assert moving and all(c == (-0.15, 0.0, 0.0) for c in moving)

@@ -151,3 +151,25 @@ def test_the_skills_no_longer_need_a_detection_bundle_for_frames():
         names = {a.name for n in ast.walk(ast.parse((pkg / rel).read_text()))
                  if isinstance(n, ast.ImportFrom) for a in n.names}
         assert 'DetectionBundle' not in names, rel
+
+
+def test_a_pair_from_before_the_hand_came_to_rest_is_never_returned():
+    """
+    Colour and depth both come from after `after`, or nothing does.
+
+    The cache holds a pair captured while the hand moved (stamp 1.00 s) and one after
+    it came to rest (2.00 s); the rest stamp is 1.50 s. The newest frame is the rested
+    pair; refetched by the moving pair's stamp it is refused; and a rested colour
+    frame whose only depth within the skew predates the rest (1.48 s against 1.52 s)
+    has no pair.
+    """
+    rest = (1, 500000000)
+    cam = cache_with([1.0, 2.0], [(1.0, flat(0.20)), (2.0, flat(0.33))])
+    frame, why = cam.frame(after=rest)
+    assert why is None and frame.stamp == (2, 0) and frame.depth[0, 0] == pytest.approx(0.33)
+    assert cam.frame(stamp=(1, 0), after=rest) == (None, None)
+    frame, _ = cam.frame(stamp=(2, 0), after=rest)
+    assert frame.depth[0, 0] == pytest.approx(0.33)
+    cam = cache_with([1.52], [(1.48, flat(0.20))])
+    frame, why = cam.frame(after=rest)
+    assert frame is None and 'depth' in why

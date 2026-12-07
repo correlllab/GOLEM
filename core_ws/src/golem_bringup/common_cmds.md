@@ -402,7 +402,7 @@ target is found in the head camera (Gemini + SAM), the holding hand is carried
 to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
 the grasp approaches; a carry that stops short gives that pose up for the next), descends straight
 down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
-4 cm straight up and, unless the legs are near their limits, moves to where its camera sees the
+straight up until the open fingers clear the block's top (about 9 cm) and, unless the legs are near their limits, moves to where its camera sees the
 placed object from 0.30 m
 (then, if needed, at most two more looks within 0.15 m of the hand), looks,
 and the arms go to `prep`, out of the head camera's view (a retreat that fails is named

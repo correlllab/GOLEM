@@ -770,9 +770,10 @@ class HandLook:
         if not readings:
             return None, 'no box'
         if readings[0].stamp != frame.stamp:
-            frame = self.hand_frame(arm, stamp=readings[0].stamp)
+            frame = self.hand_frame(arm, stamp=readings[0].stamp, after=after)
             if frame is None:
-                return None, 'the box is for a frame no longer cached'
+                return None, ('the box is for a frame no longer cached, or one captured '
+                              'before the hand came to rest')
         finger_edges = (VISIBLE_U[0] * frame.info.width + EDGE_MARGIN_PX,
                         VISIBLE_U[1] * frame.info.width - EDGE_MARGIN_PX)
         whole = [r for r in readings
@@ -799,18 +800,20 @@ class HandLook:
         if int(mask_px.sum()) < LOOK_MIN_MASK_PX:
             return None, (f'a mask of {int(mask_px.sum())} px, fewer than {LOOK_MIN_MASK_PX}: '
                           'the object is mostly hidden')
-        obj_cloud = self.frame_to_cloud(frame, mask_px, 'pelvis', LOOK_MIN_DEPTH_M)
+        obj_cloud = self.frame_to_cloud(frame, mask_px, 'pelvis', LOOK_MIN_DEPTH_M,
+                                        latest_ok=False)
         if obj_cloud is None or len(obj_cloud) < MIN_GRASP_POINTS:
             return None, (f'the mask gave {0 if obj_cloud is None else len(obj_cloud)} points, '
                           f'fewer than {MIN_GRASP_POINTS}')
-        scene = self.frame_to_cloud(frame, None, 'pelvis', LOOK_MIN_DEPTH_M)
+        scene = self.frame_to_cloud(frame, None, 'pelvis', LOOK_MIN_DEPTH_M, latest_ok=False)
         c = obj_cloud.mean(axis=0)
         self.get_logger().info(
             f'look: the {arm} hand camera found {obj!r} ({len(readings)} instance(s), box '
             f'{[round(v) for v in box]}, mask {int(mask_px.sum())} px): {len(obj_cloud)} '
             f'object points around pelvis ({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), z '
             f'{obj_cloud[:, 2].min():.3f} to {obj_cloud[:, 2].max():.3f}, '
-            f'{0 if scene is None else len(scene)} scene points')
+            f'{0 if scene is None else len(scene)} scene points; the frame stamped '
+            f'{_stamp_text(frame.stamp)}, frames counted from {_stamp_text(after)}')
         return Sighting(arm, obj_cloud, scene, list(box), len(readings)), None
 
     def _refresh_others(self, obj, arm, frame, after, gh):
@@ -845,8 +848,13 @@ class HandLook:
         mask = box_quarter_mask(frame.depth.shape, box)
         if mask is None:
             return None
-        pts = self.frame_to_cloud(frame, mask, 'pelvis', LOOK_MIN_DEPTH_M)
+        pts = self.frame_to_cloud(frame, mask, 'pelvis', LOOK_MIN_DEPTH_M, latest_ok=False)
         return None if pts is None or len(pts) == 0 else np.median(pts, axis=0)
+
+
+def _stamp_text(stamp):
+    """Return a (sec, nanosec) stamp as 'sec.nanosec' text, or 'any' for None."""
+    return 'any' if stamp is None else f'{stamp[0]}.{stamp[1]:09d}'
 
 
 def _xyz(pose):

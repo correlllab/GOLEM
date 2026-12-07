@@ -668,8 +668,10 @@ from a step back, where the head sees a table's whole top, or at the table with
 both hands free, it fills the memory before a grasp or place. A grasp that sees its
 object but reaches no candidate ends saying where it is and what to do, and the memory
 keeps it: refused before moving, the base step after which an approach passes on the
-reach model (`step_search.search_step`: 6 and 12 cm forward or back, 8 cm sideways, the
-forward diagonals), as `step dx=+0.06 dy=+0.00`, or that no step helps and why (a
+reach model however the step lands (`step_search.search_step`: 6 and 12 cm forward or
+back, 8 cm sideways, the forward diagonals, each also 5 cm shorter and longer and 3 cm to
+either side; the widest-passing first), as `step dx=+0.06 dy=+0.00`, or that no step
+helps and why (a step that passes only if it lands exactly is named, without a phrase) (a
 joint, or the scene beside the object: try the other arm); stopped short while
 executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
 goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs
@@ -700,8 +702,10 @@ Every pre-release and release pose is solved on `golem_upper_ik`'s IK model firs
 and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
-After the release the hand waits for the gripper to read open, climbs 4 cm straight
-up, looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
+After the release the hand waits for the gripper to read open (up to 2 s; else it does not move), climbs straight
+up, orientation kept, until the open pads' lowest point is 5 cm above the released object's top (about 9 cm for
+the 5 cm blocks; 10 cm when the object's height or bottom is unknown), and only then turns or moves sideways
+(no verification look goes lower than that), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
 arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
@@ -711,7 +715,7 @@ most, each in short unplanned goals: planned, such a short move was routed throu
 wide swing that tipped the robot over; a move that stops short ends the looks): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 within half the object's height of one object height above the target's top; the look's horizontal offset is
-reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified
+reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A sighting more than 7 cm from the target the release was aimed at and higher than the object would stand on it is the look's error: not judged, not remembered, "placed, not verified". A verified
 object is remembered where the hand released it, at the height the look saw; an
 object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
 verified" and the memory keeps the release point. With no `arm`, the hand is the one

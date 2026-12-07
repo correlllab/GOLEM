@@ -677,7 +677,7 @@ either side; the widest-passing first), as `step dx=+0.06 dy=+0.00`, or that no 
 helps and why (a step that passes only if it lands exactly is named, without a phrase) (a
 joint, or the scene beside the object: try the other arm); stopped short while
 executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
-goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs
+goal that ends (its timeout, a cancel) with the hand at the object opens it and, once `SkillsBase.gripper_released` reads it open, climbs
 straight up before returning. A staging (or reset) posture the arms do not reach is tried once more from
 `prep`; still not reached, without a halt or a cancel, the grasp goes on from where the
 hand is, the candidates checked on the reach model from there with every transit step
@@ -713,7 +713,7 @@ Every pre-release and release pose is solved on `golem_upper_ik`'s IK model firs
 and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
-After the release the hand waits for the gripper to read open (up to 2 s; else it does not move), climbs straight
+After the release the hand waits until two successive gripper states that arrived after the open command read at least 90 mm and the held width plus 2 cm, the second not falling (`SkillsBase.gripper_released`, up to 2 s; else it does not move and the place says the gripper did not read open), logs the gripper states from the open to 1 s into the climb, climbs straight
 up, orientation kept, until the open pads' lowest point is 5 cm above the released object's top (at least 8 cm; about 9 cm for
 the 5 cm blocks; 10 cm when the object's height or bottom is unknown), and only then turns or moves sideways
 (no verification look goes lower than that), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the

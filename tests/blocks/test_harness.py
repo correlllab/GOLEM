@@ -435,6 +435,35 @@ class TestArmSide(unittest.TestCase):
         self.assertAlmostEqual(H.far_row_move(0.31), 0.08)  # 0.03 is too short: aims 5 cm nearer
 
 
+class TestWanderAndYaw(unittest.TestCase):
+    """Yaw squaring only beyond 0.17 rad; a base move that went astray stops further base moves."""
+
+    def test_no_small_turn(self):
+        """A yaw of 0.13 rad with edge and y in band gets no turn: the phase stops and the run proceeds flagged."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.30, 0.0, -0.13))
+        self.assertEqual(H.stance_action(st, band)[0], "stop")
+        self.assertTrue(H.stance_marginal(st, band))
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.35, 0.0, -0.2)), band)[0], "yaw")
+
+    def test_wandered(self):
+        """More than twice the request, or out of band with yaw beyond 0.17 rad, marks the base wandered."""
+        import types
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        ok = H.stance_of(pelvis(0.20 - 0.30, 0.0, 0.0))
+        h = types.SimpleNamespace(base_wandered=False)
+        with open(os.devnull, "w") as null:
+            import contextlib
+            with contextlib.redirect_stdout(null):
+                H.Harness.check_wandered(h, 0.10, 0.15, ok, band)
+                self.assertFalse(h.base_wandered)
+                H.Harness.check_wandered(h, 0.10, 0.21, ok, band)
+                self.assertTrue(h.base_wandered)
+                h.base_wandered = False
+                H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.21)), band)
+                self.assertTrue(h.base_wandered)
+
+
 class TestArmRule(unittest.TestCase):
     """The grasping arm for a middle-column block follows where its place target stands then."""
 

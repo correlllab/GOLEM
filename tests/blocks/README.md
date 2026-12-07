@@ -31,6 +31,7 @@ tests/blocks/test_blocks_stack.sh --no-stance              # skip the stance pha
 tests/blocks/test_blocks_stack.sh --visual-servo           # every grasp with the hand-camera servo
 tests/blocks/test_blocks_stack.sh --keep                   # leave the stack up afterwards
 tests/blocks/test_blocks_stack.sh --no-harness             # the stack only, to call skills by hand
+GOLEM_TEST_VIDEO=1 tests/blocks/test_blocks_stack.sh --sequences right_only --runs 1   # OUT/stack.mp4
 python3 tests/blocks/stack_harness.py --list               # the sequences (host)
 python3 -m unittest discover -s tests/blocks -p 'test_projection.py'   # host, numpy only
 ```
@@ -44,7 +45,11 @@ no `golem_skills` of the bringup's), confirms the leg policy and waits for the b
 release, then starts the stand-ins, `golem_skills` (robot `h12`, sim time, no service
 wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 `docker exec` line for the ros container and stays up until `touch OUT/stop`. It exits
-0 when at least 80 % of the runs pass.
+0 when at least 80 % of the runs pass. With `GOLEM_TEST_VIDEO=1` the run is not headless:
+the MuJoCo viewer and RViz open on the host's display and the host records both into
+`OUT/stack.mp4`, side by side (tests/sim/common.sh), one file per invocation, so film one
+sequence and one run; the script prints the sim's real-time factor at the end, which the
+rendering lowers.
 
 ## Files
 

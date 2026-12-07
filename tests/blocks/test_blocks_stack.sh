@@ -25,6 +25,7 @@
 #      read only by this suite's test-side programs) and GOLEM_SIM_ODOM=0;
 #   2. in the sim's network namespace, the ros container runs
 #      'ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false'
+#      (use_rviz:=true with GOLEM_TEST_VIDEO=1)
 #      (use_vision:=false: no gemini, sam or graspgen server and no golem_skills of the
 #      bringup's; this suite starts its own), the band release with the leg policy's
 #      /lowerbody/confirm_engage (stack_harness.py engage), standin_perception.py
@@ -44,6 +45,13 @@
 #   ROS_DOMAIN_ID   default 198
 #   GOLEM_CAMERAS, GOLEM_CAMERA_SCALE, GOLEM_SIM_RATE   passed to the sim as the shell
 #                   has them, docker/.env's never
+#   GOLEM_TEST_VIDEO 1: record the whole invocation (tests/sim/common.sh): the sim opens its
+#                   MuJoCo viewer and the bringup RViz on the host's X display (DISPLAY), and
+#                   the host records both windows with ffmpeg's x11grab into OUT/stack.mp4,
+#                   side by side (needs xauth, xwininfo and ffmpeg with x11grab). One file
+#                   per invocation: select one sequence and one run to film a single tower.
+#                   The windows cost rendering time: check the real-time factor printed at
+#                   the end. A video that fails is reported and does not fail the run.
 #
 # Exit: 0 when at least 80% of the runs pass (or --no-harness/--keep without a harness
 #   failure to report); 1 when fewer pass or a container or wait fails; 2 for bad
@@ -85,6 +93,12 @@ SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SIM_EXPERIMENT=1 -e "BLOCKS_TASK=$TASK")
 source "$HERE/../sim/common.sh"
 sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
 
+# The video (GOLEM_TEST_VIDEO=1): set before sim_test_setup, which points the containers at the
+# host's display; RViz is one of the two recorded windows, so the bringup starts it.
+SIM_TEST_VIDEO=${GOLEM_TEST_VIDEO:-0}
+RVIZ=false
+[ "$SIM_TEST_VIDEO" != 1 ] || RVIZ=true
+
 # The run's settings, compose overlay and build lock (suite 'blocks'), then tests/blocks
 # mounted read-only into both containers, which common.sh's overlay does not mount.
 sim_test_setup h12 blocks test_blocks_stack stack h12 198
@@ -104,6 +118,7 @@ echo "[test_blocks_stack] h12 on DDS domain $ROS_DOMAIN_ID, output in $OUT"
 
 # Build, then the sim, up before the bringup.
 sim_test_build_ros
+sim_test_video_start
 sim_test_start_sim blocks_sim.py "${SIM_ENV[@]}"
 echo "[test_blocks_stack] sim up ($TASK); starting the stack"
 
@@ -126,7 +141,7 @@ fi
 
 # The stack, the engage, the stand-ins, golem_skills, then the harness; then everything
 # stops, the sim first (it reads /out/stop) with the robot standing, then the bringup.
-sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false \
+sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false \
         > /out/launch.log 2>&1 &
     LAUNCH=\$!
     # The legs: confirm the policy and wait for the band's release.
@@ -162,8 +177,12 @@ PY
     wait \$LAUNCH
     exit \$rc"
 
-# Stop the sim, then pass or fail on the harness's exit.
+# Stop the video and the sim, print the sim's real-time factors, then pass or fail on the
+# harness's exit.
+sim_test_video_stop
 sim_test_stop_sim
 [ -f "$OUT/blocks/report.md" ] && cat "$OUT/blocks/report.md"
+echo "[test_blocks_stack] sim real-time factor (sim.log, count of 30 s windows):"
+grep -o 'real-time factor [0-9.]*' "$OUT/sim.log" | sort | uniq -c || echo "  none logged"
 [ "$DRIVE_RC" = 0 ] && exit 0
 exit 1

@@ -125,6 +125,9 @@ MAX_STANCE_STEPS = 6
 # the move is inside the tolerance" and costs a step from the budget for nothing
 STEP_LIN_TOL = 0.04
 STEP_MIN_MOVE = STEP_LIN_TOL + 0.01
+REACH_STEP_MIN = 0.06  # m: a reach step shorter than this is scaled up (STEP_MIN_MOVE plus a margin)
+TURN_MIN_EDGE = 0.30  # m: no yaw goal from nearer the table's edge; a turn there swings a corner into the pelvis
+TURN_EDGE = 0.40  # m: where the robot backs off to before turning
 REAPPROACH_BACK = 0.10  # m: the step back when no in-band target is far enough to move to
 INSIDE_TOLERANCE = "inside the tolerance"  # /skill/step's message for a goal it will not move for  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
@@ -321,7 +324,26 @@ def executable(d):
     return d if abs(d) >= STEP_MIN_MOVE else None
 
 
-def stance_action(stance, band, skip=(), enlarge=()):
+def scale_reach(vec, minimum=REACH_STEP_MIN):
+    """Return a reach step vector (dx, dy) at least `minimum` long along its own direction, never shorter."""
+    n = math.hypot(*vec)
+    if n == 0.0 or n >= minimum:
+        return tuple(vec)
+    return (vec[0] * minimum / n, vec[1] * minimum / n)
+
+
+def band_side(e, band):
+    """Return -1 nearer the table than the band, +1 farther, 0 inside."""
+    return -1 if e < band["edge_min"] else (1 if e > band["edge_max"] else 0)
+
+
+def crossings(edges, band):
+    """Return how many of the last two moves between edge distances crossed the band from one side to the other."""
+    sides = [band_side(e, band) for e in edges[-3:]]
+    return sum(1 for a, b in zip(sides, sides[1:]) if a and b and a != b)
+
+
+def stance_action(stance, band, skip=(), enlarge=(), scale=1.0):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
 
     One axis per goal, judged by ground truth: a yaw error outside the band or over
@@ -336,7 +358,9 @@ def stance_action(stance, band, skip=(), enlarge=()):
     that is still too short, or the skill already answered "inside the tolerance" for that
     axis (`enlarge`), the edge axis backs off REAPPROACH_BACK ("reapproach": the phase's
     first move, after which the next goal approaches again) and the y axis overshoots to
-    STEP_MIN_MOVE.
+    STEP_MIN_MOVE. A yaw correction from nearer the edge than TURN_MIN_EDGE first backs off
+    to TURN_EDGE ("back_to_turn"). `scale` shrinks an edge correction (halved after the
+    phase crossed the band twice the other way).
     """
     err = {k: (0.0 if k in skip else v) for k, v in stance_error(stance, band).items()}
     if not any(err.values()):
@@ -345,9 +369,13 @@ def stance_action(stance, band, skip=(), enlarge=()):
     # Yaw first once it is past RESTANCE_YAW_TOL, even inside the band: a turned robot's
     # forward guard reads the table's edge nearer than it is and refuses forward steps,
     # and its side-steps run at an angle to the table.
-    if err["yaw"] or abs(exact_yaw) > RESTANCE_YAW_TOL:
-        return "yaw", (0.0, 0.0, exact_yaw)
     c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
+    if err["yaw"] or abs(exact_yaw) > RESTANCE_YAW_TOL:
+        e = stance["edge_distance"]
+        if e < TURN_MIN_EDGE:
+            back = e - TURN_EDGE  # world +x: negative, away from the table
+            return "back_to_turn", (c * back, -s * back, 0.0)
+        return "yaw", (0.0, 0.0, exact_yaw)
     if err["edge_distance"]:
         e = stance["edge_distance"]
         if e > band["edge_max"]:
@@ -360,7 +388,7 @@ def stance_action(stance, band, skip=(), enlarge=()):
             dX = e - (band["edge_min"] + BACK_INSIDE)
             far = e - band["edge_max"]
         if "edge_distance" not in enlarge:
-            dX = executable(dX) or executable(far)
+            dX = executable(dX * scale) or executable(far * scale) or executable(dX) or executable(far)
         else:
             dX = None
         if dX is None:
@@ -940,15 +968,20 @@ class Harness:
 
         skip = set()  # axes /skill/step had no room for ("no room": forward toward the table)
         enlarge = set()  # axes whose last goal the skill found inside its tolerance
+        edges = [before["edge_distance"]]  # the edge distance after each edge step
         while len(rec["steps"]) < max_steps:
             if backoff and not self.backed_off:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
             else:
-                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip, enlarge)
+                # Two crossings of the band from opposite sides: the step overshoots; halve the next.
+                scale = 0.5 if crossings(edges, band) >= 2 else 1.0
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip, enlarge, scale)
                 if kind == "ok":
                     break
                 s = send(kind, dx, dy, dyaw)
+                if kind == "edge":
+                    edges.append(s["stance_after"]["edge_distance"])
                 axis = {"edge": "edge_distance", "y": "y"}.get(kind)
                 if axis and INSIDE_TOLERANCE in (s["message"] or ""):
                     enlarge.add(axis)  # never the same request twice: back off and approach again
@@ -993,17 +1026,22 @@ class Harness:
         Returns the retry's record with "reach_retries": the earlier attempts' list plus this
         one (the attempt it follows, the step's record, the stance before and after it).
         """
-        stance0 = stance_of(self.latest()[1])
+        hinted = vec
+        vec = scale_reach(vec)  # a step inside the skill's tolerance is answered at once, unmoved
+        stance0, p0 = stance_of(self.latest()[1]), self.latest()[1][:2, 3].copy()
         st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": 0.0}, {"held": None, "placed": []},
                            (None, None))
         stance1 = stance_of(self.latest()[1])
+        moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))  # m, ground truth
         print(f"[stack_harness] stepped ({vec[0]:+.3f}, {vec[1]:+.3f}) for reach: {st.get('outcome')}; "
               f"retrying {step['skill']}", flush=True)
         state.clear()
         state.update({**before, "placed": list(before["placed"])})
         s = self.run_step(step, state, ref)
         s["reach_retries"] = first.get("reach_retries", []) + [{
-            "vector": list(vec), "after": {"success": first["success"], "message": first["message"]},
+            "vector": list(vec), "hinted": list(hinted), "moved_gt": moved,
+            "did_not_move": moved < 0.5 * math.hypot(*vec),
+            "after": {"success": first["success"], "message": first["message"]},
             "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
             "stance_before": stance0, "stance_after": stance1}]
         return s
@@ -1184,7 +1222,8 @@ def step_line(x):
     if x.get("found_by"):
         out += f", found by the {x['found_by']}"
     for rr in x.get("reach_retries", []):
-        out += f", after a reach step ({rr['vector'][0]:+.2f}, {rr['vector'][1]:+.2f}) m: {rr['step'].get('outcome')}"
+        out += (f", after a reach step ({rr['vector'][0]:+.2f}, {rr['vector'][1]:+.2f}) m: {rr['step'].get('outcome')}"
+                + (" (did not move)" if rr.get("did_not_move") else f" (moved {rr.get('moved_gt', 0) * 100:.0f} cm)"))
     if x.get("reach_direction"):
         out += f", reach: {x['reach_direction']}"
     r = x.get("release")

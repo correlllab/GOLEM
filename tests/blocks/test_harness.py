@@ -138,6 +138,27 @@ class TestStance(unittest.TestCase):
         self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.05)), band)[0], "edge")
         self.assertEqual(H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.12)), band)[0], "ok")  # all in band
 
+    def test_no_turn_near_table(self):
+        """A yaw correction due nearer the edge than TURN_MIN_EDGE backs off to TURN_EDGE first, straight back."""
+        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
+        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(0.20 - 0.18, 0.0, 0.3)), band)
+        self.assertEqual(kind, "back_to_turn")
+        # world -x by 0.22 m, seen from a robot turned 0.3 rad
+        self.assertAlmostEqual(math.hypot(dx, dy), H.TURN_EDGE - 0.18)
+        self.assertLess(math.cos(0.3) * dx - math.sin(0.3) * dy, 0.0)
+        self.assertEqual(dyaw, 0.0)
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.40, 0.0, 0.3)), band)[0], "yaw")
+
+    def test_halved_after_crossings(self):
+        """Two crossings of the band from opposite sides halve the next edge correction."""
+        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
+        self.assertEqual(H.crossings([0.25, 0.37, 0.24], band), 2)
+        self.assertEqual(H.crossings([0.40, 0.37, 0.36], band), 0)
+        st = H.stance_of(pelvis(0.20 - 0.45, 0.0, 0.0))
+        full = H.stance_action(st, band)[1][0]
+        half = H.stance_action(st, band, scale=0.5)[1][0]
+        self.assertAlmostEqual(half, full / 2)
+
     def test_step_outcomes(self):
         """OVERSHOT (8) has its name; an unknown code is kept as the code, not an error."""
         self.assertEqual(H.STEP_OUTCOMES[8], "OVERSHOT")
@@ -159,7 +180,7 @@ class TestStance(unittest.TestCase):
 
     def test_yaw_wraps(self):
         """A yaw near +-pi gives the short turn."""
-        _, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(0, 0, math.pi - 0.1)), {**BAND, "yaw": -math.pi + 0.1})
+        _, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(-0.15, 0, math.pi - 0.1)), {**BAND, "yaw": -math.pi + 0.1})
         self.assertAlmostEqual(dyaw, 0.2)
 
 
@@ -320,6 +341,16 @@ class TestReachStep(unittest.TestCase):
     def test_unsteady_outcome(self):
         """SkillStep's UNSTEADY outcome (7) has its name."""
         self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")
+
+    def test_scale_reach(self):
+        """A reach step shorter than REACH_STEP_MIN is scaled up along its direction; a longer one is kept."""
+        dx, dy = H.scale_reach((0.04, 0.0))
+        self.assertAlmostEqual(dx, H.REACH_STEP_MIN)
+        self.assertEqual(dy, 0.0)
+        dx, dy = H.scale_reach((0.03, -0.03))
+        self.assertAlmostEqual(math.hypot(dx, dy), H.REACH_STEP_MIN)
+        self.assertAlmostEqual(dx, -dy)
+        self.assertEqual(H.scale_reach((0.08, 0.02)), (0.08, 0.02))
 
     def test_counted(self):
         """Runs are counted by the reach steps they needed, their passes too."""

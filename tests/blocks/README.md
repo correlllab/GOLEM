@@ -55,7 +55,10 @@ to robot speed; the script prints the sim's real-time factor at the end.
 ## Reach steps
 
 When a grasp or place fails with a message asking for a step (`step dx=+0.03 dy=+0.00`, m,
-robot frame), the harness, as the caller, sends that `/skill/step` and retries the skill,
+robot frame), the harness, as the caller, sends that `/skill/step` (scaled up along its
+direction to at least 6 cm: a shorter one is inside the step skill's tolerance and does
+not move the robot; a retry whose step moved the pelvis less than half the request is
+logged "did not move") and retries the skill,
 at most twice per sequence step (a step lands within about 4 cm; a place only while its
 hand still holds the block by ground truth). The run record counts `reach_steps`, the
 call keeps `reach_retries` (each vector, the attempt it followed, the step's outcome, the
@@ -98,7 +101,11 @@ scaffolding standing in for a caller's own measurement; the skills never see it,
 `/skill/step` itself only sees its odometry and map. A correction shorter than the step
 skill's tolerance (its `step_lin_tol`, 4 cm, plus 1 cm) aims at the band's far side
 instead, and when even that is too short, or the skill answers "inside the tolerance",
-the robot backs off 10 cm and approaches again: the same request is never sent twice. Once per bringup, and again when
+the robot backs off 10 cm and approaches again: the same request is never sent twice. A
+yaw correction is never sent from nearer the edge than 0.30 m (a turn there swings the
+table's corner into the pelvis and trips the step skill's back-off): the robot backs off to
+0.40 m, turns, then approaches. After two crossings of the band from opposite sides (the
+step overshoots), the next distance correction is halved. Once per bringup, and again when
 a forward step says the map has not seen the edge, it first steps back 0.4 m so the
 navigation map sees the table's edge; then one axis per goal: a large yaw first, then
 the edge distance (forward: one goal planned from ground truth to end in the band's

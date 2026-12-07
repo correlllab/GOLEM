@@ -668,8 +668,10 @@ from a step back, where the head sees a table's whole top, or at the table with
 both hands free, it fills the memory before a grasp or place. A grasp that sees its
 object but reaches no candidate ends saying where it is and what to do, and the memory
 keeps it: refused before moving, the base step after which an approach passes on the
-reach model (`step_search.search_step`: 6 and 12 cm forward or back, 8 cm sideways, the
-forward diagonals), as `step dx=+0.06 dy=+0.00`, or that no step helps and why (a
+reach model however the step lands (`step_search.search_step`: 6 and 12 cm forward or
+back, 8 cm sideways, the forward diagonals, each also 5 cm shorter and longer and 3 cm to
+either side; the widest-passing first), as `step dx=+0.06 dy=+0.00`, or that no step
+helps and why (a step that passes only if it lands exactly is named, without a phrase) (a
 joint, or the scene beside the object: try the other arm); stopped short while
 executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
 goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs

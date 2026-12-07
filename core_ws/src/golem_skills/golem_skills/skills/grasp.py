@@ -437,9 +437,10 @@ def ranked_approach_waypoints(cur, pregrasp, contact):
 # m: the step a no-reachable abort asks for when no shortfall was measured, and its
 # least: a shorter step lands within the step skill's tolerance (4 cm) of where it was
 MIN_STEP_HINT_M = 0.06
-# candidates, those that missed by the least, a no-reachable refusal re-checks at each base
-# step step_search tries (8): about 0.3 s a check
-STEP_SEARCH_CANDIDATES = 3
+# candidates, those that missed by the least, a no-reachable refusal re-checks at each
+# displacement step_search tries (at most 8 + 4 x 6): about 0.2 s a check, so at most
+# about 13 s
+STEP_SEARCH_CANDIDATES = 2
 # m from the Magpie's GraspGenX gripper base to its hand camera along the approach
 # (grasp_servo's FINGERTIP_REACH_M are measured from the camera)
 MAGPIE_CAMERA_AHEAD_M = 0.044
@@ -1304,7 +1305,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         `assess(i, D)` assesses candidate i with the pelvis displaced by the 4x4 `D`;
         the STEP_SEARCH_CANDIDATES that missed by the least (scene hits last) are
-        tried at each base step, so a search makes at most 8 x that many checks.
+        tried at each displacement step_search tries.
         """
         from ..step_search import search_step
         near = sorted(results, key=lambda i: (results[i].residual is None,

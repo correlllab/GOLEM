@@ -90,7 +90,8 @@ from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
-                    SERVO_MAX_ITER, grip_failure, line_waypoints)
+                    SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints,
+                    step_phrase)
 from .grasp_markers import approach_target_tf
 from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_SETTLE_SEC,
@@ -167,11 +168,15 @@ VERIFY_AIM = (0.74, 0.50)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera
 VERIFY_DEFAULT_HEIGHT_M = 0.05
-# m: the placed object's top may differ by this much from one object height above
-# the target's top: the set-down gap (SET_DOWN_GAP_M) has closed by then, the two
-# top-face estimates each err by a few mm, and a block resting tilted on the
-# target's edge stands 1-2 cm off. Unmeasured in the sim.
-VERIFY_RISE_TOL_M = 0.015
+# m: the placed object's top as the look measures it may differ by this much from
+# where the release put it (the bottom from the hand at the opening, plus the
+# object's height); past it, lower is fallen off the target, higher is not
+# resting on it. A cube that leaves a tower drops by at least its support's
+# height (5 cm), while the estimates disagree by up to 16 mm: in the Blocks sim
+# (pa/l run 0) the look's top stood 16 mm below one cube above the head camera's
+# target top, with the block resting 8.6 mm off centre (ground truth), so the
+# target's remembered top is not the reference when the release's is known.
+VERIFY_RISE_TOL_M = 0.03
 # m: without a measured object height, the placed top must stand at least this far
 # above the target's: a block beside the tower on the table stands lower
 VERIFY_MIN_RISE_M = 0.02
@@ -393,14 +398,16 @@ def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEP
     return out
 
 
-def place_verdict(placed_top, target_top, height):
+def place_verdict(placed_top, target_top, height, released_top=None):
     """
     Return (whether the placed object rests on the target, what was measured).
 
     `placed_top`, `target_top`: (x, y, z) of the two top-face centres, one z-up frame
-    (pelvis), m; `height`: the placed object's height (m), or None. On the target:
-    its top VERIFY_RISE_TOL_M from `height` above the target's (without `height`, at
-    least VERIFY_MIN_RISE_M above). The horizontal offset is reported, not judged:
+    (pelvis), m; `height`: the placed object's height (m), or None; `released_top`:
+    where the release put the object's top (the bottom from the hand plus `height`),
+    or None. On the target: its top within VERIFY_RISE_TOL_M of `released_top`, else
+    of `height` above the target's (without `height`, at least VERIFY_MIN_RISE_M
+    above). The horizontal offset is reported, not judged:
     the two centres come from different looks, and in the Blocks sim the look's
     offset read 26-46 mm where the ground truth was 4-21 mm (4 places), while the
     height told the one block that landed beside its target (-74 mm, 50 expected).
@@ -410,7 +417,13 @@ def place_verdict(placed_top, target_top, height):
     text = (f'top {rise * 1000:+.0f} mm above the target\'s; centre {off * 1000:.0f} mm from '
             f'the target\'s as the look measures it (dx {d[0] * 1000:+.0f}, dy '
             f'{d[1] * 1000:+.0f} mm, pelvis)')
-    if height is not None:
+    if released_top is not None:
+        err = float(d[2] + target_top[2] - released_top[2])
+        if abs(err) > VERIFY_RISE_TOL_M:
+            where = ('lower: fallen off it, beside the tower' if err < 0
+                     else 'higher: not resting on it')
+            return False, f'{text}, {err * 1000:+.0f} mm from where the release put it ({where})'
+    elif height is not None:
         if abs(rise - height) > VERIFY_RISE_TOL_M:
             where = ('lower: beside it, at table height' if rise < height
                      else 'higher: not resting on it')
@@ -764,7 +777,14 @@ class PlaceSkill:
             why = f'{label}: {seen}'
         if sight is None:
             return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
-        on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height)
+        released_top = None
+        if bottom is not None and height is not None:
+            point, frame = bottom
+            b = (np.asarray(point, dtype=float) if frame == 'pelvis' else
+                 self.memory_point_in_pelvis(SimpleNamespace(point=point, frame=frame)))
+            released_top = None if b is None else b + [0.0, 0.0, height]
+        on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height,
+                                 released_top)
         self._remember_placed(name, arm, sight, bottom if on else None)
         self.get_logger().info(f'place: verification of {name!r} on {target!r}: '
                                f'{"on it" if on else "NOT on it"}: {text}')
@@ -865,6 +885,8 @@ class PlaceSkill:
             else:
                 contact_in_grasp = T_off[:3, 3]
         tried = skipped = 0
+        # m: the smallest IK shortfall of the refused candidates, for the step hint
+        short = None
         # the count of candidates depends on which inputs are known, not on their values
         bottom = outcome.bottom_in_hand if outcome is not None else None
         if height <= 0.0 and bottom is None:
@@ -899,11 +921,17 @@ class PlaceSkill:
                       if top_w is not None else None)
             pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
             cur = self._frame_pose_in_pelvis(frame)
-            why = self.reach_check(
-                frame, carry_waypoints(cur, pre_p, pose_p) if cur is not None else
+            # as the pelvis sees them once the reach has leaned it (the grasp's
+            # allowance, RobotProfile.reach_lean): the carry chases the world-anchored
+            # poses while the robot leans back and turns toward the arm
+            r = self.reach_assess(frame, leaned(
+                carry_waypoints(cur, pre_p, pose_p) if cur is not None else
                 [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
                  (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
-                None)
+                lean_transform(self.robot.reach_lean, arm), start='pre-release pose'), None, ())
+            why = None if r is None else r.why
+            if why and r.residual is not None:
+                short = r.residual[0] if short is None else min(short, r.residual[0])
             if why:
                 self.get_logger().info(f'place: skipping {label}: {why}')
                 skipped += 1
@@ -922,10 +950,16 @@ class PlaceSkill:
             return None, None, f'arm halted during the place: {halt}'
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return None, None, 'canceled or timed out during the place'
+        step = ''
+        if short is not None:
+            # the closest candidate's shortfall, rounded up, plus a centimetre, toward
+            # the target (the grasp's step: grasp.step_phrase)
+            length = (math.ceil(short * 100) + 1) / 100.0
+            step = f'; step about {length * 100:.0f} cm toward it ({step_phrase(top_p, length)})'
         return None, None, (
-            f'no release pose above {place!r} is reachable for the {arm} hand '
-            f'({skipped} the IK does not reach, {tried} the arm stopped short of); '
-            + reach_hint(top_p, arm))
+            f'no release pose above {place!r} is reachable for the {arm} hand, which still '
+            f'holds the object ({skipped} the IK does not reach, {tried} the arm stopped '
+            f'short of); ' + reach_hint(top_p, arm) + step)
 
     def _carry(self, frame, pre_p, run, gh, pre_w=None):
         """

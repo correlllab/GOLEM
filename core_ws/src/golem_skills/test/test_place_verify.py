@@ -351,3 +351,22 @@ def test_a_release_without_its_bottom_is_only_a_hint():
     e = node.object_memory.recall('purple block')
     assert e.point == (0.4, -0.2, 0.0) and e.top is None
     assert node.object_memory.fresh('purple block', 10.0, (0.0, 0.0, 0.0))[0] is None
+
+
+def test_the_release_is_the_height_reference_when_known():
+    """With the release's top: 16 mm under the target-based height is on; 50 mm under fell."""
+    released = TARGET_TOP + [0.0, 0.0, CUBE]
+    on, _ = place_verdict(TARGET_TOP + [0.005, 0.0, CUBE - 0.016], TARGET_TOP, CUBE, released)
+    assert on is True
+    on, text = place_verdict(TARGET_TOP + [0.06, 0.0, 0.0], TARGET_TOP, CUBE, released)
+    assert on is False and 'fallen off it' in text
+    on, text = place_verdict(TARGET_TOP + [0.0, 0.0, CUBE + 0.05], TARGET_TOP, CUBE, released)
+    assert on is False and 'not resting' in text
+
+
+def test_the_verification_judges_against_the_release_when_the_bottom_is_known():
+    """A sighting 16 mm below the target-based height, matching the release: verified on."""
+    node = _VerifyNode(sight=_cube_top(ON_TOP + [0.0, 0.0, -0.016]))
+    bottom = (tuple(TARGET_TOP + [0.0, 0.0, -0.016]), 'pelvis')
+    on, text = _verify(node, bottom=bottom)
+    assert on is True

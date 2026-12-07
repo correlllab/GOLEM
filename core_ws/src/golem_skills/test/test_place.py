@@ -448,3 +448,60 @@ def test_the_carry_rises_to_the_pre_release_height_then_crosses():
     node = _RetreatNode(lines=[False])
     assert not PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre)
     assert len(node.moves) == 1
+
+
+class _UnreachableNode:
+    """Stand in for a place whose every release pose the reach model refuses short."""
+
+    def __init__(self, residuals):
+        """`residuals`: the IK shortfalls (m) the reach model reports, one per candidate."""
+        from golem_skills.robots import robot_profile
+        self.robot = robot_profile('h12')
+        self.world_frame = 'camera_init'
+        self.residuals = list(residuals)
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand at prep."""
+        return Pose(position=Point(x=0.25, y=-0.28, z=0.18), orientation=Quaternion(w=1.0))
+
+    def _pinch_frame_offset(self, arm):
+        """Return the pinch point 0.147 m along the GraspGenX +Z."""
+        T = np.eye(4)
+        T[2, 3] = 0.147
+        return T
+
+    def _transform_pose(self, pose, source, target):
+        """Treat the world frame as the pelvis frame."""
+        return pose
+
+    def reach_assess(self, frame, waypoints, obstacles, margin_at):
+        """Refuse each candidate with the next scripted shortfall."""
+        from golem_skills.reach_model import ReachResult
+        r = self.residuals.pop(0) if self.residuals else 0.2
+        return ReachResult(why=f'the IK stops {r * 1000:.0f} mm short', residual=(r, 0.0))
+
+    def arm_halt_reason(self):
+        """Return no halt."""
+        return None
+
+    def _above(self, *args):
+        """Raise as the skill does."""
+        return PlaceSkill._above(self, *args)
+
+    def get_logger(self):
+        """Return a logger that drops what it is told."""
+        return SimpleNamespace(info=lambda text: None, warn=lambda text: None)
+
+
+def test_an_unreachable_place_keeps_the_object_and_gives_the_step():
+    """No pose reachable: the message says the hand still holds it and the step to take."""
+    node = _UnreachableNode([0.05, 0.023, 0.04])
+    run = SimpleNamespace(remaining=lambda: 600.0)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    top = np.array([0.45, -0.20, -0.07])
+    frame, label, err = PlaceSkill._carry_to_release(
+        node, run, gh, 'right', 'blue block', top, None, 0.10, None)
+    assert frame is None and 'still holds the object' in err
+    # the closest shortfall, 23 mm, rounded up plus 1 cm, toward the target from the pelvis
+    d = top[:2] / np.linalg.norm(top[:2]) * 0.04
+    assert f'step about 4 cm toward it (step dx={d[0]:+.2f} dy={d[1]:+.2f})' in err

@@ -601,7 +601,13 @@ jaws open; the fixed yaws 0, ±15, ±30, ±45 only when none of those is reachab
 misaligned first; the fixed yaws alone when the footprint has no axis); the grasp checks them on the reach model
 (approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
 takes the one whose arm stays furthest from its joint limits, stopping at the first
-0.1 rad clear, and aborts before moving when none is reachable. The H1-2's `visual_servo`
+0.1 rad clear once two have passed, and aborts before moving when none is reachable. The
+check allows for the standing H1-2 leaning as the arm reaches (the profile's `reach_lean`:
+the pelvis 4 cm back, 6.5 cm out to the reaching arm's side and turned 6.5 deg toward
+it, measured in the sim): the pre-grasp, contact and lift are checked where the
+world-anchored target lies once the pelvis has moved so. With the support under the object
+seen, each grasp is backed off along its approach so the Magpie's closing pads, which swing
+about 2 cm deeper as they close, end 5 mm above the support instead of pressing it. The H1-2's `visual_servo`
 reads each hand camera's colour, aligned depth (paired by stamp) and intrinsics
 from its own `/realsense/<arm>_hand/` topics; the node's `servo_box_source`
 parameter picks what boxes the target there (`gemini`, the default, through
@@ -689,7 +695,8 @@ the looks' pipeline on one frame; when that sees nothing, the look posture's pos
 the aimed look's poses within 0.15 m of the hand, nearest the body first (3 looks at
 most; a look 0.40 m to the side tipped the robot over): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
-one object height (within 15 mm) above the target's; the look's horizontal offset is
+within 30 mm of where the release put it (the bottom from the hand plus the object's
+height; else one object height above the target's top); the look's horizontal offset is
 reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified
 object is remembered where the hand released it, at the height the look saw; an
 object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not

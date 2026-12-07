@@ -121,7 +121,8 @@ class StandinPerception(Node):
         self.hand_logged = set()  # hand cameras whose block projections were logged
         self.ready = False
         self.checks = 0  # self-check attempts with a scene
-        self.answers = 0  # answers so far, numbering the overlays
+        self.answers = 0
+        self.last_stamp = None  # (image stamp, ground-truth sample time) of the latest scene, s of sim time  # answers so far, numbering the overlays
         # Latched readiness: true once the self-check has passed (stack_harness waits on it).
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.ready_pub = self.create_publisher(Bool, READY_TOPIC, latched)
@@ -161,10 +162,8 @@ class StandinPerception(Node):
     def _gt_at(self, t):
         """Return the ground-truth sample nearest sim time t (s), or None when none is within GT_MAX_SKEW_S."""
         with self.lock:
-            if not self.gt:
-                return None
-            sample = min(self.gt, key=lambda s: abs(s[0] - t))
-        return sample if abs(sample[0] - t) <= GT_MAX_SKEW_S else None
+            samples = list(self.gt)
+        return P.sample_near(samples, t, GT_MAX_SKEW_S)
 
     def _scene(self, image_msg):
         """Return (camera, camera <- world, cubes, rgb image, camera name) for an image, or (None, reason).
@@ -181,9 +180,15 @@ class StandinPerception(Node):
         frame = CAMERAS[name]
         stamp = image_msg.header.stamp
         t = stamp.sec + stamp.nanosec * 1e-9
+        # The image's own moment: the blocks and the pelvis from the ground truth at its stamp,
+        # the camera from TF at its stamp (the hand may have moved since).
         gt = self._gt_at(t)
         if gt is None:
-            return None, f"no ground truth within {GT_MAX_SKEW_S} s of the image stamp {t:.3f}"
+            with self.lock:
+                span = (self.gt[0][0], self.gt[-1][0]) if self.gt else None
+            return None, (f"no ground truth within {GT_MAX_SKEW_S} s of the image stamp {t:.3f} "
+                          f"(buffer {span}); refusing")
+        self.last_stamp = (t, gt[0])
         try:
             tf = self.tf.lookup_transform(frame, BASE_FRAME, Time(seconds=t),
                                           timeout=Duration(seconds=0.2))
@@ -312,6 +317,14 @@ class StandinPerception(Node):
         name = f"{n:03d}_{camera}_{kind}_{obj.replace(' ', '_')[:40]}.png"
         cv2.imwrite(os.path.join(d, name), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
 
+    def _age(self):
+        """Return the latest scene's image stamp, ground-truth sample and age at the answer, as log text."""
+        if self.last_stamp is None:
+            return "no stamp"
+        now = self.get_clock().now().nanoseconds * 1e-9
+        stamp, gt_t = self.last_stamp
+        return f"image stamp {stamp:.3f}, ground truth {gt_t:.3f}, answered {now - stamp:.2f} s after the image"
+
     def _delay(self):
         """Sleep latency_s of wall time, the knob that mimics model latency."""
         if self._param("latency_s") > 0:
@@ -358,7 +371,7 @@ class StandinPerception(Node):
             resp.response = P.gemini_reply([f[2] for f in found], cam.width, cam.height, obj)
         resp.message = "stand-in"
         self.get_logger().info(
-            f"gemini_query {kind} {obj!r} ({scene[4]}): " + (", ".join(
+            f"gemini_query {kind} {obj!r} ({scene[4]}, {self._age()}): " + (", ".join(
                 f"{b} {n} px box {[round(v) for v in box]}" for n, b, box in found) or "none visible -> []"))
         return resp
 
@@ -412,7 +425,7 @@ class StandinPerception(Node):
         resp.mask, resp.success, resp.score = out, True, 1.0
         self._overlay(scene[3], scene[4], "sam", req.text or body, [(m8 > 0, box)])
         resp.message = f"stand-in: {body}"
-        self.get_logger().info(f"sam_segment {req.text!r} ({scene[4]}) box {box}: {body} {int((m8 > 0).sum())} px "
+        self.get_logger().info(f"sam_segment {req.text!r} ({scene[4]}, {self._age()}) box {box}: {body} {int((m8 > 0).sum())} px "
                                f"box {P.mask_box(m8 > 0)}")
         return resp
 

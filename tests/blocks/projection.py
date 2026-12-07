@@ -317,3 +317,15 @@ def colour_gate(rgb_u8, block_rgb, hue_tol=15.0, sat_floor=0.3, near_table_floor
     table_hue = rgb_to_hsv(np.asarray(TABLE_RGB, float))[0]
     floor = near_table_floor if hue_distance(block_hue, table_hue) <= hue_tol else sat_floor
     return (hue_distance(h, block_hue) <= hue_tol) & (s >= floor) & (v >= min_value)
+
+
+def sample_near(samples, t, max_skew):
+    """Return the (t, ...) sample nearest time t, or None when none is within max_skew (s).
+
+    The stand-in projects each request with the ground truth of the request image's own
+    stamp (a detector sees only the image), never the latest sample.
+    """
+    if not samples:
+        return None
+    best = min(samples, key=lambda x: abs(x[0] - t))
+    return best if abs(best[0] - t) <= max_skew else None

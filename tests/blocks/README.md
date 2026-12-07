@@ -165,6 +165,18 @@ moment (from ground truth: blocks already placed count where they now stand): th
 arm, since the other cannot reach across the body to the place. Otherwise the skill
 chooses. The hand-over sequences keep their explicit arms.
 
+## Arm-side stance
+
+With `--arm-side-stance on` (the default; recorded in each run), before every grasp and
+place the harness, as the caller, takes the target's lateral position in the pelvis frame
+(the block to grasp; for a place, the target block) and the working arm (the grasp's, else
+the block's side; for a place, the holding hand). A target less than 0.10 m to that arm's
+side gets one side-step (at most 0.15 m) that puts it 0.14 m to that side; never after a
+side-step in the run that STALLED or was UNSTEADY, nor once the legs' stance was reported
+marginal. A far-row target is then approached to at most 0.30 m from the edge with one
+forward move. Each move is an `arm_side_step` in the run record (target y or edge distance
+before and after, the step's outcome and true displacement), counted per run.
+
 ## Locating first
 
 Each sequence's `locate` list names the blocks it uses. Before the first grasp, hands

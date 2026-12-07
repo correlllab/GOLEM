@@ -286,6 +286,36 @@ def grasp_arm(block_y, target_y):
     return side if column(block_y) == "middle" and side != "middle" else ""
 
 
+ARM_SIDE_MIN = 0.10  # m: a target nearer than this to the working arm's side of the pelvis centre line is moved
+ARM_SIDE_AIM = 0.14  # m to the working arm's side where the side-step puts it
+ARM_SIDE_MAX_STEP = 0.15  # m, the longest arm-side step
+FAR_ROW_X = 0.12  # m past the table's near edge: a block beyond this stands in the far row
+FAR_ROW_EDGE = 0.30  # m: a far-row target is approached to at most this edge distance
+FAR_ROW_AIM = 0.28  # m, where that forward move aims
+
+
+def arm_side_shift(target_y, arm):
+    """Return the robot's sideways step (m, + left) that puts a target at pelvis-frame y on the arm's side, or None.
+
+    None when the target is already ARM_SIDE_MIN or more to that side, or the step would be
+    shorter than the step skill makes. The target ends ARM_SIDE_AIM to that side; the step is
+    at most ARM_SIDE_MAX_STEP (moving the robot by dy moves the target by -dy in its frame).
+    """
+    side = 1.0 if arm == "left" else -1.0
+    if side * target_y >= ARM_SIDE_MIN:
+        return None
+    dy = target_y - side * ARM_SIDE_AIM
+    dy = max(-ARM_SIDE_MAX_STEP, min(ARM_SIDE_MAX_STEP, dy))
+    return executable(dy)
+
+
+def far_row_move(edge):
+    """Return the forward move (m) that brings a far-row target's stance to at most FAR_ROW_EDGE, or None."""
+    if edge <= FAR_ROW_EDGE:
+        return None
+    return executable(edge - FAR_ROW_AIM) or executable(edge - (FAR_ROW_AIM - STEP_MIN_MOVE))
+
+
 def found_by(message):
     """Return what found a grasp's or place's target per its message ("left hand camera", "fresh memory", ...), or None."""
     m = FOUND_BY.search(message or "")
@@ -559,6 +589,7 @@ class Harness:
         self.step_timeout = step_timeout
         self.grasp_timeout = grasp_timeout  # s of robot time: a grasp retried after a reach step takes long
         self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
+        self.arm_side = True  # --arm-side-stance: side-step so the target is on the working arm's side
         self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
         self.task = task  # the sim's --task, for the records
@@ -1043,6 +1074,51 @@ class Harness:
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
+    def arm_side_stance(self, step, state, rec, k):
+        """Before a grasp or place, side-step so the target stands on the working arm's side, and
+        bring a far-row target's edge distance to FAR_ROW_EDGE; record each move as an arm_side_step.
+
+        The target is the block to grasp, or the place's target block; the working arm is the
+        grasp's (named, else the block's side), or the holding hand. Ground truth, as the caller's
+        stand-in for its own measurement.
+        """
+        cubes, pelvis = self.latest()[2], self.latest()[1]
+        name = step.get("target_object") if step["skill"] == "grasp" else step.get("place_target")
+        body = target_body(name)
+        if body not in cubes:
+            return
+        local = (P.invert(pelvis) @ cubes[body])[:3, 3]
+        arm = step.get("arm") or (state.get("arm") if step["skill"] == "place" else None) \
+            or ("left" if local[1] > 0 else "right")
+        legs_marginal = any(STANCE_MARGINAL_MSG in (x.get("message") or "") or x.get("outcome") == "UNSTEADY"
+                            for x in rec["steps"] + [y for st in rec["stances"] + rec["restances"] for y in st["steps"]])
+        dy = arm_side_shift(local[1], arm)
+        if dy is not None and not rec.get("side_step_blocked") and not legs_marginal:
+            p0 = pelvis[:2, 3].copy()
+            r = self.run_step({"skill": "step", "dx": 0.0, "dy": dy, "dyaw": 0.0}, {"held": None, "placed": []},
+                              (None, None))
+            after = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
+            rec.setdefault("arm_side_steps", []).append({
+                "at_step": k, "skill": step["skill"], "arm": arm, "kind": "side", "request": dy,
+                "target_y_before": float(local[1]), "target_y_after": float(after[1]), "outcome": r.get("outcome"),
+                "moved_gt": float(np.linalg.norm(self.latest()[1][:2, 3] - p0))})
+            rec["side_step_blocked"] = r.get("outcome") in ("STALLED", "UNSTEADY")
+            print(f"[stack_harness] arm-side step {dy:+.3f} m for the {arm} arm: target y {local[1]:+.3f} -> "
+                  f"{after[1]:+.3f} ({r.get('outcome')})", flush=True)
+        st = stance_of(self.latest()[1])
+        if cubes[body][0, 3] > TABLE_NEAR_X + FAR_ROW_X:
+            dX = far_row_move(st["edge_distance"])
+            if dX is not None:
+                p0 = self.latest()[1][:2, 3].copy()
+                c, s_ = math.cos(st["yaw"]), math.sin(st["yaw"])
+                r = self.run_step({"skill": "step", "dx": c * dX, "dy": -s_ * dX, "dyaw": 0.0},
+                                  {"held": None, "placed": []}, (None, None))
+                rec.setdefault("arm_side_steps", []).append({
+                    "at_step": k, "skill": step["skill"], "kind": "far_row", "request": dX,
+                    "edge_before": st["edge_distance"], "edge_after": stance_of(self.latest()[1])["edge_distance"],
+                    "outcome": r.get("outcome"),
+                    "moved_gt": float(np.linalg.norm(self.latest()[1][:2, 3] - p0))})
+
     def still_holding(self, state):
         """Return whether the block `state` says is held is above the table by ground truth."""
         held = state.get("held")
@@ -1172,6 +1248,7 @@ class Harness:
             rec.update(error=why, failure=failure, robot_fell=why == "robot_fell", stance_failed=failure == "stance")
             return rec
         rec["visual_servo"] = self.visual_servo
+        rec["arm_side_stance"] = self.arm_side
         rec["task"], rec["table_top"] = self.task, rec["reset"].get("table_top")
         t_start = self.latest()[0]
         ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
@@ -1182,6 +1259,17 @@ class Harness:
             want = seq["stance"] if k == 0 else step.get("stance")
             if want is not None:
                 band = want
+            if step["skill"] == "grasp" and not step.get("arm"):
+                # The caller picks the hand for the later place: from where the blocks stand now.
+                place = next((x for x in seq["steps"][k + 1:] if x["skill"] == "place"), None)
+                cubes = self.latest()[2]
+                block, target = target_body(step["target_object"]), place and target_body(place["place_target"])
+                if block in cubes and target in cubes:
+                    arm = grasp_arm(cubes[block][1, 3], cubes[target][1, 3])
+                    if arm:
+                        step = {**step, "arm": arm, "arm_rule": f"{target} stands in the {arm} column"}
+            if use_stance and self.arm_side and step["skill"] in ("grasp", "place"):
+                self.arm_side_stance(step, state, rec, k)
             if step["skill"] in ("grasp", "place"):
                 # What the skill will cope with: the stance before it, and whether it drifted.
                 now = stance_of(self.latest()[1])
@@ -1226,15 +1314,6 @@ class Harness:
                 print(f"[stack_harness] camera views: " + "; ".join(
                     f"{cam} sees {v['sees']} centres {v['centre_px']}" if v else f"{cam} unknown"
                     for cam, v in views.items()), flush=True)
-            if step["skill"] == "grasp" and not step.get("arm"):
-                # The caller picks the hand for the later place: from where the blocks stand now.
-                place = next((x for x in seq["steps"][k + 1:] if x["skill"] == "place"), None)
-                cubes = self.latest()[2]
-                block, target = target_body(step["target_object"]), place and target_body(place["place_target"])
-                if block in cubes and target in cubes:
-                    arm = grasp_arm(cubes[block][1, 3], cubes[target][1, 3])
-                    if arm:
-                        step = {**step, "arm": arm, "arm_rule": f"{target} stands in the {arm} column"}
             before = {**state, "placed": list(state["placed"])}
             s = self.run_step(step, state, ref)
             if STANCE_MARGINAL_MSG in (s.get("message") or ""):
@@ -1265,6 +1344,7 @@ class Harness:
                 break
         kinds = [x.get("kind") for st in rec["stances"] + rec["restances"] for x in st["steps"]]
         kinds += [x["kind"] for x in rec["reset"].get("reset_steps", [])]
+        rec["arm_side_moves"] = len(rec.get("arm_side_steps", []))
         rec["corrections"] = {"side_steps": kinds.count("y"), "turns": kinds.count("yaw"),
                               "back": kinds.count("back") + kinds.count("back_to_turn") + kinds.count("backoff"),
                               "edge": kinds.count("edge"), "steps": len(kinds)}
@@ -1448,6 +1528,7 @@ def summarise(records):
                           "stances": [stance_line(st) for st in r.get("stances", [])],
                           "locates": r.get("locates"),
                           "corrections": r.get("corrections"),
+                          "arm_side_moves": r.get("arm_side_moves", 0),
                           "restances": [{"line": stance_line(x), "steps": len(x["steps"])} for x in r.get("restances", [])],
                           "steps": [step_line(x) for x in r["steps"] if not x.get("not_run")]} for r in records]}
 
@@ -1494,7 +1575,8 @@ def report_text(summary):
     for r in summary["run_list"]:
         rs = r.get("restances") or []
         lines.append(f"- {r['run']}: {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])}; locates {r.get('locates')}; "
-                     f"restances {len(rs)} ({sum(x['steps'] for x in rs)} steps); corrections {r.get('corrections')}")
+                     f"restances {len(rs)} ({sum(x['steps'] for x in rs)} steps); corrections {r.get('corrections')}; "
+                     f"arm-side moves {r.get('arm_side_moves', 0)}")
         lines += [f"  - restance: {x['line']}" for x in rs]
         lines += [f"  - {x}" for x in r.get("steps", [])]
     lines += ["", "## Stances", ""]
@@ -1570,6 +1652,7 @@ def run(args):
         return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
+    h.arm_side = args.arm_side_stance == "on"
     records = []
     try:
         if not h.wait_until(lambda: bool(h.gt), 30.0):
@@ -1638,6 +1721,9 @@ def main():
     parser.add_argument("--group", default="default", help="the sequences' group to run without --sequences, or all")
     parser.add_argument("--stance-band", default="", metavar="MIN,MAX",
                         help="override the task's stance band (m from the table's edge), e.g. 0.37,0.40")
+    parser.add_argument("--arm-side-stance", choices=["on", "off"], default="on",
+                        help="before a grasp or place, side-step so the target stands on the working arm's side "
+                             "and bring a far-row target within 0.30 m of the edge (default on)")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0,

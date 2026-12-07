@@ -288,7 +288,11 @@ def grasp_arm(block_y, target_y):
 
 ARM_SIDE_MIN = 0.10  # m: a target nearer than this to the working arm's side of the pelvis centre line is moved
 ARM_SIDE_AIM = 0.14  # m to the working arm's side where the side-step puts it
-ARM_SIDE_MAX_STEP = 0.15  # m, the longest arm-side step
+ARM_SIDE_MAX_STEP = 0.10  # m, the longest arm-side step (a 0.15 m step overshot by up to 0.10 m)
+ARM_SIDE_STEPS = 3  # arm-side steps at most per skill call, each re-measured
+ARM_SIDE_STEPS_PLACE_WRONG_SIDE = 4  # for a place whose target is on the other side of the centre line
+ARM_SIDE_EDGE_MIN = 0.26  # m: a side-step that leaves the edge distance under this is followed by a step back
+ARM_SIDE_BACK_TO = 0.33  # m from the edge, where that step back aims
 FAR_ROW_X = 0.12  # m past the table's near edge: a block beyond this stands in the far row
 FAR_ROW_EDGE = 0.30  # m: a far-row target is approached to at most this edge distance
 FAR_ROW_AIM = 0.28  # m, where that forward move aims
@@ -307,6 +311,25 @@ def arm_side_shift(target_y, arm):
     dy = target_y - side * ARM_SIDE_AIM
     dy = max(-ARM_SIDE_MAX_STEP, min(ARM_SIDE_MAX_STEP, dy))
     return executable(dy)
+
+
+def arm_side_back(edge):
+    """Return the backward move (m, negative) after a side-step that left the edge distance under ARM_SIDE_EDGE_MIN, or None."""
+    if edge >= ARM_SIDE_EDGE_MIN:
+        return None
+    return executable(edge - ARM_SIDE_BACK_TO)
+
+
+def split_goal(dx, dy, dyaw):
+    """Return a step goal as goals that each turn or translate, never both: [(0, 0, dyaw), (dx', dy', 0)].
+
+    The translation, given in the start base frame, is turned into the frame after the turn
+    (by -dyaw). A combined goal walked the base 14 cm toward the table.
+    """
+    if dyaw == 0.0 or (dx == 0.0 and dy == 0.0):
+        return [(dx, dy, dyaw)]
+    c, s = math.cos(-dyaw), math.sin(-dyaw)
+    return [(0.0, 0.0, dyaw), (c * dx - s * dy, s * dx + c * dy, 0.0)]
 
 
 def far_row_move(edge):
@@ -872,7 +895,23 @@ class Harness:
         return None
 
     def run_step(self, step, state, ref):
-        """Run one step; return its record. state: the held block, its arm and the tower placed so far."""
+        """Run one step; return its record. state: the held block, its arm and the tower placed so far.
+
+        A step goal that both turns and translates is sent as two goals (split_goal), turn first,
+        the translation re-expressed in the measured frame after the turn; the record is the
+        translation's, with the turn's under "split_turn".
+        """
+        if step["skill"] == "step":
+            parts = split_goal(*(float(step.get(k, 0.0)) for k in ("dx", "dy", "dyaw")))
+            if len(parts) == 2:
+                y0 = P.yaw(self.latest()[1])
+                turn = self.run_step({**step, "dx": 0.0, "dy": 0.0, "dyaw": parts[0][2]}, state, ref)
+                turned = math.remainder(P.yaw(self.latest()[1]) - y0, 2 * math.pi)  # rad, measured
+                dx, dy = float(step.get("dx", 0.0)), float(step.get("dy", 0.0))
+                c, s = math.cos(-turned), math.sin(-turned)
+                rec = self.run_step({**step, "dx": c * dx - s * dy, "dy": s * dx + c * dy, "dyaw": 0.0}, state, ref)
+                rec["split_turn"] = {k: turn.get(k) for k in ("outcome", "message", "moved", "residual_gt")}
+                return rec
         t0, pelvis0, cubes0 = self.latest()
         w0 = time.time()
         success, message, wall_timeout, result = self.send(step)
@@ -1110,10 +1149,13 @@ class Harness:
         legs_marginal = any(STANCE_MARGINAL_MSG in (x.get("message") or "")
                             for x in rec["steps"] + [y for st in rec["stances"] + rec["restances"] for y in st["steps"]]
                             + rec.get("arm_side_steps", []))
-        # A place whose target is on the far side of the centre line for the holding hand may take two
-        # steps (up to 2 x ARM_SIDE_MAX_STEP), to undo an earlier move the other way.
+        # Up to ARM_SIDE_STEPS steps of at most ARM_SIDE_MAX_STEP toward the aim, each re-measured,
+        # stopping once the target is ARM_SIDE_MIN to the arm's side (a long side-step overshoots);
+        # a side-step that leaves the edge distance under ARM_SIDE_EDGE_MIN is followed by one step
+        # back to ARM_SIDE_BACK_TO. A place whose target is on the far side of the centre line for the
+        # holding hand gets ARM_SIDE_STEPS_PLACE_WRONG_SIDE.
         side = 1.0 if arm == "left" else -1.0
-        tries = 2 if step["skill"] == "place" and side * local[1] < 0 else 1
+        tries = ARM_SIDE_STEPS_PLACE_WRONG_SIDE if step["skill"] == "place" and side * local[1] < 0 else ARM_SIDE_STEPS
         for _ in range(tries):
             if legs_marginal or self.base_wandered:
                 break
@@ -1134,6 +1176,19 @@ class Harness:
                   f"{after[1]:+.3f} ({r.get('outcome')}, moved {moved:.3f} m)", flush=True)
             self.check_wandered(abs(dy), moved, stance_of(self.latest()[1]), band, "arm-side")
             legs_marginal = STANCE_MARGINAL_MSG in (r.get("message") or "")
+            st = stance_of(self.latest()[1])
+            back = arm_side_back(st["edge_distance"])
+            if back is not None and not legs_marginal and not self.base_wandered:
+                c, s_ = math.cos(st["yaw"]), math.sin(st["yaw"])
+                p0 = self.latest()[1][:2, 3].copy()
+                r = self.run_step({"skill": "step", "dx": c * back, "dy": -s_ * back, "dyaw": 0.0},
+                                  {"held": None, "placed": []}, (None, None))
+                moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))
+                rec["arm_side_steps"].append({
+                    "at_step": k, "skill": step["skill"], "kind": "back", "request": back,
+                    "edge_before": st["edge_distance"], "edge_after": stance_of(self.latest()[1])["edge_distance"],
+                    "outcome": r.get("outcome"), "message": r.get("message"), "moved_gt": moved})
+                self.check_wandered(abs(back), moved, stance_of(self.latest()[1]), band, "arm-side back")
         st = stance_of(self.latest()[1])
         if cubes[body][0, 3] > TABLE_NEAR_X + FAR_ROW_X and not self.base_wandered:
             dX = far_row_move(st["edge_distance"])

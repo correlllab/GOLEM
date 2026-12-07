@@ -411,9 +411,10 @@ class TestArmSide(unittest.TestCase):
     """The arm-side side-step: which way, how far, when not."""
 
     def test_middle_target_right_arm(self):
-        """A middle target for the right arm: the robot moves left so it ends 0.14 m to the right."""
-        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), H.ARM_SIDE_AIM)
-        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -H.ARM_SIDE_AIM)
+        """A middle target for the right arm: the robot moves left (0.10 m per step, toward 0.14 m)."""
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.10)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -0.10)
+        self.assertAlmostEqual(H.arm_side_shift(-0.08, "right"), 0.06)
 
     def test_already_on_side(self):
         """A target 0.10 m or more to the arm's side needs no step."""
@@ -421,8 +422,31 @@ class TestArmSide(unittest.TestCase):
         self.assertIsNone(H.arm_side_shift(0.20, "left"))
 
     def test_other_side_capped(self):
-        """A target on the other side is moved at most 0.15 m."""
-        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), H.ARM_SIDE_MAX_STEP)
+        """A target on the other side is moved at most 0.10 m per step."""
+        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), 0.10)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.10)
+
+    def test_back_after_side_step(self):
+        """A side-step that left the edge under 0.26 m earns a step back to 0.33 m; at 0.26 m or more, none."""
+        self.assertAlmostEqual(H.arm_side_back(0.24), 0.24 - 0.33)
+        self.assertIsNone(H.arm_side_back(0.27))
+
+    def test_split_goal(self):
+        """A goal that turns and translates becomes a turn, then the translation in the turned frame."""
+        self.assertEqual(H.split_goal(0.1, 0.0, 0.0), [(0.1, 0.0, 0.0)])
+        self.assertEqual(H.split_goal(0.0, 0.0, 0.2), [(0.0, 0.0, 0.2)])
+        parts = H.split_goal(-0.188, 0.121, 0.235)
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(parts[0], (0.0, 0.0, 0.235))
+        self.assertEqual(parts[1][2], 0.0)
+        self.assertAlmostEqual(math.hypot(*parts[1][:2]), math.hypot(-0.188, 0.121))
+
+    def test_stance_goals_single_kind(self):
+        """Every goal the stance planner builds turns or translates, never both."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        for x, y, yaw in ((0.20 - 0.50, 0.15, 0.3), (0.20 - 0.25, 0.0, 0.3), (0.20 - 0.40, 0.2, 0.0)):
+            kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(x, y, yaw)), band)
+            self.assertFalse(dyaw != 0.0 and (dx != 0.0 or dy != 0.0), kind)
 
     def test_too_short(self):
         """A step shorter than the step skill makes is not sent."""

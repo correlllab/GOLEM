@@ -645,13 +645,18 @@ camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: a pose solved per rung of the profile's aim ladder, the
 hand pitched 30-75 deg below horizontal and turned toward the midline, that puts the
 point in the image band the Magpie fingers leave visible with the whole object framed,
-the arm on its side first; the reach model ranks them by joint-limit margin, and poses
-it refuses are tried last, since it refuses some the planned move reaches; at most
-three moves); then a sweep (both hands at once, three steps from near to far, solved
-for the support's height: the lowest bottom the memory knows, else the head camera's
-scene, else the 0.85 m and 0.75 m Blocks tables in turn; it stops at the first step
-that finds the object, and takes no step after 60 s; the looking hand opens first,
-since closed fingers hide the image); for a grasp, a fresh entry
+the arm on its side first, each rung at four rolls about the optical axis, plus the
+hand's pose now shifted without turning; the reach model, stepping golem_upper_ik's IK
+from the measured joints, ranks them by the joint that moves most, nearest first: a
+look that moves no arm joint over 1.5 rad, keeps 0.05 rad inside the limits and stays
+8 cm above the support goes as a direct, split move, unplanned; a farther one, planned,
+only when no near one sees it and no hand holds anything; at most three moves); then a
+sweep (both hands at once, three steps from near to far, solved for the support's
+height: the lowest bottom the memory knows, else the head camera's scene, else the
+0.85 m and 0.75 m Blocks tables in turn; each arm's roll chosen the same way, the
+design's roll 0 first while near; it stops at the first step that finds the object,
+and takes no step after 60 s; the looking hand opens first, since closed fingers hide
+the image; an arm that does not look keeps its pose); for a grasp, a fresh entry
 then stands in as its coarse target (its point, which top_down grasps as the centroid,
 and the bottom seen under it, so the height is known); else an abort saying where the
 memory places it. Place looks only with the free hand, and with neither when it
@@ -755,10 +760,13 @@ beat (until the node restarts) and when the last beat is older than
 so the skill fails with the halt reason. Grippers, navigation and
 `frontier_explore` do not depend on it.
 SAFETY: a balance guard (`balance_guard.py`) also cancels the arm goal in flight
-once a leg joint on `/joint_states` comes within 0.10 rad of its limit in
-`golem_safety`'s robot profile (the arm's reach leaning the standing robot toward
-an estop; settled reaches in the Blocks sim stay 0.18 rad inside), without
-latching, so the skill's moves back toward its posture still run.
+once a leg joint on `/joint_states` comes within 0.13 rad of its limit in
+`golem_safety`'s robot profile, or within 0.16 rad while that margin shrinks faster
+than 0.05 rad/s (the arm's reach leaning the standing robot toward an estop; clean
+reaches in the Blocks sim stay 0.155 rad inside), and the stopped arms then go back
+to where the move started in short direct goals the guard does not stop (a stopped
+arm held out kept the robot leaning into two falls). It does not latch: the move
+fails and the skill's own moves back toward its posture still run.
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —

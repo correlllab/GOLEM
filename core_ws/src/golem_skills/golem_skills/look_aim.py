@@ -14,12 +14,15 @@ cube_box() projects a cube there and says whether its box lies whole in the band
 
 Two looks use it (skills/hand_look.py):
 - the aimed look, at a remembered point: aimed_poses() solves one pose per rung of
-  the robot's aim ladder (pitch, inward yaw, depth), for the arm on the point's side
-  first, and keeps the poses that see the cube whole; the skill ranks them by the
-  reach model's joint-limit margin.
-- the sweep, with nothing remembered: sweep_steps() solves the robot's sweep design
-  for the support's height: per step, one pose per arm aimed at a point on the
-  support, steps from the nearest to the farthest.
+  the robot's aim ladder (pitch, inward yaw, depth) at each of several rolls about
+  the optical axis, and the hand's pose now shifted without turning
+  (look_from_pose()), for the arm on the point's side first, and keeps the poses
+  that see the cube whole; the skill ranks them by how far their IK solution is
+  from the arm's configuration now.
+- the sweep, with nothing remembered: sweep_targets() gives the robot's sweep design
+  for the support's height: per step, a point on the support per arm with the
+  design's pitch, yaw and depth, steps from the nearest to the farthest; the skill
+  picks the roll (sweep_steps() solves them at one roll).
 
 This module imports no ROS package.
 """
@@ -41,23 +44,31 @@ VISIBLE_U = (0.50, 0.86)
 VISIBLE_V = (0.0, 1.0)
 # px a cube's box must keep from VISIBLE_U's and VISIBLE_V's edges (place.EDGE_MARGIN_PX)
 BOX_MARGIN_PX = 2
+# m: the depths along the optical axis a look keeps a point at: nearer, the hand's
+# own fingers are within hand_look.LOOK_MIN_DEPTH_M of a cube's near side; further,
+# a 5 cm cube shrinks below a few hundred mask pixels
+LOOK_DEPTH_M = (0.26, 0.48)
 # px of a cube's projection (its outline's area) below which a look is not counted on:
 # a few hundred mask pixels lift into a cloud whose top face and footprint hold
 MIN_BOX_AREA_PX = 300
 
 
-def look_rotation(pitch, yaw):
+def look_rotation(pitch, yaw, roll=0.0):
     """
-    Return the pinch frame's 3x3 rotation (pelvis frame) for a look tilted and turned.
+    Return the pinch frame's 3x3 rotation (pelvis frame) for a look tilted, turned and rolled.
 
     `pitch`: rad the pinch +X (the approach, the camera's optical axis) points below
     horizontal, pi/2 straight down; `yaw`: rad it is turned about pelvis +Z, + toward
-    +Y. The pinch +Y (the closing axis) stays horizontal.
+    +Y; `roll`: rad about the pinch +X, which leaves the optical axis where it is and
+    turns the image (and the band the fingers leave) about it. At roll 0 the pinch +Y
+    (the closing axis) is horizontal.
     """
     cp, sp, cy, sy = math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
+    cr, sr = math.cos(roll), math.sin(roll)
     Ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]])
     Rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]])
-    return Rz @ Ry
+    Rx = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]])
+    return Rz @ Ry @ Rx
 
 
 def rot_to_quat(R):
@@ -93,6 +104,25 @@ def aim_pose(point, R_pinch, depth, T_pinch_cam, k, size, aim=AIM_PIXEL):
     cam = np.asarray(point, dtype=float) - R_cam @ p_cam
     pinch = cam - R_pinch @ T_pinch_cam[:3, 3]
     return tuple(float(v) for v in pinch) + rot_to_quat(R_pinch)
+
+
+def look_from_pose(hand_pose, point, cam, depth=None):
+    """
+    Return the pinch pose with `hand_pose`'s orientation whose camera sees `point` at AIM_PIXEL.
+
+    `hand_pose`: the hand's pinch pose now, (x, y, z, qx, qy, qz, qw) pelvis frame;
+    `point`: (x, y, z) pelvis frame, m; `cam`: (T_pinch_cam, k, size) of its camera;
+    `depth`: m along the optical axis, or None for the point's depth from the hand now,
+    clamped to LOOK_DEPTH_M. The hand does not turn: it only shifts, so the move to it
+    needs no reconfiguration of the arm.
+    """
+    from .perception_utils import quat_to_rot
+    T, k, size = cam
+    R = quat_to_rot(*hand_pose[3:])
+    if depth is None:
+        depth = project(point, hand_pose[:3], R, T, k)[2]
+        depth = min(max(depth, LOOK_DEPTH_M[0]), LOOK_DEPTH_M[1])
+    return aim_pose(point, R, depth, T, k, size)
 
 
 def project(point, pinch_pos, R_pinch, T_pinch_cam, k):
@@ -160,24 +190,33 @@ def arm_order(point, arms=ARMS):
     return sorted(arms, key=lambda a: a != first)
 
 
-def aimed_poses(point, half, ladder, cams, min_depth):
+def aimed_poses(point, half, ladder, cams, min_depth, rolls=(0.0,), hands=None):
     """
-    Return the aimed look's (arm, pose, rung) tries at `point`, in ladder order per arm.
+    Return the aimed look's (arm, pose, rung) tries at `point`, per arm in arm_order().
 
     `point`: the remembered centre, pelvis frame, m; `half`: m, the half side of the
     cube assumed around it; `ladder`: (pitch deg, inward yaw deg, depth m) rungs;
-    `cams`: arm -> (T_pinch_cam, k, size) of the arms that may look. The arms in
-    arm_order(); a rung whose pose does not see the cube whole (cube_box) is left out.
+    `cams`: arm -> (T_pinch_cam, k, size) of the arms that may look; `rolls`: deg about
+    the optical axis each rung is tried at; `hands`: arm -> its pinch pose now, for
+    the no-turn tries (look_from_pose: at the point's depth from the hand, and at each
+    rung's depth), or None. A rung is (pitch, yaw, depth, roll), a no-turn try
+    ('here', depth). Tries that do not frame the cube whole (cube_box) are left out.
     """
     tries = []
     for arm in arm_order(point, list(cams)):
         T, k, size = cams[arm]
-        for rung in ladder:
-            pitch, yaw_in, depth = rung
-            R = look_rotation(math.radians(pitch), inward_yaw(arm, math.radians(yaw_in)))
-            pose = aim_pose(point, R, depth, T, k, size)
+        cands = []
+        if hands and hands.get(arm) is not None:
+            for depth in (None,) + tuple(sorted({r[2] for r in ladder})):
+                pose = look_from_pose(hands[arm], point, cams[arm], depth)
+                cands.append((pose, ('here', None if depth is None else depth)))
+        for (pitch, yaw_in, depth), roll in ((r, o) for r in ladder for o in rolls):
+            R = look_rotation(math.radians(pitch), inward_yaw(arm, math.radians(yaw_in)),
+                              math.radians(roll))
+            cands.append((aim_pose(point, R, depth, T, k, size), (pitch, yaw_in, depth, roll)))
+        for pose, rung in cands:
             if cube_box(point, half, pose, T, k, size, min_depth)[1]:
-                tries.append((arm, pose, tuple(rung)))
+                tries.append((arm, pose, rung))
     return tries
 
 
@@ -204,25 +243,43 @@ def sweep_design(designs, support_z):
     return designs[-1][1:]
 
 
-def sweep_steps(designs, support_z, half, cams):
+def sweep_targets(designs, support_z, half, arms):
     """
-    Return the sweep's steps for a support at `support_z`: [{arm: pose}], nearest first.
+    Return the sweep's steps for a support at `support_z`: [{arm: (point, R at roll 0, depth)}].
 
     `designs`: as sweep_design; `half`: m, the half side of the cube the poses aim at
-    the centre of, resting on the support; `cams`: arm -> (T_pinch_cam, k, size) of the
-    looking arms. Each step aims every arm at its own side of the midline, `y out` from
-    it, at one of the design's xs, turned toward the midline.
+    the centre of, resting on the support; `arms`: the looking arms. Steps nearest
+    first; each aims every arm at its own side of the midline, `y out` from it, at one
+    of the design's xs, turned toward the midline; the point is pelvis frame, m.
     """
     xs, y_out, pitch, yaw_in, depth = sweep_design(designs, support_z)
     steps = []
     for x in xs:
         step = {}
-        for arm, (T, k, size) in cams.items():
+        for arm in arms:
             side = 1.0 if arm == 'left' else -1.0
-            R = look_rotation(math.radians(pitch), inward_yaw(arm, math.radians(yaw_in)))
-            step[arm] = aim_pose((x, side * y_out, support_z + half), R, depth, T, k, size)
+            step[arm] = ((x, side * y_out, support_z + half),
+                         (math.radians(pitch), inward_yaw(arm, math.radians(yaw_in))), depth)
         steps.append(step)
     return steps
+
+
+def sweep_steps(designs, support_z, half, cams, roll=0.0):
+    """
+    Return the sweep's steps for a support at `support_z`: [{arm: pose}], nearest first.
+
+    As sweep_targets, each solved (aim_pose) for `cams` (arm -> (T_pinch_cam, k,
+    size)) at `roll` deg about the optical axis; the design's coverage is for roll 0.
+    """
+    out = []
+    for step in sweep_targets(designs, support_z, half, list(cams)):
+        solved = {}
+        for arm, (point, (pitch, yaw), depth) in step.items():
+            T, k, size = cams[arm]
+            solved[arm] = aim_pose(point, look_rotation(pitch, yaw, math.radians(roll)),
+                                   depth, T, k, size)
+        out.append(solved)
+    return out
 
 
 def support_height(points, x_range, y_range, z_range, bin_m=0.01, min_points=200):

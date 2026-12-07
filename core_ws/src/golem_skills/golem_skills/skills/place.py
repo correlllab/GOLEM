@@ -963,8 +963,16 @@ class PlaceSkill:
             self.get_logger().info(
                 f'place: the IK reaches the release pose ({label}); moving {frame} there')
             tried += 1
-            if self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label):
+            reached = self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w),
+                                          label)
+            if reached:
                 return frame, label, None
+            if reached is None:
+                halt = self.arm_halt_reason()
+                return None, None, (
+                    f'the carry to the release pose ({label}) stopped short'
+                    + (f' ({halt})' if halt else ' (the arm, or the balance guard, stopped it)')
+                    + f'; the {arm} hand still holds the object')
         halt = self.arm_halt_reason()
         if halt is not None:
             return None, None, f'arm halted during the place: {halt}'
@@ -1007,12 +1015,17 @@ class PlaceSkill:
 
     def _reach_release(self, run, gh, frame, pre, release, label):
         """
-        Carry `frame` above the release pose, descend onto it and servo it on; return reached.
+        Carry `frame` above the release pose, descend onto it and servo it on.
 
-        `pre`, `release`: (pose in the live pelvis frame, the same in
+        Returns True when the release pose is reached, False when the descent or
+        the drift fixes failed (backed up to `pre`; the next pose may be tried),
+        None when the carry stopped short: the place ends there, the object still
+        held, since a carry the balance guard stopped (and retracted) cannot be
+        told from one the arm stopped, and trying the next pose would lean the
+        robot again. `pre`, `release`: (pose in the live pelvis frame, the same in
         self.world_frame or None) of the pre-release and release poses. The
         carry to `pre` is straight and unplanned (_carry: take-off, then
-        transit), a carry that stops short gives the pose up; the descent is
+        transit); the descent is
         straight and unplanned, re-resolved into the live pelvis frame per
         step; the drift fixes after it are unplanned and bounded
         (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A descent
@@ -1021,9 +1034,8 @@ class PlaceSkill:
         pre_p, pre_w = pre
         pose_p, pose_w = release
         if not self._carry(frame, pre_p, run, gh, pre_w):
-            self.get_logger().warn(
-                f'place: the straight carry ({label}) stopped short; trying the next pose')
-            return False
+            self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
+            return None
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
                 DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,

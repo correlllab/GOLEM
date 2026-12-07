@@ -1130,6 +1130,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             scene = sum(1 for r in results.values() if r.residual is None)
             miss = ('' if best is None else
                     f'; the closest, {cands.labels[best]}: {results[best].why}')
+            if best is not None:
+                # the closest approach's shortfall: a step toward the object at least this
+                # long, plus a centimetre, is what the caller can try
+                short = results[best].residual[0]
+                miss += f'; step about {math.ceil(short * 100) + 1:.0f} cm toward it'
             if self.robot.reach_lean:
                 back, _, turn = self.robot.reach_lean
                 miss += (f'; allowing for the pelvis leaning {back * 100:.0f} cm back and '

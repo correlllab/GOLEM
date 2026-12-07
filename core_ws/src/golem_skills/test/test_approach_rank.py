@@ -239,6 +239,7 @@ def test_no_reachable_approach_aborts_naming_the_closest():
     assert err.startswith('no reachable grasp for')
     assert 'checked 28 approaches' in err and '1 of them hitting the scene' in err
     assert 'top_down-50deg-yaw-45: the IK stops 3 mm short' in err
+    assert 'step about 2 cm toward it' in err
 
 
 def test_the_lean_moves_a_far_middle_target_out_and_toward_the_reaching_arm_s_other_side():

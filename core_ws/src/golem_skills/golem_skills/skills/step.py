@@ -145,10 +145,11 @@ STEP_PARAMS = {
     'step_filter_sec': (0.6, 's of robot time of odometry averaged for the stop decision: '
                              'the pelvis sways several cm and rad with each step'),
     'step_stop_lead': (
-        0.0, 's after the middle of the averaging window at which the base, moving on at '
-             'its least-squares velocity, is predicted for the stop decision. 0: the averaged '
-             'pose itself; in the sim any lead stopped the motion early, the velocity being '
-             'mostly the pelvis sway'),
+        0.3, 's after the middle of the averaging window at which the base, moving on at '
+             'its least-squares velocity, is predicted for the stop decision: half of '
+             'step_filter_sec is where the base is now, since a correction does not walk an '
+             'overshoot back. A lead of 0.6 s stopped the motion early in the sim, the '
+             'velocity over the window being partly the pelvis sway'),
     'step_yaw_springback': (
         0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
              'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
@@ -204,6 +205,13 @@ STEP_PARAMS = {
                                   'unmeasured)'),
     'step_back_clearance': (0.30, 'm the pelvis keeps from a mapped obstacle behind the body '
                                   '(unmeasured)'),
+    'step_hip_half_width': (
+        0.18, 'm: half the width of the corridor ahead and behind below step_arm_low_z, where '
+              'only the hips and legs are (unmeasured). With the full 0.30 m a robot turned '
+              '0.44 rad from a table read its edge 0.19 m ahead when the pelvis was 0.36 m '
+              'from it, at the corridor\'s corner'),
+    'step_arm_low_z': (1.0, 'm above the floor: the arms at prep are higher, so obstacles below '
+                            'it, a table top among them, count only in the hips\' corridor'),
     'step_body_front': (0.08, 'm ahead of the pelvis the body\'s corridor for a sideways move '
                               'reaches: a table edge 0.15 m or more ahead, whose cells centre '
                               '0.10 m or more ahead, is not beside the body'),
@@ -276,6 +284,8 @@ class StepConfig:
     map_seen_distance: float
     side_clearance: float
     back_clearance: float
+    hip_half_width: float
+    arm_low_z: float
     body_front: float
     body_back: float
     stop_distance: float
@@ -445,6 +455,37 @@ def error_growing(sizes):
     return len(sizes) >= 3 and sizes[-3] < sizes[-2] < sizes[-1]
 
 
+def travel_direction(start, dx, dy, dyaw):
+    """
+    Return the unit (x, y) in odom of a goal's direction of travel, or None for a turn.
+
+    `start`: the base's (x, y, yaw) in odom at acceptance; None when the goal is mainly a
+    turn (its yaw on YAW_LEVER_M at least its translation) or no translation at all.
+    """
+    lin = math.hypot(dx, dy)
+    if lin <= 0.0 or lin <= abs(dyaw) * YAW_LEVER_M:
+        return None
+    c, s = math.cos(start[2]), math.sin(start[2])
+    return ((c * dx - s * dy) / lin, (s * dx + c * dy) / lin)
+
+
+def overshoot_retarget(target, live, direction):
+    """
+    Return (target, m past it) with the part of the overshoot along `direction` accepted.
+
+    `target`, `live`: (x, y, yaw) in odom; `direction`: travel_direction's unit or None.
+    When the base stands past the target along the direction of travel, the target moves
+    along it to the base, so a correction keeps only the lateral and yaw parts; otherwise
+    it is unchanged and the overshoot is 0.
+    """
+    if direction is None:
+        return target, 0.0
+    along = (target[0] - live[0]) * direction[0] + (target[1] - live[1]) * direction[1]
+    if along >= 0.0:
+        return target, 0.0
+    return (target[0] - along * direction[0], target[1] - along * direction[1], target[2]), -along
+
+
 def settle_action(residual_ok, corrections_used, max_corrections):
     """Return 'done', 'correct' or 'give_up' from a settle's residual check."""
     if residual_ok:
@@ -524,7 +565,8 @@ def corridor_room(points, cfg):
 
     `points`: (N, 3) occupied cell centres in base_footprint (z up from the floor), or None.
     An obstacle counts between OBSTACLE_MIN_Z and OBSTACLE_MAX_Z, ahead or behind within
-    cfg.body_half_width of the body's centre line, beside from cfg.body_back behind the pelvis
+    cfg.hip_half_width of the body's centre line below cfg.arm_low_z and cfg.body_half_width
+    above it, beside from cfg.body_back behind the pelvis
     to cfg.body_front ahead of it; it starts cfg.map_offset nearer than its centre.
     """
     room = {'+x': None, '-x': None, '+y': None, '-y': None}
@@ -534,8 +576,12 @@ def corridor_room(points, cfg):
     pts = pts[np.all(np.isfinite(pts), axis=1)
               & (pts[:, 2] > OBSTACLE_MIN_Z) & (pts[:, 2] < OBSTACLE_MAX_Z)]
     beside = (pts[:, 0] < cfg.body_front) & (pts[:, 0] > -cfg.body_back)
-    along = {'+x': (pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
-             '-x': (-pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
+    # the arms at prep reach the full width, but only above step_arm_low_z: below, at a
+    # table top, only the hips and legs do
+    width = np.where(pts[:, 2] >= cfg.arm_low_z, cfg.body_half_width, cfg.hip_half_width)
+    in_line = np.abs(pts[:, 1]) < width
+    along = {'+x': (pts[:, 0], in_line),
+             '-x': (-pts[:, 0], in_line),
              '+y': (pts[:, 1], beside),
              '-y': (-pts[:, 1], beside)}
     for key, (dist, beside) in along.items():
@@ -1210,9 +1256,24 @@ class StepSkill:
             residual = self._step_err(cfg)
             # the residual's size after each settle (residual_size)
             sizes = []
+            travel = travel_direction(self._step_start, dx, dy, dyaw)
+            # m the base stood past the target along the travel when it was accepted
+            overshoot = 0.0
             while not within_tolerance(residual, cfg):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
+                # SAFETY: a correction never walks back against the goal's direction of
+                # travel: after a forward correction from rest ALMI lurched 0.16-0.19 m
+                # forward on zero commands, toward the table, in the sim. The overshoot
+                # along the travel is accepted and reported (OVERSHOT); lateral and yaw
+                # residuals, and an undershoot, are still corrected.
+                self._step_target, past = overshoot_retarget(
+                    self._step_target, self._step_last_pose, travel)
+                if past > 0.0:
+                    overshoot = max(overshoot, past)
+                    residual = self._step_err(cfg)
+                    self.get_logger().info(f'step: {past:.3f} m past the target along the '
+                                           f'goal; not walking back: residual {_fmt(residual)}')
                 sizes.append(residual_size(residual))
                 if error_growing(sizes):
                     raise _StepEnd(R.STALLED, 'the base keeps drifting: the residual grew over '
@@ -1241,6 +1302,10 @@ class StepSkill:
                                + ('no leg reading' if worst is None else
                                   f'{worst[0]} {worst[1]:.3f} rad from its limit')
                                + (f', closing at {rate:.3f} rad/s' if rate else '') + ')')
+            if overshoot > cfg.lin_tol:
+                return self._step_finish(run, R.OVERSHOT, f'overshot: {overshoot:.3f} m past '
+                                         'the target along the goal, not walked back; '
+                                         + done.replace('reached: ', ''))
             return self._step_finish(run, R.REACHED, done)
         except _StepEnd as end:
             return self._step_finish(run, end.outcome, end.message)

@@ -740,7 +740,15 @@ forward move ending within 0.30 m of the obstacle walks there, then creeps in
 forward step longer than the room (e.g. `dx: 0.6`): in the sim it ended 0.14-0.27 m
 from the edge (median 0.17 m; 3 of 11 within 0.16-0.21 m), never nearer than 0.10 m on
 the way. the edge. SAFETY: while it drives, a mapped obstacle nearer than 0.08 m ahead
-makes it step back and end `BLOCKED` (ALMI can walk on 0.15 m after a stop).
+makes it step back and end `BLOCKED` (ALMI can walk on 0.15 m after a stop). The legs are read with
+the balance guard's rule (`balance_guard.lean_warning`) in each settle, before each
+correction and before a gait re-arm: on a trip the step commands zero and ends
+`UNSTEADY` without correcting; it ends `REACHED` only after the legs stood steady
+(least margin at least 0.16 rad, not closing faster than 0.05 rad/s) for 1 s, else
+`UNSTEADY`. Two corrections that each grew the error end it `STALLED`. A correction never walks back against
+the goal's direction of travel (ALMI lurched 0.16-0.19 m forward after forward corrections
+from rest): a step that ends past its target beyond tolerance ends `OVERSHOT` (success
+false, `moved_*` filled), after the same steady-legs test.
 Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
 not up). Not run on the real robot.

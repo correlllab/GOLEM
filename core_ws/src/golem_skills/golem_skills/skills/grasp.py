@@ -241,6 +241,25 @@ def object_height(obj_cloud, bottom):
     return float(np.percentile(np.asarray(obj_cloud, dtype=float)[:, 2], 95)) - float(bottom[2])
 
 
+# points the head camera's cloud of a held object needs for held_bottom
+MIN_HELD_LOOK_POINTS = 30
+
+
+def held_bottom(cloud, height=None):
+    """
+    Return the bottom point under a held object's centre from its head-camera cloud (pelvis).
+
+    The fingers hide parts of the object, so its centre is the midpoint of the cloud's
+    robust horizontal extents, not the mean. The bottom's height is the cloud's robust
+    lowest point, or its top less `height` (m, the object's height at the grasp) when
+    the cloud spans less than that, the bottom face being out of the camera's view.
+    """
+    pts = np.asarray(cloud, dtype=float)
+    lo, hi = robust_extents(pts)
+    z = lo[2] if height is None or hi[2] - lo[2] >= 0.8 * height else hi[2] - height
+    return np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), z])
+
+
 def point_in_hand(point, hand_pose):
     """
     Return `point` in the frame of `hand_pose`, its closing-axis (X) component zeroed.
@@ -535,6 +554,10 @@ class GraspOutcome:
     # m: the held object's height, its top above its bottom (object_height); None
     # when the support under it was not seen
     height: Optional[float] = None
+    # m: the bottom point as the head camera measures the held object at 'prep' after
+    # the lift (the node's `held_look` parameter; held_bottom), in the GraspGenX frame
+    # like bottom_in_hand; None when not measured or not seen
+    bottom_in_hand_look: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -792,12 +815,46 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 self.remember_seen(obj, obj_cloud, found.camera)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
+        if bool(self.get_parameter('held_look').value) and self.robot.hand == 'magpie':
+            self._held_look(run, gh, arm, obj, outcome)
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
                   else f'NOT lifted: {outcome.lift_error}')
         return run.succeed(
             f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted}{choice})')
+
+    def _held_look(self, run, gh, arm, obj, outcome):
+        """
+        Measure the held object's bottom in the hand from the head camera at 'prep'; log it.
+
+        Moves the arms to 'prep' (planned), boxes and segments `obj` in the head camera,
+        and sets outcome.bottom_in_hand_look from the cloud (held_bottom) and the hand's
+        pose (pelvis frame, the arm at rest). Logs it beside outcome.bottom_in_hand and
+        the time taken; leaves it None when the object is not seen.
+        """
+        t0 = time.monotonic()
+        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+            self.get_logger().warn('grasp: held look: prep not reached; not measured')
+            return
+        box = self.detect_object(obj, run, gh, arm)
+        cloud, _, err = self.segment_object(obj, box, gh)
+        hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
+        took = time.monotonic() - t0
+        if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:
+            self.get_logger().info(
+                f'grasp: held look: {obj!r} not measured in the head camera '
+                f'({err or "too few points or no hand pose"}; {took:.1f}s)')
+            return
+        bottom = held_bottom(cloud, outcome.height)
+        v = point_in_hand(bottom, hand)
+        outcome.bottom_in_hand_look = v
+        b = outcome.bottom_in_hand
+        diff = (f'{np.linalg.norm(v - b) * 100:.1f}cm from the close\'s ({b[0]:.3f}, '
+                f'{b[1]:.3f}, {b[2]:.3f})' if b is not None else 'none at the close')
+        self.get_logger().info(
+            f'grasp: held look: bottom at ({v[0]:.3f}, {v[1]:.3f}, {v[2]:.3f}) m in '
+            f'{self.robot.grasp_frames[arm]}, {diff}; {len(cloud)} points; {took:.1f}s')
 
     def _memory_target(self, entry):
         """

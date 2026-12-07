@@ -139,9 +139,6 @@ CARRY_ORDERS = ('turn while moving', 'turn at the end', 'turn first')
 # at 0.01-0.03 rad the carries released (ph, comb back_row first places). Unmeasured
 # beyond those runs.
 RELEASE_MARGIN_FLOOR_RAD = 0.005
-# m: the step toward the target asked for when every candidate was refused at a
-# joint limit and none by an IK shortfall (the harness's smallest step that moves)
-AT_LIMIT_STEP_M = 0.06
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -426,6 +423,11 @@ def carry_margin_at(waypoints):
     The take-off, straight up from where the hand is, is left out.
     """
     return tuple(k for k, wp in enumerate(waypoints) if wp[1] != 'take-off')
+
+
+def path_shortfall(why):
+    """Return whether a reach refusal's `why` names a waypoint before the pre-release pose."""
+    return 'short of the transit' in why or 'short of the take-off' in why
 
 
 def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
@@ -1154,12 +1156,14 @@ class PlaceSkill:
                 f'{results[i].joint} {results[i].margin:.3f} rad from its limit')
         ranked = [i for i in ranked if i not in at_limit]
         for r in results.values():
-            if r.why is not None and r.residual is not None:
+            # a step toward the target helps only an IK that stops short at the
+            # pre-release pose or on the descent; one short on the way there (the
+            # transit, the take-off) or at a joint limit is the carry's path or the
+            # wrist, which a step toward it made worse (Blocks sim, comb2/back_row2:
+            # 26-39 mm short of the transit from 0.46 and from 0.41 m ahead)
+            if r.why is not None and r.residual is not None and not path_shortfall(r.why):
                 short = r.residual[0] if short is None else min(short, r.residual[0])
         skipped = sum(1 for r in results.values() if r.why is not None) + len(at_limit)
-        if short is None and at_limit and not ranked:
-            # reached only at a joint limit: no IK shortfall to size the step from
-            short = AT_LIMIT_STEP_M - 0.01
         for i in ranked:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, None, 'canceled or timed out during the place'
@@ -1200,6 +1204,9 @@ class PlaceSkill:
             # the target (the grasp's step: grasp.step_phrase)
             length = (math.ceil(short * 100) + 1) / 100.0
             step = f'; step about {length * 100:.0f} cm toward it ({step_phrase(top_p, length)})'
+        elif skipped:
+            step = ('; no step toward it is known to help: the IK stops short on the '
+                    "carry's way there or only reaches at a joint limit, not at the release")
         return None, None, (
             f'no release pose above {place!r} is reachable for the {arm} hand, which still '
             f'holds the object ({skipped} the IK does not reach or reaches only at a joint '

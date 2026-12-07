@@ -576,7 +576,7 @@ class _AtLimitNode(_UnreachableNode):
 
 
 def test_a_release_reached_only_at_a_joint_limit_is_refused_before_the_carry():
-    """Every candidate at 0 rad of margin: no carry, the object stays held, a step is asked."""
+    """Every candidate at 0 rad of margin: no carry, the object stays held, no step offered."""
     node = _AtLimitNode([])
     run = SimpleNamespace(remaining=lambda: 600.0)
     gh = SimpleNamespace(is_cancel_requested=False)
@@ -585,4 +585,18 @@ def test_a_release_reached_only_at_a_joint_limit_is_refused_before_the_carry():
     frame, label, err = PlaceSkill._carry_to_release(
         node, run, gh, 'right', 'yellow block', top, None, 0.10, None)
     assert frame is None and 'still holds the object' in err
-    assert 'at a joint limit' in err and 'step about 6 cm toward it' in err
+    assert 'at a joint limit' in err and 'no step toward it is known' in err
+    assert 'step about' not in err
+
+
+def test_a_shortfall_on_the_transit_gives_no_step_toward_the_target():
+    """Short only on the carry's way there: a step toward the target is not offered."""
+    from golem_skills.reach_model import ReachResult
+    node = _UnreachableNode([])
+    node.reach_assess = lambda *a: ReachResult(
+        why='the IK stops 26 mm / 1 deg short of the transit 3/8', residual=(0.026, 0.02))
+    run = SimpleNamespace(remaining=lambda: 600.0)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    frame, label, err = PlaceSkill._carry_to_release(
+        node, run, gh, 'left', 'orange block', np.array([0.41, 0.03, -0.07]), None, 0.10, None)
+    assert frame is None and 'no step toward it is known' in err and 'step about' not in err

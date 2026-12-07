@@ -263,6 +263,10 @@ class TestReachStep(unittest.TestCase):
         self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))
         self.assertFalse(H.retry_for_reach({"skill": "locate", "success": False}, (0.0, 0.02), True))
 
+    def test_unsteady_outcome(self):
+        """SkillStep's UNSTEADY outcome (7) has its name."""
+        self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")
+
     def test_counted(self):
         """A run that stepped for reach is counted in the summary, its pass too."""
         recs = [{"sequence": "s", "run": 0, "passed": True, "steps": [], "stepped_for_reach": True},

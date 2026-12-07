@@ -466,3 +466,10 @@ def test_the_straight_look_may_lie_farther_from_the_hand_than_the_others():
     assert [k for k, _ in tries] == ['straight']
     far = Pose(position=Point(x=0.44, y=-0.15, z=0.30), orientation=Quaternion(w=1.0))
     assert verify_tries(cur, far, up, []) == []
+
+
+def test_no_verification_look_goes_below_the_climbed_hand():
+    """SAFETY: a look lower than the hand after the climb is never tried."""
+    cur = Pose(position=Point(x=0.45, y=-0.15, z=0.10), orientation=Quaternion(w=1.0))
+    low = Pose(position=Point(x=0.44, y=-0.15, z=0.08), orientation=Quaternion(w=1.0))
+    assert verify_tries(cur, low, low, []) == []

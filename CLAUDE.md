@@ -694,8 +694,10 @@ Every pre-release and release pose is solved on `golem_upper_ik`'s IK model firs
 and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
-After the release the hand waits for the gripper to read open, climbs 4 cm straight
-up, looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
+After the release the hand waits for the gripper to read open (up to 2 s; else it does not move), climbs straight
+up, orientation kept, until the open pads' lowest point is 3 cm above the released object's top (about 7 cm for
+the 5 cm blocks; 10 cm when the object's height or bottom is unknown), and only then turns or moves sideways
+(no verification look goes lower than that), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
 arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs

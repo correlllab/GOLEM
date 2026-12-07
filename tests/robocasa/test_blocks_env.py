@@ -1,6 +1,6 @@
-"""Check the Blocks task (golem_robocasa/blocks_env.py) for both robots.
+"""Check the Blocks tasks (golem_robocasa/blocks_env.py) for both robots, at every table height.
 
-The env builds, holds the floor, the room's four walls, the robot, the table and the six blocks, each block a
+For each task name (blocks_env.TASKS, one table height each) the env builds, holds the floor, the room's four walls, the robot, the table and the six blocks, each block a
 different colour and drawn by the cameras; each robot spawns facing the table and clear of it,
 as golem_sim spawns it (its robot module's spawn()), inside walls that leave room to back off
 and step around; the room is not symmetric about the robot; and the blocks come to rest on the table
@@ -24,9 +24,13 @@ STEPS = 500  # physics steps the blocks settle for: 1 s
 SETTLE_TOL = 0.002
 # m/s: the fastest a settled block may move.
 SETTLE_SPEED = 0.01
-# m: the farthest the pelvis may stand from the near row of blocks (measured: the H1-2 0.39,
-# the G1 0.47, which is out of its reach), so a spawn pushed further back fails.
-MAX_NEAR_ROW_DISTANCE = 0.50
+# m: the farthest the pelvis may stand from the near row of blocks at any height: the H1-2's
+# arm reach at the 0.85 m table, about 0.55 m ahead of the pelvis (not checked by this test), so
+# a spawn pushed further back fails. Measured: 0.39-0.55 m for both robots, more for a taller
+# table (it meets the body further from the pelvis), with the spawn search's 0.04 m steps.
+MAX_NEAR_ROW_DISTANCE = 0.55
+# m: float rounding allowed at MAX_NEAR_ROW_DISTANCE.
+DISTANCE_TOL = 1e-6
 # Geom groups the sims' cameras and viewer draw (h12_sensors.py, viewer_sync.py).
 DRAWN_GROUPS = {1, 2}
 # Bodies robosuite's Arena adds to every scene: mocap end-effector targets for its GUI.
@@ -46,15 +50,15 @@ BLOCK_NAMES = tuple(name for name, _, _, _ in blocks_env.BLOCKS)
 
 
 @functools.lru_cache(maxsize=None)
-def _h12():
-    """Spawn the H1-2 in the Blocks task as its runner does, once per process.
+def _h12(task):
+    """Spawn the H1-2 in the given Blocks task as its runner does, once per task and process.
 
     Returns (env, model, data, pelvis body).
     """
     import h1_2_robosuite
     from sim_names import NameResolver
     h12_robot = import_h12_robot()
-    env = h1_2_robosuite.make_kitchen_env("Blocks")
+    env = h1_2_robosuite.make_kitchen_env(task)
     env.reset()
     model, data = env.sim.model._model, env.sim.data._data
     resolver = NameResolver(model)
@@ -63,14 +67,14 @@ def _h12():
 
 
 @functools.lru_cache(maxsize=None)
-def _g1():
-    """Spawn the G1 in the Blocks task as its runner does, once per process.
+def _g1(task):
+    """Spawn the G1 in the given Blocks task as its runner does, once per task and process.
 
     Returns (env, model, data, pelvis body).
     """
     from g1 import g1_robot, g1_robosuite
     from g1.sim_names import NameResolver
-    env = g1_robosuite.make_kitchen_env("Blocks")
+    env = g1_robosuite.make_kitchen_env(task)
     env.reset()
     model, data = env.sim.model._model, env.sim.data._data
     resolver = NameResolver(model, robot_prefix=env.robots[0].robot_model.naming_prefix)
@@ -105,12 +109,27 @@ def _settle_blocks(model, data, steps):
 
 
 class _BlocksChecks:
-    """Check the Blocks task for the robot that `build` spawns."""
+    """Check the Blocks task `task` for the robot that `build` spawns."""
     build = None
+    task = None
 
     def setUp(self):
         """Take the spawned robot from `build` (shared by every test of the class)."""
-        self.env, self.model, self.data, self.pelvis = type(self).build()
+        self.env, self.model, self.data, self.pelvis = type(self).build(self.task)
+        self.height = blocks_env.TABLE_HEIGHTS[self.task]
+
+    def test_the_table_top_is_at_the_task_height(self):
+        """The table top's upper face is at the task's height, and its legs reach from the floor to the slab."""
+        model, data = self.model, self.data
+        self.assertEqual(type(self.env).__name__, self.task)
+        top = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "table_top")
+        self.assertAlmostEqual(float(data.geom_xpos[top][2] + model.geom_size[top][2]), self.height, places=9)
+        slab_bottom = self.height - blocks_env.TABLE_THICKNESS
+        for i in range(4):
+            leg = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"table_leg_{i}")
+            z, hz = float(data.geom_xpos[leg][2]), float(model.geom_size[leg][2])
+            self.assertAlmostEqual(z - hz, 0.0, places=9)
+            self.assertAlmostEqual(z + hz, slab_bottom, places=9)
 
     def test_scene_is_the_floor_the_walls_the_robot_the_table_and_the_blocks(self):
         """The scene holds only the floor, the four walls, the robot, the table's five geoms and one geom per block."""
@@ -221,19 +240,19 @@ class _BlocksChecks:
         self.assertAlmostEqual(float(yaw), 0.0, places=6)
         self.assertLess(pos[0], blocks_env.TABLE_NEAR_X)
         self.assertEqual(robosuite_common.robot_env_contacts(model, data), [])
-        near_x = min(p[0] for p in blocks_env.block_positions().values())
+        near_x = min(p[0] for p in blocks_env.block_positions(self.height).values())
         print(f"\n  {type(self).__name__}: pelvis at x {pos[0]:+.3f} m, y {pos[1]:+.3f} m, "
-              f"z {pos[2]:.3f} m; the near row {near_x - pos[0]:.3f} m ahead, the table top "
-              f"{blocks_env.TABLE_HEIGHT - pos[2]:+.3f} m from the pelvis")
-        self.assertLess(near_x - pos[0], MAX_NEAR_ROW_DISTANCE)
+              f"z {pos[2]:.3f} m; the table edge {blocks_env.TABLE_NEAR_X - pos[0]:.3f} m and the near row "
+              f"{near_x - pos[0]:.3f} m ahead, the table top {self.height - pos[2]:+.3f} m from the pelvis")
+        self.assertLessEqual(near_x - pos[0], MAX_NEAR_ROW_DISTANCE + DISTANCE_TOL)
         self.assertLess(abs(pos[1]), 0.05)
 
     def test_the_blocks_rest_on_the_table(self):
         """After 1 s the blocks lie still on the table at their start (x, y), upright."""
         model, data = self.model, self.data
         _settle_blocks(model, data, STEPS)
-        rest_z = blocks_env.TABLE_HEIGHT + blocks_env.BLOCK_SIDE / 2.0
-        for name, start in blocks_env.block_positions().items():
+        rest_z = self.height + blocks_env.BLOCK_SIDE / 2.0
+        for name, start in blocks_env.block_positions(self.height).items():
             body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
             np.testing.assert_allclose(data.xpos[body][:2], start[:2], atol=SETTLE_TOL, err_msg=name)
             self.assertAlmostEqual(float(data.xpos[body][2]), rest_z, delta=SETTLE_TOL, msg=name)
@@ -241,16 +260,33 @@ class _BlocksChecks:
             self.assertLess(float(np.linalg.norm(data.cvel[body])), SETTLE_SPEED, name)
 
 
-class H12BlocksTests(_BlocksChecks, unittest.TestCase):
-    """Check the Blocks task with the H1-2."""
+class BlocksTasksTests(unittest.TestCase):
+    """Check the module's task table."""
 
-    build = staticmethod(_h12)
+    def test_every_task_is_a_registered_env_at_its_height(self):
+        """Each TASKS name is a robosuite env class whose table height is the name's TABLE_HEIGHTS entry, Blocks at 0.85 m."""
+        from robosuite.environments.base import REGISTERED_ENVS
+        self.assertEqual(blocks_env.TASKS[0], "Blocks")
+        self.assertEqual(blocks_env.TABLE_HEIGHTS["Blocks"], 0.85)
+        self.assertEqual(set(blocks_env.TASKS), set(blocks_env.TABLE_HEIGHTS))
+        for name in blocks_env.TASKS:
+            cls = REGISTERED_ENVS[name]
+            self.assertIs(cls, getattr(blocks_env, name))
+            self.assertTrue(issubclass(cls, blocks_env.Blocks))
+            self.assertEqual(cls.table_height, blocks_env.TABLE_HEIGHTS[name])
 
 
-class G1BlocksTests(_BlocksChecks, unittest.TestCase):
-    """Check the Blocks task with the G1."""
+def _define_checks():
+    """Define one test class per robot and task name, named <Robot><Task>Tests."""
+    for robot, build in (("H12", _h12), ("G1", _g1)):
+        for task in blocks_env.TASKS:
+            name = f"{robot}{task}Tests"
+            globals()[name] = type(name, (_BlocksChecks, unittest.TestCase), {
+                "__doc__": f"Check the {task} task with the {robot}.",
+                "build": staticmethod(build), "task": task})
 
-    build = staticmethod(_g1)
+
+_define_checks()
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
 import pytest
 
-from golem_skills.base import SKILL_ACTIONS
+from golem_skills.base import RELEASE_OPEN_WAIT_SEC, SKILL_ACTIONS, SkillsBase
 from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
@@ -20,7 +20,7 @@ from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_MIN_CLIMB_M, RETREAT_MARGINAL_STEP_M,
-                                       RELEASE_OPEN_WAIT_SEC, RETREAT_UNKNOWN_CLIMB_M,
+                                       RETREAT_UNKNOWN_CLIMB_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
                                        box_at_edge, holding_arm, reach_hint,
@@ -298,9 +298,9 @@ class _RetreatNode(_ArmNode):
         """Read the stance as the skill does."""
         return PlaceSkill._log_balance(self, when)
 
-    def _gripper_released(self, arm, since, held_mm):
+    def gripper_released(self, arm, since, held_mm):
         """Wait for the open as the skill does."""
-        return PlaceSkill._gripper_released(self, arm, since, held_mm)
+        return SkillsBase.gripper_released(self, arm, since, held_mm)
 
     def gripper_aperture_since(self, arm, since, wait_sec):
         """Return the next scripted aperture (a list is read in turn), advancing robot time."""

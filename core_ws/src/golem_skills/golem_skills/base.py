@@ -724,6 +724,11 @@ class SkillsBase(Node):
             description=('true: every hand-camera look frame also refreshes the object '
                          'memory for the other objects it knows (hand_look.py, one box '
                          'query and one mask each); read per look')))
+        self.declare_parameter('place_pair_correction', False, ParameterDescriptor(
+            description=('true: place measures the held block against its target in one '
+                         'head-camera frame at the pre-release pose and moves the release '
+                         'by the difference (pair_measure.py), when the target stands far '
+                         'enough ahead for the head to see it; read per place')))
         self.servo_box_source = make_box_source(
             box_source, self, detection_topics, self._cb_group)
 

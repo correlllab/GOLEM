@@ -481,3 +481,21 @@ def test_no_verification_look_goes_below_the_climbed_hand():
     cur = Pose(position=Point(x=0.45, y=-0.15, z=0.10), orientation=Quaternion(w=1.0))
     low = Pose(position=Point(x=0.44, y=-0.15, z=0.08), orientation=Quaternion(w=1.0))
     assert verify_tries(cur, low, low, []) == []
+
+
+def test_the_verdict_compares_against_the_top_the_release_aimed_at():
+    """A world anchor that slid 10 cm over the climb is not the reference: the release's top is."""
+    from golem_skills.grasp_synthesis.common import pose_at
+    node = _VerifyNode(sight=_cube_top(ON_TOP))
+    node._transform_pose = lambda pose, source, target: pose
+    slid = pose_at(TARGET_TOP + [-0.098, -0.086, -0.03])
+    on, text = PlaceSkill._verify_place(
+        node, SimpleNamespace(remaining=lambda: 600.0),
+        SimpleNamespace(is_cancel_requested=False), 'right', 'purple block', 'blue block',
+        TARGET_TOP, slid, CUBE, None, release_top=TARGET_TOP)
+    assert on is True, text
+    on, text = PlaceSkill._verify_place(
+        node, SimpleNamespace(remaining=lambda: 600.0),
+        SimpleNamespace(is_cancel_requested=False), 'right', 'purple block', 'blue block',
+        TARGET_TOP, slid, CUBE, None)
+    assert on is not True

@@ -463,18 +463,20 @@ def lean_transform(lean, arm):
     return T
 
 
-def leaned(waypoints, lean_T):
+def leaned(waypoints, lean_T, start='pre-grasp'):
     """
     Return reach_check waypoints as the pelvis sees them once it has moved by `lean_T`.
 
-    The take-off and the transit up to the pre-grasp are left as they are (the arm is
-    still near the body); the pre-grasp, the axis steps and the lift are the world-anchored
-    target re-expressed in the leaned pelvis frame, inv(lean_T) @ pose.
+    The waypoints before the one labelled `start` (the take-off and the transit: the
+    arm still near the body) are left as they are; from it on (for the grasp the
+    pre-grasp, the axis steps and the lift; for place the pre-release pose, the
+    descent and the release) they are the world-anchored target re-expressed in the
+    leaned pelvis frame, inv(lean_T) @ pose.
     """
     inv = np.linalg.inv(lean_T)
     out, near = [], False
     for p, label, tol, scene in waypoints:
-        near = near or label == 'pre-grasp'
+        near = near or label == start
         out.append((matrix_to_pose(inv @ pose_to_matrix(p)) if near else p, label, tol, scene))
     return out
 

@@ -90,7 +90,7 @@ from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
-                    SERVO_MAX_ITER, grip_failure, line_waypoints)
+                    SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints)
 from .grasp_markers import approach_target_tf
 from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_SETTLE_SEC,
@@ -918,11 +918,14 @@ class PlaceSkill:
                       if top_w is not None else None)
             pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
             cur = self._frame_pose_in_pelvis(frame)
-            why = self.reach_check(
-                frame, carry_waypoints(cur, pre_p, pose_p) if cur is not None else
+            # as the pelvis sees them once the reach has leaned it (the grasp's
+            # allowance, RobotProfile.reach_lean): the carry chases the world-anchored
+            # poses while the robot leans back and turns toward the arm
+            why = self.reach_check(frame, leaned(
+                carry_waypoints(cur, pre_p, pose_p) if cur is not None else
                 [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
                  (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
-                None)
+                lean_transform(self.robot.reach_lean, arm), start='pre-release pose'), None)
             if why:
                 self.get_logger().info(f'place: skipping {label}: {why}')
                 skipped += 1

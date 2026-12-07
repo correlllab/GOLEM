@@ -270,6 +270,22 @@ def supported(z, rest_z, levels=3):
     return rest_z is not None and any(abs(z - (rest_z + k * BLOCK_SIDE)) <= SUPPORT_TOL for k in range(levels))
 
 
+COLUMN_HALF = 0.10  # m: a block within this of the table's centre line (world y = 0) is in the middle column
+
+
+def column(y):
+    """Return the column a block at world y (m) stands in: "left" (+y), "right" or "middle"."""
+    return "middle" if abs(y) < COLUMN_HALF else ("left" if y > 0 else "right")
+
+
+def grasp_arm(block_y, target_y):
+    """Return the arm for a grasp whose step names none: a middle-column block bound for a block in a
+    side column now takes that side's arm (the other cannot reach across the body to place it);
+    otherwise "" (the skill chooses)."""
+    side = column(target_y)
+    return side if column(block_y) == "middle" and side != "middle" else ""
+
+
 def found_by(message):
     """Return what found a grasp's or place's target per its message ("left hand camera", "fresh memory", ...), or None."""
     m = FOUND_BY.search(message or "")
@@ -1206,6 +1222,15 @@ class Harness:
                 print(f"[stack_harness] camera views: " + "; ".join(
                     f"{cam} sees {v['sees']} centres {v['centre_px']}" if v else f"{cam} unknown"
                     for cam, v in views.items()), flush=True)
+            if step["skill"] == "grasp" and not step.get("arm"):
+                # The caller picks the hand for the later place: from where the blocks stand now.
+                place = next((x for x in seq["steps"][k + 1:] if x["skill"] == "place"), None)
+                cubes = self.latest()[2]
+                block, target = target_body(step["target_object"]), place and target_body(place["place_target"])
+                if block in cubes and target in cubes:
+                    arm = grasp_arm(cubes[block][1, 3], cubes[target][1, 3])
+                    if arm:
+                        step = {**step, "arm": arm, "arm_rule": f"{target} stands in the {arm} column"}
             before = {**state, "placed": list(state["placed"])}
             s = self.run_step(step, state, ref)
             if STANCE_MARGINAL_MSG in (s.get("message") or ""):

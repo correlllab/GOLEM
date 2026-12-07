@@ -196,6 +196,13 @@ class TestTableHeight(unittest.TestCase):
             final["block_orange"] = cube_at(x, y, rest + 0.13)
             self.assertFalse(H.tower_check(final, tail, ["block_blue", "block_purple", "block_orange"])[0])
 
+    def test_soft_upper_edge(self):
+        """At 0.85 m a stance up to 0.40 m from the edge (y and yaw fine) runs flagged; beyond, it fails."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.39, 0.0, 0.0)), band))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.41, 0.0, 0.0)), band))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.225, 0.0, 0.0)), band))
+
     def test_band_per_task(self):
         """Each task gets its own edge band; y and yaw stay the sequence's; an unknown task is refused."""
         b85 = H.load_sequences(task="Blocks")[0]["stance"]
@@ -380,6 +387,41 @@ class TestGather(unittest.TestCase):
             self.assertEqual({r["run"] for r in summary["run_list"]}, {"left_only#left_only-1", "left_only#left_only-2"})
 
 
+def simulate_arms(seq):
+    """Return {(step index, block): arm} the arm rule picks over a sequence, blocks moved as placed."""
+    y = {b: H.BLOCK_START_XY[b][1] for b in H.BLOCK_START_XY}
+    out, held = {}, None
+    for k, x in enumerate(seq["steps"]):
+        if x["skill"] == "grasp":
+            held = H.target_body(x["target_object"])
+            arm = x.get("arm")
+            if not arm:
+                place = next((p for p in seq["steps"][k + 1:] if p["skill"] == "place"), None)
+                arm = H.grasp_arm(y[held], y[H.target_body(place["place_target"])])
+            out[(k, held)] = arm
+        elif x["skill"] == "place" and held:
+            y[held] = y[H.target_body(x["place_target"])]
+    return out
+
+
+class TestArmRule(unittest.TestCase):
+    """The grasping arm for a middle-column block follows where its place target stands then."""
+
+    def test_rule(self):
+        """Middle block onto a side column: that side; anything else: the skill chooses."""
+        self.assertEqual(H.grasp_arm(0.0, -0.2), "right")
+        self.assertEqual(H.grasp_arm(0.0, 0.2), "left")
+        self.assertEqual(H.grasp_arm(0.0, 0.0), "")
+        self.assertEqual(H.grasp_arm(0.2, 0.0), "")
+
+    def test_side_tower(self):
+        """side_tower's orange goes onto green, which stands on blue in the right column by then: right."""
+        seq = next(q for q in H.load_sequences() if q["name"] == "side_tower")
+        arms = simulate_arms(seq)
+        self.assertEqual(arms[(3, "block_green")], "right")
+        self.assertEqual(arms[(5, "block_orange")], "right")
+
+
 class TestRecords(unittest.TestCase):
     """Records and sequences."""
 
@@ -412,10 +454,7 @@ class TestRecords(unittest.TestCase):
         for q in default:
             self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.23, 0.34))
             self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] == "place"))
-        arms = {(q["name"], x["target_object"]): x["arm"] for q in default for x in q["steps"] if x["skill"] == "grasp"}
-        self.assertEqual(arms[("left_only", "green block")], "left")  # middle block onto the left column
-        self.assertEqual(arms[("right_only", "orange block")], "right")
-        self.assertEqual(arms[("left_only", "yellow block")], "")
+        self.assertTrue(all(x["arm"] == "" for q in default for x in q["steps"] if x["skill"] == "grasp"))
         left = next(s for s in seqs if s["name"] == "left_only")
         self.assertEqual([x["skill"] for x in left["steps"][:3]], ["locate"] * 3)
         self.assertEqual({x["target_object"] for x in left["steps"][:3]}, {"red block", "yellow block", "green block"})

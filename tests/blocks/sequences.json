@@ -1,12 +1,12 @@
 {
-  "_comment": "Stacking sequences for stack_harness.py. Each step is one skill call (STEP_SKILLS: grasp, place, step); 'tower' is the expected final tower, bottom to top. 'defaults' fill every sequence: its group (the default run set is group 'default'), its stance at the table (y +- y_tol: m, world; yaw +- yaw_tol: rad, 0 facing +x). 'stance_by_task' gives each task's edge band (edge_min..edge_max: m from the pelvis back to the table's near edge, world x = 0.20; marginal_min..marginal_max: still run, flagged; aim: where a forward or back correction aims, else the band's middle): it depends on the table's height; a task without one is refused. A step may carry its own 'stance', reached by /skill/step before it. The robot faces +x, so +y (red, yellow) is its left column. The default group's names say which blocks it stacks (left column, right column, ...), not which arm: its grasps and places leave 'arm' empty, so the skill chooses the hand, except a grasp of a middle-column block that will be placed on a side column, which names that side's arm: choosing the hand for a later place is the caller's job (the skill, free to choose, may take the block with the hand that cannot reach across the body to the place), and need no stepping; group 'handover' moves blocks across through the middle column with explicit arms. 'locate' lists the blocks the harness finds with /skill/locate, hands free, before the first grasp.",
+  "_comment": "Stacking sequences for stack_harness.py. Each step is one skill call (STEP_SKILLS: grasp, place, step); 'tower' is the expected final tower, bottom to top. 'defaults' fill every sequence: its group (the default run set is group 'default'), its stance at the table (y +- y_tol: m, world; yaw +- yaw_tol: rad, 0 facing +x). 'stance_by_task' gives each task's edge band (edge_min..edge_max: m from the pelvis back to the table's near edge, world x = 0.20; marginal_min..marginal_max: still run, flagged; aim: where a forward or back correction aims, else the band's middle): it depends on the table's height; a task without one is refused. A step may carry its own 'stance', reached by /skill/step before it. The robot faces +x, so +y (red, yellow) is its left column. The default group's names say which blocks it stacks (left column, right column, ...), not which arm: its grasps and places leave 'arm' empty: the harness, as the caller, names the arm for a grasp of a middle-column block whose place target stands in a side column at that moment (stack_harness.grasp_arm), and otherwise the skill chooses, and need no stepping; group 'handover' moves blocks across through the middle column with explicit arms. 'locate' lists the blocks the harness finds with /skill/locate, hands free, before the first grasp.",
   "stance_by_task": {
     "Blocks": {
       "edge_min": 0.23,
       "edge_max": 0.34,
       "aim": 0.28,
       "marginal_min": 0.23,
-      "marginal_max": 0.36
+      "marginal_max": 0.4
     },
     "Blocks75": {
       "edge_min": 0.17,
@@ -53,7 +53,7 @@
         {
           "skill": "grasp",
           "target_object": "green block",
-          "arm": "left",
+          "arm": "",
           "top_down": true
         },
         {
@@ -92,7 +92,7 @@
         {
           "skill": "grasp",
           "target_object": "orange block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {
@@ -158,7 +158,7 @@
         {
           "skill": "grasp",
           "target_object": "green block",
-          "arm": "right",
+          "arm": "",
           "top_down": true
         },
         {

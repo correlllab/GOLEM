@@ -85,6 +85,23 @@ class TestStance(unittest.TestCase):
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.10, 0.0, 0.0)), band))  # edge 0.30
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.0, 0.3)), band))  # yaw
 
+    def test_restance_rule(self):
+        """A grasp or place restores a stance out of band or yawed past RESTANCE_YAW_TOL; a locate never does."""
+        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
+        ok = H.stance_of(pelvis(0.20 - 0.31, 0.0, 0.05))
+        self.assertFalse(H.needs_restance(ok, band, "grasp"))
+        yawed = H.stance_of(pelvis(0.20 - 0.31, 0.0, -0.147))  # -8.4 deg: right_only's orange grasp
+        self.assertTrue(H.needs_restance(yawed, band, "grasp"))
+        self.assertTrue(H.needs_restance(yawed, band, "place"))
+        self.assertFalse(H.needs_restance(yawed, band, "locate"))
+        far = H.stance_of(pelvis(0.20 - 0.40, 0.0, 0.0))
+        self.assertTrue(H.needs_restance(far, band, "place"))
+        self.assertEqual(H.restance_band(band)["yaw_tol"], H.RESTANCE_YAW_TOL)
+
+    def test_lost_in_restance(self):
+        """A block lost during a restance step is lost_in_carry."""
+        self.assertEqual(H.classify_run({"lost_in_step": "block_red", "steps": []}), "lost_in_carry")
+
     def test_small_yaw_last(self):
         """A small yaw error outside the tolerance waits for the translations, then is turned out."""
         self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), BAND)[0], "edge")

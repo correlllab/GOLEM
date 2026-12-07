@@ -115,6 +115,10 @@ STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
 STANCE_NEAR_MARGIN = 0.01  # m: the same on the near side, where the hand-camera looks degrade
+RESTANCE_STEPS = 3  # /skill/step goals a restance before a grasp or place may send
+# rad: the yaw a restance tolerates (the band's own yaw_tol if smaller): left_only holds the
+# pelvis within +-3 deg per skill call, while right_only's drift (-8 to +21 deg) ends in falls
+RESTANCE_YAW_TOL = 0.08
 MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
@@ -268,6 +272,16 @@ def stance_ok(stance, band):
     return not any(stance_error(stance, band).values())
 
 
+def restance_band(band):
+    """Return the band a restance holds to: the stance band with yaw_tol at most RESTANCE_YAW_TOL."""
+    return {**band, "yaw_tol": min(band["yaw_tol"], RESTANCE_YAW_TOL)}
+
+
+def needs_restance(stance, band, skill):
+    """Return whether to restore the stance before a skill call: a grasp or place, out of restance_band."""
+    return skill in ("grasp", "place") and not stance_ok(stance, restance_band(band))
+
+
 def stance_action(stance, band, skip=()):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
 
@@ -337,7 +351,8 @@ def tower_check(final, history_tail, tower):
 def classify_run(rec):
     """Return the failure class of a failed run record, from its steps' ground-truth measurements.
 
-    Order: the robot falling anywhere wins; then a stance that was not reached; then the steps in order, the first that
+    Order: the robot falling anywhere wins; then a stance that was not reached; then a block
+    lost during a restance step (lost_in_carry); then the steps in order, the first that
     went wrong; then the final tower (an off-centre release, a knocked tower or a
     topple after a clean release).
     """
@@ -345,6 +360,8 @@ def classify_run(rec):
         return "robot_fell"
     if rec.get("stance_failed"):
         return "stance"
+    if rec.get("lost_in_step"):
+        return "lost_in_carry"  # the held block fell during a restance step (rec["error"] says so)
     for s in rec["steps"]:
         if s.get("not_run"):
             break
@@ -830,7 +847,7 @@ class Harness:
                        moved=[float(result.moved_dx), float(result.moved_dy), float(result.moved_dyaw)])
         return out
 
-    def reach_stance(self, band):
+    def reach_stance(self, band, max_steps=MAX_STANCE_STEPS, backoff=True):
         """Step the robot into the stance band from ground truth; return the stance record.
 
         The test side plays a caller with perfect knowledge of the pelvis pose here. Once
@@ -859,8 +876,8 @@ class Harness:
             return s
 
         skip = set()  # axes /skill/step had no room for ("no room": forward toward the table)
-        while len(rec["steps"]) < MAX_STANCE_STEPS:
-            if not self.backed_off:
+        while len(rec["steps"]) < max_steps:
+            if backoff and not self.backed_off:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
             else:
@@ -891,7 +908,7 @@ class Harness:
         if rec["reached"]:
             rec["message"] = ""
         elif not rec["message"]:
-            rec["message"] = f"stance not reached in {MAX_STANCE_STEPS} steps"
+            rec["message"] = f"stance not reached in {max_steps} steps"
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
@@ -976,8 +993,26 @@ class Harness:
         t_start = self.latest()[0]
         ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
         state = {"held": None, "placed": []}
+        rec["restances"] = []
+        band = seq["stance"]  # the stance the robot holds to now (a step may move it)
         for k, step in enumerate(seq["steps"]):
             want = seq["stance"] if k == 0 else step.get("stance")
+            if want is not None:
+                band = want
+            if use_stance and want is None and needs_restance(stance_of(self.latest()[1]), band, step["skill"]):
+                # The stance drifts across skill calls (yaw most): restore it before a grasp or a
+                # place, a few steps at most, then go on whatever the result; the skill may refuse
+                # for reach, which the reach retry handles.
+                st = self.reach_stance(restance_band(band), RESTANCE_STEPS, backoff=False)
+                st.update(at_step=k, skill=step["skill"], held=state.get("held"))
+                rec["restances"].append(st)
+                print(f"[stack_harness] restance before {step['skill']}: {stance_line(st)}", flush=True)
+                if state.get("held") and not self.still_holding(state):
+                    rec["lost_in_step"] = state["held"]
+                    rec["error"] = f"{state['held']} was lost during a restance step"
+                    rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
+                                     for x in seq["steps"][k:]]
+                    break
             if use_stance and want is not None:
                 st = self.reach_stance(want)
                 rec["stances"].append(st)
@@ -1191,6 +1226,7 @@ def summarise(records):
                           "head_misses": (r.get("head_view") or {}).get("misses"),
                           "stances": [stance_line(st) for st in r.get("stances", [])],
                           "locates": r.get("locates"),
+                          "restances": [{"line": stance_line(x), "steps": len(x["steps"])} for x in r.get("restances", [])],
                           "steps": [step_line(x) for x in r["steps"] if not x.get("not_run")]} for r in records]}
 
 
@@ -1234,7 +1270,10 @@ def report_text(summary):
                      f"(n {rel['dxy']['n']}).")
     lines += ["", "## Runs", ""]
     for r in summary["run_list"]:
-        lines.append(f"- {r['run']}: {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])}; locates {r.get('locates')}")
+        rs = r.get("restances") or []
+        lines.append(f"- {r['run']}: {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])}; locates {r.get('locates')}; "
+                     f"restances {len(rs)} ({sum(x['steps'] for x in rs)} steps)")
+        lines += [f"  - restance: {x['line']}" for x in rs]
         lines += [f"  - {x}" for x in r.get("steps", [])]
     lines += ["", "## Stances", ""]
     for r in summary["run_list"]:

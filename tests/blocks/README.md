@@ -103,6 +103,11 @@ fails the run as `stance` before any grasp. A `step` in a sequence counts as don
 ends within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
 reported (both are recorded). The record also holds, at the first stance, each camera's
 view of the blocks (`camera_views`: blocks fully in the image, each centre pixel).
+Before every grasp and place (not before locates) the harness checks the stance again and,
+when it has drifted out of the band or yawed more than 0.08 rad (the stance degrades
+across skill calls, yaw most), restores it with at most three `/skill/step` goals, then goes
+on whatever the result. Each is a `restance` in the run record (before and after, steps);
+a held block lost during one is `lost_in_carry`.
 Sequences carry a `group`: the default run set is the five no-step sequences; `handover`
 moves a block from the left column to the right through the middle with a side-step.
 

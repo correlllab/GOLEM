@@ -200,6 +200,15 @@ VERIFY_MAX_HAND_SHIFT_M = 0.15
 VERIFY_MAX_STRAIGHT_SHIFT_M = 0.22
 # m: a look may end at most this much lower than the hand after the climb
 VERIFY_MIN_DROP_M = 0.005
+# m: a sighting whose top-face centre lies farther than this (horizontally) from
+# the target the release was aimed at, and higher than the object would stand on
+# it, is not judged: the hand released there, and an object cannot rest higher
+# beside it, so the sighting is the look's error (one beside the tower and low is
+# judged off it). In the
+# Blocks sim a block resting 9 mm off its target was seen 113 mm away and 39 mm
+# high (b3/side_tower-2) and judged not on it; the look's offsets of seated
+# blocks read 17-50 mm (ph, pi).
+VERIFY_MAX_SIGHT_OFFSET_M = 0.07
 # m: a verification look's pinch position may lie at most this much farther from the
 # body's vertical axis (horizontally) than the hand after the climb (verify_tries)
 VERIFY_MAX_OUTWARD_M = 0.01
@@ -972,7 +981,18 @@ class PlaceSkill:
                 break
         if sight is None:
             return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
-        on, text = place_verdict(top_face_centre(sight.obj_cloud), target_now, height)
+        seen_top = top_face_centre(sight.obj_cloud)
+        off = float(np.hypot(*(np.asarray(seen_top[:2]) - np.asarray(target_now[:2]))))
+        expected_top = float(target_now[2]) + (height if height is not None
+                                               else VERIFY_DEFAULT_HEIGHT_M)
+        if off > VERIFY_MAX_SIGHT_OFFSET_M and float(seen_top[2]) > expected_top:
+            self.get_logger().warn(
+                f'place: the look saw {name!r} {off * 1000:.0f} mm from where it was released '
+                f'(top at pelvis ({seen_top[0]:.3f}, {seen_top[1]:.3f}, {seen_top[2]:.3f})); '
+                'not judging it')
+            return None, (f'not verified: the look put {name!r} {off * 1000:.0f} mm from '
+                          'where it was released, beyond what a look errs by')
+        on, text = place_verdict(seen_top, target_now, height)
         self._remember_placed(name, arm, sight, bottom if on else None)
         self.get_logger().info(f'place: verification of {name!r} on {target!r}: '
                                f'{"on it" if on else "NOT on it"}: {text}')

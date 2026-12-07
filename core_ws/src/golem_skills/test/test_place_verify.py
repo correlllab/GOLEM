@@ -468,6 +468,14 @@ def test_the_straight_look_may_lie_farther_from_the_hand_than_the_others():
     assert verify_tries(cur, far, up, []) == []
 
 
+def test_a_sighting_far_off_and_too_high_is_not_judged():
+    """Seen 11 cm off and 4 cm high (the look's error): not verified, not 'not on', not remembered."""
+    node = _VerifyNode(sight=_cube_top(ON_TOP + [-0.068, -0.091, 0.039]))
+    on, text = _verify(node)
+    assert on is None and 'not verified' in text and 'from where it was released' in text
+    assert node.remembered == []
+
+
 def test_no_verification_look_goes_below_the_climbed_hand():
     """SAFETY: a look lower than the hand after the climb is never tried."""
     cur = Pose(position=Point(x=0.45, y=-0.15, z=0.10), orientation=Quaternion(w=1.0))

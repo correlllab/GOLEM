@@ -411,9 +411,10 @@ class TestArmSide(unittest.TestCase):
     """The arm-side side-step: which way, how far, when not."""
 
     def test_middle_target_right_arm(self):
-        """A middle target for the right arm: the robot moves left so it ends 0.14 m to the right."""
-        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), H.ARM_SIDE_AIM)
-        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -H.ARM_SIDE_AIM)
+        """A middle target for the right arm: the robot moves left (0.10 m per step, toward 0.14 m)."""
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.10)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -0.10)
+        self.assertAlmostEqual(H.arm_side_shift(-0.08, "right"), 0.06)
 
     def test_already_on_side(self):
         """A target 0.10 m or more to the arm's side needs no step."""
@@ -421,8 +422,31 @@ class TestArmSide(unittest.TestCase):
         self.assertIsNone(H.arm_side_shift(0.20, "left"))
 
     def test_other_side_capped(self):
-        """A target on the other side is moved at most 0.15 m."""
-        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), H.ARM_SIDE_MAX_STEP)
+        """A target on the other side is moved at most 0.10 m per step."""
+        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), 0.10)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.10)
+
+    def test_back_after_side_step(self):
+        """A side-step that left the edge under 0.26 m earns a step back to 0.33 m; at 0.26 m or more, none."""
+        self.assertAlmostEqual(H.arm_side_back(0.24), 0.24 - 0.33)
+        self.assertIsNone(H.arm_side_back(0.27))
+
+    def test_split_goal(self):
+        """A goal that turns and translates becomes a turn, then the translation in the turned frame."""
+        self.assertEqual(H.split_goal(0.1, 0.0, 0.0), [(0.1, 0.0, 0.0)])
+        self.assertEqual(H.split_goal(0.0, 0.0, 0.2), [(0.0, 0.0, 0.2)])
+        parts = H.split_goal(-0.188, 0.121, 0.235)
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(parts[0], (0.0, 0.0, 0.235))
+        self.assertEqual(parts[1][2], 0.0)
+        self.assertAlmostEqual(math.hypot(*parts[1][:2]), math.hypot(-0.188, 0.121))
+
+    def test_stance_goals_single_kind(self):
+        """Every goal the stance planner builds turns or translates, never both."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        for x, y, yaw in ((0.20 - 0.50, 0.15, 0.3), (0.20 - 0.25, 0.0, 0.3), (0.20 - 0.40, 0.2, 0.0)):
+            kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(x, y, yaw)), band)
+            self.assertFalse(dyaw != 0.0 and (dx != 0.0 or dy != 0.0), kind)
 
     def test_too_short(self):
         """A step shorter than the step skill makes is not sent."""
@@ -433,6 +457,35 @@ class TestArmSide(unittest.TestCase):
         self.assertAlmostEqual(H.far_row_move(0.34), 0.06)
         self.assertIsNone(H.far_row_move(0.30))
         self.assertAlmostEqual(H.far_row_move(0.31), 0.08)  # 0.03 is too short: aims 5 cm nearer
+
+
+class TestWanderAndYaw(unittest.TestCase):
+    """Yaw squaring only beyond 0.17 rad; a base move that went astray stops further base moves."""
+
+    def test_no_small_turn(self):
+        """A yaw of 0.13 rad with edge and y in band gets no turn: the phase stops and the run proceeds flagged."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.30, 0.0, -0.13))
+        self.assertEqual(H.stance_action(st, band)[0], "stop")
+        self.assertTrue(H.stance_marginal(st, band))
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.35, 0.0, -0.2)), band)[0], "yaw")
+
+    def test_wandered(self):
+        """More than twice the request, or out of band with yaw beyond 0.17 rad, marks the base wandered."""
+        import types
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        ok = H.stance_of(pelvis(0.20 - 0.30, 0.0, 0.0))
+        h = types.SimpleNamespace(base_wandered=False)
+        with open(os.devnull, "w") as null:
+            import contextlib
+            with contextlib.redirect_stdout(null):
+                H.Harness.check_wandered(h, 0.10, 0.15, ok, band)
+                self.assertFalse(h.base_wandered)
+                H.Harness.check_wandered(h, 0.10, 0.21, ok, band)
+                self.assertTrue(h.base_wandered)
+                h.base_wandered = False
+                H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.21)), band)
+                self.assertTrue(h.base_wandered)
 
 
 class TestArmRule(unittest.TestCase):

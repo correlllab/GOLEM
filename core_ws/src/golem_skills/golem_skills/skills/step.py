@@ -1054,7 +1054,11 @@ class StepSkill:
             else:
                 ux, uy = dx / math.hypot(dx, dy), dy / math.hypot(dx, dy)
                 left, tol = err[0] * ux + err[1] * uy, cfg.lin_tol
-                cmd = velocity_command((left * ux, left * uy, 0.0), cfg)
+                # SAFETY: a sideways pulse also walks back what the base drifted forward
+                # (in the sim side-steps near the table drifted toward it into the safety
+                # stop), never forward
+                back = min(0.0, err[0]) if abs(uy) > abs(ux) else 0.0
+                cmd = velocity_command((left * ux + back, left * uy, 0.0), cfg)
             self.get_logger().info(f'step: pulse {pulse}: {left:+.3f} left along the move')
             if left <= tol:
                 return

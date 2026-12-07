@@ -491,6 +491,19 @@ def place_verdict(placed_top, target_top, height):
     return True, text
 
 
+def look_offsets(cur, pose):
+    """
+    Return (shift m, outward m, turn rad) of a look `pose` from the hand at `cur`, pelvis frame.
+
+    `outward`: how much farther from the body's vertical axis the look is than the
+    hand (negative: nearer); the quantities verify_tries bounds.
+    """
+    shift = float(np.linalg.norm(pose_xyz(pose) - pose_xyz(cur)))
+    outward = float(np.hypot(pose.position.x, pose.position.y)
+                    - np.hypot(cur.position.x, cur.position.y))
+    return shift, outward, quat_geodesic(pose_quat(cur), pose_quat(pose))
+
+
 def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_M,
                  max_tries=VERIFY_MAX_LOOKS):
     """
@@ -858,9 +871,21 @@ class PlaceSkill:
         q = self.robot.look_postures[arm][3:]
         look_q = Pose(orientation=Quaternion(x=float(q[0]), y=float(q[1]), z=float(q[2]),
                                              w=float(q[3])))
-        tries = verify_tries(cur, verify_pose(cur, expected, *model),
-                             verify_pose(look_q, expected, *model), aimed)
+        straight = verify_pose(cur, expected, *model)
+        tries = verify_tries(cur, straight, verify_pose(look_q, expected, *model), aimed)
         sight, why, stopped = None, 'no look within reach of the hand', False
+        if not tries or tries[0][0] != 'straight':
+            # what verify_tries refused the straight look for, to tell the limits apart
+            shift, outward, turn = look_offsets(cur, straight)
+            why = (f'no look within reach of the hand (the straight look: '
+                   f'{shift * 100:.0f} cm from the hand, {outward * 100:+.0f} cm out, '
+                   f'turned {turn:.2f} rad)') if not tries else why
+            self.get_logger().info(
+                f'place: the straight verification look is refused: {shift * 100:.0f} cm '
+                f'from the hand (at most {VERIFY_MAX_HAND_SHIFT_M * 100:.0f}), '
+                f'{outward * 100:+.0f} cm farther from the body (at most '
+                f'{VERIFY_MAX_OUTWARD_M * 100:.0f}), turned {turn:.2f} rad (at most '
+                f'{VERIFY_MAX_TURN_RAD:.2f})')
         for i, (kind, pose) in enumerate(tries):
             if gh.is_cancel_requested or self.arm_halt_reason() is not None:
                 break

@@ -444,3 +444,15 @@ def test_the_legs_margin_is_logged_and_says_whether_to_look(balance, marginal, w
                            get_logger=lambda: SimpleNamespace(info=lines.append))
     got, _ = PlaceSkill._log_balance(node, 'after the retreat in')
     assert got is marginal and words in lines[0] and 'after the retreat in' in lines[0]
+
+
+def test_look_offsets_give_the_shift_the_outward_move_and_the_turn():
+    """look_offsets: the distance, the change of distance from the body's axis, the turn."""
+    from golem_skills.skills.place import look_offsets
+    cur = Pose(position=Point(x=0.30, y=-0.40, z=0.0), orientation=Quaternion(w=1.0))
+    out = Pose(position=Point(x=0.36, y=-0.48, z=0.0),
+               orientation=Quaternion(z=float(np.sin(0.2)), w=float(np.cos(0.2))))
+    shift, outward, turn = look_offsets(cur, out)
+    assert shift == pytest.approx(0.10)
+    assert outward == pytest.approx(0.10)
+    assert turn == pytest.approx(0.4)

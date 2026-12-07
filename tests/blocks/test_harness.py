@@ -45,7 +45,7 @@ class TestStance(unittest.TestCase):
         """A robot far back approaches with one forward goal past the band's near limit, capped."""
         kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(-0.42, 0.0, 0.0)), BAND)
         self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.62 - 0.15 + H.APPROACH_OVERSHOOT)
+        self.assertAlmostEqual(dx, 0.62 - 0.20)
         self.assertEqual((dy, dyaw), (0.0, 0.0))
         _, (dx, _, _) = H.stance_action(H.stance_of(pelvis(-2.0, 0.0, 0.0)), BAND)
         self.assertEqual(dx, H.APPROACH_MAX)
@@ -110,6 +110,64 @@ class TestStance(unittest.TestCase):
         """A yaw near +-pi gives the short turn."""
         _, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(0, 0, math.pi - 0.1)), {**BAND, "yaw": -math.pi + 0.1})
         self.assertAlmostEqual(dyaw, 0.2)
+
+
+def cube_at(x, y, z):
+    """Return a world <- cube transform, axis-aligned, centre at (x, y, z)."""
+    return P.pose_to_matrix([x, y, z, 1.0, 0.0, 0.0, 0.0])
+
+
+class TestTableHeight(unittest.TestCase):
+    """Scoring that holds at any table height (0.75 and 0.85 m)."""
+
+    def scene(self, top):
+        """Return the six blocks resting at their start spots on a table whose top is at `top` (m)."""
+        return {b: cube_at(*H.start_xy(b), top + H.BLOCK_SIDE / 2) for b in H.BLOCK_START_XY}
+
+    def test_table_top(self):
+        """The measured top is the blocks' resting height less half a side, at either height."""
+        for top in (0.75, 0.85):
+            self.assertAlmostEqual(H.table_top(self.scene(top)), top)
+
+    def test_not_resting(self):
+        """A block lifted off the table makes the top unmeasurable."""
+        cubes = self.scene(0.85)
+        cubes["block_red"] = cube_at(*H.start_xy("block_red"), 0.95)
+        self.assertIsNone(H.table_top(cubes))
+
+    def test_left_table_and_tower(self):
+        """'Left the table' and a 3-block tower check follow the measured top at 0.75 and 0.85 m."""
+        for top in (0.75, 0.85):
+            rest = H.table_top(self.scene(top)) + H.BLOCK_SIDE / 2
+            self.assertFalse(H.left_table(rest + 0.01, rest))
+            self.assertTrue(H.left_table(rest + 0.05, rest))
+            x, y = H.start_xy("block_blue")
+            final = {"block_blue": cube_at(x, y, rest), "block_purple": cube_at(x + 0.005, y, rest + 0.05),
+                     "block_orange": cube_at(x, y - 0.004, rest + 0.10)}
+            tail = [(0.0, final), (1.0, final)]
+            ok, notes = H.tower_check(final, tail, ["block_blue", "block_purple", "block_orange"])
+            self.assertTrue(ok, notes)
+            final["block_orange"] = cube_at(x, y, rest + 0.13)
+            self.assertFalse(H.tower_check(final, tail, ["block_blue", "block_purple", "block_orange"])[0])
+
+    def test_band_per_task(self):
+        """Each task gets its own edge band; y and yaw stay the sequence's; an unknown task is refused."""
+        b85 = H.load_sequences(task="Blocks")[0]["stance"]
+        b75 = H.load_sequences(task="Blocks75")[0]["stance"]
+        self.assertEqual((b85["edge_min"], b85["edge_max"]), (0.30, 0.38))
+        self.assertEqual((b75["edge_min"], b75["edge_max"]), (0.17, 0.27))
+        self.assertEqual(b85["y"], b75["y"])
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.285, 0.0, 0.0)), b85))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.27, 0.0, 0.0)), b85))
+        with self.assertRaises(KeyError):
+            H.load_sequences(task="Blocks99")
+
+    def test_approach_planned_to_middle(self):
+        """After the step back, one forward goal is planned to end in the band's middle."""
+        b85 = H.load_sequences(task="Blocks")[0]["stance"]
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.62, 0.0, 0.0)), b85)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.62 - 0.34)
 
 
 class TestClassify(unittest.TestCase):
@@ -215,7 +273,7 @@ class TestRecords(unittest.TestCase):
                             for s in seqs))
         self.assertTrue(any(s["group"] == "handover" for s in seqs))
         for q in default:
-            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.17, 0.27))
+            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.30, 0.38))
             self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] == "place"))
         arms = {(q["name"], x["target_object"]): x["arm"] for q in default for x in q["steps"] if x["skill"] == "grasp"}
         self.assertEqual(arms[("left_only", "green block")], "left")  # middle block onto the left column

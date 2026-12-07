@@ -3,12 +3,15 @@
 # /skill/place stack 5 cm cubes into 3-block towers in the RoboCasa Blocks task, with
 # perception from ground-truth stand-ins, scored from the sim's ground truth.
 #
-#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]
+#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]
 #
 # Arguments:
 #   --sequences a,b   sequences of tests/blocks/sequences.json to run (default all)
 #   --runs N          runs of each sequence (default 3)
 #   --step-timeout S  s of robot time per skill goal (default 120)
+#   --task NAME       the sim's Blocks task (default Blocks, the 0.85 m table; Blocks75, ...:
+#                     golem_robocasa/blocks_env.py TABLE_HEIGHTS); the harness picks the stance
+#                     band for it (sequences.json stance_by_task)
 #   --group G         without --sequences, run group G of sequences.json (default "default"; "all")
 #   --no-stance       skip the harness's stance phase (no /skill/step before the sequences)
 #   --visual-servo    ask every grasp for the hand-camera visual servo (stack_harness.py)
@@ -17,7 +20,7 @@
 #   --no-harness      start everything but the harness (implies --keep)
 #
 # Builds core_ws (into container_cache/blocks_tests) and starts, with tests/sim/common.sh:
-#   1. the sim, headless: tests/blocks/blocks_sim.py runs golem_sim.py --h12 --task Blocks
+#   1. the sim, headless: tests/blocks/blocks_sim.py runs golem_sim.py --h12 --task NAME
 #      with GOLEM_SIM_EXPERIMENT=1 (the opt-in /sim/ground_truth and /sim/reset_objects,
 #      read only by this suite's test-side programs) and GOLEM_SIM_ODOM=0;
 #   2. in the sim's network namespace, the ros container runs
@@ -51,8 +54,8 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE=
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]" >&2; exit 2; }
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -60,6 +63,7 @@ while [ $# -gt 0 ]; do
         --step-timeout) STEP_TIMEOUT=${2:?}; shift 2 ;;
         --visual-servo) SERVO=--visual-servo; shift ;;
         --group) GROUP=${2:?}; shift 2 ;;
+        --task) TASK=${2:?}; shift 2 ;;
         --no-stance) NOSTANCE=--no-stance; shift ;;
         --keep) KEEP=1; shift ;;
         --no-harness) HARNESS=0 KEEP=1; shift ;;
@@ -68,6 +72,7 @@ while [ $# -gt 0 ]; do
 done
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
+[[ "$TASK" =~ ^[A-Za-z0-9_]+$ ]] || usage
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     echo 'Unset GOLEM_SIM_ODOM: the stack runs on FAST-LIO odometry, never the sim'"'"'s ground truth.' >&2
     exit 2
@@ -76,7 +81,7 @@ fi
 # The sim's knobs: odometry off, the experiment surface on (it follows common.sh's
 # GOLEM_SIM_EXPERIMENT=0 on the docker command line, so it wins; blocks_sim.py refuses
 # to start otherwise), the shell's camera and rate knobs.
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SIM_EXPERIMENT=1)
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SIM_EXPERIMENT=1 -e "BLOCKS_TASK=$TASK")
 source "$HERE/../sim/common.sh"
 sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
 
@@ -100,7 +105,7 @@ echo "[test_blocks_stack] h12 on DDS domain $ROS_DOMAIN_ID, output in $OUT"
 # Build, then the sim, up before the bringup.
 sim_test_build_ros
 sim_test_start_sim blocks_sim.py "${SIM_ENV[@]}"
-echo "[test_blocks_stack] sim up (Blocks); starting the stack"
+echo "[test_blocks_stack] sim up ($TASK); starting the stack"
 
 # Wall-time budget of the ros container: start-up plus each run's steps at most
 # 3x their robot-time timeout (the harness's wall guard), or a day with --keep.
@@ -111,7 +116,7 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --group $GROUP $SERVO $NOSTANCE"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --group $GROUP --task $TASK $SERVO $NOSTANCE"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"

@@ -4,7 +4,8 @@
 
 tests/sim/common.sh's sim_test_start_sim starts this role with the kitchen's arguments;
 the Blocks task takes neither --layout nor --style, so they are dropped and the rest
-(--headless, --seed) are passed to golem_sim.py --h12 --task Blocks. The sim must run
+(--headless, --seed) are passed to golem_sim.py --h12 --task $BLOCKS_TASK (default Blocks;
+golem_robocasa/blocks_env.py's TASKS name the table heights). The sim must run
 with GOLEM_SIM_EXPERIMENT=1 (the opt-in ground-truth surface the test-side stand-in
 perception and harness read) and GOLEM_SIM_ODOM=0; anything else exits 2 before the sim
 starts. The sim stops (as on Ctrl-C) once <out>/stop appears.
@@ -22,9 +23,9 @@ SIM = os.path.join(os.path.dirname(os.path.dirname(HERE)), "golem_robocasa")
 DROPPED = ("--layout", "--style")  # kitchen-only arguments, each with one value
 
 
-def sim_args(args):
-    """Return golem_sim.py's arguments: --h12 --task Blocks and `args` less the kitchen-only ones."""
-    out, skip = ["--h12", "--task", "Blocks"], False
+def sim_args(args, task="Blocks"):
+    """Return golem_sim.py's arguments: --h12 --task `task` and `args` less the kitchen-only ones."""
+    out, skip = ["--h12", "--task", task], False
     for a in args:
         if skip:
             skip = False
@@ -58,7 +59,7 @@ def main():
     threading.Thread(target=watch_stop, args=(os.path.join(a.out, "stop"),), daemon=True).start()
     sys.path.insert(0, SIM)
     script = os.path.join(SIM, "golem_sim.py")
-    sys.argv = [script] + sim_args(rest)
+    sys.argv = [script] + sim_args(rest, os.environ.get("BLOCKS_TASK", "").strip() or "Blocks")
     print(f"[blocks_sim] {' '.join(sys.argv)}", flush=True)
     try:
         runpy.run_path(script, run_name="__main__")

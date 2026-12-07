@@ -41,40 +41,6 @@ class TestStance(unittest.TestCase):
         """A stance inside the band needs no step."""
         self.assertEqual(H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.0)), BAND)[0], "ok")
 
-    def test_far_approach(self):
-        """A robot far back approaches with one forward goal past the band's near limit, capped."""
-        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(-0.42, 0.0, 0.0)), BAND)
-        self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.62 - 0.20)
-        self.assertEqual((dy, dyaw), (0.0, 0.0))
-        _, (dx, _, _) = H.stance_action(H.stance_of(pelvis(-2.0, 0.0, 0.0)), BAND)
-        self.assertEqual(dx, H.APPROACH_MAX)
-
-    def test_just_beyond_aims_middle(self):
-        """A robot just beyond the band steps to its middle, not past it."""
-        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(-0.06, 0.0, 0.0)), BAND)
-        self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.26 - 0.20)
-
-    def test_too_close_backs_to_middle(self):
-        """A robot too close steps back to just inside the band's near limit."""
-        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.10, 0.0, 0.0)), BAND)
-        self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.10 - (0.15 + H.BACK_INSIDE))
-
-    def test_big_yaw_first(self):
-        """A large yaw error is turned out before any translation."""
-        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(-0.5, 0.2, -0.4)), BAND)
-        self.assertEqual(kind, "yaw")
-        self.assertAlmostEqual(dyaw, 0.4)
-        self.assertEqual((dx, dy), (0.0, 0.0))
-
-    def test_skip_axis(self):
-        """An axis the skill had no room for counts as inside: the next correction is another axis."""
-        st = H.stance_of(pelvis(-0.07, 0.10, 0.0))  # edge 0.27, y off by 0.10
-        self.assertEqual(H.stance_action(st, BAND)[0], "edge")
-        self.assertEqual(H.stance_action(st, BAND, {"edge_distance"})[0], "y")
-
     def test_marginal(self):
         """Just beyond the far limit (or y) is marginal; nearer than the near limit, or far off, is not."""
         band = {**BAND, "edge_min": 0.17, "edge_max": 0.27}
@@ -98,71 +64,61 @@ class TestStance(unittest.TestCase):
         self.assertTrue(H.needs_restance(far, band, "place"))
         self.assertEqual(H.restance_band(band)["yaw_tol"], H.RESTANCE_YAW_TOL)
 
+    def test_stance_marginal_class(self):
+        """A skill's 'the stance is marginal' failure ends the run as stance_marginal."""
+        self.assertEqual(H.classify_run({"stance_marginal_fail": True, "steps": []}), "stance_marginal")
+        self.assertIn(H.STANCE_MARGINAL_MSG, "grasp: the stance is marginal (step dx=-0.06 dy=+0.00)")
+
     def test_lost_in_restance(self):
         """A block lost during a restance step is lost_in_carry."""
         self.assertEqual(H.classify_run({"lost_in_step": "block_red", "steps": []}), "lost_in_carry")
-
-    def test_deadlock_near(self):
-        """0.277 m (just under the 0.28 floor): the step to 0.31 is inside the skill's tolerance,
-        so the goal aims at the band's far side (0.34 m), which the skill will make."""
-        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
-        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.277, 0.0, 0.0)), band)
-        self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.277 - 0.34)
-        self.assertGreaterEqual(abs(dx), H.STEP_MIN_MOVE)
-
-    def test_deadlock_far(self):
-        """0.343 m (just over the 0.34 top): forward to the middle is too short, so to the near side (0.28 m)."""
-        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
-        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.343, 0.0, 0.0)), band)
-        self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.343 - 0.28)
-
-    def test_reapproach(self):
-        """When no in-band target is a long enough move, or the skill already said 'inside the
-        tolerance', the edge axis backs off REAPPROACH_BACK instead of repeating the request."""
-        narrow = {**BAND, "edge_min": 0.28, "edge_max": 0.30}
-        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.31, 0.0, 0.0)), narrow)
-        self.assertEqual(kind, "reapproach")
-        self.assertAlmostEqual(dx, -H.REAPPROACH_BACK)
-        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
-        kind, _ = H.stance_action(H.stance_of(pelvis(0.20 - 0.277, 0.0, 0.0)), band, enlarge={"edge_distance"})
-        self.assertEqual(kind, "reapproach")
-
-    def test_yaw_before_distance(self):
-        """A yaw past RESTANCE_YAW_TOL is turned out before a distance correction, even inside the band's yaw_tol."""
-        band = {**BAND, "yaw_tol": 0.15}
-        kind, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), band)
-        self.assertEqual(kind, "yaw")
-        self.assertAlmostEqual(dyaw, -0.12)
-        self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.05)), band)[0], "edge")
-        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.12)), band)[0], "ok")  # all in band
-
-    def test_no_turn_near_table(self):
-        """A yaw correction due nearer the edge than TURN_MIN_EDGE backs off to TURN_EDGE first, straight back."""
-        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
-        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(0.20 - 0.18, 0.0, 0.3)), band)
-        self.assertEqual(kind, "back_to_turn")
-        # world -x by 0.22 m, seen from a robot turned 0.3 rad
-        self.assertAlmostEqual(math.hypot(dx, dy), H.TURN_EDGE - 0.18)
-        self.assertLess(math.cos(0.3) * dx - math.sin(0.3) * dy, 0.0)
-        self.assertEqual(dyaw, 0.0)
-        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.40, 0.0, 0.3)), band)[0], "yaw")
-
-    def test_halved_after_crossings(self):
-        """Two crossings of the band from opposite sides halve the next edge correction."""
-        band = {**BAND, "edge_min": 0.28, "edge_max": 0.34}
-        self.assertEqual(H.crossings([0.25, 0.37, 0.24], band), 2)
-        self.assertEqual(H.crossings([0.40, 0.37, 0.36], band), 0)
-        st = H.stance_of(pelvis(0.20 - 0.45, 0.0, 0.0))
-        full = H.stance_action(st, band)[1][0]
-        half = H.stance_action(st, band, scale=0.5)[1][0]
-        self.assertAlmostEqual(half, full / 2)
 
     def test_step_outcomes(self):
         """OVERSHOT (8) has its name; an unknown code is kept as the code, not an error."""
         self.assertEqual(H.STEP_OUTCOMES[8], "OVERSHOT")
         self.assertEqual(H.STEP_OUTCOMES.get(9, str(9)), "9")
+
+    def test_order(self):
+        """Fewest corrections, cheapest order: one turn, one move to the aim point, then side-steps; then stop."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.2))
+        kind, (_, _, dyaw) = H.stance_action(st, band)
+        self.assertEqual(kind, "yaw")
+        self.assertAlmostEqual(dyaw, -0.2)
+        done = {"yaw": True}
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, done)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.50 - 0.28)
+        done["edge"] = True
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, done)[0], "y")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, {**done, "y": 2})[0],
+                         "stop")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band,
+                                         {**done, "y": 1, "y_blocked": True})[0], "stop")
+
+    def test_inside_tolerances(self):
+        """Inside the 0.23-0.34 m band, y within 0.08 m and yaw within 0.10 rad: no step."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.25, 0.07, 0.09)), band)[0], "ok")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.25, 0.09, 0.0)), band)[0], "y")
+
+    def test_back_to_turn(self):
+        """A turn due nearer the edge than 0.30 m backs straight off to 0.40 m first, then turns."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.25, 0.0, 0.2))
+        kind, (dx, dy, _) = H.stance_action(st, band)
+        self.assertEqual(kind, "back_to_turn")
+        self.assertAlmostEqual(math.hypot(dx, dy), H.TURN_EDGE - 0.25)
+        self.assertEqual(H.stance_action(st, band, {"back": True})[0], "yaw")
+
+    def test_edge_to_aim(self):
+        """A move forward or back aims at 0.28 m; one too short to make aims at the far side or is skipped."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertAlmostEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.40, 0.0, 0.0)), band)[1][0], 0.12)
+        self.assertAlmostEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.20, 0.0, 0.0)), band)[1][0], -0.08)
+        narrow = {**band, "edge_min": 0.28, "edge_max": 0.30, "aim": 0.29}
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.31, 0.0, 0.0)), narrow)[0], "stop")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(-2.0, 0.0, 0.0)), band)[1][0], H.APPROACH_MAX)
 
     def test_side_step_yawed(self):
         """A side-step toward the band's y, for a robot yawed within tolerance, is rotated into its base frame."""
@@ -226,23 +182,16 @@ class TestTableHeight(unittest.TestCase):
         """Each task gets its own edge band; y and yaw stay the sequence's; an unknown task is refused."""
         b85 = H.load_sequences(task="Blocks")[0]["stance"]
         b75 = H.load_sequences(task="Blocks75")[0]["stance"]
-        self.assertEqual((b85["edge_min"], b85["edge_max"]), (0.28, 0.34))
+        self.assertEqual((b85["edge_min"], b85["edge_max"], b85["aim"]), (0.23, 0.34, 0.28))
+        self.assertEqual((b85["y_tol"], b85["yaw_tol"]), (0.08, 0.10))
         self.assertEqual((b75["edge_min"], b75["edge_max"]), (0.17, 0.27))
         self.assertEqual(b85["y"], b75["y"])
         self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.35, 0.0, 0.0)), b85))
-        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.275, 0.0, 0.0)), b85))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.225, 0.0, 0.0)), b85))
         with self.assertRaises(KeyError):
             H.load_sequences(task="Blocks99")
         over = H.load_sequences(task="Blocks", band=(0.37, 0.40))[0]["stance"]
         self.assertEqual((over["edge_min"], over["edge_max"], over["marginal_max"]), (0.37, 0.40, 0.40))
-
-    def test_approach_planned_to_middle(self):
-        """After the step back, one forward goal is planned to end in the band's middle."""
-        b85 = H.load_sequences(task="Blocks")[0]["stance"]
-        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.62, 0.0, 0.0)), b85)
-        self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.62 - 0.31)
-
 
 class TestClassify(unittest.TestCase):
     """Failure classes."""
@@ -415,7 +364,7 @@ class TestRecords(unittest.TestCase):
                             for s in seqs))
         self.assertTrue(any(s["group"] == "handover" for s in seqs))
         for q in default:
-            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.28, 0.34))
+            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.23, 0.34))
             self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] == "place"))
         arms = {(q["name"], x["target_object"]): x["arm"] for q in default for x in q["steps"] if x["skill"] == "grasp"}
         self.assertEqual(arms[("left_only", "green block")], "left")  # middle block onto the left column

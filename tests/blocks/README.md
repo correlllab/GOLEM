@@ -85,41 +85,48 @@ failure after the last retry keeps its class.
 the suite assumes a height: after each reset the harness measures the table top from the
 resting blocks (recorded as `table_top` in each run and in the report header) and judges
 "left the table" and the tower from it. The stance band depends on the height
-(sequences.json `stance_by_task`: 0.30-0.38 m from the edge at 0.85 m, 0.17-0.27 m at
-0.75 m); a task without a band is refused.
+(sequences.json `stance_by_task`: 0.23-0.34 m from the edge, aim 0.28 m, at 0.85 m;
+0.17-0.27 m at 0.75 m); a task without a band is refused.
 
 ## The stance phase
 
-The robot shuffles while the leg policy engages, so its start pose at the table varies
-between runs. Before a sequence's first step, and before any step that carries its own
-`stance`, the harness reads the true pelvis pose, computes its stance (distance back to
-the table's near edge at world x = 0.20, y, yaw) and steps the robot with `/skill/step`
-into the sequence's stance band (`edge_min`..`edge_max`, `y` +- `y_tol`, `yaw` +- `yaw_tol`).
-Here the test side plays a caller with perfect knowledge of the robot's pose: the stance
-phase and the restance measure the edge distance, y and yaw from ground truth, as test
-scaffolding standing in for a caller's own measurement; the skills never see it, and
-`/skill/step` itself only sees its odometry and map. A correction shorter than the step
-skill's tolerance (its `step_lin_tol`, 4 cm, plus 1 cm) aims at the band's far side
-instead, and when even that is too short, or the skill answers "inside the tolerance",
-the robot backs off 10 cm and approaches again: the same request is never sent twice. A
-yaw correction is never sent from nearer the edge than 0.30 m (a turn there swings the
-table's corner into the pelvis and trips the step skill's back-off): the robot backs off to
-0.40 m, turns, then approaches. After two crossings of the band from opposite sides (the
-step overshoots), the next distance correction is halved. Once per bringup, and again when
-a forward step says the map has not seen the edge, it first steps back 0.4 m so the
-navigation map sees the table's edge; then one axis per goal: a large yaw first, then
-the edge distance (forward: one goal planned from ground truth to end in the band's
-middle), then y, at most six goals. REACHED and BLOCKED are treated alike and the
-result is judged by ground truth. A stance not reached, or a step the skill refuses,
-fails the run as `stance` before any grasp. A `step` in a sequence counts as done when it
-ends within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
+The robot shuffles while the leg policy engages, and the sim keeps the robot where the
+last run left it (only the objects reset). So each run's reset first brings it back to a
+known start: back to 0.45 m from the edge and squared, as part of the reset rather than
+the stance budget; a robot then more than 0.25 m from the table's centre line fails the
+run as `stance` at once.
+
+Then, before a sequence's first step and before any step that carries its own `stance`,
+the harness reads the true pelvis pose, computes its stance (distance back to the
+table's near edge at world x = 0.20, y, yaw) and steps the robot with `/skill/step` into
+the sequence's stance band: `edge_min`..`edge_max`, `y` +- `y_tol` (0.08 m), `yaw` +-
+`yaw_tol` (0.10 rad). Here the test side plays a caller with perfect knowledge of the
+robot's pose: the stance phase and the restance measure the edge distance, y and yaw from
+ground truth, as test scaffolding standing in for a caller's own measurement; the skills
+never see it, and `/skill/step` itself only sees its odometry and map.
+
+A stance inside all three tolerances gets no step. Otherwise the fewest corrections, in
+the cheapest order for the legs' margin: one yaw squaring (backing straight off to 0.40 m
+first when nearer than 0.30 m: a turn there swings the table's corner into the pelvis);
+one move forward or back to the aim point (a move shorter than the step skill makes,
+its `step_lin_tol` 4 cm plus 1 cm, aims at the band's far side instead); then a side-step
+only while the lateral error is beyond tolerance, at most two, none after one that
+STALLED or was UNSTEADY. Once per bringup, and again when a forward step says the map has
+not seen the edge, it first steps back 0.4 m so the navigation map sees the table's edge.
+At most six goals; REACHED, BLOCKED, STALLED and OVERSHOT alike, the result judged by
+ground truth. A stance not reached fails the run as `stance` before any grasp, unless it
+is marginal (still run, flagged). A `step` in a sequence counts as done when it ends
+within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
 reported (both are recorded). The record also holds, at the first stance, each camera's
-view of the blocks (`camera_views`: blocks fully in the image, each centre pixel).
-Before every grasp and place (not before locates) the harness checks the stance again and,
-when it has drifted out of the band or yawed more than 0.08 rad (the stance degrades
-across skill calls, yaw most), restores it with at most three `/skill/step` goals, then goes
-on whatever the result. Each is a `restance` in the run record (before and after, steps);
-a held block lost during one is `lost_in_carry`.
+view of the blocks (`camera_views`: blocks fully in the image, each centre pixel), and per
+run the corrections it took (`corrections`: side-steps, turns, back and edge moves).
+
+Before every grasp and place (not before locates) the harness checks the stance again
+(yaw tolerance 0.10 rad) and restores it in the same order with at most three goals, then
+goes on whatever the result. Each is a `restance` in the run record (before and after,
+steps); a held block lost during one is `lost_in_carry`. A skill that ends "the stance is
+marginal" (its 'step to re-place the feet' is not chained) ends the run as
+`stance_marginal`.
 Sequences carry a `group`: the default run set is the five no-step sequences; `handover`
 moves a block from the left column to the right through the middle with a side-step.
 
@@ -172,6 +179,7 @@ truth trajectories first and the skill's result message second:
 
 | Class | Meaning |
 |---|---|
+| `stance_marginal` | a skill reported the legs' margin too small to go on ("the stance is marginal") |
 | `stance` | the stance was not reached (or a `step` in the sequence fell short of its target); no skill step ran after it |
 | `robot_fell` | the true pelvis dropped below 0.77 m or tilted over 15° (the remaining runs stop) |
 | `halt` | the skill halted on the heartbeat or an estop |

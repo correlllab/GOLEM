@@ -90,10 +90,10 @@ from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
-                    SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints,
-                    step_phrase)
+                    SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints)
 from .grasp_markers import approach_target_tf
 from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
+from ..step_search import search_step
 from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_SETTLE_SEC,
                         posture_pose)
@@ -139,9 +139,6 @@ CARRY_ORDERS = ('turn while moving', 'turn at the end', 'turn first')
 # at 0.01-0.03 rad the carries released (ph, comb back_row first places). Unmeasured
 # beyond those runs.
 RELEASE_MARGIN_FLOOR_RAD = 0.005
-# m: the step toward the target asked for when every candidate was refused at a
-# joint limit and none by an IK shortfall (the harness's smallest step that moves)
-AT_LIMIT_STEP_M = 0.06
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -1061,8 +1058,6 @@ class PlaceSkill:
             else:
                 contact_in_grasp = T_off[:3, 3]
         tried = 0
-        # m: the smallest IK shortfall of the refused candidates, for the step hint
-        short = None
         # the count of candidates depends on which inputs are known, not on their values
         bottom = outcome.bottom_in_hand if outcome is not None else None
         if height <= 0.0 and bottom is None:
@@ -1072,8 +1067,13 @@ class PlaceSkill:
         n = len(release_candidates(top_p, height, hand_quat, (0.0, 0.0, 0.0, 1.0),
                                    contact_in_grasp, bottom))
 
-        def poses(i):
-            """Return candidate i's (kind, pose_p, label, pose_w, pre_p, pre_w), or an error."""
+        def poses(i, shift=(0.0, 0.0)):
+            """
+            Return candidate i's (kind, pose_p, label, pose_w, pre_p, pre_w), or an error.
+
+            `shift`: m (dx, dy) of a base step the pelvis is assumed to have made
+            (step_search): the target is seen that much nearer.
+            """
             # the world-anchored place point and grasp where the pelvis is now
             top_now = top_p
             if top_w is not None:
@@ -1081,6 +1081,7 @@ class PlaceSkill:
                 if p is None:
                     return f'{self.world_frame} -> pelvis TF lost before the place'
                 top_now = np.array([p.position.x, p.position.y, p.position.z])
+            top_now = np.asarray(top_now, dtype=float) - [shift[0], shift[1], 0.0]
             grasp_quat = None
             if contact_in_grasp is not None:
                 g = self._transform_pose(outcome.pose, outcome.frame, 'pelvis')
@@ -1094,15 +1095,15 @@ class PlaceSkill:
             pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
             return kind, pose_p, label, pose_w, pre_p, pre_w
 
-        def assess(i):
+        def assess(i, shift=(0.0, 0.0), orders=CARRY_ORDERS, log=True):
             """Return (ReachResult or None, carry order) of candidate i's best carry."""
-            got = poses(i)
+            got = poses(i, shift)
             if isinstance(got, str):
                 return SimpleNamespace(why=got, residual=None, margin=None), CARRY_ORDERS[0]
             kind, pose_p, label, _, pre_p, _ = got
             cur = self._frame_pose_in_pelvis(frames[kind])
             best = None
-            for order in CARRY_ORDERS if cur is not None else CARRY_ORDERS[:1]:
+            for order in orders if cur is not None else orders[:1]:
                 # as the pelvis sees them once the reach has leaned it (the grasp's
                 # allowance, RobotProfile.reach_lean): the carry chases the
                 # world-anchored poses while the robot leans back and turns toward the arm
@@ -1123,6 +1124,8 @@ class PlaceSkill:
                     best = (r, order)
                 if r.why is None and (r.margin or 0.0) >= MARGIN_ENOUGH_RAD:
                     break
+            if not log:
+                return best
             if best[0].why is not None:
                 self.get_logger().info(f'place: skipping {label}: {best[0].why}')
             else:
@@ -1153,13 +1156,7 @@ class PlaceSkill:
                 f'place: refusing candidate {i}: the IK reaches it only with '
                 f'{results[i].joint} {results[i].margin:.3f} rad from its limit')
         ranked = [i for i in ranked if i not in at_limit]
-        for r in results.values():
-            if r.why is not None and r.residual is not None:
-                short = r.residual[0] if short is None else min(short, r.residual[0])
         skipped = sum(1 for r in results.values() if r.why is not None) + len(at_limit)
-        if short is None and at_limit and not ranked:
-            # reached only at a joint limit: no IK shortfall to size the step from
-            short = AT_LIMIT_STEP_M - 0.01
         for i in ranked:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, None, 'canceled or timed out during the place'
@@ -1194,12 +1191,44 @@ class PlaceSkill:
             return None, None, f'arm halted during the place: {halt}'
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return None, None, 'canceled or timed out during the place'
-        step = ''
-        if short is not None:
-            # the closest candidate's shortfall, rounded up, plus a centimetre, toward
-            # the target (the grasp's step: grasp.step_phrase)
-            length = (math.ceil(short * 100) + 1) / 100.0
-            step = f'; step about {length * 100:.0f} cm toward it ({step_phrase(top_p, length)})'
+        # the base step that would make one reachable (step_search), from the two
+        # candidates nearest to passing: those reached at a joint limit by margin, then
+        # the IK's refusals by shortfall, each with its best carry order
+        near = sorted(results, key=lambda i: (
+            results[i].why is not None,
+            -(results[i].margin or 0.0) if results[i].why is None else
+            (results[i].residual[0] if results[i].residual is not None else 1.0)))[:2]
+
+        def step_assess(D):
+            """Return (passed, margin, why) of the nearest candidates with the pelvis at D."""
+            best = (False, None, 'not reachable')
+            for i in near:
+                got = assess(i, (D[0, 3], D[1, 3]), (orders.get(i, CARRY_ORDERS[0]),), False)
+                r = got[0] if got is not None else None
+                if r is None:
+                    continue
+                if r.why is None and (r.margin or 0.0) >= RELEASE_MARGIN_FLOOR_RAD:
+                    return True, r.margin, None
+                why = (r.why if r.why is not None else
+                       f'{r.joint} {r.margin or 0.0:.3f} rad from its limit')
+                if best[1] is None and r.why is None:
+                    best = (False, r.margin, why)
+                elif best[2] == 'not reachable':
+                    best = (False, best[1], why)
+            return best
+
+        verdict = search_step(step_assess, RELEASE_MARGIN_FLOOR_RAD) if near else None
+        if verdict is not None and verdict.phrase:
+            step = f'; {verdict.phrase}'
+        else:
+            step = ('; no step toward it is known to help: the IK stops short on the '
+                    "carry's way there or only reaches at a joint limit, not at the release"
+                    + (f' (from every step tried: {verdict.reason})'
+                       if verdict is not None and verdict.reason else ''))
+        if verdict is not None:
+            self.get_logger().info(
+                f'place: step search: {verdict.phrase or "no step"} after '
+                f'{verdict.assessed} assessment(s)')
         return None, None, (
             f'no release pose above {place!r} is reachable for the {arm} hand, which still '
             f'holds the object ({skipped} the IK does not reach or reaches only at a joint '

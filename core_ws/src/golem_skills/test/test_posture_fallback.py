@@ -30,7 +30,7 @@ class FakeSkills:
         self.robot = robot_profile('h12')
         self.now = 0.0
         self.hand = {'left': pose_at((0.30, 0.20, -0.12)), 'right': pose_at((0.35, -0.20, -0.15))}
-        for name in ('goto_posture', '_posture_move', '_posture_fallback'):
+        for name in ('goto_posture', '_posture_move', '_posture_fallback', '_raised_route'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
 
     def robot_now(self):

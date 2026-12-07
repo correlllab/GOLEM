@@ -249,8 +249,8 @@ def test_the_sweep_goes_from_near_to_far_and_stops_at_the_first_sighting():
     node.scene = _table(-0.13)
     node.hand_look('red block', ['left'], RUN, GH)
     names = [m[0] for m in node.moves]
-    assert names[0] == 'look sweep 1/6' and len(names) == 6
-    xs = [m[1]['left'][0] for m in node.moves[3:]]
+    assert names[0] == 'look sweep 1/7' and len(names) == 7
+    xs = [m[1]['left'][0] for m in node.moves[4:]]
     assert xs == sorted(xs)
 
 
@@ -260,8 +260,8 @@ def test_no_camera_seeing_it_says_where_the_hands_looked():
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None and 'no box' in why and 'assumed' in why
     # no memory and no scene: every assumed support's steps, within the sweep's time
-    # one arm: the three near steps and the design's three per support height
-    steps = 3 + 3
+    # one arm: the four near steps and the design's three per support height
+    steps = 4 + 3
     assert len(node.moves) == min(steps * len(H12.look_support_z),
                                   int(LOOK_SWEEP_MAX_SEC // 6) + 1)
     assert f'sweep step {steps}/{steps}' in why
@@ -282,7 +282,7 @@ def test_the_sweep_takes_the_support_from_the_memory_then_the_scene():
     (z, source), = node.support_heights()
     assert z == pytest.approx(-0.132, abs=0.005) and 'scene' in source
     node.hand_look('red block', ['left'], RUN, GH)
-    assert len(node.moves) == 3 + 3  # one arm: the three near steps, the design's three
+    assert len(node.moves) == 4 + 3  # one arm: the four near steps, the design's three
 
 
 def _table(z, n=4000):

@@ -228,7 +228,12 @@ def test_the_near_steps_go_first_and_cross_the_midline_only_for_one_arm():
 
 @pytest.mark.parametrize('arms', [('left', 'right'), ('left',), ('right',)])
 def test_the_near_steps_frame_the_near_row_from_close_stances(arms):
-    """From 0.21-0.28 m, the near steps frame every near-row cube its looking arm may find."""
+    """
+    From 0.21-0.28 m, the near steps frame every near-row cube its looking arm may find.
+
+    Both arms: each its own column and the middle; one arm (the other holds): every
+    column, the far one across the body.
+    """
     from golem_skills.look_aim import sweep_steps
     cams = {a: CAMS[a] for a in arms}
     steps = sweep_steps(H12.look_sweep_designs, -0.132, HALF, cams, H12.look_near_steps)
@@ -239,7 +244,7 @@ def test_the_near_steps_frame_the_near_row_from_close_stances(arms):
         for (row, col), c in blocks(0.85, edge, dy, yaw).items():
             if row != 0.07:
                 continue
-            seers = [a for a in side_arms(col) if a in arms]
+            seers = list(arms) if len(arms) == 1 else [a for a in side_arms(col) if a in arms]
             if not seers:
                 continue
             if not any(cube_box(c, HALF, step[a], T_PINCH_CAM, K, SIZE, MIN_DEPTH)[1]

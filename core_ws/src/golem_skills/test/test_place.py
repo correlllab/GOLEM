@@ -20,7 +20,7 @@ from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_MIN_CLIMB_M, RETREAT_MARGINAL_STEP_M,
-                                       RETREAT_UNKNOWN_CLIMB_M,
+                                       RELEASE_OPEN_WAIT_SEC, RETREAT_UNKNOWN_CLIMB_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
                                        box_at_edge, holding_arm, reach_hint,
@@ -297,6 +297,10 @@ class _RetreatNode(_ArmNode):
     def _log_balance(self, when):
         """Read the stance as the skill does."""
         return PlaceSkill._log_balance(self, when)
+
+    def _gripper_released(self, arm, since, held_mm):
+        """Wait for the open as the skill does."""
+        return PlaceSkill._gripper_released(self, arm, since, held_mm)
 
     def gripper_aperture_since(self, arm, since, wait_sec):
         """Return the next scripted aperture (a list is read in turn), advancing robot time."""
@@ -689,6 +693,93 @@ def test_a_gripper_that_never_reads_open_keeps_the_hand_still():
     node = _RetreatNode(width=[49.4])
     assert 'did not read open' in _retreat(node)
     assert node.moves == []
+
+
+class _StateStreamNode(_RetreatNode):
+    """Stand in for the Magpie's state topic: 10 Hz states, each read at its arrival."""
+
+    def __init__(self, aperture, stale=None, **kwargs):
+        """
+        Publish `aperture(t)` (mm at robot time t, s) every 0.1 s from t 0.05.
+
+        `stale`: the aperture of one state sampled before the open command (t 1.0)
+        that arrives late, at t 1.01, just after the command.
+        """
+        super().__init__(**kwargs)
+        self.t = 1.0
+        self.states = [(0.05 + 0.1 * k, aperture(0.05 + 0.1 * k)) for k in range(100)]
+        if stale is not None:
+            self.states.append((1.01, stale))
+            self.states.sort()
+
+    def gripper_aperture_since(self, arm, since, wait_sec):
+        """Return the first state arriving after `since` within `wait_sec`, as SkillsBase does."""
+        for t, mm in self.states:
+            if t > since:
+                if t > self.t + wait_sec:
+                    break
+                self.t = max(self.t, t)
+                return mm
+        self.t += wait_sec
+        return None
+
+    def _straight_line_move(self, frame, target_p, *args, **kwargs):
+        """Record when the hand first moves (robot time), then move as the stand-in does."""
+        self.moved_at = getattr(self, 'moved_at', self.t)
+        return super()._straight_line_move(frame, target_p, *args, **kwargs)
+
+
+def _release(node, held_mm=49.7):
+    """Run _retreat on `node` after an open commanded at robot time 1.0; return its reason."""
+    return PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False), 'right',
+                               'right_graspgenx_frame', 1.0, held_mm=held_mm)
+
+
+def test_a_state_that_still_reads_the_object_after_the_open_returns_keeps_the_hand_still():
+    """The open call succeeded, but every later state reads the block's width: no move."""
+    node = _StateStreamNode(lambda t: 49.7)
+    err = _release(node)
+    assert 'did not read open (49.7 mm)' in err and 'release pose' in err
+    assert node.moves == []
+
+
+def test_a_state_stamped_before_the_open_is_not_a_reading():
+    """An open state sampled before the command, then the object's width: no move."""
+    node = _StateStreamNode(lambda t: 49.7, stale=106.0)
+    assert 'did not read open' in _release(node)
+    assert node.moves == []
+
+
+def test_one_open_reading_is_not_enough():
+    """A single open state followed by a closing one is not a release."""
+    node = _StateStreamNode(lambda t: 106.0 if 1.2 < t < 1.3 else 49.7)
+    assert 'did not read open' in _release(node)
+    assert node.moves == []
+
+
+def test_an_aperture_that_opens_after_0_6_s_climbs_only_once_it_reads_open():
+    """The fingers open 0.6 s after the command: the hand waits, then climbs."""
+    node = _StateStreamNode(lambda t: 106.0 if t >= 1.6 else 49.7)
+    assert _release(node) is None
+    assert node.moves[0][0] == 'line'
+    assert node.moved_at >= 1.7
+
+
+def test_an_aperture_past_90_mm_but_not_past_the_object_by_the_margin_is_not_open():
+    """A 95 mm object needs 115 mm; 100 mm is still on it."""
+    node = _StateStreamNode(lambda t: 100.0)
+    assert 'did not read open' in _release(node, held_mm=95.0)
+    assert node.moves == []
+
+
+def test_a_gripper_that_never_opens_keeps_the_hand_at_the_release_pose():
+    """No state reads open within RELEASE_OPEN_WAIT_SEC: no move, the reason given."""
+    node = _StateStreamNode(lambda t: 49.7)
+    node.states = []
+    err = _release(node)
+    assert 'did not read open (no state)' in err
+    assert node.moves == [] and node.t >= 1.0 + RELEASE_OPEN_WAIT_SEC
 
 
 @pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.093), (60.0, 0.090), (0.0, 0.080)])

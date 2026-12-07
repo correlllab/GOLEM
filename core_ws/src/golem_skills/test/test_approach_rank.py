@@ -235,10 +235,12 @@ def test_no_reachable_approach_aborts_naming_the_closest():
     """With every approach missed, the error starts 'no reachable grasp' and names the closest."""
     node = _Node({(50, -45): ReachResult('the IK stops 3 mm short', residual=(0.003, 0.0)),
                   (70, 30): SCENE})
-    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None,
+                                            toward=(0.38, -0.20, -0.21))
     assert err.startswith('no reachable grasp for')
     assert 'checked 28 approaches' in err and '1 of them hitting the scene' in err
     assert 'top_down-50deg-yaw-45: the IK stops 3 mm short' in err
+    assert 'step about 2 cm toward it (step dx=+0.02 dy=-0.01)' in err
 
 
 def test_the_lean_moves_a_far_middle_target_out_and_toward_the_reaching_arm_s_other_side():
@@ -313,3 +315,75 @@ def test_a_cloud_seen_before_the_pelvis_moved_follows_it():
     assert np.hypot(*p[:2]) == pytest.approx(0.34, abs=1e-6)
     assert p[1] > 0.03 and p[2] == pytest.approx(-0.1)
     assert moved_points(None, D) is None
+
+
+def test_the_step_phrase_points_from_the_pelvis_to_the_target():
+    """The phrase the harness parses: signed metres, two decimals, toward the target."""
+    import re
+    from golem_skills.skills.grasp import step_phrase
+    assert step_phrase((0.50, 0.0, -0.1), 0.03) == 'step dx=+0.03 dy=+0.00'
+    m = re.search(r'step dx=([-+0-9.]+) dy=([-+0-9.]+)', step_phrase((0.3, -0.4), 0.05))
+    assert (float(m.group(1)), float(m.group(2))) == (0.03, -0.04)
+
+
+class _AxisNode:
+    """Stand in for the executor's axis move: the arm stops at step `stop`, `short` m short."""
+
+    _move_in_along_axis = GraspSkill._move_in_along_axis
+    _depth_short = GraspSkill._depth_short
+
+    def __init__(self, stop, short):
+        """Keep where the arm stops and how far short of the contact it ends."""
+        self.stop, self.short, self.k = stop, short, 0
+        self.robot = SimpleNamespace(grasp_frames={'right': 'right_graspgenx_frame'})
+        self.log = _Log()
+        self._axis_shortfall = None
+
+    def get_logger(self):
+        """Return the collecting logger."""
+        return self.log
+
+    def get_parameter(self, name):
+        """Return the contact offset parameter."""
+        return SimpleNamespace(value=CONTACT_OFFSET)
+
+    def _publish_target_tf(self, *_):
+        """Publish nothing."""
+
+    def move_frame_to(self, *a, **k):
+        """Reach every step before `stop`."""
+        self.k += 1
+        return self.k < self.stop
+
+    def arm_halt_reason(self):
+        """Report no halt."""
+        return None
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand `short` m back from the contact along the axis."""
+        return approach_pose(self.contact, -self.short)
+
+
+def _axis(stop, short):
+    """Run the strict axis move on a 60 deg grasp; return (contact, why, node)."""
+    g = top_down_pose((0.45, -0.2, -0.09), 60.0, 0.0)
+    targets = SimpleNamespace(grasps_p=[g], approaches_p=[approach_pose(g, -0.10)],
+                              have_world=False, grasps_w=[None], approaches_w=[None])
+    node = _AxisNode(stop, short)
+    node.contact = approach_pose(g, -CONTACT_OFFSET)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    contact, why = node._move_in_along_axis(gh, 'right', targets, 0, strict_depth=True)
+    return contact, why, node
+
+
+def test_a_stop_far_short_of_the_contact_misses_the_candidate():
+    """Stopped 4 cm short, the grasp does not close there; the shortfall is kept."""
+    contact, why, node = _axis(2, 0.04)
+    assert contact is None and '4.0cm short of the contact' in why
+    assert node._axis_shortfall == pytest.approx(0.04)
+
+
+def test_a_stop_within_the_depth_tolerance_closes():
+    """Stopped 1 cm short of the contact, the grasp closes there."""
+    contact, why, _ = _axis(3, 0.01)
+    assert contact is not None and why is None

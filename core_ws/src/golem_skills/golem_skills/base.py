@@ -717,6 +717,11 @@ class SkillsBase(Node):
         self.declare_parameter('contact_offset', CONTACT_OFFSET, ParameterDescriptor(
             description=('metres the open-loop contact move stops short of the '
                          'grasp pose along its approach axis (0 = full pose)')))
+        self.declare_parameter('held_look', False, ParameterDescriptor(
+            description=('true: after the lift the grasp moves the arms to prep and measures '
+                         'the held object in the head camera, logging its bottom in the hand '
+                         'beside the one from the close (GraspOutcome.bottom_in_hand_look); '
+                         'it costs a planned move and one detection')))
         self.declare_parameter('servo_box_only', False, ParameterDescriptor(
             description=('true: the visual servo lifts the central quarter of the '
                          'box instead of a SAM mask of it, for a box source without '

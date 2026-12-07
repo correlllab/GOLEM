@@ -25,6 +25,7 @@ services, the action accepts and the cancels: host and link latency, not robot t
 """
 
 import copy
+import math
 import threading
 import time
 
@@ -282,6 +283,17 @@ def raised_route(start, target, clearance=POSTURE_RETRY_CLIMB_M):
     over = Pose(position=Point(x=target.position.x, y=target.position.y, z=z),
                 orientation=target.orientation)
     return [up, over, target]
+
+
+def pose_within(pose, target, lin_tol, ang_tol):
+    """Return whether Pose `pose` is within `lin_tol` m and `ang_tol` rad of Pose `target`."""
+    d = math.dist((pose.position.x, pose.position.y, pose.position.z),
+                  (target.position.x, target.position.y, target.position.z))
+    a = quat_geodesic(
+        (pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w),
+        (target.orientation.x, target.orientation.y, target.orientation.z,
+         target.orientation.w))
+    return d <= lin_tol and a <= ang_tol
 
 
 # m, rad: a posture counts as reached when its move ends within these, also when
@@ -1559,22 +1571,30 @@ class SkillsBase(Node):
         """
         Reach `targets` after a planning failure: climb, re-plan once, then a raised route.
 
+        Only the hands not yet within POSTURE_LIN_TOL / POSTURE_ANG_TOL of their
+        posture climb and take the route; the others hold their posture. A route
+        waypoint the hand stops short of (outside reach, not halted) is passed
+        over: only the last leg decides. Returns reached; stops at a halt or the
+        deadline.
+
         SAFETY: every move here starts with the hands going up, so a posture that
         cannot be planned leaves no hand lower over the table than it found it.
-        Returns reached; stops at the first move that is halted or runs out of time.
         """
         starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
                   for arm in targets}
         if any(p is None for p in starts.values()):
             return False
+        away = [arm for arm in targets if not pose_within(
+            starts[arm], targets[arm], POSTURE_LIN_TOL, POSTURE_ANG_TOL)]
+        if not away:
+            return True
         self.get_logger().warn(
-            f'posture {name!r}: no plan from here; climbing '
+            f'posture {name!r}: no plan from here; climbing {", ".join(away)} '
             f'{POSTURE_RETRY_CLIMB_M * 100:.0f}cm and planning once more')
         climb = {}
-        for arm, p in starts.items():
-            up = copy.deepcopy(p)
-            up.position.z += POSTURE_RETRY_CLIMB_M
-            climb[arm] = up
+        for arm in away:
+            climb[arm] = copy.deepcopy(starts[arm])
+            climb[arm].position.z += POSTURE_RETRY_CLIMB_M
         left = deadline - self.robot_now()
         if left <= 0.0 or not self._send_grasp_move(
                 climb, left, outer_gh, False, tag=f'posture {name!r} climb',
@@ -1590,22 +1610,26 @@ class SkillsBase(Node):
             return False
         self.get_logger().warn(
             f'posture {name!r}: still no plan; taking the raised straight route')
-        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
-                  for arm in targets}
+        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm]) for arm in away}
         if any(p is None for p in starts.values()):
             return False
-        routes = {arm: raised_route(starts[arm], targets[arm]) for arm in targets}
+        routes = {arm: raised_route(starts[arm], targets[arm]) for arm in away}
         for k in range(3):
             left = deadline - self.robot_now()
-            leg = {arm: routes[arm][k] for arm in targets}
-            last = k == 2
-            if left <= 0.0 or not self._send_grasp_move(
-                    leg, left, outer_gh, False, tag=f'posture {name!r} route {k + 1}/3',
-                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                    lin_tol=POSTURE_LIN_TOL if last else SPLIT_LIN_TOL,
-                    ang_tol=POSTURE_ANG_TOL if last else SPLIT_ANG_TOL):
+            if left <= 0.0:
                 return False
-        return True
+            leg = {arm: routes[arm][k] for arm in away}
+            last = k == 2
+            ok = self._send_grasp_move(
+                leg, left, outer_gh, False, tag=f'posture {name!r} route {k + 1}/3',
+                stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                lin_tol=POSTURE_LIN_TOL if last else SPLIT_LIN_TOL,
+                ang_tol=POSTURE_ANG_TOL if last else SPLIT_ANG_TOL)
+            if last or (not ok and (self.arm_halt_reason() is not None
+                                    or (outer_gh is not None
+                                        and outer_gh.is_cancel_requested))):
+                return ok
+        return False
 
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, outer_gh=None,
                              duration_sec=10.0, *, max_iter, lin_tol, ang_tol,

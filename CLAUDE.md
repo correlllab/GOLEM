@@ -774,7 +774,10 @@ toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orienta
 until the margin is back at 0.15 rad. Nothing latches: the move fails, and a skill goal
 that then fails ends its message with the guard's reason, "the stance is marginal (<joint>
 <margin> rad from its limit; ...): step to re-place the feet (step dx=-0.06 dy=+0.00)",
-the step its caller can chain before retrying. `leg_balance()`
+the step its caller can chain before retrying. While the guard warns, a posture move
+(`goto_posture`, e.g. to `prep`) is not planned: a hand already at its posture stays, the
+others go straight in short unplanned goals when each ends no farther from its shoulder,
+and a posture that would take a hand outward is refused with that reason. `leg_balance()`
 returns the least margin, its joint and whether the stance is marginal (under 0.16 rad),
 for a skill deciding whether to make a move that leans.
 

@@ -790,3 +790,44 @@ def test_a_side_step_on_a_marginal_stance_is_still_stopped():
     result, _ = _run(node, dy=0.10)
     assert result.outcome == R.UNSTEADY
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def test_a_long_move_drives_short_of_its_target_then_pulses():
+    """A 0.4 m step stops its drive short by the walk-on margin, then pulses; never past."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    node.table_x = 2.0
+    furthest = [0.0]
+    node.hooks.append(lambda n: furthest.__setitem__(0, max(furthest[0], n.pose[0])))
+    result, gh = _run(node, dx=0.40)
+    assert result.outcome == R.REACHED, result.message
+    assert furthest[0] <= 0.40 + CFG.lin_tol
+    pulses = [c for c in node.sent if c == (CFG.min_cmd[0], 0.0, 0.0)]
+    assert pulses
+
+
+def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals():
+    """Residuals that grew but end at rest inside tolerance end REACHED, not STALLED."""
+    node = StubNode()
+    # sizes 0.026, 0.056, 0.063 m grow, but the last is inside 0.04 m and 0.08 rad
+    residuals = iter([(0.0, 0.0, 0.085), (0.0, 0.03, 0.085), (0.0, 0.039, 0.079)])
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = lambda run, cfg: next(residuals)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_stance_steady_only_now_and_then_is_still_marginal():
+    """Legs that read 0.17 and 0.15 rad in turn are marginal: a 0.12 m step back recovers."""
+    node = StubNode()
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    calls = [0]
+
+    def legs():
+        """Alternate a steady and a marginal reading until the base walked back."""
+        calls[0] += 1
+        m = 0.21 if node.pose[0] <= -0.10 else (0.17 if calls[0] % 2 else 0.15)
+        return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), 0.0
+    node._step_legs = legs
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REACHED and 'recovered' in result.message, result.message

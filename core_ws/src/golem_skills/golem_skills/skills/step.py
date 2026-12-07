@@ -84,6 +84,8 @@ STEP_RATE_HZ = 20.0
 OWN_CMD_MEMORY = 40
 # zero Twists published on every exit, so one lost message cannot leave motion
 EXIT_ZEROS = 3
+# s of robot time the legs are watched before a straight step back is judged a recovery
+MARGINAL_LOOK_SEC = 1.0
 # s of robot time the safety back-off may last, and m past the stop distance it ends at
 BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
@@ -165,8 +167,10 @@ STEP_PARAMS = {
         0.015, 'm added to the head camera\'s support edge (beyond its blind range it read '
                'a table edge 0.01-0.02 m nearer than the truth in the sim)'),
     'step_approach_far': (
-        0.30, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
-              'this distance from it, then creeps on in pulses (guess)'),
+        0.35, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
+              'this distance from it, then creeps on in pulses: the clearance (0.17 m) plus '
+              'the most the legs walked on after a stop (0.15 m), so the first stage cannot '
+              'carry the base inside the clearance'),
     'step_creep_band': (0.04, 'm past the asked distance from the obstacle at which the creep '
                               'stops'),
     'step_creep_pulse': (0.3, 's of robot time of each creep pulse at the slowest forward '
@@ -187,6 +191,10 @@ STEP_PARAMS = {
     'step_pulse_below_yaw': (0.0, 'rad: a pure turn smaller than this walks in pulses; 0 '
                                   'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
                                   'ran out of time with 0.03 rad turned, or turned back)'),
+    'step_walkon_margin': (0.15, 'm short of its target a translation longer than '
+                                 'step_pulse_below stops its continuous drive, then walks the '
+                                 'rest in pulses: the legs walked on 0.06-0.15 m after a stop '
+                                 'in the sim'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
                                'stance\'s recovery walk (_step_recover)'),
@@ -295,6 +303,7 @@ class StepConfig:
     ramp_down_sec: float
     pulse_below: float
     pulse_below_yaw: float
+    walkon_margin: float
     pulse_sec: float
     recover_min: float
     recover_floor: float
@@ -1048,7 +1057,7 @@ class StepSkill:
         self._step_rest(run, cfg)
 
     def _step_rest(self, run, cfg):
-        """Publish zeros until odometry shows the base still for step_still_sec."""
+        """Publish zeros until odometry shows the base still for step_still_sec, or a while."""
         start = self.robot_now()
         samples = []
         while True:
@@ -1061,7 +1070,11 @@ class StepSkill:
             if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
                 return
             if now - start > STILL_MAX_WAIT_SEC:
-                raise _StepEnd(R.STALLED, 'the base did not come to rest between pulses')
+                # a marginal or swaying stance never meets the still test: the pulses go on
+                # from the averaged pose rather than end the goal
+                self.get_logger().warn('step: the base did not come to rest between pulses '
+                                       f'within {STILL_MAX_WAIT_SEC:.0f} s; going on')
+                return
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
     def _step_creep(self, run, cfg, approach):
@@ -1134,6 +1147,24 @@ class StepSkill:
         steady = self._step_hold_steady(run, cfg)
         raise _StepEnd(R.UNSTEADY, 'legs unsteady: ' + why.split(';')[0] + '; zero velocity, '
                        + ('legs steady again' if steady else 'legs still unsteady'))
+
+    def _step_marginal(self, run, cfg):
+        """
+        Return whether the stance is marginal: the legs not steady over MARGINAL_LOOK_SEC.
+
+        The margin sways with the stance, so one reading can look steady on a marginal one
+        (in the sim 0.155 rad as a 3 s minimum read steady at the goal's start). False with
+        the balance guard off.
+        """
+        if not getattr(self, '_leg_limits', None):
+            return False
+        end = self.robot_now() + MARGINAL_LOOK_SEC
+        steady = True
+        while self.robot_now() < end:
+            self._step_check(run, cfg, nav=True)
+            steady = steady and legs_steady(*self._step_legs())
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+        return not steady
 
     def _step_recover(self, run, cfg, dx):
         """
@@ -1461,11 +1492,25 @@ class StepSkill:
                                              f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
-            if recovery_goal(dx, dy, dyaw, cfg) and not legs_steady(*self._step_legs()) \
-                    and getattr(self, '_leg_limits', None):
+            if recovery_goal(dx, dy, dyaw, cfg) and self._step_marginal(run, cfg):
                 return self._step_recover(run, cfg, dx)
             pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
-            if pulsed:
+            lin = math.hypot(dx, dy)
+            if (approach is None and not pulsed and cfg.pulse_below > 0.0
+                    and lin > abs(dyaw) * YAW_LEVER_M):
+                # SAFETY: the continuous drive stops step_walkon_margin short of the target
+                # along the move, more than the legs were measured to walk on after a stop
+                # (0.06-0.15 m), so it cannot carry the base past the target or the
+                # clearance in front of it; the rest is walked in pulses measured at rest
+                short = min(lin, cfg.walkon_margin)
+                target = self._step_target
+                self._step_target = compose(self._step_start, dx * (1.0 - short / lin),
+                                            dy * (1.0 - short / lin), dyaw)
+                self._step_drive(run, cfg, phase)
+                self._step_target = target
+                pulsed = True
+                self._step_pulses(run, cfg, dx, dy, dyaw)
+            elif pulsed:
                 self._step_pulses(run, cfg, dx, dy, dyaw)
             # the residual's size after each settle (residual_size)
             sizes = []
@@ -1496,6 +1541,10 @@ class StepSkill:
                     self.get_logger().info(f'step: {past:.3f} m past the target along the '
                                            f'goal; not walking back: residual {_fmt(residual)}')
                 sizes.append(residual_size(residual))
+                # an outcome describes where the base ended: at rest inside tolerance is
+                # REACHED, whatever the path there
+                if within_tolerance(residual, cfg):
+                    break
                 if error_growing(sizes):
                     raise _StepEnd(R.STALLED, 'the base keeps drifting: the residual grew over '
                                               'two corrections (' + ', '.join(

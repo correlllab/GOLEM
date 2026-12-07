@@ -175,6 +175,11 @@ STEP_PARAMS = {
                               'the balance guard tripped, before it ends UNSTEADY'),
     'step_ramp_down_sec': (0.0, 's of robot time over which a pass\'s last command is scaled '
                                 'down to zero instead of dropping to zero at once'),
+    'step_pulse_below': (0.12, 'm: a translation smaller than this walks in pulses '
+                               '(pulse_move); 0 turns pulses off'),
+    'step_pulse_below_yaw': (0.25, 'rad: a pure turn smaller than this walks in pulses; 0 '
+                                   'turns them off'),
+    'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -272,6 +277,9 @@ class StepConfig:
     steady_sec: float
     steady_wait: float
     ramp_down_sec: float
+    pulse_below: float
+    pulse_below_yaw: float
+    pulse_sec: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -484,6 +492,20 @@ def overshoot_retarget(target, live, direction):
     if along >= 0.0:
         return target, 0.0
     return (target[0] - along * direction[0], target[1] - along * direction[1], target[2]), -along
+
+
+def pulse_move(dx, dy, dyaw, cfg):
+    """
+    Return whether a move is small enough to walk in pulses rather than one timed drive.
+
+    A started gait walks on 0.06-0.12 m (0.1 rad) whatever the drive asked, so a request
+    below step_pulse_below (m, translation) or step_pulse_below_yaw (rad, a pure turn) is
+    walked as single pulses measured at rest; 0 turns this off.
+    """
+    lin = math.hypot(dx, dy)
+    if lin > abs(dyaw) * YAW_LEVER_M:
+        return 0.0 < lin < cfg.pulse_below
+    return 0.0 < abs(dyaw) < cfg.pulse_below_yaw
 
 
 def settle_action(residual_ok, corrections_used, max_corrections):
@@ -910,6 +932,54 @@ class StepSkill:
                 raise _StepEnd(R.STALLED, 'the base did not come to rest during the approach')
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
+    def _step_pulses(self, run, cfg, dx, dy, dyaw):
+        """
+        Walk a small move as pulses of the slowest command, each followed by a wait at rest.
+
+        A pulse goes toward the target while what remains along the move is outside
+        tolerance and not past it; at most creep_max pulses. Lateral and yaw residuals are
+        left to the corrections that follow.
+        """
+        turn = math.hypot(dx, dy) <= abs(dyaw) * YAW_LEVER_M
+        for pulse in range(cfg.creep_max):
+            self._step_rest(run, cfg)
+            err = self._step_err(cfg)
+            if turn:
+                left, tol = err[2] * math.copysign(1.0, dyaw), cfg.ang_tol
+                cmd = velocity_command((0.0, 0.0, err[2]), cfg)
+            else:
+                ux, uy = dx / math.hypot(dx, dy), dy / math.hypot(dx, dy)
+                left, tol = err[0] * ux + err[1] * uy, cfg.lin_tol
+                cmd = velocity_command((left * ux, left * uy, 0.0), cfg)
+            self.get_logger().info(f'step: pulse {pulse}: {left:+.3f} left along the move')
+            if left <= tol:
+                return
+            self._step_leg_check(run, cfg)
+            end = self.robot_now() + cfg.pulse_sec
+            while self.robot_now() < end:
+                self._step_check(run, cfg)
+                self._step_guard(run, cfg)
+                self._step_publish(cmd)
+                self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+        self._step_rest(run, cfg)
+
+    def _step_rest(self, run, cfg):
+        """Publish zeros until odometry shows the base still for step_still_sec."""
+        start = self.robot_now()
+        samples = []
+        while True:
+            self._step_check(run, cfg)
+            self._step_guard(run, cfg)
+            self._step_leg_check(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            now = self.robot_now()
+            samples.append((now, *self._step_odom(cfg)))
+            if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
+                return
+            if now - start > STILL_MAX_WAIT_SEC:
+                raise _StepEnd(R.STALLED, 'the base did not come to rest between pulses')
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
     def _step_creep(self, run, cfg, approach):
         """
         Walk forward in pulses until the obstacle ahead is within creep_band of `approach`.
@@ -1253,12 +1323,22 @@ class StepSkill:
                                              f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
-            residual = self._step_err(cfg)
+            pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
+            if pulsed:
+                self._step_pulses(run, cfg, dx, dy, dyaw)
             # the residual's size after each settle (residual_size)
             sizes = []
-            travel = travel_direction(self._step_start, dx, dy, dyaw)
+            # an approach is judged by its distance to the obstacle (_step_creep), not by
+            # its first stage's target
+            travel = (travel_direction(self._step_start, dx, dy, dyaw) if approach is None
+                      else None)
             # m the base stood past the target along the travel when it was accepted
             overshoot = 0.0
+            if pulsed:
+                # SAFETY: as after a settle below, pulses are never undone against the travel
+                self._step_target, overshoot = overshoot_retarget(
+                    self._step_target, self._step_last_pose, travel)
+            residual = self._step_err(cfg)
             while not within_tolerance(residual, cfg):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)

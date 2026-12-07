@@ -853,3 +853,14 @@ def test_an_approach_stops_before_a_pulse_that_could_end_inside_the_clearance():
     result, _ = _run(node, dx=0.10)
     assert result.outcome in (R.REACHED, R.STALLED), result.message
     assert node.table_x - node.pose[0] >= CFG.forward_clearance - 1e-6
+
+
+def test_a_move_that_turns_and_translates_turns_in_place_first():
+    """(-0.15, 0.10, 0.25) sends pure turns before any translation command."""
+    node = StubNode()
+    result, _ = _run(node, dx=-0.15, dy=0.10, dyaw=0.25)
+    assert result.outcome in (R.REACHED, R.OVERSHOT), result.message
+    moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
+    first_translation = next(i for i, c in enumerate(moving) if c[0] or c[1])
+    assert first_translation > 0
+    assert all(c[0] == 0.0 and c[1] == 0.0 for c in moving[:first_translation])

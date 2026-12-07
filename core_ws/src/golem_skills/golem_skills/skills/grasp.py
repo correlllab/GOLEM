@@ -729,9 +729,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         # posture above the workspace for a steep top-down approach, with the
         # other arm at prep. Other methods start from prep.
         if method.staged:
-            if not self.goto_posture(f'staging {arm}', self.robot.staging_postures[arm],
-                                     outer_gh=gh):
-                return fail(f'move to the {arm} staging posture failed')
+            why = self._stage_or_stay(f'staging {arm}', self.robot.staging_postures[arm], gh)
+            if why:
+                return fail(why)
 
         if not run.phase('approach_grasp', 0.4):
             return run.result
@@ -744,10 +744,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         obstacles = (scene_obstacles(scene, obj_cloud)
                      if method.reach_check or method.rank_by_margin else None)
-        choice = ''
         if method.rank_by_margin:
-            cands, choice, err = self._rank_by_margin(obj, arm, cands, obstacles,
-                                                      toward=centroid_p)
+            cands, _, err = self._rank_by_margin(obj, arm, cands, obstacles,
+                                                 toward=centroid_p)
             if err:
                 # seen but out of reach before the arm moved: say which way
                 from .place import reach_hint
@@ -841,7 +840,25 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         return run.succeed(
             f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
-            f'{held}; {lifted}{choice})')
+            f'{held}; {lifted}{self._executed_text(method, cands, contact.idx)})')
+
+    def _executed_text(self, method, cands, idx):
+        """
+        Return the result's note of the approach executed: candidate `idx`'s pitch and yaw.
+
+        For a margin-ranked method always, from the executed candidate's own pose (the
+        ranking's first may have been missed and the next executed), with its margin
+        from the ranking; '' for other methods.
+        """
+        if not method.rank_by_margin:
+            return ''
+        from ..grasp_synthesis.top_down import pitch_yaw
+        pitch, yaw = pitch_yaw(cands.grasps[idx].pose)
+        margin = getattr(self, '_approach_margins', {}).get(cands.labels[idx])
+        text = f'; executed approach pitched {pitch:.0f} deg, yaw {yaw:+.0f} deg'
+        if margin is not None:
+            text += f', {margin[0]:.2f} rad from the {margin[1]} limit'
+        return text
 
     def _held_look(self, run, gh, arm, obj, outcome):
         """
@@ -1157,11 +1174,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             # a hand stopped low near the object first rises clear of it: the planned
             # reset from there failed in the Blocks sim (a far block, 2 cm short)
             self._retreat_after_failure(arm, gh)
-            if not self.goto_posture(*reset, outer_gh=gh):
-                halt = self.arm_halt_reason()
-                return None, (f'arm halted during the reset to {reset[0]!r}: {halt}'
-                              if halt is not None else
-                              f'reset to {reset[0]!r} after grasp {i} failed')
+            why = self._stage_or_stay(reset[0], reset[1], gh)
+            if why:
+                return None, why
         checked = f', {skipped} failed the reach check' if check_reach else ''
         return None, (f'no reachable grasp for {obj!r} '
                       f'(tried {tried}{checked}, of {cands.total})')
@@ -1228,17 +1243,31 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         groups = cands.rank_groups or [0] * len(cands.grasps)
         misalign = cands.misalign_deg or [None] * len(cands.grasps)
         order, results = [], {}
+        prefer = float(self.get_parameter('grasp_prefer_pitch_deg').value)
+
+        def at_pref(i):
+            """Return whether candidate i approaches at the preferred pitch."""
+            return prefer > 0.0 and abs(pitch_yaw(cands.grasps[i].pose)[0] - prefer) < 0.5
         for g in sorted(set(groups)):
             idx = [i for i in range(len(cands.grasps)) if groups[i] == g]
             fixed = any(misalign[i] for i in idx)
+            if prefer > 0.0 and not fixed:
+                # the preferred pitch is checked first, so the walk's early stop meets it
+                idx = sorted(idx, key=lambda i: not at_pref(i))
 
             def rank(k, r, idx=idx):
                 """Rank by alignment above MARGIN_FLOOR_RAD, then by margin."""
                 m = misalign[idx[k]] or 0.0
                 return (0, m, -r.margin) if r.margin >= MARGIN_FLOOR_RAD else (1, 0.0, -r.margin)
+
+            def rank_pref(k, r, idx=idx):
+                """Rank the preferred pitch first when it has MARGIN_ENOUGH_RAD, then margin."""
+                return (0 if at_pref(idx[k]) and r.margin >= MARGIN_ENOUGH_RAD else 1,
+                        -r.margin)
             got, res = pick_by_margin(lambda k, idx=idx: assess(idx[k]), len(idx),
                                       MARGIN_FLOOR_RAD if fixed else MARGIN_ENOUGH_RAD,
-                                      rank if fixed else None, want=cands.attempts or 1)
+                                      rank if fixed else (rank_pref if prefer > 0.0 else None),
+                                      want=cands.attempts or 1)
             results.update({idx[k]: r for k, r in res.items()})
             if got is None:
                 order = None
@@ -1276,6 +1305,16 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         first = order[0]
         pitch, yaw = pitch_yaw(cands.grasps[first].pose)
         r = results[first]
+        self._approach_margins = {cands.labels[i]: (results[i].margin, results[i].joint)
+                                  for i in order}
+        if prefer > 0.0:
+            others = [i for i in order if not at_pref(i)]
+            best_other = (f'best other {pitch_yaw(cands.grasps[others[0]].pose)[0]:.0f} at '
+                          f'{results[others[0]].margin:.2f}' if others else 'no other passed')
+            self.get_logger().info(
+                f'grasp: preferred pitch {prefer:.0f}: ' + (
+                    f'margin {r.margin:.2f}; {best_other}' if at_pref(first) else
+                    f'none with {MARGIN_ENOUGH_RAD:.2f} rad; {best_other} goes first'))
         squared = ('' if cands.misalign_deg is None or cands.misalign_deg[first] is None
                    else f', {cands.misalign_deg[first]:.0f} deg off the object\'s sides')
         self.get_logger().info(
@@ -1298,6 +1337,27 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().info(
                 f'grasp: backed {min(shifts) * 1000:.0f}-{max(shifts) * 1000:.0f} mm off along '
                 'the approach so the closing pads stay clear of the support')
+
+    def _stage_or_stay(self, name, posture, gh):
+        """
+        Move the arms to a staging (or reset) posture; return why the grasp must stop, or None.
+
+        The posture is a convenient start, not a requirement: every candidate's approach
+        is checked on the reach model from wherever the hand is (its take-off climbs
+        clear of the object first), so a posture move that fails without a halt or a
+        cancel leaves the grasp going on from where the hand stopped. In the Blocks sim
+        the raised route to the right staging posture pinned the elbow beside a tower.
+        """
+        if self.goto_posture(name, posture, outer_gh=gh):
+            return None
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return f'arm halted during the move to {name!r}: {halt}'
+        if gh.is_cancel_requested:
+            return f'canceled during the move to {name!r}'
+        self.get_logger().warn(
+            f'grasp: {name!r} not reached; the candidates are taken from where the hand is')
+        return None
 
     def _search_step(self, assess, cands, results):
         """

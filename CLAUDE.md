@@ -601,7 +601,10 @@ jaws open; the fixed yaws 0, ±15, ±30, ±45 only when none of those is reachab
 misaligned first; the fixed yaws alone when the footprint has no axis); the grasp checks them on the reach model
 (approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
 takes the one whose arm stays furthest from its joint limits, stopping at the first
-0.1 rad clear once two have passed, and aborts before moving when none is reachable. The
+0.1 rad clear once two have passed, and aborts before moving when none is reachable. The node's
+`grasp_prefer_pitch_deg` (default 0, none) puts a candidate at that pitch first whenever
+one passes with 0.1 rad of margin, over another pitch with more; the result names the
+executed candidate's pitch, yaw and margin. The
 check allows for the standing H1-2 leaning as the arm reaches (the profile's `reach_lean`:
 the pelvis 4 cm back, 6.5 cm out to the reaching arm's side and turned 6.5 deg toward
 it, measured in the sim): the pre-grasp, contact and lift are checked where the
@@ -675,7 +678,9 @@ helps and why (a step that passes only if it lands exactly is named, without a p
 joint, or the scene beside the object: try the other arm); stopped short while
 executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
 goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs
-straight up before returning. The post-grasp lift goes along the pelvis's up stated in
+straight up before returning. A staging (or reset) posture the arms do not reach, without a halt or a
+cancel, does not end the grasp: the candidates are checked and approached from where the
+hand is. The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has

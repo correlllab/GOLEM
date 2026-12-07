@@ -752,6 +752,11 @@ class SkillsBase(Node):
         self.declare_parameter('contact_offset', CONTACT_OFFSET, ParameterDescriptor(
             description=('metres the open-loop contact move stops short of the '
                          'grasp pose along its approach axis (0 = full pose)')))
+        self.declare_parameter('grasp_prefer_pitch_deg', 0.0, ParameterDescriptor(
+            description=('deg below horizontal: top_down takes a candidate at this approach '
+                         'pitch first whenever one passes the reach check with '
+                         'MARGIN_ENOUGH_RAD (grasp_reach), over one at another pitch with more '
+                         'margin; 0 = no preference (the margin ranking)')))
         self.declare_parameter('held_look', False, ParameterDescriptor(
             description=('true: after the lift the grasp moves the arms to prep and measures '
                          'the held object in the head camera, logging its bottom in the hand '

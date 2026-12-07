@@ -81,6 +81,14 @@ class ResolveTaskTests(unittest.TestCase):
             for name in ('blocks', 'Blocks', 'BLOCKS'):
                 self.assertEqual(_resolve(name, **hooks), ('Blocks', ''), (hooks['tag'], name))
 
+    def test_every_blocks_height_resolves_in_any_case_for_both_robots(self):
+        """Each Blocks task name resolves in any letter case for both runners."""
+        self.assertEqual(blocks_env.TASKS, ('Blocks', 'Blocks75', 'Blocks80', 'Blocks90'))
+        for hooks in (H12_TASKS, G1_TASKS):
+            for task in blocks_env.TASKS:
+                for name in (task.lower(), task, task.upper()):
+                    self.assertEqual(_resolve(name, **hooks), (task, ''), (hooks['tag'], name))
+
     def test_battery_resolves_in_any_case_for_both_robots(self):
         """Battery resolves in any letter case for both runners."""
         for hooks in (H12_TASKS, G1_TASKS):

@@ -688,8 +688,7 @@ and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 4 cm straight
-up and moves 8 cm straight in toward the body (orientation kept: an arm left out over a
-2-level tower left the robot at its balance limit), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified") and goes to its `prep` pose straight (unplanned), then the
+up, looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
 arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs

@@ -13,12 +13,12 @@ import pytest
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
-from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM,
+from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
-                                       RETREAT_HEIGHT_M,
+                                       RETREAT_HEIGHT_M, RETREAT_MARGINAL_STEP_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
                                        box_at_edge, holding_arm, reach_hint,
@@ -117,7 +117,7 @@ class _ArmNode:
     def __init__(self, servo=(), lines=(), carry=(), halt=None):
         """`servo`, `lines`, `carry`: what each such move returns, in order (else True)."""
         self.servo, self.lines, self.carry = list(servo), list(lines), list(carry)
-        self.lines_w = []
+        self.lines_w, self.steps = [], []
         self.halt = halt
         self.moves = []
 
@@ -131,6 +131,7 @@ class _ArmNode:
         """Record the line's end height; return the next scripted answer."""
         self.moves.append(('line', target.position.z, gh.is_cancel_requested))
         self.lines_w.append(target_w)
+        self.steps.append(args[0] if args else None)
         return self.lines.pop(0) if self.lines else True
 
     def _carry(self, frame, pre, run, gh, pre_w=None, order=None):
@@ -269,7 +270,8 @@ def test_the_reach_hint_says_where_the_target_is_and_which_way(top, arm, words):
 class _RetreatNode(_ArmNode):
     """Stand in for the retreat: a Magpie whose state reads `width`, a hand pose, a posture."""
 
-    def __init__(self, width=106.0, posture=True, hand='magpie', upside_down=False, **kwargs):
+    def __init__(self, width=106.0, posture=True, hand='magpie', upside_down=False,
+                 marginal=False, **kwargs):
         """
         Script the gripper, the posture move and the world frame.
 
@@ -283,7 +285,15 @@ class _RetreatNode(_ArmNode):
             hand=hand, prep_posture={a: PREP_POSE for a in ('left', 'right')},
             pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'})
         self.world_frame = 'camera_init'
-        self.width, self.posture = width, posture
+        self.width, self.posture, self.marginal = width, posture, marginal
+
+    def leg_balance(self):
+        """Return the scripted stance: 0.10 rad (marginal) or 0.23 rad."""
+        return (0.10 if self.marginal else 0.23), 'left_ankle_roll_joint', self.marginal
+
+    def _log_balance(self, when):
+        """Read the stance as the skill does."""
+        return PlaceSkill._log_balance(self, when)
 
     def gripper_aperture_since(self, arm, since, wait_sec):
         """Return the scripted aperture."""
@@ -321,11 +331,11 @@ def test_the_retreat_climbs_straight_up_then_goes_to_prep():
     """An open gripper: a RETREAT_HEIGHT_M climb, the hand straight to prep, then the posture."""
     node = _RetreatNode()
     assert _retreat(node) is None
-    climb, drawn, to_prep, prep = node.moves
+    climb, to_prep, prep = node.moves
     assert climb[0] == 'line'
     assert climb[1] == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
-    assert drawn[:2] == ('line', pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M))
     assert to_prep[:2] == ('line', PREP_POSE[2])
+    assert node.steps[1] == LINEAR_APPROACH_SEG_M
     assert prep == ('posture', 'prep')
 
 
@@ -418,8 +428,21 @@ def test_the_verification_runs_between_the_climb_and_prep():
     assert PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
                                SimpleNamespace(is_cancel_requested=False), 'right',
                                'right_graspgenx_frame', 1.0,
-                               after_climb=lambda: node.moves.append(('look',))) is None
-    assert [m[0] for m in node.moves] == ['line', 'line', 'look', 'line', 'posture']
+                               after_climb=lambda m: node.moves.append(('look', m))) is None
+    assert node.moves[1] == ('look', None)
+    assert [m[0] for m in node.moves] == ['line', 'look', 'line', 'posture']
+
+
+def test_a_marginal_stance_skips_the_look_and_goes_to_prep_in_short_steps():
+    """Marginal after the climb: the look is told so, and the hand goes to prep in short goals."""
+    node = _RetreatNode(marginal=True)
+    assert PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False), 'right',
+                               'right_graspgenx_frame', 1.0,
+                               after_climb=lambda m: node.moves.append(('look', m))) is None
+    assert 'left_ankle_roll_joint' in node.moves[1][1]
+    assert node.moves[2][:2] == ('line', PREP_POSE[2])
+    assert node.steps[1] == RETREAT_MARGINAL_STEP_M
 
 
 def test_a_climb_that_stops_short_does_not_look():
@@ -428,7 +451,7 @@ def test_a_climb_that_stops_short_does_not_look():
     PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
                         SimpleNamespace(is_cancel_requested=False), 'right',
                         'right_graspgenx_frame', 1.0,
-                        after_climb=lambda: node.moves.append(('look',)))
+                        after_climb=lambda m: node.moves.append(('look', m)))
     assert [m[0] for m in node.moves] == ['line']
 
 
@@ -541,16 +564,3 @@ def test_the_carry_moves_by_way_of_the_via_pose():
     gh = SimpleNamespace(is_cancel_requested=False)
     assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre, 'turn at the end')
     assert [m[0] for m in node.moves] == ['line', 'line', 'line']
-
-
-def test_the_hand_is_drawn_in_toward_the_body_before_the_look():
-    """drawn_in: RETREAT_IN_M horizontally toward the pelvis axis, height and orientation kept."""
-    from golem_skills.skills.place import RETREAT_IN_M, drawn_in
-    p = Pose(position=Point(x=0.40, y=-0.30, z=0.2),
-             orientation=Quaternion(x=0.0, y=0.6, z=0.0, w=0.8))
-    q = drawn_in(p, RETREAT_IN_M)
-    assert np.hypot(q.position.x, q.position.y) == pytest.approx(0.5 - RETREAT_IN_M)
-    assert q.position.z == pytest.approx(0.2)
-    assert q.position.y / q.position.x == pytest.approx(-0.75)
-    assert pose_quat(q) == pytest.approx(pose_quat(p))
-    assert np.hypot(*pose_xyz(drawn_in(p, 1.0))[:2]) == pytest.approx(0.0)

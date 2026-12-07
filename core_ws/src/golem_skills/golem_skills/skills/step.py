@@ -1334,10 +1334,6 @@ class StepSkill:
             err = (err[0] - undershoot, err[1], err[2] + overturn)
             ahead = base_error(predicted_pose(samples, cfg.stop_lead),
                                self._step_target)
-            # the lead only forward and back: sideways and in yaw the velocity over the
-            # window is mostly the pelvis sway, and a lead there stopped sideways
-            # corrections after 1-2 cm in the sim
-            ahead = (ahead[0], err[1], err[2] - overturn)
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):
                 self.get_logger().info(f'step: {phase} stops after {now - t0:.1f} s at '
                                        f'{_fmt(err)}, predicted {_fmt(ahead)}')

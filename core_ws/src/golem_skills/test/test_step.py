@@ -874,4 +874,3 @@ def test_a_side_step_walks_back_a_forward_drift_between_pulses():
     result, _ = _run(node, dy=0.20)
     assert any(c[0] < 0.0 and c[1] > 0.0 for c in node.sent)
     assert all(c[0] <= 0.0 for c in node.sent)
-

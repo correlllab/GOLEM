@@ -613,7 +613,7 @@ class PlaceSkill:
         posture's orientation that sees the expected top at the image's aim pixel
         (verify_pose), looking from wherever that move stops, takes a frame and runs
         the looks' pipeline on it (hand_look._sight, with its edge refusals); when
-        that sees nothing, the aimed look (the profile's look poses, planned). A
+        that sees nothing, the aimed look (hand_look.aimed_look, planned). A
         sighting replaces the release point in the object memory with a hand-camera
         entry (its top included), which a following place onto it finds fresh; on
         the target, its horizontal position is the release's (`bottom`, from
@@ -658,7 +658,7 @@ class PlaceSkill:
             return None, 'not verified: no hand-camera frame'
         sight, why = self._sight(name, arm, hand_frame, after, gh, ref=expected)
         if sight is None and self.arm_halt_reason() is None and not gh.is_cancel_requested:
-            # the profile's look poses, each reached in the sim, are tried next
+            # the aimed look's poses, solved for the expected top, are tried next
             self.get_logger().info(f'place: verification from above saw nothing ({why}); '
                                    'aiming a look pose at the placed object')
             sight, aimed = self.aimed_look(name, expected, [arm], run, gh)

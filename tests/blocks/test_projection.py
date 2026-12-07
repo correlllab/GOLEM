@@ -130,6 +130,30 @@ class TestProjection(unittest.TestCase):
         self.assertTrue(np.allclose(P.matrix_to_pose(P.pose_to_matrix(pose)), pose))
 
 
+class TestSelfCheckVerdict(unittest.TestCase):
+    """The start-up frame check's verdict."""
+
+    def test_occluded_cube_passes(self):
+        """One cube behind the grippers (its mask on no cube's colour) does not fail the check."""
+        f = {"block_red": (0.13, 0.0), "block_green": (0.89, 0.0), "block_blue": (0.85, 0.0)}
+        passed, matched, occluded, misplaced = P.self_check_verdict(f)
+        self.assertTrue(passed)
+        self.assertEqual(occluded, ["block_red"])
+
+    def test_wrong_convention_fails(self):
+        """Masks off every cube's colour fail; a mask on another cube's colour fails."""
+        self.assertFalse(P.self_check_verdict({"block_red": (0.0, 0.0), "block_green": (0.1, 0.0)})[0])
+        f = {"block_red": (0.9, 0.0), "block_green": (0.9, 0.0), "block_blue": (0.0, 0.7)}
+        passed, _, _, misplaced = P.self_check_verdict(f)
+        self.assertFalse(passed)
+        self.assertEqual(misplaced, ["block_blue"])
+
+    def test_one_in_view(self):
+        """With one cube in view, its match suffices."""
+        self.assertTrue(P.self_check_verdict({"block_red": (0.8, 0.0)})[0])
+        self.assertFalse(P.self_check_verdict({"block_red": (0.1, 0.0)})[0])
+
+
 class TestNames(unittest.TestCase):
     """Object names and prompts."""
 

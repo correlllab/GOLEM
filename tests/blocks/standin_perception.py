@@ -29,9 +29,14 @@ slivers.
                 lying in it (at least box_inside of its pixels), so "block" plus a box
                 resolves to one cube. mono8 0/255, the image's size, step == width.
 
-Start-up self-check, on the head camera: it serves nothing until, in one live frame, every cube with at least
-min_pixels projected has at least check_fraction of them in its colour (a wrong frame
-convention or a stale TF fails it); each failed check logs an error, retried every 2 s.
+Start-up self-check, on the head camera: it serves nothing until, in one live frame, of the cubes with at
+least min_pixels projected, at least two (or all, if fewer are in view) have check_fraction
+of their pixels in their own colour and none has its mask on another cube's colour
+(projection.self_check_verdict); a cube whose mask is mostly no cube's colour is occluded
+(the robot's hands at start-up), logged and not held against it. A wrong frame convention
+or a stale TF puts no mask on its colour, so it fails; each failed check logs an error,
+retried every 2 s. min_saturation (0.6) keeps the table's tan (saturation about 0.47, the
+orange cube's hue) out of every gate.
 When no cube projects into the image the check cannot be made: it logs a warning with
 each cube's centre pixel and serves (every cube then answers as not visible). Each hand
 camera's first frame logs its size and each cube's centre pixel in it.
@@ -108,7 +113,7 @@ class StandinPerception(Node):
         super().__init__("standin_perception",
                          parameter_overrides=[Parameter("use_sim_time", value=True)])
         p = {"jitter_px": 0.0, "mask_grow_px": 0, "latency_s": 0.0, "min_pixels": 30,
-             "hue_tol_deg": 15.0, "min_saturation": 0.3, "check_fraction": 0.5, "box_inside": 0.8,
+             "hue_tol_deg": 15.0, "min_saturation": 0.6, "check_fraction": 0.5, "box_inside": 0.8,
              "overlay_dir": ""}
         for k, v in p.items():
             self.declare_parameter(k, v)
@@ -233,15 +238,21 @@ class StandinPerception(Node):
         if scene is None:
             self.get_logger().warn(f"self-check waiting: {why}")
             return
-        masks = self._masks(scene, list(BLOCK_RGB))
-        checked, bad = [], []
-        for b, (gated, projected) in masks.items():
-            if projected < self._param("min_pixels"):
+        cam, T_cam_world, cubes, rgb, _ = scene
+        masks, fractions = {}, {}
+        for b in cubes:
+            if b not in BLOCK_RGB:
                 continue
-            frac = gated.sum() / projected
-            checked.append(f"{b} {frac:.2f}")
-            if frac < self._param("check_fraction"):
-                bad.append(b)
+            mask, _ = P.visible_mask(cam, T_cam_world, cubes, b, BLOCK_SIDE)
+            if mask is None or mask.sum() < self._param("min_pixels"):
+                continue
+            n = float(mask.sum())
+            own = (mask & self._colour_gate(rgb, b)).sum() / n
+            other = max((mask & self._colour_gate(rgb, o)).sum() / n for o in BLOCK_RGB if o != b)
+            masks[b], fractions[b] = (mask, int(n)), (float(own), float(other))
+        passed, matched, occluded, misplaced = P.self_check_verdict(fractions, self._param("check_fraction"))
+        checked = [f"{b} own {own:.2f} other {other:.2f}" for b, (own, other) in fractions.items()]
+        bad = [] if passed else (misplaced or sorted(set(fractions) - set(matched)))
         if self.checks < 3 or not bad:
             label = "ok" if checked and not bad else ("failed" if bad else "unverified")
             self._overlay(scene[3], "head", "selfcheck", label,
@@ -257,10 +268,14 @@ class StandinPerception(Node):
             self.ready = True
             self.ready_pub.publish(Bool(data=True))
             return
-        if bad:
-            self.get_logger().error(f"self-check failed: projected masks off their colour for {bad} "
-                                    f"({', '.join(checked)}); refusing to serve: wrong frame convention or TF?")
+        if not passed:
+            self.get_logger().error(
+                f"self-check failed: matched {matched}, on another block's colour {misplaced}, occluded "
+                f"{occluded} ({', '.join(checked)}); refusing to serve: wrong frame convention or TF?")
             return
+        if occluded:
+            self.get_logger().info(f"self-check: {occluded} occluded in the head image (mask mostly not a block's "
+                                   "colour: the robot's hands or arms)")
         self.ready = True
         self.ready_pub.publish(Bool(data=True))
         self.get_logger().info(f"self-check passed ({', '.join(checked)}); serving gemini_query and sam_segment")

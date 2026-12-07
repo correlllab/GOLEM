@@ -610,8 +610,8 @@ parameter picks what boxes the target there (`gemini`, the default, through
 (default false) lifts the box without SAM (`skills/grasp_servo.py`,
 `box_sources.py`). When the head camera gives no box, mask or cloud
 for the target, the H1-2's grasp looks with a hand camera (`skills/hand_look.py`):
-the requested arm, or both without one, goes to its look posture (the profile's
-`look_postures`, a planned move, the other arm at `prep`), and the same pipeline
+the requested arm, or both without one, goes to a look pose (aimed at a remembered
+point, or a sweep step; below), a planned move, the other arm at `prep`, and the same pipeline
 (the box source's boxes, SAM, the aligned depth at the frame's stamp) runs on the
 hand image; place looks with the free hand. The result names the camera that
 found the target.
@@ -632,12 +632,16 @@ forgets every remembered object, every hold and the last grasp's outcome (for a 
 episode, or after objects were moved by hand); it is refused while a skill goal
 runs, and its reply says what it cleared. The detection order of grasp, place and `/skill/locate` is: the head
 camera; for place, a fresh entry; when the memory has the object, a hand camera
-aimed at it (`look_aim.py`: of the profile's `look_poses`, each reached in the sim,
-the one that puts the point nearest the middle of the image band the Magpie fingers
-leave visible, the arm on its side first; poses the reach check refuses are tried
-last, since it refuses some the planned move reaches); then the fixed look postures
-(the hand straight down 0.22 m ahead of the pelvis, over its own column; the looking
-hand opens first, since closed fingers hide the image); for a grasp, a fresh entry
+aimed at it (`look_aim.py`: a pose solved per rung of the profile's aim ladder, the
+hand pitched 30-75 deg below horizontal and turned toward the midline, that puts the
+point in the image band the Magpie fingers leave visible with the whole object framed,
+the arm on its side first; the reach model ranks them by joint-limit margin, and poses
+it refuses are tried last, since it refuses some the planned move reaches; at most
+three moves); then a sweep (both hands at once, three steps from near to far, solved
+for the support's height: the lowest bottom the memory knows, else the head camera's
+scene, else the 0.85 m and 0.75 m Blocks tables in turn; it stops at the first step
+that finds the object, and takes no step after 60 s; the looking hand opens first,
+since closed fingers hide the image); for a grasp, a fresh entry
 then stands in as its coarse target (its point, which top_down grasps as the centroid,
 and the bottom seen under it, so the height is known); else an abort saying where the
 memory places it. Place looks only with the free hand, and with neither when it
@@ -674,7 +678,7 @@ After the release the hand waits for the gripper to read open, climbs 10 cm stra
 up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) moves the open hand, planned and pointing down as in its look posture, to
 where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
-frame (when that sees nothing, an aimed look from the profile's look poses): seen, the object is written to the object memory as a hand-camera sighting (a
+frame (when that sees nothing, the aimed look at the expected top): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 one object height (within 15 mm) above the target's and its centre within 45 mm of the
 target's (two looks' error included); a verified object is remembered where the hand
@@ -719,9 +723,14 @@ Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
 not up). Not run on the real robot.
 
-Every arm move is one goal on `/grasp_frame_target` (`GraspFrameTarget`, the
+Every arm move is a goal on `/grasp_frame_target` (`GraspFrameTarget`, the
 interface `golem_upper_ik` and `lmg_deploy` both serve), and a relative move
-starts from the measured pose on `/{left,right}_grasp_frame_pose`. A goal the
+starts from the measured pose on `/{left,right}_grasp_frame_pose`. SAFETY: an
+unplanned move that asks a hand for more than 0.10 m or 0.35 rad from its measured
+pose is sent as a straight line of goals that size, each reached before the next
+(`base.py` `_send_grasp_move`, which every arm move goes through): the controller
+runs a direct goal as fast as its joint limits allow (0.5-1.15 m/s for 0.3-0.4 m),
+which made the standing H1-2 stumble; planned moves go as one goal. A goal the
 controller aborts for anything but its timeout or a hold pinned at a joint
 limit (the result's `outcome`: `FAILED`, not `NOT_REACHED`) halts the arms for
 the rest of the skill goal. Arm moves need a live
@@ -731,6 +740,11 @@ beat (until the node restarts) and when the last beat is older than
 `heartbeat_timeout` (0.5 s), and it cancels the move in flight on the server,
 so the skill fails with the halt reason. Grippers, navigation and
 `frontier_explore` do not depend on it.
+SAFETY: a balance guard (`balance_guard.py`) also cancels the arm goal in flight
+once a leg joint on `/joint_states` comes within 0.10 rad of its limit in
+`golem_safety`'s robot profile (the arm's reach leaning the standing robot toward
+an estop; settled reaches in the Blocks sim stay 0.18 rad inside), without
+latching, so the skill's moves back toward its posture still run.
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —

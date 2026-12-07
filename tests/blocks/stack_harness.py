@@ -71,18 +71,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import projection as P  # noqa: E402
 
-# The Blocks task, copied from golem_robocasa/blocks_env.py (TABLE_NEAR_X, TABLE_HEIGHT,
-# BLOCK_SIDE, BLOCK_DROP, BLOCKS' x from the near edge and y), which the ros container
-# does not mount; keep them in step.
+# The Blocks tasks, copied from golem_robocasa/blocks_env.py (TABLE_NEAR_X, BLOCK_SIDE,
+# BLOCK_DROP, BLOCKS' x from the near edge and y), which the ros container does not mount;
+# keep them in step. The table's height differs per task (blocks_env.TABLE_HEIGHTS): the
+# harness measures it from the blocks after each reset (table_top), never assumes it.
 TABLE_NEAR_X = 0.20  # m, world
-TABLE_HEIGHT = 0.75  # m, world
 BLOCK_SIDE = 0.05  # m
 BLOCK_DROP = 0.001  # m, the start gap under each block
 BLOCK_START_XY = {
     "block_red": (0.07, 0.20), "block_green": (0.07, 0.00), "block_blue": (0.07, -0.20),
     "block_yellow": (0.17, 0.20), "block_orange": (0.17, 0.00), "block_purple": (0.17, -0.20),
 }
-REST_Z = TABLE_HEIGHT + BLOCK_SIDE / 2  # m, a block's centre resting on the table
+TABLE_Z_SPREAD = 0.005  # m: the reset blocks' heights may differ this much (they all rest on the top)
 
 PINCH_FRAMES = {"left": "left_grasp_frame", "right": "right_grasp_frame"}  # golem_skills.robots.H12
 SLAM_FRAME = "camera_init"  # FAST-LIO's odometry frame
@@ -117,14 +117,7 @@ STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance st
 STANCE_NEAR_MARGIN = 0.01  # m: the same on the near side, where the hand-camera looks degrade
 MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
-# m past the band's near limit a forward approach aims: /skill/step shortens a forward goal
-# to stop about 0.20 m from the mapped edge, inside the band
-APPROACH_OVERSHOOT = 0.2
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
-# m past the band's far limit beyond which a forward correction is an approach (aimed past
-# the band, for the skill to shorten); nearer, it aims at the band's middle, since a goal
-# the skill cuts to a few cm ends BLOCKED or REFUSED without moving
-APPROACH_FROM = 0.15
 BACK_INSIDE = 0.03  # m inside the band's near limit a step back aims
 BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translation
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
@@ -183,12 +176,14 @@ def stance_marginal(stance, band):
 
     Marginal: at most STANCE_MARGIN beyond the band's far limit or STANCE_NEAR_MARGIN inside
     its near limit (the hand-camera looks miss blocks nearer), y within y_tol + STANCE_MARGIN,
-    yaw within its tolerance.
+    yaw within its tolerance. A band's own marginal_min/marginal_max (m) replace the edge limits.
     """
     e = stance["edge_distance"]
+    lo = band.get("marginal_min", band["edge_min"] - STANCE_NEAR_MARGIN)
+    hi = band.get("marginal_max", band["edge_max"] + STANCE_MARGIN)
     dy = abs(band["y"] - stance["y"])
     dyaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
-    return (band["edge_min"] - STANCE_NEAR_MARGIN <= e <= band["edge_max"] + STANCE_MARGIN
+    return (lo <= e <= hi
             and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= band["yaw_tol"])
 
 
@@ -198,10 +193,27 @@ def found_by(message):
     return m.group(1) if m else None
 
 
-def start_pose(body):
-    """Return a block's start centre (m, world)."""
+def start_xy(body):
+    """Return a block's start centre in the horizontal plane (m, world)."""
     dx, y = BLOCK_START_XY[body]
-    return np.array([TABLE_NEAR_X + dx, y, REST_Z + BLOCK_DROP])
+    return np.array([TABLE_NEAR_X + dx, y])
+
+
+def table_top(cubes):
+    """Return the table top's height (m, world) from blocks resting on it after a reset, or None.
+
+    cubes: {body: 4x4 world}. The median of the start blocks' centres less half a side; None
+    when they disagree by more than TABLE_Z_SPREAD (not all resting on the table).
+    """
+    zs = [cubes[b][2, 3] for b in BLOCK_START_XY if b in cubes]
+    if not zs or max(zs) - min(zs) > TABLE_Z_SPREAD:
+        return None
+    return float(np.median(zs) - BLOCK_SIDE / 2)
+
+
+def left_table(z, rest_z):
+    """Return whether a block centre at height z (m) is LIFT_Z above its resting height rest_z."""
+    return z > rest_z + LIFT_Z
 
 
 def stance_of(T_world_pelvis):
@@ -237,9 +249,8 @@ def stance_action(stance, band, skip=()):
 
     One axis per goal, judged by ground truth: a yaw error over BIG_YAW (or any yaw error
     once the rest is inside) first, since a yawed robot's side-step runs at an angle to
-    the table; then the edge distance (from more than APPROACH_FROM beyond the band, aim
-    APPROACH_OVERSHOOT past its near limit, which /skill/step shortens to its clearance;
-    otherwise forward to the band's middle, or back to BACK_INSIDE inside its near limit);
+    the table; then the edge distance (forward to the band's middle, at most APPROACH_MAX,
+    or back to BACK_INSIDE inside its near limit);
     then y, toward the band's centre, rotated into the base frame. Axes in `skip` (the
     skill had no room for them) count as inside.
     """
@@ -252,10 +263,10 @@ def stance_action(stance, band, skip=()):
     c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
     if err["edge_distance"]:
         e = stance["edge_distance"]
-        if e > band["edge_max"] + APPROACH_FROM:
-            dX = min(e - band["edge_min"] + APPROACH_OVERSHOOT, APPROACH_MAX)  # world +x
-        elif e > band["edge_max"]:
-            dX = e - (band["edge_min"] + band["edge_max"]) / 2  # forward to the middle
+        if e > band["edge_max"]:
+            # forward to the band's middle, planned from ground truth (the skill takes no
+            # stopping distance; it only shortens a move that would pass its clearance)
+            dX = min(e - (band["edge_min"] + band["edge_max"]) / 2, APPROACH_MAX)
         else:
             # back only just inside: every step overshoots by a few cm and a turn drifts back
             dX = e - (band["edge_min"] + BACK_INSIDE)
@@ -375,7 +386,7 @@ def engage(out):
 class Harness:
     """Run sequences against the stack: ground truth, gripper states, TF and the skill actions."""
 
-    def __init__(self, out, step_timeout, visual_servo=False):
+    def __init__(self, out, step_timeout, visual_servo=False, task="Blocks"):
         """Start the node (sim time), its subscriptions, TF and the action clients."""
         import rclpy
         from rclpy.action import ActionClient
@@ -393,7 +404,9 @@ class Harness:
         self.node = Node("blocks_stack_harness", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.out = out
         self.step_timeout = step_timeout
+        self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
+        self.task = task  # the sim's --task, for the records
         self.visual_servo = visual_servo  # True: every grasp goal asks for the hand-camera servo
         self.infos = {}  # camera -> CameraInfo
         for cam in CAMERA_FRAMES:
@@ -518,12 +531,14 @@ class Harness:
         return pelvis[2, 3] >= MIN_PELVIS_Z and P.tilt_deg(pelvis) <= MAX_PELVIS_TILT_DEG
 
     def blocks_reset(self):
-        """Return whether every block is within START_TOL of its start pose and at rest."""
+        """Return whether every block is within START_TOL of its start spot, all at one height, and at rest."""
         if len(self.gt) < 10:
             return False
         (t0, _, c0), (t1, _, c1) = self.gt[-10], self.gt[-1]
+        if table_top(c1) is None:
+            return False
         for b in BLOCK_START_XY:
-            if b not in c1 or np.linalg.norm(c1[b][:3, 3] - start_pose(b)) > START_TOL:
+            if b not in c1 or np.linalg.norm(c1[b][:2, 3] - start_xy(b)) > START_TOL:
                 return False
             if np.linalg.norm(c1[b][:3, 3] - c0[b][:3, 3]) / max(t1 - t0, 1e-6) > REST_SPEED:
                 return False
@@ -699,7 +714,7 @@ class Harness:
                 rec["arm"] = rec["arm_used"] = arm
                 zs = [c[body][2, 3] for _, _, c in span if body in c]
                 rec["max_z"] = max(zs) if zs else None
-                rec["lifted"] = bool(zs) and max(zs) > REST_Z + LIFT_Z
+                rec["lifted"] = bool(zs) and left_table(max(zs), self.rest_z)
                 T = self.lookup("pelvis", PINCH_FRAMES[arm])
                 # Only a held block has a meaningful pose in the pinch frame.
                 if success and rec["lifted"] and T is not None and body in cubes1:
@@ -728,7 +743,7 @@ class Harness:
                 t_fall = self.fall_time(held, t0, t1)
                 # Lost in the carry: the block hung above the table at the step's start and fell
                 # before the gripper opened. A place that never opened and dropped nothing is not.
-                carried = bool(span) and held in span[0][2] and span[0][2][held][2, 3] > REST_Z + LIFT_Z
+                carried = bool(span) and held in span[0][2] and left_table(span[0][2][held][2, 3], self.rest_z)
                 rec["carried_at_start"] = carried
                 # The arm lowering the block is not a fall: with the gripper opening, the block
                 # was dropped before only if it was already below the target's top then.
@@ -872,6 +887,9 @@ class Harness:
         log["objects_reset"] = True
         if not self.wait_until(self.blocks_reset, 10.0):
             return "the blocks did not come to rest at their start poses"
+        top = table_top(self.latest()[2])
+        self.rest_z = top + BLOCK_SIDE / 2
+        log["table_top"] = top
         r = self.call(self.memory_cli, timeout=2.0)
         log["memory_reset"] = None if r is None else {"success": bool(r.success), "message": r.message}
         if r is None:
@@ -897,6 +915,7 @@ class Harness:
                        robot_fell=why == "robot_fell")
             return rec
         rec["visual_servo"] = self.visual_servo
+        rec["task"], rec["table_top"] = self.task, rec["reset"].get("table_top")
         t_start = self.latest()[0]
         ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
         state = {"held": None, "placed": []}
@@ -1085,7 +1104,13 @@ def summarise(records):
 
     n = len(records)
     extra = {"skills": kinds, "found_by": found,
-             "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs])},
+             "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs]),
+                        "by_camera": {c: {"found": sum(1 for x in locs if x.get("camera") == c and x.get("error")),
+                                          "xy": stats([x["error"]["xy"] for x in locs
+                                                       if x.get("camera") == c and x.get("error")]),
+                                          "z": stats([x["error"]["z"] for x in locs
+                                                      if x.get("camera") == c and x.get("error")])}
+                                      for c in sorted({x.get("camera") for x in locs if x.get("camera")})}},
              "release": {"dxy": stats([r["dxy"] for r in rel]), "gap": stats([r["gap"] for r in rel])}}
     return {**extra, "runs": n, "passed": sum(r["passed"] for r in records),
             "pass_rate": sum(r["passed"] for r in records) / n if n else 0.0,
@@ -1100,7 +1125,10 @@ def summarise(records):
 
 def report_text(summary):
     """Return the summary as report.md text."""
+    top = summary.get("table_top")
     lines = ["# Blocks stacking report", "",
+             f"Task {summary.get('task', '?')}, table top measured at "
+             f"{'unknown' if top is None else f'{top:.3f} m'}.", "",
              f"{summary['passed']}/{summary['runs']} runs passed ({summary['pass_rate']:.0%}; gate {PASS_RATE:.0%}); "
              f"visual servo {'on' if summary.get('visual_servo') else 'off'}; "
              f"stance phase {'on' if summary.get('stance_phase', True) else 'off'}.", ""]
@@ -1120,6 +1148,11 @@ def report_text(summary):
         lines.append(f"Locate: cameras {loc['cameras']}; error xy mean {loc['xy']['mean'] * 100:.1f} cm, worst "
                      f"{loc['xy']['worst'] * 100:.1f} cm; z mean {loc['z']['mean'] * 100:+.1f} cm, worst "
                      f"{loc['z']['worst'] * 100:+.1f} cm (n {loc['xy']['n']}).")
+        for cam, v in loc.get("by_camera", {}).items():
+            if v["xy"]:
+                lines.append(f"  - {cam}: {v['found']} found; error xy mean {v['xy']['mean'] * 100:.1f} cm, worst "
+                             f"{v['xy']['worst'] * 100:.1f} cm; z mean {v['z']['mean'] * 100:+.1f} cm, worst "
+                             f"{v['z']['worst'] * 100:+.1f} cm.")
     rel = summary.get("release") or {}
     if rel.get("dxy"):
         lines.append(f"Release: dxy mean {rel['dxy']['mean'] * 100:.1f} cm, worst {rel['dxy']['worst'] * 100:.1f} cm; "
@@ -1153,14 +1186,24 @@ def report_text(summary):
     return "\n".join(lines) + "\n"
 
 
-def load_sequences(path=SEQUENCES):
-    """Return the sequences in `path`, each with the file's defaults ("group", "stance") filled in."""
+def load_sequences(path=SEQUENCES, task="Blocks"):
+    """Return the sequences in `path` for `task`, with the file's defaults ("group", "stance") filled in.
+
+    The stance bands' edge limits come from "stance_by_task" for the task (its table height),
+    over every stance in the file (the sequence's and its steps'); y and yaw stay each stance's.
+    """
     with open(path) as f:
         data = json.load(f)
     defaults = data.get("defaults", {})
+    edge = data.get("stance_by_task", {}).get(task)
+    if edge is None:
+        raise KeyError(f"no stance band for task {task!r} in {path} (stance_by_task)")
     out = []
     for seq in data["sequences"]:
-        seq = {**defaults, **seq}
+        seq = json.loads(json.dumps({**defaults, **seq}))
+        for st in [seq.get("stance")] + [x.get("stance") for x in seq["steps"]]:
+            if st is not None:
+                st.update(edge)
         # "locate": the blocks to find, hands free, before the first grasp (/skill/locate each)
         seq["steps"] = ([{"skill": "locate", "target_object": o, "arm": ""} for o in seq.get("locate", [])]
                         + seq["steps"])
@@ -1182,12 +1225,12 @@ def select(seqs, names, group):
 def run(args):
     """Run the chosen sequences args.runs times each; return the exit code."""
     try:
-        seqs = select(load_sequences(), args.sequences, args.group)
+        seqs = select(load_sequences(task=args.task), args.sequences, args.group)
     except KeyError as e:
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
-    h = Harness(args.out, args.step_timeout, args.visual_servo)
+    h = Harness(args.out, args.step_timeout, args.visual_servo, args.task)
     records = []
     try:
         if not h.wait_until(lambda: bool(h.gt), 30.0):
@@ -1213,6 +1256,8 @@ def run(args):
     finally:
         summary = summarise(records)
         summary["visual_servo"] = args.visual_servo
+        summary["task"] = args.task
+        summary["table_top"] = median([r.get("table_top") for r in records])
         summary["stance_phase"] = not args.no_stance
         with open(os.path.join(args.out, "summary.json"), "w") as f:
             json.dump(summary, f, indent=1, default=to_json)
@@ -1230,6 +1275,7 @@ def main():
     parser.add_argument("role", nargs="?", default="run", choices=["run", "list", "engage"])
     parser.add_argument("--out", default="/out/blocks")
     parser.add_argument("--sequences", default="all", help="comma-separated names (any group), or all")
+    parser.add_argument("--task", default="Blocks", help="the sim's Blocks task (its table height picks the stance band)")
     parser.add_argument("--group", default="default", help="the sequences' group to run without --sequences, or all")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)

@@ -3,12 +3,15 @@
 # /skill/place stack 5 cm cubes into 3-block towers in the RoboCasa Blocks task, with
 # perception from ground-truth stand-ins, scored from the sim's ground truth.
 #
-#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]
+#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]
 #
 # Arguments:
 #   --sequences a,b   sequences of tests/blocks/sequences.json to run (default all)
 #   --runs N          runs of each sequence (default 3)
 #   --step-timeout S  s of robot time per skill goal (default 120)
+#   --task NAME       the sim's Blocks task (default Blocks, the 0.85 m table; Blocks75, ...:
+#                     golem_robocasa/blocks_env.py TABLE_HEIGHTS); the harness picks the stance
+#                     band for it (sequences.json stance_by_task)
 #   --group G         without --sequences, run group G of sequences.json (default "default"; "all")
 #   --no-stance       skip the harness's stance phase (no /skill/step before the sequences)
 #   --visual-servo    ask every grasp for the hand-camera visual servo (stack_harness.py)
@@ -17,11 +20,12 @@
 #   --no-harness      start everything but the harness (implies --keep)
 #
 # Builds core_ws (into container_cache/blocks_tests) and starts, with tests/sim/common.sh:
-#   1. the sim, headless: tests/blocks/blocks_sim.py runs golem_sim.py --h12 --task Blocks
+#   1. the sim, headless: tests/blocks/blocks_sim.py runs golem_sim.py --h12 --task NAME
 #      with GOLEM_SIM_EXPERIMENT=1 (the opt-in /sim/ground_truth and /sim/reset_objects,
 #      read only by this suite's test-side programs) and GOLEM_SIM_ODOM=0;
 #   2. in the sim's network namespace, the ros container runs
 #      'ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false'
+#      (use_rviz:=true with GOLEM_TEST_VIDEO=1)
 #      (use_vision:=false: no gemini, sam or graspgen server and no golem_skills of the
 #      bringup's; this suite starts its own), the band release with the leg policy's
 #      /lowerbody/confirm_engage (stack_harness.py engage), standin_perception.py
@@ -41,6 +45,13 @@
 #   ROS_DOMAIN_ID   default 198
 #   GOLEM_CAMERAS, GOLEM_CAMERA_SCALE, GOLEM_SIM_RATE   passed to the sim as the shell
 #                   has them, docker/.env's never
+#   GOLEM_TEST_VIDEO 1: record the whole invocation (tests/sim/common.sh): the sim opens its
+#                   MuJoCo viewer and the bringup RViz on the host's X display (DISPLAY), and
+#                   the host records both windows with ffmpeg's x11grab into OUT/stack.mp4,
+#                   side by side (needs xauth, xwininfo and ffmpeg with x11grab). One file
+#                   per invocation: select one sequence and one run to film a single tower.
+#                   The windows cost rendering time: check the real-time factor printed at
+#                   the end. A video that fails is reported and does not fail the run.
 #
 # Exit: 0 when at least 80% of the runs pass (or --no-harness/--keep without a harness
 #   failure to report); 1 when fewer pass or a container or wait fails; 2 for bad
@@ -51,8 +62,8 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE=
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]" >&2; exit 2; }
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -60,6 +71,7 @@ while [ $# -gt 0 ]; do
         --step-timeout) STEP_TIMEOUT=${2:?}; shift 2 ;;
         --visual-servo) SERVO=--visual-servo; shift ;;
         --group) GROUP=${2:?}; shift 2 ;;
+        --task) TASK=${2:?}; shift 2 ;;
         --no-stance) NOSTANCE=--no-stance; shift ;;
         --keep) KEEP=1; shift ;;
         --no-harness) HARNESS=0 KEEP=1; shift ;;
@@ -68,6 +80,7 @@ while [ $# -gt 0 ]; do
 done
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
+[[ "$TASK" =~ ^[A-Za-z0-9_]+$ ]] || usage
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     echo 'Unset GOLEM_SIM_ODOM: the stack runs on FAST-LIO odometry, never the sim'"'"'s ground truth.' >&2
     exit 2
@@ -76,9 +89,15 @@ fi
 # The sim's knobs: odometry off, the experiment surface on (it follows common.sh's
 # GOLEM_SIM_EXPERIMENT=0 on the docker command line, so it wins; blocks_sim.py refuses
 # to start otherwise), the shell's camera and rate knobs.
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SIM_EXPERIMENT=1)
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SIM_EXPERIMENT=1 -e "BLOCKS_TASK=$TASK")
 source "$HERE/../sim/common.sh"
 sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
+
+# The video (GOLEM_TEST_VIDEO=1): set before sim_test_setup, which points the containers at the
+# host's display; RViz is one of the two recorded windows, so the bringup starts it.
+SIM_TEST_VIDEO=${GOLEM_TEST_VIDEO:-0}
+RVIZ=false
+[ "$SIM_TEST_VIDEO" != 1 ] || RVIZ=true
 
 # The run's settings, compose overlay and build lock (suite 'blocks'), then tests/blocks
 # mounted read-only into both containers, which common.sh's overlay does not mount.
@@ -99,8 +118,9 @@ echo "[test_blocks_stack] h12 on DDS domain $ROS_DOMAIN_ID, output in $OUT"
 
 # Build, then the sim, up before the bringup.
 sim_test_build_ros
+sim_test_video_start
 sim_test_start_sim blocks_sim.py "${SIM_ENV[@]}"
-echo "[test_blocks_stack] sim up (Blocks); starting the stack"
+echo "[test_blocks_stack] sim up ($TASK); starting the stack"
 
 # Wall-time budget of the ros container: start-up plus each run's steps at most
 # 3x their robot-time timeout (the harness's wall guard), or a day with --keep.
@@ -111,7 +131,7 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --group $GROUP $SERVO $NOSTANCE"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --group $GROUP --task $TASK $SERVO $NOSTANCE"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"
@@ -121,7 +141,7 @@ fi
 
 # The stack, the engage, the stand-ins, golem_skills, then the harness; then everything
 # stops, the sim first (it reads /out/stop) with the robot standing, then the bringup.
-sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false \
+sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false \
         > /out/launch.log 2>&1 &
     LAUNCH=\$!
     # The legs: confirm the policy and wait for the band's release.
@@ -157,8 +177,12 @@ PY
     wait \$LAUNCH
     exit \$rc"
 
-# Stop the sim, then pass or fail on the harness's exit.
+# Stop the video and the sim, print the sim's real-time factors, then pass or fail on the
+# harness's exit.
+sim_test_video_stop
 sim_test_stop_sim
 [ -f "$OUT/blocks/report.md" ] && cat "$OUT/blocks/report.md"
+echo "[test_blocks_stack] sim real-time factor (sim.log, count of 30 s windows):"
+grep -o 'real-time factor [0-9.]*' "$OUT/sim.log" | sort | uniq -c || echo "  none logged"
 [ "$DRIVE_RC" = 0 ] && exit 0
 exit 1

@@ -510,6 +510,21 @@ class TestOffsets(unittest.TestCase):
         self.assertTrue(np.allclose(notes[1]["from_base"]["offset_world"], [0.01, 0.01, 0.10]))
 
 
+class TestEdgeSeenBackoff(unittest.TestCase):
+    """A forward step refused until the map has seen the table's edge is answered by stepping back first."""
+
+    def test_rule(self):
+        """The step skill's refusal text on a forward move triggers it; other refusals and backward moves do not."""
+        msg = ("no room: forward 0.07 m cut to 0.00 m (the head camera sees a support 0.42 m ahead, inside its "
+               "blind range, and the map has not seen its edge from 0.55 m or more: step back that far first)")
+        self.assertTrue(H.needs_edge_backoff("REFUSED", msg, 0.07))
+        self.assertFalse(H.needs_edge_backoff("REFUSED", msg, -0.07))
+        self.assertFalse(H.needs_edge_backoff("REFUSED", "no room: forward 0.07 m cut to 0.00 m (an obstacle 0.20 m "
+                                              "ahead of the pelvis, clearance 0.17 m)", 0.07))
+        self.assertFalse(H.needs_edge_backoff("REACHED", msg, 0.07))
+        self.assertGreaterEqual(H.EDGE_SEEN_BACK, 0.55)
+
+
 class TestArmRule(unittest.TestCase):
     """The grasping arm for a middle-column block follows where its place target stands then."""
 

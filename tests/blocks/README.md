@@ -183,6 +183,15 @@ request, or left the stance outside the band with the yaw beyond 0.17 rad, marks
 forward move. Each move is an `arm_side_step` in the run record (target y or edge distance
 before and after, the step's outcome and true displacement), counted per run.
 
+## "Step back that far first"
+
+A forward `/skill/step` (a far-row move-in or a reach step) that comes back REFUSED because
+the map has not seen the table's edge ("… step back that far first") is answered once per
+run: one backward step to 0.60 m from the edge, then one forward step to the distance the
+refused move wanted. It counts against no budget and is recorded as `edge_seen_backoff`
+(the edge distance before, at the far point and after, both outcomes); a backward step that
+is refused, halted or UNSTEADY ends it there.
+
 ## Locating first
 
 Each sequence's `locate` list names the blocks it uses. Before the first grasp, hands

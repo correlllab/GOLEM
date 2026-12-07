@@ -183,6 +183,8 @@ RETREAT_UNKNOWN_CLIMB_M = 0.10
 # left_wrist_yaw_joint in 4 of 5 left releases (Blocks sim, pf/l) with the legs
 # 0.22-0.24 rad from their limits, where it bought nothing.
 RETREAT_MARGINAL_STEP_M = 0.03
+# s of robot time into the climb after the release that _log_release_trace covers
+RELEASE_TRACE_SEC = 1.0
 # ---- the verification look after the release (_verify_place) ----
 # m: the hand camera's depth to the placed object's top face for the verification
 # frame, past hand_look.LOOK_MIN_DEPTH_M (0.16), which drops what is nearer as the
@@ -1074,6 +1076,18 @@ class PlaceSkill:
         return [a for a in ARMS
                 if a != holder and self.object_memory.held_by(a) is None]
 
+    def _log_release_trace(self, arm, opened_at, climb_at):
+        """
+        Log `arm`'s gripper states from the open through RELEASE_TRACE_SEC into the climb.
+
+        `opened_at`, `climb_at`: robot time (s) of the open command and the climb's start;
+        each state is given as its arrival after the open (s) and its aperture (mm).
+        """
+        trace = self.gripper_trace(arm, opened_at, climb_at + RELEASE_TRACE_SEC)
+        self.get_logger().info(
+            f'place: gripper {arm} states from the open (climb at +{climb_at - opened_at:.2f}s): '
+            + (', '.join(f'+{t - opened_at:.2f}s {mm:.1f}mm' for t, mm in trace) or 'none'))
+
     def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None, climb=None,
                  held_mm=None):
         """
@@ -1118,10 +1132,14 @@ class PlaceSkill:
         # b3/side_tower-3: a 4 cm climb, then the turn toward 'prep' tipped the tower)
         dz = RETREAT_UNKNOWN_CLIMB_M if climb is None else climb
         up_p, up_w = self._above(cur, dz, True)
-        if not self._straight_line_move(
-                frame, up_p, run, gh, DESCENT_STEP_M,
-                LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
-                APPROACH_ANG_TOL, 'climb after the release', target_w=up_w):
+        climb_at = self.robot_now()
+        climbed = self._straight_line_move(
+            frame, up_p, run, gh, DESCENT_STEP_M,
+            LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
+            APPROACH_ANG_TOL, 'climb after the release', target_w=up_w)
+        if opened_at is not None and self.robot.hand == 'magpie':
+            self._log_release_trace(arm, opened_at, climb_at)
+        if not climbed:
             return f'the climb of {dz * 100:.0f}cm stopped short'
         # SAFETY: with the legs near their limits (or no fresh reading) the look's
         # reach may tip the robot, so none is made; the hand goes in toward prep in

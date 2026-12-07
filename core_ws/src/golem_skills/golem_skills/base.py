@@ -24,6 +24,7 @@ otherwise. The heartbeat's silence counts the steady clock always, and so do the
 services, the action accepts and the cancels: host and link latency, not robot time.
 """
 
+import collections
 import copy
 import functools
 import math
@@ -524,6 +525,8 @@ class SkillsBase(Node):
         self._gripper_state_mm = {}
         # s of robot time each arm's last state arrived
         self._gripper_state_t = {}
+        # each arm's recent states as (robot time s, mm): 20 s at the driver's 10 Hz
+        self._gripper_trace = {arm: collections.deque(maxlen=200) for arm in magpie_ns}
         self.gripper_state_subs = {
             arm: self.create_subscription(
                 GripperState, f'{ns}/state',
@@ -2008,6 +2011,7 @@ class SkillsBase(Node):
         """Cache the driver's published gripper aperture [mm] for `arm`, and when it came."""
         self._gripper_state_mm[arm] = float(msg.position)
         self._gripper_state_t[arm] = self.robot_now()
+        self._gripper_trace[arm].append((self._gripper_state_t[arm], float(msg.position)))
 
     def _on_joint_state(self, msg):
         """Keep each joint's latest /joint_states position and when it arrived."""
@@ -2091,6 +2095,11 @@ class SkillsBase(Node):
                     and width >= prev - RELEASE_OPEN_SETTLE_TOL_MM):
                 return True, width
             prev = last = width
+
+    def gripper_trace(self, arm, t0, t1):
+        """Return `arm`'s gripper states [(robot time s, mm)] that arrived from `t0` to `t1`."""
+        return [(t, mm) for t, mm in list(self._gripper_trace.get(arm, ()))
+                if t0 <= t <= t1]
 
     def gripper_aperture(self, arm):
         """

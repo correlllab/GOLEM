@@ -298,6 +298,14 @@ class _RetreatNode(_ArmNode):
         """Read the stance as the skill does."""
         return PlaceSkill._log_balance(self, when)
 
+    def _log_release_trace(self, arm, opened_at, climb_at):
+        """Log the trace as the skill does."""
+        return PlaceSkill._log_release_trace(self, arm, opened_at, climb_at)
+
+    def gripper_trace(self, arm, t0, t1):
+        """Return the scripted states between `t0` and `t1`."""
+        return [(t, mm) for t, mm in getattr(self, 'states', []) if t0 <= t <= t1]
+
     def gripper_released(self, arm, since, held_mm):
         """Wait for the open as the skill does."""
         return SkillsBase.gripper_released(self, arm, since, held_mm)
@@ -723,6 +731,11 @@ class _StateStreamNode(_RetreatNode):
         self.t += wait_sec
         return None
 
+    def get_logger(self):
+        """Keep what is logged at INFO in `infos`."""
+        self.infos = getattr(self, 'infos', [])
+        return SimpleNamespace(info=self.infos.append, warn=lambda text: None)
+
     def _straight_line_move(self, frame, target_p, *args, **kwargs):
         """Record when the hand first moves (robot time), then move as the stand-in does."""
         self.moved_at = getattr(self, 'moved_at', self.t)
@@ -771,6 +784,15 @@ def test_an_aperture_past_90_mm_but_not_past_the_object_by_the_margin_is_not_ope
     node = _StateStreamNode(lambda t: 100.0)
     assert 'did not read open' in _release(node, held_mm=95.0)
     assert node.moves == []
+
+
+def test_the_release_logs_the_gripper_states_through_the_climbs_first_second():
+    """Every state from the open to 1 s into the climb is logged, with its time and aperture."""
+    node = _StateStreamNode(lambda t: 106.0 if t >= 1.3 else 49.7)
+    assert _release(node) is None
+    line = [m for m in node.infos if 'states from the open' in m][0]
+    assert '+0.05s 49.7mm' in line and '+0.35s 106.0mm' in line
+    assert '+1.35s' in line and '+1.55s' not in line   # the climb started at +0.45 s
 
 
 def test_a_gripper_that_never_opens_keeps_the_hand_at_the_release_pose():

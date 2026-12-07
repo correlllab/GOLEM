@@ -288,6 +288,9 @@ class StubNode(StepSkill):
         self._step_own_lock = __import__('threading').Lock()
         self._step_foreign_t = None
         self.params = {k: v[0] for k, v in STEP_PARAMS.items()}
+        # the timed drive; test_a_small_move_walks_in_pulses turns pulses on
+        self.params['step_pulse_below'] = 0.0
+        self.params['step_pulse_below_yaw'] = 0.0
 
     def get_parameter(self, name):
         """Return the parameter's default."""
@@ -718,3 +721,14 @@ def test_an_approach_past_its_first_stage_is_judged_by_its_distance_not_overshot
     node.hooks.append(_after_first_stop(dx=0.10))
     result, _ = _run(node, dx=0.6)
     assert result.outcome == R.REACHED, result.message
+
+
+def test_a_small_move_walks_in_pulses_and_never_back():
+    """A 0.08 m step walks in pulses at rest; one carried past ends OVERSHOT, not walked back."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    result, gh = _run(node, dx=-0.08)
+    assert result.outcome in (R.REACHED, R.OVERSHOT), result.message
+    assert all(c[0] <= 0.0 for c in node.sent)
+    moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
+    assert moving and all(c == (-CFG.min_cmd[1], 0.0, 0.0) for c in moving)

@@ -172,9 +172,11 @@ With `--arm-side-stance on` (the default; recorded in each run), before every gr
 place the harness, as the caller, takes the target's lateral position in the pelvis frame
 (the block to grasp; for a place, the target block) and the working arm (the grasp's, else
 the block's side; for a place, the holding hand). A target less than 0.10 m to that arm's
-side gets one side-step (at most 0.15 m) that puts it 0.14 m to that side; a place whose
-target is on the far side of the centre line for the holding hand may take two (up to
-0.30 m, undoing an earlier move the other way). None once a skill or step reported the
+side gets side-steps of at most 0.10 m toward 0.14 m to that side, up to three (four for a
+place whose target is on the far side of the centre line for the holding hand), each
+re-measured, stopping once the target is 0.10 m to the arm's side; a side-step that leaves
+the edge distance under 0.26 m is followed by one step back to 0.33 m. No step goal both
+turns and translates: such a goal is sent as a turn, then the translation. None once a skill or step reported the
 legs' stance marginal. Any base move (restance or arm-side) that went more than twice its
 request, or left the stance outside the band with the yaw beyond 0.17 rad, marks the run
 `base_wandered`: no further base move is sent in it (the skills are still called). A far-row target is then approached to at most 0.30 m from the edge with one

@@ -57,10 +57,10 @@ class TestStance(unittest.TestCase):
         self.assertAlmostEqual(dx, 0.26 - 0.20)
 
     def test_too_close_backs_to_middle(self):
-        """A robot too close steps back to the band's middle."""
+        """A robot too close steps back to just inside the band's near limit."""
         kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.10, 0.0, 0.0)), BAND)
         self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.10 - 0.20)
+        self.assertAlmostEqual(dx, 0.10 - (0.15 + H.BACK_INSIDE))
 
     def test_big_yaw_first(self):
         """A large yaw error is turned out before any translation."""
@@ -150,6 +150,14 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(H.classify_run(rec), "out_of_reach")
         self.assertEqual(H.reach_direction(msg), "too far ahead")
         self.assertIsNone(H.reach_direction("released the left hand"))
+
+    def test_grasp_staging_failure(self):
+        """A grasp that failed on a staging move is skill_error, not empty_grip."""
+        rec = {"steps": [{"skill": "grasp", "success": False, "lifted": False,
+                          "message": "move to the right staging posture failed"}]}
+        self.assertEqual(H.classify_run(rec), "skill_error")
+        rec["steps"][0]["message"] = "grasp of 'x' with top_down candidate c failed: the gripper closed on nothing (0.0 mm)"
+        self.assertEqual(H.classify_run(rec), "empty_grip")
 
     def test_locates_skipped(self):
         """A failed locate does not classify the run; the grasp after it does."""

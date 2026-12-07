@@ -125,6 +125,7 @@ APPROACH_MAX = 0.8  # m, the longest forward approach goal
 # the band, for the skill to shorten); nearer, it aims at the band's middle, since a goal
 # the skill cuts to a few cm ends BLOCKED or REFUSED without moving
 APPROACH_FROM = 0.15
+BACK_INSIDE = 0.03  # m inside the band's near limit a step back aims
 BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translation
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
@@ -238,7 +239,7 @@ def stance_action(stance, band, skip=()):
     once the rest is inside) first, since a yawed robot's side-step runs at an angle to
     the table; then the edge distance (from more than APPROACH_FROM beyond the band, aim
     APPROACH_OVERSHOOT past its near limit, which /skill/step shortens to its clearance;
-    otherwise to the band's middle);
+    otherwise forward to the band's middle, or back to BACK_INSIDE inside its near limit);
     then y, toward the band's centre, rotated into the base frame. Axes in `skip` (the
     skill had no room for them) count as inside.
     """
@@ -253,8 +254,11 @@ def stance_action(stance, band, skip=()):
         e = stance["edge_distance"]
         if e > band["edge_max"] + APPROACH_FROM:
             dX = min(e - band["edge_min"] + APPROACH_OVERSHOOT, APPROACH_MAX)  # world +x
+        elif e > band["edge_max"]:
+            dX = e - (band["edge_min"] + band["edge_max"]) / 2  # forward to the middle
         else:
-            dX = e - (band["edge_min"] + band["edge_max"]) / 2  # to the middle, either way
+            # back only just inside: every step overshoots by a few cm and a turn drifts back
+            dX = e - (band["edge_min"] + BACK_INSIDE)
         return "edge", (c * dX, -s * dX, 0.0)
     dY = band["y"] - stance["y"]
     return "y", (s * dY, c * dY, 0.0)
@@ -315,14 +319,11 @@ def classify_run(rec):
             return "timeout"
         cls = message_class(s.get("message")) if not s.get("success") else None
         if s["skill"] == "grasp":
-            if cls in ("halt", "timeout", "detect", "out_of_reach"):
-                return cls
-            if cls == "lost_in_carry" and s.get("lifted"):
-                return cls
-            if not s.get("lifted"):
-                return "empty_grip"
             if not s.get("success"):
-                return "skill_error"
+                # The skill's own message names the failure (a staging move that failed is skill_error).
+                return cls or "skill_error"
+            if not s.get("lifted"):
+                return "empty_grip"  # reported grasped, but the block never left the table
         elif s["skill"] == "place":
             # A place that aborted on its own message (detection, reach, a halt) failed there,
             # whatever happened to the block it held.

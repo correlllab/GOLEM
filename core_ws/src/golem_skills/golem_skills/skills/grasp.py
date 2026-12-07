@@ -44,7 +44,7 @@ from tf2_ros import TransformException
 
 from custom_ros_messages.action import SkillGrasp
 
-from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
+from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS, OPEN_GRIP_MIN_MM
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
 from ..grasp_synthesis.common import EXTENT_PERCENTILE, pose_at, robust_extents
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
@@ -138,13 +138,6 @@ LIFT_STEP_DURATION_SEC = 4.0
 # nothing between them. An empty close reads 0.0-0.1 mm in the sim; unmeasured
 # on the real H1-2.
 EMPTY_GRIP_MAX_MM = 2.0
-# mm: an aperture at or above this after the close means the fingers did not
-# close: the jaws open to 106 mm on the real MAGPIE (108 in the sim), and
-# every part the battery sweep held read under 60 mm. Its closes that stayed
-# this open (fingertips blocked on the part's top) moved the part 0-4.9 cm on
-# a 10 cm lift, dragged rather than held; held parts rose 5-10.5 cm. A part
-# wider than this cannot be grasped.
-OPEN_GRIP_MIN_MM = 90.0
 # Fraction of the object's width across the jaws (closing_width) below which an
 # aperture after the close is a close on air: the fingers met past where the object
 # would stop them. A 5 cm cube held reads 49.7 mm in the H1-2 sim; closes on air
@@ -1762,13 +1755,28 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         A goal that ends (its timeout, a cancel) between the contact and the lift would
         leave the hand closed low beside the object and its neighbours, where only a
         planned move could take it out and the planner refuses (Blocks sim: beside a
-        tower). The hand lets go (the memory with it) and climbs unplanned first.
+        tower). The hand lets go (the memory with it) and climbs unplanned first. A
+        Magpie climbs only once SkillsBase.gripper_released reads it open past the
+        object; otherwise the hand stays where it is.
         """
         self._last_grasp_outcome = None
         if self.object_memory.held_by(arm) == obj:
             self.object_memory.let_go(obj)
         if self.arm_halt_reason() is None:
+            magpie = self.robot.hand == 'magpie'
+            held_mm = self.gripper_aperture(arm) if magpie else None
+            opened_at = self.robot_now()
             self.open_gripper(arm, OPEN_PERCENT)
+            if magpie:
+                # SAFETY: a climb with the fingers still on the object drags it and
+                # what it stands on; the hand stays until the gripper reads open.
+                released, width = self.gripper_released(arm, opened_at, held_mm)
+                if not released:
+                    self.get_logger().warn(
+                        f'gripper {arm} did not read open ('
+                        + ('no state' if width is None else f'{width:.1f} mm')
+                        + '); the hand stays at the object')
+                    return
         self._retreat_after_failure(arm, gh)
 
     def _retreat_after_failure(self, arm, gh):

@@ -183,6 +183,12 @@ class ObjectMemory:
             return [e for e in self._entries.values()
                     if e.bottom is not None and e.held_by is None]
 
+    def with_top(self):
+        """Return the entries whose top-face centre is known, of objects not held."""
+        with self._lock:
+            return [e for e in self._entries.values()
+                    if e.top is not None and e.held_by is None]
+
     def recall(self, name):
         """Return the Entry of `name`, or None."""
         with self._lock:

@@ -756,7 +756,10 @@ correction and before a gait re-arm: on a trip the step commands zero and ends
 `UNSTEADY`. Two corrections that each grew the error end it `STALLED`. A correction never walks back against
 the goal's direction of travel (ALMI lurched 0.16-0.19 m forward after forward corrections
 from rest): a step that ends past its target beyond tolerance ends `OVERSHOT` (success
-false, `moved_*` filled), after the same steady-legs test.
+false, `moved_*` filled), after the same steady-legs test. On a marginal stance (legs not steady) every
+goal is stopped except a straight step back of at least 0.12 m: it runs as one continuous
+walk at 0.15 m/s, from a least leg margin of 0.14 rad up (refused below), and ends
+`REACHED` only on steady legs (from 0.149-0.184 rad it restored 0.211-0.217 rad in the sim).
 Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
 not up). Not run on the real robot.
@@ -795,8 +798,9 @@ hand whose start is nearer its shoulder goes back there, any other is pulled str
 toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orientation,
 until the margin is back at 0.15 rad. Nothing latches: the move fails, and a skill goal
 that then fails ends its message with the guard's reason, "the stance is marginal (<joint>
-<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.06 dy=+0.00)",
-the step its caller can chain before retrying. While the guard warns, a posture move
+<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.12 dy=+0.00)",
+the step its caller can chain before retrying (a 12 cm walk back, the step skill's
+recovery goal for a marginal stance). While the guard warns, a posture move
 (`goto_posture`, e.g. to `prep`) is not planned: a hand already at its posture stays, the
 others go straight in short unplanned goals when each ends no farther from its shoulder,
 and a posture that would take a hand outward is refused with that reason. `leg_balance()`

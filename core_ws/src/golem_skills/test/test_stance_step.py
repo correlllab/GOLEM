@@ -44,4 +44,4 @@ def test_a_failed_skill_carries_the_step():
                                 result=types.SimpleNamespace(success=None, message=''))
     _Run.abort(run, "move to 'prep' before detection failed")
     assert run.result.message.startswith("move to 'prep' before detection failed; ")
-    assert STEP.search(run.result.message).groups() == ('-0.06', '+0.00')
+    assert STEP.search(run.result.message).groups() == ('-0.12', '+0.00')

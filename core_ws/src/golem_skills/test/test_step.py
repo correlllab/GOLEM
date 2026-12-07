@@ -738,3 +738,96 @@ def test_a_small_move_walks_in_pulses_and_never_back():
     assert all(c[0] <= 0.0 for c in node.sent)
     moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
     assert moving and all(c == (-CFG.min_cmd[1], 0.0, 0.0) for c in moving)
+
+
+def test_only_a_straight_step_back_far_enough_is_a_recovery():
+    """Back 0.12 m or more, straight, is a recovery; shorter, sideways or turning is not."""
+    from golem_skills.skills.step import recovery_goal
+    assert recovery_goal(-0.12, 0.0, 0.0, CFG)
+    assert recovery_goal(-0.15, 0.02, 0.03, CFG)
+    assert not recovery_goal(-0.06, 0.0, 0.0, CFG)
+    assert not recovery_goal(-0.12, 0.08, 0.0, CFG)
+    assert not recovery_goal(-0.12, 0.0, 0.2, CFG)
+    assert not recovery_goal(0.12, 0.0, 0.0, CFG)
+
+
+def _marginal_legs(node, start, after):
+    """Make the stub's legs report `start` rad, closing fast, until the base walked 0.1 m back."""
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+
+    def legs():
+        """Report the margin by how far the base has walked back."""
+        back = node.pose[0] <= -0.10
+        return (('left_ankle_roll_joint', after if back else start, 0.0, -0.26, 0.26),
+                0.0 if back else 0.1)
+    node._step_legs = legs
+
+
+def test_a_marginal_stance_walks_back_in_one_drive_and_recovers():
+    """From 0.15 rad and closing, a 0.12 m step back runs at 0.15 m/s and ends REACHED."""
+    node = StubNode()
+    _marginal_legs(node, 0.15, 0.21)
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REACHED and 'recovered' in result.message, result.message
+    moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
+    assert moving and all(c == (-0.15, 0.0, 0.0) for c in moving)
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_a_stance_under_the_recovery_floor_is_refused():
+    """At 0.12 rad, under the 0.14 rad floor, the recovery walk is refused without motion."""
+    node = StubNode()
+    _marginal_legs(node, 0.12, 0.21)
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REFUSED and 'too marginal' in result.message
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def test_a_side_step_on_a_marginal_stance_is_still_stopped():
+    """On the same marginal stance a side-step ends UNSTEADY without walking."""
+    node = StubNode()
+    _marginal_legs(node, 0.15, 0.21)
+    result, _ = _run(node, dy=0.10)
+    assert result.outcome == R.UNSTEADY
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def test_a_long_move_drives_short_of_its_target_then_pulses():
+    """A 0.4 m step stops its drive short by the walk-on margin, then pulses; never past."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    node.table_x = 2.0
+    furthest = [0.0]
+    node.hooks.append(lambda n: furthest.__setitem__(0, max(furthest[0], n.pose[0])))
+    result, gh = _run(node, dx=0.40)
+    assert result.outcome == R.REACHED, result.message
+    assert furthest[0] <= 0.40 + CFG.lin_tol
+    pulses = [c for c in node.sent if c == (CFG.min_cmd[0], 0.0, 0.0)]
+    assert pulses
+
+
+def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals():
+    """Residuals that grew but end at rest inside tolerance end REACHED, not STALLED."""
+    node = StubNode()
+    # sizes 0.026, 0.056, 0.063 m grow, but the last is inside 0.04 m and 0.08 rad
+    residuals = iter([(0.0, 0.0, 0.085), (0.0, 0.03, 0.085), (0.0, 0.039, 0.079)])
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = lambda run, cfg: next(residuals)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_stance_steady_only_now_and_then_is_still_marginal():
+    """Legs that read 0.17 and 0.15 rad in turn are marginal: a 0.12 m step back recovers."""
+    node = StubNode()
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    calls = [0]
+
+    def legs():
+        """Alternate a steady and a marginal reading until the base walked back."""
+        calls[0] += 1
+        m = 0.21 if node.pose[0] <= -0.10 else (0.17 if calls[0] % 2 else 0.15)
+        return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), 0.0
+    node._step_legs = legs
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REACHED and 'recovered' in result.message, result.message

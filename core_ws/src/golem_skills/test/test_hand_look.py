@@ -570,3 +570,17 @@ def test_the_sweep_keeps_the_design_roll_while_it_is_near():
     from golem_skills.perception_utils import quat_to_rot
     R = quat_to_rot(*node.moves[0][1]['left'][3:])
     assert abs(R[2, 1]) < 1e-6 and not node.plans[0]
+
+
+def test_a_holding_hand_looks_last_and_never_opens():
+    """When the free hand finds nothing, the hand that holds looks, its gripper closed."""
+    node = _Node({'left': False, 'right': True})
+    node.scene = _table(-0.13)
+    node.reach = lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.4, travel_joint='y')
+    node.object_memory.hold('purple block', 'right', 0.0)
+    found, why = node.find_target('blue block', RUN, GH, ['left'],
+                                  lambda: (None, None, 'no mask'))
+    assert why is None and found.camera == 'right_hand'
+    assert 'right' not in node.opened and 'left' in node.opened
+    looks = [m for m in node.moves if m[1]['right'] != node.moves[0][1]['right']]
+    assert looks, 'the holding hand moved to look'

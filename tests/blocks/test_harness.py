@@ -161,6 +161,8 @@ class TestTableHeight(unittest.TestCase):
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.275, 0.0, 0.0)), b85))
         with self.assertRaises(KeyError):
             H.load_sequences(task="Blocks99")
+        over = H.load_sequences(task="Blocks", band=(0.37, 0.40))[0]["stance"]
+        self.assertEqual((over["edge_min"], over["edge_max"], over["marginal_max"]), (0.37, 0.40, 0.40))
 
     def test_approach_planned_to_middle(self):
         """After the step back, one forward goal is planned to end in the band's middle."""

@@ -1253,7 +1253,7 @@ def report_text(summary):
     return "\n".join(lines) + "\n"
 
 
-def load_sequences(path=SEQUENCES, task="Blocks"):
+def load_sequences(path=SEQUENCES, task="Blocks", band=None):
     """Return the sequences in `path` for `task`, with the file's defaults ("group", "stance") filled in.
 
     The stance bands' edge limits come from "stance_by_task" for the task (its table height),
@@ -1263,6 +1263,9 @@ def load_sequences(path=SEQUENCES, task="Blocks"):
         data = json.load(f)
     defaults = data.get("defaults", {})
     edge = data.get("stance_by_task", {}).get(task)
+    if band is not None:
+        # an override for a test of one stance: the band is its own marginal range
+        edge = {"edge_min": band[0], "edge_max": band[1], "marginal_min": band[0], "marginal_max": band[1]}
     if edge is None:
         raise KeyError(f"no stance band for task {task!r} in {path} (stance_by_task)")
     out = []
@@ -1292,7 +1295,8 @@ def select(seqs, names, group):
 def run(args):
     """Run the chosen sequences args.runs times each; return the exit code."""
     try:
-        seqs = select(load_sequences(task=args.task), args.sequences, args.group)
+        band = tuple(float(v) for v in args.stance_band.split(",")) if args.stance_band else None
+        seqs = select(load_sequences(task=args.task, band=band), args.sequences, args.group)
     except KeyError as e:
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
@@ -1344,6 +1348,8 @@ def main():
     parser.add_argument("--sequences", default="all", help="comma-separated names (any group), or all")
     parser.add_argument("--task", default="Blocks", help="the sim's Blocks task (its table height picks the stance band)")
     parser.add_argument("--group", default="default", help="the sequences' group to run without --sequences, or all")
+    parser.add_argument("--stance-band", default="", metavar="MIN,MAX",
+                        help="override the task's stance band (m from the table's edge), e.g. 0.37,0.40")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0, help="s of robot time per skill goal")

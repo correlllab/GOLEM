@@ -55,11 +55,12 @@ to robot speed; the script prints the sim's real-time factor at the end.
 ## Reach steps
 
 When a grasp or place fails with a message asking for a step (`step dx=+0.03 dy=+0.00`, m,
-robot frame), the harness, as the caller, sends that `/skill/step` and retries the skill
-once (a place only while its hand still holds the block by ground truth). The run record
-says `stepped_for_reach`, the retried call keeps `reach_retry` (the vector, the first
-attempt, the step's outcome, the stance before and after), and the report counts such
-runs and their passes. A failure after the retry keeps its class.
+robot frame), the harness, as the caller, sends that `/skill/step` and retries the skill,
+at most twice per sequence step (a step lands within about 4 cm; a place only while its
+hand still holds the block by ground truth). The run record counts `reach_steps`, the
+call keeps `reach_retries` (each vector, the attempt it followed, the step's outcome, the
+stance before and after), and the report counts runs by the reach steps they needed. A
+failure after the last retry keeps its class.
 
 ## Files
 
@@ -91,8 +92,13 @@ between runs. Before a sequence's first step, and before any step that carries i
 `stance`, the harness reads the true pelvis pose, computes its stance (distance back to
 the table's near edge at world x = 0.20, y, yaw) and steps the robot with `/skill/step`
 into the sequence's stance band (`edge_min`..`edge_max`, `y` +- `y_tol`, `yaw` +- `yaw_tol`).
-Here the test side plays a caller with perfect knowledge of the robot's pose (ground
-truth); the skill itself only sees its odometry and map. Once per bringup, and again when
+Here the test side plays a caller with perfect knowledge of the robot's pose: the stance
+phase and the restance measure the edge distance, y and yaw from ground truth, as test
+scaffolding standing in for a caller's own measurement; the skills never see it, and
+`/skill/step` itself only sees its odometry and map. A correction shorter than the step
+skill's tolerance (its `step_lin_tol`, 4 cm, plus 1 cm) aims at the band's far side
+instead, and when even that is too short, or the skill answers "inside the tolerance",
+the robot backs off 10 cm and approaches again: the same request is never sent twice. Once per bringup, and again when
 a forward step says the map has not seen the edge, it first steps back 0.4 m so the
 navigation map sees the table's edge; then one axis per goal: a large yaw first, then
 the edge distance (forward: one goal planned from ground truth to end in the band's
@@ -102,6 +108,11 @@ fails the run as `stance` before any grasp. A `step` in a sequence counts as don
 ends within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
 reported (both are recorded). The record also holds, at the first stance, each camera's
 view of the blocks (`camera_views`: blocks fully in the image, each centre pixel).
+Before every grasp and place (not before locates) the harness checks the stance again and,
+when it has drifted out of the band or yawed more than 0.08 rad (the stance degrades
+across skill calls, yaw most), restores it with at most three `/skill/step` goals, then goes
+on whatever the result. Each is a `restance` in the run record (before and after, steps);
+a held block lost during one is `lost_in_carry`.
 Sequences carry a `group`: the default run set is the five no-step sequences; `handover`
 moves a block from the left column to the right through the middle with a side-step.
 
@@ -135,9 +146,14 @@ lines (edge distance, y, yaw before -> after, steps, seconds) with the stance st
 
 - the grasped block's position and tilt in the arm's pinch frame (`<arm>_grasp_frame`)
   right after the grasp returns, and how often the block left the table;
-- at the release (the gripper opening on `/<arm>/gripper/state`, else the held block
-  starting to fall): the held block's horizontal offset from the target's centre, the
-  gap from its bottom to the target's top, and how far the target had moved;
+- `release`, sampled at the open: the last ground-truth sample at or before the gripper's
+  aperture starts to grow on `/<arm>/gripper/state` (else the held block starting to
+  fall): `dxy`, the held block's horizontal offset from the target's centre; `gap`, its
+  bottom minus the target's top (the set-down height); `target_moved`, how far the target
+  had moved since the place began;
+- `rest`, sampled at the place's end (the block has landed and the hand retreated):
+  `dxy` and `dz` (bottom minus the target's top, about 0 when it rests on it) and the
+  block's tilt;
 - the true pelvis displacement and yaw change over each skill call;
 - the localisation error: FAST-LIO's pelvis (`camera_init -> pelvis`) minus the true
   pelvis, each relative to the run's start.

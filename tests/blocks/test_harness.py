@@ -51,6 +51,13 @@ class TestStance(unittest.TestCase):
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.10, 0.0, 0.0)), band))  # edge 0.30
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.0, 0.3)), band))  # yaw
 
+    def test_marginal_yaw(self):
+        """Edge and y in band with a yaw up to 0.17 rad is marginal (runs, flagged); beyond it is not."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.30, 0.02, 0.13)), band))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.30, 0.02, 0.18)), band))
+        self.assertFalse(H.stance_ok(H.stance_of(pelvis(0.20 - 0.30, 0.02, 0.13)), band))  # still squared once
+
     def test_restance_rule(self):
         """A grasp or place gets a restance only for the edge distance out of band; yaw and y are only recorded."""
         band = H.load_sequences(task="Blocks")[0]["stance"]

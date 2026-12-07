@@ -52,18 +52,24 @@ from rclpy.time import Time
 from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import TransformException
 
+from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TREND_RATE_RAD_S,
+                             LeanTrend, lean_warning, worst_margin)
 from ..base import _Run, POSTURE_ANG_TOL, POSTURE_LIN_TOL
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
 
 
-# m and rad: how far off the current pose's centre line and heading a pose the map saw an
-# obstacle from far may be and still count for it (seen_from_far)
-SEEN_LATERAL_M = 0.15
-SEEN_YAW_RAD = 0.3
-# poses seen_from_far remembers
-SEEN_MEMORY = 400
+# m: cells within this of the nearest in the forward corridor form the near edge
+# (edge_cells); under the OctoMap's 0.10 m cells, so one row
+EDGE_BAND_M = 0.08
+# m: the slices across the view and the half width of the view edge_line_cells keeps
+EDGE_SLICE_M = 0.10
+EDGE_VIEW_HALF_M = 0.6
+# m: the grid the near-edge cells seen from far are remembered on (edge_known)
+EDGE_GRID_M = 0.05
+# the share of the edge's cells that must have been seen from far for the map to be trusted
+EDGE_KNOWN_SHARE = 0.5
 # m: the lever arm a yaw error counts as when it is weighed with a translation
 YAW_LEVER_M = 0.3
 # frames: level_odom's smooth odometry frame, its floor-projected pelvis, the SLAM map
@@ -96,7 +102,7 @@ HAND_CLEAR_M = 0.15
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
-TIMEOUT_BASE_SEC = 30.0
+TIMEOUT_BASE_SEC = 45.0
 TIMEOUT_SEC_PER_M = 20.0
 TIMEOUT_SEC_PER_RAD = 10.0
 # extra s of robot time for a move through Nav2
@@ -130,7 +136,7 @@ STEP_PARAMS = {
                           'go through Nav2'),
     'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
                           'through Nav2'),
-    'step_odom_timeout': (0.3, 's of robot time: odom -> base_footprint older than this '
+    'step_odom_timeout': (0.5, 's of robot time: odom -> base_footprint older than this '
                                'stops the move'),
     'step_stall_sec': (4.0, 's of robot time of commanded motion without progress that '
                             'stops the move as stalled'),
@@ -143,10 +149,11 @@ STEP_PARAMS = {
     'step_filter_sec': (0.6, 's of robot time of odometry averaged for the stop decision: '
                              'the pelvis sways several cm and rad with each step'),
     'step_stop_lead': (
-        0.0, 's after the middle of the averaging window at which the base, moving on at '
-             'its least-squares velocity, is predicted for the stop decision. 0: the averaged '
-             'pose itself; in the sim any lead stopped the motion early, the velocity being '
-             'mostly the pelvis sway'),
+        0.3, 's after the middle of the averaging window at which the base, moving on at '
+             'its least-squares velocity, is predicted for the stop decision: half of '
+             'step_filter_sec is where the base is now, since a correction does not walk an '
+             'overshoot back. A lead of 0.6 s stopped the motion early in the sim, the '
+             'velocity over the window being partly the pelvis sway'),
     'step_yaw_springback': (
         0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
              'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
@@ -154,6 +161,33 @@ STEP_PARAMS = {
     'step_forward_coast': (
         0.12, 'm a forward pass stops short of its target: ALMI walks on 0.12-0.15 m after a '
               'forward pass at 0.15 m/s stops (measured in the sim on ground truth)'),
+    'step_camera_edge_offset': (
+        0.015, 'm added to the head camera\'s support edge (beyond its blind range it read '
+               'a table edge 0.01-0.02 m nearer than the truth in the sim)'),
+    'step_approach_far': (
+        0.30, 'm: a forward move ending nearer than this to a mapped obstacle first walks to '
+              'this distance from it, then creeps on in pulses (guess)'),
+    'step_creep_band': (0.04, 'm past the asked distance from the obstacle at which the creep '
+                              'stops'),
+    'step_creep_pulse': (0.3, 's of robot time of each creep pulse at the slowest forward '
+                              'command (in the sim a pulse moved the base 0.03-0.11 m, the '
+                              'walk-on after it included)'),
+    'step_creep_max': (6, 'creep pulses before the approach ends STALLED'),
+    'step_steady_sec': (1.0, 's of robot time the legs must stand steady (legs_steady) before '
+                             'a step ends REACHED'),
+    'step_steady_wait': (4.0, 's of robot time a step waits for steady legs, at its end or after '
+                              'the balance guard tripped, before it ends UNSTEADY'),
+    'step_ramp_down_sec': (0.0, 's of robot time over which a pass\'s last command is scaled '
+                                'down to zero instead of dropping to zero at once'),
+    'step_pulse_below': (0.12, 'm: a translation smaller than this walks in pulses '
+                               '(pulse_move); 0 turns pulses off. In the sim, 5-10 cm moves '
+                               'landed within 0.047 m (x) and 0.035 m (y) at p80 in pulses, '
+                               'against 0.051 and 0.055 m in one timed drive, taking twice as '
+                               'long'),
+    'step_pulse_below_yaw': (0.0, 'rad: a pure turn smaller than this walks in pulses; 0 '
+                                  'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
+                                  'ran out of time with 0.03 rad turned, or turned back)'),
+    'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -176,7 +210,8 @@ STEP_PARAMS = {
              'edge, once the edge was seen from 0.6 m)'),
     'step_map_seen_distance': (
         0.55, 'm: the map\'s obstacle ahead bounds a forward step beyond the blind cap only '
-              'once the base stood at least this far from it in the same corridor (in the sim '
+              'where its near-edge cells were seen as the edge from at least this far, '
+              'whatever the base did since (in the sim '
               'the OctoMap missed a table\'s near 0.16 m at the spawn, and held it to 0.03 m '
               'after the robot backed off to 0.64 m)'),
     'step_side_clearance': (0.40, 'm the pelvis keeps sideways from a mapped obstacle beside '
@@ -184,6 +219,13 @@ STEP_PARAMS = {
                                   'unmeasured)'),
     'step_back_clearance': (0.30, 'm the pelvis keeps from a mapped obstacle behind the body '
                                   '(unmeasured)'),
+    'step_hip_half_width': (
+        0.18, 'm: half the width of the corridor ahead and behind below step_arm_low_z, where '
+              'only the hips and legs are (unmeasured). With the full 0.30 m a robot turned '
+              '0.44 rad from a table read its edge 0.19 m ahead when the pelvis was 0.36 m '
+              'from it, at the corridor\'s corner'),
+    'step_arm_low_z': (1.0, 'm above the floor: the arms at prep are higher, so obstacles below '
+                            'it, a table top among them, count only in the hips\' corridor'),
     'step_body_front': (0.08, 'm ahead of the pelvis the body\'s corridor for a sideways move '
                               'reaches: a table edge 0.15 m or more ahead, whose cells centre '
                               '0.10 m or more ahead, is not beside the body'),
@@ -194,7 +236,7 @@ STEP_PARAMS = {
               'skill drives, it steps back and the goal ends BLOCKED (in the sim the pelvis '
               '0.08 m from a 0.75 m table edge is clear of it, at the edge the thighs touch)'),
     'step_forward_clearance': (
-        0.20, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
+        0.17, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
               'it ends there, so asking for more than the room is how a caller walks up to a '
               'table (in the sim the H1-2 reaches the Blocks with its pelvis 0.20-0.25 m '
               'from the edge, stands clear 0.08 m from it, and its thighs touch at the edge)'),
@@ -236,6 +278,17 @@ class StepConfig:
     stop_lead: float
     yaw_springback: float
     forward_coast: float
+    camera_edge_offset: float
+    approach_far: float
+    creep_band: float
+    creep_pulse: float
+    creep_max: int
+    steady_sec: float
+    steady_wait: float
+    ramp_down_sec: float
+    pulse_below: float
+    pulse_below_yaw: float
+    pulse_sec: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -248,6 +301,8 @@ class StepConfig:
     map_seen_distance: float
     side_clearance: float
     back_clearance: float
+    hip_half_width: float
+    arm_low_z: float
     body_front: float
     body_back: float
     stop_distance: float
@@ -378,6 +433,90 @@ def passes_target(err, ahead):
     return sum(a * e * k * k for a, e, k in zip(ahead, err, w)) < 0.0
 
 
+def approach_anchor(mapped, trusted, edge_x, cfg):
+    """
+    Return (m to the obstacle ahead an approach is measured from, its source), or (None, '').
+
+    The head camera's support edge (nearest_edge_ahead) when it is beyond its blind range:
+    it reads a table's edge within 0.02 m there; else the map's obstacle ahead when it was
+    seen from far, which reads 0.03-0.10 m nearer than the true edge and nearer still after
+    many moves.
+    """
+    if edge_x is not None and edge_x >= cfg.forward_view_near:
+        return edge_x, 'head camera'
+    if mapped is not None and trusted:
+        return mapped, 'map'
+    return None, ''
+
+
+def legs_steady(worst, rate):
+    """
+    Return whether the legs stand steady: the least margin and its trend inside the guard's rule.
+
+    `worst`: balance_guard.worst_margin's tuple; `rate`: LeanTrend.shrink_rate() [rad/s] or
+    None. Steady at LEG_TREND_MARGIN_RAD or more from every limit, not shrinking faster than
+    LEG_TREND_RATE_RAD_S.
+    """
+    if worst is None:
+        return False
+    return worst[1] >= LEG_TREND_MARGIN_RAD and (rate is None or rate <= LEG_TREND_RATE_RAD_S)
+
+
+def residual_size(err):
+    """Return the size of error (ex, ey, eyaw) as m: translation plus yaw on YAW_LEVER_M."""
+    return math.hypot(err[0], err[1]) + abs(err[2]) * YAW_LEVER_M
+
+
+def error_growing(sizes):
+    """Return whether the last three residual sizes each grew: two corrections made it worse."""
+    return len(sizes) >= 3 and sizes[-3] < sizes[-2] < sizes[-1]
+
+
+def travel_direction(start, dx, dy, dyaw):
+    """
+    Return the unit (x, y) in odom of a goal's direction of travel, or None for a turn.
+
+    `start`: the base's (x, y, yaw) in odom at acceptance; None when the goal is mainly a
+    turn (its yaw on YAW_LEVER_M at least its translation) or no translation at all.
+    """
+    lin = math.hypot(dx, dy)
+    if lin <= 0.0 or lin <= abs(dyaw) * YAW_LEVER_M:
+        return None
+    c, s = math.cos(start[2]), math.sin(start[2])
+    return ((c * dx - s * dy) / lin, (s * dx + c * dy) / lin)
+
+
+def overshoot_retarget(target, live, direction):
+    """
+    Return (target, m past it) with the part of the overshoot along `direction` accepted.
+
+    `target`, `live`: (x, y, yaw) in odom; `direction`: travel_direction's unit or None.
+    When the base stands past the target along the direction of travel, the target moves
+    along it to the base, so a correction keeps only the lateral and yaw parts; otherwise
+    it is unchanged and the overshoot is 0.
+    """
+    if direction is None:
+        return target, 0.0
+    along = (target[0] - live[0]) * direction[0] + (target[1] - live[1]) * direction[1]
+    if along >= 0.0:
+        return target, 0.0
+    return (target[0] - along * direction[0], target[1] - along * direction[1], target[2]), -along
+
+
+def pulse_move(dx, dy, dyaw, cfg):
+    """
+    Return whether a move is small enough to walk in pulses rather than one timed drive.
+
+    A started gait walks on 0.06-0.12 m (0.1 rad) whatever the drive asked, so a request
+    below step_pulse_below (m, translation) or step_pulse_below_yaw (rad, a pure turn) is
+    walked as single pulses measured at rest; 0 turns this off.
+    """
+    lin = math.hypot(dx, dy)
+    if lin > abs(dyaw) * YAW_LEVER_M:
+        return 0.0 < lin < cfg.pulse_below
+    return 0.0 < abs(dyaw) < cfg.pulse_below_yaw
+
+
 def settle_action(residual_ok, corrections_used, max_corrections):
     """Return 'done', 'correct' or 'give_up' from a settle's residual check."""
     if residual_ok:
@@ -457,7 +596,8 @@ def corridor_room(points, cfg):
 
     `points`: (N, 3) occupied cell centres in base_footprint (z up from the floor), or None.
     An obstacle counts between OBSTACLE_MIN_Z and OBSTACLE_MAX_Z, ahead or behind within
-    cfg.body_half_width of the body's centre line, beside from cfg.body_back behind the pelvis
+    cfg.hip_half_width of the body's centre line below cfg.arm_low_z and cfg.body_half_width
+    above it, beside from cfg.body_back behind the pelvis
     to cfg.body_front ahead of it; it starts cfg.map_offset nearer than its centre.
     """
     room = {'+x': None, '-x': None, '+y': None, '-y': None}
@@ -467,8 +607,12 @@ def corridor_room(points, cfg):
     pts = pts[np.all(np.isfinite(pts), axis=1)
               & (pts[:, 2] > OBSTACLE_MIN_Z) & (pts[:, 2] < OBSTACLE_MAX_Z)]
     beside = (pts[:, 0] < cfg.body_front) & (pts[:, 0] > -cfg.body_back)
-    along = {'+x': (pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
-             '-x': (-pts[:, 0], np.abs(pts[:, 1]) < cfg.body_half_width),
+    # the arms at prep reach the full width, but only above step_arm_low_z: below, at a
+    # table top, only the hips and legs do
+    width = np.where(pts[:, 2] >= cfg.arm_low_z, cfg.body_half_width, cfg.hip_half_width)
+    in_line = np.abs(pts[:, 1]) < width
+    along = {'+x': (pts[:, 0], in_line),
+             '-x': (-pts[:, 0], in_line),
              '+y': (pts[:, 1], beside),
              '-y': (-pts[:, 1], beside)}
     for key, (dist, beside) in along.items():
@@ -478,20 +622,74 @@ def corridor_room(points, cfg):
     return room
 
 
-def seen_from_far(records, pose, cfg):
+def edge_cells(base_pts, map_pts, cfg):
     """
-    Return whether the base stood behind `pose` in line with it with an obstacle far ahead.
+    Return the map-frame (x, y) of the cells forming the near edge in the corridor ahead.
 
-    `records`: (x, y, yaw) map-frame poses at which the map's nearest obstacle ahead was at
-    least cfg.map_seen_distance away; `pose`: the base's (x, y, yaw) now. A record counts
-    when it is behind `pose` (or level), within SEEN_LATERAL_M of its centre line and
-    SEEN_YAW_RAD of its heading: from there the lidar mapped the edge now ahead.
+    `base_pts`, `map_pts`: the same (N, 3) cell centres in base_footprint and in the map
+    frame. The edge is the forward corridor's cells (corridor_room's rule) within
+    EDGE_BAND_M of the nearest; an empty list without any.
     """
-    for rec in records:
-        ex, ey, eyaw = relative(pose, rec)
-        if ex <= 0.0 and abs(ey) <= SEEN_LATERAL_M and abs(eyaw) <= SEEN_YAW_RAD:
-            return True
-    return False
+    if base_pts is None or len(base_pts) == 0:
+        return []
+    b = np.asarray(base_pts, dtype=float)
+    keep = (np.all(np.isfinite(b), axis=1) & (b[:, 2] > OBSTACLE_MIN_Z)
+            & (b[:, 2] < OBSTACLE_MAX_Z) & (b[:, 0] > 0.0))
+    width = np.where(b[:, 2] >= cfg.arm_low_z, cfg.body_half_width, cfg.hip_half_width)
+    keep &= np.abs(b[:, 1]) < width
+    if not keep.any():
+        return []
+    near = b[keep, 0].min()
+    edge = keep & (b[:, 0] <= near + EDGE_BAND_M)
+    return [(float(x), float(y)) for x, y in np.asarray(map_pts, dtype=float)[edge, :2]]
+
+
+def edge_line_cells(base_pts, map_pts):
+    """
+    Return the map-frame (x, y) of the nearest cells ahead in every slice across the view.
+
+    The cells, in EDGE_SLICE_M slices of base y within EDGE_VIEW_HALF_M, within EDGE_BAND_M
+    of each slice's nearest ahead: the whole near edge in view, so a side-step later finds
+    its corridor's edge among them.
+    """
+    if base_pts is None or len(base_pts) == 0:
+        return []
+    b = np.asarray(base_pts, dtype=float)
+    m = np.asarray(map_pts, dtype=float)
+    keep = (np.all(np.isfinite(b), axis=1) & (b[:, 2] > OBSTACLE_MIN_Z)
+            & (b[:, 2] < OBSTACLE_MAX_Z) & (b[:, 0] > 0.0)
+            & (np.abs(b[:, 1]) < EDGE_VIEW_HALF_M))
+    slices = np.floor(b[:, 1] / EDGE_SLICE_M).astype(int)
+    out = []
+    for k in np.unique(slices[keep]):
+        sel = keep & (slices == k)
+        near = b[sel, 0].min()
+        pick = sel & (b[:, 0] <= near + EDGE_BAND_M)
+        out.extend((float(x), float(y)) for x, y in m[pick, :2])
+    return out
+
+
+def cell_key(x, y):
+    """Return the EDGE_GRID_M grid key of map-frame point (x, y)."""
+    return (int(math.floor(x / EDGE_GRID_M)), int(math.floor(y / EDGE_GRID_M)))
+
+
+def edge_known(cells, seen):
+    """
+    Return whether most edge `cells` ((x, y), map frame) were seen as the edge from far.
+
+    `seen`: cell_key()s of near-edge cells mapped while the base stood at least
+    step_map_seen_distance from them. A cell counts when its key or a neighbour's is in
+    `seen`; most means at least EDGE_KNOWN_SHARE of them.
+    """
+    if not cells:
+        return False
+    known = 0
+    for x, y in cells:
+        i, j = cell_key(x, y)
+        if any((i + a, j + b) in seen for a in (-1, 0, 1) for b in (-1, 0, 1)):
+            known += 1
+    return known >= EDGE_KNOWN_SHARE * len(cells)
 
 
 def bound_move(dx, dy, room, edge_x, trusted, cfg):
@@ -501,7 +699,7 @@ def bound_move(dx, dy, room, edge_x, trusted, cfg):
     `room`: corridor_room's answer from the map; `edge_x`: the head camera's nearest support
     edge ahead (nearest_edge_ahead), which counts only beyond cfg.forward_view_near, where it
     can see an edge; `trusted`: whether the map's obstacle ahead was seen from far
-    (seen_from_far): the OctoMap holds a near edge only after that. Forward, the nearest
+    (edge_known): the OctoMap holds a near edge only after that. Forward, the nearest
     evidence less cfg.forward_clearance; nothing when the camera sees a support in its blind
     range and the map is not trusted; at most cfg.forward_blind_max when neither the map nor
     the camera is trusted ahead. Back and sideways, the map's room less cfg.back_clearance
@@ -587,10 +785,14 @@ class StepSkill:
                                  callback_group=self._cb_group)
         self._step_nav = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
                                       callback_group=self._cb_group)
+        # the least leg margin over the last seconds, for the step's own leg checks
+        self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
         self._step_map = None
-        # map-frame poses with the map's obstacle ahead far away (seen_from_far)
-        self._step_seen = deque(maxlen=SEEN_MEMORY)
+        # cell_key()s of near-edge cells the map held while the base stood far from them
+        self._step_seen = set()
+        # the near edge's cells ahead at the last _step_map_room, map frame
+        self._step_edge = []
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
@@ -612,19 +814,18 @@ class StepSkill:
         except TransformException:
             return corridor_room(None, cfg)
         T = transform_to_matrix(tf.transform)
-        room = corridor_room(pts @ T[:3, :3].T + T[:3, 3], cfg)
-        # the base's pose in the map frame: the inverse of map -> base_footprint
-        Ti = np.linalg.inv(T)
-        pose = (float(Ti[0, 3]), float(Ti[1, 3]), math.atan2(Ti[1, 0], Ti[0, 0]))
-        self._step_map_pose = pose
+        base_pts = pts @ T[:3, :3].T + T[:3, 3]
+        room = corridor_room(base_pts, cfg)
+        # a table's near edge stays where it is when the base moves: remember its cells
+        # once seen from far, and trust the map wherever the edge ahead is made of them
+        self._step_edge = edge_cells(base_pts, pts, cfg)
         if room['+x'] is not None and room['+x'] >= cfg.map_seen_distance:
-            self._step_seen.append(pose)
+            self._step_seen.update(cell_key(x, y) for x, y in edge_line_cells(base_pts, pts))
         return room
 
     def _step_map_trusted(self, cfg):
-        """Return whether the map's obstacle ahead was seen from far (seen_from_far)."""
-        pose = getattr(self, '_step_map_pose', None)
-        return pose is not None and seen_from_far(self._step_seen, pose, cfg)
+        """Return whether the edge ahead was seen as the edge from far (edge_known)."""
+        return edge_known(self._step_edge, self._step_seen)
 
     def _step_config(self):
         """Return the StepConfig of the current parameter values."""
@@ -771,6 +972,166 @@ class StepSkill:
         raise _StepEnd(R.BLOCKED, f'stopped: an obstacle came {cfg.stop_distance:.2f} m or '
                                   'nearer ahead of the pelvis; stepped back')
 
+    def _step_still_ahead(self, run, cfg):
+        """
+        Publish zeros until the base is still; return the mean distance to the obstacle (m).
+
+        The distance is the approach's anchor (the obstacle's distance from the start pose)
+        less how far odometry says the base has walked toward it.
+        """
+        start = self.robot_now()
+        samples, ahead = [], []
+        while True:
+            self._step_check(run, cfg)
+            self._step_guard(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            now = self.robot_now()
+            samples.append((now, *self._step_odom(cfg)))
+            ahead.append((now, self._step_anchor
+                          - relative(self._step_start, samples[-1][1:])[0]))
+            if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
+                recent = [a for t, a in ahead if t >= now - cfg.filter_sec]
+                return sum(recent) / len(recent)
+            if now - start > STILL_MAX_WAIT_SEC:
+                raise _StepEnd(R.STALLED, 'the base did not come to rest during the approach')
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_pulses(self, run, cfg, dx, dy, dyaw):
+        """
+        Walk a small move as pulses of the slowest command, each followed by a wait at rest.
+
+        A pulse goes toward the target while what remains along the move is outside
+        tolerance and not past it; at most creep_max pulses. Lateral and yaw residuals are
+        left to the corrections that follow.
+        """
+        turn = math.hypot(dx, dy) <= abs(dyaw) * YAW_LEVER_M
+        for pulse in range(cfg.creep_max):
+            self._step_rest(run, cfg)
+            err = self._step_err(cfg)
+            if turn:
+                left, tol = err[2] * math.copysign(1.0, dyaw), cfg.ang_tol
+                cmd = velocity_command((0.0, 0.0, err[2]), cfg)
+            else:
+                ux, uy = dx / math.hypot(dx, dy), dy / math.hypot(dx, dy)
+                left, tol = err[0] * ux + err[1] * uy, cfg.lin_tol
+                cmd = velocity_command((left * ux, left * uy, 0.0), cfg)
+            self.get_logger().info(f'step: pulse {pulse}: {left:+.3f} left along the move')
+            if left <= tol:
+                return
+            self._step_leg_check(run, cfg)
+            end = self.robot_now() + cfg.pulse_sec
+            while self.robot_now() < end:
+                self._step_check(run, cfg)
+                self._step_guard(run, cfg)
+                self._step_publish(cmd)
+                self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+        self._step_rest(run, cfg)
+
+    def _step_rest(self, run, cfg):
+        """Publish zeros until odometry shows the base still for step_still_sec."""
+        start = self.robot_now()
+        samples = []
+        while True:
+            self._step_check(run, cfg)
+            self._step_guard(run, cfg)
+            self._step_leg_check(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            now = self.robot_now()
+            samples.append((now, *self._step_odom(cfg)))
+            if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
+                return
+            if now - start > STILL_MAX_WAIT_SEC:
+                raise _StepEnd(R.STALLED, 'the base did not come to rest between pulses')
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_creep(self, run, cfg, approach):
+        """
+        Walk forward in pulses until the obstacle ahead is within creep_band of `approach`.
+
+        Return the room ahead (m) at the end. Each pulse commands the slowest forward walk
+        for creep_pulse s, then waits for the base to be still: the legs walk on after a
+        stop, so the distance is measured only at rest.
+        """
+        for pulse in range(cfg.creep_max + 1):
+            self._step_feedback(run, 'approach', self._step_err(cfg), self._step_total)
+            ahead = self._step_still_ahead(run, cfg)
+            self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead '
+                                   f'(asked {approach:.2f} m) after {pulse} pulses')
+            if ahead <= approach + cfg.creep_band:
+                return ahead
+            if pulse == cfg.creep_max:
+                break
+            end = self.robot_now() + cfg.creep_pulse
+            while self.robot_now() < end:
+                self._step_check(run, cfg)
+                self._step_guard(run, cfg)
+                self._step_publish((cfg.min_cmd[0], 0.0, 0.0))
+                self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+        raise _StepEnd(R.STALLED, f'the approach stopped {ahead:.2f} m from the obstacle ahead '
+                                  f'after {cfg.creep_max} pulses (asked {approach:.2f} m)')
+
+    def _step_legs(self):
+        """
+        Return (worst_margin's tuple or None, the margin's shrink rate or None) of the legs now.
+
+        (None, None) without leg limits or fresh leg readings: the balance guard is off.
+        """
+        limits = getattr(self, '_leg_limits', None)
+        if not limits:
+            return None, None
+        now = self.robot_now()
+        with self._joints_lock:
+            positions = {name: v[0] for name, v in self._joints.items()
+                         if name in limits and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
+        worst = worst_margin(positions, limits)
+        if worst is None:
+            return None, None
+        self._step_lean.add(now, worst[1])
+        return worst, self._step_lean.shrink_rate()
+
+    def _step_leg_check(self, run, cfg):
+        """
+        End the goal UNSTEADY when the balance guard's rule trips on the legs.
+
+        SAFETY: a step that walks on while a leg joint nears its estop limit can fall the
+        robot (in the sim an ankle roll reached its estop 1 s after a gait re-arm). On a
+        trip the skill commands zero, waits up to step_steady_wait for the legs to steady,
+        and ends the goal without re-arming the gait or correcting.
+        """
+        worst, rate = self._step_legs()
+        why = lean_warning(worst, rate)
+        if why is None:
+            return
+        self.get_logger().error(f'step: {why}')
+        steady = self._step_hold_steady(run, cfg)
+        raise _StepEnd(R.UNSTEADY, 'legs unsteady: ' + why.split(';')[0] + '; zero velocity, '
+                       + ('legs steady again' if steady else 'legs still unsteady'))
+
+    def _step_hold_steady(self, run, cfg):
+        """
+        Publish zeros until the legs stand steady for step_steady_sec; return whether they do.
+
+        Gives up after step_steady_wait. True at once with the balance guard off.
+        """
+        start = self.robot_now()
+        since = None
+        while True:
+            self._step_check(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            now = self.robot_now()
+            worst, rate = self._step_legs()
+            if worst is None and not getattr(self, '_leg_limits', None):
+                return True
+            if legs_steady(worst, rate):
+                since = now if since is None else since
+                if now - since >= cfg.steady_sec:
+                    return True
+            else:
+                since = None
+            if now - start > cfg.steady_wait:
+                return False
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
     def _step_feedback(self, run, phase, err, total):
         """Publish feedback `phase` with the remaining error `err` and progress against `total`."""
         fb = run.feedback
@@ -806,6 +1167,9 @@ class StepSkill:
         """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
         rearm = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
+        # the last command of this pass, (vx, vy, wz)
+        last = (0.0, 0.0, 0.0)
+        self._step_leg_check(run, cfg)
         t0 = self.robot_now()
         # (t, x, y, yaw) of the last cfg.filter_sec: the pelvis sways with every step
         samples = deque()
@@ -833,11 +1197,13 @@ class StepSkill:
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):
                 self.get_logger().info(f'step: {phase} stops after {now - t0:.1f} s at '
                                        f'{_fmt(err)}, predicted {_fmt(ahead)}')
+                self._step_ramp_down(run, cfg, last)
                 return
             if watch.update(self.robot_now(), err):
                 raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f} s '
                                           'while commanded to move (against something?)')
             if rearm.update(now, err):
+                self._step_leg_check(run, cfg)
                 # ALMI's gait fades on a steady small command (its turn above all) and starts
                 # again only when the command rises through its walk threshold
                 self.get_logger().info(f'step: no progress for {cfg.rearm_sec:.1f} s, '
@@ -849,8 +1215,21 @@ class StepSkill:
                     self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
                 rearm = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
                 continue
-            self._step_publish(velocity_command(err, cfg))
+            last = velocity_command(err, cfg)
+            self._step_publish(last)
             self._step_feedback(run, phase, err, self._step_total)
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_ramp_down(self, run, cfg, last):
+        """Scale the command `last` (vx, vy, wz) down to zero over step_ramp_down_sec."""
+        start = self.robot_now()
+        while True:
+            left = 1.0 - (self.robot_now() - start) / cfg.ramp_down_sec \
+                if cfg.ramp_down_sec > 0.0 else 0.0
+            if left <= 0.0:
+                return
+            self._step_check(run, cfg)
+            self._step_publish(tuple(v * left for v in last))
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
     def _step_settle(self, run, cfg):
@@ -860,6 +1239,7 @@ class StepSkill:
         while True:
             self._step_check(run, cfg)
             self._step_guard(run, cfg)
+            self._step_leg_check(run, cfg)
             self._step_publish((0.0, 0.0, 0.0))
             now = self.robot_now()
             pose = self._step_odom(cfg)
@@ -930,6 +1310,7 @@ class StepSkill:
         self._step_last_pose = None
         self._step_start = None
         self._step_cut = None
+        self._step_anchor = None
         cfg = self._step_config()
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
             return self._step_finish(run, R.REFUSED, f'non-finite move ({dx}, {dy}, {dyaw})')
@@ -958,6 +1339,8 @@ class StepSkill:
                     raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
             room = self._step_map_room(cfg)
             edge = self._step_edge_ahead(dy, cfg) if dx > 0.0 else None
+            if edge is not None:
+                edge += cfg.camera_edge_offset
             rooms = ', '.join(f'{k} {"-" if v is None else f"{v:.2f}"}'
                               for k, v in room.items())
             self.get_logger().info(
@@ -975,6 +1358,24 @@ class StepSkill:
                 self.get_logger().info(f'step: {self._step_cut}')
                 through_nav = math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang
 
+            # A forward move that ends near a mapped obstacle walks in two stages: to
+            # step_approach_far from it, then creeps in pulses measured on the map
+            approach = None
+            near, source = approach_anchor(room['+x'], self._step_map_trusted(cfg), edge, cfg)
+            if dx > 0.0 and near is not None and near - dx < cfg.approach_far:
+                # a forward move cut to the room asks for the clearance itself: the map's
+                # room is nearer than the camera's edge, which the approach is measured on
+                cut_ahead = self._step_cut is not None and 'forward' in self._step_cut
+                approach = (cfg.forward_clearance if cut_ahead
+                            else max(near - dx, cfg.forward_clearance))
+                # m from the start pose to the obstacle, measured from there on odometry
+                self._step_anchor = near
+                dx = max(0.0, near - cfg.approach_far)
+                self._step_target = compose(self._step_start, dx, dy, dyaw)
+                self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
+                self.get_logger().info(f'step: approach to {approach:.2f} m from the obstacle '
+                                       f'{near:.2f} m ahead ({source}): first {dx:.2f} m')
+
             self._step_wait_quiet(run, cfg)
             if through_nav:
                 self._step_navigate(run, cfg, dx, dy, dyaw)
@@ -986,19 +1387,70 @@ class StepSkill:
                                              f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
-            while True:
+            pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
+            if pulsed:
+                self._step_pulses(run, cfg, dx, dy, dyaw)
+            # the residual's size after each settle (residual_size)
+            sizes = []
+            # an approach is judged by its distance to the obstacle (_step_creep), not by
+            # its first stage's target
+            travel = (travel_direction(self._step_start, dx, dy, dyaw) if approach is None
+                      else None)
+            # m the base stood past the target along the travel when it was accepted
+            overshoot = 0.0
+            if pulsed:
+                # SAFETY: as after a settle below, pulses are never undone against the travel
+                self._step_target, overshoot = overshoot_retarget(
+                    self._step_target, self._step_last_pose, travel)
+            residual = self._step_err(cfg)
+            while not within_tolerance(residual, cfg):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
+                # SAFETY: a correction never walks back against the goal's direction of
+                # travel: after a forward correction from rest ALMI lurched 0.16-0.19 m
+                # forward on zero commands, toward the table, in the sim. The overshoot
+                # along the travel is accepted and reported (OVERSHOT); lateral and yaw
+                # residuals, and an undershoot, are still corrected.
+                self._step_target, past = overshoot_retarget(
+                    self._step_target, self._step_last_pose, travel)
+                if past > 0.0:
+                    overshoot = max(overshoot, past)
+                    residual = self._step_err(cfg)
+                    self.get_logger().info(f'step: {past:.3f} m past the target along the '
+                                           f'goal; not walking back: residual {_fmt(residual)}')
+                sizes.append(residual_size(residual))
+                if error_growing(sizes):
+                    raise _StepEnd(R.STALLED, 'the base keeps drifting: the residual grew over '
+                                              'two corrections (' + ', '.join(
+                                                  f'{v:.3f}' for v in sizes) + ' m); now '
+                                   + _fmt(residual))
                 action = settle_action(within_tolerance(residual, cfg), corrections,
                                        cfg.max_corrections)
                 if action == 'done':
-                    return self._step_finish(run, R.REACHED, 'reached: residual '
-                                             + _fmt(residual))
+                    break
                 if action == 'give_up':
                     raise _StepEnd(R.STALLED, 'settled outside tolerance after the corrections: '
                                               'residual ' + _fmt(residual))
                 corrections += 1
                 phase = 'correct'
+            if approach is None:
+                done = 'reached: residual ' + _fmt(residual)
+            else:
+                ahead = self._step_creep(run, cfg, approach)
+                done = f'reached {ahead:.2f} m from the obstacle ahead (asked {approach:.2f} m)'
+            # SAFETY: a stance whose legs lean on is no place to start arm work
+            if not self._step_hold_steady(run, cfg):
+                worst, rate = self._step_legs()
+                raise _StepEnd(R.UNSTEADY, f'{done}, but the legs did not stand steady for '
+                               f'{cfg.steady_sec:.1f} s within {cfg.steady_wait:.1f} s ('
+                               + ('no leg reading' if worst is None else
+                                  f'{worst[0]} {worst[1]:.3f} rad from its limit')
+                               + (f', closing at {rate:.3f} rad/s' if rate else '') + ')')
+            if overshoot > cfg.lin_tol:
+                return self._step_finish(run, R.OVERSHOT, f'overshot: {overshoot:.3f} m past '
+                                         'the target along the goal, not walked back; '
+                                         + done.replace('reached: ', ''))
+            return self._step_finish(run, R.REACHED, done)
         except _StepEnd as end:
             return self._step_finish(run, end.outcome, end.message)
         finally:

@@ -181,7 +181,7 @@ yaw counter-clockwise), arms at `prep`. Nav2 must be idle: the skill drives
 `/cmd_vel` itself and aborts if another publisher sends on it. The move is shortened
 to the room golem_slam's OctoMap leaves around the body (the message then starts
 `shortened:`). To walk up to a table: step back 0.4 m once so the map sees its edge,
-then ask more than the room; the robot stops 0.20-0.25 m from the edge.
+then ask more than the room; the robot stops 0.14-0.27 m from the edge (median 0.17 m).
 
 ```bash
 ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
@@ -191,7 +191,7 @@ ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
 ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
   "{dyaw: 0.2}" --feedback                                  # turn 0.2 rad left
 ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
-  "{dx: 0.6}" --feedback                                    # up to the table, 0.20 m from its edge
+  "{dx: 0.6}" --feedback                                    # up to the table, about 0.17 m from its edge
 ```
 
 In the RoboCasa Blocks task a 0.2 m side-step takes 7-20 s of sim time and ends within

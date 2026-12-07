@@ -13,8 +13,11 @@ import pytest
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
-from golem_skills.skills.step import (base_error, bound_move, compose, corridor_room,
-                                      seen_from_far,
+from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
+                                      corridor_room,
+                                      cell_key, edge_cells, edge_known, edge_line_cells,
+                                      error_growing,
+                                      legs_steady,
                                       default_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
@@ -139,6 +142,19 @@ def test_the_corridor_room_finds_the_table_ahead_and_a_wall_beside():
     assert corridor_room(None, CFG) == NONE
 
 
+def test_a_table_seen_turned_counts_only_in_the_hips_corridor():
+    """Turned 0.44 rad from a table 0.36 m ahead, its edge reads from the hips' corridor."""
+    yaw = 0.44
+    xs, ys = np.meshgrid(np.arange(0.0, 0.8, 0.02), np.arange(-0.6, 0.6, 0.02))
+    xs, ys = xs.ravel() + 0.36, ys.ravel()
+    c, s = math.cos(yaw), math.sin(yaw)
+    table = np.stack([c * xs + s * ys, -s * xs + c * ys, np.full(xs.size, 0.85)], axis=1)
+    room = corridor_room(table, CFG)
+    corner = 0.36 / c - CFG.hip_half_width * math.tan(yaw)
+    assert room['+x'] == pytest.approx(corner, abs=0.03)
+    assert room['+x'] > 0.36 / c - CFG.body_half_width * math.tan(yaw) + 0.03
+
+
 def test_a_table_edge_ahead_is_not_beside_the_body():
     """At a stance 0.15 m from a table its edge cells bound the step ahead, not a side-step."""
     room = corridor_room(_cells(0.1, 1.0, -0.6, 0.6, 0.72), CFG)
@@ -177,14 +193,26 @@ def test_a_blind_forward_step_is_capped():
         CFG.forward_blind_max
 
 
-def test_an_obstacle_counts_as_seen_from_far_only_from_behind_in_line():
-    """A pose 0.4 m behind in the same corridor counts; one beside or turned away does not."""
-    pose = (1.0, 0.0, 0.0)
-    assert seen_from_far([(0.6, 0.05, 0.1)], pose, CFG)
-    assert not seen_from_far([(0.6, 0.4, 0.0)], pose, CFG)
-    assert not seen_from_far([(0.6, 0.0, 1.0)], pose, CFG)
-    assert not seen_from_far([(1.2, 0.0, 0.0)], pose, CFG)
-    assert not seen_from_far([], pose, CFG)
+def test_an_approach_is_measured_from_the_camera_beyond_its_blind_range_else_the_map():
+    """The camera's edge wins beyond view_near; else a trusted map; else nothing."""
+    far = CFG.forward_view_near + 0.1
+    assert approach_anchor(0.4, True, far, CFG) == (far, 'head camera')
+    assert approach_anchor(0.4, True, 0.45, CFG) == (0.4, 'map')
+    assert approach_anchor(0.4, False, 0.45, CFG) == (None, '')
+
+
+def test_an_edge_seen_from_far_stays_trusted_after_a_side_step():
+    """Edge cells remembered from 0.6 m back are trusted from beside them; new cells are not."""
+    table = _cells(0.6, 1.2, -0.6, 0.6, 0.85)
+    far = edge_line_cells(table, table)
+    assert far and all(x == pytest.approx(0.6) for x, _ in far)
+    seen = {cell_key(x, y) for x, y in far}
+    # 0.4 m closer and 0.3 m to the side: the base frame moved, the map frame did not
+    moved = table - [0.4, 0.3, 0.0]
+    assert edge_known(edge_cells(moved, table, CFG), seen)
+    other = _cells(0.3, 0.4, -0.6, 0.6, 0.85)
+    assert not edge_known(edge_cells(other, other, CFG), seen)
+    assert not edge_known([], seen)
 
 
 def test_side_and_back_steps_are_bounded_by_the_map():
@@ -253,6 +281,7 @@ class StubNode(StepSkill):
         self.cmd = (0.0, 0.0, 0.0)
         self.last_motion, self.coast_until = (0.0, 0.0, 0.0), 0.0
         self.sent = []
+        self.sent_t = []
         self.odom_age = 0.05
         self.halt = None
         self.edge = None
@@ -265,6 +294,9 @@ class StubNode(StepSkill):
         self._step_own_lock = __import__('threading').Lock()
         self._step_foreign_t = None
         self.params = {k: v[0] for k, v in STEP_PARAMS.items()}
+        # the timed drive; test_a_small_move_walks_in_pulses turns pulses on
+        self.params['step_pulse_below'] = 0.0
+        self.params['step_pulse_below_yaw'] = 0.0
 
     def get_parameter(self, name):
         """Return the parameter's default."""
@@ -304,8 +336,9 @@ class StubNode(StepSkill):
         return False
 
     def _step_send(self, cmd):
-        """Record the command and let the base follow it."""
+        """Record the command and when it was sent, and let the base follow it."""
         self.sent.append(cmd)
+        self.sent_t.append(self.t)
         self.cmd = cmd
 
     def _step_base_pose(self, parent='odom'):
@@ -477,13 +510,15 @@ def test_a_forward_step_into_the_table_is_refused_before_moving():
 
 
 def test_a_step_to_the_table_is_shortened_and_says_so():
-    """Asking 0.5 m toward a table mapped 0.45 m ahead ends at the clearance, marked shortened."""
+    """Asking 0.5 m toward a table mapped 0.45 m ahead creeps up to the clearance, marked so."""
     node = StubNode()
     node.table_x = 0.45
-    result, _ = _run(node, dx=0.5)
+    result, gh = _run(node, dx=0.5)
     assert result.outcome == R.REACHED, result.message
-    assert result.message.startswith('shortened: forward 0.50 m cut to 0.25 m')
-    assert result.moved_dx == pytest.approx(0.45 - CFG.forward_clearance, abs=CFG.lin_tol)
+    assert result.message.startswith('shortened: forward 0.50 m cut to 0.28 m')
+    assert 'from the obstacle ahead' in result.message and 'approach' in gh.feedback
+    ahead = node.table_x - node.pose[0]
+    assert CFG.stop_distance <= ahead <= CFG.forward_clearance + CFG.creep_band
 
 
 def test_a_lurch_toward_the_table_steps_back_and_blocks():
@@ -571,3 +606,135 @@ def test_a_prediction_past_the_target_stops_the_motion():
     assert passes_target((0.05, 0.0, 0.0), (-0.07, 0.0, 0.0))
     assert not passes_target((0.05, 0.0, 0.0), (0.02, 0.0, 0.0))
     assert passes_target((0.0, 0.0, 0.2), (0.0, 0.0, -0.1))
+
+
+def test_legs_are_steady_only_outside_the_guards_trend_margin_and_not_closing():
+    """0.20 rad and still is steady; 0.15 rad, or 0.18 rad closing at 0.1 rad/s, is not."""
+    assert legs_steady(('ankle', 0.20, 0, 0, 0), 0.0)
+    assert legs_steady(('ankle', 0.20, 0, 0, 0), None)
+    assert not legs_steady(('ankle', 0.15, 0, 0, 0), 0.0)
+    assert not legs_steady(('ankle', 0.18, 0, 0, 0), 0.1)
+    assert not legs_steady(None, None)
+
+
+def _legs(node, margin_of_t):
+    """Make the stub's legs report margin_of_t(t) [rad], not closing."""
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    node._step_legs = lambda: (('left_ankle_roll_joint', margin_of_t(node.t), 0.0, -0.26, 0.26),
+                               0.0)
+
+
+def test_a_leg_near_its_limit_during_a_step_ends_it_unsteady_without_a_correction():
+    """The guard tripping during a step ends the goal UNSTEADY at the settle, on zero commands."""
+    node = StubNode()
+    t0 = node.t
+    _legs(node, lambda t: 0.10 if t - t0 > 2.0 else 0.25)
+    result, gh = _run(node, dy=0.3)
+    assert result.outcome == R.UNSTEADY and 'legs unsteady' in result.message
+    assert 'correct' not in gh.feedback
+    last_move = max(i for i, c in enumerate(node.sent) if c != (0.0, 0.0, 0.0))
+    assert node.sent_t[last_move] - t0 < 2.0 + 1.0 / 20.0 + 3.0
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_a_step_that_ends_on_leaning_legs_is_unsteady_not_reached():
+    """Legs 0.15 rad from a limit at the end keep the step from ending REACHED."""
+    node = StubNode()
+    _legs(node, lambda t: 0.15)
+    node._step_leg_check = lambda run, cfg: None
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.UNSTEADY and 'did not stand steady' in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_steady_legs_let_the_step_end_reached():
+    """Legs 0.25 rad from every limit let the step end REACHED."""
+    node = StubNode()
+    _legs(node, lambda t: 0.25)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_two_corrections_that_each_grew_the_error_are_drift():
+    """Growing twice in a row is drift; once, or shrinking, is not."""
+    assert error_growing([0.05, 0.07, 0.10])
+    assert not error_growing([0.05, 0.10])
+    assert not error_growing([0.10, 0.07, 0.09])
+
+
+def test_a_base_drifting_further_after_each_correction_stops_stalled():
+    """Residuals of 0.06, 0.10 and 0.13 m after three settles end the step STALLED, drifting."""
+    node = StubNode()
+    residuals = iter([(0.0, -0.06, 0.0), (0.0, -0.10, 0.0), (0.0, -0.13, 0.0)])
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = lambda run, cfg: next(residuals)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.STALLED and 'keeps drifting' in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def _after_first_stop(dx=0.0, dy=0.0):
+    """Return a hook that moves the stub base by (dx, dy) once its first motion has stopped."""
+    state = {'moved': False, 'done': False}
+
+    def hook(n):
+        """Shift the base once, at the first zero command after motion."""
+        if n.cmd != (0.0, 0.0, 0.0):
+            state['moved'] = True
+        elif state['moved'] and not state['done']:
+            state['done'] = True
+            n.pose[0] += dx
+            n.pose[1] += dy
+    return hook
+
+
+def test_a_backward_step_that_overshoots_is_not_walked_forward():
+    """A step back carried 0.12 m too far ends OVERSHOT and never commands forward."""
+    node = StubNode()
+    node.hooks.append(_after_first_stop(dx=-0.12))
+    result, _ = _run(node, dx=-0.10)
+    assert result.outcome == R.OVERSHOT and 'overshot' in result.message
+    assert not result.success
+    assert all(c[0] <= 0.0 for c in node.sent)
+    assert result.moved_dx == pytest.approx(node.pose[0], abs=1e-6)
+
+
+def test_a_forward_step_that_falls_short_is_corrected_forward():
+    """A step forward pushed 0.08 m back after its stop is corrected and ends REACHED."""
+    node = StubNode()
+    node.table_x = 2.0
+    node.hooks.append(_after_first_stop(dx=-0.08))
+    result, _ = _run(node, dx=0.20)
+    assert result.outcome == R.REACHED, result.message
+    assert node.pose[0] == pytest.approx(0.20, abs=CFG.lin_tol)
+
+
+def test_a_lateral_residual_after_an_overshoot_is_still_corrected():
+    """Past the target backward and 0.10 m off to the left, the lateral part is corrected."""
+    node = StubNode()
+    node.hooks.append(_after_first_stop(dx=-0.12, dy=0.10))
+    result, _ = _run(node, dx=-0.10)
+    assert result.outcome == R.OVERSHOT, result.message
+    assert abs(node.pose[1]) <= CFG.lin_tol
+    assert any(c[1] < 0.0 for c in node.sent)
+    assert all(c[0] <= 0.0 for c in node.sent)
+
+
+def test_an_approach_past_its_first_stage_is_judged_by_its_distance_not_overshot():
+    """An approach carried past its first stage's target ends REACHED by its distance."""
+    node = StubNode()
+    node.table_x = 0.6
+    node.hooks.append(_after_first_stop(dx=0.10))
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_small_move_walks_in_pulses_and_never_back():
+    """A 0.08 m step walks in pulses at rest; one carried past ends OVERSHOT, not walked back."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    result, gh = _run(node, dx=-0.08)
+    assert result.outcome in (R.REACHED, R.OVERSHOT), result.message
+    assert all(c[0] <= 0.0 for c in node.sent)
+    moving = [c for c in node.sent if c != (0.0, 0.0, 0.0)]
+    assert moving and all(c == (-CFG.min_cmd[1], 0.0, 0.0) for c in moving)

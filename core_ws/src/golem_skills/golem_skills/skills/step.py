@@ -1256,7 +1256,10 @@ class StepSkill:
             residual = self._step_err(cfg)
             # the residual's size after each settle (residual_size)
             sizes = []
-            travel = travel_direction(self._step_start, dx, dy, dyaw)
+            # an approach is judged by its distance to the obstacle (_step_creep), not by
+            # its first stage's target
+            travel = (travel_direction(self._step_start, dx, dy, dyaw) if approach is None
+                      else None)
             # m the base stood past the target along the travel when it was accepted
             overshoot = 0.0
             while not within_tolerance(residual, cfg):

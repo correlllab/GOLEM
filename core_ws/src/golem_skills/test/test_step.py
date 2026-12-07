@@ -709,3 +709,12 @@ def test_a_lateral_residual_after_an_overshoot_is_still_corrected():
     assert abs(node.pose[1]) <= CFG.lin_tol
     assert any(c[1] < 0.0 for c in node.sent)
     assert all(c[0] <= 0.0 for c in node.sent)
+
+
+def test_an_approach_past_its_first_stage_is_judged_by_its_distance_not_overshot():
+    """An approach carried past its first stage's target ends REACHED by its distance."""
+    node = StubNode()
+    node.table_x = 0.6
+    node.hooks.append(_after_first_stop(dx=0.10))
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED, result.message

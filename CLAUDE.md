@@ -689,7 +689,8 @@ the looks' pipeline on one frame; when that sees nothing, the look posture's pos
 the aimed look's poses within 0.15 m of the hand, nearest the body first (3 looks at
 most; a look 0.40 m to the side tipped the robot over): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
-one object height (within 15 mm) above the target's; the look's horizontal offset is
+within 30 mm of where the release put it (the bottom from the hand plus the object's
+height; else one object height above the target's top); the look's horizontal offset is
 reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified
 object is remembered where the hand released it, at the height the look saw; an
 object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not

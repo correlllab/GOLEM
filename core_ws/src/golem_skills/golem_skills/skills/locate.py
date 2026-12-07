@@ -33,8 +33,9 @@ class LocateSkill:
         obj = perception_name(obj)
         if not run.phase('detect', 0.0):
             return run.result
-        # arms out of the head camera's view, as the grasp does before it looks
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        # arms out of the head camera's view when it may see the object, as the
+        # grasp does before it looks (clear_head_view)
+        if not self.clear_head_view(obj, gh):
             return run.abort("move to 'prep' before detection failed")
         arm = gh.request.arm.strip().lower()
         if arm not in ('', 'none') + ARMS:

@@ -538,11 +538,12 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not run.phase('detect_object', 0.0):
             return run.result
         # Arms to the robot's prep posture first, out of the head camera's
-        # view (an arm across the object corrupts the box, mask and cloud);
-        # planned, because the arms start wherever the last skill left them.
-        # The only failure without a retreat: the skill has not moved the arm
-        # yet.
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        # view (an arm across the object corrupts the box, mask and cloud),
+        # unless the memory places the object outside the head's image
+        # (clear_head_view); planned, because the arms start wherever the last
+        # skill left them. The only failure without a retreat: the skill has
+        # not moved the arm yet.
+        if not self.clear_head_view(obj, gh):
             return run.abort("move to 'prep' before detection failed")
 
         def fail(message):

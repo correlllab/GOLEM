@@ -630,7 +630,11 @@ at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
 placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
 forgets every remembered object, every hold and the last grasp's outcome (for a new
 episode, or after objects were moved by hand); it is refused while a skill goal
-runs, and its reply says what it cleared. The detection order of grasp, place and `/skill/locate` is: the head
+runs, and its reply says what it cleared. Before it, grasp, place and `/skill/locate` move the arms to `prep` (out of the head
+camera's view) only when the head may see the target: not when the memory has a usable
+entry for it that projects outside the head image (`hand_look.head_may_see`; at a
+table the head sees over the blocks), and then the hand look starts from where the
+arms are. The detection order of grasp, place and `/skill/locate` is: the head
 camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: of the profile's `look_poses`, each reached in the sim,
 the one that puts the point nearest the middle of the image band the Magpie fingers

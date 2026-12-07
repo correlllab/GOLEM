@@ -122,6 +122,12 @@ SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
 # low in the Blocks sim (a 67 px sliver of the orange block at the image's
 # bottom row), which would press the held block into the target
 EDGE_MARGIN_PX = 2
+# how the carry's transit turns the hand from its orientation at the start to the
+# release orientation (carry_via), in the order the reach check tries them: with the
+# grasp's 50-60 deg approach the slerped turn passes through wrist-pitch limits on
+# the way (Blocks sim, pc/l: every set-down pose refused 25-86 mm short of a transit
+# step), where turning before or after crossing may not
+CARRY_ORDERS = ('turn while moving', 'turn at the end', 'turn first')
 # m: the pre-release pose is this far above the release pose (pelvis +Z), so the
 # held object clears the target and its neighbours on the planned carry in.
 # Unmeasured in the sim.
@@ -324,15 +330,36 @@ def carry_height(cur, pre):
     return max(cur.position.z, pre.position.z)
 
 
-def carry_waypoints(cur, pre, release):
+def carry_via(start, pre, order):
+    """
+    Return the pose the transit passes on its way from `start` to `pre`, or None.
+
+    `order`: one of CARRY_ORDERS. 'turn while moving' (None): one straight line,
+    the orientation slerped; 'turn at the end': across with `start`'s
+    orientation to `pre`'s position, then the turn there; 'turn first': the turn
+    at `start`'s position, then across with `pre`'s orientation.
+    """
+    if order == 'turn at the end':
+        via = copy.deepcopy(start)
+        via.position = copy.deepcopy(pre.position)
+        return via
+    if order == 'turn first':
+        via = copy.deepcopy(pre)
+        via.position = copy.deepcopy(start.position)
+        return via
+    return None
+
+
+def carry_waypoints(cur, pre, release, order='turn while moving'):
     """
     Return the carry and descent as GraspReach.reach_check waypoints, in execution order.
 
     `cur`, `pre`, `release`: the hand's pose now, the pre-release and the
     release pose, pelvis frame. The take-off and transit are laid out as
-    PlaceSkill._carry lays them out, the descent in DESCENT_STEP_M steps; the
-    take-off's top and every transit step must be reached within the approach
-    tolerances, the release pose within RELEASE_LIN_TOL.
+    PlaceSkill._carry lays them out (by way of carry_via's pose for `order`), the
+    descent in DESCENT_STEP_M steps; the take-off's top and every transit step
+    must be reached within the approach tolerances, the release pose within
+    RELEASE_LIN_TOL.
     """
     approach_tol = (APPROACH_LIN_TOL, APPROACH_ANG_TOL)
     out = []
@@ -343,7 +370,11 @@ def carry_waypoints(cur, pre, release):
         up = line_waypoints(cur, start, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
         for k, wp in enumerate(up, 1):
             out.append((wp, 'take-off', approach_tol if k == len(up) else None, False))
-    transit = line_waypoints(start, pre, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
+    via = carry_via(start, pre, order)
+    transit = ([] if via is None else
+               line_waypoints(start, via, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD))
+    transit += line_waypoints(via or start, pre, LINEAR_APPROACH_SEG_M,
+                              LINEAR_APPROACH_SEG_RAD)
     for k, wp in enumerate(transit, 1):
         last = k == len(transit)
         # each transit step must be reached: a wrist pinned at its limit on the
@@ -948,17 +979,22 @@ class PlaceSkill:
                       if top_w is not None else None)
             pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
             cur = self._frame_pose_in_pelvis(frame)
-            # as the pelvis sees them once the reach has leaned it (the grasp's
-            # allowance, RobotProfile.reach_lean): the carry chases the world-anchored
-            # poses while the robot leans back and turns toward the arm
-            r = self.reach_assess(frame, leaned(
-                carry_waypoints(cur, pre_p, pose_p) if cur is not None else
-                [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
-                 (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
-                lean_transform(self.robot.reach_lean, arm), start='pre-release pose'), None, ())
-            why = None if r is None else r.why
-            if why and r.residual is not None:
-                short = r.residual[0] if short is None else min(short, r.residual[0])
+            why, order = None, CARRY_ORDERS[0]
+            for order in CARRY_ORDERS if cur is not None else CARRY_ORDERS[:1]:
+                # as the pelvis sees them once the reach has leaned it (the grasp's
+                # allowance, RobotProfile.reach_lean): the carry chases the
+                # world-anchored poses while the robot leans back and turns toward the arm
+                r = self.reach_assess(frame, leaned(
+                    carry_waypoints(cur, pre_p, pose_p, order) if cur is not None else
+                    [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
+                     (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
+                    lean_transform(self.robot.reach_lean, arm), start='pre-release pose'),
+                    None, ())
+                why = None if r is None else r.why
+                if why and r.residual is not None:
+                    short = r.residual[0] if short is None else min(short, r.residual[0])
+                if not why:
+                    break
             if why:
                 self.get_logger().info(f'place: skipping {label}: {why}')
                 skipped += 1
@@ -968,10 +1004,11 @@ class PlaceSkill:
                 pose_w if pose_w is not None else pose_p,
                 self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
             self.get_logger().info(
-                f'place: the IK reaches the release pose ({label}); moving {frame} there')
+                f'place: the IK reaches the release pose ({label}, the carry turning the '
+                f'hand {order.replace("turn ", "")}); moving {frame} there')
             tried += 1
             reached = self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w),
-                                          label)
+                                          label, order)
             if reached:
                 return frame, label, None
             if reached is None:
@@ -996,13 +1033,14 @@ class PlaceSkill:
             f'holds the object ({skipped} the IK does not reach, {tried} the arm stopped '
             f'short of); ' + reach_hint(top_p, arm) + step)
 
-    def _carry(self, frame, pre_p, run, gh, pre_w=None):
+    def _carry(self, frame, pre_p, run, gh, pre_w=None, order=CARRY_ORDERS[0]):
         """
         Carry `frame` up to carry_height, then straight to the pre-release pose; return reached.
 
         `pre_p`: the pose in the live pelvis frame; `pre_w`: the same in
-        self.world_frame, or None. Both legs are short unplanned goals
-        (_straight_line_move), world-anchored with `pre_w`.
+        self.world_frame, or None; `order`: how the transit turns the hand
+        (carry_via). Every leg is short unplanned goals (_straight_line_move),
+        world-anchored with `pre_w`.
         """
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
@@ -1015,12 +1053,21 @@ class PlaceSkill:
                     LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
                     'take-off (pelvis +Z)', target_w=up_w):
                 return False
+            cur = up_p
+        via = carry_via(cur, pre_p, order)
+        if via is not None and not self._straight_line_move(
+                frame, via, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+                LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                f'transit, {order}',
+                target_w=(self._transform_pose(via, 'pelvis', self.world_frame)
+                          if pre_w is not None else None)):
+            return False
         return self._straight_line_move(
             frame, pre_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
             LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
             'transit to the pre-release pose', target_w=pre_w)
 
-    def _reach_release(self, run, gh, frame, pre, release, label):
+    def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0]):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1040,7 +1087,7 @@ class PlaceSkill:
         """
         pre_p, pre_w = pre
         pose_p, pose_w = release
-        if not self._carry(frame, pre_p, run, gh, pre_w):
+        if not self._carry(frame, pre_p, run, gh, pre_w, order):
             self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
             return None
         if self._straight_line_move(

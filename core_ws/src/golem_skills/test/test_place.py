@@ -133,7 +133,7 @@ class _ArmNode:
         self.lines_w.append(target_w)
         return self.lines.pop(0) if self.lines else True
 
-    def _carry(self, frame, pre, run, gh, pre_w=None):
+    def _carry(self, frame, pre, run, gh, pre_w=None, order=None):
         """Record the straight carry (take-off and transit) to `pre`; return the next answer."""
         self.moves.append(('carry', pre.position.z))
         return self.carry.pop(0) if self.carry else True
@@ -510,3 +510,33 @@ def test_an_unreachable_place_keeps_the_object_and_gives_the_step():
     # the closest shortfall, 23 mm, rounded up plus 1 cm, toward the target from the pelvis
     d = top[:2] / np.linalg.norm(top[:2]) * 0.04
     assert f'step about 4 cm toward it (step dx={d[0]:+.2f} dy={d[1]:+.2f})' in err
+
+
+def test_the_carry_can_turn_the_hand_before_or_after_crossing():
+    """carry_via: no via pose for a slerped turn; else the turn at the end or first."""
+    from golem_skills.skills.place import carry_via, CARRY_ORDERS
+    start = Pose(position=Point(x=0.25, y=-0.28, z=0.18), orientation=Quaternion(w=1.0))
+    pre = Pose(position=Point(x=0.40, y=-0.20, z=0.20),
+               orientation=Quaternion(x=0.0, y=0.7071068, z=0.0, w=0.7071068))
+    assert CARRY_ORDERS[0] == 'turn while moving'
+    assert carry_via(start, pre, CARRY_ORDERS[0]) is None
+    end = carry_via(start, pre, 'turn at the end')
+    assert pose_xyz(end) == pytest.approx(pose_xyz(pre))
+    assert pose_quat(end) == pytest.approx(pose_quat(start))
+    first = carry_via(start, pre, 'turn first')
+    assert pose_xyz(first) == pytest.approx(pose_xyz(start))
+    assert pose_quat(first) == pytest.approx(pose_quat(pre))
+    wps = carry_waypoints(start, pre, pre, 'turn at the end')
+    # the crossing reaches the pre-release position still in the start's orientation
+    assert any(pose_xyz(p) == pytest.approx(pose_xyz(pre))
+               and pose_quat(p) == pytest.approx(pose_quat(start)) for p, _, _, _ in wps)
+
+
+def test_the_carry_moves_by_way_of_the_via_pose():
+    """_carry with a turn at the end: take-off, across to the via pose, then the turn."""
+    node = _RetreatNode()
+    pre = Pose(position=Point(x=0.4, y=-0.2, z=PRE_Z), orientation=Quaternion(w=1.0))
+    run = SimpleNamespace(remaining=lambda: 600.0)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre, 'turn at the end')
+    assert [m[0] for m in node.moves] == ['line', 'line', 'line']

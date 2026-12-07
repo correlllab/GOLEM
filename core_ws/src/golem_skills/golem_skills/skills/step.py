@@ -52,6 +52,8 @@ from rclpy.time import Time
 from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import TransformException
 
+from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TREND_RATE_RAD_S,
+                             LeanTrend, lean_warning, worst_margin)
 from ..base import _Run, POSTURE_ANG_TOL, POSTURE_LIN_TOL
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
@@ -166,6 +168,10 @@ STEP_PARAMS = {
                               'command (in the sim a pulse moved the base 0.03-0.11 m, the '
                               'walk-on after it included)'),
     'step_creep_max': (6, 'creep pulses before the approach ends STALLED'),
+    'step_steady_sec': (1.0, 's of robot time the legs must stand steady (legs_steady) before '
+                             'a step ends REACHED'),
+    'step_steady_wait': (4.0, 's of robot time a step waits for steady legs, at its end or after '
+                              'the balance guard tripped, before it ends UNSTEADY'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -253,6 +259,8 @@ class StepConfig:
     creep_band: float
     creep_pulse: float
     creep_max: int
+    steady_sec: float
+    steady_wait: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -409,6 +417,19 @@ def approach_anchor(mapped, trusted, edge_x, cfg):
     if mapped is not None and trusted:
         return mapped, 'map'
     return None, ''
+
+
+def legs_steady(worst, rate):
+    """
+    Return whether the legs stand steady: the least margin and its trend inside the guard's rule.
+
+    `worst`: balance_guard.worst_margin's tuple; `rate`: LeanTrend.shrink_rate() [rad/s] or
+    None. Steady at LEG_TREND_MARGIN_RAD or more from every limit, not shrinking faster than
+    LEG_TREND_RATE_RAD_S.
+    """
+    if worst is None:
+        return False
+    return worst[1] >= LEG_TREND_MARGIN_RAD and (rate is None or rate <= LEG_TREND_RATE_RAD_S)
 
 
 def settle_action(residual_ok, corrections_used, max_corrections):
@@ -620,6 +641,8 @@ class StepSkill:
                                  callback_group=self._cb_group)
         self._step_nav = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
                                       callback_group=self._cb_group)
+        # the least leg margin over the last seconds, for the step's own leg checks
+        self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
         self._step_map = None
         # map-frame poses with the map's obstacle ahead far away (seen_from_far)
@@ -854,6 +877,68 @@ class StepSkill:
         raise _StepEnd(R.STALLED, f'the approach stopped {ahead:.2f} m from the obstacle ahead '
                                   f'after {cfg.creep_max} pulses (asked {approach:.2f} m)')
 
+    def _step_legs(self):
+        """
+        Return (worst_margin's tuple or None, the margin's shrink rate or None) of the legs now.
+
+        (None, None) without leg limits or fresh leg readings: the balance guard is off.
+        """
+        limits = getattr(self, '_leg_limits', None)
+        if not limits:
+            return None, None
+        now = self.robot_now()
+        with self._joints_lock:
+            positions = {name: v[0] for name, v in self._joints.items()
+                         if name in limits and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
+        worst = worst_margin(positions, limits)
+        if worst is None:
+            return None, None
+        self._step_lean.add(now, worst[1])
+        return worst, self._step_lean.shrink_rate()
+
+    def _step_leg_check(self, run, cfg):
+        """
+        End the goal UNSTEADY when the balance guard's rule trips on the legs.
+
+        SAFETY: a step that walks on while a leg joint nears its estop limit can fall the
+        robot (in the sim an ankle roll reached its estop 1 s after a gait re-arm). On a
+        trip the skill commands zero, waits up to step_steady_wait for the legs to steady,
+        and ends the goal without re-arming the gait or correcting.
+        """
+        worst, rate = self._step_legs()
+        why = lean_warning(worst, rate)
+        if why is None:
+            return
+        self.get_logger().error(f'step: {why}')
+        steady = self._step_hold_steady(run, cfg)
+        raise _StepEnd(R.UNSTEADY, 'legs unsteady: ' + why.split(';')[0] + '; zero velocity, '
+                       + ('legs steady again' if steady else 'legs still unsteady'))
+
+    def _step_hold_steady(self, run, cfg):
+        """
+        Publish zeros until the legs stand steady for step_steady_sec; return whether they do.
+
+        Gives up after step_steady_wait. True at once with the balance guard off.
+        """
+        start = self.robot_now()
+        since = None
+        while True:
+            self._step_check(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            now = self.robot_now()
+            worst, rate = self._step_legs()
+            if worst is None and not getattr(self, '_leg_limits', None):
+                return True
+            if legs_steady(worst, rate):
+                since = now if since is None else since
+                if now - since >= cfg.steady_sec:
+                    return True
+            else:
+                since = None
+            if now - start > cfg.steady_wait:
+                return False
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
     def _step_feedback(self, run, phase, err, total):
         """Publish feedback `phase` with the remaining error `err` and progress against `total`."""
         fb = run.feedback
@@ -889,6 +974,7 @@ class StepSkill:
         """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
         rearm = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
+        self._step_leg_check(run, cfg)
         t0 = self.robot_now()
         # (t, x, y, yaw) of the last cfg.filter_sec: the pelvis sways with every step
         samples = deque()
@@ -921,6 +1007,7 @@ class StepSkill:
                 raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f} s '
                                           'while commanded to move (against something?)')
             if rearm.update(now, err):
+                self._step_leg_check(run, cfg)
                 # ALMI's gait fades on a steady small command (its turn above all) and starts
                 # again only when the command rises through its walk threshold
                 self.get_logger().info(f'step: no progress for {cfg.rearm_sec:.1f} s, '
@@ -943,6 +1030,7 @@ class StepSkill:
         while True:
             self._step_check(run, cfg)
             self._step_guard(run, cfg)
+            self._step_leg_check(run, cfg)
             self._step_publish((0.0, 0.0, 0.0))
             now = self.robot_now()
             pose = self._step_odom(cfg)
@@ -1104,10 +1192,19 @@ class StepSkill:
                 corrections += 1
                 phase = 'correct'
             if approach is None:
-                return self._step_finish(run, R.REACHED, 'reached: residual ' + _fmt(residual))
-            ahead = self._step_creep(run, cfg, approach)
-            return self._step_finish(run, R.REACHED, f'reached {ahead:.2f} m from the obstacle '
-                                                     f'ahead (map; asked {approach:.2f} m)')
+                done = 'reached: residual ' + _fmt(residual)
+            else:
+                ahead = self._step_creep(run, cfg, approach)
+                done = f'reached {ahead:.2f} m from the obstacle ahead (asked {approach:.2f} m)'
+            # SAFETY: a stance whose legs lean on is no place to start arm work
+            if not self._step_hold_steady(run, cfg):
+                worst, rate = self._step_legs()
+                raise _StepEnd(R.UNSTEADY, f'{done}, but the legs did not stand steady for '
+                               f'{cfg.steady_sec:.1f} s within {cfg.steady_wait:.1f} s ('
+                               + ('no leg reading' if worst is None else
+                                  f'{worst[0]} {worst[1]:.3f} rad from its limit')
+                               + (f', closing at {rate:.3f} rad/s' if rate else '') + ')')
+            return self._step_finish(run, R.REACHED, done)
         except _StepEnd as end:
             return self._step_finish(run, end.outcome, end.message)
         finally:

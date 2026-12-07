@@ -29,17 +29,18 @@ DROPPED = ("--layout", "--style")  # kitchen-only arguments, each with one value
 # = the robot's root body (pelvis) + VIEW_CAM_LOOKAT_DZ, azimuth = the robot's yaw +
 # VIEW_CAM_AZIMUTH (MuJoCo's azimuth is the direction the camera looks, from +x toward +y),
 # so the view does not follow the robot afterwards. A three-quarter view from the robot's
-# front-left, a little above head height: looking along azimuth 225 deg (toward -x, -y)
-# from 1.8 m at -25 deg, the camera stands about 1.15 m ahead of and 1.15 m left of the
-# pelvis and 0.6 m above the table top (world about (1.0, 1.2, 1.5) for a pelvis at
-# x = -0.15), inside the room (walls at x = 3.2 and y = 2.4: blocks_env ROOM_*). From there
-# the robot's front, both arms and all six blocks (0.4-0.55 m ahead of the pelvis) are in
-# frame, and the right-column towers (world y = -0.20) are seen past the robot's front,
-# not behind its right arm. Assumed, not yet checked by eye.
+# front, a little to its left and above head height: looking along azimuth 205 deg
+# (toward -x, slightly -y) from 2.3 m at -30 deg, the camera stands about 1.8 m ahead of
+# and 0.85 m left of the pelvis, 1.0 m above the table top (world about (1.65, 0.85, 2.0)
+# for a pelvis at x = -0.15), inside the room (walls at x = 3.2 and y = 2.4: blocks_env
+# ROOM_*). A first recording at 225 deg, 1.8 m, -25 deg showed the robot side-on with its
+# head cut off and the blocks small at the frame's left; this view is wider and more
+# frontal, so the robot, both arms, the table and the towers share the frame. Not yet
+# checked by eye.
 VIDEO_VIEW_CAM = {
-    "VIEW_CAM_DISTANCE": 1.8,    # m from the lookat point
-    "VIEW_CAM_AZIMUTH": 225.0,   # deg, added to the robot's yaw: looking back-right from front-left
-    "VIEW_CAM_ELEVATION": -25.0,  # deg, looking down
+    "VIEW_CAM_DISTANCE": 2.3,    # m from the lookat point
+    "VIEW_CAM_AZIMUTH": 205.0,   # deg, added to the robot's yaw: looking back from in front, a little left
+    "VIEW_CAM_ELEVATION": -30.0,  # deg, looking down
     "VIEW_CAM_LOOKAT_DZ": -0.15,  # m below the pelvis: about the table top and the blocks
 }
 

@@ -123,7 +123,7 @@ BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translatio
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
 # SkillStep's outcome constants (custom_ros_messages/action/SkillStep.action)
-STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED"}
+STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED", 7: "UNSTEADY"}
 STEP_REFUSED = 6
 
 FAILURE_CLASSES = ("stance", "detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
@@ -185,6 +185,27 @@ def stance_marginal(stance, band):
     dyaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
     return (lo <= e <= hi
             and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= band["yaw_tol"])
+
+
+REACH_STEP = re.compile(r"step dx=([-+0-9.]+) dy=([-+0-9.]+)")
+
+
+def reach_step(message):
+    """Return the (dx, dy) step (m, robot frame) a grasp's or place's reach refusal asks for, or None."""
+    m = REACH_STEP.search(message or "")
+    if not m:
+        return None
+    try:
+        return float(m.group(1)), float(m.group(2))
+    except ValueError:
+        return None
+
+
+def retry_for_reach(rec, vec, holding):
+    """Return whether to step by `vec` and retry the skill: it failed, asked for a step, was not
+    retried yet, and (a place) its hand still holds the block."""
+    return (vec is not None and not rec.get("success") and "reach_retry" not in rec
+            and rec.get("skill") in ("grasp", "place") and bool(holding))
 
 
 def found_by(message):
@@ -691,7 +712,7 @@ class Harness:
         success, message, wall_timeout, result = self.send(step)
         t1, pelvis1, cubes1 = self.latest()
         rec = {"skill": step["skill"], "step": step, "success": success, "message": message,
-               "wall_timeout": wall_timeout, "wall_s": time.time() - w0, "sim_s": t1 - t0,
+               "wall_timeout": wall_timeout, "wall0": w0, "wall_s": time.time() - w0, "sim_s": t1 - t0,
                "pelvis_disp": float(np.linalg.norm(pelvis1[:2, 3] - pelvis0[:2, 3])),
                "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
                "loc_error": self.loc_error(ref)}
@@ -815,11 +836,12 @@ class Harness:
         then stance_action's corrections, one goal each, REACHED and BLOCKED alike, at
         most MAX_STANCE_STEPS goals in all. A step with no result, or REFUSED for anything but
         stale odometry, ends it; a HALTED step (or one refused on stale odometry) is retried
-        after 1 s of sim time. Reached means inside the band by ground truth at the end.
+        after 1 s of sim time, an UNSTEADY one (the legs did not settle) after 2 s, counted in
+        "unsteady". Reached means inside the band by ground truth at the end.
         """
         t0, w0 = self.latest()[0], time.time()
         before = stance_of(self.latest()[1])
-        rec = {"band": band, "before": before, "steps": [], "reached": False, "message": ""}
+        rec = {"band": band, "before": before, "steps": [], "reached": False, "message": "", "wall0": w0}
 
         def send(kind, dx, dy, dyaw):
             """Send one step goal and record it; return its record."""
@@ -856,6 +878,11 @@ class Harness:
                 # odometry briefly stale (the skill's 0.3 s limit): give it a second, then go on
                 rec["message"] = s["message"]
                 self.wait_sim(1.0)
+            elif s["outcome"] == "UNSTEADY":
+                # the legs did not settle inside their margins: a failed attempt; let them settle
+                rec["message"] = s["message"]
+                rec["unsteady"] = rec.get("unsteady", 0) + 1
+                self.wait_sim(2.0)
         rec["after"] = stance_of(self.latest()[1])
         rec["reached"] = stance_ok(rec["after"], band)
         if rec["reached"]:
@@ -864,6 +891,33 @@ class Harness:
             rec["message"] = f"stance not reached in {MAX_STANCE_STEPS} steps"
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
+
+    def still_holding(self, state):
+        """Return whether the block `state` says is held is above the table by ground truth."""
+        held = state.get("held")
+        cubes = self.latest()[2]
+        return bool(held) and held in cubes and self.rest_z is not None and left_table(cubes[held][2, 3], self.rest_z)
+
+    def step_and_retry(self, step, first, vec, before, state, ref):
+        """Step by `vec` (the skill's reach request), then retry `step` once from the state before it.
+
+        Returns the retry's record with "reach_retry": the first attempt's result, the step's
+        record and the stance before and after it. One retry per sequence step: the retry's own
+        reach request is not followed.
+        """
+        stance0 = stance_of(self.latest()[1])
+        st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": 0.0}, {"held": None, "placed": []},
+                           (None, None))
+        stance1 = stance_of(self.latest()[1])
+        print(f"[stack_harness] stepped ({vec[0]:+.3f}, {vec[1]:+.3f}) for reach: {st.get('outcome')}; "
+              f"retrying {step['skill']}", flush=True)
+        state.clear()
+        state.update({**before, "placed": list(before["placed"])})
+        s = self.run_step(step, state, ref)
+        s["reach_retry"] = {"vector": list(vec), "first": {"success": first["success"], "message": first["message"]},
+                            "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
+                            "stance_before": stance0, "stance_after": stance1}
+        return s
 
     def reset(self, log):
         """Reset between runs; return None when ready, else the reason. Each step goes into `log`.
@@ -940,7 +994,12 @@ class Harness:
                 print(f"[stack_harness] camera views: " + "; ".join(
                     f"{cam} sees {v['sees']} centres {v['centre_px']}" if v else f"{cam} unknown"
                     for cam, v in views.items()), flush=True)
+            before = {**state, "placed": list(state["placed"])}
             s = self.run_step(step, state, ref)
+            vec = reach_step(s.get("message")) if step["skill"] in ("grasp", "place") else None
+            if retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
+                s = self.step_and_retry(step, s, vec, before, state, ref)
+                rec["stepped_for_reach"] = True
             rec["steps"].append(s)
             print(f"[stack_harness] {seq['name']}#{index} {step['skill']} "
                   f"{step.get('target_object') or step.get('place_target') or ''}: "
@@ -1016,6 +1075,9 @@ def step_line(x):
         out += f" ({x.get('camera')}" + (f", error xy {e['xy'] * 100:.1f} cm z {e['z'] * 100:+.1f} cm)" if e else ")")
     if x.get("found_by"):
         out += f", found by the {x['found_by']}"
+    if x.get("reach_retry"):
+        rr = x["reach_retry"]
+        out += f", after a reach step ({rr['vector'][0]:+.2f}, {rr['vector'][1]:+.2f}) m: {rr['step'].get('outcome')}"
     if x.get("reach_direction"):
         out += f", reach: {x['reach_direction']}"
     r = x.get("release")
@@ -1103,7 +1165,9 @@ def summarise(records):
         return {"mean": sum(v) / len(v), "worst": max(v, key=abs), "n": len(v)} if v else None
 
     n = len(records)
-    extra = {"skills": kinds, "found_by": found,
+    stepped = [r for r in records if r.get("stepped_for_reach")]
+    extra = {"stepped_for_reach": {"runs": len(stepped), "passed": sum(bool(r["passed"]) for r in stepped)},
+             "skills": kinds, "found_by": found,
              "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs]),
                         "by_camera": {c: {"found": sum(1 for x in locs if x.get("camera") == c and x.get("error")),
                                           "xy": stats([x["error"]["xy"] for x in locs
@@ -1140,6 +1204,9 @@ def report_text(summary):
     lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
     lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
               f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
+    sr = summary.get("stepped_for_reach") or {}
+    lines += ["", f"Runs that stepped for reach (a skill's 'step dx= dy=' request, then one retry): "
+                  f"{sr.get('runs', 0)}, of which passed {sr.get('passed', 0)}."]
     lines += ["", "## Skill calls", "", "| skill | sent | succeeded |", "|---|---|---|"]
     lines += [f"| {k} | {v['sent']} | {v['success']} |" for k, v in summary.get("skills", {}).items()]
     lines += ["", f"Targets found by: {summary.get('found_by')}."]
@@ -1186,7 +1253,7 @@ def report_text(summary):
     return "\n".join(lines) + "\n"
 
 
-def load_sequences(path=SEQUENCES, task="Blocks"):
+def load_sequences(path=SEQUENCES, task="Blocks", band=None):
     """Return the sequences in `path` for `task`, with the file's defaults ("group", "stance") filled in.
 
     The stance bands' edge limits come from "stance_by_task" for the task (its table height),
@@ -1196,6 +1263,9 @@ def load_sequences(path=SEQUENCES, task="Blocks"):
         data = json.load(f)
     defaults = data.get("defaults", {})
     edge = data.get("stance_by_task", {}).get(task)
+    if band is not None:
+        # an override for a test of one stance: the band is its own marginal range
+        edge = {"edge_min": band[0], "edge_max": band[1], "marginal_min": band[0], "marginal_max": band[1]}
     if edge is None:
         raise KeyError(f"no stance band for task {task!r} in {path} (stance_by_task)")
     out = []
@@ -1225,7 +1295,8 @@ def select(seqs, names, group):
 def run(args):
     """Run the chosen sequences args.runs times each; return the exit code."""
     try:
-        seqs = select(load_sequences(task=args.task), args.sequences, args.group)
+        band = tuple(float(v) for v in args.stance_band.split(",")) if args.stance_band else None
+        seqs = select(load_sequences(task=args.task, band=band), args.sequences, args.group)
     except KeyError as e:
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
@@ -1277,6 +1348,8 @@ def main():
     parser.add_argument("--sequences", default="all", help="comma-separated names (any group), or all")
     parser.add_argument("--task", default="Blocks", help="the sim's Blocks task (its table height picks the stance band)")
     parser.add_argument("--group", default="default", help="the sequences' group to run without --sequences, or all")
+    parser.add_argument("--stance-band", default="", metavar="MIN,MAX",
+                        help="override the task's stance band (m from the table's edge), e.g. 0.37,0.40")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0, help="s of robot time per skill goal")

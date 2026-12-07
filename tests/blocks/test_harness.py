@@ -154,20 +154,22 @@ class TestTableHeight(unittest.TestCase):
         """Each task gets its own edge band; y and yaw stay the sequence's; an unknown task is refused."""
         b85 = H.load_sequences(task="Blocks")[0]["stance"]
         b75 = H.load_sequences(task="Blocks75")[0]["stance"]
-        self.assertEqual((b85["edge_min"], b85["edge_max"]), (0.30, 0.38))
+        self.assertEqual((b85["edge_min"], b85["edge_max"]), (0.28, 0.34))
         self.assertEqual((b75["edge_min"], b75["edge_max"]), (0.17, 0.27))
         self.assertEqual(b85["y"], b75["y"])
-        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.285, 0.0, 0.0)), b85))
-        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.27, 0.0, 0.0)), b85))
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.35, 0.0, 0.0)), b85))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.275, 0.0, 0.0)), b85))
         with self.assertRaises(KeyError):
             H.load_sequences(task="Blocks99")
+        over = H.load_sequences(task="Blocks", band=(0.37, 0.40))[0]["stance"]
+        self.assertEqual((over["edge_min"], over["edge_max"], over["marginal_max"]), (0.37, 0.40, 0.40))
 
     def test_approach_planned_to_middle(self):
         """After the step back, one forward goal is planned to end in the band's middle."""
         b85 = H.load_sequences(task="Blocks")[0]["stance"]
         kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.62, 0.0, 0.0)), b85)
         self.assertEqual(kind, "edge")
-        self.assertAlmostEqual(dx, 0.62 - 0.34)
+        self.assertAlmostEqual(dx, 0.62 - 0.31)
 
 
 class TestClassify(unittest.TestCase):
@@ -243,6 +245,37 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(H.message_class("arm halted during the place: x"), "halt")
 
 
+class TestReachStep(unittest.TestCase):
+    """The skills' reach step request and the one retry it earns."""
+
+    def test_parse(self):
+        """'step dx=+0.03 dy=+0.00' parses to metres; anything else is None."""
+        msg = "no reachable grasp for 'orange block' ...; step dx=+0.03 dy=-0.02 and retry"
+        self.assertEqual(H.reach_step(msg), (0.03, -0.02))
+        self.assertIsNone(H.reach_step("no reachable grasp for 'orange block'"))
+        self.assertIsNone(H.reach_step(None))
+
+    def test_retry_rule(self):
+        """Retry once a failed grasp or place that asked for a step; never a success, a retry or an empty hand."""
+        fail = {"skill": "grasp", "success": False}
+        self.assertTrue(H.retry_for_reach(fail, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach({**fail, "success": True}, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach({**fail, "reach_retry": {}}, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach(fail, None, True))
+        self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))
+        self.assertFalse(H.retry_for_reach({"skill": "locate", "success": False}, (0.0, 0.02), True))
+
+    def test_unsteady_outcome(self):
+        """SkillStep's UNSTEADY outcome (7) has its name."""
+        self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")
+
+    def test_counted(self):
+        """A run that stepped for reach is counted in the summary, its pass too."""
+        recs = [{"sequence": "s", "run": 0, "passed": True, "steps": [], "stepped_for_reach": True},
+                {"sequence": "s", "run": 1, "passed": False, "failure": "detect", "steps": []}]
+        self.assertEqual(H.summarise(recs)["stepped_for_reach"], {"runs": 1, "passed": 1})
+
+
 class TestRecords(unittest.TestCase):
     """Records and sequences."""
 
@@ -273,7 +306,7 @@ class TestRecords(unittest.TestCase):
                             for s in seqs))
         self.assertTrue(any(s["group"] == "handover" for s in seqs))
         for q in default:
-            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.30, 0.38))
+            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.28, 0.34))
             self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] == "place"))
         arms = {(q["name"], x["target_object"]): x["arm"] for q in default for x in q["steps"] if x["skill"] == "grasp"}
         self.assertEqual(arms[("left_only", "green block")], "left")  # middle block onto the left column

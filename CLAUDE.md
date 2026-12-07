@@ -678,9 +678,13 @@ helps and why (a step that passes only if it lands exactly is named, without a p
 joint, or the scene beside the object: try the other arm); stopped short while
 executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
 goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs
-straight up before returning. A staging (or reset) posture the arms do not reach, without a halt or a
-cancel, does not end the grasp: the candidates are checked and approached from where the
-hand is. The post-grasp lift goes along the pelvis's up stated in
+straight up before returning. A staging (or reset) posture the arms do not reach is tried once more from
+`prep`; still not reached, without a halt or a cancel, the grasp goes on from where the
+hand is, the candidates checked on the reach model from there with every transit step
+required. A pre-grasp the arm stops within 5 cm of is a reach shortfall (a step hint);
+one it stops farther from is a route failure, which gives no step. The pelvis moving
+more than 10 cm or turning more than 15 deg from where the grasp saw its object stops
+the grasp (the robot walked; the hand opens and climbs at the object). The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has

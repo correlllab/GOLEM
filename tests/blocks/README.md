@@ -48,8 +48,18 @@ wait, the H1-2's Nav2 footprint) and the harness. With `--keep` it prints the
 0 when at least 80 % of the runs pass. With `GOLEM_TEST_VIDEO=1` the run is not headless:
 the MuJoCo viewer and RViz open on the host's display and the host records both into
 `OUT/stack.mp4`, side by side (tests/sim/common.sh), one file per invocation, so film one
-sequence and one run; the script prints the sim's real-time factor at the end, which the
-rendering lowers.
+sequence and one run. A video run paces the sim at `GOLEM_SIM_RATE` (default 0.5, steady
+where an unpaced sim sags under the rendering) and also writes `OUT/stack_2x.mp4`, sped up
+to robot speed; the script prints the sim's real-time factor at the end.
+
+## Reach steps
+
+When a grasp or place fails with a message asking for a step (`step dx=+0.03 dy=+0.00`, m,
+robot frame), the harness, as the caller, sends that `/skill/step` and retries the skill
+once (a place only while its hand still holds the block by ground truth). The run record
+says `stepped_for_reach`, the retried call keeps `reach_retry` (the vector, the first
+attempt, the step's outcome, the stance before and after), and the report counts such
+runs and their passes. A failure after the retry keeps its class.
 
 ## Files
 

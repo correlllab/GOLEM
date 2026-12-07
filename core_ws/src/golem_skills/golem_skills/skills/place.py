@@ -39,7 +39,8 @@ of is given up for the next; a descent that had started backs up to the
 pre-release pose first, so the hand is not left low over the target. With none
 reached the goal aborts saying where the target is (reach_hint).
 
-After the hand opens (_retreat): the skill waits for the gripper to be open,
+After the hand opens (_retreat): the skill waits for gripper states that came
+after the open command to read the fingers open past the object (SkillsBase.gripper_released),
 climbs the hand straight up (the pelvis's +Z, world-anchored, unplanned, until the
 open pads clear the released object's top: retreat_climb), looks at what it placed
 (_verify_place) and moves the arms to
@@ -90,7 +91,7 @@ from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
-                    OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
+                    SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints)
 from .grasp_markers import approach_target_tf
 from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
@@ -182,9 +183,23 @@ RETREAT_UNKNOWN_CLIMB_M = 0.10
 # left_wrist_yaw_joint in 4 of 5 left releases (Blocks sim, pf/l) with the legs
 # 0.22-0.24 rad from their limits, where it bought nothing.
 RETREAT_MARGINAL_STEP_M = 0.03
-# s of robot time to wait for the Magpie's state to read open after the open
-# command's own settle; the climb waits for it
-RELEASE_OPEN_WAIT_SEC = 2.0
+# m: the most the aim moves off the target's top centre toward the centre of what
+# the target stands on (tower_aim_shift). Blocks sim, 76 releases (b6-b8, pk, pn): none
+# within 1.8 cm of the block below fell, 3 of 16 at 1.9-2.5 cm did, and the release
+# lands about 1.1 cm off its aim, so 1 cm of bias stays inside that limit.
+TOWER_AIM_MAX_SHIFT_M = 0.01
+# fraction of the target's offset from its support taken back by the aim: the new
+# block's centre halfway back toward the support's centre, so the two upper blocks'
+# centre of mass moves a quarter of the way back
+TOWER_AIM_FRACTION = 0.5
+# m: a remembered top within this horizontally of the target's centre, and
+# TOWER_SUPPORT_DZ_M below its top, is the block the target stands on; farther, the
+# target is not on it (a 5 cm block is off its support past 2.5 cm)
+TOWER_SUPPORT_MAX_XY_M = 0.03
+# m: (lowest, highest) depth of a support's top below the target's top
+TOWER_SUPPORT_DZ_M = (0.02, 0.08)
+# s of robot time into the climb after the release that _log_release_trace covers
+RELEASE_TRACE_SEC = 1.0
 # ---- the verification look after the release (_verify_place) ----
 # m: the hand camera's depth to the placed object's top face for the verification
 # frame, past hand_look.LOOK_MIN_DEPTH_M (0.16), which drops what is nearer as the
@@ -627,6 +642,26 @@ def place_result(done, placed, target, verdict):
     return True, f'{done}; verified on {target!r}: {text}'
 
 
+def tower_aim_shift(target_xy, support_xy):
+    """
+    Return the (dx, dy) m to move the aim off the target's top centre toward its support.
+
+    `target_xy`, `support_xy`: the target's and its support's top centres (m, one
+    frame), or support None. The shift is TOWER_AIM_FRACTION of the support's offset
+    from the target, at most TOWER_AIM_MAX_SHIFT_M; zero without a support or with
+    one farther than TOWER_SUPPORT_MAX_XY_M (not under the target).
+    """
+    if support_xy is None:
+        return np.zeros(2)
+    d = np.asarray(support_xy[:2], dtype=float) - np.asarray(target_xy[:2], dtype=float)
+    n = float(np.linalg.norm(d))
+    if n > TOWER_SUPPORT_MAX_XY_M:
+        return np.zeros(2)
+    shift = TOWER_AIM_FRACTION * d
+    s = float(np.linalg.norm(shift))
+    return shift if s <= TOWER_AIM_MAX_SHIFT_M else shift * (TOWER_AIM_MAX_SHIFT_M / s)
+
+
 def holding_arm(requested, apertures, last_grasp_arm, closest):
     """
     Return (the arm that releases, why it was chosen).
@@ -725,13 +760,15 @@ class PlaceSkill:
         if not run.phase('place', 0.4):
             return run.result
         mine = outcome if outcome is not None and outcome.arm == arm else None
+        aim_p, aim_w = self._tower_aim(place, top_p, top_w)
         frame, label, err = self._carry_to_release(
-            run, gh, arm, place, top_p, top_w, height, mine)
+            run, gh, arm, place, aim_p, aim_w, height, mine)
         if err:
             return run.abort(err)
 
         if not run.phase('release', 0.9):
             return run.result
+        held_mm = self.gripper_aperture(arm) if self.robot.hand == 'magpie' else None
         opened_at = self.robot_now()
         if not self.open_gripper(arm):
             # the hand still holds the object low over the target: lift it clear
@@ -774,7 +811,8 @@ class PlaceSkill:
                 run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w,
                 release_top=getattr(self, '_release_top_p', None))
 
-        err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify, climb=climb)
+        err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify, climb=climb,
+                            held_mm=held_mm)
         done = (f'released the {arm} hand on {place!r} (found by the {seen_by}; {label}); '
                 + (f'retreat failed: {err}' if err else 'retreated to prep'))
         result = verdict.get('result')
@@ -1074,14 +1112,28 @@ class PlaceSkill:
         return [a for a in ARMS
                 if a != holder and self.object_memory.held_by(a) is None]
 
-    def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None, climb=None):
+    def _log_release_trace(self, arm, opened_at, climb_at):
+        """
+        Log `arm`'s gripper states from the open through RELEASE_TRACE_SEC into the climb.
+
+        `opened_at`, `climb_at`: robot time (s) of the open command and the climb's start;
+        each state is given as its arrival after the open (s) and its aperture (mm).
+        """
+        trace = self.gripper_trace(arm, opened_at, climb_at + RELEASE_TRACE_SEC)
+        self.get_logger().info(
+            f'place: gripper {arm} states from the open (climb at +{climb_at - opened_at:.2f}s): '
+            + (', '.join(f'+{t - opened_at:.2f}s {mm:.1f}mm' for t, mm in trace) or 'none'))
+
+    def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None, climb=None,
+                 held_mm=None):
         """
         Climb `frame` up, look, then the hand to 'prep'; return why not, or None.
 
         `opened_at`: robot time the gripper was told to open, or None when it
         did not open (the climb then lifts what it holds). With a Magpie the
-        climb waits until its state reads at least OPEN_GRIP_MIN_MM after
-        `opened_at`, and is not made when it does not. Skipped while the arms
+        hand does not move until SkillsBase.gripper_released sees states after
+        `opened_at` read open past `held_mm` (the released object's width, mm,
+        or None), and stays at the release pose when they do not. Skipped while the arms
         are halted. The climb (RETREAT_MIN_CLIMB_M, orientation kept) comes first, then
         the legs' margin is read (SkillsBase.leg_balance). `after_climb(marginal)`:
         called after the climb, before 'prep' (the verification look), with the
@@ -1096,15 +1148,14 @@ class PlaceSkill:
         if halt is not None:
             return f'arm halted: {halt}'
         if opened_at is not None and self.robot.hand == 'magpie':
-            # the first state after the open may still read the jaws on the object:
-            # wait for one that reads them open, up to RELEASE_OPEN_WAIT_SEC
-            width = self.gripper_aperture_since(arm, opened_at, RELEASE_OPEN_WAIT_SEC)
-            deadline = self.robot_now() + RELEASE_OPEN_WAIT_SEC
-            while (width is not None and width < OPEN_GRIP_MIN_MM
-                   and self.robot_now() < deadline):
-                width = self.gripper_aperture_since(arm, self.robot_now(),
-                                                    max(0.0, deadline - self.robot_now()))
-            if width is None or width < OPEN_GRIP_MIN_MM:
+            # SAFETY: the hand does not move after a release until gripper states that
+            # arrived after the open command read the fingers open past the released
+            # object (and not closing); otherwise it stays at the release pose, since
+            # any move with the fingers on the object drags it and the tower under it.
+            # The open service's own reply is not a reading: it answers before the
+            # fingers move.
+            released, width = self.gripper_released(arm, opened_at, held_mm)
+            if not released:
                 return ('the gripper did not read open ('
                         + ('no state' if width is None else f'{width:.1f} mm')
                         + '); the hand stays at the release pose')
@@ -1117,10 +1168,14 @@ class PlaceSkill:
         # b3/side_tower-3: a 4 cm climb, then the turn toward 'prep' tipped the tower)
         dz = RETREAT_UNKNOWN_CLIMB_M if climb is None else climb
         up_p, up_w = self._above(cur, dz, True)
-        if not self._straight_line_move(
-                frame, up_p, run, gh, DESCENT_STEP_M,
-                LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
-                APPROACH_ANG_TOL, 'climb after the release', target_w=up_w):
+        climb_at = self.robot_now()
+        climbed = self._straight_line_move(
+            frame, up_p, run, gh, DESCENT_STEP_M,
+            LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
+            APPROACH_ANG_TOL, 'climb after the release', target_w=up_w)
+        if opened_at is not None and self.robot.hand == 'magpie':
+            self._log_release_trace(arm, opened_at, climb_at)
+        if not climbed:
             return f'the climb of {dz * 100:.0f}cm stopped short'
         # SAFETY: with the legs near their limits (or no fresh reading) the look's
         # reach may tip the robot, so none is made; the hand goes in toward prep in
@@ -1145,6 +1200,54 @@ class PlaceSkill:
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
         return None
+
+    def _support_top(self, place, top_p):
+        """
+        Return the pelvis-frame top centre of the remembered block `place` stands on, or None.
+
+        `top_p`: the target's top centre (pelvis). The support is the remembered
+        object (not `place`, not held) whose top lies within TOWER_SUPPORT_MAX_XY_M
+        horizontally and TOWER_SUPPORT_DZ_M below; the nearest when several do.
+        """
+        best, best_d = None, None
+        key = ' '.join(str(place).lower().split())
+        for e in self.object_memory.with_top():
+            if ' '.join(e.name.lower().split()) == key:
+                continue
+            q = self.memory_point_in_pelvis(e, e.top)
+            if q is None:
+                continue
+            dz = float(top_p[2] - q[2])
+            dxy = float(np.hypot(q[0] - top_p[0], q[1] - top_p[1]))
+            if (TOWER_SUPPORT_DZ_M[0] <= dz <= TOWER_SUPPORT_DZ_M[1]
+                    and dxy <= TOWER_SUPPORT_MAX_XY_M and (best_d is None or dxy < best_d)):
+                best, best_d = (e.name, q), dxy
+        return best
+
+    def _tower_aim(self, place, top_p, top_w):
+        """
+        Return the release's aim (pelvis, world pose or None): the top biased onto its support.
+
+        With a remembered support under the target (_support_top), the aim moves
+        tower_aim_shift toward the support's centre, so the blocks above it keep
+        their centre of mass over it; otherwise it is the target's top unchanged.
+        """
+        support = self._support_top(place, top_p)
+        if support is None:
+            return top_p, top_w
+        name, q = support
+        shift = tower_aim_shift(top_p, q)
+        aim_p = np.asarray(top_p, dtype=float) + [shift[0], shift[1], 0.0]
+        aim_w = None
+        if top_w is not None:
+            aim_w = self._transform_pose(pose_at(aim_p), 'pelvis', self.world_frame)
+            if aim_w is None:
+                return top_p, top_w
+        self.get_logger().info(
+            f'place: {place!r} stands {np.hypot(q[0] - top_p[0], q[1] - top_p[1]) * 100:.1f}cm '
+            f'off {name!r}; the aim moves ({shift[0] * 100:+.1f}, {shift[1] * 100:+.1f}) cm '
+            'toward its centre (pelvis)')
+        return aim_p, aim_w
 
     def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome):
         """

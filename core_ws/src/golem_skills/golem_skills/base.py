@@ -24,6 +24,7 @@ otherwise. The heartbeat's silence counts the steady clock always, and so do the
 services, the action accepts and the cancels: host and link latency, not robot time.
 """
 
+import collections
 import copy
 import functools
 import math
@@ -122,6 +123,22 @@ GRIPPER_SETTLE_SEC = 1.0
 # mm, full-open aperture: the magpie driver clamps set_position to 0-106 mm, so
 # open_gripper maps 0..1 onto 0..106 mm
 GRIPPER_MAX_WIDTH_MM = 106.0
+# mm: an aperture at or above this after the close means the fingers did not
+# close: the jaws open to 106 mm on the real MAGPIE (108 in the sim), and
+# every part the battery sweep held read under 60 mm. Its closes that stayed
+# this open (fingertips blocked on the part's top) moved the part 0-4.9 cm on
+# a 10 cm lift, dragged rather than held; held parts rose 5-10.5 cm. A part
+# wider than this cannot be grasped.
+OPEN_GRIP_MIN_MM = 90.0
+# s of robot time to wait for the Magpie's state to read open after the open
+# command's own settle (gripper_released)
+RELEASE_OPEN_WAIT_SEC = 2.0
+# mm: the opening must exceed the released object's width (the aperture held before
+# the open) by this before the hand moves, besides OPEN_GRIP_MIN_MM
+RELEASE_OPEN_MARGIN_MM = 20.0
+# mm: a state may read this much less than the one before it and still count as
+# opening or settled; a larger drop is fingers closing again
+RELEASE_OPEN_SETTLE_TOL_MM = 2.0
 # s, the skill deadline when goal.timeout is zero, for the skills on _Run
 # (grasp, pick_place; frontier_explore has its `default_timeout` parameter).
 # Infinite: a goal with no timeout runs until it finishes, fails or is
@@ -508,6 +525,8 @@ class SkillsBase(Node):
         self._gripper_state_mm = {}
         # s of robot time each arm's last state arrived
         self._gripper_state_t = {}
+        # each arm's recent states as (robot time s, mm): 20 s at the driver's 10 Hz
+        self._gripper_trace = {arm: collections.deque(maxlen=200) for arm in magpie_ns}
         self.gripper_state_subs = {
             arm: self.create_subscription(
                 GripperState, f'{ns}/state',
@@ -1992,6 +2011,7 @@ class SkillsBase(Node):
         """Cache the driver's published gripper aperture [mm] for `arm`, and when it came."""
         self._gripper_state_mm[arm] = float(msg.position)
         self._gripper_state_t[arm] = self.robot_now()
+        self._gripper_trace[arm].append((self._gripper_state_t[arm], float(msg.position)))
 
     def _on_joint_state(self, msg):
         """Keep each joint's latest /joint_states position and when it arrived."""
@@ -2045,6 +2065,41 @@ class SkillsBase(Node):
                 return None
             self._sleep_robot(ROBOT_WAIT_POLL_SEC, threading.Event())
         return self._gripper_state_mm[arm]
+
+    def gripper_released(self, arm, since, held_mm):
+        """
+        Wait until `arm`'s Magpie reads open past the released object; return (open, last mm).
+
+        `since`: robot time (s) the open was commanded; only states arriving after
+        it count. Open means two successive such states both read at least
+        OPEN_GRIP_MIN_MM and `held_mm` (the object's width, mm, or None) plus
+        RELEASE_OPEN_MARGIN_MM, the second no more than RELEASE_OPEN_SETTLE_TOL_MM
+        below the first (still opening or settled). Gives up after
+        RELEASE_OPEN_WAIT_SEC of robot time; last mm is None when no state came.
+        """
+        need = OPEN_GRIP_MIN_MM
+        if held_mm is not None:
+            need = max(need, held_mm + RELEASE_OPEN_MARGIN_MM)
+        deadline = self.robot_now() + RELEASE_OPEN_WAIT_SEC
+        prev = last = None
+        while True:
+            left = deadline - self.robot_now()
+            if left <= 0.0:
+                return False, last
+            width = self.gripper_aperture_since(arm, since, left)
+            if width is None:
+                return False, last
+            # the next reading must be a state that arrives after this one
+            since = self.robot_now()
+            if (prev is not None and prev >= need and width >= need
+                    and width >= prev - RELEASE_OPEN_SETTLE_TOL_MM):
+                return True, width
+            prev = last = width
+
+    def gripper_trace(self, arm, t0, t1):
+        """Return `arm`'s gripper states [(robot time s, mm)] that arrived from `t0` to `t1`."""
+        return [(t, mm) for t, mm in list(self._gripper_trace.get(arm, ()))
+                if t0 <= t <= t1]
 
     def gripper_aperture(self, arm):
         """

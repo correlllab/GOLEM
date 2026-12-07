@@ -53,7 +53,7 @@ TOP_DOWN_RULE_X_PER_Z = 0.5
 # candidates the executor may move the arm for, best first; the rest are only checked
 TOP_DOWN_ATTEMPTS = 2
 # m the open jaws may span across the object: the Magpie opens to 106 mm and a part
-# wider than grasp.OPEN_GRIP_MIN_MM (90 mm) cannot be grasped. The G1's Dex3-1 uses the
+# wider than base.OPEN_GRIP_MIN_MM (90 mm) cannot be grasped. The G1's Dex3-1 uses the
 # same bound, unmeasured.
 TOP_DOWN_MAX_SPAN_M = 0.09
 # m: footprint sides within this of the narrowest are as good to close across (a square)

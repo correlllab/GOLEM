@@ -98,7 +98,7 @@ HAND_CLEAR_M = 0.15
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
-TIMEOUT_BASE_SEC = 30.0
+TIMEOUT_BASE_SEC = 45.0
 TIMEOUT_SEC_PER_M = 20.0
 TIMEOUT_SEC_PER_RAD = 10.0
 # extra s of robot time for a move through Nav2
@@ -176,9 +176,13 @@ STEP_PARAMS = {
     'step_ramp_down_sec': (0.0, 's of robot time over which a pass\'s last command is scaled '
                                 'down to zero instead of dropping to zero at once'),
     'step_pulse_below': (0.12, 'm: a translation smaller than this walks in pulses '
-                               '(pulse_move); 0 turns pulses off'),
-    'step_pulse_below_yaw': (0.25, 'rad: a pure turn smaller than this walks in pulses; 0 '
-                                   'turns them off'),
+                               '(pulse_move); 0 turns pulses off. In the sim, 5-10 cm moves '
+                               'landed within 0.047 m (x) and 0.035 m (y) at p80 in pulses, '
+                               'against 0.051 and 0.055 m in one timed drive, taking twice as '
+                               'long'),
+    'step_pulse_below_yaw': (0.0, 'rad: a pure turn smaller than this walks in pulses; 0 '
+                                  'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
+                                  'ran out of time with 0.03 rad turned, or turned back)'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),

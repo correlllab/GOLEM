@@ -1054,7 +1054,11 @@ class StepSkill:
             else:
                 ux, uy = dx / math.hypot(dx, dy), dy / math.hypot(dx, dy)
                 left, tol = err[0] * ux + err[1] * uy, cfg.lin_tol
-                cmd = velocity_command((left * ux, left * uy, 0.0), cfg)
+                # SAFETY: a sideways pulse also walks back what the base drifted forward
+                # (in the sim side-steps near the table drifted toward it into the safety
+                # stop), never forward
+                back = min(0.0, err[0]) if abs(uy) > abs(ux) else 0.0
+                cmd = velocity_command((left * ux + back, left * uy, 0.0), cfg)
             self.get_logger().info(f'step: pulse {pulse}: {left:+.3f} left along the move')
             if left <= tol:
                 return
@@ -1524,8 +1528,19 @@ class StepSkill:
             phase = 'step'
             if recovery_goal(dx, dy, dyaw, cfg) and self._step_marginal(run, cfg):
                 return self._step_recover(run, cfg, dx)
-            pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
             lin = math.hypot(dx, dy)
+            if lin > cfg.lin_tol and abs(dyaw) > cfg.ang_tol:
+                # SAFETY: a move that both turns and translates turns in place first. Sent
+                # together near the table, a turn of 0.12-0.24 rad with a 0.12-0.19 m back
+                # or side move walked the base 0.14 m forward into the safety stop (0.05-
+                # 0.07 m from the edge) in the sim
+                target = self._step_target
+                self._step_target = compose(self._step_start, 0.0, 0.0, dyaw)
+                self.get_logger().info(f'step: turning {dyaw:+.3f} rad in place first')
+                self._step_drive(run, cfg, 'step')
+                self._step_settle(run, cfg)
+                self._step_target = target
+            pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
             if (approach is None and not pulsed and cfg.pulse_below > 0.0
                     and lin > abs(dyaw) * YAW_LEVER_M):
                 # SAFETY: the continuous drive stops step_walkon_margin short of the target

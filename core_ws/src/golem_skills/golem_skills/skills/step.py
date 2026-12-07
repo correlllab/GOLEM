@@ -172,6 +172,8 @@ STEP_PARAMS = {
                              'a step ends REACHED'),
     'step_steady_wait': (4.0, 's of robot time a step waits for steady legs, at its end or after '
                               'the balance guard tripped, before it ends UNSTEADY'),
+    'step_ramp_down_sec': (0.0, 's of robot time over which a pass\'s last command is scaled '
+                                'down to zero instead of dropping to zero at once'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -261,6 +263,7 @@ class StepConfig:
     creep_max: int
     steady_sec: float
     steady_wait: float
+    ramp_down_sec: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -984,6 +987,8 @@ class StepSkill:
         """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
         rearm = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
+        # the last command of this pass, (vx, vy, wz)
+        last = (0.0, 0.0, 0.0)
         self._step_leg_check(run, cfg)
         t0 = self.robot_now()
         # (t, x, y, yaw) of the last cfg.filter_sec: the pelvis sways with every step
@@ -1012,6 +1017,7 @@ class StepSkill:
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):
                 self.get_logger().info(f'step: {phase} stops after {now - t0:.1f} s at '
                                        f'{_fmt(err)}, predicted {_fmt(ahead)}')
+                self._step_ramp_down(run, cfg, last)
                 return
             if watch.update(self.robot_now(), err):
                 raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f} s '
@@ -1029,8 +1035,21 @@ class StepSkill:
                     self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
                 rearm = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
                 continue
-            self._step_publish(velocity_command(err, cfg))
+            last = velocity_command(err, cfg)
+            self._step_publish(last)
             self._step_feedback(run, phase, err, self._step_total)
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_ramp_down(self, run, cfg, last):
+        """Scale the command `last` (vx, vy, wz) down to zero over step_ramp_down_sec."""
+        start = self.robot_now()
+        while True:
+            left = 1.0 - (self.robot_now() - start) / cfg.ramp_down_sec \
+                if cfg.ramp_down_sec > 0.0 else 0.0
+            if left <= 0.0:
+                return
+            self._step_check(run, cfg)
+            self._step_publish(tuple(v * left for v in last))
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
     def _step_settle(self, run, cfg):

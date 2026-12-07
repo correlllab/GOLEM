@@ -163,10 +163,11 @@ RETREAT_HEIGHT_M = 0.04
 # Unmeasured on the Dex3-1.
 OPEN_TIP_BEYOND_PINCH_M = 0.126 + 0.044 - 0.147
 # m: the open fingertips' lowest point clears the released object's top by this
-# much before the hand turns or moves sideways (retreat_climb). In the Blocks sim a
+# much before the hand turns or moves sideways (retreat_climb), with room for the
+# turn of up to about 60 deg toward 'prep' that follows. In the Blocks sim a
 # 4 cm climb left the pads below a 5 cm block's top, and the turn toward 'prep'
 # swept them through it and tipped the tower (b3/side_tower-3). Unmeasured.
-RETREAT_TIP_CLEARANCE_M = 0.03
+RETREAT_TIP_CLEARANCE_M = 0.05
 # m: the climb when the released object's height or bottom is unknown
 RETREAT_UNKNOWN_CLIMB_M = 0.10
 # m: with the legs' stance marginal after the climb (SkillsBase.leg_balance), the
@@ -1129,6 +1130,7 @@ class PlaceSkill:
                     'orientation of the grasp')
             else:
                 contact_in_grasp = T_off[:3, 3]
+        self._log_carry_start(arm, outcome, contact_in_grasp, frames[GRASP])
         tried = 0
         # the count of candidates depends on which inputs are known, not on their values
         bottom = outcome.bottom_in_hand if outcome is not None else None
@@ -1305,6 +1307,39 @@ class PlaceSkill:
             f'no release pose above {place!r} is reachable for the {arm} hand, which still '
             f'holds the object ({skipped} the IK does not reach or reaches only at a joint '
             f'limit, {tried} the arm stopped short of); ' + reach_hint(top_p, arm) + step)
+
+    def _log_carry_start(self, arm, outcome, contact_in_grasp, grasp_frame):
+        """
+        Log, at INFO, the grasp in use and the arm's joints at the carry's start.
+
+        So a place's reach can be re-assessed offline from its log: the grasp
+        frame's pose in the pelvis frame (now and as grasped), bottom_in_hand,
+        the pinch point in the grasp frame, the object's height, and the arm's
+        joint positions (rad).
+        """
+        def xyzq(p):
+            """Return a Pose as 'x y z | qx qy qz qw' text."""
+            return ('none' if p is None else
+                    ' '.join(f'{v:.4f}' for v in pose_xyz(p)) + ' | '
+                    + ' '.join(f'{v:.4f}' for v in pose_quat(p)))
+        g = (None if outcome is None else
+             self._transform_pose(outcome.pose, outcome.frame, 'pelvis'))
+        vec = (lambda v: 'none' if v is None else
+               '(' + ', '.join(f'{float(x):.4f}' for x in v) + ')')
+        self.get_logger().info(
+            f'place: carry start ({arm}): grasp as grasped (pelvis) {xyzq(g)}; '
+            f'{grasp_frame} now {xyzq(self._frame_pose_in_pelvis(grasp_frame))}; '
+            f'bottom_in_hand {vec(None if outcome is None else outcome.bottom_in_hand)}; '
+            f'pinch in grasp {vec(contact_in_grasp)}; height '
+            + ('none' if outcome is None or outcome.height is None else
+               f'{outcome.height:.4f}'))
+        js = self.latest_joint_state()
+        if js is not None:
+            joints = [(n, q) for n, q in zip(js.name, js.position)
+                      if n.startswith(arm)
+                      and any(k in n for k in ('shoulder', 'elbow', 'wrist'))]
+            self.get_logger().info(f'place: carry start ({arm}) joints: ' + ', '.join(
+                f'{n} {q:+.4f}' for n, q in joints))
 
     def _carry(self, frame, pre_p, run, gh, pre_w=None, order=CARRY_ORDERS[0]):
         """

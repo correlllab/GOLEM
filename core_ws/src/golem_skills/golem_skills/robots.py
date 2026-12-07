@@ -81,6 +81,10 @@ class RobotProfile:
     # the sweep's designs (look_aim.sweep_design): (support z m pelvis frame, aim xs m,
     # aim y m out to the arm's side, pitch deg, yaw deg toward the midline, depth m)
     look_sweep_designs: tuple = ()
+    # the sweep's steps at the table's near edge, before the design's
+    # (look_aim.sweep_targets): (aim x m, aim y m out to the arm's side, negative
+    # across the midline, pitch deg, inward yaw deg, depth m, roll deg of the left arm)
+    look_near_steps: tuple = ()
     # m, pelvis frame: the support heights the sweep tries in turn when no memory
     # entry and no scene tells the support's height
     look_support_z: tuple = ()
@@ -107,14 +111,29 @@ H12_PREP = {
 # up to 0.06 m sideways and 10 deg of yaw off). Unmeasured on the real H1-2.
 # Aimed: every block at every one of those stances (702) is framed whole by a rung
 # whose pose the IK reaches from 'prep' with the arm's joints 0.05 rad or more inside
-# their limits; the rungs go by how many they serve at 0.85 m.
+# their limits; the rungs go by how many they serve at 0.85 m. The last, turned 60 deg,
+# reaches across the body: the free hand's view of the near row's far column while the
+# other hand holds.
 H12_LOOK_AIM_LADDER = ((45, 45, 0.32), (30, 30, 0.36), (75, 20, 0.26), (60, 45, 0.26),
-                       (60, 45, 0.32), (45, 20, 0.26))
+                       (60, 45, 0.32), (45, 20, 0.26), (30, 60, 0.40))
 # Sweep: three steps, both hands at once, pitched and turned toward the midline to see
 # both rows past the fingers; at 0.85 m (support 0.13 m below the pelvis) it frames
 # 373 of the 378 block-stances above whole (look_aim.cube_box), at 0.75 m (0.23 m
 # below) 319 of 324, the misses at the band's edges; every pose reached from 'prep'
 # 0.10 rad or more inside the joint limits.
+# Near steps, before the sweep's design: the hand pitched 30 deg below horizontal from
+# 0.34 m behind the aim point, so the table's near edge falls in the image half the
+# fingers leave. Designed offline as the sweep (0.85 m table, the pelvis 0.21-0.28 m
+# from the edge, yaw +/-8 deg, 0.04 m sideways): the first two frame every near-row
+# block whole with both hands looking from 'prep'; with the third and fourth (across
+# the midline, one hand only) the free hand frames every near-row block while the
+# other holds (from its staging pose): the fourth, turned 60 deg, the far column.
+# Every pose at least 0.05 rad inside the joint limits, no joint moving more than
+# 1.5 rad. Unmeasured on the real H1-2.
+H12_LOOK_NEAR_STEPS = ((0.34, 0.10, 30.0, 30.0, 0.34, 0.0),
+                       (0.34, 0.20, 30.0, 0.0, 0.34, 0.0),
+                       (0.34, -0.10, 30.0, 45.0, 0.34, 0.0),
+                       (0.32, -0.15, 30.0, 60.0, 0.40, 0.0))
 H12_LOOK_SWEEP = ((-0.232, (0.26, 0.38, 0.50), 0.15, 45.0, 30.0, 0.48),
                   (-0.132, (0.38, 0.50, 0.62), 0.20, 35.0, 30.0, 0.48))
 
@@ -146,6 +165,7 @@ H12 = RobotProfile(
         'right': (0.2200, -0.2000, 0.1000, 0.0020, 0.7072, 0.0030, 0.7070)},
     look_aim_ladder=H12_LOOK_AIM_LADDER,
     look_sweep_designs=H12_LOOK_SWEEP,
+    look_near_steps=H12_LOOK_NEAR_STEPS,
     # the Blocks tables' tops, 0.85 m and 0.75 m, under the standing pelvis (0.98 m)
     look_support_z=(-0.132, -0.232),
     # Measured in the RoboCasa Blocks sim with ALMI standing (ground truth, from the

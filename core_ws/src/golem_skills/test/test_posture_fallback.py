@@ -41,6 +41,10 @@ class FakeSkills:
         """Return no halt."""
         return None
 
+    def balance_halt_reason(self):
+        """Return no balance warning."""
+        return None
+
     def get_logger(self):
         """Return a silent logger."""
         return _Log()

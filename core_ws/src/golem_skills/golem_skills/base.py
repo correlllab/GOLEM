@@ -76,8 +76,8 @@ from .hands import DEX3_NS
 from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
 from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                             LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, PULL_IN_MAX_M,
-                            PULL_IN_STEP_M, LeanTrend, arm_extension, lean_warning,
-                            load_leg_limits, pull_in, relieves, worst_margin)
+                            PULL_IN_STEP_M, RELIEVE_SLACK_M, LeanTrend, arm_extension,
+                            lean_warning, load_leg_limits, pull_in, relieves, worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -370,6 +370,8 @@ class _Run:
         self.deadline = node.robot_now() + node._timeout_sec(goal_handle.request)
         # an aborted arm move halts the arms for the goal that saw it only
         node._arm_halt_reason = None
+        # the balance guard's last marginal-stance stop in this goal (abort() appends it)
+        node._stance_halt = None
 
     def remaining(self):
         """Return the s of robot time left before the deadline (0 when past; inf without one)."""
@@ -410,6 +412,11 @@ class _Run:
         # a step that failed because the goal was canceled mid-motion ends as canceled
         if self._gh.is_cancel_requested:
             return self._finish_canceled()
+        # a goal that fails after the balance guard stopped an arm move says so, with
+        # the step that re-places the feet (the caller chains 'step dx= dy=')
+        stance = getattr(self._node, '_stance_halt', None)
+        if stance and 'step dx=' not in message:
+            message = f'{message}; {stance}'
         self.result.success = False
         self.result.message = message
         self._node.get_logger().error(f'[{self._label}] {message}')
@@ -575,6 +582,7 @@ class SkillsBase(Node):
         # reason the guard stopped the arm move in flight (None while it has not)
         self._lean_trend = LeanTrend()
         self._balance_trip = None
+        self._stance_halt = None
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
@@ -1384,6 +1392,7 @@ class SkillsBase(Node):
         if self._balance_trip is None:
             self.get_logger().error(f'arm move canceled: {balance}')
         self._balance_trip = balance
+        self._stance_halt = balance
         return balance
 
     def _retract_after_trip(self, starts, outer_gh, tag):
@@ -1701,10 +1710,50 @@ class SkillsBase(Node):
             targets[arm] = Pose(
                 position=Point(x=float(x), y=float(y), z=float(z)),
                 orientation=Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw)))
+        if self.balance_halt_reason() is not None:
+            return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
         deadline = self.robot_now() + float(timeout_sec)
         ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
         if not ok and plan and self._last_planning_failed:
             ok = self._posture_fallback(name, targets, deadline, outer_gh)
+        self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
+        return ok
+
+    def _posture_under_warning(self, name, targets, timeout_sec, outer_gh):
+        """
+        Reach a posture while the balance guard warns: unplanned and inward only; return reached.
+
+        A hand already within POSTURE_LIN_TOL / POSTURE_ANG_TOL of its posture stays.
+        The others go straight, unplanned (split to DIRECT_GOAL_MAX_M and
+        DIRECT_GOAL_MAX_RAD, so each goal relieves) when each ends no farther from its
+        shoulder than it is now; otherwise nothing moves and the posture is refused
+        with the guard's reason.
+
+        SAFETY: no planned path runs while the guard warns (it may swing out) and no
+        hand is sent outward.
+        """
+        reason = self.balance_halt_reason()
+        now = {arm: self._latest_pinch_pose(arm) for arm in targets}
+        moving = {arm: t for arm, t in targets.items() if now[arm] is None or not pose_within(
+            now[arm], t, POSTURE_LIN_TOL, POSTURE_ANG_TOL)}
+        if not moving:
+            self.get_logger().info(f'posture {name!r}: already there')
+            return True
+        outward = [arm for arm in moving if now[arm] is None or arm_extension(
+            arm, moving[arm]) > arm_extension(arm, now[arm]) + RELIEVE_SLACK_M]
+        if outward or reason is None:
+            if reason is not None:
+                self._stance_halt = reason
+                self.get_logger().error(
+                    f'posture {name!r} refused: it takes the {", ".join(outward)} hand '
+                    f'outward while {reason}')
+            return False if reason is not None else self._posture_move(
+                targets, timeout_sec, outer_gh, True, f'posture {name!r}')
+        self.get_logger().warn(
+            f'posture {name!r}: the stance is marginal; moving {", ".join(moving)} in '
+            'straight, unplanned')
+        ok = self._posture_move(moving, timeout_sec, outer_gh, False,
+                                f'posture {name!r} (unplanned, inward)')
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 

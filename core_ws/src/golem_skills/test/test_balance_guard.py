@@ -1,5 +1,7 @@
 """Test the balance guard's lean checks."""
 
+import re
+
 from golem_skills.balance_guard import (LEG_TREND_RATE_RAD_S, LEG_WARN_MARGIN_RAD, LeanTrend,
                                         lean_warning, load_leg_limits, worst_margin)
 
@@ -24,7 +26,8 @@ def test_clean_reach_passes():
 def test_inside_the_warn_margin_stops():
     """SAFETY: a margin under LEG_WARN_MARGIN_RAD stops the arm, naming the joint and remedy."""
     reason = _warn(HI - LEG_WARN_MARGIN_RAD + 1e-3)
-    assert 'left_ankle_roll_joint' in reason and 'step closer' in reason
+    assert 'left_ankle_roll_joint' in reason and 'the stance is marginal' in reason
+    assert re.search(r'step dx=([-+0-9.]+) dy=([-+0-9.]+)', reason).groups() == ('-0.06', '+0.00')
 
 
 def test_the_fall_cases_stop():

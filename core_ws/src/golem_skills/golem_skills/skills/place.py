@@ -52,9 +52,10 @@ sees the placed object's expected top (the target's top plus the object's
 height) at the aim pixel, VERIFY_DEPTH_M away (verify_pose), and the looks'
 pipeline runs on one frame. Seen, the object is written to the object memory as
 a hand-camera sighting (so a following place onto it finds a fresh target) and
-judged (place_verdict): on the target the goal succeeds with the measured
-offset; beside it, at table height or off the target's top, the goal fails
-once the arms are at 'prep'. Not seen (no box, or one cut by the image's or the
+judged by its height (place_verdict): one object height above the target's top
+the goal succeeds, the look's horizontal offset reported; beside the tower (its
+top too low) or not resting on it (too high), the goal fails once the arms are
+at 'prep'. Not seen (no box, or one cut by the image's or the
 fingers' edge), or without a hand camera (the G1), the goal succeeds as
 "placed, not verified" and the memory keeps the release point.
 
@@ -156,14 +157,6 @@ VERIFY_AIM = (0.74, 0.50)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera
 VERIFY_DEFAULT_HEIGHT_M = 0.05
-# m: the placed object's top-face centre, as the verification look measures it, may
-# lie at most this far, horizontally, from the target's as remembered. Physically a
-# 5 cm cube is off its target past 25 mm, but the two measurements come from
-# different looks: in the Blocks sim the look measured 26 mm where the ground truth
-# was 9 mm (the target's own locate was within 2 mm), so the bound only catches a
-# block that missed by more than the measurements err; the height catches one
-# beside the tower.
-VERIFY_MAX_OFFSET_M = 0.045
 # m: the placed object's top may differ by this much from one object height above
 # the target's top: the set-down gap (SET_DOWN_GAP_M) has closed by then, the two
 # top-face estimates each err by a few mm, and a block resting tilted on the
@@ -397,12 +390,16 @@ def place_verdict(placed_top, target_top, height):
     `placed_top`, `target_top`: (x, y, z) of the two top-face centres, one z-up frame
     (pelvis), m; `height`: the placed object's height (m), or None. On the target:
     its top VERIFY_RISE_TOL_M from `height` above the target's (without `height`, at
-    least VERIFY_MIN_RISE_M above) and its centre within VERIFY_MAX_OFFSET_M.
+    least VERIFY_MIN_RISE_M above). The horizontal offset is reported, not judged:
+    the two centres come from different looks, and in the Blocks sim the look's
+    offset read 26-46 mm where the ground truth was 4-21 mm (4 places), while the
+    height told the one block that landed beside its target (-74 mm, 50 expected).
     """
     d = np.asarray(placed_top, dtype=float) - np.asarray(target_top, dtype=float)
     off, rise = float(np.hypot(d[0], d[1])), float(d[2])
-    text = (f'centre {off * 1000:.0f} mm from the target\'s (dx {d[0] * 1000:+.0f}, '
-            f'dy {d[1] * 1000:+.0f} mm, pelvis), top {rise * 1000:+.0f} mm above the target\'s')
+    text = (f'top {rise * 1000:+.0f} mm above the target\'s; centre {off * 1000:.0f} mm from '
+            f'the target\'s as the look measures it (dx {d[0] * 1000:+.0f}, dy '
+            f'{d[1] * 1000:+.0f} mm, pelvis)')
     if height is not None:
         if abs(rise - height) > VERIFY_RISE_TOL_M:
             where = ('lower: beside it, at table height' if rise < height
@@ -410,8 +407,6 @@ def place_verdict(placed_top, target_top, height):
             return False, f'{text}, {height * 1000:.0f} mm expected ({where})'
     elif rise < VERIFY_MIN_RISE_M:
         return False, f'{text}, at least {VERIFY_MIN_RISE_M * 1000:.0f} mm expected (beside it)'
-    if off > VERIFY_MAX_OFFSET_M:
-        return False, f'{text}: off the target (more than {VERIFY_MAX_OFFSET_M * 1000:.0f} mm)'
     return True, text
 
 

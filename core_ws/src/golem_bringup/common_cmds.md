@@ -405,9 +405,10 @@ down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand
 10 cm straight up, moves to where its camera sees the placed object from 0.30 m, looks,
 and the arms go to `prep`, out of the head camera's view (a retreat that fails is named
 in the result's message; the release still succeeded). The look verifies the place: the
-result says `verified on '<target>': centre .. mm from the target's ..., top .. mm above
-the target's`, or the goal fails with `... is not on '<target>': ...` when the object
-lies beside the tower or off its top, or says `placed, not verified: ...` when the
+result says `verified on '<target>': top .. mm above the target's; centre .. mm from
+the target's as the look measures it ...` (that offset is the look's, which errs by a few
+cm), or the goal fails with `... is not on '<target>': ...` when the object's top is not
+one object height above the target's (beside the tower, or not resting on it), or says `placed, not verified: ...` when the
 camera did not see it. A seen object is remembered from the hand camera, so the next
 place onto it needs no look. It does not grasp first.
 

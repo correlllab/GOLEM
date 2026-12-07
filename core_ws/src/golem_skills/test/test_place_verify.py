@@ -16,7 +16,7 @@ from golem_skills.look_aim import project
 from golem_skills.target_memory import ObjectMemory
 from golem_skills.perception_utils import pose_quat, pose_xyz, quat_to_rot
 from golem_skills.skills.place import (PlaceSkill, RETREAT_HEIGHT_M, VERIFY_AIM, VERIFY_DEPTH_M,
-                                       VERIFY_MAX_OFFSET_M, VERIFY_MIN_RISE_M,
+                                       VERIFY_MIN_RISE_M,
                                        VERIFY_RISE_TOL_M, place_result, place_verdict,
                                        verify_pose)
 
@@ -63,11 +63,10 @@ def test_a_block_beside_the_tower_is_not_on_it():
     assert on is False and 'table height' in text
 
 
-def test_a_block_off_the_targets_centre_is_not_on_it():
-    """The right height but its centre past VERIFY_MAX_OFFSET_M: off the target."""
-    on, text = place_verdict(TARGET_TOP + [VERIFY_MAX_OFFSET_M + 0.005, 0.0, CUBE],
-                             TARGET_TOP, CUBE)
-    assert on is False and 'off the target' in text
+def test_the_looks_horizontal_offset_is_reported_not_judged():
+    """At the right height a 46 mm offset (the look's error, not the block's) stays on it."""
+    on, text = place_verdict(TARGET_TOP + [-0.045, 0.01, CUBE], TARGET_TOP, CUBE)
+    assert on is True and 'centre 46 mm' in text and 'as the look measures it' in text
 
 
 def test_a_block_too_high_is_not_resting_on_it():

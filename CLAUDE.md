@@ -687,10 +687,10 @@ result, not a failure. The look (H1-2: hand cameras) moves the open hand, planne
 where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
 frame (when that sees nothing, the aimed look at the expected top): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
-one object height (within 15 mm) above the target's and its centre within 45 mm of the
-target's (two looks' error included); a verified object is remembered where the hand
-released it, at the height the look saw; the result gives the measured offset, and an object seen beside the tower or
-off its top fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
+one object height (within 15 mm) above the target's; the look's horizontal offset is
+reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified
+object is remembered where the hand released it, at the height the look saw; an
+object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
 verified" and the memory keeps the release point. With no `arm`, the hand is the one
 whose gripper holds something, else the hand of the node's last grasp, else the
 closest to the target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not

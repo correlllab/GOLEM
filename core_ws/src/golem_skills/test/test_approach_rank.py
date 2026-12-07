@@ -417,10 +417,29 @@ class _LeaveNode:
         self.object_memory.hold('red block', 'right', 1.0)
         self._last_grasp_outcome = object()
         self.calls = []
+        self.robot = SimpleNamespace(hand='magpie')
+        self.released = True
 
     def arm_halt_reason(self):
         """Report no halt."""
         return None
+
+    def gripper_aperture(self, arm):
+        """Read the held block's width, mm."""
+        return 49.7
+
+    def robot_now(self):
+        """Return a fixed robot time, s."""
+        return 1.0
+
+    def gripper_released(self, arm, since, held_mm):
+        """Record the wait; return the scripted answer."""
+        self.calls.append(('wait', since, held_mm))
+        return self.released, (106.0 if self.released else 49.7)
+
+    def get_logger(self):
+        """Record warnings."""
+        return SimpleNamespace(warn=lambda m: self.calls.append(('warn', m)))
 
     def open_gripper(self, arm, percent):
         """Record the open."""
@@ -436,8 +455,17 @@ def test_a_goal_that_ends_at_the_object_opens_the_hand_and_climbs():
     """After a timeout at the close: open, then the unplanned climb; the hold is dropped."""
     node = _LeaveNode()
     node._leave_contact('right', None, 'red block')
-    assert node.calls == [('open', 'right'), ('climb', 'right')]
+    assert node.calls == [('open', 'right'), ('wait', 1.0, 49.7), ('climb', 'right')]
     assert node._last_grasp_outcome is None and node.object_memory.held_by('right') is None
+
+
+def test_a_hand_that_does_not_read_open_after_the_goal_is_not_climbed():
+    """The gripper still on the object after the open: a warning, and no climb."""
+    node = _LeaveNode()
+    node.released = False
+    node._leave_contact('right', None, 'red block')
+    assert [c[0] for c in node.calls] == ['open', 'wait', 'warn']
+    assert 'did not read open (49.7 mm)' in node.calls[-1][1]
 
 
 def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():

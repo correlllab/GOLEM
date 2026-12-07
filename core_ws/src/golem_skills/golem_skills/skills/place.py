@@ -40,7 +40,7 @@ pre-release pose first, so the hand is not left low over the target. With none
 reached the goal aborts saying where the target is (reach_hint).
 
 After the hand opens (_retreat): the skill waits for gripper states that came
-after the open command to read the fingers open past the object (_gripper_released),
+after the open command to read the fingers open past the object (SkillsBase.gripper_released),
 climbs the hand straight up (the pelvis's +Z, world-anchored, unplanned, until the
 open pads clear the released object's top: retreat_climb), looks at what it placed
 (_verify_place) and moves the arms to
@@ -91,7 +91,7 @@ from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
-                    OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
+                    SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints)
 from .grasp_markers import approach_target_tf
 from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
@@ -183,15 +183,6 @@ RETREAT_UNKNOWN_CLIMB_M = 0.10
 # left_wrist_yaw_joint in 4 of 5 left releases (Blocks sim, pf/l) with the legs
 # 0.22-0.24 rad from their limits, where it bought nothing.
 RETREAT_MARGINAL_STEP_M = 0.03
-# s of robot time to wait for the Magpie's state to read open after the open
-# command's own settle; the climb waits for it
-RELEASE_OPEN_WAIT_SEC = 2.0
-# mm: the opening must exceed the released object's width (the aperture held before
-# the open) by this before the hand moves, besides OPEN_GRIP_MIN_MM
-RELEASE_OPEN_MARGIN_MM = 20.0
-# mm: a state may read this much less than the one before it and still count as
-# opening or settled; a larger drop is fingers closing again
-RELEASE_OPEN_SETTLE_TOL_MM = 2.0
 # ---- the verification look after the release (_verify_place) ----
 # m: the hand camera's depth to the placed object's top face for the verification
 # frame, past hand_look.LOOK_MIN_DEPTH_M (0.16), which drops what is nearer as the
@@ -1083,36 +1074,6 @@ class PlaceSkill:
         return [a for a in ARMS
                 if a != holder and self.object_memory.held_by(a) is None]
 
-    def _gripper_released(self, arm, since, held_mm):
-        """
-        Wait until `arm`'s Magpie reads open past the released object; return (open, last mm).
-
-        `since`: robot time (s) the open was commanded; only states arriving after
-        it count. Open means two successive such states both read at least
-        OPEN_GRIP_MIN_MM and `held_mm` (the object's width, mm, or None) plus
-        RELEASE_OPEN_MARGIN_MM, the second no more than RELEASE_OPEN_SETTLE_TOL_MM
-        below the first (still opening or settled). Gives up after
-        RELEASE_OPEN_WAIT_SEC of robot time; last mm is None when no state came.
-        """
-        need = OPEN_GRIP_MIN_MM
-        if held_mm is not None:
-            need = max(need, held_mm + RELEASE_OPEN_MARGIN_MM)
-        deadline = self.robot_now() + RELEASE_OPEN_WAIT_SEC
-        prev = last = None
-        while True:
-            left = deadline - self.robot_now()
-            if left <= 0.0:
-                return False, last
-            width = self.gripper_aperture_since(arm, since, left)
-            if width is None:
-                return False, last
-            # the next reading must be a state that arrives after this one
-            since = self.robot_now()
-            if (prev is not None and prev >= need and width >= need
-                    and width >= prev - RELEASE_OPEN_SETTLE_TOL_MM):
-                return True, width
-            prev = last = width
-
     def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None, climb=None,
                  held_mm=None):
         """
@@ -1120,7 +1081,7 @@ class PlaceSkill:
 
         `opened_at`: robot time the gripper was told to open, or None when it
         did not open (the climb then lifts what it holds). With a Magpie the
-        hand does not move until _gripper_released sees states after
+        hand does not move until SkillsBase.gripper_released sees states after
         `opened_at` read open past `held_mm` (the released object's width, mm,
         or None), and stays at the release pose when they do not. Skipped while the arms
         are halted. The climb (RETREAT_MIN_CLIMB_M, orientation kept) comes first, then
@@ -1143,7 +1104,7 @@ class PlaceSkill:
             # any move with the fingers on the object drags it and the tower under it.
             # The open service's own reply is not a reading: it answers before the
             # fingers move.
-            released, width = self._gripper_released(arm, opened_at, held_mm)
+            released, width = self.gripper_released(arm, opened_at, held_mm)
             if not released:
                 return ('the gripper did not read open ('
                         + ('no state' if width is None else f'{width:.1f} mm')

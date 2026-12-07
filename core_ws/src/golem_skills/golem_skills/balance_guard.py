@@ -144,10 +144,13 @@ def lean_warning(worst, rate, warn=LEG_WARN_MARGIN_RAD, trend_margin=LEG_TREND_M
     return stance_advice(name, left, why)
 
 
-# m: the step a skill asks its caller for when the stance is marginal: straight back,
-# away from the table. The smallest step that reliably moves the H1-2 on ALMI (the step
-# skill's measurements); it re-places the feet, it is not meant to change the reach.
-STANCE_STEP_M = (-0.06, 0.0)
+# m: the step a skill asks its caller for when the stance is marginal: one continuous
+# walk straight back, away from the table, to re-place both feet (not to change the
+# reach). It is the goal /skill/step accepts on a marginal stance to recover it (the
+# step skill's marginal-stance rule, skills/step.py): in its measurements a 12 cm
+# walk back took every start below 0.19 rad to 0.211-0.217 rad (9 trials), where a
+# 6 cm step runs as a single pulse and re-places one foot only.
+STANCE_STEP_M = (-0.12, 0.0)
 
 
 def stance_advice(joint, margin, why=''):

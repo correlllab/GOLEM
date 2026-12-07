@@ -7,9 +7,9 @@ unplanned, world-anchored descent to the release pose -> unplanned world-frame
 drift fixes onto it within RELEASE_LIN_TOL, as the grasp's contact move does,
 cancelling pelvis sway since the detection -> open the hand.
 
-The carry is the grasp's approach (GraspSkill._approach_pregrasp): a straight
-take-off up the pelvis's +Z to APPROACH_CLEARANCE_M above the higher of the
-hand and the pre-release pose, then a straight transit to the pre-release
+The carry (_carry): a straight take-off up the pelvis's +Z to the pre-release
+pose's height when the hand is lower (the pre-release pose already clears the
+target by PRE_RELEASE_CLEARANCE_M), then a straight transit to the pre-release
 pose, both in short unplanned goals, world-anchored; one that stops short gives
 the pose up for the next, from wherever the hand stopped. The planner is not
 used near the table: it refuses goals a few centimetres above the blocks (the
@@ -85,8 +85,8 @@ from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import stamp_tuple
 from ..perception_utils import matrix_to_pose, pose_quat, pose_to_matrix, quat_to_rot
 from ..robots import ARMS
-from .grasp import (APPROACH_ANG_TOL, APPROACH_CLEARANCE_M, APPROACH_LIN_TOL,
-                    CONTACT_PROGRESS_M, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
+                    LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
                     OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_DURATION_SEC, SERVO_LIN_TOL,
                     SERVO_MAX_ITER, grip_failure, line_waypoints)
 from .grasp_markers import approach_target_tf
@@ -289,19 +289,32 @@ def raised(pose, dz):
     return out
 
 
+def carry_height(cur, pre):
+    """
+    Return the height (m, pelvis frame) the carry's take-off rises to: `cur`'s or `pre`'s, higher.
+
+    The pre-release pose already holds the object PRE_RELEASE_CLEARANCE_M above
+    its release, clear of the target and its lower neighbours, so the take-off
+    adds no clearance of its own: in the Blocks sim the grasp approach's extra
+    APPROACH_CLEARANCE_M put the take-off 48-53 mm beyond the left arm's reach
+    for every set-down pose onto a 2-block stack.
+    """
+    return max(cur.position.z, pre.position.z)
+
+
 def carry_waypoints(cur, pre, release):
     """
     Return the carry and descent as GraspReach.reach_check waypoints, in execution order.
 
     `cur`, `pre`, `release`: the hand's pose now, the pre-release and the
     release pose, pelvis frame. The take-off and transit are laid out as
-    GraspSkill._approach_pregrasp lays them out, the descent in DESCENT_STEP_M
-    steps; the take-off's top and every transit step must be reached within
-    the approach tolerances, the release pose within RELEASE_LIN_TOL.
+    PlaceSkill._carry lays them out, the descent in DESCENT_STEP_M steps; the
+    take-off's top and every transit step must be reached within the approach
+    tolerances, the release pose within RELEASE_LIN_TOL.
     """
     approach_tol = (APPROACH_LIN_TOL, APPROACH_ANG_TOL)
     out = []
-    lift_z = max(cur.position.z, pre.position.z) + APPROACH_CLEARANCE_M
+    lift_z = carry_height(cur, pre)
     start = cur
     if lift_z - cur.position.z > 1e-3:
         start = raised(cur, lift_z - cur.position.z)
@@ -852,14 +865,38 @@ class PlaceSkill:
             f'({skipped} the IK does not reach, {tried} the arm stopped short of); '
             + reach_hint(top_p, arm))
 
+    def _carry(self, frame, pre_p, run, gh, pre_w=None):
+        """
+        Carry `frame` up to carry_height, then straight to the pre-release pose; return reached.
+
+        `pre_p`: the pose in the live pelvis frame; `pre_w`: the same in
+        self.world_frame, or None. Both legs are short unplanned goals
+        (_straight_line_move), world-anchored with `pre_w`.
+        """
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is None:
+            return False
+        lift_z = carry_height(cur, pre_p)
+        if lift_z - cur.position.z > 1e-3:
+            up_p, up_w = self._above(cur, lift_z - cur.position.z, pre_w is not None)
+            if not self._straight_line_move(
+                    frame, up_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+                    LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                    'take-off (pelvis +Z)', target_w=up_w):
+                return False
+        return self._straight_line_move(
+            frame, pre_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+            LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+            'transit to the pre-release pose', target_w=pre_w)
+
     def _reach_release(self, run, gh, frame, pre, release, label):
         """
         Carry `frame` above the release pose, descend onto it and servo it on; return reached.
 
         `pre`, `release`: (pose in the live pelvis frame, the same in
         self.world_frame or None) of the pre-release and release poses. The
-        carry to `pre` is straight and unplanned (_approach_pregrasp: take-off,
-        then transit), a carry that stops short gives the pose up; the descent is
+        carry to `pre` is straight and unplanned (_carry: take-off, then
+        transit), a carry that stops short gives the pose up; the descent is
         straight and unplanned, re-resolved into the live pelvis frame per
         step; the drift fixes after it are unplanned and bounded
         (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A descent
@@ -867,7 +904,7 @@ class PlaceSkill:
         """
         pre_p, pre_w = pre
         pose_p, pose_w = release
-        if not self._approach_pregrasp(frame, pre_p, run, gh, pregrasp_w=pre_w):
+        if not self._carry(frame, pre_p, run, gh, pre_w):
             self.get_logger().warn(
                 f'place: the straight carry ({label}) stopped short; trying the next pose')
             return False

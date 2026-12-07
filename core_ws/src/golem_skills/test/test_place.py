@@ -13,7 +13,7 @@ import pytest
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
-from golem_skills.skills.grasp import (APPROACH_CLEARANCE_M, EMPTY_GRIP_MAX_MM,
+from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
@@ -133,7 +133,7 @@ class _ArmNode:
         self.lines_w.append(target_w)
         return self.lines.pop(0) if self.lines else True
 
-    def _approach_pregrasp(self, frame, pre, run, gh, pregrasp_w=None):
+    def _carry(self, frame, pre, run, gh, pre_w=None):
         """Record the straight carry (take-off and transit) to `pre`; return the next answer."""
         self.moves.append(('carry', pre.position.z))
         return self.carry.pop(0) if self.carry else True
@@ -204,7 +204,7 @@ def test_without_a_world_anchor_there_are_no_drift_fixes():
 
 
 def test_the_reach_check_follows_the_take_off_transit_and_descent():
-    """carry_waypoints rises above the hand, ends the transit at pre and the descent at release."""
+    """carry_waypoints rises to the pre-release height, then transit to pre, descent to release."""
     cur = Pose(position=Point(x=0.2, y=-0.3, z=0.0), orientation=Quaternion(w=1.0))
     pre = Pose(position=Point(x=0.45, y=-0.15, z=PRE_Z), orientation=Quaternion(w=1.0))
     rel = Pose(position=Point(x=0.45, y=-0.15, z=RELEASE_Z), orientation=Quaternion(w=1.0))
@@ -214,8 +214,9 @@ def test_the_reach_check_follows_the_take_off_transit_and_descent():
     assert labels[-1] == 'release pose' and wps[-1][2] == (RELEASE_LIN_TOL, SERVO_ANG_TOL)
     # every transit step must be reached, so a wrist pinned on the way fails the check
     assert all(tol is not None for _, label, tol, _ in wps if label.startswith('transit'))
+    # no clearance above the pre-release pose's own: the take-off stops at its height
     top = max(p.position.z for p, _, _, _ in wps)
-    assert top == pytest.approx(PRE_Z + APPROACH_CLEARANCE_M)
+    assert top == pytest.approx(PRE_Z)
     i = labels.index('pre-release pose')
     assert all(p.position.z <= PRE_Z + 1e-9 for p, _, _, _ in wps[i:])
     assert pose_xyz(wps[i][0]) == pytest.approx(pose_xyz(pre))
@@ -425,3 +426,27 @@ def test_a_climb_that_stops_short_does_not_look():
                         'right_graspgenx_frame', 1.0,
                         after_climb=lambda: node.moves.append(('look',)))
     assert [m[0] for m in node.moves] == ['line']
+
+
+def test_a_hand_above_the_pre_release_height_does_not_take_off():
+    """carry_height: from above the pre-release pose the carry goes straight across."""
+    from golem_skills.skills.place import carry_height
+    high = Pose(position=Point(x=0.25, y=-0.28, z=0.30), orientation=Quaternion(w=1.0))
+    low = Pose(position=Point(x=0.25, y=-0.28, z=0.05), orientation=Quaternion(w=1.0))
+    pre = Pose(position=Point(x=0.4, y=-0.2, z=PRE_Z), orientation=Quaternion(w=1.0))
+    assert carry_height(high, pre) == pytest.approx(0.30)
+    assert carry_height(low, pre) == pytest.approx(PRE_Z)
+    assert [label for _, label, _, _ in carry_waypoints(high, pre, pre)][0] != 'take-off'
+
+
+def test_the_carry_rises_to_the_pre_release_height_then_crosses():
+    """_carry: a take-off to the pre-release pose's height, then the transit; none from above."""
+    node = _RetreatNode()
+    pre = Pose(position=Point(x=0.4, y=-0.2, z=PRE_Z), orientation=Quaternion(w=1.0))
+    run = SimpleNamespace(remaining=lambda: 600.0)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre)
+    assert [(m[0], round(m[1], 3)) for m in node.moves] == [('line', PRE_Z), ('line', PRE_Z)]
+    node = _RetreatNode(lines=[False])
+    assert not PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre)
+    assert len(node.moves) == 1

@@ -37,7 +37,7 @@ from typing import Optional
 
 import numpy as np
 
-from geometry_msgs.msg import Point, Pose, Quaternion
+from geometry_msgs.msg import Pose
 from rclpy.duration import Duration as RclpyDuration
 from rclpy.time import Time
 from tf2_ros import TransformException
@@ -49,8 +49,8 @@ from ..grasp_synthesis import METHODS, SynthesisInput, method_name
 from ..grasp_synthesis.common import EXTENT_PERCENTILE, pose_at, robust_extents
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
-from ..perception_utils import (approach_pose, matrix_to_pose, pose_quat,
-                                pose_to_matrix, pose_xyz, quat_geodesic, quat_slerp,
+from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
+                                pose_quat, pose_to_matrix, pose_xyz, quat_geodesic,
                                 transform_to_matrix)
 from .grasp_detection import GraspDetection, perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
@@ -343,31 +343,6 @@ def grip_failure(aperture_mm, width_mm=None):
     return None
 
 
-def line_waypoints(start, target, step_m, step_rad):
-    """
-    Return the waypoints of a straight line from Pose `start` to Pose `target`, `target` last.
-
-    At most `step_m` [m] and `step_rad` apart, position interpolated and
-    orientation slerped, in whatever frame the two poses share.
-    """
-    p0, p1 = pose_xyz(start), pose_xyz(target)
-    q0, q1 = pose_quat(start), pose_quat(target)
-    dist = float(np.linalg.norm(p1 - p0))
-    angle = quat_geodesic(q0, q1)
-    n = max(1, int(math.ceil(max(dist / step_m, angle / step_rad))))
-    out = []
-    for k in range(1, n + 1):
-        t = float(k) / n
-        pk = p0 + t * (p1 - p0)
-        qk = quat_slerp(q0, q1, t)
-        wp = Pose()
-        wp.position = Point(x=float(pk[0]), y=float(pk[1]), z=float(pk[2]))
-        wp.orientation = Quaternion(x=float(qk[0]), y=float(qk[1]),
-                                    z=float(qk[2]), w=float(qk[3]))
-        out.append(wp)
-    return out
-
-
 def approach_waypoints(cur, pregrasp, contact):
     """
     Return the executor's approach from hand pose `cur` as GraspReach.reach_check waypoints.
@@ -563,11 +538,12 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not run.phase('detect_object', 0.0):
             return run.result
         # Arms to the robot's prep posture first, out of the head camera's
-        # view (an arm across the object corrupts the box, mask and cloud);
-        # planned, because the arms start wherever the last skill left them.
-        # The only failure without a retreat: the skill has not moved the arm
-        # yet.
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        # view (an arm across the object corrupts the box, mask and cloud),
+        # unless the memory places the object outside the head's image
+        # (clear_head_view); planned, because the arms start wherever the last
+        # skill left them. The only failure without a retreat: the skill has
+        # not moved the arm yet.
+        if not self.clear_head_view(obj, gh):
             return run.abort("move to 'prep' before detection failed")
 
         def fail(message):

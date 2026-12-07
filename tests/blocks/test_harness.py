@@ -373,6 +373,18 @@ class TestReleaseSampling(unittest.TestCase):
         self.assertIsNone(H.open_start([(1.0, 47.0), (1.1, 47.2)]))
 
 
+class TestSupported(unittest.TestCase):
+    """A block is supported only at a resting height."""
+
+    def test_supported(self):
+        """On the table or one or two blocks up is supported; hanging 21 cm up in the hand is not."""
+        rest = 0.875
+        self.assertTrue(H.supported(0.875, rest))
+        self.assertTrue(H.supported(0.9755, rest))  # on two blocks
+        self.assertFalse(H.supported(1.081, rest))  # back_row b0: still in the hand
+        self.assertFalse(H.supported(0.9, rest, ))
+
+
 class TestRecords(unittest.TestCase):
     """Records and sequences."""
 

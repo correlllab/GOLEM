@@ -251,6 +251,14 @@ def sample_at_or_before(samples, t):
     return before[-1] if before else samples[0]
 
 
+SUPPORT_TOL = 0.01  # m: a block centre this close to a resting height is supported
+
+
+def supported(z, rest_z, levels=6):
+    """Return whether a block centre at height z (m) rests on the table or on a stack of blocks."""
+    return rest_z is not None and any(abs(z - (rest_z + k * BLOCK_SIDE)) <= SUPPORT_TOL for k in range(levels))
+
+
 def found_by(message):
     """Return what found a grasp's or place's target per its message ("left hand camera", "fresh memory", ...), or None."""
     m = FOUND_BY.search(message or "")
@@ -864,6 +872,11 @@ class Harness:
             if held:
                 t_open = self.gripper_open_time(arm, t0, t1)
                 t_fall = self.fall_time(held, t0, t1)
+                # A fast descent while the hand still holds the block is the arm moving, not a
+                # fall: a fall counts only when the block ends supported (on the table or a block).
+                if t_fall is not None and not (span and held in span[-1][2]
+                                               and supported(span[-1][2][held][2, 3], self.rest_z)):
+                    t_fall = None
                 # Lost in the carry: the block hung above the table at the step's start and fell
                 # before the gripper opened. A place that never opened and dropped nothing is not.
                 carried = bool(span) and held in span[0][2] and left_table(span[0][2][held][2, 3], self.rest_z)

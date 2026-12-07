@@ -695,7 +695,7 @@ hand holds on a named target, without grasping first: arms to `prep`, the target
 found in the head camera (Gemini box, SAM mask), a carry to 8 cm above the release
 pose (a straight take-off to that height when the hand is lower, then a straight transit, unplanned;
 a carry that stops short gives the pose up for the next), a straight unplanned world-anchored descent, unplanned world-frame
-drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
+drift fixes to within 5 mm, and the hand opened. With the node's `place_pair_correction` (default false), at the pre-release pose, when the aim stands at least 0.43 m ahead of the pelvis (nearer, the head does not see the target's top whole past the hand), one head frame stamped after the rest is boxed and masked for both objects: the target's centre from its whole top face, the held block's from its camera-facing sides and its size (`pair_measure.py`; the palm hides its top), and the release moves by their difference from the aim, at most 3 cm; anything missing, cut or implausible keeps the planned release, and every outcome is logged (`place: pair: ...`). With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre (moved up to 1 cm, half the way, toward the centre of a remembered block under the target, so a tower's upper blocks keep their centre of mass over it: `tower_aim_shift`), in the orientation of the grasp, then turned up to

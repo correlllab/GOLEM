@@ -73,6 +73,7 @@ TF the detect-time pelvis point is used, with one direct move and no drift fixes
 import copy
 from dataclasses import replace
 import math
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -82,12 +83,16 @@ from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
 
-from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
+from ..base import (_Run, ARM_MOVE_STABLE_STOP_MSGS, GEMINI_GRASP_PROMPT,
+                    GEMINI_TIMEOUT_SEC)
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
-from ..hand_camera import stamp_tuple
+from ..hand_camera import mask_array, stamp_tuple
 from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz,
                                 quat_geodesic, quat_to_rot)
+from ..pair_measure import (PAIR_MIN_TARGET_X_M, pair_correction, side_centre,
+                            top_centre)
+from ..perception_utils import gemini_boxes
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
@@ -97,7 +102,8 @@ from .grasp_markers import approach_target_tf
 from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
 from ..step_search import search_step
 from ..look_aim import aimed_poses
-from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_SETTLE_SEC,
+from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M,
+                        LOOK_SETTLE_SEC,
                         posture_pose)
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
@@ -1232,11 +1238,13 @@ class PlaceSkill:
         tower_aim_shift toward the support's centre, so the blocks above it keep
         their centre of mass over it; otherwise it is the target's top unchanged.
         """
+        self._tower_shift = None
         support = self._support_top(place, top_p)
         if support is None:
             return top_p, top_w
         name, q = support
         shift = tower_aim_shift(top_p, q)
+        self._tower_shift = shift
         aim_p = np.asarray(top_p, dtype=float) + [shift[0], shift[1], 0.0]
         aim_w = None
         if top_w is not None:
@@ -1384,6 +1392,11 @@ class PlaceSkill:
                 f'{results[i].margin:.3f} rad from it, {where[i]}; kept as a last resort')
         at_limit = last_resort_order(at_limit, where, {i: results[i].margin for i in at_limit})
         kinds = {i: 'at a joint limit' if i in at_limit else 'with margin' for i in ranked}
+        pair = None
+        if bool(self.get_parameter('place_pair_correction').value) and height <= 0.0:
+            def pair():
+                """Return the pair correction (dx, dy) m, pelvis frame, or None."""
+                return self._pair_correction(arm, place, run, gh)
         ranked = [i for i in ranked if i not in at_limit] + at_limit
         skipped = sum(1 for r in results.values() if r.why is not None)
         for i in ranked:
@@ -1406,7 +1419,8 @@ class PlaceSkill:
                 f'hand {order.replace("turn ", "")}); moving {frame} there')
             tried += 1
             reached = self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w),
-                                          label, order)
+                                          label, order,
+                                          **({'correct': pair} if pair else {}))
             if reached:
                 return frame, f'{label}, {kinds.get(i, "unchecked")}', None
             if reached is None and kinds.get(i) == 'at a joint limit' \
@@ -1583,7 +1597,8 @@ class PlaceSkill:
             LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
             'transit to the pre-release pose', target_w=pre_w)
 
-    def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0]):
+    def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0],
+                       correct=None):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1599,13 +1614,22 @@ class PlaceSkill:
         straight and unplanned, re-resolved into the live pelvis frame per
         step; the drift fixes after it are unplanned and bounded
         (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A descent
-        or drift fix that fails backs up to `pre` (_back_up).
+        or drift fix that fails backs up to `pre` (_back_up). `correct`: called at
+        `pre` before the descent, returns (dx, dy) m (pelvis) to move the release
+        pose by, or None to keep it (the pair correction).
         """
         pre_p, pre_w = pre
         pose_p, pose_w = release
         if not self._carry(frame, pre_p, run, gh, pre_w, order):
             self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
             return None
+        shift = correct() if correct is not None else None
+        if shift is not None:
+            pose_p = copy.deepcopy(pose_p)
+            pose_p.position.x += float(shift[0])
+            pose_p.position.y += float(shift[1])
+            if pose_w is not None:
+                pose_w = self._transform_pose(pose_p, 'pelvis', self.world_frame)
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
                 DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,
@@ -1623,6 +1647,89 @@ class PlaceSkill:
                 return True
         self._back_up(frame, pre_p, pre_w, label)
         return False
+
+    def _pair_correction(self, arm, place, run, gh):
+        """
+        Measure the held block against `place` in one head frame; return (dx, dy) m or None.
+
+        Run with the hand at rest at the pre-release pose. Only when the aim stands at
+        least PAIR_MIN_TARGET_X_M ahead of the pelvis (nearer, the head does not see the
+        target's top whole past the hand); both objects are boxed and masked in the
+        same frame, stamped after the call; the target's centre comes from its whole top
+        face, the held block's from its side faces (pair_measure). Every outcome is logged
+        with the estimates; None keeps the planned release.
+        """
+        aim = getattr(self, '_release_top_p', None)
+        held = self.object_memory.held_by(arm)
+        if aim is None or held is None:
+            self.get_logger().info('place: pair: not measured (no aim or no held object known)')
+            return None
+        if aim[0] < PAIR_MIN_TARGET_X_M:
+            self.get_logger().info(
+                f'place: pair: not measured, the target is {aim[0]:.3f} m ahead, under '
+                f'{PAIR_MIN_TARGET_X_M:.2f} m (the head does not see it whole)')
+            return None
+        t0 = self.robot_now()
+        after = stamp_tuple(self.get_clock().now().to_msg())
+        frame = None
+        while self.robot_now() - t0 < LOOK_FRAME_WAIT_SEC:
+            f = self.head_frame()
+            if f is not None and f.stamp > after:
+                frame = f
+                break
+            self._sleep_robot(0.05, threading.Event())
+        if frame is None:
+            self.get_logger().info('place: pair: not measured, no head frame after the rest')
+            return None
+        clouds = {}
+        for name in (place, held):
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None
+            txt = self.query_gemini(GEMINI_GRASP_PROMPT.format(obj=name), image=frame.color,
+                                    timeout_sec=min(GEMINI_TIMEOUT_SEC, run.remaining()),
+                                    outer_gh=gh)
+            boxes = gemini_boxes(txt, frame.info.width, frame.info.height) if txt else []
+            if not boxes:
+                self.get_logger().info(f'place: pair: not measured, no box for {name!r}')
+                return None
+            if box_at_edge(boxes[0], frame.info.width, frame.info.height):
+                self.get_logger().info(f'place: pair: not measured, {name!r} cut by the edge')
+                return None
+            mask = self.segment(text=name, positive_boxes=boxes[0], image=frame.color,
+                                outer_gh=gh)
+            if mask is None:
+                self.get_logger().info(f'place: pair: not measured, no mask for {name!r}')
+                return None
+            clouds[name] = self.frame_to_cloud(frame, mask_array(mask), 'pelvis',
+                                               latest_ok=False)
+        cam = self._transform_pose(pose_at((0.0, 0.0, 0.0)), frame.frame_id, 'pelvis')
+        if cam is None:
+            self.get_logger().info('place: pair: not measured, no head camera TF')
+            return None
+        t_xy, why_t = top_centre(clouds[place])
+        h_xy, why_h = side_centre(clouds[held], (cam.position.x, cam.position.y))
+        took = self.robot_now() - t0
+        if t_xy is None or h_xy is None:
+            self.get_logger().info(
+                f'place: pair: not measured ({why_t or why_h}) after {took:.1f}s')
+            return None
+        # the aim includes the tower bias: hold the block's centre at the aim's offset
+        # from the target's centre
+        bias = np.asarray(aim[:2], dtype=float) - self._target_top_xy()
+        c, why = pair_correction(t_xy, h_xy, bias)
+        self.get_logger().info(
+            f'place: pair: target top centre ({t_xy[0]:.3f}, {t_xy[1]:.3f}), held block '
+            f'centre ({h_xy[0]:.3f}, {h_xy[1]:.3f}), aim ({aim[0]:.3f}, {aim[1]:.3f}) '
+            f'(pelvis, m); '
+            + (f'correction ({c[0] * 100:+.1f}, {c[1] * 100:+.1f}) cm' if c is not None
+               else f'not applied: {why}') + f'; {took:.1f}s')
+        return c
+
+    def _target_top_xy(self):
+        """Return the target's own top centre (pelvis xy, m) the aim was biased from."""
+        aim = np.asarray(self._release_top_p[:2], dtype=float)
+        shift = getattr(self, '_tower_shift', None)
+        return aim if shift is None else aim - np.asarray(shift, dtype=float)
 
     def _back_up(self, frame, pre_p, pre_w, label):
         """

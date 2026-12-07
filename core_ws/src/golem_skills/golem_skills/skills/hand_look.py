@@ -255,7 +255,7 @@ class HandLook:
                 return Found(None, None, 'memory', None, fresh), None
             why.append(f'memory not fresh: {stale}')
         hint, no_hint = self.object_memory.hint(obj, self.robot_now(), self.pelvis_in_world())
-        sight = None
+        sight, point_p = None, None
         if hint is not None:
             point_p = self.memory_point_in_pelvis(hint)
             if point_p is None:
@@ -281,6 +281,10 @@ class HandLook:
             sight, reason = self.hand_look(obj, arms, run, gh)
             if sight is None:
                 why.append(reason)
+                sight, reason = self.holding_look(obj, point_p, arms, run, gh)
+                if reason is not None:
+                    why.append(reason)
+            if sight is None:
                 if fresh_last:
                     fresh, _ = self.object_memory.fresh(obj, self.robot_now(),
                                                         self.pelvis_in_world())
@@ -379,7 +383,7 @@ class HandLook:
         p = self._transform_pose(pose_at(point), entry.frame, 'pelvis')
         return None if p is None else np.array([p.position.x, p.position.y, p.position.z])
 
-    def hand_look(self, obj, arms, run, gh):
+    def hand_look(self, obj, arms, run, gh, keep_closed=False):
         """
         Look for `obj` with a sweep of `arms`' hand cameras: (Sighting, None) or (None, why).
 
@@ -408,7 +412,7 @@ class HandLook:
         far_ok = self.far_looks_allowed()
         for support_z, source in self.support_heights():
             targets = sweep_targets(self.robot.look_sweep_designs, support_z,
-                                    LOOK_HALF_SIZE_M, list(cams))
+                                    LOOK_HALF_SIZE_M, list(cams), self.robot.look_near_steps)
             for i, step in enumerate(targets, 1):
                 if gh.is_cancel_requested or run.remaining() <= 0.0:
                     return None, 'canceled or timed out during the hand-camera sweep'
@@ -416,15 +420,16 @@ class HandLook:
                     why.append(f'the sweep stopped after {LOOK_SWEEP_MAX_SEC:.0f} s')
                     return None, '; '.join(why)
                 chosen, plan = {}, False
-                for arm, (point, (pitch, yaw), depth) in step.items():
+                for arm, (point, (pitch, yaw), depth, roll) in step.items():
                     T, k, size = cams[arm]
-                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, math.radians(r)),
-                                            depth, T, k, size), ('sweep', i, r))
-                             for r in LOOK_ROLLS_DEG]
-                    # the design's footprints are for roll 0: it is assessed first and goes
+                    rolls = [roll] + [roll + math.radians(r) for r in LOOK_ROLLS_DEG if r]
+                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, r), depth, T, k,
+                                            size), ('sweep', i, round(math.degrees(r), 1)))
+                             for r in rolls]
+                    # the step's design is for its own roll: it is assessed first and goes
                     # first while near
                     near, far = self.rank_looks(cands, support_z, in_order=True)
-                    near.sort(key=lambda c: (c[2][2] != 0.0, c[3].travel))
+                    near.sort(key=lambda c: (c[2][2] != cands[0][2][2], c[3].travel))
                     pick = near[0] if near else (far[0] if far and far_ok else None)
                     if pick is None:
                         why.append(f'{arm}: no near look for sweep step {i} '
@@ -442,13 +447,37 @@ class HandLook:
                     obj, list(chosen), f'look sweep {i}/{len(targets)}',
                     self.others_posture(chosen),
                     f'sweep step {i}/{len(targets)} for a support at pelvis z '
-                    f'{support_z:.3f} ({source}; pelvis frame: {where})', run, gh, plan=plan)
+                    f'{support_z:.3f} ({source}; pelvis frame: {where})', run, gh, plan=plan,
+                    keep_closed=keep_closed)
                 if sight is not None:
                     return sight, None
                 why.append(reason)
                 if self.arm_halt_reason() is not None:
                     return None, '; '.join(why)
         return None, '; '.join(why)
+
+    def holding_look(self, obj, point_p, arms, run, gh):
+        """
+        Look for `obj` with a hand that holds something: (Sighting|None, why|None).
+
+        The last look of the detection order, for a target on the holding hand's side
+        that the free hand cannot frame: each hand with a camera, not in `arms`, that
+        the memory says holds an object looks with its gripper closed (near looks only,
+        far_looks_allowed), aimed at `point_p` (pelvis frame, m) when the memory hints
+        where `obj` is, else by the sweep. Returns (Sighting, None), (None, why), or
+        (None, None) when no hand holds anything.
+        """
+        holders = [a for a in ARMS if a in self.robot.look_postures and a not in arms
+                   and self.object_memory.held_by(a) is not None]
+        if not holders or gh.is_cancel_requested or run.remaining() <= 0.0:
+            return None, None
+        self.get_logger().info(f'look: the {" and ".join(holders)} hand looks for {obj!r} '
+                               'with what it holds')
+        if point_p is not None:
+            sight, why = self.aimed_look(obj, point_p, holders, run, gh, keep_closed=True)
+        else:
+            sight, why = self.hand_look(obj, holders, run, gh, keep_closed=True)
+        return sight, None if sight is not None else f'holding hand: {why}'
 
     def far_looks_allowed(self):
         """Return whether a far (planned, reconfiguring) look may go: no hand holds anything."""
@@ -557,7 +586,7 @@ class HandLook:
             return [(z, 'the head camera\'s scene')]
         return [(z, 'assumed') for z in self.robot.look_support_z]
 
-    def aimed_look(self, obj, point_p, arms, run, gh):
+    def aimed_look(self, obj, point_p, arms, run, gh, keep_closed=False):
         """
         Look for `obj` with a hand camera aimed at `point_p`: (Sighting, None) or (None, why).
 
@@ -598,7 +627,7 @@ class HandLook:
             sight, reason = self._look_from(
                 obj, [arm], label, self.others_posture({arm: pose}),
                 f'the {arm} hand aimed at pelvis ({point_p[0]:.2f}, {point_p[1]:.2f}, '
-                f'{point_p[2]:.2f})', run, gh, plan=not is_near)
+                f'{point_p[2]:.2f})', run, gh, plan=not is_near, keep_closed=keep_closed)
             if sight is not None:
                 return sight, None
             why.append(reason)
@@ -621,18 +650,22 @@ class HandLook:
         o = self._transform_pose(Pose(orientation=Quaternion(w=1.0)), child, parent)
         return None if o is None else pose_to_matrix(o)
 
-    def _look_from(self, obj, arms, name, posture, where, run, gh, plan=True):
+    def _look_from(self, obj, arms, name, posture, where, run, gh, plan=True,
+                   keep_closed=False):
         """
         Move to `posture` (`name` in the log) and look for `obj` with `arms`' cameras.
 
         `plan`: whether the move is planned; else a direct move, split into short goals
-        (base._send_grasp_move). Returns (Sighting, None) or (None, why naming `where`
-        the hands looked from).
+        (base._send_grasp_move); `keep_closed`: the looking hands hold something and
+        do not open. Returns (Sighting, None) or (None, why naming `where` the hands
+        looked from).
         """
         # Closed fingers swing into the hand camera's image and hide the near
         # half of what it sees, so a looking hand opens first; the caller looks
         # only with hands that hold nothing.
-        for arm in arms:
+        # SAFETY: a hand that holds something never opens for a look (keep_closed):
+        # opening it drops the object.
+        for arm in ([] if keep_closed else arms):
             if not self.open_gripper(arm):
                 return None, f'the {arm} gripper did not open for the look'
         if not self.goto_posture(name, posture, outer_gh=gh, plan=plan):

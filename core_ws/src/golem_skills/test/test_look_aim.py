@@ -209,3 +209,40 @@ def test_aimed_poses_add_the_rolls_and_the_no_turn_tries():
     rungs = {r for _, _, r in tries}
     assert any(r[0] == 'here' for r in rungs)
     assert {r[3] for r in rungs if r[0] != 'here'} - {0.0}
+
+
+def test_the_near_steps_go_first_and_cross_the_midline_only_for_one_arm():
+    """Near steps precede the design's; one aimed across the midline is left out for two arms."""
+    from golem_skills.look_aim import sweep_targets
+    near = ((0.30, 0.20, 60.0, 30.0, 0.24, 90.0), (0.31, -0.10, 60.0, 30.0, 0.24, 0.0))
+    both = sweep_targets(H12.look_sweep_designs, -0.132, HALF, ['left', 'right'], near)
+    one = sweep_targets(H12.look_sweep_designs, -0.132, HALF, ['right'], near)
+    assert len(both) == 1 + 3 and len(one) == 2 + 3
+    assert both[0]['left'][0][0] == pytest.approx(0.30) and both[1]['left'][3] == 0.0
+    # mirrored: the right arm's point on its side, its roll negated
+    assert both[0]['right'][0][1] == pytest.approx(-0.20)
+    assert both[0]['right'][3] == pytest.approx(-both[0]['left'][3])
+    # across the midline: the right hand aims left of it
+    assert one[1]['right'][0][1] == pytest.approx(0.10)
+
+
+@pytest.mark.parametrize('arms', [('left', 'right'), ('left',), ('right',)])
+def test_the_near_steps_frame_the_near_row_from_close_stances(arms):
+    """From 0.21-0.28 m, the near steps frame every near-row cube its looking arm may find."""
+    from golem_skills.look_aim import sweep_steps
+    cams = {a: CAMS[a] for a in arms}
+    steps = sweep_steps(H12.look_sweep_designs, -0.132, HALF, cams, H12.look_near_steps)
+    near_steps = steps[:len([n for n in H12.look_near_steps if len(arms) == 1 or n[1] >= 0])]
+    missed = []
+    for edge, dy, yaw in itertools.product((0.21, 0.23, 0.25, 0.27), (-0.04, 0.0, 0.04),
+                                           (-8, 0, 8)):
+        for (row, col), c in blocks(0.85, edge, dy, yaw).items():
+            if row != 0.07:
+                continue
+            seers = [a for a in side_arms(col) if a in arms]
+            if not seers:
+                continue
+            if not any(cube_box(c, HALF, step[a], T_PINCH_CAM, K, SIZE, MIN_DEPTH)[1]
+                       for step in near_steps for a in seers):
+                missed.append((edge, dy, yaw, col))
+    assert not missed

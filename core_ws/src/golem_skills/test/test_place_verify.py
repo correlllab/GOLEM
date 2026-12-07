@@ -469,7 +469,7 @@ def test_the_straight_look_may_lie_farther_from_the_hand_than_the_others():
 
 
 def test_a_sighting_far_off_and_too_high_is_not_judged():
-    """Seen 11 cm off and 4 cm high (the look's error): not verified, not 'not on', not remembered."""
+    """Seen 11 cm off and 4 cm high (the look's error): not verified and not remembered."""
     node = _VerifyNode(sight=_cube_top(ON_TOP + [-0.068, -0.091, 0.039]))
     on, text = _verify(node)
     assert on is None and 'not verified' in text and 'from where it was released' in text

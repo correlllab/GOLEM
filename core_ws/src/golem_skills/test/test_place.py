@@ -338,7 +338,7 @@ def _retreat(node, opened_at=1.0):
 
 
 def test_the_retreat_climbs_straight_up_then_goes_to_prep():
-    """An open gripper: a climb (RETREAT_UNKNOWN_CLIMB_M unsized), straight to prep, the posture."""
+    """An open gripper: a climb (RETREAT_UNKNOWN_CLIMB_M unsized), to prep, the posture."""
     node = _RetreatNode()
     assert _retreat(node) is None
     climb, to_prep, prep = node.moves
@@ -636,7 +636,7 @@ def test_a_gripper_that_never_reads_open_keeps_the_hand_still():
 
 @pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.073), (60.0, 0.070), (0.0, 0.050)])
 def test_the_climb_lifts_the_open_pads_clear_of_the_object_top(pitch_deg, climb):
-    """retreat_climb: object height less hang, plus the pads' drop along the approach, plus clearance."""
+    """retreat_climb: height less hang, plus the pads' drop along the approach, plus clearance."""
     from golem_skills.skills.place import OPEN_TIP_BEYOND_PINCH_M, RETREAT_TIP_CLEARANCE_M
     from golem_skills.skills.place import retreat_climb
     approach_z = -np.sin(np.radians(pitch_deg))

@@ -41,7 +41,8 @@ reached the goal aborts saying where the target is (reach_hint).
 
 After the hand opens (_retreat): the skill waits for the gripper to be open,
 climbs the hand straight up (the pelvis's +Z, world-anchored, unplanned, until the
-open pads clear the released object's top: retreat_climb), looks at what it placed (_verify_place) and moves the arms to
+open pads clear the released object's top: retreat_climb), looks at what it placed
+(_verify_place) and moves the arms to
 'prep' (planned), so the hand leaves the stack and the head camera's view. A
 retreat that fails, the timeout included, leaves the release a success and is
 named in the result's message; a gripper that did not read open is not

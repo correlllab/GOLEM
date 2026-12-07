@@ -687,8 +687,9 @@ Every pre-release and release pose is solved on `golem_upper_ik`'s IK model firs
 and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
-After the release the hand waits for the gripper to read open, climbs 10 cm straight
-up, looks at what it placed and goes to its `prep` pose straight (unplanned), then the
+After the release the hand waits for the gripper to read open, climbs 4 cm straight
+up and moves 8 cm straight in toward the body (orientation kept: an arm left out over a
+2-level tower left the robot at its balance limit), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified") and goes to its `prep` pose straight (unplanned), then the
 arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
@@ -761,14 +762,18 @@ beat (until the node restarts) and when the last beat is older than
 `heartbeat_timeout` (0.5 s), and it cancels the move in flight on the server,
 so the skill fails with the halt reason. Grippers, navigation and
 `frontier_explore` do not depend on it.
-SAFETY: a balance guard (`balance_guard.py`) also cancels the arm goal in flight
-once a leg joint on `/joint_states` comes within 0.13 rad of its limit in
-`golem_safety`'s robot profile, or within 0.16 rad while that margin shrinks faster
-than 0.05 rad/s (the arm's reach leaning the standing robot toward an estop; clean
-reaches in the Blocks sim stay 0.155 rad inside), and the stopped arms then go back
-to where the move started in short direct goals the guard does not stop (a stopped
-arm held out kept the robot leaning into two falls). It does not latch: the move
-fails and the skill's own moves back toward its posture still run.
+SAFETY: a balance guard (`balance_guard.py`) watches the leg joints on `/joint_states`
+against `golem_safety`'s robot profile during every arm goal. It warns within 0.13 rad of
+a limit, or within 0.16 rad while that margin shrinks faster than 0.05 rad/s (clean
+reaches in the Blocks sim stay 0.155 rad inside). While it warns, an unplanned goal that
+brings each hand no farther from its shoulder (within 1 cm) and turns it at most 0.35 rad
+runs on (it relieves the lean); every other goal, planned ones included, is stopped, and
+within 0.04 rad of a limit every goal stops. A stopped move never sends a hand outward: a
+hand whose start is nearer its shoulder goes back there, any other is pulled straight in
+toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orientation,
+until the margin is back at 0.15 rad. Nothing latches: the move fails. `leg_balance()`
+returns the least margin, its joint and whether the stance is marginal (under 0.16 rad),
+for a skill deciding whether to make a move that leans.
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —

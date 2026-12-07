@@ -403,3 +403,44 @@ def test_a_look_that_turns_the_hand_much_is_not_made():
     aimed = [tuple(pose_xyz(slight)) + tuple(pose_quat(slight))]
     tries = verify_tries(cur, straight, turned, aimed)
     assert [k for k, _ in tries] == ['straight', 'aimed']
+
+
+def test_heights_are_logged_in_the_level_frame_when_it_exists():
+    """_log_level_height logs a pelvis point's height in odom; nothing without the TF."""
+    lines = []
+
+    class _Node:
+        """Stand in: odom is the pelvis raised 1 m, or missing."""
+
+        def __init__(self, have):
+            """`have`: whether the odom TF exists."""
+            self.have = have
+
+        def _transform_pose(self, pose, source, target):
+            """Raise the pose 1 m into odom, or fail."""
+            if not self.have:
+                return None
+            return Pose(position=Point(x=pose.position.x, y=pose.position.y,
+                                       z=pose.position.z + 1.0))
+
+        def get_logger(self):
+            """Record what is logged."""
+            return SimpleNamespace(info=lines.append)
+
+    PlaceSkill._log_level_height(_Node(True), 'target top (head camera)', (0.4, 0.2, -0.07))
+    PlaceSkill._log_level_height(_Node(False), 'target top (head camera)', (0.4, 0.2, -0.07))
+    assert lines == ['place: target top (head camera) at odom z 0.9300 m']
+
+
+@pytest.mark.parametrize('balance, marginal, words', [
+    ((0.30, 'left_ankle_roll_joint', False), False, 'left_ankle_roll_joint 0.300 rad'),
+    ((0.12, 'left_ankle_roll_joint', True), True, '(marginal)'),
+    ((None, None, True), True, 'no fresh leg reading'),
+])
+def test_the_legs_margin_is_logged_and_says_whether_to_look(balance, marginal, words):
+    """_log_balance logs leg_balance's margin and returns whether the stance is marginal."""
+    lines = []
+    node = SimpleNamespace(leg_balance=lambda: balance,
+                           get_logger=lambda: SimpleNamespace(info=lines.append))
+    got, _ = PlaceSkill._log_balance(node, 'after the retreat in')
+    assert got is marginal and words in lines[0] and 'after the retreat in' in lines[0]

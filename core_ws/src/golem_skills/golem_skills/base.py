@@ -25,6 +25,7 @@ services, the action accepts and the cancels: host and link latency, not robot t
 """
 
 import copy
+import functools
 import math
 import threading
 import time
@@ -64,7 +65,7 @@ from std_srvs.srv import Trigger
 
 from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
-    gemini_boxes, line_waypoints,
+    gemini_boxes, line_waypoints, pose_quat,
 )
 from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
 from .target_memory import ObjectMemory
@@ -73,8 +74,10 @@ from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
 from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
-from .balance_guard import (LEG_STATE_MAX_AGE_SEC, LeanTrend, lean_warning, load_leg_limits,
-                            worst_margin)
+from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
+                            LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, PULL_IN_MAX_M,
+                            PULL_IN_STEP_M, LeanTrend, arm_extension, lean_warning,
+                            load_leg_limits, pull_in, relieves, worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -1302,6 +1305,32 @@ class SkillsBase(Node):
             return f'safety heartbeat silent for {silent:.1f} s'
         return self._arm_halt_reason
 
+    def _worst_leg_margin(self):
+        """Return balance_guard.worst_margin of the fresh leg readings, or None without any."""
+        if not self._leg_limits:
+            return None
+        now = self.robot_now()
+        with self._joints_lock:
+            positions = {name: v[0] for name, v in self._joints.items()
+                         if name in self._leg_limits
+                         and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
+        return worst_margin(positions, self._leg_limits)
+
+    def leg_balance(self):
+        """
+        Return (least leg margin [rad] or None, joint name or None, marginal) now.
+
+        For a skill deciding whether to make a move that may lean the robot (e.g.
+        place's verification look): `marginal` is True when the least margin is inside
+        LEG_TREND_MARGIN_RAD, where the guard watches the trend and a far reach may
+        trip it, or when no fresh leg reading is there to judge (None margin).
+        Cheap: reads the latest /joint_states, sends nothing.
+        """
+        worst = self._worst_leg_margin()
+        if worst is None:
+            return None, None, True
+        return worst[1], worst[0], worst[1] < LEG_TREND_MARGIN_RAD
+
     def balance_halt_reason(self):
         """
         Return why the legs are too close to a limit for the arms to keep moving, or None.
@@ -1313,53 +1342,100 @@ class SkillsBase(Node):
         LEG_TREND_MARGIN_RAD while the margin shrinks fast (balance_guard.lean_warning).
         It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
         """
-        if not self._leg_limits:
-            return None
-        now = self.robot_now()
-        with self._joints_lock:
-            positions = {name: v[0] for name, v in self._joints.items()
-                         if name in self._leg_limits
-                         and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
-        worst = worst_margin(positions, self._leg_limits)
+        worst = self._worst_leg_margin()
         if worst is None:
             return None
-        self._lean_trend.add(now, worst[1])
+        self._lean_trend.add(self.robot_now(), worst[1])
         return lean_warning(worst, self._lean_trend.shrink_rate())
 
-    def _arm_move_halt_reason(self):
-        """Return why the arm move in flight must stop: an arm halt, or the balance guard."""
+    def _arm_move_halt_reason(self, targets=None, do_plan=True, starts=None):
+        """
+        Return why the arm goal in flight must stop: an arm halt, or the balance guard.
+
+        `targets`, `starts`: arm -> Pose of the goal's targets and of the hands when it
+        was sent (pelvis frame); `do_plan`: whether it is planned.
+
+        SAFETY: while the guard warns, it stops a goal unless that goal relieves the
+        lean: unplanned, and every targeted hand ends no farther from its shoulder
+        than it starts and turns little (balance_guard.relieves). Stopping a move that
+        brings the arm in keeps the arm out, which is what kept the lean in the
+        pd/pb falls. A planned goal never counts as relieving: its path is the
+        planner's and may swing out (g#2). Inside LEG_FLOOR_MARGIN_RAD every goal stops.
+        """
         halt = self.arm_halt_reason()
         if halt is not None:
             return halt
         balance = self.balance_halt_reason()
-        if balance is not None:
-            if self._balance_trip is None:
-                self.get_logger().error(f'arm move canceled: {balance}')
-            self._balance_trip = balance
+        if balance is None:
+            return None
+        worst = self._worst_leg_margin()
+        floor = worst is not None and worst[1] < LEG_FLOOR_MARGIN_RAD
+        if not floor and not do_plan and targets and starts and all(
+                starts.get(arm) is not None and relieves(
+                    arm, starts[arm], targets[arm],
+                    quat_geodesic(pose_quat(starts[arm]), pose_quat(targets[arm])))
+                for arm in targets):
+            return None
+        if self._balance_trip is None:
+            self.get_logger().error(f'arm move canceled: {balance}')
+        self._balance_trip = balance
         return balance
 
     def _retract_after_trip(self, starts, outer_gh, tag):
         """
-        Move the arms the balance guard stopped back to `starts`, in short direct goals.
+        Bring the arms the balance guard stopped in, never out; return whether the lean eased.
 
-        `starts`: arm -> the pinch pose (pelvis frame) the move started from.
-        SAFETY: the retraction undoes the reach that leaned the robot, so the guard
-        does not stop it (only an arm halt does: a false or silent heartbeat, a
-        fault); its goals are split to DIRECT_GOAL_MAX_M so the arm returns slowly.
-        Returns whether it got back.
+        `starts`: arm -> the pinch pose (pelvis frame) the move started from. An arm
+        whose start is nearer its shoulder (balance_guard.arm_extension) than where it
+        stopped goes back there; every other arm is pulled in: straight toward its
+        shoulder at its height and orientation, PULL_IN_STEP_M at a time and at most
+        PULL_IN_MAX_M, until the margin is back at LEG_RECOVERED_MARGIN_RAD.
+
+        SAFETY: no goal here moves a hand farther from its shoulder than it is, so the
+        guard lets these goals run (they relieve) except inside LEG_FLOOR_MARGIN_RAD;
+        they are direct and split to DIRECT_GOAL_MAX_M, so the arm moves slowly.
         """
-        starts = {arm: p for arm, p in starts.items() if p is not None}
-        if not starts:
-            return False
-        now = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm]) for arm in starts}
-        goals = split_direct_goal(now, starts)
-        self.get_logger().warn(
-            f'arm move [{tag}]: retracting {", ".join(starts)} to where the move started, '
-            f'in {len(goals)} goal(s)')
+        now = {arm: self._latest_pinch_pose(arm) for arm in starts}
+        back = {arm: starts[arm] for arm in starts
+                if starts[arm] is not None and now[arm] is not None
+                and arm_extension(arm, starts[arm]) < arm_extension(arm, now[arm])}
+        ok = True
+        if back:
+            self.get_logger().warn(
+                f'arm move [{tag}]: retracting {", ".join(back)} to where the move started '
+                '(nearer the body)')
+            ok = self._send_relieving(back, outer_gh, f'{tag} retract')
+        pull = [arm for arm in starts if arm not in back and now[arm] is not None]
+        pulled = 0.0
+        while ok and pull and pulled < PULL_IN_MAX_M - 1e-6:
+            worst = self._worst_leg_margin()
+            if worst is None or worst[1] >= LEG_RECOVERED_MARGIN_RAD:
+                break
+            goal = {}
+            for arm in pull:
+                cur = self._latest_pinch_pose(arm)
+                xy = None if cur is None else pull_in(arm, cur, PULL_IN_STEP_M)
+                if xy is not None:
+                    goal[arm] = Pose(position=Point(x=xy[0], y=xy[1], z=cur.position.z),
+                                     orientation=cur.orientation)
+            if not goal:
+                break
+            self.get_logger().warn(
+                f'arm move [{tag}]: pulling {", ".join(goal)} in '
+                f'{PULL_IN_STEP_M * 100:.0f}cm (least leg margin {worst[1]:.3f} rad)')
+            ok = self._send_relieving(goal, outer_gh, f'{tag} pull-in')
+            pulled += PULL_IN_STEP_M
+        worst = self._worst_leg_margin()
+        return worst is not None and worst[1] >= LEG_RECOVERED_MARGIN_RAD
+
+    def _send_relieving(self, targets, outer_gh, tag):
+        """Send the hands to `targets` in split direct goals the guard judges as relieving."""
+        now = {arm: self._latest_pinch_pose(arm) for arm in targets}
+        goals = split_direct_goal(now, targets)
         for k, goal in enumerate(goals, 1):
             if not self._send_one_grasp_goal(
-                    goal, RETRACT_GOAL_SEC, outer_gh, False, f'{tag} retract {k}/{len(goals)}',
-                    ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL, balance=False):
+                    goal, RETRACT_GOAL_SEC, outer_gh, False, f'{tag} {k}/{len(goals)}',
+                    ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL):
                 return False
         return True
 
@@ -1454,7 +1530,7 @@ class SkillsBase(Node):
                                          stable_stop_msgs, lin_tol, ang_tol)
 
     def _send_one_grasp_goal(self, targets, duration_sec, outer_gh, do_plan, tag,
-                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05, balance=True):
+                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
         """
         Send ONE /grasp_frame_target goal moving the pinch frames to `targets`; return reached.
 
@@ -1483,6 +1559,8 @@ class SkillsBase(Node):
             target.pose = pose
             setattr(goal, arm, target)
         goal.plan = bool(do_plan)
+        # where the hands are as the goal goes out: the balance guard's relieving test
+        goal_starts = {arm: self._latest_pinch_pose(arm) for arm in targets}
         # keeps the fractional seconds of the budget
         whole = int(duration_sec)
         goal.timeout = Duration(
@@ -1538,7 +1616,8 @@ class SkillsBase(Node):
             self.grasp_target_cli, goal, feedback_cb=_log_feedback,
             result_timeout=float(duration_sec) + 10.0, outer_gh=outer_gh,
             stop_event=stable_event,
-            halt_check=self._arm_move_halt_reason if balance else self.arm_halt_reason)
+            halt_check=functools.partial(self._arm_move_halt_reason, targets, do_plan,
+                                         goal_starts))
         self._note_arm_move_status(response, f'arm move {tag!r}')
         self._last_planning_failed = (
             response is not None and response.status == GoalStatus.STATUS_ABORTED

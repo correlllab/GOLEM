@@ -712,7 +712,7 @@ class Harness:
         success, message, wall_timeout, result = self.send(step)
         t1, pelvis1, cubes1 = self.latest()
         rec = {"skill": step["skill"], "step": step, "success": success, "message": message,
-               "wall_timeout": wall_timeout, "wall_s": time.time() - w0, "sim_s": t1 - t0,
+               "wall_timeout": wall_timeout, "wall0": w0, "wall_s": time.time() - w0, "sim_s": t1 - t0,
                "pelvis_disp": float(np.linalg.norm(pelvis1[:2, 3] - pelvis0[:2, 3])),
                "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
                "loc_error": self.loc_error(ref)}
@@ -841,7 +841,7 @@ class Harness:
         """
         t0, w0 = self.latest()[0], time.time()
         before = stance_of(self.latest()[1])
-        rec = {"band": band, "before": before, "steps": [], "reached": False, "message": ""}
+        rec = {"band": band, "before": before, "steps": [], "reached": False, "message": "", "wall0": w0}
 
         def send(kind, dx, dy, dyaw):
             """Send one step goal and record it; return its record."""

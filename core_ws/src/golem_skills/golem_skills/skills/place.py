@@ -939,10 +939,21 @@ class PlaceSkill:
         if arm not in self.robot.look_postures:
             return None, f'not verified: the {arm} hand has no camera'
         target_now = top_p
+        world_now = None
+        if top_w is not None:
+            world_now = self._transform_pose(top_w, self.world_frame, 'pelvis')
+        fmt = (lambda v: 'none' if v is None else
+               '(' + ', '.join(f'{float(x):.3f}' for x in v) + ')')
+        self.get_logger().info(
+            f'place: verification reference: detection top (pelvis then) {fmt(top_p)}; '
+            f'release top (pelvis at the carry) {fmt(release_top)}; world top '
+            f'{fmt(None if top_w is None else pose_xyz(top_w))} in {self.world_frame}, '
+            f'in the pelvis now (TF latest) '
+            f'{fmt(None if world_now is None else pose_xyz(world_now))}')
         if release_top is not None:
             target_now = np.asarray(release_top, dtype=float)
         elif top_w is not None:
-            p = self._transform_pose(top_w, self.world_frame, 'pelvis')
+            p = world_now
             if p is None:
                 return None, f'not verified: {self.world_frame} -> pelvis TF lost'
             target_now = np.array([p.position.x, p.position.y, p.position.z])
@@ -1021,6 +1032,10 @@ class PlaceSkill:
                 'not judging it')
             return None, (f'not verified: the look put {name!r} {off * 1000:.0f} mm from '
                           'where it was released, beyond what a look errs by')
+        self.get_logger().info(
+            f'place: verification sighting top (pelvis) ({seen_top[0]:.3f}, {seen_top[1]:.3f}, '
+            f'{seen_top[2]:.3f}) against the reference ({target_now[0]:.3f}, '
+            f'{target_now[1]:.3f}, {target_now[2]:.3f})')
         on, text = place_verdict(seen_top, target_now, height)
         self._remember_placed(name, arm, sight, bottom if on else None)
         self.get_logger().info(f'place: verification of {name!r} on {target!r}: '

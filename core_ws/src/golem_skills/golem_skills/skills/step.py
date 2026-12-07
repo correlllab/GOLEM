@@ -188,9 +188,11 @@ STEP_PARAMS = {
                                'landed within 0.047 m (x) and 0.035 m (y) at p80 in pulses, '
                                'against 0.051 and 0.055 m in one timed drive, taking twice as '
                                'long'),
-    'step_pulse_below_yaw': (0.0, 'rad: a pure turn smaller than this walks in pulses; 0 '
-                                  'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
-                                  'ran out of time with 0.03 rad turned, or turned back)'),
+    'step_pulse_below_yaw': (0.30, 'rad: a pure turn smaller than this walks in pulses; 0 '
+                                   'turns them off. In the sim, turns of 0.25 rad ended '
+                                   'REACHED 9 of 10 in pulses (turned 0.19 rad median) '
+                                   'against 2 of 10 in one drive (7 STALLED), taking about '
+                                   '27 s instead of 12 s; at 0.17 rad both turned about 0.11'),
     'step_walkon_margin': (0.15, 'm short of its target a translation longer than '
                                  'step_pulse_below stops its continuous drive, then walks the '
                                  'rest in pulses: the legs walked on 0.06-0.15 m after a stop '

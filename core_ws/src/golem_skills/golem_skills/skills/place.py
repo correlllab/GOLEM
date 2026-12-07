@@ -771,7 +771,8 @@ class PlaceSkill:
                     None, f'not verified: the stance is marginal ({marginal_text})')
                 return
             verdict['result'] = self._verify_place(
-                run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w)
+                run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w,
+                release_top=getattr(self, '_release_top_p', None))
 
         err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify, climb=climb)
         done = (f'released the {arm} hand on {place!r} (found by the {seen_by}; {label}); '
@@ -905,7 +906,8 @@ class PlaceSkill:
         return self.object_memory.remember(name, xyz[0], f, self.robot_now(), f'{arm}_hand',
                                            self.pelvis_in_world(), top=xyz[1], bottom=xyz[2])
 
-    def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height, bottom=None):
+    def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height, bottom=None,
+                      release_top=None):
         """
         Look at `name`, just placed on `target`, with `arm`'s camera; return (on, text).
 
@@ -923,14 +925,23 @@ class PlaceSkill:
         entry (its top included), which a following place onto it finds fresh; on
         the target, its horizontal position is the release's (`bottom`, from
         _placed_bottom, or None). `top_p`, `top_w`: the target's top face at
-        detection, pelvis and world frame (None).
+        detection, pelvis and world frame (None); `release_top`: the target's top
+        in the pelvis frame as the release was aimed at it, or None.
+
+        The verdict and the look's aim use `release_top` when given: the base takes
+        no step between the release and the look, and over the climb the world
+        anchor carried back into the pelvis frame slid 6-13 cm against the truth
+        while the pelvis truly moved 2-3 cm (Blocks sim, pn/right_only-2 and -3:
+        odometry under arm motion). Without it, `top_w` re-projected now.
         """
         if name is None:
             return None, 'not verified: the memory does not say what the hand held'
         if arm not in self.robot.look_postures:
             return None, f'not verified: the {arm} hand has no camera'
         target_now = top_p
-        if top_w is not None:
+        if release_top is not None:
+            target_now = np.asarray(release_top, dtype=float)
+        elif top_w is not None:
             p = self._transform_pose(top_w, self.world_frame, 'pelvis')
             if p is None:
                 return None, f'not verified: {self.world_frame} -> pelvis TF lost'
@@ -1132,6 +1143,7 @@ class PlaceSkill:
         or None.
         """
         frames = {PINCH: self.robot.pinch_frames[arm], GRASP: self.robot.grasp_frames[arm]}
+        self._release_top_p = None
         hand = self._frame_pose_in_pelvis(frames[PINCH])
         if hand is None:
             self.get_logger().warn(
@@ -1172,6 +1184,9 @@ class PlaceSkill:
                     return f'{self.world_frame} -> pelvis TF lost before the place'
                 top_now = np.array([p.position.x, p.position.y, p.position.z])
             top_now = np.asarray(top_now, dtype=float) - [shift[0], shift[1], 0.0]
+            if shift == (0.0, 0.0):
+                # the target as this carry aims at it, for the verification's verdict
+                self._release_top_p = top_now
             grasp_quat = None
             if contact_in_grasp is not None:
                 g = self._transform_pose(outcome.pose, outcome.frame, 'pelvis')

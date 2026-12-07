@@ -625,9 +625,10 @@ one box query and one mask each, at most 8), a grasp marks the object held by it
 or a grasp is asked of that hand), and a place moves it to the release point. A box
 cut by a hand image's edge is no sighting. An entry aims a look for 15 min or until
 the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
-stands in for a detection as a place target only while FRESH: seen by a hand camera
-at most 180 s ago, the pelvis within 0.15 m of where it was then, not held or
-placed since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
+stands in for a detection as a place target only while FRESH: seen by a hand camera,
+or set down by `/skill/place` with its top known from the release (the hand at the
+opening, the grasp's bottom point and the object's height), at most 180 s ago, the
+pelvis within 0.15 m of where it was then, not held since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
 forgets every remembered object, every hold and the last grasp's outcome (for a new
 episode, or after objects were moved by hand); it is refused while a skill goal
 runs, and its reply says what it cleared. Before it, grasp, place and `/skill/locate` move the arms to `prep` (out of the head
@@ -664,15 +665,17 @@ run on it (the head camera does not see the RoboCasa counter tops), nor has
 `/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) sets down what a
 hand holds on a named target, without grasping first: arms to `prep`, the target
 found in the head camera (Gemini box, SAM mask), a carry to 8 cm above the release
-pose as the grasp's approach (a straight take-off, then a straight transit, unplanned;
+pose (a straight take-off to that height when the hand is lower, then a straight transit, unplanned;
 a carry that stops short gives the pose up for the next), a straight unplanned world-anchored descent, unplanned world-frame
 drift fixes to within 5 mm, and the hand opened. With `height` 0 (the default) the
 release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
-45 deg about the vertical (the object level in each); without that
-bottom, or in the other orientations (top-down, then the hand's current one), the
-finger contact point goes 10 cm above the face and the object drops. With
+45 deg about the vertical (the object level in each), and nothing else: none of
+them reachable fails the place, the object still held, saying which way to step.
+Only without that bottom (or without this hand's grasp) do the grasp's orientation,
+top-down and the hand's current one put the finger contact point 10 cm above the
+face, and the object drops. With
 `height` > 0 the contact point goes `height` above the face, then 5 cm higher twice.
 Every pre-release and release pose is solved on `golem_upper_ik`'s IK model first,
 and one the IK does not reach is skipped without moving the arm; a descent that
@@ -680,14 +683,16 @@ fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
 up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
-result, not a failure. The look (H1-2: hand cameras) moves the open hand, planned and pointing down as in its look posture, to
-where its camera sees the expected top 0.30 m away and runs the looks' pipeline on one
-frame (when that sees nothing, the aimed look at the expected top): seen, the object is written to the object memory as a hand-camera sighting (a
+result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
+its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
+the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
+the aimed look's poses within 0.15 m of the hand, nearest the body first (3 looks at
+most; a look 0.40 m to the side tipped the robot over): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
-one object height (within 15 mm) above the target's and its centre within 45 mm of the
-target's (two looks' error included); a verified object is remembered where the hand
-released it, at the height the look saw; the result gives the measured offset, and an object seen beside the tower or
-off its top fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
+one object height (within 15 mm) above the target's; the look's horizontal offset is
+reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified
+object is remembered where the hand released it, at the height the look saw; an
+object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
 verified" and the memory keeps the release point. With no `arm`, the hand is the one
 whose gripper holds something, else the hand of the node's last grasp, else the
 closest to the target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not

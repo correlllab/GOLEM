@@ -402,12 +402,14 @@ target is found in the head camera (Gemini + SAM), the holding hand is carried
 to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
 the grasp approaches; a carry that stops short gives that pose up for the next), descends straight
 down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
-10 cm straight up, moves to where its camera sees the placed object from 0.30 m, looks,
+10 cm straight up, moves on up to where its camera sees the placed object from 0.30 m
+(then, if needed, at most two more looks within 0.15 m of the hand), looks,
 and the arms go to `prep`, out of the head camera's view (a retreat that fails is named
 in the result's message; the release still succeeded). The look verifies the place: the
-result says `verified on '<target>': centre .. mm from the target's ..., top .. mm above
-the target's`, or the goal fails with `... is not on '<target>': ...` when the object
-lies beside the tower or off its top, or says `placed, not verified: ...` when the
+result says `verified on '<target>': top .. mm above the target's; centre .. mm from
+the target's as the look measures it ...` (that offset is the look's, which errs by a few
+cm), or the goal fails with `... is not on '<target>': ...` when the object's top is not
+one object height above the target's (beside the tower, or not resting on it), or says `placed, not verified: ...` when the
 camera did not see it. A seen object is remembered from the hand camera, so the next
 place onto it needs no look. It does not grasp first.
 
@@ -435,9 +437,11 @@ same hand: the grasp records where the object's bottom is in the hand (the suppo
 seen around it), and the first release pose, in the grasp's orientation, leaves that
 bottom 2 cm above the target's top face with the object's centre over the face's
 centre, then the same turned up to 45 deg about the vertical where the wrist cannot hold
-the grasp's heading. Without it (another node grasped, or the support was hidden) and for the
-other orientations (top-down, then the hand's current one) the finger contact point
-goes 10 cm above the face and the object drops. With `height` > 0 the poses are
+the grasp's heading; when none of these is reachable the place fails with the object
+still held and says which way to step (a 10 cm drop cannot stack a cube). Only without
+that bottom (another node grasped, or the support was hidden) do the grasp's, the
+top-down and the hand's current orientation put the finger contact point 10 cm above
+the face, and the object drops. With `height` > 0 the poses are
 `height` above the face, then 5 cm higher twice, in the same three orientations. The
 skill solves the IK for each pose before moving and skips one the IK does not reach,
 so a target out of the holding hand's reach aborts without moving the arm, with the

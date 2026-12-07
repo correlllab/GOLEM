@@ -96,6 +96,11 @@ CONTACT_OFFSET = 0.25 * APPROACH_DIST
 # of 17 trials, one stopped on its last step (5-5.6 of 7.5 cm) lifted the part
 # in 17 of 22: the fingers had reached it. Less is a missed candidate.
 AXIS_APPROACH_MIN_FRACTION = 0.25
+# m: for a margin-ranked method (top_down) an axis move that stops short closes only
+# with the grasp frame within this of the planned contact along the grasp axis; farther
+# short, the candidate is missed and the next tried. In the Blocks sim a far-middle grasp
+# that closed 6 cm short under the fraction rule closed on the block's edge (22 mm).
+AXIS_CLOSE_DEPTH_TOL_M = 0.015
 
 
 # ---- post-grasp lift ---------------------------------------------------------
@@ -234,6 +239,25 @@ def object_height(obj_cloud, bottom):
     if bottom is None or len(obj_cloud) == 0:
         return None
     return float(np.percentile(np.asarray(obj_cloud, dtype=float)[:, 2], 95)) - float(bottom[2])
+
+
+# points the head camera's cloud of a held object needs for held_bottom
+MIN_HELD_LOOK_POINTS = 30
+
+
+def held_bottom(cloud, height=None):
+    """
+    Return the bottom point under a held object's centre from its head-camera cloud (pelvis).
+
+    The fingers hide parts of the object, so its centre is the midpoint of the cloud's
+    robust horizontal extents, not the mean. The bottom's height is the cloud's robust
+    lowest point, or its top less `height` (m, the object's height at the grasp) when
+    the cloud spans less than that, the bottom face being out of the camera's view.
+    """
+    pts = np.asarray(cloud, dtype=float)
+    lo, hi = robust_extents(pts)
+    z = lo[2] if height is None or hi[2] - lo[2] >= 0.8 * height else hi[2] - height
+    return np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), z])
 
 
 def point_in_hand(point, hand_pose):
@@ -532,6 +556,10 @@ class GraspOutcome:
     # m: the held object's height, its top above its bottom (object_height); None
     # when the support under it was not seen
     height: Optional[float] = None
+    # m: the bottom point as the head camera measures the held object at 'prep' after
+    # the lift (the node's `held_look` parameter; held_bottom), in the GraspGenX frame
+    # like bottom_in_hand; None when not measured or not seen
+    bottom_in_hand_look: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -725,15 +753,22 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self._note_run_target(targets.centroid_w)
         reset = ((f'staging {arm}', self.robot.staging_postures[arm]) if method.staged
                  else ('prep', self.robot.prep_posture))
+        self._axis_shortfall = None
         contact, err = self._reach_candidate(run, gh, goal, obj, arm, cands,
                                              targets, reset,
-                                             method.reach_check, obstacles)
+                                             method.reach_check, obstacles,
+                                             strict_depth=method.rank_by_margin)
         if err:
             if err.startswith('no reachable grasp'):
                 # seen but out of reach: say where it is and which way, so the
                 # caller can step; the detection stays in the memory, so the
                 # next call aims a look there
                 from .place import reach_hint
+                if self._axis_shortfall is not None:
+                    length = (math.ceil(self._axis_shortfall * 100) + 1) / 100.0
+                    err += (f'; the arm stopped {self._axis_shortfall * 100:.0f} cm short: '
+                            f'step about {length * 100:.0f} cm toward it '
+                            f'({step_phrase(centroid_p, length)})')
                 err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
             # A failed walk ends with the arms reset and a halted
             # arm must not move, so only a servo cut short retreats.
@@ -782,12 +817,46 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 self.remember_seen(obj, obj_cloud, found.camera)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
+        if bool(self.get_parameter('held_look').value) and self.robot.hand == 'magpie':
+            self._held_look(run, gh, arm, obj, outcome)
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
                   else f'NOT lifted: {outcome.lift_error}')
         return run.succeed(
             f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted}{choice})')
+
+    def _held_look(self, run, gh, arm, obj, outcome):
+        """
+        Measure the held object's bottom in the hand from the head camera at 'prep'; log it.
+
+        Moves the arms to 'prep' (planned), boxes and segments `obj` in the head camera,
+        and sets outcome.bottom_in_hand_look from the cloud (held_bottom) and the hand's
+        pose (pelvis frame, the arm at rest). Logs it beside outcome.bottom_in_hand and
+        the time taken; leaves it None when the object is not seen.
+        """
+        t0 = time.monotonic()
+        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+            self.get_logger().warn('grasp: held look: prep not reached; not measured')
+            return
+        box = self.detect_object(obj, run, gh, arm)
+        cloud, _, err = self.segment_object(obj, box, gh)
+        hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
+        took = time.monotonic() - t0
+        if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:
+            self.get_logger().info(
+                f'grasp: held look: {obj!r} not measured in the head camera '
+                f'({err or "too few points or no hand pose"}; {took:.1f}s)')
+            return
+        bottom = held_bottom(cloud, outcome.height)
+        v = point_in_hand(bottom, hand)
+        outcome.bottom_in_hand_look = v
+        b = outcome.bottom_in_hand
+        diff = (f'{np.linalg.norm(v - b) * 100:.1f}cm from the close\'s ({b[0]:.3f}, '
+                f'{b[1]:.3f}, {b[2]:.3f})' if b is not None else 'none at the close')
+        self.get_logger().info(
+            f'grasp: held look: bottom at ({v[0]:.3f}, {v[1]:.3f}, {v[2]:.3f}) m in '
+            f'{self.robot.grasp_frames[arm]}, {diff}; {len(cloud)} points; {took:.1f}s')
 
     def _memory_target(self, entry):
         """
@@ -982,7 +1051,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         have_world=have_world, centroid_w=centroid_w)
 
     def _reach_candidate(self, run, gh, goal, obj, arm, cands, targets, reset,
-                         check_reach=False, obstacles=None):
+                         check_reach=False, obstacles=None, strict_depth=False):
         """
         Bring the gripper to the first candidate it can close on.
 
@@ -1048,7 +1117,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         mark(i, 'failed')
                         return contact, err
                 else:
-                    contact, why = self._move_in_along_axis(gh, arm, targets, i)
+                    contact, why = self._move_in_along_axis(gh, arm, targets, i,
+                                                            strict_depth)
             if contact is not None:
                 mark(i, 'chosen')
                 return contact, None
@@ -1059,6 +1129,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             if halt is not None:
                 return None, f'arm halted during the approach: {halt}'
             self.get_logger().warn(f'grasp {i}: {why}; resetting to {reset[0]!r}')
+            # a hand stopped low near the object first rises clear of it: the planned
+            # reset from there failed in the Blocks sim (a far block, 2 cm short)
+            self._retreat_after_failure(arm, gh)
             if not self.goto_posture(*reset, outer_gh=gh):
                 halt = self.arm_halt_reason()
                 return None, (f'arm halted during the reset to {reset[0]!r}: {halt}'
@@ -1301,7 +1374,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         """Return a self.world_frame pose re-resolved into the live pelvis frame, or None."""
         return self._transform_pose(pose_w, self.world_frame, 'pelvis')
 
-    def _move_in_along_axis(self, gh, arm, targets, idx):
+    def _move_in_along_axis(self, gh, arm, targets, idx, strict_depth=False):
         """
         Run approach stage 3 from candidate `idx`'s pre-grasp; return (_Contact or None, why).
 
@@ -1311,6 +1384,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         the approach into the object). The move stops at the first
         step that misses its tolerance; the gripper closes there when
         axis_approach_closes allows it, else the candidate is missed. With
+        `strict_depth` the gripper closes there only when the grasp frame is within
+        AXIS_CLOSE_DEPTH_TOL_M of the contact along the axis; farther short the
+        candidate is missed and the shortfall kept in self._axis_shortfall. With
         world anchoring each step is laid out along the world-frame grasp axis
         and re-resolved into the live pelvis frame, and a final world-frame
         correction removes the remaining pelvis drift. A cancel or an arm halt
@@ -1347,7 +1423,18 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return None, f'arm halted during the contact approach: {halt}'
             covered = depth * (k - 1) / n
             where = f'{covered * 100:.1f} of {depth * 100:.1f}cm'
-            if not axis_approach_closes(covered, depth):
+            if strict_depth:
+                # against the contact where the world-anchored target lies now: the
+                # pelvis leans on during the approach, so the snapshot's pelvis-frame
+                # contact would pass a hand still centimetres short
+                live = (self._live_pelvis_pose(contact_w) if targets.have_world else None)
+                short = self._depth_short(frame, live or contact_p)
+                if short is None or short > AXIS_CLOSE_DEPTH_TOL_M:
+                    self._axis_shortfall = short
+                    return None, (f'axis approach stopped at step {k}/{n} ({where}), '
+                                  + ('no pose of the hand' if short is None else
+                                     f'{short * 100:.1f}cm short of the contact'))
+            elif not axis_approach_closes(covered, depth):
                 return None, f'axis approach stopped at step {k}/{n} ({where})'
             self.get_logger().warn(
                 f'grasp: axis approach stopped at step {k}/{n} ({where}); closing here')
@@ -1364,6 +1451,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if halt is not None:
             return None, f'arm halted during the contact approach: {halt}'
         return _Contact(idx, contact_p, contact_w), None
+
+    def _depth_short(self, frame, contact_p):
+        """Return m `frame` lies short of `contact_p` along the grasp axis now, or None."""
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is None:
+            return None
+        T = pose_to_matrix(contact_p)
+        return float((T[:3, 3] - pose_xyz(cur)) @ T[:3, 2])
 
     def _lift_grasped(self, outcome, run, gh):
         """
@@ -1469,7 +1564,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
     def _retreat_after_failure(self, arm, gh):
         """
-        Lift `arm`'s hand FAILURE_RETRACT_M straight up (pelvis +Z) before a failure is reported.
+        Lift `arm`'s hand FAILURE_RETRACT_M straight up (pelvis +Z), before a failure or a reset.
 
         Shared with pick_place. Keeps the current orientation (measured):
         re-orienting a stuck arm makes a bad situation worse. Best-effort: the

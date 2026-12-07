@@ -93,6 +93,7 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints,
                     step_phrase)
 from .grasp_markers import approach_target_tf
+from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
 from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_SETTLE_SEC,
                         posture_pose)
@@ -150,11 +151,14 @@ REACH_ACROSS_M = 0.10
 # fingertips clear the placed block's top (they close 1-2 cm below it) before the
 # hand moves in. Unmeasured.
 RETREAT_HEIGHT_M = 0.04
-# m the hand then moves straight in toward the body's vertical axis, orientation
-# kept, before anything else: an arm held out over a 2-level tower left the H1-2 at
-# its balance guard's margin (Blocks sim, pd/r run 0 and pb/r run 0: the next
-# small move tripped the guard and the robot fell). Unmeasured.
-RETREAT_IN_M = 0.08
+# m: with the legs' stance marginal after the climb (SkillsBase.leg_balance), the
+# hand goes to its prep pose in goals this long (and LINEAR_APPROACH_SEG_RAD turned,
+# the balance guard's 0.35 rad), position and orientation both interpolated, so the
+# wrist unwinds toward prep instead of being held against its limit; without, in
+# LINEAR_APPROACH_SEG_M goals. A fixed 8 cm move in at the release orientation pinned
+# left_wrist_yaw_joint in 4 of 5 left releases (Blocks sim, pf/l) with the legs
+# 0.22-0.24 rad from their limits, where it bought nothing.
+RETREAT_MARGINAL_STEP_M = 0.03
 # s of robot time to wait for the Magpie's state to read open after the open
 # command's own settle; the climb waits for it
 RELEASE_OPEN_WAIT_SEC = 2.0
@@ -398,6 +402,17 @@ def carry_waypoints(cur, pre, release, order='turn while moving'):
     return out
 
 
+def carry_margin_at(waypoints):
+    """
+    Return the indices of carry_waypoints' waypoints whose joint margin ranks a release.
+
+    Every transit step, the pre-release pose and the descent to the release pose:
+    a wrist pinned at its limit on any of them stops the straight carry short.
+    The take-off, straight up from where the hand is, is left out.
+    """
+    return tuple(k for k, wp in enumerate(waypoints) if wp[1] != 'take-off')
+
+
 def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
     """Return whether pixel box [x1, y1, x2, y2] reaches within `margin` px of the image's edge."""
     x1, y1, x2, y2 = (float(v) for v in box)
@@ -424,22 +439,6 @@ def reach_hint(top, arm, what='target top'):
         return (f'{where}: across the body from the {arm} arm, step sideways toward it '
                 'or use the other hand')
     return f'{where}: which way it is out of reach is not known'
-
-
-def drawn_in(pose, dist):
-    """
-    Return a copy of `pose` (pelvis frame) moved `dist` m horizontally toward the body's axis.
-
-    The body's vertical axis is the pelvis z axis; the move stops at it, and the
-    orientation and height are kept.
-    """
-    out = copy.deepcopy(pose)
-    r = float(np.hypot(pose.position.x, pose.position.y))
-    if r < 1e-6:
-        return out
-    k = max(0.0, r - dist) / r
-    out.position.x, out.position.y = pose.position.x * k, pose.position.y * k
-    return out
 
 
 def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEPTH_M):
@@ -531,11 +530,11 @@ def place_result(done, placed, target, verdict):
     Return (whether the goal succeeds, its result message).
 
     `done`: what the release and retreat did; `placed`: the placed object's name
-    (or None); `verdict`: _verify_place's (on, text), or None when it did not run
-    (the climb after the release did not finish). Only an object seen off the
-    target fails the goal; one not seen is "placed, not verified".
+    (or None); `verdict`: _verify_place's (on, text), or None when no look ran
+    and no reason was given. Only an object seen off the target fails the goal;
+    one not seen is "placed, not verified".
     """
-    on, text = verdict or (None, 'not verified: the climb after the release did not finish')
+    on, text = verdict or (None, 'not verified: no look ran')
     if on is False:
         return False, f'{done}; but {placed!r} is not on {target!r}: {text}'
     if on is None:
@@ -673,13 +672,11 @@ class PlaceSkill:
 
         self._log_balance('at the release')
 
-        def verify():
+        def verify(marginal_text):
             """Look at the placed object from above, between the climb and 'prep'."""
-            # SAFETY: the look is optional; with the legs near their limits (or no
-            # fresh reading) any further reach may tip the robot, so none is made
-            marginal, text = self._log_balance('after the retreat in')
-            if marginal:
-                verdict['result'] = (None, f'not verified: the stance is marginal ({text})')
+            if marginal_text is not None:
+                verdict['result'] = (
+                    None, f'not verified: the stance is marginal ({marginal_text})')
                 return
             verdict['result'] = self._verify_place(
                 run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w)
@@ -687,7 +684,11 @@ class PlaceSkill:
         err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify)
         done = (f'released the {arm} hand on {place!r} (found by the {seen_by}; {label}); '
                 + (f'retreat failed: {err}' if err else 'retreated to prep'))
-        ok, message = place_result(done, placed, place, verdict.get('result'))
+        result = verdict.get('result')
+        if result is None and err:
+            # the look never ran: say what stopped the retreat before it
+            result = (None, f'not verified: {err}')
+        ok, message = place_result(done, placed, place, result)
         return run.succeed(message) if ok else run.abort(message)
 
     def _remember_release(self, arm, bottom, height):
@@ -741,8 +742,8 @@ class PlaceSkill:
         """
         Log the legs' least margin now (SkillsBase.leg_balance); return (marginal, its text).
 
-        `when` names the moment in the log ('at the release', 'after the retreat
-        in'), so a run shows how much the retreat gives back.
+        `when` names the moment in the log ('at the release', 'after the climb'),
+        so a run shows how the stance changed between them.
         """
         margin, joint, marginal = self.leg_balance()
         text = ('no fresh leg reading' if margin is None else
@@ -934,18 +935,21 @@ class PlaceSkill:
 
     def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None):
         """
-        Climb `frame` up, draw it in toward the body, then to 'prep'; return why not, or None.
+        Climb `frame` up, look, then the hand to 'prep'; return why not, or None.
 
         `opened_at`: robot time the gripper was told to open, or None when it
         did not open (the climb then lifts what it holds). With a Magpie the
         climb waits until its state reads at least OPEN_GRIP_MIN_MM after
         `opened_at`, and is not made when it does not. Skipped while the arms
-        are halted. The climb (RETREAT_HEIGHT_M, orientation kept) and the move in
-        toward the body (RETREAT_IN_M, drawn_in) come first, to give the legs their
-        margin back. `after_climb`: called once the hand is in, before 'prep' (the
-        verification look); whatever it does, the releasing hand then
-        goes to its prep pose straight (unplanned), then the arms to 'prep'
-        (planned, the other arm's move), so the hand is never left over the tower.
+        are halted. The climb (RETREAT_HEIGHT_M, orientation kept) comes first, then
+        the legs' margin is read (SkillsBase.leg_balance). `after_climb(marginal)`:
+        called after the climb, before 'prep' (the verification look), with the
+        stance's text when it is marginal (the look is then not made) or None.
+        Whatever it does, the releasing hand then goes to its prep pose straight
+        (unplanned, position and orientation interpolated; in
+        RETREAT_MARGINAL_STEP_M goals with a marginal stance), then the arms to
+        'prep' (planned, the other arm's move), so the hand is never left over
+        the tower.
         """
         halt = self.arm_halt_reason()
         if halt is not None:
@@ -965,16 +969,12 @@ class PlaceSkill:
                 LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
                 APPROACH_ANG_TOL, 'climb after the release', target_w=up_w):
             return f'the climb of {RETREAT_HEIGHT_M * 100:.0f}cm stopped short'
-        # in toward the body before anything else, to give the legs their margin back
-        in_p = drawn_in(up_p, RETREAT_IN_M)
-        if not self._straight_line_move(
-                frame, in_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
-                DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-                'in toward the body after the release',
-                target_w=self._transform_pose(in_p, 'pelvis', self.world_frame)):
-            return f'the move {RETREAT_IN_M * 100:.0f}cm in toward the body stopped short'
+        # SAFETY: with the legs near their limits (or no fresh reading) the look's
+        # reach may tip the robot, so none is made; the hand goes in toward prep in
+        # short goals the balance guard lets run while it warns
+        marginal, text = self._log_balance('after the climb')
         if after_climb is not None:
-            after_climb()
+            after_climb(text if marginal else None)
         # The releasing hand goes to its prep pose straight, in short unplanned goals:
         # from above the tower that is a short move in free space, which the planner
         # routed through wide swings that lean the robot (Blocks sim, lc/g run 2).
@@ -984,7 +984,8 @@ class PlaceSkill:
                     orientation=Quaternion(x=float(p[3]), y=float(p[4]), z=float(p[5]),
                                            w=float(p[6])))
         if not self._straight_line_move(
-                self.robot.pinch_frames[arm], prep, run, gh, LINEAR_APPROACH_SEG_M,
+                self.robot.pinch_frames[arm], prep, run, gh,
+                RETREAT_MARGINAL_STEP_M if marginal else LINEAR_APPROACH_SEG_M,
                 LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL,
                 APPROACH_ANG_TOL, f"the {arm} hand to 'prep'"):
             return f"the {arm} hand's move to 'prep' stopped short"
@@ -1018,7 +1019,7 @@ class PlaceSkill:
                     'orientation of the grasp')
             else:
                 contact_in_grasp = T_off[:3, 3]
-        tried = skipped = 0
+        tried = 0
         # m: the smallest IK shortfall of the refused candidates, for the step hint
         short = None
         # the count of candidates depends on which inputs are known, not on their values
@@ -1029,52 +1030,95 @@ class PlaceSkill:
                 f'{SET_DOWN_FALLBACK_M * 100:.0f}cm above {place!r}, the object drops from there')
         n = len(release_candidates(top_p, height, hand_quat, (0.0, 0.0, 0.0, 1.0),
                                    contact_in_grasp, bottom))
-        for i in range(n):
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, None, 'canceled or timed out during the place'
-            halt = self.arm_halt_reason()
-            if halt is not None:
-                return None, None, f'arm halted during the place: {halt}'
+
+        def poses(i):
+            """Return candidate i's (kind, pose_p, label, pose_w, pre_p, pre_w), or an error."""
             # the world-anchored place point and grasp where the pelvis is now
             top_now = top_p
             if top_w is not None:
                 p = self._transform_pose(top_w, self.world_frame, 'pelvis')
                 if p is None:
-                    return None, None, f'{self.world_frame} -> pelvis TF lost before the place'
+                    return f'{self.world_frame} -> pelvis TF lost before the place'
                 top_now = np.array([p.position.x, p.position.y, p.position.z])
             grasp_quat = None
             if contact_in_grasp is not None:
                 g = self._transform_pose(outcome.pose, outcome.frame, 'pelvis')
                 if g is None:
-                    return None, None, f'{outcome.frame} -> pelvis TF lost before the place'
+                    return f'{outcome.frame} -> pelvis TF lost before the place'
                 grasp_quat = pose_quat(g)
             kind, pose_p, label = release_candidates(
                 top_now, height, hand_quat, grasp_quat, contact_in_grasp, bottom)[i]
-            frame = frames[kind]
             pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
                       if top_w is not None else None)
             pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
-            cur = self._frame_pose_in_pelvis(frame)
-            why, order = None, CARRY_ORDERS[0]
+            return kind, pose_p, label, pose_w, pre_p, pre_w
+
+        def assess(i):
+            """Return (ReachResult or None, carry order) of candidate i's best carry."""
+            got = poses(i)
+            if isinstance(got, str):
+                return SimpleNamespace(why=got, residual=None, margin=None), CARRY_ORDERS[0]
+            kind, pose_p, label, _, pre_p, _ = got
+            cur = self._frame_pose_in_pelvis(frames[kind])
+            best = None
             for order in CARRY_ORDERS if cur is not None else CARRY_ORDERS[:1]:
                 # as the pelvis sees them once the reach has leaned it (the grasp's
                 # allowance, RobotProfile.reach_lean): the carry chases the
                 # world-anchored poses while the robot leans back and turns toward the arm
-                r = self.reach_assess(frame, leaned(
-                    carry_waypoints(cur, pre_p, pose_p, order) if cur is not None else
-                    [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL), False),
-                     (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)],
-                    lean_transform(self.robot.reach_lean, arm), start='pre-release pose'),
-                    None, ())
-                why = None if r is None else r.why
-                if why and r.residual is not None:
-                    short = r.residual[0] if short is None else min(short, r.residual[0])
-                if not why:
+                wps = (carry_waypoints(cur, pre_p, pose_p, order) if cur is not None else
+                       [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL),
+                         False),
+                        (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)])
+                r = self.reach_assess(frames[kind], leaned(
+                    wps, lean_transform(self.robot.reach_lean, arm), start='pre-release pose'),
+                    None, carry_margin_at(wps))
+                if r is None:
+                    return None, order
+                if r.why is None and (best is None or best[0].why is not None
+                                      or (r.margin or 0.0) > (best[0].margin or 0.0)):
+                    best = (r, order)
+                elif best is None or (best[0].why is not None and r.residual is not None and (
+                        best[0].residual is None or r.residual[0] < best[0].residual[0])):
+                    best = (r, order)
+                if r.why is None and (r.margin or 0.0) >= MARGIN_ENOUGH_RAD:
                     break
-            if why:
-                self.get_logger().info(f'place: skipping {label}: {why}')
-                skipped += 1
-                continue
+            if best[0].why is not None:
+                self.get_logger().info(f'place: skipping {label}: {best[0].why}')
+            else:
+                self.get_logger().info(
+                    f'place: {label} reachable turning the hand '
+                    f'{best[1].replace("turn ", "")}, {best[0].margin or 0.0:.2f} rad from the '
+                    f'{best[0].joint} limit')
+            return best
+
+        # the candidates on the reach model, most joint margin at the release and
+        # along the carry first (a wrist at its limit stops the straight carry short)
+        orders = {}
+
+        def assess_i(i):
+            """Return candidate i's ReachResult for pick_by_margin, keeping its order."""
+            r, orders[i] = assess(i)
+            return r
+
+        ranked, results = pick_by_margin(assess_i, n)
+        if ranked is None:
+            # the check cannot run: the candidates go unchecked, in their order
+            ranked = list(range(n))
+        for r in results.values():
+            if r.why is not None and r.residual is not None:
+                short = r.residual[0] if short is None else min(short, r.residual[0])
+        skipped = sum(1 for r in results.values() if r.why is not None)
+        for i in ranked:
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None, None, 'canceled or timed out during the place'
+            halt = self.arm_halt_reason()
+            if halt is not None:
+                return None, None, f'arm halted during the place: {halt}'
+            got = poses(i)
+            if isinstance(got, str):
+                return None, None, got
+            kind, pose_p, label, pose_w, pre_p, pre_w = got
+            frame, order = frames[kind], orders.get(i, CARRY_ORDERS[0])
             self.publish_tf(approach_target_tf(
                 self.world_frame if pose_w is not None else 'pelvis',
                 pose_w if pose_w is not None else pose_p,

@@ -685,7 +685,7 @@ its centre over the face's centre, in the orientation of the grasp, then turned 
 45 deg about the vertical (the object level in each), and nothing else, tried most
 arm joint-limit margin along the carry first; one the IK reaches only within 0.005 rad
 of a joint limit counts as unreachable, and none of
-them reachable fails the place, the object still held, saying which way to step.
+them reachable fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from 6 and 12 cm forward or back, 8 cm sideways and the forward diagonals; `step dx=.. dy=..`), or saying no step is known to help.
 Only without that bottom (or without this hand's grasp) do the grasp's orientation,
 top-down and the hand's current one put the finger contact point 10 cm above the
 face, and the object drops. With

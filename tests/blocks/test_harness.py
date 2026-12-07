@@ -216,7 +216,11 @@ class TestRecords(unittest.TestCase):
         self.assertTrue(any(s["group"] == "handover" for s in seqs))
         for q in default:
             self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.17, 0.27))
-            self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] in ("grasp", "place")))
+            self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] == "place"))
+        arms = {(q["name"], x["target_object"]): x["arm"] for q in default for x in q["steps"] if x["skill"] == "grasp"}
+        self.assertEqual(arms[("left_only", "green block")], "left")  # middle block onto the left column
+        self.assertEqual(arms[("right_only", "orange block")], "right")
+        self.assertEqual(arms[("left_only", "yellow block")], "")
         left = next(s for s in seqs if s["name"] == "left_only")
         self.assertEqual([x["skill"] for x in left["steps"][:3]], ["locate"] * 3)
         self.assertEqual({x["target_object"] for x in left["steps"][:3]}, {"red block", "yellow block", "green block"})

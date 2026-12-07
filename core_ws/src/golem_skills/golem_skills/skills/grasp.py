@@ -729,9 +729,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         # posture above the workspace for a steep top-down approach, with the
         # other arm at prep. Other methods start from prep.
         if method.staged:
-            if not self.goto_posture(f'staging {arm}', self.robot.staging_postures[arm],
-                                     outer_gh=gh):
-                return fail(f'move to the {arm} staging posture failed')
+            why = self._stage_or_stay(f'staging {arm}', self.robot.staging_postures[arm], gh)
+            if why:
+                return fail(why)
 
         if not run.phase('approach_grasp', 0.4):
             return run.result
@@ -1157,11 +1157,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             # a hand stopped low near the object first rises clear of it: the planned
             # reset from there failed in the Blocks sim (a far block, 2 cm short)
             self._retreat_after_failure(arm, gh)
-            if not self.goto_posture(*reset, outer_gh=gh):
-                halt = self.arm_halt_reason()
-                return None, (f'arm halted during the reset to {reset[0]!r}: {halt}'
-                              if halt is not None else
-                              f'reset to {reset[0]!r} after grasp {i} failed')
+            why = self._stage_or_stay(reset[0], reset[1], gh)
+            if why:
+                return None, why
         checked = f', {skipped} failed the reach check' if check_reach else ''
         return None, (f'no reachable grasp for {obj!r} '
                       f'(tried {tried}{checked}, of {cands.total})')
@@ -1298,6 +1296,27 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().info(
                 f'grasp: backed {min(shifts) * 1000:.0f}-{max(shifts) * 1000:.0f} mm off along '
                 'the approach so the closing pads stay clear of the support')
+
+    def _stage_or_stay(self, name, posture, gh):
+        """
+        Move the arms to a staging (or reset) posture; return why the grasp must stop, or None.
+
+        The posture is a convenient start, not a requirement: every candidate's approach
+        is checked on the reach model from wherever the hand is (its take-off climbs
+        clear of the object first), so a posture move that fails without a halt or a
+        cancel leaves the grasp going on from where the hand stopped. In the Blocks sim
+        the raised route to the right staging posture pinned the elbow beside a tower.
+        """
+        if self.goto_posture(name, posture, outer_gh=gh):
+            return None
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return f'arm halted during the move to {name!r}: {halt}'
+        if gh.is_cancel_requested:
+            return f'canceled during the move to {name!r}'
+        self.get_logger().warn(
+            f'grasp: {name!r} not reached; the candidates are taken from where the hand is')
+        return None
 
     def _search_step(self, assess, cands, results):
         """

@@ -527,3 +527,37 @@ def test_a_posture_blocked_at_the_goal_takes_the_raised_route_at_once_and_again(
     node.moves.clear()
     assert node.goto_posture('staging left', posture)
     assert [m[0] for m in node.moves] == ['direct', 'direct', 'direct']
+
+
+class _StageNode:
+    """Stand in for the posture move, the halt and the logger of _stage_or_stay."""
+
+    _stage_or_stay = GraspSkill._stage_or_stay
+
+    def __init__(self, reached, halt=None):
+        """Fix the posture move's result and the halt reason."""
+        self.reached, self.halt, self.log = reached, halt, _Log()
+
+    def goto_posture(self, name, posture, outer_gh=None):
+        """Return the fixed result."""
+        return self.reached
+
+    def arm_halt_reason(self):
+        """Return the fixed halt reason."""
+        return self.halt
+
+    def get_logger(self):
+        """Return the collecting logger."""
+        return self.log
+
+
+def test_a_staging_posture_not_reached_leaves_the_grasp_going_on_from_where_the_hand_is():
+    """A failed posture move goes on (logged); a halt or a cancel stops the grasp."""
+    gh = SimpleNamespace(is_cancel_requested=False)
+    node = _StageNode(False)
+    assert node._stage_or_stay('staging right', {}, gh) is None
+    assert any('taken from where the hand is' in line for line in node.log.lines)
+    assert _StageNode(True)._stage_or_stay('staging right', {}, gh) is None
+    assert 'halted' in _StageNode(False, 'heartbeat lost')._stage_or_stay('staging right', {}, gh)
+    gh.is_cancel_requested = True
+    assert 'canceled' in _StageNode(False)._stage_or_stay('staging right', {}, gh)

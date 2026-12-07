@@ -15,7 +15,7 @@ import pytest
 from golem_skills.look_aim import project
 from golem_skills.target_memory import ObjectMemory
 from golem_skills.perception_utils import pose_quat, pose_xyz, quat_to_rot
-from golem_skills.skills.place import (PlaceSkill, RETREAT_HEIGHT_M, VERIFY_AIM, VERIFY_DEPTH_M,
+from golem_skills.skills.place import (PlaceSkill, RETREAT_MIN_CLIMB_M, VERIFY_AIM, VERIFY_DEPTH_M,
                                        VERIFY_MAX_HAND_SHIFT_M, VERIFY_MAX_LOOKS,
                                        VERIFY_MIN_RISE_M,
                                        VERIFY_RISE_TOL_FRACTION, place_result, place_verdict,
@@ -195,7 +195,7 @@ class _VerifyNode:
 
 # the hand after the release's climb, farther from the body than the target (as an
 # arm reaching to a tower stands), so the looks over the target are inward of it
-CLIMBED = Pose(position=Point(x=0.42, y=-0.26, z=0.05 + RETREAT_HEIGHT_M), orientation=DOWN)
+CLIMBED = Pose(position=Point(x=0.42, y=-0.26, z=0.05 + RETREAT_MIN_CLIMB_M), orientation=DOWN)
 
 
 def _cube_top(centre_top):

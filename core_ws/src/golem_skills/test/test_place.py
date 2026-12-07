@@ -19,7 +19,7 @@ from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
-                                       RETREAT_HEIGHT_M, RETREAT_MARGINAL_STEP_M,
+                                       RETREAT_MIN_CLIMB_M, RETREAT_MARGINAL_STEP_M,
                                        RETREAT_UNKNOWN_CLIMB_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
@@ -642,18 +642,18 @@ def test_a_gripper_that_never_reads_open_keeps_the_hand_still():
     assert node.moves == []
 
 
-@pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.093), (60.0, 0.090), (0.0, 0.070)])
+@pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.093), (60.0, 0.090), (0.0, 0.080)])
 def test_the_climb_lifts_the_open_pads_clear_of_the_object_top(pitch_deg, climb):
     """retreat_climb: height less hang, plus the pads' drop along the approach, plus clearance."""
     from golem_skills.skills.place import OPEN_TIP_BEYOND_PINCH_M, RETREAT_TIP_CLEARANCE_M
     from golem_skills.skills.place import retreat_climb
     approach_z = -np.sin(np.radians(pitch_deg))
     got = retreat_climb(0.05, 0.03, approach_z)
-    assert got == pytest.approx(0.05 - 0.03 + OPEN_TIP_BEYOND_PINCH_M * np.sin(np.radians(
-        pitch_deg)) + RETREAT_TIP_CLEARANCE_M)
+    assert got == pytest.approx(max(RETREAT_MIN_CLIMB_M, 0.05 - 0.03 + OPEN_TIP_BEYOND_PINCH_M
+                                    * np.sin(np.radians(pitch_deg)) + RETREAT_TIP_CLEARANCE_M))
     assert got == pytest.approx(climb, abs=0.001)
     assert retreat_climb(None, 0.03, -1.0) == RETREAT_UNKNOWN_CLIMB_M
-    assert retreat_climb(0.05, 0.10, -1.0) == RETREAT_HEIGHT_M
+    assert retreat_climb(0.05, 0.10, -1.0) == RETREAT_MIN_CLIMB_M
 
 
 def test_the_climb_is_the_retreat_s_first_move_and_is_vertical():

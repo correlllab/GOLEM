@@ -695,7 +695,7 @@ and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open (up to 2 s; else it does not move), climbs straight
-up, orientation kept, until the open pads' lowest point is 5 cm above the released object's top (about 9 cm for
+up, orientation kept, until the open pads' lowest point is 5 cm above the released object's top (at least 8 cm; about 9 cm for
 the 5 cm blocks; 10 cm when the object's height or bottom is unknown), and only then turns or moves sideways
 (no verification look goes lower than that), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
 arms to `prep`; a retreat that fails is named in the

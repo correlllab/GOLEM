@@ -4,6 +4,7 @@ Test the place skill's decisions: which release poses it tries, and which hand r
 No ROS graph is needed; importing the skill needs the workspace's messages.
 """
 
+import re
 from types import SimpleNamespace
 
 from geometry_msgs.msg import Point, Pose, Quaternion
@@ -19,6 +20,7 @@ from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_HEIGHT_M, RETREAT_MARGINAL_STEP_M,
+                                       RETREAT_UNKNOWN_CLIMB_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
                                        box_at_edge, holding_arm, reach_hint,
@@ -286,6 +288,7 @@ class _RetreatNode(_ArmNode):
             pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'})
         self.world_frame = 'camera_init'
         self.width, self.posture, self.marginal = width, posture, marginal
+        self.t = 0.0
 
     def leg_balance(self):
         """Return the scripted stance: 0.10 rad (marginal) or 0.23 rad."""
@@ -296,8 +299,15 @@ class _RetreatNode(_ArmNode):
         return PlaceSkill._log_balance(self, when)
 
     def gripper_aperture_since(self, arm, since, wait_sec):
-        """Return the scripted aperture."""
+        """Return the next scripted aperture (a list is read in turn), advancing robot time."""
+        self.t += 0.1
+        if isinstance(self.width, list):
+            return self.width.pop(0) if len(self.width) > 1 else self.width[0]
         return self.width
+
+    def robot_now(self):
+        """Return the scripted robot time, s."""
+        return self.t
 
     def _frame_pose_in_pelvis(self, frame):
         """Return the hand at the release, out over a tower."""
@@ -328,12 +338,12 @@ def _retreat(node, opened_at=1.0):
 
 
 def test_the_retreat_climbs_straight_up_then_goes_to_prep():
-    """An open gripper: a RETREAT_HEIGHT_M climb, the hand straight to prep, then the posture."""
+    """An open gripper: a climb (RETREAT_UNKNOWN_CLIMB_M unsized), to prep, the posture."""
     node = _RetreatNode()
     assert _retreat(node) is None
     climb, to_prep, prep = node.moves
     assert climb[0] == 'line'
-    assert climb[1] == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+    assert climb[1] == pytest.approx(RELEASE_Z + RETREAT_UNKNOWN_CLIMB_M)
     assert to_prep[:2] == ('line', PREP_POSE[2])
     assert node.steps[1] == LINEAR_APPROACH_SEG_M
     assert prep == ('posture', 'prep')
@@ -395,9 +405,9 @@ def test_the_climbs_world_target_is_up_in_an_upside_down_world():
     node = _RetreatNode(upside_down=True)
     assert _retreat(node) is None
     target_w = node.lines_w[0]
-    assert target_w.position.z == pytest.approx(-(RELEASE_Z + RETREAT_HEIGHT_M))
+    assert target_w.position.z == pytest.approx(-(RELEASE_Z + RETREAT_UNKNOWN_CLIMB_M))
     back = node._transform_pose(target_w, 'camera_init', 'pelvis')
-    assert back.position.z == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+    assert back.position.z == pytest.approx(RELEASE_Z + RETREAT_UNKNOWN_CLIMB_M)
 
 
 def test_the_pre_release_pose_is_above_in_an_upside_down_world():
@@ -522,18 +532,26 @@ class _UnreachableNode:
         return SimpleNamespace(info=lambda text: None, warn=lambda text: None)
 
 
-def test_an_unreachable_place_keeps_the_object_and_gives_the_step():
-    """No pose reachable: the message says the hand still holds it and the step to take."""
-    node = _UnreachableNode([0.05, 0.023, 0.04])
+def test_an_unreachable_place_keeps_the_object_and_gives_the_step_that_helps():
+    """No pose reachable here: the hand keeps the object and the message names the step found."""
+    from golem_skills.reach_model import ReachResult
+    node = _UnreachableNode([])
+
+    def near_only(frame, waypoints, obstacles, margin_at):
+        """Pass a release less than 0.42 m ahead, else refuse it 30 mm short."""
+        if waypoints[-1][0].position.x < 0.42:
+            return ReachResult(margin=0.2, joint='right_elbow_joint')
+        return ReachResult(why='the IK stops 30 mm short of the release pose',
+                           residual=(0.03, 0.0))
+    node.reach_assess = near_only
     run = SimpleNamespace(remaining=lambda: 600.0)
     gh = SimpleNamespace(is_cancel_requested=False)
-    top = np.array([0.45, -0.20, -0.07])
     frame, label, err = PlaceSkill._carry_to_release(
-        node, run, gh, 'right', 'blue block', top, None, 0.10, None)
+        node, run, gh, 'right', 'blue block', np.array([0.45, -0.20, -0.07]), None, 0.10, None)
     assert frame is None and 'still holds the object' in err
-    # the closest shortfall, 23 mm, rounded up plus 1 cm, toward the target from the pelvis
-    d = top[:2] / np.linalg.norm(top[:2]) * 0.04
-    assert f'step about 4 cm toward it (step dx={d[0]:+.2f} dy={d[1]:+.2f})' in err
+    # the shortest step that brings a release under 0.42 m: forward, or right then forward
+    assert re.search(r'; step dx=\+0\.\d\d dy=[+-]0\.\d\d$', err)
+    assert 'dx=+0.00' not in err and 'dx=-' not in err
 
 
 def test_the_carry_can_turn_the_hand_before_or_after_crossing():
@@ -576,7 +594,7 @@ class _AtLimitNode(_UnreachableNode):
 
 
 def test_a_release_reached_only_at_a_joint_limit_is_refused_before_the_carry():
-    """Every candidate at 0 rad of margin: no carry, the object stays held, a step is asked."""
+    """Every candidate at 0 rad of margin: no carry, the object stays held, no step offered."""
     node = _AtLimitNode([])
     run = SimpleNamespace(remaining=lambda: 600.0)
     gh = SimpleNamespace(is_cancel_requested=False)
@@ -585,4 +603,58 @@ def test_a_release_reached_only_at_a_joint_limit_is_refused_before_the_carry():
     frame, label, err = PlaceSkill._carry_to_release(
         node, run, gh, 'right', 'yellow block', top, None, 0.10, None)
     assert frame is None and 'still holds the object' in err
-    assert 'at a joint limit' in err and 'step about 6 cm toward it' in err
+    assert 'at a joint limit' in err and 'no step toward it is known' in err
+    assert 'step about' not in err
+
+
+def test_a_shortfall_on_the_transit_gives_no_step_toward_the_target():
+    """Short only on the carry's way there: a step toward the target is not offered."""
+    from golem_skills.reach_model import ReachResult
+    node = _UnreachableNode([])
+    node.reach_assess = lambda *a: ReachResult(
+        why='the IK stops 26 mm / 1 deg short of the transit 3/8', residual=(0.026, 0.02))
+    run = SimpleNamespace(remaining=lambda: 600.0)
+    gh = SimpleNamespace(is_cancel_requested=False)
+    frame, label, err = PlaceSkill._carry_to_release(
+        node, run, gh, 'left', 'orange block', np.array([0.41, 0.03, -0.07]), None, 0.10, None)
+    assert frame is None and 'no step toward it is known' in err and 'step about' not in err
+
+
+def test_the_retreat_waits_for_the_gripper_to_read_open_before_it_moves():
+    """A state still on the object first, then open: the climb starts only after the open one."""
+    node = _RetreatNode(width=[49.4, 49.6, 106.0])
+    assert _retreat(node) is None
+    assert node.width == [106.0] and node.moves[0][0] == 'line'
+
+
+def test_a_gripper_that_never_reads_open_keeps_the_hand_still():
+    """Still at the object's width when the wait ends: nothing moves."""
+    node = _RetreatNode(width=[49.4])
+    assert 'did not read open' in _retreat(node)
+    assert node.moves == []
+
+
+@pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.073), (60.0, 0.070), (0.0, 0.050)])
+def test_the_climb_lifts_the_open_pads_clear_of_the_object_top(pitch_deg, climb):
+    """retreat_climb: height less hang, plus the pads' drop along the approach, plus clearance."""
+    from golem_skills.skills.place import OPEN_TIP_BEYOND_PINCH_M, RETREAT_TIP_CLEARANCE_M
+    from golem_skills.skills.place import retreat_climb
+    approach_z = -np.sin(np.radians(pitch_deg))
+    got = retreat_climb(0.05, 0.03, approach_z)
+    assert got == pytest.approx(0.05 - 0.03 + OPEN_TIP_BEYOND_PINCH_M * np.sin(np.radians(
+        pitch_deg)) + RETREAT_TIP_CLEARANCE_M)
+    assert got == pytest.approx(climb, abs=0.001)
+    assert retreat_climb(None, 0.03, -1.0) == RETREAT_UNKNOWN_CLIMB_M
+    assert retreat_climb(0.05, 0.10, -1.0) == RETREAT_HEIGHT_M
+
+
+def test_the_climb_is_the_retreat_s_first_move_and_is_vertical():
+    """SAFETY: the sized climb goes straight up first; the look and prep come after it."""
+    node = _RetreatNode()
+    assert PlaceSkill._retreat(node, SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False), 'right',
+                               'right_graspgenx_frame', 1.0,
+                               after_climb=lambda m: node.moves.append(('look', m)),
+                               climb=0.07) is None
+    assert node.moves[0][:2] == ('line', pytest.approx(RELEASE_Z + 0.07))
+    assert [m[0] for m in node.moves] == ['line', 'look', 'line', 'posture']

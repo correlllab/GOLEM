@@ -666,8 +666,16 @@ optional `arm`; the result's `position` in the pelvis frame, `anchored` in the
 memory's frame and the `camera`) runs that order without moving toward the object:
 from a step back, where the head sees a table's whole top, or at the table with
 both hands free, it fills the memory before a grasp or place. A grasp that sees its
-object but reaches no candidate ends saying where it is and which way it is out of
-reach, and the memory keeps it. The post-grasp lift goes along the pelvis's up stated in
+object but reaches no candidate ends saying where it is and what to do, and the memory
+keeps it: refused before moving, the base step after which an approach passes on the
+reach model however the step lands (`step_search.search_step`: 6 and 12 cm forward or
+back, 8 cm sideways, the forward diagonals, each also 5 cm shorter and longer and 3 cm to
+either side; the widest-passing first), as `step dx=+0.06 dy=+0.00`, or that no step
+helps and why (a step that passes only if it lands exactly is named, without a phrase) (a
+joint, or the scene beside the object: try the other arm); stopped short while
+executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
+goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs
+straight up before returning. The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
@@ -685,7 +693,7 @@ its centre over the face's centre, in the orientation of the grasp, then turned 
 45 deg about the vertical (the object level in each), and nothing else, tried most
 arm joint-limit margin along the carry first; one the IK reaches only within 0.005 rad
 of a joint limit counts as unreachable, and none of
-them reachable fails the place, the object still held, saying which way to step.
+them reachable fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from 6 and 12 cm forward or back, 8 cm sideways and the forward diagonals; `step dx=.. dy=..`), or saying no step is known to help.
 Only without that bottom (or without this hand's grasp) do the grasp's orientation,
 top-down and the hand's current one put the finger contact point 10 cm above the
 face, and the object drops. With
@@ -694,8 +702,10 @@ Every pre-release and release pose is solved on `golem_upper_ik`'s IK model firs
 and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
-After the release the hand waits for the gripper to read open, climbs 4 cm straight
-up, looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
+After the release the hand waits for the gripper to read open (up to 2 s; else it does not move), climbs straight
+up, orientation kept, until the open pads' lowest point is 3 cm above the released object's top (about 7 cm for
+the 5 cm blocks; 10 cm when the object's height or bottom is unknown), and only then turns or moves sideways
+(no verification look goes lower than that), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
 arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
@@ -705,7 +715,7 @@ most, each in short unplanned goals: planned, such a short move was routed throu
 wide swing that tipped the robot over; a move that stops short ends the looks): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 within half the object's height of one object height above the target's top; the look's horizontal offset is
-reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A verified
+reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A sighting more than 7 cm from the target the release was aimed at and higher than the object would stand on it is the look's error: not judged, not remembered, "placed, not verified". A verified
 object is remembered where the hand released it, at the height the look saw; an
 object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
 verified" and the memory keeps the release point. With no `arm`, the hand is the one
@@ -772,7 +782,9 @@ the rest of the skill goal, except a planning failure (a `FAILED` message that
 starts `planning failed:`: `golem_upper_ik` plans before it moves, so the arms
 have not moved), which fails only that move. A posture whose plan fails is tried again: the hands climb
 5 cm straight up and the plan is asked once more, then the hands take an unplanned
-route over the top (up, across 5 cm above the higher end, down onto the posture). Arm moves need a live
+route over the top (up, across 5 cm above the higher end, down onto the posture). A plan refused for an obstacle at the posture itself (`goal brings ... of an
+obstacle`, e.g. a tower under the staging posture) goes to that route at once, and the
+posture keeps going there for the rest of the grasp goal (`blocked_postures`). Arm moves need a live
 `/safety/heartbeat`:
 `golem_skills` refuses to send one before the first true beat, after a false
 beat (until the node restarts) and when the last beat is older than

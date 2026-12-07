@@ -228,6 +228,17 @@ def is_planning_failure(outcome, message):
     return outcome == FAILED and str(message).startswith(PLANNING_FAILED_PREFIX)
 
 
+def goal_blocked(message):
+    """
+    Return whether a planning failure names an obstacle at the goal pose itself.
+
+    golem_ompl's arm_planner_server says 'goal brings <link> within <d> m of an obstacle'
+    when the goal is too near an observed obstacle, which no start pose changes.
+    """
+    m = str(message)
+    return 'goal brings' in m and 'obstacle' in m
+
+
 # s of robot time a posture move may take, planning, the path and the hold
 # included (the controllers' default is 5 s)
 POSTURE_TIMEOUT_SEC = 60.0
@@ -574,8 +585,14 @@ class SkillsBase(Node):
         self._last_beat = None
         self._safety_latched = False
         self._arm_halt_reason = None
-        # whether the last arm goal ended in a planning failure (goto_posture's fallback)
+        # whether the last arm goal ended in a planning failure (goto_posture's fallback),
+        # and whether that failure was an obstacle at the goal itself
         self._last_planning_failed = False
+        self._last_goal_blocked = False
+        # posture names a plan was refused for an obstacle at the posture itself, during
+        # the current skill goal (goto_posture takes the raised route for them at once);
+        # a skill clears it when its goal starts
+        self.blocked_postures = set()
         # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
         self._leg_limits = load_leg_limits(self.robot.name)
         # the least leg margin over the last seconds (the guard's trend term), and the
@@ -1636,6 +1653,8 @@ class SkillsBase(Node):
         self._last_planning_failed = (
             response is not None and response.status == GoalStatus.STATUS_ABORTED
             and is_planning_failure(response.result.outcome, response.result.message))
+        self._last_goal_blocked = (self._last_planning_failed
+                                   and goal_blocked(response.result.message))
         stable_stopped = stable_event is not None and stable_event.is_set()
         succeeded = (response is not None
                      and response.status == GoalStatus.STATUS_SUCCEEDED
@@ -1713,9 +1732,20 @@ class SkillsBase(Node):
         if self.balance_halt_reason() is not None:
             return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
         deadline = self.robot_now() + float(timeout_sec)
-        ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
-        if not ok and plan and self._last_planning_failed:
-            ok = self._posture_fallback(name, targets, deadline, outer_gh)
+        blocked_set = getattr(self, 'blocked_postures', set())
+        if plan and name in blocked_set:
+            self.get_logger().info(
+                f'posture {name!r}: blocked at the goal earlier in this goal; the raised '
+                'straight route at once')
+            ok = self._posture_fallback(name, targets, deadline, outer_gh, replan=False)
+        else:
+            ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
+            if not ok and plan and self._last_planning_failed:
+                blocked = getattr(self, '_last_goal_blocked', False)
+                if blocked:
+                    self.blocked_postures = blocked_set | {name}
+                ok = self._posture_fallback(name, targets, deadline, outer_gh,
+                                            replan=not blocked)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 
@@ -1763,9 +1793,13 @@ class SkillsBase(Node):
                                      stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                                      lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL)
 
-    def _posture_fallback(self, name, targets, deadline, outer_gh):
+    def _posture_fallback(self, name, targets, deadline, outer_gh, replan=True):
         """
         Reach `targets` after a planning failure: climb, re-plan once, then a raised route.
+
+        Without `replan` (the plan was refused for an obstacle at the posture itself,
+        which a climb does not change: Blocks sim, a tower under the staging posture,
+        about 12 s a refused plan) the raised route is taken at once.
 
         Only the hands not yet within POSTURE_LIN_TOL / POSTURE_ANG_TOL of their
         posture climb and take the route; the others hold their posture. A route
@@ -1784,6 +1818,8 @@ class SkillsBase(Node):
             starts[arm], targets[arm], POSTURE_LIN_TOL, POSTURE_ANG_TOL)]
         if not away:
             return True
+        if not replan:
+            return self._raised_route(name, targets, away, deadline, outer_gh)
         self.get_logger().warn(
             f'posture {name!r}: no plan from here; climbing {", ".join(away)} '
             f'{POSTURE_RETRY_CLIMB_M * 100:.0f}cm and planning once more')
@@ -1806,6 +1842,15 @@ class SkillsBase(Node):
             return False
         self.get_logger().warn(
             f'posture {name!r}: still no plan; taking the raised straight route')
+        return self._raised_route(name, targets, away, deadline, outer_gh)
+
+    def _raised_route(self, name, targets, away, deadline, outer_gh):
+        """
+        Take the hands in `away` to `targets` by raised_route, unplanned; return reached.
+
+        A route waypoint the hand stops short of (outside reach, not halted) is passed
+        over: only the last leg decides. Stops at a halt, a cancel or the deadline.
+        """
         starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm]) for arm in away}
         if any(p is None for p in starts.values()):
             return False

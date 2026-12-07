@@ -212,6 +212,10 @@ STEP_PARAMS = {
               'command that followed the robot ran 2 m sideways with an ankle roll 0.007 rad '
               'from its limit; the walk restores about 0.21 rad'),
     'step_recover_speed': (0.15, 'm/s backward of the recovery walk, as measured'),
+    'step_trend_rest_sec': (
+        1.5, 's of robot time on zero commands before the closing-rate rule judges the legs '
+             '(the settle after a side-step took 2-3 s to come to rest in the sim; unmeasured '
+             'for the ankle sway itself)'),
     'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
                               'leaves this multiple of the tolerance'),
     'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
@@ -320,6 +324,7 @@ class StepConfig:
     recover_abort: float
     recover_below: float
     recover_speed: float
+    trend_rest_sec: float
     drift_ratio: float
     max_corrections: int
     zero_sec: float
@@ -885,6 +890,10 @@ class StepSkill:
     def _step_publish(self, cmd):
         """Publish `cmd` (vx, vy, wz) on /cmd_vel, remembering it as the skill's own."""
         cmd = tuple(float(v) for v in cmd)
+        if cmd != (0.0, 0.0, 0.0):
+            self._step_zero_since = None
+        elif getattr(self, '_step_zero_since', None) is None:
+            self._step_zero_since = self.robot_now()
         with self._step_own_lock:
             self._step_own.append(self._step_key(*cmd))
         self._step_send(cmd)
@@ -1166,7 +1175,16 @@ class StepSkill:
             why = (f'{worst[0]} {worst[1]:.3f} rad from its limit during the recovery walk, '
                    f'under {cfg.recover_abort:.2f} rad')
         else:
-            why = lean_warning(worst, rate)
+            # SAFETY: while the base walks, and until it has stood on zero commands for
+            # step_trend_rest_sec, only the absolute lines guard the legs (under the warn
+            # margin, LEG_WARN_MARGIN_RAD): a sideways gait swings an ankle roll about 0.1
+            # rad/s by itself, and the closing-rate rule, meant for a robot standing while its
+            # arms move, stopped 7-9 side-steps a batch on that swing after arm work. Once at
+            # rest the full rule (lean_warning with its trend term) applies again, and the
+            # steady-legs test before REACHED is judged at rest as before.
+            since = getattr(self, '_step_zero_since', None)
+            resting = since is not None and self.robot_now() - since >= cfg.trend_rest_sec
+            why = lean_warning(worst, rate if resting else None)
             if why is None:
                 return
         self.get_logger().error(f'step: {why}')
@@ -1447,6 +1465,8 @@ class StepSkill:
         self._step_anchor = None
         cfg = self._step_config()
         self._step_recovery = False
+        # robot time since the skill commanded zero; standing before the goal counts as rest
+        self._step_zero_since = -math.inf
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
             return self._step_finish(run, R.REFUSED, f'non-finite move ({dx}, {dy}, {dyaw})')
         lin, ang = math.hypot(dx, dy), abs(dyaw)

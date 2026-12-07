@@ -254,8 +254,8 @@ def sample_at_or_before(samples, t):
 SUPPORT_TOL = 0.01  # m: a block centre this close to a resting height is supported
 
 
-def supported(z, rest_z, levels=6):
-    """Return whether a block centre at height z (m) rests on the table or on a stack of blocks."""
+def supported(z, rest_z, levels=3):
+    """Return whether a block centre at height z (m) rests on the table or on up to levels - 1 blocks (a tower is 3)."""
     return rest_z is not None and any(abs(z - (rest_z + k * BLOCK_SIDE)) <= SUPPORT_TOL for k in range(levels))
 
 

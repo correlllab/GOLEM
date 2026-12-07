@@ -382,7 +382,7 @@ class TestSupported(unittest.TestCase):
         self.assertTrue(H.supported(0.875, rest))
         self.assertTrue(H.supported(0.9755, rest))  # on two blocks
         self.assertFalse(H.supported(1.081, rest))  # back_row b0: still in the hand
-        self.assertFalse(H.supported(0.9, rest, ))
+        self.assertFalse(H.supported(0.9, rest))
 
 
 class TestRecords(unittest.TestCase):

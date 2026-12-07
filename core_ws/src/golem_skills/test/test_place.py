@@ -503,6 +503,14 @@ class _UnreachableNode:
         """Return the hand at prep."""
         return Pose(position=Point(x=0.25, y=-0.28, z=0.18), orientation=Quaternion(w=1.0))
 
+    def latest_joint_state(self):
+        """Return no joint state."""
+        return None
+
+    def _log_carry_start(self, *args):
+        """Log the carry's start as the skill does."""
+        return PlaceSkill._log_carry_start(self, *args)
+
     def _pinch_frame_offset(self, arm):
         """Return the pinch point 0.147 m along the GraspGenX +Z."""
         T = np.eye(4)
@@ -634,7 +642,7 @@ def test_a_gripper_that_never_reads_open_keeps_the_hand_still():
     assert node.moves == []
 
 
-@pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.073), (60.0, 0.070), (0.0, 0.050)])
+@pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.093), (60.0, 0.090), (0.0, 0.070)])
 def test_the_climb_lifts_the_open_pads_clear_of_the_object_top(pitch_deg, climb):
     """retreat_climb: height less hang, plus the pads' drop along the approach, plus clearance."""
     from golem_skills.skills.place import OPEN_TIP_BEYOND_PINCH_M, RETREAT_TIP_CLEARANCE_M

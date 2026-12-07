@@ -4,26 +4,35 @@ Stop an arm move when a leg joint nears its estop limit: the robot is losing its
 The arm moves of the skills shift the robot's centre of mass, and the leg policy
 answers by leaning: in the RoboCasa Blocks sim (H1-2, ALMI standing at the table)
 a settled reach moves the pelvis up to 8 cm and 8 deg and the ankle rolls up to
-0.083 rad, 0.18 rad inside their 0.262 rad limit. When the policy stumbles (a fast
-direct move out of a stretched arm) an ankle roll reached 0.242 rad, and in a stacking
-run one reached 0.262 rad, where golem_safety latches its estop and the robot falls.
-The guard cancels the arm goal in flight once any leg joint is within
-LEG_MARGIN_RAD of its limit, so the skill aborts before the estop does.
+0.083 rad, 0.18 rad inside their 0.262 rad limit. In stumbles and two falls an ankle
+roll ran to 0.262 rad, where golem_safety latches its estop and the robot falls. The
+guard stops the arm move in flight inside LEG_WARN_MARGIN_RAD of a limit, or inside
+LEG_TREND_MARGIN_RAD while the margin shrinks fast (lean_warning).
 
 The limits are golem_safety's robot profile (robots/<robot>.yaml): the joints of
 slots 0-11 are the legs on both robots.
 """
 
+import collections
 import os
 
 import yaml
 
-# rad: the margin to a leg joint's position limit inside which an arm move stops.
-# Settled reaches and every arm speed tried keep the ankle rolls 0.178 rad or more
-# inside their limit, a stumble came within 0.020 rad (RoboCasa Blocks sim, H1-2);
-# 0.10 rad trips 0.08 rad past the deepest settled lean and 0.08 rad before the
-# deepest stumble seen. Unmeasured on the real H1-2.
-LEG_MARGIN_RAD = 0.10
+# rad: the margin to a leg joint's position limit inside which an arm move stops. In
+# two falls (RoboCasa Blocks sim) a move stopped at 0.10 rad and the ankle roll still
+# ran on to its limit, 0.7 s and 1.3 s later, with the arm held where it stopped:
+# 0.10 rad is past the point where stopping alone helps. Clean reaches keep 0.155
+# rad or more (the 16 over-stretched out-and-backs after the direct-move split, 0.178-
+# 0.155; an 11.5 min trace of looks and reaches on the 0.85 m table, 0.205 or more).
+# Unmeasured on the real H1-2.
+LEG_WARN_MARGIN_RAD = 0.13
+# rad, rad/s, s: inside LEG_TREND_MARGIN_RAD an arm move also stops when the least
+# margin has shrunk faster than LEG_TREND_RATE_RAD_S over the last LEG_TREND_WINDOW_SEC.
+# In the falls the margin went from 0.10 to 0 at 0.08-0.14 rad/s; the clean 11.5 min
+# trace never shrank faster than 0.021 rad/s over 0.5 s. Unmeasured on the real H1-2.
+LEG_TREND_MARGIN_RAD = 0.16
+LEG_TREND_RATE_RAD_S = 0.05
+LEG_TREND_WINDOW_SEC = 0.5
 # the profile slots of the 12 leg joints
 LEG_SLOTS = range(12)
 # s of robot time: a leg reading older than this is not judged (its publisher is
@@ -50,24 +59,65 @@ def load_leg_limits(robot):
             for j in profile['joints'] if j['slot'] in LEG_SLOTS}
 
 
-def leg_limit_reason(positions, limits, margin=LEG_MARGIN_RAD):
-    """
-    Return why the legs are too close to a limit, or None.
-
-    `positions`: {joint name: q [rad]}; joints without a limit are ignored.
-    Names the joint with the least margin among those within `margin`.
-    """
+def worst_margin(positions, limits):
+    """Return (joint, margin [rad], q, lower, upper) of the leg nearest its limit, or None."""
     worst = None
     for name, q in positions.items():
         if name not in limits:
             continue
         lo, hi = limits[name]
         left = min(q - lo, hi - q)
-        if left < margin and (worst is None or left < worst[1]):
+        if worst is None or left < worst[1]:
             worst = (name, left, q, lo, hi)
+    return worst
+
+
+class LeanTrend:
+    """Keep the least leg margin over the last few seconds of robot time; not thread-safe."""
+
+    def __init__(self, keep_sec=2.0):
+        """Keep samples for `keep_sec` s."""
+        self.keep_sec = keep_sec
+        self.samples = collections.deque()
+
+    def add(self, t, margin):
+        """Record the least margin [rad] at robot time `t` [s]."""
+        if self.samples and t < self.samples[-1][0]:
+            self.samples.clear()
+        self.samples.append((t, margin))
+        while self.samples and t - self.samples[0][0] > self.keep_sec:
+            self.samples.popleft()
+
+    def shrink_rate(self, window=LEG_TREND_WINDOW_SEC):
+        """Return how fast the margin shrank over the last `window` s [rad/s], or None."""
+        if not self.samples:
+            return None
+        t, m = self.samples[-1]
+        old = [s for s in self.samples if t - s[0] >= window]
+        if not old:
+            return None
+        t0, m0 = old[-1]
+        return (m0 - m) / (t - t0)
+
+
+def lean_warning(worst, rate, warn=LEG_WARN_MARGIN_RAD, trend_margin=LEG_TREND_MARGIN_RAD,
+                 trend_rate=LEG_TREND_RATE_RAD_S):
+    """
+    Return why an arm move must stop early for the lean, or None.
+
+    `worst`: worst_margin()'s tuple or None; `rate`: LeanTrend.shrink_rate() or None.
+    Stops inside `warn`, or inside `trend_margin` while the margin shrinks faster than
+    `trend_rate`.
+    """
     if worst is None:
         return None
     name, left, q, lo, hi = worst
-    return (f'off balance: {name} at {q:.3f} rad, {left:.3f} rad from its limit '
-            f'[{lo:.3f}, {hi:.3f}] (stop margin {margin:.2f} rad); the reach leans '
-            'the robot too far: step closer to the target or sideways toward it')
+    if left < warn:
+        why = f'{left:.3f} rad from its limit (warn margin {warn:.2f} rad)'
+    elif left < trend_margin and rate is not None and rate > trend_rate:
+        why = (f'{left:.3f} rad from its limit and closing at {rate:.3f} rad/s '
+               f'(more than {trend_rate:.2f} inside {trend_margin:.2f} rad)')
+    else:
+        return None
+    return (f'off balance: {name} at {q:.3f} rad, {why}; the reach leans the robot too '
+            'far: step closer to the target or sideways toward it')

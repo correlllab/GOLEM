@@ -73,7 +73,8 @@ from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
 from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
-from .balance_guard import LEG_STATE_MAX_AGE_SEC, leg_limit_reason, load_leg_limits
+from .balance_guard import (LEG_STATE_MAX_AGE_SEC, LeanTrend, lean_warning, load_leg_limits,
+                            worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -565,6 +566,8 @@ class SkillsBase(Node):
         self._last_planning_failed = False
         # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
         self._leg_limits = load_leg_limits(self.robot.name)
+        # the least leg margin over the last seconds (the guard's trend term)
+        self._lean_trend = LeanTrend()
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
@@ -1301,9 +1304,11 @@ class SkillsBase(Node):
 
         SAFETY: a move in flight is canceled while this returns a reason
         (_arm_move_halt_reason), so a reach that leans the robot toward a leg
-        joint's estop limit stops before golem_safety latches. It does not
-        latch: the skill's own moves back toward its posture still run.
-        Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
+        joint's estop limit stops before golem_safety latches: inside
+        LEG_WARN_MARGIN_RAD, or inside LEG_TREND_MARGIN_RAD while the margin shrinks
+        fast (balance_guard.lean_warning). It does not latch: the skill's own moves
+        back toward its posture still run. Only leg readings newer than
+        LEG_STATE_MAX_AGE_SEC are judged.
         """
         if not self._leg_limits:
             return None
@@ -1312,7 +1317,11 @@ class SkillsBase(Node):
             positions = {name: v[0] for name, v in self._joints.items()
                          if name in self._leg_limits
                          and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
-        return leg_limit_reason(positions, self._leg_limits)
+        worst = worst_margin(positions, self._leg_limits)
+        if worst is None:
+            return None
+        self._lean_trend.add(now, worst[1])
+        return lean_warning(worst, self._lean_trend.shrink_rate())
 
     def _arm_move_halt_reason(self):
         """Return why the arm move in flight must stop: an arm halt, or the balance guard."""

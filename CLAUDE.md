@@ -745,10 +745,11 @@ beat (until the node restarts) and when the last beat is older than
 so the skill fails with the halt reason. Grippers, navigation and
 `frontier_explore` do not depend on it.
 SAFETY: a balance guard (`balance_guard.py`) also cancels the arm goal in flight
-once a leg joint on `/joint_states` comes within 0.10 rad of its limit in
-`golem_safety`'s robot profile (the arm's reach leaning the standing robot toward
-an estop; settled reaches in the Blocks sim stay 0.18 rad inside), without
-latching, so the skill's moves back toward its posture still run.
+once a leg joint on `/joint_states` comes within 0.13 rad of its limit in
+`golem_safety`'s robot profile, or within 0.16 rad while that margin shrinks faster
+than 0.05 rad/s (the arm's reach leaning the standing robot toward an estop; clean
+reaches in the Blocks sim stay 0.155 rad inside), without latching, so the skill's
+moves back toward its posture still run.
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —

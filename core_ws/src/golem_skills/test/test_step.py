@@ -815,3 +815,19 @@ def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals
     node._step_settle = lambda run, cfg: next(residuals)
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.REACHED, result.message
+
+
+def test_a_stance_steady_only_now_and_then_is_still_marginal():
+    """Legs that read 0.17 and 0.15 rad in turn are marginal: a 0.12 m step back recovers."""
+    node = StubNode()
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    calls = [0]
+
+    def legs():
+        """Alternate a steady and a marginal reading until the base walked back."""
+        calls[0] += 1
+        m = 0.21 if node.pose[0] <= -0.10 else (0.17 if calls[0] % 2 else 0.15)
+        return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), 0.0
+    node._step_legs = legs
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REACHED and 'recovered' in result.message, result.message

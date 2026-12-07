@@ -84,6 +84,8 @@ STEP_RATE_HZ = 20.0
 OWN_CMD_MEMORY = 40
 # zero Twists published on every exit, so one lost message cannot leave motion
 EXIT_ZEROS = 3
+# s of robot time the legs are watched before a straight step back is judged a recovery
+MARGINAL_LOOK_SEC = 1.0
 # s of robot time the safety back-off may last, and m past the stop distance it ends at
 BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
@@ -1055,7 +1057,7 @@ class StepSkill:
         self._step_rest(run, cfg)
 
     def _step_rest(self, run, cfg):
-        """Publish zeros until odometry shows the base still for step_still_sec."""
+        """Publish zeros until odometry shows the base still for step_still_sec, or a while."""
         start = self.robot_now()
         samples = []
         while True:
@@ -1068,7 +1070,11 @@ class StepSkill:
             if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
                 return
             if now - start > STILL_MAX_WAIT_SEC:
-                raise _StepEnd(R.STALLED, 'the base did not come to rest between pulses')
+                # a marginal or swaying stance never meets the still test: the pulses go on
+                # from the averaged pose rather than end the goal
+                self.get_logger().warn('step: the base did not come to rest between pulses '
+                                       f'within {STILL_MAX_WAIT_SEC:.0f} s; going on')
+                return
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
     def _step_creep(self, run, cfg, approach):
@@ -1141,6 +1147,24 @@ class StepSkill:
         steady = self._step_hold_steady(run, cfg)
         raise _StepEnd(R.UNSTEADY, 'legs unsteady: ' + why.split(';')[0] + '; zero velocity, '
                        + ('legs steady again' if steady else 'legs still unsteady'))
+
+    def _step_marginal(self, run, cfg):
+        """
+        Return whether the stance is marginal: the legs not steady over MARGINAL_LOOK_SEC.
+
+        The margin sways with the stance, so one reading can look steady on a marginal one
+        (in the sim 0.155 rad as a 3 s minimum read steady at the goal's start). False with
+        the balance guard off.
+        """
+        if not getattr(self, '_leg_limits', None):
+            return False
+        end = self.robot_now() + MARGINAL_LOOK_SEC
+        steady = True
+        while self.robot_now() < end:
+            self._step_check(run, cfg, nav=True)
+            steady = steady and legs_steady(*self._step_legs())
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+        return not steady
 
     def _step_recover(self, run, cfg, dx):
         """
@@ -1468,8 +1492,7 @@ class StepSkill:
                                              f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
-            if recovery_goal(dx, dy, dyaw, cfg) and not legs_steady(*self._step_legs()) \
-                    and getattr(self, '_leg_limits', None):
+            if recovery_goal(dx, dy, dyaw, cfg) and self._step_marginal(run, cfg):
                 return self._step_recover(run, cfg, dx)
             pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
             lin = math.hypot(dx, dy)

@@ -278,3 +278,41 @@ def self_check_verdict(fractions, own_min=0.5, other_max=0.3, need=2):
     occluded = sorted(set(fractions) - set(matched) - set(misplaced))
     passed = not misplaced and len(matched) >= min(need, len(fractions))
     return passed, matched, occluded, misplaced
+
+
+# The table top's colour, blocks_env.TABLE_RGBA: its hue (about 32 deg, the orange cube's) at
+# saturation about 0.45 under the sim's light.
+TABLE_RGB = (0.72, 0.56, 0.38)
+
+
+def rgb_to_hsv(rgb):
+    """Return (hue deg 0-360, saturation 0-1, value 0-1) arrays of an (..., 3) RGB array in 0-1."""
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    mx, mn = np.max(rgb, axis=-1), np.min(rgb, axis=-1)
+    d = mx - mn
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = np.where(mx > 0, d / mx, 0.0)
+        h = np.where(mx == r, (g - b) / d % 6.0, np.where(mx == g, (b - r) / d + 2.0, (r - g) / d + 4.0))
+    h = np.where(d > 0, h * 60.0, 0.0)
+    return h, s, mx
+
+
+def hue_distance(a, b):
+    """Return the angular distance (deg) between hues a and b."""
+    return np.abs((np.asarray(a) - b + 180.0) % 360.0 - 180.0)
+
+
+def colour_gate(rgb_u8, block_rgb, hue_tol=15.0, sat_floor=0.3, near_table_floor=0.6, min_value=0.15):
+    """Return the bool image of pixels in a block's colour: its hue within hue_tol and saturated enough.
+
+    A lit face seen from above loses saturation (a purple top face reads about 0.5), so the
+    floor is sat_floor; but a block whose hue band takes in the table's hue (the orange one)
+    keeps near_table_floor, which the table (about 0.45) stays under. The robot's grey and
+    black parts have no saturation and fail either floor; near-black pixels (value under
+    min_value), whose hue and saturation are noise, fail too.
+    """
+    h, s, v = rgb_to_hsv(np.asarray(rgb_u8, float) / 255.0)
+    block_hue = rgb_to_hsv(np.asarray(block_rgb, float))[0]
+    table_hue = rgb_to_hsv(np.asarray(TABLE_RGB, float))[0]
+    floor = near_table_floor if hue_distance(block_hue, table_hue) <= hue_tol else sat_floor
+    return (hue_distance(h, block_hue) <= hue_tol) & (s >= floor) & (v >= min_value)

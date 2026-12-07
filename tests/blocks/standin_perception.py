@@ -35,8 +35,10 @@ of their pixels in their own colour and none has its mask on another cube's colo
 (projection.self_check_verdict); a cube whose mask is mostly no cube's colour is occluded
 (the robot's hands at start-up), logged and not held against it. A wrong frame convention
 or a stale TF puts no mask on its colour, so it fails; each failed check logs an error,
-retried every 2 s. min_saturation (0.6) keeps the table's tan (saturation about 0.47, the
-orange cube's hue) out of every gate.
+retried every 2 s. The colour gate (projection.colour_gate) takes a saturation floor of
+min_saturation (0.3: a lit top face from above reads about 0.5), but table_saturation
+(0.6) for a cube whose hue band holds the table's tan (the orange one; the table reads
+about 0.45), and no near-black pixel.
 When no cube projects into the image the check cannot be made: it logs a warning with
 each cube's centre pixel and serves (every cube then answers as not visible). Each hand
 camera's first frame logs its size and each cube's centre pixel in it.
@@ -47,7 +49,6 @@ mask_grow_px (px, >0 dilates, <0 erodes the SAM mask), latency_s (s of wall time
 before each reply), overlay_dir (each answer's image with its masks and boxes drawn,
 saved as NNN_<camera>_<kind>_<object>.png); min_pixels, hue_tol_deg, min_saturation, check_fraction, box_inside.
 """
-import colorsys
 import json
 import os
 import sys
@@ -99,11 +100,6 @@ GT_KEEP_S = 5.0  # s of sim time of ground truth kept for stamp matching
 GT_MAX_SKEW_S = 0.1  # s of sim time: a farther ground-truth sample does not match an image
 
 
-def hue_deg(rgb):
-    """Return the hue (deg, 0-360) of an RGB triple in 0-1."""
-    return colorsys.rgb_to_hsv(*rgb)[0] * 360.0
-
-
 class StandinPerception(Node):
     """Serve gemini_query and sam_segment from the cubes' ground-truth poses."""
 
@@ -113,7 +109,7 @@ class StandinPerception(Node):
         super().__init__("standin_perception",
                          parameter_overrides=[Parameter("use_sim_time", value=True)])
         p = {"jitter_px": 0.0, "mask_grow_px": 0, "latency_s": 0.0, "min_pixels": 30,
-             "hue_tol_deg": 15.0, "min_saturation": 0.6, "check_fraction": 0.5, "box_inside": 0.8,
+             "hue_tol_deg": 15.0, "min_saturation": 0.3, "table_saturation": 0.6, "check_fraction": 0.5, "box_inside": 0.8,
              "overlay_dir": ""}
         for k, v in p.items():
             self.declare_parameter(k, v)
@@ -206,12 +202,9 @@ class StandinPerception(Node):
         return (cam, T_cam_world, gt[2], cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), name), None
 
     def _colour_gate(self, rgb, body):
-        """Return a bool image of the pixels whose hue and saturation match `body`'s colour."""
-        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV_FULL).astype(float)  # H 0-255 for 0-360 deg
-        hue = hsv[..., 0] * 360.0 / 256.0
-        sat = hsv[..., 1] / 255.0
-        d = np.abs((hue - hue_deg(BLOCK_RGB[body]) + 180.0) % 360.0 - 180.0)
-        return (d <= self._param("hue_tol_deg")) & (sat >= self._param("min_saturation"))
+        """Return a bool image of the pixels in `body`'s colour (projection.colour_gate)."""
+        return P.colour_gate(rgb, BLOCK_RGB[body], self._param("hue_tol_deg"), self._param("min_saturation"),
+                             self._param("table_saturation"))
 
     def _masks(self, scene, bodies):
         """Return {body: (gated mask, projected pixel count)} for the bodies in view."""

@@ -853,3 +853,44 @@ def test_an_approach_stops_before_a_pulse_that_could_end_inside_the_clearance():
     result, _ = _run(node, dx=0.10)
     assert result.outcome in (R.REACHED, R.STALLED), result.message
     assert node.table_x - node.pose[0] >= CFG.forward_clearance - 1e-6
+
+
+def _swinging_legs(node, moving, resting):
+    """Make the stub's legs report `moving` while it walks or just stopped, `resting` after."""
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    last_move = [-1e9]
+
+    def legs():
+        """Report a margin and rate by how long ago the base last walked."""
+        if node.cmd != (0.0, 0.0, 0.0):
+            last_move[0] = node.t
+        m, r = moving if node.t - last_move[0] < 0.5 else resting
+        return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), r
+    node._step_legs = legs
+
+
+def test_an_ankle_swing_during_a_side_step_does_not_end_it():
+    """A swing to 0.155 rad closing at 0.10 rad/s while walking, 0.25 at rest, goes on."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    _swinging_legs(node, (0.155, 0.10), (0.25, 0.0))
+    result, _ = _run(node, dy=0.10)
+    assert result.outcome != R.UNSTEADY, result.message
+
+
+def test_a_stance_inside_the_trend_line_and_closing_at_rest_is_unsteady():
+    """Inside 0.16 rad and closing even at rest ends the goal UNSTEADY."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    _swinging_legs(node, (0.155, 0.10), (0.155, 0.10))
+    result, _ = _run(node, dy=0.10)
+    assert result.outcome == R.UNSTEADY
+
+
+def test_a_dip_under_the_warn_line_during_a_pulse_stops_it():
+    """0.12 rad while walking, under the 0.13 rad warn line, ends the goal UNSTEADY."""
+    node = StubNode()
+    node.params['step_pulse_below'] = 0.12
+    _swinging_legs(node, (0.12, 0.0), (0.25, 0.0))
+    result, _ = _run(node, dy=0.10)
+    assert result.outcome == R.UNSTEADY and 'unsteady' in result.message

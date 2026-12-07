@@ -13,6 +13,22 @@
       "edge_max": 0.27,
       "marginal_min": 0.16,
       "marginal_max": 0.29
+    },
+    "Blocks80": {
+      "edge_min": 0.23,
+      "edge_max": 0.34,
+      "aim": 0.28,
+      "marginal_min": 0.23,
+      "marginal_max": 0.4,
+      "not_measured": "copied from Blocks (0.85 m); not measured at this height"
+    },
+    "Blocks90": {
+      "edge_min": 0.23,
+      "edge_max": 0.34,
+      "aim": 0.28,
+      "marginal_min": 0.23,
+      "marginal_max": 0.4,
+      "not_measured": "copied from Blocks (0.85 m); not measured at this height"
     }
   },
   "defaults": {

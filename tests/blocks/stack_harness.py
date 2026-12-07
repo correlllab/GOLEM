@@ -559,6 +559,7 @@ class Harness:
         self.step_timeout = step_timeout
         self.grasp_timeout = grasp_timeout  # s of robot time: a grasp retried after a reach step takes long
         self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
+        self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
         self.task = task  # the sim's --task, for the records
         self.visual_servo = visual_servo  # True: every grasp goal asks for the hand-camera servo
@@ -1000,14 +1001,16 @@ class Harness:
 
         done = {"yaw": False, "back": False, "edge": 0, "y": 0, "y_blocked": False}
         while len(rec["steps"]) < max_steps:
-            if backoff and not self.backed_off:
+            kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only)
+            if kind in ("ok", "stop"):
+                break
+            # The step back that lets the map see the edge: only before a forward edge move (a
+            # robot already in band, or one that only needs a turn or a side-step, stays put).
+            if backoff and not self.backed_off and kind == "edge" and dx > 0:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
                 done["edge"] = 0  # the approach is still to come
             else:
-                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only)
-                if kind in ("ok", "stop"):
-                    break
                 s = send(kind, dx, dy, dyaw)
                 stale = "odometry" in (s["message"] or "")
                 if kind in ("y", "edge"):
@@ -1116,8 +1119,8 @@ class Harness:
         log["prep"] = "left to the first skill call"
         if not self.standing():
             return "robot_fell"
-        if place_robot:
-            return self.reset_stance(log)
+        if place_robot and self.runs_started > 1:
+            return self.reset_stance(log)  # a later run in the same bringup: undo the last run's drift
         return None
 
     def reset_stance(self, log):
@@ -1161,6 +1164,7 @@ class Harness:
         """
         rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False,
                "stances": []}
+        self.runs_started += 1
         rec["reset"] = {}
         why = self.reset(rec["reset"], place_robot=use_stance)
         if why is not None:
@@ -1652,7 +1656,8 @@ def main():
     if a.role == "names":
         # the selected sequences' names, one a line, for test_blocks_stack.sh's one-run bringups
         try:
-            print("\n".join(s["name"] for s in select(load_sequences(task=a.task), a.sequences, a.group)))
+            band = tuple(float(v) for v in a.stance_band.split(",")) if a.stance_band else None
+            print("\n".join(s["name"] for s in select(load_sequences(task=a.task, band=band), a.sequences, a.group)))
         except KeyError as e:
             print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
             return 2

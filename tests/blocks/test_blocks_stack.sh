@@ -111,7 +111,8 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
     OUT=${OUT:-$(cd -- "$HERE/../.." && pwd)/tests/results/blocks-stack-$(date +%Y%m%dT%H%M%S)-$$}
     mkdir -p "$OUT"
     [ -z "$(ls -A "$OUT")" ] || { echo "[test_blocks_stack] $OUT is not empty; use a new OUT" >&2; exit 2; }
-    names=$(python3 "$HERE/stack_harness.py" names --sequences "$SEQUENCES" --group "$GROUP" --task "$TASK") || exit 2
+    names=$(python3 "$HERE/stack_harness.py" names --sequences "$SEQUENCES" --group "$GROUP" --task "$TASK" \
+        ${BAND:+--stance-band "$BAND"}) || exit 2
     skip_build=0
     for i in $(seq 1 "$RUNS"); do
         for seq in $names; do

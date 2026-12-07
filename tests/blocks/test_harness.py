@@ -215,6 +215,9 @@ class TestTableHeight(unittest.TestCase):
         self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.225, 0.0, 0.0)), b85))
         with self.assertRaises(KeyError):
             H.load_sequences(task="Blocks99")
+        self.assertEqual(H.load_sequences(task="Blocks99", band=(0.2, 0.3))[0]["stance"]["edge_max"], 0.3)
+        for task in ("Blocks80", "Blocks90"):
+            self.assertEqual(H.load_sequences(task=task)[0]["stance"]["edge_min"], b85["edge_min"])
         over = H.load_sequences(task="Blocks", band=(0.37, 0.40))[0]["stance"]
         self.assertEqual((over["edge_min"], over["edge_max"], over["marginal_max"]), (0.37, 0.40, 0.40))
 

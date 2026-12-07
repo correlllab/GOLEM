@@ -148,3 +148,17 @@ def test_a_fresh_entry_gives_the_grasp_its_top_centre_bottom_and_height():
     cloud, bottom, height, _ = GraspSkill._memory_target(_MemNode(), no_bottom)
     assert (bottom, height) == (None, None)
     np.testing.assert_allclose(cloud[0], (0.4, -0.1, -0.17))
+
+
+def test_a_held_cube_s_bottom_from_its_visible_faces():
+    """Top and near face of a held 5 cm cube: the bottom under its centre, within 2 mm."""
+    from golem_skills.skills.grasp import held_bottom
+    rng = np.random.default_rng(0)
+    c = np.array([0.30, -0.25, 0.10])
+    top = (rng.random((2000, 3)) - 0.5) * [0.05, 0.05, 0.0] + c + [0, 0, 0.025]
+    side = (rng.random((2000, 3)) - 0.5) * [0.0, 0.05, 0.05] + c + [-0.025, 0, 0]
+    b = held_bottom(np.vstack([top, side]), 0.05)
+    np.testing.assert_allclose(b, c - [0, 0, 0.025], atol=0.002)
+    # top face only: the bottom is the top less the height
+    b = held_bottom(top, 0.05)
+    np.testing.assert_allclose(b, c - [0, 0, 0.025], atol=0.002)

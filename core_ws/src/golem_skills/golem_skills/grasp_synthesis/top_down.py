@@ -207,7 +207,7 @@ def synthesize(inp):
                       f'{TOP_DOWN_PITCHES_DEG[0]:.0f} deg down, below the requested '
                       f'{inp.min_pitch_deg:.0f} deg')
     shape = (f'footprint {fp.size_u * 1000:.0f} x {fp.size_v * 1000:.0f} mm at yaw '
-             f'{fp.yaw_deg:.0f} deg (confidence {fp.confidence:.2f}); aligned yaws '
+             f'{fp.yaw_deg:.0f} deg (axis preference {fp.confidence:.2f}); aligned yaws '
              f'{sorted({round(a) for _, a, g, _, _ in family if g < 2})}'
              if fp is not None else f'no footprint axis ({why}): the fixed yaws')
     inp.log.info(

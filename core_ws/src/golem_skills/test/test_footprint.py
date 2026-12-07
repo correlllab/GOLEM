@@ -96,3 +96,20 @@ def test_a_round_top_or_too_few_points_gives_no_axis_and_the_fixed_yaws():
     fam = approach_family(CENTRE, None)
     assert [a for p, a, _, _, _ in fam if p == fam[0][0]] == list(TOP_DOWN_YAWS_DEG)
     assert {g for _, _, g, _, _ in fam} == {0}
+
+
+def test_a_strip_of_a_top_gives_no_axis_whatever_its_axis_preference():
+    """The sim's 42 x 0 mm cloud (preference 0.98): a 3 mm wide strip is not a top."""
+    rng = np.random.default_rng(4)
+    strip = (rng.random((150, 3)) - 0.5) * [0.003, 0.042, 0.025] + CENTRE
+    fp, why = top_footprint(strip)
+    assert fp is None and 'strip' in why
+
+
+def test_a_band_on_one_edge_of_the_cloud_gives_no_axis():
+    """A band that holds only a 2 cm edge of a 5 cm wide cloud covers too little of it."""
+    rng = np.random.default_rng(5)
+    body = (rng.random((3000, 3)) - 0.5) * [0.05, 0.05, 0.0] + CENTRE
+    edge = (rng.random((600, 3)) - 0.5) * [0.02, 0.05, 0.0] + CENTRE + [0.015, 0.0, 0.03]
+    fp, why = top_footprint(np.vstack([body, edge]))
+    assert fp is None and 'covers' in why

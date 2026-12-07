@@ -437,6 +437,14 @@ def support_clear_shift(grasp, bottom_z, contact_offset, width_m):
     return max(0.0, below / max(-a[2], 1e-6)) if a[2] < 0.0 else 0.0
 
 
+def moved_points(points, D):
+    """Return (N, 3) `points` transformed by the 4x4 `D` (None stays None)."""
+    if points is None:
+        return None
+    p = np.asarray(points, dtype=float)
+    return p @ D[:3, :3].T + D[:3, 3]
+
+
 def lean_transform(lean, arm):
     """
     Return the 4x4 pelvis displacement a reach by `arm` leans the robot by (pelvis frame).
@@ -651,6 +659,10 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
         bottom = self._anchor_point(bottom_p)
+        # the pelvis in the world frame as the object was seen: the arm moves below lean
+        # the standing robot, so the clouds are re-expressed in the pelvis frame of the
+        # moment the candidates are made (follow_pelvis)
+        seen_from = self._pelvis_in_world()
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
             arm = self._closest_arm(centroid_p)
@@ -671,6 +683,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         if not run.phase('approach_grasp', 0.4):
             return run.result
+        obj_cloud, scene, bottom_p, centroid_p = self._follow_pelvis(
+            seen_from, obj_cloud, scene, bottom_p, centroid_p)
         cands, err = self.get_grasp_candidates(method, goal, obj, arm,
                                                obj_cloud, scene, bottom_p)
         if err:
@@ -787,6 +801,39 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             point = np.array([out['top'][0], out['top'][1],
                               out['top'][2] if out['bottom'] is not None else point[2]])
         return point[None, :], out['bottom'], height, None
+
+    def _pelvis_in_world(self):
+        """Return the pelvis's 4x4 pose in self.world_frame now, or None without the TF."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', Time(),
+                                                 timeout=RclpyDuration(seconds=0.5))
+        except TransformException:
+            return None
+        return transform_to_matrix(tf.transform)
+
+    def _follow_pelvis(self, seen_from, obj_cloud, scene, bottom_p, centroid_p):
+        """
+        Return the object's clouds and points re-expressed in the pelvis frame now.
+
+        `seen_from`: the pelvis's world pose when they were measured (_pelvis_in_world),
+        or None (they are returned as they are, and so without the world TF now). The
+        staging move leans the standing robot by centimetres (ground truth in the Blocks
+        sim: up to 4 cm and 6 deg), which a grasp planned in the pelvis frame of the
+        sighting would miss by.
+        """
+        now = self._pelvis_in_world()
+        if seen_from is None or now is None:
+            return obj_cloud, scene, bottom_p, centroid_p
+        D = np.linalg.inv(now) @ seen_from
+        moved = float(np.linalg.norm(D[:2, 3]))
+        if moved > 0.005:
+            self.get_logger().info(
+                f'grasp: the pelvis moved {moved * 100:.1f} cm and '
+                f'{math.degrees(math.atan2(D[1, 0], D[0, 0])):+.1f} deg since the object '
+                'was seen; its cloud follows')
+        return (moved_points(obj_cloud, D), moved_points(scene, D),
+                None if bottom_p is None else moved_points(np.asarray(bottom_p)[None, :], D)[0],
+                moved_points(np.asarray(centroid_p)[None, :], D)[0])
 
     def _anchor_point(self, point_p):
         """

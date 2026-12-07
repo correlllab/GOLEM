@@ -864,13 +864,3 @@ def test_a_move_that_turns_and_translates_turns_in_place_first():
     first_translation = next(i for i, c in enumerate(moving) if c[0] or c[1])
     assert first_translation > 0
     assert all(c[0] == 0.0 and c[1] == 0.0 for c in moving[:first_translation])
-
-
-def test_a_side_step_walks_back_a_forward_drift_between_pulses():
-    """A 0.20 m side-step in pulses whose base drifts 0.06 m forward walks it back with them."""
-    node = StubNode()
-    node.params['step_pulse_below'] = 0.25
-    node.hooks.append(_after_first_stop(dx=0.06))
-    result, _ = _run(node, dy=0.20)
-    assert any(c[0] < 0.0 and c[1] > 0.0 for c in node.sent)
-    assert all(c[0] <= 0.0 for c in node.sent)

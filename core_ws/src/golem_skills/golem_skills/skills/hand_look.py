@@ -4,12 +4,15 @@ Find a grasp or place target with a hand camera when the head camera cannot see 
 HandLook is a mixin of GraspSkill, which /skill/place and /skill/locate reach
 through SkillsNode too. find_target() is the detection order they share: the head
 camera, then a hand camera aimed at where the object memory last saw the target
-(aimed_look(): a pose solved for that point on each rung of the profile's aim
-ladder, the reachable one with the most joint-limit margin first, look_aim.py),
+(aimed_look(): poses solved for that point on each rung of the profile's aim
+ladder at several rolls about the optical axis, and the hand's pose now shifted
+without turning, the one whose IK solution is nearest the arm's configuration
+first, look_aim.py),
 then a sweep (hand_look(): a few steps, both hands at once, solved for the
 support's height, stopping at the first that finds the target), writing what it
 finds to the memory (target_memory.py). Each look moves the looking arms in one
-planned move (an arm that does not look goes to 'prep'), takes each looking hand
+move (direct when its IK solution is near the arm's configuration now, planned
+otherwise; an arm that does not look keeps its pose), takes each looking hand
 camera's first frame captured after the arms settled, and runs the head
 camera's pipeline on it: the node's box source (box_sources.py, boxes(): one
 box per instance, the instance nearest the looking hand kept), SAM's mask of
@@ -31,6 +34,7 @@ target, which the support and reach checks read, and little else. Points
 nearer than LOOK_MIN_DEPTH_M are the hand's own fingers and are dropped.
 """
 
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -42,10 +46,10 @@ from rclpy.duration import Duration as RclpyDuration
 from ..base import DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
-from ..look_aim import VISIBLE_U, aimed_poses, support_height, sweep_steps
-from ..perception_utils import pose_to_matrix
+from ..look_aim import (
+    VISIBLE_U, aim_pose, aimed_poses, look_rotation, support_height, sweep_targets)
+from ..perception_utils import pose_to_matrix, quat_geodesic
 from ..robots import ARMS
-from .grasp_reach import pick_by_margin
 from ..target_memory import memory_key
 
 
@@ -65,11 +69,28 @@ MEMORY_REFRESH_MAX = 8
 # posture's, since the camera only needs to be near the pose (the frame's TF places
 # what it sees)
 AIM_REACH_TOL = (0.03, 0.15)
-# rad: an aimed pose whose arm joints all stay this far inside their limits on the
-# reach model is taken without assessing the rungs after it (grasp_reach.pick_by_margin)
-AIM_MARGIN_ENOUGH_RAD = 0.1
-# aimed poses moved to at most, the reach model's passes first: each move costs about 5 s
+# aimed poses moved to at most, the nearest in joint space first: each costs about 5 s
 AIM_MAX_MOVES = 3
+# deg about the optical axis each look pose is tried at: the camera's position and axis
+# fix what it sees, the roll only turns the image, so the reach model picks the roll
+# whose IK solution is nearest the arm's configuration now
+LOOK_ROLLS_DEG = (0.0, 90.0, -90.0, 180.0)
+# rad: a look whose IK solution moves no arm joint further than this from where it is
+# now is near, and goes as a direct (split, unplanned) move. On golem_upper_ik's IK
+# model from 'prep', the nearest roll of every Blocks look (both tables' stance
+# bands) moved its joint that moved most 1.23 rad at most (an elbow), where the
+# planner's IK for the hand-down looks swung the wrist roll about 3 rad and the
+# shoulder 1.7-2.5 rad and leaned the robot over.
+LOOK_NEAR_TRAVEL_RAD = 1.5
+# rad: the reach model's assessments stop at the first passing look this near
+LOOK_TRAVEL_ENOUGH_RAD = 0.8
+# looks the reach model assesses at most for one choice (about 0.1-0.3 s each)
+LOOK_ASSESS_MAX = 12
+# rad: a near look keeps every arm joint at least this far inside its limits
+LOOK_MIN_MARGIN_RAD = 0.05
+# m: a direct look keeps the pinch point this far above the support at both ends of
+# its straight path (the split move goes about straight between them)
+LOOK_SUPPORT_CLEARANCE_M = 0.08
 # m: half the side of the object the looks frame whole (the Blocks task's 5 cm cubes);
 # a larger object is cut sooner and found by a step further from it
 LOOK_HALF_SIZE_M = 0.025
@@ -362,11 +383,15 @@ class HandLook:
         """
         Look for `obj` with a sweep of `arms`' hand cameras: (Sighting, None) or (None, why).
 
-        The steps are the profile's sweep design solved for the support's height
-        (look_aim.sweep_steps; the height from support_heights()), nearest first, every
-        looking arm at its own pose, the others at prep; the sweep stops at the first
-        step that finds `obj` (every frame on the way refreshes the memory) and takes
-        no step after LOOK_SWEEP_MAX_SEC. With several support heights, each one's
+        The steps are the profile's sweep design for the support's height
+        (look_aim.sweep_targets; the height from support_heights()), nearest first. Per
+        step each looking arm takes the nearest look rank_looks finds among the rolls of
+        LOOK_ROLLS_DEG (roll 0, the design's, first while near); a step whose looks are
+        all near goes as a direct move, else planned; an arm with only far looks sits
+        the step out while a hand holds something. Arms that do not look keep their
+        pose (others_posture). The sweep stops at the first step that finds `obj`
+        (every frame on the way refreshes the memory) and takes no step after
+        LOOK_SWEEP_MAX_SEC. With several support heights, each one's
         steps in turn. Opens the looking hands first, so a caller that holds
         something passes only its free arm. With two cameras finding `obj`, the
         sighting of the hand nearest it is returned.
@@ -380,28 +405,134 @@ class HandLook:
         if not cams:
             return None, '; '.join(why)
         deadline = self.robot_now() + LOOK_SWEEP_MAX_SEC
+        far_ok = self.far_looks_allowed()
         for support_z, source in self.support_heights():
-            steps = sweep_steps(self.robot.look_sweep_designs, support_z, LOOK_HALF_SIZE_M,
-                                cams)
-            for i, step in enumerate(steps, 1):
+            targets = sweep_targets(self.robot.look_sweep_designs, support_z,
+                                    LOOK_HALF_SIZE_M, list(cams))
+            for i, step in enumerate(targets, 1):
                 if gh.is_cancel_requested or run.remaining() <= 0.0:
                     return None, 'canceled or timed out during the hand-camera sweep'
                 if self.robot_now() > deadline:
                     why.append(f'the sweep stopped after {LOOK_SWEEP_MAX_SEC:.0f} s')
                     return None, '; '.join(why)
+                chosen, plan = {}, False
+                for arm, (point, (pitch, yaw), depth) in step.items():
+                    T, k, size = cams[arm]
+                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, math.radians(r)),
+                                            depth, T, k, size), ('sweep', i, r))
+                             for r in LOOK_ROLLS_DEG]
+                    # the design's footprints are for roll 0: it is assessed first and goes
+                    # first while near
+                    near, far = self.rank_looks(cands, support_z, in_order=True)
+                    near.sort(key=lambda c: (c[2][2] != 0.0, c[3].travel))
+                    pick = near[0] if near else (far[0] if far and far_ok else None)
+                    if pick is None:
+                        why.append(f'{arm}: no near look for sweep step {i} '
+                                   f'({len(far)} far, far looks '
+                                   f'{"allowed" if far_ok else "refused: a hand holds"})')
+                        continue
+                    chosen[arm] = pick[1]
+                    plan = plan or not near
+                    self._log_choice(f'sweep {i}/{len(targets)} {arm}', pick, bool(near))
+                if not chosen:
+                    continue
                 where = ', '.join(f'{a} hand at ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})'
-                                  for a, p in step.items())
-                posture = {a: step.get(a, self.robot.prep_posture[a]) for a in ARMS}
+                                  for a, p in chosen.items())
                 sight, reason = self._look_from(
-                    obj, list(step), f'look sweep {i}/{len(steps)}', posture,
-                    f'sweep step {i}/{len(steps)} for a support at pelvis z '
-                    f'{support_z:.3f} ({source}; pelvis frame: {where})', run, gh)
+                    obj, list(chosen), f'look sweep {i}/{len(targets)}',
+                    self.others_posture(chosen),
+                    f'sweep step {i}/{len(targets)} for a support at pelvis z '
+                    f'{support_z:.3f} ({source}; pelvis frame: {where})', run, gh, plan=plan)
                 if sight is not None:
                     return sight, None
                 why.append(reason)
                 if self.arm_halt_reason() is not None:
                     return None, '; '.join(why)
         return None, '; '.join(why)
+
+    def far_looks_allowed(self):
+        """Return whether a far (planned, reconfiguring) look may go: no hand holds anything."""
+        return all(self.object_memory.held_by(a) is None for a in ARMS)
+
+    def hand_poses(self):
+        """Return arm -> its pinch pose now (x, y, z, qx, qy, qz, qw), pelvis frame, or None."""
+        out = {}
+        for arm in ARMS:
+            p = self.measured_frame_pose(self.robot.pinch_frames[arm])
+            out[arm] = None if p is None else (
+                p.position.x, p.position.y, p.position.z, p.orientation.x, p.orientation.y,
+                p.orientation.z, p.orientation.w)
+        return out
+
+    def others_posture(self, looks):
+        """
+        Return a look's posture: `looks` (arm -> pose) for the looking arms, the others held.
+
+        An arm that does not look keeps its pinch pose now, so a held object is not
+        swung through the workspace and the arm does not reconfigure; 'prep' when its
+        pose is not measured.
+        """
+        hands = self.hand_poses()
+        return {a: looks[a] if a in looks else (hands[a] or self.robot.prep_posture[a])
+                for a in ARMS}
+
+    def rank_looks(self, cands, support_z, in_order=False):
+        """
+        Return (near, far) look candidates: [(arm, pose, rung, ReachResult)], nearest first.
+
+        `cands`: (arm, pose, rung) tries; `support_z`: the support's height (pelvis frame,
+        m). The reach model (golem_upper_ik's IK stepped from the measured joints, the
+        path a direct move takes) assesses them in order of the hand's turn from its
+        pose now (with `in_order`, in the order given), at most LOOK_ASSESS_MAX,
+        stopping at the first near one that moves no joint more than
+        LOOK_TRAVEL_ENOUGH_RAD. Near: it passes, keeps
+        LOOK_MIN_MARGIN_RAD inside the joint limits, moves no arm joint more than
+        LOOK_NEAR_TRAVEL_RAD (its `travel`: the joint that moves most, which is what
+        reconfigures the arm; a sum over joints would let many small motions hide one
+        swing) and keeps the pinch point LOOK_SUPPORT_CLEARANCE_M above the support.
+        Far: the rest the reach model assessed, passing ones by travel then refused
+        ones. Without the reach model every candidate is far, in the order given.
+        """
+        hands = self.hand_poses()
+
+        def turn(c):
+            """Return rad the hand turns from its pose now to candidate c's."""
+            h = hands.get(c[0])
+            return 0.0 if h is None else quat_geodesic(h[3:], c[1][3:])
+
+        order = list(cands) if in_order else sorted(cands, key=turn)
+        near, far = [], []
+        for arm, pose, rung in order[:LOOK_ASSESS_MAX]:
+            r = self.reach_assess(self.robot.pinch_frames[arm],
+                                  [(posture_pose(pose), 'look', AIM_REACH_TOL, False)],
+                                  None, (0,))
+            if r is None:
+                return [], [(a, p, g, None) for a, p, g in cands]
+            h = hands.get(arm)
+            clear = min(pose[2], pose[2] if h is None else h[2]) >= (
+                support_z + LOOK_SUPPORT_CLEARANCE_M)
+            if (r.why is None and r.margin is not None and r.margin >= LOOK_MIN_MARGIN_RAD
+                    and r.travel is not None and r.travel <= LOOK_NEAR_TRAVEL_RAD and clear):
+                near.append((arm, pose, rung, r))
+                if r.travel <= LOOK_TRAVEL_ENOUGH_RAD:
+                    break
+            else:
+                far.append((arm, pose, rung, r))
+        near.sort(key=lambda c: c[3].travel)
+        far.sort(key=lambda c: (c[3].why is not None, c[3].travel or 0.0))
+        return near, far
+
+    def _log_choice(self, what, pick, near):
+        """Log the look chosen for `what`: its travel, margin and how it moves."""
+        r = pick[3]
+        if r is None:
+            self.get_logger().info(f'look: {what} {pick[2]}: no reach model; planned move')
+            return
+        how = 'direct' if near else 'planned (far)'
+        self.get_logger().info(
+            f'look: {what} {pick[2]}: joint travel '
+            f'{"?" if r.travel is None else f"{r.travel:.2f}"} rad ({r.travel_joint}), '
+            f'{"?" if r.margin is None else f"{r.margin:.3f}"} rad inside the limits; {how}')
 
     def support_heights(self):
         """
@@ -430,14 +561,14 @@ class HandLook:
         """
         Look for `obj` with a hand camera aimed at `point_p`: (Sighting, None) or (None, why).
 
-        `point_p`: where the memory places `obj`, (x, y, z) pelvis frame, m. One pose per
-        rung of the profile's aim ladder that frames the point's cube whole
-        (look_aim.aimed_poses: the arm on the point's side first, then the other); the
-        reach model assesses them in that order until one keeps the arm
-        AIM_MARGIN_ENOUGH_RAD inside its joint limits, and the poses it passes are tried
-        by margin, most first; then, since it refuses some poses the planned move
-        reaches, the ones it refused, in ladder order. At most AIM_MAX_MOVES moves; the
-        first that sees `obj` is returned.
+        `point_p`: where the memory places `obj`, (x, y, z) pelvis frame, m. The tries
+        (look_aim.aimed_poses): each rung of the profile's aim ladder at every roll of
+        LOOK_ROLLS_DEG, and the hand's pose now shifted without turning
+        (look_from_pose), those that frame the point's cube whole, for the arm on the
+        point's side, then the other. rank_looks orders them by the joint travel of
+        their IK solution; the near ones go first, as direct moves; far ones (planned)
+        only when no near one sees it and no hand holds anything. At most AIM_MAX_MOVES
+        moves; the first that sees `obj` is returned.
         """
         arms = [a for a in arms if a in self.robot.look_postures]
         if not arms or not self.robot.look_aim_ladder:
@@ -446,47 +577,28 @@ class HandLook:
         why = [f'{a}: {cams[a][1]}' for a in arms if cams[a][0] is None]
         cams = {a: c[0] for a, c in cams.items() if c[0] is not None}
         tries = aimed_poses(point_p, LOOK_HALF_SIZE_M, self.robot.look_aim_ladder, cams,
-                            LOOK_MIN_DEPTH_M)
+                            LOOK_MIN_DEPTH_M, LOOK_ROLLS_DEG, self.hand_poses())
         if not tries:
             if cams:
                 why.append('no aimed pose frames the remembered point whole in a hand image')
             return None, '; '.join(why)
-
-        def label(i):
-            """Return try i's name in the log."""
-            arm, pose, rung = tries[i]
-            return (f'aimed look {arm} pitch {rung[0]} yaw {rung[1]} depth {rung[2]:.2f} '
-                    f'({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f})')
-
-        def assess(i):
-            """Return the reach model's ReachResult of try i, or None when it cannot run."""
-            arm, pose, _ = tries[i]
-            return self.reach_assess(self.robot.pinch_frames[arm],
-                                     [(posture_pose(pose), label(i), AIM_REACH_TOL, False)],
-                                     None, (0,))
-
-        passed, results = pick_by_margin(assess, len(tries), enough=AIM_MARGIN_ENOUGH_RAD)
-        if passed is None:
-            order = list(range(len(tries)))
-        else:
-            for i, r in results.items():
-                if r.why is not None:
-                    self.get_logger().info(f'look: the reach model refuses {label(i)}: {r.why}')
-            order = passed + [i for i in range(len(tries)) if i not in passed]
-        for i in order[:AIM_MAX_MOVES]:
+        support_z = float(point_p[2]) - LOOK_HALF_SIZE_M
+        near, far = self.rank_looks(tries, support_z)
+        far_ok = self.far_looks_allowed()
+        order = [(c, True) for c in near] + ([(c, False) for c in far] if far_ok else [])
+        if not order:
+            why.append(f'no near aimed look ({len(far)} far, refused: a hand holds)')
+            return None, '; '.join(why)
+        for (arm, pose, rung, r), is_near in order[:AIM_MAX_MOVES]:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, 'canceled or timed out during the aimed look'
-            arm, pose, _ = tries[i]
-            r = results.get(i) if passed is not None else None
-            if r is not None and r.why is None:
-                self.get_logger().info(
-                    f'look: {label(i)}: {r.margin:.3f} rad inside the joint limits '
-                    f'({r.joint})')
-            posture = {a: pose if a == arm else self.robot.prep_posture[a] for a in ARMS}
+            label = (f'aimed look {arm} {rung} '
+                     f'({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f})')
+            self._log_choice(label, (arm, pose, rung, r), is_near)
             sight, reason = self._look_from(
-                obj, [arm], label(i), posture,
+                obj, [arm], label, self.others_posture({arm: pose}),
                 f'the {arm} hand aimed at pelvis ({point_p[0]:.2f}, {point_p[1]:.2f}, '
-                f'{point_p[2]:.2f})', run, gh)
+                f'{point_p[2]:.2f})', run, gh, plan=not is_near)
             if sight is not None:
                 return sight, None
             why.append(reason)
@@ -509,11 +621,13 @@ class HandLook:
         o = self._transform_pose(Pose(orientation=Quaternion(w=1.0)), child, parent)
         return None if o is None else pose_to_matrix(o)
 
-    def _look_from(self, obj, arms, name, posture, where, run, gh):
+    def _look_from(self, obj, arms, name, posture, where, run, gh, plan=True):
         """
         Move to `posture` (`name` in the log) and look for `obj` with `arms`' cameras.
 
-        Returns (Sighting, None) or (None, why naming `where` the hands looked from).
+        `plan`: whether the move is planned; else a direct move, split into short goals
+        (base._send_grasp_move). Returns (Sighting, None) or (None, why naming `where`
+        the hands looked from).
         """
         # Closed fingers swing into the hand camera's image and hide the near
         # half of what it sees, so a looking hand opens first; the caller looks
@@ -521,7 +635,7 @@ class HandLook:
         for arm in arms:
             if not self.open_gripper(arm):
                 return None, f'the {arm} gripper did not open for the look'
-        if not self.goto_posture(name, posture, outer_gh=gh):
+        if not self.goto_posture(name, posture, outer_gh=gh, plan=plan):
             # The look needs the camera above the workspace, not the exact
             # posture: the wrist yaw can pin at its limit a few cm short, and
             # the frame's own TF places what it sees. Only a halt stops it.

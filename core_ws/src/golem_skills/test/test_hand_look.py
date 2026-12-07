@@ -23,7 +23,7 @@ from golem_skills.perception_utils import quat_to_rot
 from golem_skills.reach_model import ReachResult
 from golem_skills.skills.hand_look import (
     AIM_MAX_MOVES, HandLook, LOOK_MIN_DEPTH_M, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index,
-    pick_sighting, Sighting)
+    pick_sighting, posture_pose, Sighting)
 
 W, H = 80, 60
 # the RoboCasa hand camera the look poses are solved for: 256 px, fx 231 px, and
@@ -120,6 +120,7 @@ class _Node(HandLook):
         self.robot = H12
         self.sees = sees
         self.moves = []
+        self.plans = []
         self.short = False
         self.opened = []
         self.halt = None
@@ -137,7 +138,8 @@ class _Node(HandLook):
         self.now = 0.0
         # the head camera's scene cloud (pelvis frame), or None
         self.scene = None
-        # pose label -> ReachResult the reach model returns; None: the check cannot run
+        # (pinch frame, goal Pose) -> ReachResult the reach model returns; None: the
+        # check cannot run
         self.reach = None
 
     def get_parameter(self, name):
@@ -157,9 +159,10 @@ class _Node(HandLook):
         """Return the stand-in's robot time."""
         return self.now
 
-    def goto_posture(self, name, posture, outer_gh=None):
-        """Record the posture; reach it unless the stand-in says the move stops short."""
+    def goto_posture(self, name, posture, outer_gh=None, plan=True):
+        """Record the posture and whether it is planned; reach it unless the move stops short."""
         self.moves.append((name, posture))
+        self.plans.append(plan)
         self.now += 6.0
         return not self.short
 
@@ -175,7 +178,7 @@ class _Node(HandLook):
         """Return the stand-in reach model's verdict on the one pose, by its label."""
         if self.reach is None:
             return None
-        return self.reach(waypoints[0][1])
+        return self.reach(frame, waypoints[0][0])
 
     def open_gripper(self, arm, amount=1.0):
         """Record the opening."""
@@ -243,7 +246,7 @@ def test_the_sweep_goes_from_near_to_far_and_stops_at_the_first_sighting():
     assert why is None and sight.arm == 'left' and len(node.moves) == 2
     xs = [m[1]['left'][0] for m in node.moves]
     assert xs[0] < xs[1]
-    assert node.moves[0][1]['right'] == H12.prep_posture['right']
+    assert node.moves[0][1]['right'][:3] == (0.0, -0.2, 0.0)  # kept where it is
 
 
 def test_no_camera_seeing_it_says_where_the_hands_looked():
@@ -254,7 +257,7 @@ def test_no_camera_seeing_it_says_where_the_hands_looked():
     # no memory and no scene: every assumed support's steps, within the sweep's time
     assert len(node.moves) == min(3 * len(H12.look_support_z), int(LOOK_SWEEP_MAX_SEC // 6) + 1)
     assert 'sweep step 3/3' in why
-    assert node.moves[0][1]['right'] == H12.prep_posture['right']
+    assert node.moves[0][1]['right'][:3] == (0.0, -0.2, 0.0)  # kept where it is
 
 
 def test_the_sweep_takes_the_support_from_the_memory_then_the_scene():
@@ -480,31 +483,54 @@ def _aim_node(reach):
     return node
 
 
-def test_the_aimed_look_tries_the_point_side_arm_by_reach_margin():
-    """Passing poses go most margin first, refused ones after, at most AIM_MAX_MOVES moves."""
-    margins = {}
+def _travel_by_roll(frame, pose):
+    """Return a ReachResult whose travel grows with the pose's turn from straight down."""
+    from golem_skills.perception_utils import quat_geodesic
+    q = (pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w)
+    travel = quat_geodesic(q, (0.0, 0.7071068, 0.0, 0.7071068))
+    return ReachResult(None, 0.3, f'{frame[:-12]}_wrist_roll_joint', travel=travel,
+                       travel_joint='x')
 
-    def reach(label):
-        """Pass every left pose with a margin set by its pitch; refuse every right pose."""
-        if label.startswith('aimed look right'):
-            return ReachResult('the IK stops 50 mm short', residual=(0.05, 0.0))
-        pitch = int(label.split('pitch ')[1].split()[0])
-        margins[label] = 0.01 * pitch / 15.0
-        return ReachResult(None, margins[label], 'left_wrist_pitch_joint')
 
-    node = _aim_node(reach)
-    sight, why = node.aimed_look('cube', (0.42, 0.04, -0.107), ['left', 'right'], RUN, GH)
+def test_the_aimed_look_goes_to_the_nearest_look_first_as_a_direct_move():
+    """The look whose IK solution moves the arm least goes first, unplanned; nothing is far."""
+    node = _aim_node(_travel_by_roll)
+    sight, why = node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
     assert sight is None and 'no box' in why
-    assert len(node.moves) == AIM_MAX_MOVES
-    moved = [m[0] for m in node.moves]
-    assert all(m.startswith('aimed look left') for m in moved)
-    assert [margins[m] for m in moved] == sorted((margins[m] for m in moved), reverse=True)
+    assert len(node.moves) == AIM_MAX_MOVES and not any(node.plans)
+    turns = [_travel_by_roll('right_grasp_frame', posture_pose(m[1]['right'])).travel
+             for m in node.moves]
+    assert turns == sorted(turns)
+
+
+def test_a_far_look_is_planned_and_refused_while_a_hand_holds():
+    """Far looks go planned with free hands; holding something, only near looks go."""
+    def far(frame, pose):
+        """Return a passing reach whose arm swings 2.5 rad."""
+        return ReachResult(None, 0.3, 'x', travel=2.5, travel_joint='y')
+
+    node = _aim_node(far)
+    node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert node.moves and all(node.plans)
+    node = _aim_node(far)
+    node.object_memory.hold('ball', 'right', 0.0)
+    sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
+    assert sight is None and not node.moves and 'a hand holds' in why
+
+
+def test_a_look_that_would_dip_to_the_support_is_not_near():
+    """A look whose pinch point ends under the clearance above the support is planned."""
+    node = _aim_node(lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.2,
+                                                     travel_joint='y'))
+    near, far = node.rank_looks([('left', (0.3, 0.2, -0.1, 0.0, 0.7071068, 0.0, 0.7071068),
+                                  'low')], support_z=-0.13)
+    assert not near and len(far) == 1
 
 
 def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
     """Every aimed pose puts the remembered point at the aim pixel, deep enough to frame it."""
     from golem_skills.look_aim import AIM_PIXEL, project
-    node = _aim_node(lambda label: ReachResult(None, 0.2, 'x'))
+    node = _aim_node(_travel_by_roll)
     point = (0.50, -0.20, -0.107)
     node.aimed_look('cube', point, ['right'], RUN, GH)
     assert node.moves
@@ -514,10 +540,25 @@ def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
         assert (u / 256, v / 256) == pytest.approx(AIM_PIXEL, abs=1e-6) and d > 0.2
 
 
-def test_the_aimed_look_without_the_reach_model_tries_the_ladder_in_order():
-    """When the reach check cannot run, the poses go in ladder order."""
+def test_the_aimed_look_without_the_reach_model_plans_every_move():
+    """When the reach check cannot run, every look is far: planned, as the tries come."""
     node = _aim_node(None)
     node.aimed_look('cube', (0.45, 0.20, -0.107), ['left'], RUN, GH)
-    rungs = [tuple(float(v) for v in m[0].split('pitch ')[1].split()[0:5:2]) for m in node.moves]
-    ladder = [(float(p), float(y), d) for p, y, d in H12.look_aim_ladder]
-    assert [r[:2] for r in rungs] == [r[:2] for r in ladder[:len(rungs)]]
+    assert node.moves and all(node.plans)
+
+
+def test_the_sweep_keeps_the_design_roll_while_it_is_near():
+    """A sweep step takes roll 0 when its look is near, even if another roll moves less."""
+    def reach(frame, pose):
+        """Pass every look; roll 0 (pinch +Y level) moves 1.0 rad, the others 0.2 rad."""
+        from golem_skills.perception_utils import quat_to_rot
+        level = abs(quat_to_rot(pose.orientation.x, pose.orientation.y, pose.orientation.z,
+                                pose.orientation.w)[2, 1]) < 1e-6
+        return ReachResult(None, 0.3, 'x', travel=1.0 if level else 0.2, travel_joint='y')
+
+    node = _aim_node(reach)
+    node.scene = _table(-0.13)
+    node.hand_look('red block', ['left'], RUN, GH)
+    from golem_skills.perception_utils import quat_to_rot
+    R = quat_to_rot(*node.moves[0][1]['left'][3:])
+    assert abs(R[2, 1]) < 1e-6 and not node.plans[0]

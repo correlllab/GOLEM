@@ -646,13 +646,18 @@ camera; for place, a fresh entry; when the memory has the object, a hand camera
 aimed at it (`look_aim.py`: a pose solved per rung of the profile's aim ladder, the
 hand pitched 30-75 deg below horizontal and turned toward the midline, that puts the
 point in the image band the Magpie fingers leave visible with the whole object framed,
-the arm on its side first; the reach model ranks them by joint-limit margin, and poses
-it refuses are tried last, since it refuses some the planned move reaches; at most
-three moves); then a sweep (both hands at once, three steps from near to far, solved
-for the support's height: the lowest bottom the memory knows, else the head camera's
-scene, else the 0.85 m and 0.75 m Blocks tables in turn; it stops at the first step
-that finds the object, and takes no step after 60 s; the looking hand opens first,
-since closed fingers hide the image); for a grasp, a fresh entry
+the arm on its side first, each rung at four rolls about the optical axis, plus the
+hand's pose now shifted without turning; the reach model, stepping golem_upper_ik's IK
+from the measured joints, ranks them by the joint that moves most, nearest first: a
+look that moves no arm joint over 1.5 rad, keeps 0.05 rad inside the limits and stays
+8 cm above the support goes as a direct, split move, unplanned; a farther one, planned,
+only when no near one sees it and no hand holds anything; at most three moves); then a
+sweep (both hands at once, three steps from near to far, solved for the support's
+height: the lowest bottom the memory knows, else the head camera's scene, else the
+0.85 m and 0.75 m Blocks tables in turn; each arm's roll chosen the same way, the
+design's roll 0 first while near; it stops at the first step that finds the object,
+and takes no step after 60 s; the looking hand opens first, since closed fingers hide
+the image; an arm that does not look keeps its pose); for a grasp, a fresh entry
 then stands in as its coarse target (its point, which top_down grasps as the centroid,
 and the bottom seen under it, so the height is known); else an abort saying where the
 memory places it. Place looks only with the free hand, and with neither when it

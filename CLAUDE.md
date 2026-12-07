@@ -688,12 +688,14 @@ and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open, climbs 10 cm straight
-up, looks at what it placed and goes to `prep`; a retreat that fails is named in the
+up, looks at what it placed and goes to its `prep` pose straight (unplanned), then the
+arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
 the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
 the aimed look's poses within 0.15 m of the hand, nearest the body first (3 looks at
-most; a look 0.40 m to the side tipped the robot over): seen, the object is written to the object memory as a hand-camera sighting (a
+most, each in short unplanned goals: planned, such a short move was routed through a
+wide swing that tipped the robot over; a move that stops short ends the looks): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 within 30 mm of where the release put it (the bottom from the hand plus the object's
 height; else one object height above the target's top); the look's horizontal offset is

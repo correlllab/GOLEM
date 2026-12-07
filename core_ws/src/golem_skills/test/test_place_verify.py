@@ -163,6 +163,10 @@ class _VerifyNode:
         """Return the scripted halt."""
         return self.halt
 
+    def balance_halt_reason(self):
+        """Return no lean."""
+        return None
+
     def get_clock(self):
         """Return a clock whose sleep returns at once and whose now is zero."""
         return SimpleNamespace(sleep_for=lambda d: None,
@@ -220,12 +224,11 @@ def test_the_first_look_is_straight_up_from_the_release():
 
 
 def test_a_later_look_sees_what_the_first_missed():
-    """Nothing from straight above, then the look posture's pose (planned) sees it: verified."""
+    """Nothing from straight above, then the look posture's pose sees it: verified, unplanned."""
     node = _VerifyNode(sight=None, later=_cube_top(ON_TOP))
     on, _ = _verify(node)
     assert on is True
-    assert [c[0] for c in node.calls] == ['straight', 'sight', 'posture', 'sight']
-    assert node.calls[2][1]['left'] == 'left prep'
+    assert [c[0] for c in node.calls] == ['straight', 'sight', 'straight', 'sight']
 
 
 def test_a_seen_block_beside_the_tower_is_not_on_it_and_is_remembered_where_it_is():
@@ -266,6 +269,14 @@ def test_a_straight_move_that_stops_short_still_looks():
     """The camera looks from wherever the straight move stopped, unless the arms halted."""
     node = _VerifyNode(sight=_cube_top(ON_TOP), line_ok=False)
     assert _verify(node)[0] is True
+
+
+def test_a_move_that_stops_short_ends_the_looks():
+    """After a look from where a move stopped (maybe the balance guard), no further move."""
+    node = _VerifyNode(sight=None, later=_cube_top(ON_TOP), line_ok=False)
+    on, text = _verify(node)
+    assert on is None and 'not verified' in text
+    assert [c[0] for c in node.calls] == ['straight', 'sight']
 
 
 def test_far_looks_are_dropped_and_the_rest_go_nearest_the_body_first():

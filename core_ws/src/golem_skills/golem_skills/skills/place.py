@@ -75,7 +75,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from geometry_msgs.msg import Pose, Quaternion
+from geometry_msgs.msg import Point, Pose, Quaternion
 from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
@@ -641,21 +641,17 @@ class PlaceSkill:
         """
         Move `arm`'s pinch frame to a verification try's `pose` (pelvis); return reached.
 
-        'straight': short unplanned goals from where the hand is (the release's
-        orientation kept); otherwise a reach-checked planned posture move, the
-        other arm at 'prep' (False without moving when the reach model refuses it).
+        Every try is a short move in free space above the table (within
+        VERIFY_MAX_HAND_SHIFT_M), so it goes as short unplanned goals in a straight
+        line, the orientation slerped (`kind` is for the log): planned, such a
+        move was routed through a wide swing that leaned the robot onto its
+        estop (Blocks sim, lc/g run 2: 7 cm asked, the path 25 cm out and 1.6 rad
+        turned). The other arm stays where it is.
         """
-        frame = self.robot.pinch_frames[arm]
-        if kind == 'straight':
-            return self._straight_line_move(
-                frame, pose, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
-                DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL, label,
-                target_w=self._transform_pose(pose, 'pelvis', self.world_frame))
-        if self.reach_check(frame, [(pose, label, AIM_REACH_TOL, False)], None):
-            return False
-        posture = {a: (pose.position.x, pose.position.y, pose.position.z) + tuple(pose_quat(pose))
-                   if a == arm else self.robot.prep_posture[a] for a in ARMS}
-        return self.goto_posture(label, posture, outer_gh=gh)
+        return self._straight_line_move(
+            self.robot.pinch_frames[arm], pose, run, gh, DESCENT_STEP_M,
+            LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+            label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame))
 
     def _placed_bottom(self, arm, outcome):
         """
@@ -752,29 +748,39 @@ class PlaceSkill:
                                              w=float(q[3])))
         tries = verify_tries(cur, verify_pose(cur, expected, *model),
                              verify_pose(look_q, expected, *model), aimed)
-        sight, why = None, 'no look within reach of the hand'
+        sight, why, stopped = None, 'no look within reach of the hand', False
         for i, (kind, pose) in enumerate(tries):
             if gh.is_cancel_requested or self.arm_halt_reason() is not None:
                 break
             label = f'verification look {i + 1}/{len(tries)} ({kind})'
+            if kind != 'straight' and self.reach_check(
+                    self.robot.pinch_frames[arm], [(pose, label, AIM_REACH_TOL, False)], None):
+                why = f'{label}: the reach model refuses it'
+                continue
             if not self._verify_move(run, gh, arm, kind, pose, label):
-                halt = self.arm_halt_reason()
+                halt = self.arm_halt_reason() or self.balance_halt_reason()
                 if halt is not None or gh.is_cancel_requested:
                     return None, f'not verified: the move to look failed ({halt or "canceled"})'
-                if kind != 'straight':
-                    why = f'{label}: the reach model refuses it'
-                    continue
-                self.get_logger().warn(f'place: {label} stopped short; looking from there')
+                # looking once more from where it stopped, then no further look: a
+                # move the balance guard stopped is retracted and returns as one
+                # that fell short, and another reach would lean the robot again
+                self.get_logger().warn(f'place: {label} stopped short; looking from there, '
+                                       'and no further')
+                stopped = True
             self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
             after = stamp_tuple(self.get_clock().now().to_msg())
             hand_frame = self._wait_frame(arm, after)
             if hand_frame is None:
                 why = f'{label}: no hand-camera frame'
+                if stopped:
+                    break
                 continue
             sight, seen = self._sight(name, arm, hand_frame, after, gh, ref=expected)
             if sight is not None:
                 break
             why = f'{label}: {seen}'
+            if stopped:
+                break
         if sight is None:
             return None, f'not verified: the {arm} hand camera did not see {name!r} ({why})'
         released_top = None
@@ -831,8 +837,9 @@ class PlaceSkill:
         climb waits until its state reads at least OPEN_GRIP_MIN_MM after
         `opened_at`, and is not made when it does not. Skipped while the arms
         are halted. `after_climb`: called once the climb is done, before
-        'prep' (the verification look); whatever it does, the arms then go to
-        'prep', so the hand is never left over the tower.
+        'prep' (the verification look); whatever it does, the releasing hand then
+        goes to its prep pose straight (unplanned), then the arms to 'prep'
+        (planned, the other arm's move), so the hand is never left over the tower.
         """
         halt = self.arm_halt_reason()
         if halt is not None:
@@ -854,6 +861,19 @@ class PlaceSkill:
             return f'the climb of {RETREAT_HEIGHT_M * 100:.0f}cm stopped short'
         if after_climb is not None:
             after_climb()
+        # The releasing hand goes to its prep pose straight, in short unplanned goals:
+        # from above the tower that is a short move in free space, which the planner
+        # routed through wide swings that lean the robot (Blocks sim, lc/g run 2).
+        # The planned posture move after it only brings the other arm to prep.
+        p = self.robot.prep_posture[arm]
+        prep = Pose(position=Point(x=float(p[0]), y=float(p[1]), z=float(p[2])),
+                    orientation=Quaternion(x=float(p[3]), y=float(p[4]), z=float(p[5]),
+                                           w=float(p[6])))
+        if not self._straight_line_move(
+                self.robot.pinch_frames[arm], prep, run, gh, LINEAR_APPROACH_SEG_M,
+                LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL,
+                APPROACH_ANG_TOL, f"the {arm} hand to 'prep'"):
+            return f"the {arm} hand's move to 'prep' stopped short"
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
         return None

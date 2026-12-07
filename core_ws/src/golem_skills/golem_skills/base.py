@@ -73,8 +73,8 @@ from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
 from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
-from .balance_guard import (LEG_STATE_MAX_AGE_SEC, LeanTrend, lean_warning, load_leg_limits,
-                            worst_margin)
+from .balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LeanTrend,
+                            lean_warning, load_leg_limits, worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -1302,6 +1302,32 @@ class SkillsBase(Node):
             return f'safety heartbeat silent for {silent:.1f} s'
         return self._arm_halt_reason
 
+    def _worst_leg_margin(self):
+        """Return balance_guard.worst_margin of the fresh leg readings, or None without any."""
+        if not self._leg_limits:
+            return None
+        now = self.robot_now()
+        with self._joints_lock:
+            positions = {name: v[0] for name, v in self._joints.items()
+                         if name in self._leg_limits
+                         and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
+        return worst_margin(positions, self._leg_limits)
+
+    def leg_balance(self):
+        """
+        Return (least leg margin [rad] or None, joint name or None, marginal) now.
+
+        For a skill deciding whether to make a move that may lean the robot (e.g.
+        place's verification look): `marginal` is True when the least margin is inside
+        LEG_TREND_MARGIN_RAD, where the guard watches the trend and a far reach may
+        trip it, or when no fresh leg reading is there to judge (None margin).
+        Cheap: reads the latest /joint_states, sends nothing.
+        """
+        worst = self._worst_leg_margin()
+        if worst is None:
+            return None, None, True
+        return worst[1], worst[0], worst[1] < LEG_TREND_MARGIN_RAD
+
     def balance_halt_reason(self):
         """
         Return why the legs are too close to a limit for the arms to keep moving, or None.
@@ -1313,17 +1339,10 @@ class SkillsBase(Node):
         LEG_TREND_MARGIN_RAD while the margin shrinks fast (balance_guard.lean_warning).
         It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
         """
-        if not self._leg_limits:
-            return None
-        now = self.robot_now()
-        with self._joints_lock:
-            positions = {name: v[0] for name, v in self._joints.items()
-                         if name in self._leg_limits
-                         and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
-        worst = worst_margin(positions, self._leg_limits)
+        worst = self._worst_leg_margin()
         if worst is None:
             return None
-        self._lean_trend.add(now, worst[1])
+        self._lean_trend.add(self.robot_now(), worst[1])
         return lean_warning(worst, self._lean_trend.shrink_rate())
 
     def _arm_move_halt_reason(self):

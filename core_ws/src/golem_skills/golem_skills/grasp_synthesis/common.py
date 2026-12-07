@@ -154,10 +154,20 @@ TOP_FOOTPRINT_PERCENTILE = 95
 FOOTPRINT_MIN_POINTS = 30
 # deg between the headings top_footprint tries
 FOOTPRINT_STEP_DEG = 1.0
-# 1 - the smallest over the largest bounding-rectangle area over the headings: 0.5 for a
-# square, 0.6 for a 3:8 rectangle, near 0 for a round top. Below this the top has no
+# The axis preference: 1 - the smallest over the largest bounding-rectangle area over
+# the headings: 0.5 for a square, 0.6 for a 3:8 rectangle, near 0 for a round top. It
+# says how strongly one heading fits better than the others, not that the points are
+# an object's top: a strip is a line, preferred at 1. Below this the top has no
 # preferred axis.
 FOOTPRINT_MIN_CONFIDENCE = 0.15
+# m: the shortest side an object's top may have. A strip of a top (a mask cut by the
+# finger links to a few pixels, or a band that caught one edge) fits a rectangle with
+# a side of 0-3 mm. Block tops are 5 cm.
+FOOTPRINT_MIN_SIDE_M = 0.015
+# fraction of the whole cloud's robust horizontal extent, along each of the
+# rectangle's sides, the top band must cover: a band that caught only an edge of a
+# tilted or partially masked top covers far less
+FOOTPRINT_MIN_COVER = 0.6
 
 
 @dataclass
@@ -169,7 +179,8 @@ class Footprint:
     # m, the rectangle's extent along u and along v
     size_u: float
     size_v: float
-    # 1 - smallest / largest rectangle area over the headings (FOOTPRINT_MIN_CONFIDENCE)
+    # the axis preference: 1 - smallest / largest rectangle area over the headings
+    # (FOOTPRINT_MIN_CONFIDENCE)
     confidence: float
 
 
@@ -180,7 +191,9 @@ def top_footprint(cloud):
     The top face is the cloud's points within FOOTPRINT_BAND_M below its
     TOP_FOOTPRINT_PERCENTILE height; the rectangle is the smallest of the robust
     (robust_extents) bounding rectangles at headings FOOTPRINT_STEP_DEG apart. Too
-    few points, or a top with no preferred axis (round, irregular), gives none. A
+    few points, a top with no preferred axis (round, irregular), a side under
+    FOOTPRINT_MIN_SIDE_M, or a band covering under FOOTPRINT_MIN_COVER of the whole
+    cloud's extent along a side (not an object's top: a strip of one) gives none. A
     near-square top is fine: either of its sides serves.
     """
     pts = np.asarray(cloud, dtype=float)
@@ -198,9 +211,18 @@ def top_footprint(cloud):
         size = hi - lo
         fits.append((float(size[0] * size[1]), float(deg), float(size[0]), float(size[1])))
     best, worst = min(fits), max(fits)
+    if min(best[2], best[3]) < FOOTPRINT_MIN_SIDE_M:
+        return None, (f'a {best[2] * 1000:.0f} x {best[3] * 1000:.0f} mm strip, '
+                      'not an object\'s top')
+    t = math.radians(best[1])
+    rot = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    lo, hi = robust_extents((pts[:, :2] - top[:, :2].mean(axis=0)) @ rot)
+    cover = min(best[2] / max(hi[0] - lo[0], 1e-9), best[3] / max(hi[1] - lo[1], 1e-9))
+    if cover < FOOTPRINT_MIN_COVER:
+        return None, f'the top band covers {cover:.0%} of the cloud\'s extent'
     confidence = 1.0 - best[0] / worst[0] if worst[0] > 0.0 else 0.0
     if confidence < FOOTPRINT_MIN_CONFIDENCE:
-        return None, f'no preferred axis (confidence {confidence:.2f})'
+        return None, f'no preferred axis (preference {confidence:.2f})'
     return Footprint(best[1], best[2], best[3], confidence), None
 
 

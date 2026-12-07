@@ -481,10 +481,12 @@ class HandLook:
         Find `obj` in `arm`'s hand `frame`: (Sighting, None) or (None, why).
 
         Of several instances, the one nearest `ref` (pelvis frame; the hand when
-        None). A box within EDGE_MARGIN_PX of the image's edge, or of the finger
-        links' edge (look_aim.VISIBLE_U[0] of the width), is left out: the object
-        may be cut there, and its top face with it (in the Blocks sim a cube cut by
-        the fingers to a 13 px strip put its top-face centre 4 cm off).
+        None). A box within EDGE_MARGIN_PX of the image's edge, or of either finger
+        link's edge (look_aim.VISIBLE_U of the width), is left out: the object may
+        be cut there, and its top face with it (in the Blocks sim a cube cut by the
+        fingers to a 13 px strip put its top-face centre 4 cm off; one cut by the
+        far link to a 10 px strip gave a 0-3 mm wide cloud that the grasp closed
+        beside).
         """
         from .place import box_at_edge, EDGE_MARGIN_PX
         readings = self.servo_box_source.boxes(arm, obj, frame.color, frame.info, after, gh)
@@ -494,10 +496,12 @@ class HandLook:
             frame = self.hand_frame(arm, stamp=readings[0].stamp)
             if frame is None:
                 return None, 'the box is for a frame no longer cached'
-        finger_edge = VISIBLE_U[0] * frame.info.width + EDGE_MARGIN_PX
+        finger_edges = (VISIBLE_U[0] * frame.info.width + EDGE_MARGIN_PX,
+                        VISIBLE_U[1] * frame.info.width - EDGE_MARGIN_PX)
         whole = [r for r in readings
                  if not box_at_edge(r.box, frame.info.width, frame.info.height)
-                 and min(r.box[0], r.box[2]) > finger_edge]
+                 and min(r.box[0], r.box[2]) > finger_edges[0]
+                 and max(r.box[0], r.box[2]) < finger_edges[1]]
         if not whole:
             return None, (f'{len(readings)} box(es), each cut by the image edge '
                           f'or the fingers ({[[round(v) for v in r.box] for r in readings]})')

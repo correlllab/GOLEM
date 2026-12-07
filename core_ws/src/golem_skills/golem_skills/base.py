@@ -206,10 +206,21 @@ ARM_MOVE_STABLE_STOP_MSGS = 20
 
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
 # target without a fault (its timeout, a hold pinned at a joint limit). Every
-# other abort (outcome FAILED: a stale /lowstate, a planning or execution
-# failure, a fault, a bad target) halts the arms for the rest of the skill goal
-# (_note_arm_move_status).
+# other abort (outcome FAILED: a stale /lowstate, an execution failure, a fault,
+# a bad target) halts the arms for the rest of the skill goal
+# (_note_arm_move_status), except a planning failure (PLANNING_FAILED_PREFIX).
 NOT_REACHED = GraspFrameTarget.Result.NOT_REACHED
+FAILED = GraspFrameTarget.Result.FAILED
+# The start of golem_upper_ik's FAILED message when its planner found no path
+# (frame_task_server._grasp_path): the plan comes before any motion and a stale
+# state is reported apart, so the arms have not moved and nothing is faulted.
+PLANNING_FAILED_PREFIX = 'planning failed:'
+
+
+def is_planning_failure(outcome, message):
+    """Return whether an arm goal's result is a planning failure: FAILED before any motion."""
+    return outcome == FAILED and str(message).startswith(PLANNING_FAILED_PREFIX)
+
 
 # s of robot time a posture move may take, planning, the path and the hold
 # included (the controllers' default is 5 s)
@@ -496,9 +507,9 @@ class SkillsBase(Node):
         # first true beat, after a false one (for the node's life), or while no
         # beat has come for `heartbeat_timeout`, and a goal in flight is
         # canceled on the server; a /grasp_frame_target goal the controller
-        # ABORTS with any outcome but NOT_REACHED (a stale robot state, a
-        # planning or execution failure, a fault) halts the arms for the rest
-        # of the skill goal. See arm_halt_reason().
+        # ABORTS with any outcome but NOT_REACHED (a stale robot state, an
+        # execution failure, a fault) halts the arms for the rest of the skill
+        # goal; a planning failure fails only that move. See arm_halt_reason().
         self.declare_parameter('heartbeat_timeout', HEARTBEAT_TIMEOUT_SEC)
         # SAFETY: the steady clock, whatever use_sim_time says, so a golem_safety that has
         # stopped halts the arms while a sim's /clock stands still; a fake in the tests
@@ -1276,10 +1287,18 @@ class SkillsBase(Node):
         Latch an arm halt for the rest of the goal after a failed arm move `what`.
 
         Latched when the controller aborted the move for anything but not
-        reaching its target (outcome NOT_REACHED), or when the move has no
-        result because a halt canceled it.
+        reaching its target (outcome NOT_REACHED) or a planning failure, or when
+        the move has no result because a halt canceled it.
+
+        SAFETY: a planning failure (is_planning_failure) does not latch: the
+        controller plans before it moves and reports a stale state apart, so the
+        arms are where the move found them and the next move may still run. Every
+        other FAILED abort (a stale state, an execution failure, a fault) latches.
         """
         if (response is not None and response.status == GoalStatus.STATUS_ABORTED
+                and is_planning_failure(response.result.outcome, response.result.message)):
+            self.get_logger().warn(f'{what}: {response.result.message}; the arms did not move')
+        elif (response is not None and response.status == GoalStatus.STATUS_ABORTED
                 and response.result.outcome != NOT_REACHED):
             self._arm_halt_reason = (
                 f'{what} was aborted by the arm controller: {response.result.message}')

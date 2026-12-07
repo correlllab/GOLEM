@@ -725,7 +725,9 @@ runs a direct goal as fast as its joint limits allow (0.5-1.15 m/s for 0.3-0.4 m
 which made the standing H1-2 stumble; planned moves go as one goal. A goal the
 controller aborts for anything but its timeout or a hold pinned at a joint
 limit (the result's `outcome`: `FAILED`, not `NOT_REACHED`) halts the arms for
-the rest of the skill goal. Arm moves need a live
+the rest of the skill goal, except a planning failure (a `FAILED` message that
+starts `planning failed:`: `golem_upper_ik` plans before it moves, so the arms
+have not moved), which fails only that move. Arm moves need a live
 `/safety/heartbeat`:
 `golem_skills` refuses to send one before the first true beat, after a false
 beat (until the node restarts) and when the last beat is older than

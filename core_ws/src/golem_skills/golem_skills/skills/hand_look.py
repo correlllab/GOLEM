@@ -57,6 +57,10 @@ from ..target_memory import memory_key
 # the hand camera (150 mm, grasp_servo.FINGERTIP_REACH_M), so the fingers are
 # never object or scene; the targets lie 0.2-0.4 m away
 LOOK_MIN_DEPTH_M = 0.16
+# px: a hand-camera mask smaller than this is no sighting: the object is mostly hidden
+# (behind a held cube a near-row block showed as an 8 px strip of 152 px, its centroid
+# 2 cm off), where a whole 5 cm cube at the looks' depths gives 600-2800 px
+LOOK_MIN_MASK_PX = 300
 # s of robot time after the look posture is reached before a frame counts, so
 # the hand (and the pelvis swaying under the arm move) has stopped
 LOOK_SETTLE_SEC = 0.5
@@ -759,6 +763,9 @@ class HandLook:
         if mask is None:
             return None, 'no mask'
         mask_px = mask_array(mask)
+        if int(mask_px.sum()) < LOOK_MIN_MASK_PX:
+            return None, (f'a mask of {int(mask_px.sum())} px, fewer than {LOOK_MIN_MASK_PX}: '
+                          'the object is mostly hidden')
         obj_cloud = self.frame_to_cloud(frame, mask_px, 'pelvis', LOOK_MIN_DEPTH_M)
         if obj_cloud is None or len(obj_cloud) < MIN_GRASP_POINTS:
             return None, (f'the mask gave {0 if obj_cloud is None else len(obj_cloud)} points, '

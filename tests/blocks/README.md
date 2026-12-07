@@ -55,11 +55,12 @@ to robot speed; the script prints the sim's real-time factor at the end.
 ## Reach steps
 
 When a grasp or place fails with a message asking for a step (`step dx=+0.03 dy=+0.00`, m,
-robot frame), the harness, as the caller, sends that `/skill/step` and retries the skill
-once (a place only while its hand still holds the block by ground truth). The run record
-says `stepped_for_reach`, the retried call keeps `reach_retry` (the vector, the first
-attempt, the step's outcome, the stance before and after), and the report counts such
-runs and their passes. A failure after the retry keeps its class.
+robot frame), the harness, as the caller, sends that `/skill/step` and retries the skill,
+at most twice per sequence step (a step lands within about 4 cm; a place only while its
+hand still holds the block by ground truth). The run record counts `reach_steps`, the
+call keeps `reach_retries` (each vector, the attempt it followed, the step's outcome, the
+stance before and after), and the report counts runs by the reach steps they needed. A
+failure after the last retry keeps its class.
 
 ## Files
 

@@ -256,11 +256,12 @@ class TestReachStep(unittest.TestCase):
         self.assertIsNone(H.reach_step(None))
 
     def test_retry_rule(self):
-        """Retry once a failed grasp or place that asked for a step; never a success, a retry or an empty hand."""
+        """Retry a failed grasp or place that asked for a step, at most twice; never a success or an empty hand."""
         fail = {"skill": "grasp", "success": False}
         self.assertTrue(H.retry_for_reach(fail, (0.03, 0.0), True))
         self.assertFalse(H.retry_for_reach({**fail, "success": True}, (0.03, 0.0), True))
-        self.assertFalse(H.retry_for_reach({**fail, "reach_retry": {}}, (0.03, 0.0), True))
+        self.assertTrue(H.retry_for_reach({**fail, "reach_retries": [{}]}, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach({**fail, "reach_retries": [{}, {}]}, (0.03, 0.0), True))
         self.assertFalse(H.retry_for_reach(fail, None, True))
         self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))
         self.assertFalse(H.retry_for_reach({"skill": "locate", "success": False}, (0.0, 0.02), True))
@@ -270,10 +271,10 @@ class TestReachStep(unittest.TestCase):
         self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")
 
     def test_counted(self):
-        """A run that stepped for reach is counted in the summary, its pass too."""
-        recs = [{"sequence": "s", "run": 0, "passed": True, "steps": [], "stepped_for_reach": True},
+        """Runs are counted by the reach steps they needed, their passes too."""
+        recs = [{"sequence": "s", "run": 0, "passed": True, "steps": [], "reach_steps": 2},
                 {"sequence": "s", "run": 1, "passed": False, "failure": "detect", "steps": []}]
-        self.assertEqual(H.summarise(recs)["stepped_for_reach"], {"runs": 1, "passed": 1})
+        self.assertEqual(H.summarise(recs)["reach_steps"], {"0": {"runs": 1, "passed": 0}, "2": {"runs": 1, "passed": 1}})
 
 
 class TestRecords(unittest.TestCase):

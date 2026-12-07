@@ -201,10 +201,13 @@ def reach_step(message):
         return None
 
 
+MAX_REACH_RETRIES = 2  # step-and-retries per sequence step: a step lands within about 4 cm
+
+
 def retry_for_reach(rec, vec, holding):
-    """Return whether to step by `vec` and retry the skill: it failed, asked for a step, was not
-    retried yet, and (a place) its hand still holds the block."""
-    return (vec is not None and not rec.get("success") and "reach_retry" not in rec
+    """Return whether to step by `vec` and retry the skill: it failed, asked for a step, has had
+    fewer than MAX_REACH_RETRIES retries, and (a place) its hand still holds the block."""
+    return (vec is not None and not rec.get("success") and len(rec.get("reach_retries", [])) < MAX_REACH_RETRIES
             and rec.get("skill") in ("grasp", "place") and bool(holding))
 
 
@@ -899,11 +902,10 @@ class Harness:
         return bool(held) and held in cubes and self.rest_z is not None and left_table(cubes[held][2, 3], self.rest_z)
 
     def step_and_retry(self, step, first, vec, before, state, ref):
-        """Step by `vec` (the skill's reach request), then retry `step` once from the state before it.
+        """Step by `vec` (the skill's reach request), then retry `step` from the state before it.
 
-        Returns the retry's record with "reach_retry": the first attempt's result, the step's
-        record and the stance before and after it. One retry per sequence step: the retry's own
-        reach request is not followed.
+        Returns the retry's record with "reach_retries": the earlier attempts' list plus this
+        one (the attempt it follows, the step's record, the stance before and after it).
         """
         stance0 = stance_of(self.latest()[1])
         st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": 0.0}, {"held": None, "placed": []},
@@ -914,9 +916,10 @@ class Harness:
         state.clear()
         state.update({**before, "placed": list(before["placed"])})
         s = self.run_step(step, state, ref)
-        s["reach_retry"] = {"vector": list(vec), "first": {"success": first["success"], "message": first["message"]},
-                            "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
-                            "stance_before": stance0, "stance_after": stance1}
+        s["reach_retries"] = first.get("reach_retries", []) + [{
+            "vector": list(vec), "after": {"success": first["success"], "message": first["message"]},
+            "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
+            "stance_before": stance0, "stance_after": stance1}]
         return s
 
     def reset(self, log):
@@ -997,9 +1000,10 @@ class Harness:
             before = {**state, "placed": list(state["placed"])}
             s = self.run_step(step, state, ref)
             vec = reach_step(s.get("message")) if step["skill"] in ("grasp", "place") else None
-            if retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
+            while retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
                 s = self.step_and_retry(step, s, vec, before, state, ref)
-                rec["stepped_for_reach"] = True
+                rec["reach_steps"] = rec.get("reach_steps", 0) + 1
+                vec = reach_step(s.get("message"))
             rec["steps"].append(s)
             print(f"[stack_harness] {seq['name']}#{index} {step['skill']} "
                   f"{step.get('target_object') or step.get('place_target') or ''}: "
@@ -1075,8 +1079,7 @@ def step_line(x):
         out += f" ({x.get('camera')}" + (f", error xy {e['xy'] * 100:.1f} cm z {e['z'] * 100:+.1f} cm)" if e else ")")
     if x.get("found_by"):
         out += f", found by the {x['found_by']}"
-    if x.get("reach_retry"):
-        rr = x["reach_retry"]
+    for rr in x.get("reach_retries", []):
         out += f", after a reach step ({rr['vector'][0]:+.2f}, {rr['vector'][1]:+.2f}) m: {rr['step'].get('outcome')}"
     if x.get("reach_direction"):
         out += f", reach: {x['reach_direction']}"
@@ -1165,8 +1168,12 @@ def summarise(records):
         return {"mean": sum(v) / len(v), "worst": max(v, key=abs), "n": len(v)} if v else None
 
     n = len(records)
-    stepped = [r for r in records if r.get("stepped_for_reach")]
-    extra = {"stepped_for_reach": {"runs": len(stepped), "passed": sum(bool(r["passed"]) for r in stepped)},
+    by_steps = {}
+    for r in records:
+        k = by_steps.setdefault(str(r.get("reach_steps", 0)), {"runs": 0, "passed": 0})
+        k["runs"] += 1
+        k["passed"] += int(bool(r["passed"]))
+    extra = {"reach_steps": by_steps,
              "skills": kinds, "found_by": found,
              "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs]),
                         "by_camera": {c: {"found": sum(1 for x in locs if x.get("camera") == c and x.get("error")),
@@ -1204,9 +1211,9 @@ def report_text(summary):
     lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
     lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
               f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
-    sr = summary.get("stepped_for_reach") or {}
-    lines += ["", f"Runs that stepped for reach (a skill's 'step dx= dy=' request, then one retry): "
-                  f"{sr.get('runs', 0)}, of which passed {sr.get('passed', 0)}."]
+    lines += ["", "Runs by the reach steps they needed (a skill's 'step dx= dy=' request, then a retry): "
+              + "; ".join(f"{k}: {v['runs']} runs, {v['passed']} passed"
+                          for k, v in sorted(summary.get("reach_steps", {}).items())) + "."]
     lines += ["", "## Skill calls", "", "| skill | sent | succeeded |", "|---|---|---|"]
     lines += [f"| {k} | {v['sent']} | {v['success']} |" for k, v in summary.get("skills", {}).items()]
     lines += ["", f"Targets found by: {summary.get('found_by')}."]

@@ -666,8 +666,14 @@ optional `arm`; the result's `position` in the pelvis frame, `anchored` in the
 memory's frame and the `camera`) runs that order without moving toward the object:
 from a step back, where the head sees a table's whole top, or at the table with
 both hands free, it fills the memory before a grasp or place. A grasp that sees its
-object but reaches no candidate ends saying where it is and which way it is out of
-reach, and the memory keeps it. The post-grasp lift goes along the pelvis's up stated in
+object but reaches no candidate ends saying where it is and what to do, and the memory
+keeps it: refused before moving, the base step after which an approach passes on the
+reach model (`step_search.search_step`: 6 and 12 cm forward or back, 8 cm sideways, the
+forward diagonals), as `step dx=+0.06 dy=+0.00`, or that no step helps and why (a
+joint, or the scene beside the object: try the other arm); stopped short while
+executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
+goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs
+straight up before returning. The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
@@ -769,7 +775,9 @@ the rest of the skill goal, except a planning failure (a `FAILED` message that
 starts `planning failed:`: `golem_upper_ik` plans before it moves, so the arms
 have not moved), which fails only that move. A posture whose plan fails is tried again: the hands climb
 5 cm straight up and the plan is asked once more, then the hands take an unplanned
-route over the top (up, across 5 cm above the higher end, down onto the posture). Arm moves need a live
+route over the top (up, across 5 cm above the higher end, down onto the posture). A plan refused for an obstacle at the posture itself (`goal brings ... of an
+obstacle`, e.g. a tower under the staging posture) goes to that route at once, and the
+posture keeps going there for the rest of the grasp goal (`blocked_postures`). Arm moves need a live
 `/safety/heartbeat`:
 `golem_skills` refuses to send one before the first true beat, after a false
 beat (until the node restarts) and when the last beat is older than

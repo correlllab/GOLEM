@@ -374,7 +374,8 @@ def approach_waypoints(cur, pregrasp, contact):
     The take-off, the transit to `pregrasp` and the axis steps to `contact`,
     laid out as _approach_pregrasp and _move_in_along_axis lay them out (all
     Poses in the pelvis frame), each with the tolerance its move must meet:
-    the take-off and the pre-grasp the approach tolerances, the axis steps
+    the take-off, every transit step and the pre-grasp the approach tolerances (a
+    transit step the arm cannot follow stops the straight move there), the axis steps
     the contact tolerances until axis_approach_closes would close, and none
     after that. The pre-grasp and the axis steps are near the object, so
     they are the ones tested against the scene.
@@ -394,7 +395,7 @@ def approach_waypoints(cur, pregrasp, contact):
     for k, wp in enumerate(transit, 1):
         last = k == len(transit)
         out.append((wp, 'pre-grasp' if last else f'transit {k}/{len(transit)}',
-                    approach_tol if last else None, last))
+                    approach_tol, last))
     depth = float(np.linalg.norm(pose_xyz(contact) - pose_xyz(pregrasp)))
     n = max(1, int(math.ceil(depth / AXIS_APPROACH_STEP_M)))
     for k in range(1, n + 1):
@@ -437,6 +438,16 @@ def ranked_approach_waypoints(cur, pregrasp, contact):
 # m: the step a no-reachable abort asks for when no shortfall was measured, and its
 # least: a shorter step lands within the step skill's tolerance (4 cm) of where it was
 MIN_STEP_HINT_M = 0.06
+# m: a pre-grasp the arm stops within this of is short by reach (a step helps); one it
+# stops farther from was not reached for its route (a joint pinned on the way), which
+# no step measures (Blocks sim: stops 17-34 cm out became 19-35 cm step hints)
+SHORTFALL_NEAR_M = 0.05
+# m, deg: the pelvis moving this far from where the grasp saw the object voids every
+# plan made since (the standing robot walked 32 cm toward the table under a reach in
+# the Blocks sim); the grasp stops and the hand climbs. The turn bound is above the
+# lean a reach itself causes (6-12 deg measured; RobotProfile.reach_lean).
+PELVIS_WALK_MAX_M = 0.10
+PELVIS_WALK_MAX_DEG = 15.0
 # candidates, those that missed by the least, a no-reachable refusal re-checks at each
 # displacement step_search tries (at most 8 + 4 x 6): about 0.2 s a check, so at most
 # about 13 s
@@ -637,6 +648,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         goal = gh.request
         run = _Run(self, gh, SkillGrasp, 'grasp')
         self._last_grasp_outcome = None
+        self._seen_from = None
         # a posture found blocked holds only for this goal's scene
         self.blocked_postures = set()
         arm = self._validated_arm(goal)
@@ -715,6 +727,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         # the standing robot, so the clouds are re-expressed in the pelvis frame of the
         # moment the candidates are made (follow_pelvis)
         seen_from = self._pelvis_in_world()
+        self._seen_from = seen_from
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
             arm = self._closest_arm(centroid_p)
@@ -762,6 +775,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         reset = ((f'staging {arm}', self.robot.staging_postures[arm]) if method.staged
                  else ('prep', self.robot.prep_posture))
         self._axis_shortfall = None
+        self._route_failed = False
         contact, err = self._reach_candidate(run, gh, goal, obj, arm, cands,
                                              targets, reset,
                                              method.reach_check, obstacles,
@@ -772,13 +786,18 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 # caller can step; the detection stays in the memory, so the
                 # next call aims a look there
                 from .place import reach_hint
-                if self._axis_shortfall is not None:
+                if self._axis_shortfall is None and self._route_failed:
+                    err += ('; the arm could not get to the approach from where it was (a '
+                            'joint pinned on the way): try the other arm, or this one again '
+                            'from prep')
+                elif self._axis_shortfall is not None:
                     length = max((math.ceil(self._axis_shortfall * 100) + 1) / 100.0,
                                  MIN_STEP_HINT_M)
                     err += (f'; the arm stopped {self._axis_shortfall * 100:.0f} cm short: '
                             f'step about {length * 100:.0f} cm toward it '
                             f'({step_phrase(centroid_p, length)})')
-                elif 'step dx=' not in err and 'scene beside it' not in err:
+                elif ('step dx=' not in err and 'scene beside it' not in err
+                      and not self._route_failed):
                     # no shortfall measured: the smallest step that changes the reach
                     err += (f'; no shortfall measured: step about '
                             f'{MIN_STEP_HINT_M * 100:.0f} cm toward it '
@@ -793,6 +812,10 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not run.phase('close_gripper', 0.75):
             self._leave_contact(arm, gh, obj)
             return run.result
+        walked = self._pelvis_walked()
+        if walked:
+            self._leave_contact(arm, gh, obj)
+            return run.abort(walked)
         self.get_clock().sleep_for(RclpyDuration(seconds=PRE_CLOSE_SETTLE_SEC))
         closed_at = self.robot_now()
         if not self.close_gripper(arm):
@@ -1126,6 +1149,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 break
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, 'canceled or timed out during approach'
+            walked = self._pelvis_walked()
+            if walked:
+                return None, walked
             if check_reach:
                 why = self._check_candidate_reach(arm, targets, i, obstacles)
                 if why is not None:
@@ -1151,7 +1177,15 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         if targets.have_world else None) or targets.approaches_p[i]
                 cur = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
                 if cur is not None:
-                    self._axis_shortfall = float(np.linalg.norm(pose_xyz(live) - pose_xyz(cur)))
+                    gap = float(np.linalg.norm(pose_xyz(live) - pose_xyz(cur)))
+                    if gap <= SHORTFALL_NEAR_M:
+                        # stopped at the reach limit near the pre-grasp: a step helps
+                        self._axis_shortfall = gap
+                    else:
+                        # stopped on the way (a joint pinned early): no step measures that
+                        self._route_failed = True
+                        why = (f'the arm stopped {gap * 100:.0f} cm from the pre-grasp on the '
+                               'way to it')
             if reached:
                 if goal.visual_servo:
                     contact, err = self._servo_contact(run, gh, arm, obj, targets, i)
@@ -1338,6 +1372,26 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 f'grasp: backed {min(shifts) * 1000:.0f}-{max(shifts) * 1000:.0f} mm off along '
                 'the approach so the closing pads stay clear of the support')
 
+    def _pelvis_walked(self):
+        """
+        Return why the grasp must stop because the pelvis walked off, or None.
+
+        Against the pelvis's world pose when the grasp saw its object (self._seen_from,
+        set in _grasp): more than PELVIS_WALK_MAX_M or PELVIS_WALK_MAX_DEG voids every
+        plan since. None without the world TF or a sighting pose.
+        """
+        seen = getattr(self, '_seen_from', None)
+        now = self._pelvis_in_world() if seen is not None else None
+        if now is None:
+            return None
+        D = np.linalg.inv(seen) @ now
+        moved = float(np.linalg.norm(D[:2, 3]))
+        turned = abs(math.degrees(math.atan2(D[1, 0], D[0, 0])))
+        if moved <= PELVIS_WALK_MAX_M and turned <= PELVIS_WALK_MAX_DEG:
+            return None
+        return (f'the pelvis moved {moved * 100:.0f} cm and turned {turned:.0f} deg since the '
+                'object was seen (the robot walked): every plan is void, stopped')
+
     def _stage_or_stay(self, name, posture, gh):
         """
         Move the arms to a staging (or reset) posture; return why the grasp must stop, or None.
@@ -1351,6 +1405,13 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if self.goto_posture(name, posture, outer_gh=gh):
             return None
         halt = self.arm_halt_reason()
+        if halt is None and not gh.is_cancel_requested:
+            # once more from prep, where the staging posture is usually planned
+            self.get_logger().warn(f'grasp: {name!r} not reached; once more from prep')
+            if (self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh)
+                    and self.goto_posture(name, posture, outer_gh=gh)):
+                return None
+            halt = self.arm_halt_reason()
         if halt is not None:
             return f'arm halted during the move to {name!r}: {halt}'
         if gh.is_cancel_requested:

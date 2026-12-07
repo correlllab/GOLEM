@@ -123,11 +123,10 @@ MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gi
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
 BACK_INSIDE = 0.03  # m inside the band's near limit a step back aims
-BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translation
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
 # SkillStep's outcome constants (custom_ros_messages/action/SkillStep.action)
-STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED", 7: "UNSTEADY"}
+STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED", 7: "UNSTEADY", 8: "OVERSHOT"}
 STEP_REFUSED = 6
 
 FAILURE_CLASSES = ("stance", "detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
@@ -285,9 +284,9 @@ def needs_restance(stance, band, skill):
 def stance_action(stance, band, skip=()):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
 
-    One axis per goal, judged by ground truth: a yaw error over BIG_YAW (or any yaw error
-    once the rest is inside) first, since a yawed robot's side-step runs at an angle to
-    the table; then the edge distance (forward to the band's middle, at most APPROACH_MAX,
+    One axis per goal, judged by ground truth: a yaw error outside the band or over
+    RESTANCE_YAW_TOL first, since a turned robot's forward guard misreads the table's edge
+    and its side-step runs at an angle to the table; then the edge distance (forward to the band's middle, at most APPROACH_MAX,
     or back to BACK_INSIDE inside its near limit);
     then y, toward the band's centre, rotated into the base frame. Axes in `skip` (the
     skill had no room for them) count as inside.
@@ -296,7 +295,10 @@ def stance_action(stance, band, skip=()):
     if not any(err.values()):
         return "ok", (0.0, 0.0, 0.0)
     exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
-    if err["yaw"] and (abs(err["yaw"]) > BIG_YAW or not (err["edge_distance"] or err["y"])):
+    # Yaw first once it is past RESTANCE_YAW_TOL, even inside the band: a turned robot's
+    # forward guard reads the table's edge nearer than it is and refuses forward steps,
+    # and its side-steps run at an angle to the table.
+    if err["yaw"] or abs(exact_yaw) > RESTANCE_YAW_TOL:
         return "yaw", (0.0, 0.0, exact_yaw)
     c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
     if err["edge_distance"]:
@@ -854,7 +856,10 @@ class Harness:
         per bringup (and again when a forward step answers that the map has not seen the
         edge) it first steps back BACKOFF_DX, so the navigation map sees the table's edge;
         then stance_action's corrections, one goal each, REACHED and BLOCKED alike, at
-        most MAX_STANCE_STEPS goals in all. A step with no result, or REFUSED for anything but
+        most MAX_STANCE_STEPS goals in all. Every finished step is re-measured and the next is
+        decided from ground truth: REACHED, BLOCKED, STALLED, OVERSHOT (stopped past the target)
+        and any outcome code the harness does not know (recorded as the code) alike. A step
+        with no result, or REFUSED for anything but
         stale odometry, ends it; a HALTED step (or one refused on stale odometry) is retried
         after 1 s of sim time, an UNSTEADY one (the legs did not settle) after 2 s, counted in
         "unsteady". Reached means inside the band by ground truth at the end.

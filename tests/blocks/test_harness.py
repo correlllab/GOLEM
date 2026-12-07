@@ -102,12 +102,19 @@ class TestStance(unittest.TestCase):
         """A block lost during a restance step is lost_in_carry."""
         self.assertEqual(H.classify_run({"lost_in_step": "block_red", "steps": []}), "lost_in_carry")
 
-    def test_small_yaw_last(self):
-        """A small yaw error outside the tolerance waits for the translations, then is turned out."""
-        self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), BAND)[0], "edge")
-        kind, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.12)), BAND)
+    def test_yaw_before_distance(self):
+        """A yaw past RESTANCE_YAW_TOL is turned out before a distance correction, even inside the band's yaw_tol."""
+        band = {**BAND, "yaw_tol": 0.15}
+        kind, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.12)), band)
         self.assertEqual(kind, "yaw")
         self.assertAlmostEqual(dyaw, -0.12)
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(-0.5, 0.0, 0.05)), band)[0], "edge")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.12)), band)[0], "ok")  # all in band
+
+    def test_step_outcomes(self):
+        """OVERSHOT (8) has its name; an unknown code is kept as the code, not an error."""
+        self.assertEqual(H.STEP_OUTCOMES[8], "OVERSHOT")
+        self.assertEqual(H.STEP_OUTCOMES.get(9, str(9)), "9")
 
     def test_side_step_yawed(self):
         """A side-step toward the band's y, for a robot yawed within tolerance, is rotated into its base frame."""

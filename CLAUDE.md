@@ -748,8 +748,10 @@ SAFETY: a balance guard (`balance_guard.py`) also cancels the arm goal in flight
 once a leg joint on `/joint_states` comes within 0.13 rad of its limit in
 `golem_safety`'s robot profile, or within 0.16 rad while that margin shrinks faster
 than 0.05 rad/s (the arm's reach leaning the standing robot toward an estop; clean
-reaches in the Blocks sim stay 0.155 rad inside), without latching, so the skill's
-moves back toward its posture still run.
+reaches in the Blocks sim stay 0.155 rad inside), and the stopped arms then go back
+to where the move started in short direct goals the guard does not stop (a stopped
+arm held out kept the robot leaning into two falls). It does not latch: the move
+fails and the skill's own moves back toward its posture still run.
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —

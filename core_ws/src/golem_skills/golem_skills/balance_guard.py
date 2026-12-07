@@ -7,7 +7,8 @@ a settled reach moves the pelvis up to 8 cm and 8 deg and the ankle rolls up to
 0.083 rad, 0.18 rad inside their 0.262 rad limit. In stumbles and two falls an ankle
 roll ran to 0.262 rad, where golem_safety latches its estop and the robot falls. The
 guard stops the arm move in flight inside LEG_WARN_MARGIN_RAD of a limit, or inside
-LEG_TREND_MARGIN_RAD while the margin shrinks fast (lean_warning).
+LEG_TREND_MARGIN_RAD while the margin shrinks fast (lean_warning), and the skills
+node then retracts the arm (base.SkillsBase._retract_after_trip).
 
 The limits are golem_safety's robot profile (robots/<robot>.yaml): the joints of
 slots 0-11 are the legs on both robots.

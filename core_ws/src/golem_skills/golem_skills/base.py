@@ -241,6 +241,8 @@ DIRECT_GOAL_MAX_RAD = 0.35
 # (the straight-line approach's tolerances); only the last uses the caller's
 SPLIT_LIN_TOL = 0.025
 SPLIT_ANG_TOL = 0.10
+# s of robot time each goal of a retraction after a balance trip may take
+RETRACT_GOAL_SEC = 6.0
 
 
 def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
@@ -566,8 +568,10 @@ class SkillsBase(Node):
         self._last_planning_failed = False
         # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
         self._leg_limits = load_leg_limits(self.robot.name)
-        # the least leg margin over the last seconds (the guard's trend term)
+        # the least leg margin over the last seconds (the guard's trend term), and the
+        # reason the guard stopped the arm move in flight (None while it has not)
         self._lean_trend = LeanTrend()
+        self._balance_trip = None
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
@@ -1302,13 +1306,12 @@ class SkillsBase(Node):
         """
         Return why the legs are too close to a limit for the arms to keep moving, or None.
 
-        SAFETY: a move in flight is canceled while this returns a reason
-        (_arm_move_halt_reason), so a reach that leans the robot toward a leg
-        joint's estop limit stops before golem_safety latches: inside
-        LEG_WARN_MARGIN_RAD, or inside LEG_TREND_MARGIN_RAD while the margin shrinks
-        fast (balance_guard.lean_warning). It does not latch: the skill's own moves
-        back toward its posture still run. Only leg readings newer than
-        LEG_STATE_MAX_AGE_SEC are judged.
+        SAFETY: a move in flight is stopped while this returns a reason
+        (_arm_move_halt_reason) and its arms then retract (_retract_after_trip), so a
+        reach that leans the robot toward a leg joint's estop limit is undone before
+        golem_safety latches. It stops inside LEG_WARN_MARGIN_RAD, or inside
+        LEG_TREND_MARGIN_RAD while the margin shrinks fast (balance_guard.lean_warning).
+        It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
         """
         if not self._leg_limits:
             return None
@@ -1330,9 +1333,35 @@ class SkillsBase(Node):
             return halt
         balance = self.balance_halt_reason()
         if balance is not None:
-            self.get_logger().error(f'arm move canceled: {balance}',
-                                    throttle_duration_sec=1.0)
+            if self._balance_trip is None:
+                self.get_logger().error(f'arm move canceled: {balance}')
+            self._balance_trip = balance
         return balance
+
+    def _retract_after_trip(self, starts, outer_gh, tag):
+        """
+        Move the arms the balance guard stopped back to `starts`, in short direct goals.
+
+        `starts`: arm -> the pinch pose (pelvis frame) the move started from.
+        SAFETY: the retraction undoes the reach that leaned the robot, so the guard
+        does not stop it (only an arm halt does: a false or silent heartbeat, a
+        fault); its goals are split to DIRECT_GOAL_MAX_M so the arm returns slowly.
+        Returns whether it got back.
+        """
+        starts = {arm: p for arm, p in starts.items() if p is not None}
+        if not starts:
+            return False
+        now = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm]) for arm in starts}
+        goals = split_direct_goal(now, starts)
+        self.get_logger().warn(
+            f'arm move [{tag}]: retracting {", ".join(starts)} to where the move started, '
+            f'in {len(goals)} goal(s)')
+        for k, goal in enumerate(goals, 1):
+            if not self._send_one_grasp_goal(
+                    goal, RETRACT_GOAL_SEC, outer_gh, False, f'{tag} retract {k}/{len(goals)}',
+                    ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL, balance=False):
+                return False
+        return True
 
     def _note_arm_move_status(self, response, what):
         """
@@ -1375,12 +1404,36 @@ class SkillsBase(Node):
         the last is `_send_one_grasp_goal` with the caller's arguments, sharing
         the `duration_sec` budget. A planned goal goes as one. An arm whose
         pose is not measured within GRASP_POSE_WAIT_SEC is not split.
+
+        SAFETY: when the balance guard stops the move (balance_halt_reason), the
+        arms go back to the poses the move started from (_retract_after_trip) and
+        the move returns False.
         """
+        # an unplanned move waits for a fresh pose to split from; a planned one takes the
+        # latest, only for a retraction
+        starts = {arm: (self._latest_pinch_pose(arm) if do_plan
+                        else self.measured_frame_pose(self.robot.pinch_frames[arm]))
+                  for arm in targets}
+        self._balance_trip = None
+        ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
+                                         stable_stop_msgs, lin_tol, ang_tol)
+        if self._balance_trip is not None:
+            self._retract_after_trip(starts, outer_gh, tag)
+            self._balance_trip = None
+            return False
+        return ok
+
+    def _latest_pinch_pose(self, arm):
+        """Return `arm`'s latest measured pinch pose (pelvis frame) without waiting, or None."""
+        got = self._grasp_poses.get(arm)
+        return None if got is None else got[0]
+
+    def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
+                               stable_stop_msgs, lin_tol, ang_tol):
+        """Send a planned move as one goal, an unplanned one split from `starts`; return ok."""
         if do_plan:
             return self._send_one_grasp_goal(targets, duration_sec, outer_gh, True, tag,
                                              stable_stop_msgs, lin_tol, ang_tol)
-        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
-                  for arm in targets}
         goals = split_direct_goal(starts, targets)
         if len(goals) > 1:
             self.get_logger().info(
@@ -1401,7 +1454,7 @@ class SkillsBase(Node):
                                          stable_stop_msgs, lin_tol, ang_tol)
 
     def _send_one_grasp_goal(self, targets, duration_sec, outer_gh, do_plan, tag,
-                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
+                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05, balance=True):
         """
         Send ONE /grasp_frame_target goal moving the pinch frames to `targets`; return reached.
 
@@ -1484,7 +1537,8 @@ class SkillsBase(Node):
         response = self._send_action(
             self.grasp_target_cli, goal, feedback_cb=_log_feedback,
             result_timeout=float(duration_sec) + 10.0, outer_gh=outer_gh,
-            stop_event=stable_event, halt_check=self._arm_move_halt_reason)
+            stop_event=stable_event,
+            halt_check=self._arm_move_halt_reason if balance else self.arm_halt_reason)
         self._note_arm_move_status(response, f'arm move {tag!r}')
         self._last_planning_failed = (
             response is not None and response.status == GoalStatus.STATUS_ABORTED

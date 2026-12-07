@@ -775,7 +775,9 @@ the rest of the skill goal, except a planning failure (a `FAILED` message that
 starts `planning failed:`: `golem_upper_ik` plans before it moves, so the arms
 have not moved), which fails only that move. A posture whose plan fails is tried again: the hands climb
 5 cm straight up and the plan is asked once more, then the hands take an unplanned
-route over the top (up, across 5 cm above the higher end, down onto the posture). Arm moves need a live
+route over the top (up, across 5 cm above the higher end, down onto the posture). A plan refused for an obstacle at the posture itself (`goal brings ... of an
+obstacle`, e.g. a tower under the staging posture) goes to that route at once, and the
+posture keeps going there for the rest of the grasp goal (`blocked_postures`). Arm moves need a live
 `/safety/heartbeat`:
 `golem_skills` refuses to send one before the first true beat, after a false
 beat (until the node restarts) and when the last beat is older than

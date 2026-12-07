@@ -452,3 +452,75 @@ def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
                                             None, toward=(0.44, -0.05, -0.21))
     assert err.startswith('no reachable grasp for')
     assert 'after step dx=+0.06 dy=+0.00 an approach is reachable' in err
+
+
+def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
+    """'goal brings ... of an obstacle' is a blocked posture; a path or timeout failure is not."""
+    from golem_skills.base import goal_blocked
+    assert goal_blocked("Planning failed: goal brings left_wrist_yaw_link_sphere2 within "
+                        "0.030 m of an obstacle (/realsense/head/depth/color/points)")
+    assert not goal_blocked('Planning failed: OMPL failed to find a solution before timeout; '
+                            'direct path failed: path waypoint 13 brings right_wrist_yaw_link_'
+                            'sphere2 within 0.030 m of an obstacle')
+
+
+class _PostureNode:
+    """Stand in for goto_posture's moves: the plan refused at the goal, the route reaching it."""
+
+    def __init__(self):
+        """Record every move; the first plan fails for an obstacle at the goal."""
+        from golem_skills.base import SkillsBase
+        self.goto_posture = SkillsBase.goto_posture.__get__(self)
+        self._posture_fallback = SkillsBase._posture_fallback.__get__(self)
+        self._raised_route = SkillsBase._raised_route.__get__(self)
+        self.blocked_postures = set()
+        self.moves = []
+        self.log = _Log()
+        self.robot = SimpleNamespace(pinch_frames={'left': 'left_grasp_frame'})
+        self.t = 0.0
+
+    def get_logger(self):
+        """Return the collecting logger."""
+        return self.log
+
+    def balance_halt_reason(self):
+        """Report no balance warning."""
+        return None
+
+    def arm_halt_reason(self):
+        """Report no halt."""
+        return None
+
+    def robot_now(self):
+        """Return robot time, advancing 1 s a call."""
+        self.t += 1.0
+        return self.t
+
+    def measured_frame_pose(self, frame):
+        """Return the hand 20 cm from the posture."""
+        from golem_skills.grasp_synthesis.common import pose_at
+        return pose_at((0.10, 0.20, 0.0))
+
+    def _posture_move(self, targets, timeout, gh, plan, tag):
+        """Refuse every planned move for an obstacle at the goal."""
+        self.moves.append(('planned' if plan else 'direct', tag))
+        self._last_planning_failed = plan
+        self._last_goal_blocked = plan
+        return not plan
+
+    def _send_grasp_move(self, targets, left, gh, plan, tag, **k):
+        """Reach every unplanned move."""
+        self.moves.append(('planned' if plan else 'direct', tag))
+        return True
+
+
+def test_a_posture_blocked_at_the_goal_takes_the_raised_route_at_once_and_again():
+    """One refused plan, then the route; the reset later in the same goal plans nothing."""
+    node = _PostureNode()
+    posture = {'left': (0.303, 0.203, 0.056, 0.0, 0.0, 0.0, 1.0)}
+    assert node.goto_posture('staging left', posture)
+    assert [m[0] for m in node.moves] == ['planned', 'direct', 'direct', 'direct']
+    assert 'staging left' in node.blocked_postures
+    node.moves.clear()
+    assert node.goto_posture('staging left', posture)
+    assert [m[0] for m in node.moves] == ['direct', 'direct', 'direct']

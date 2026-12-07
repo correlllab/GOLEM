@@ -411,10 +411,10 @@ class TestArmSide(unittest.TestCase):
     """The arm-side side-step: which way, how far, when not."""
 
     def test_middle_target_right_arm(self):
-        """A middle target for the right arm: the robot moves left (0.10 m per step, toward 0.14 m)."""
-        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.10)
-        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -0.10)
-        self.assertAlmostEqual(H.arm_side_shift(-0.08, "right"), 0.06)
+        """A middle target for the right arm: the robot moves left so it ends 0.14 m to the right."""
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.14)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -0.14)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right", max_step=0.10), 0.10)  # --side-step-max
 
     def test_already_on_side(self):
         """A target 0.10 m or more to the arm's side needs no step."""
@@ -422,9 +422,9 @@ class TestArmSide(unittest.TestCase):
         self.assertIsNone(H.arm_side_shift(0.20, "left"))
 
     def test_other_side_capped(self):
-        """A target on the other side is moved at most 0.10 m per step."""
-        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), 0.10)
-        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.10)
+        """A target on the other side is moved at most 0.15 m per step by default."""
+        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), 0.15)
+        self.assertEqual(H.ARM_SIDE_STEPS, 2)
 
     def test_back_after_side_step(self):
         """A side-step that left the edge under 0.26 m earns a step back to 0.33 m; at 0.26 m or more, none."""
@@ -486,6 +486,28 @@ class TestWanderAndYaw(unittest.TestCase):
                 h.base_wandered = False
                 H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.21)), band)
                 self.assertTrue(h.base_wandered)
+
+
+class TestOffsets(unittest.TestCase):
+    """Release and tower offsets keep their direction."""
+
+    def test_offset_vectors(self):
+        """The offset is given in the world and in the target block's own frame (here turned 90 deg)."""
+        target = P.pose_to_matrix([0.3, 0.0, 0.875, math.cos(math.pi / 4), 0, 0, math.sin(math.pi / 4)])
+        block = P.pose_to_matrix([0.32, 0.0, 0.925, 1, 0, 0, 0])
+        v = H.offset_vectors(block, target)
+        self.assertTrue(np.allclose(v["offset_world"], [0.02, 0.0, 0.05]))
+        self.assertTrue(np.allclose(v["offset_target"], [0.0, -0.02, 0.05]))
+
+    def test_tower_notes(self):
+        """Each tower level records its offset from the block below and from the base."""
+        base = P.pose_to_matrix([0.3, 0.0, 0.875, 1, 0, 0, 0])
+        mid = P.pose_to_matrix([0.31, 0.0, 0.925, 1, 0, 0, 0])
+        top = P.pose_to_matrix([0.31, 0.01, 0.975, 1, 0, 0, 0])
+        final = {"a": base, "b": mid, "c": top}
+        _, notes = H.tower_check(final, [(0, final)], ["a", "b", "c"])
+        self.assertTrue(np.allclose(notes[1]["from_below"]["offset_world"], [0.0, 0.01, 0.05]))
+        self.assertTrue(np.allclose(notes[1]["from_base"]["offset_world"], [0.01, 0.01, 0.10]))
 
 
 class TestArmRule(unittest.TestCase):

@@ -235,11 +235,12 @@ def test_no_reachable_approach_aborts_naming_the_closest():
     """With every approach missed, the error starts 'no reachable grasp' and names the closest."""
     node = _Node({(50, -45): ReachResult('the IK stops 3 mm short', residual=(0.003, 0.0)),
                   (70, 30): SCENE})
-    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None,
+                                            toward=(0.38, -0.20, -0.21))
     assert err.startswith('no reachable grasp for')
     assert 'checked 28 approaches' in err and '1 of them hitting the scene' in err
     assert 'top_down-50deg-yaw-45: the IK stops 3 mm short' in err
-    assert 'step about 2 cm toward it' in err
+    assert 'step about 2 cm toward it (step dx=+0.02 dy=-0.01)' in err
 
 
 def test_the_lean_moves_a_far_middle_target_out_and_toward_the_reaching_arm_s_other_side():
@@ -314,3 +315,12 @@ def test_a_cloud_seen_before_the_pelvis_moved_follows_it():
     assert np.hypot(*p[:2]) == pytest.approx(0.34, abs=1e-6)
     assert p[1] > 0.03 and p[2] == pytest.approx(-0.1)
     assert moved_points(None, D) is None
+
+
+def test_the_step_phrase_points_from_the_pelvis_to_the_target():
+    """The phrase the harness parses: signed metres, two decimals, toward the target."""
+    import re
+    from golem_skills.skills.grasp import step_phrase
+    assert step_phrase((0.50, 0.0, -0.1), 0.03) == 'step dx=+0.03 dy=+0.00'
+    m = re.search(r'step dx=([-+0-9.]+) dy=([-+0-9.]+)', step_phrase((0.3, -0.4), 0.05))
+    assert (float(m.group(1)), float(m.group(2))) == (0.03, -0.04)

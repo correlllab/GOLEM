@@ -143,9 +143,15 @@ DESCENT_STEP_SEC = 6.0
 REACH_NEAR_X = 0.20
 REACH_FAR_X = 0.55
 REACH_ACROSS_M = 0.10
-# m the hand climbs straight up after the release, clear of a 5 cm block's top
-# with the open fingers before the planned move to 'prep' sweeps sideways
-RETREAT_HEIGHT_M = 0.10
+# m the hand climbs straight up after the release, its orientation kept: the open
+# fingertips clear the placed block's top (they close 1-2 cm below it) before the
+# hand moves in. Unmeasured.
+RETREAT_HEIGHT_M = 0.04
+# m the hand then moves straight in toward the body's vertical axis, orientation
+# kept, before anything else: an arm held out over a 2-level tower left the H1-2 at
+# its balance guard's margin (Blocks sim, pd/r run 0 and pb/r run 0: the next
+# small move tripped the guard and the robot fell). Unmeasured.
+RETREAT_IN_M = 0.08
 # s of robot time to wait for the Magpie's state to read open after the open
 # command's own settle; the climb waits for it
 RELEASE_OPEN_WAIT_SEC = 2.0
@@ -415,6 +421,22 @@ def reach_hint(top, arm, what='target top'):
         return (f'{where}: across the body from the {arm} arm, step sideways toward it '
                 'or use the other hand')
     return f'{where}: which way it is out of reach is not known'
+
+
+def drawn_in(pose, dist):
+    """
+    Return a copy of `pose` (pelvis frame) moved `dist` m horizontally toward the body's axis.
+
+    The body's vertical axis is the pelvis z axis; the move stops at it, and the
+    orientation and height are kept.
+    """
+    out = copy.deepcopy(pose)
+    r = float(np.hypot(pose.position.x, pose.position.y))
+    if r < 1e-6:
+        return out
+    k = max(0.0, r - dist) / r
+    out.position.x, out.position.y = pose.position.x * k, pose.position.y * k
+    return out
 
 
 def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEPTH_M):
@@ -868,14 +890,16 @@ class PlaceSkill:
 
     def _retreat(self, run, gh, arm, frame, opened_at, after_climb=None):
         """
-        Climb `frame` RETREAT_HEIGHT_M up, then the arms to 'prep'; return why not, or None.
+        Climb `frame` up, draw it in toward the body, then to 'prep'; return why not, or None.
 
         `opened_at`: robot time the gripper was told to open, or None when it
         did not open (the climb then lifts what it holds). With a Magpie the
         climb waits until its state reads at least OPEN_GRIP_MIN_MM after
         `opened_at`, and is not made when it does not. Skipped while the arms
-        are halted. `after_climb`: called once the climb is done, before
-        'prep' (the verification look); whatever it does, the releasing hand then
+        are halted. The climb (RETREAT_HEIGHT_M, orientation kept) and the move in
+        toward the body (RETREAT_IN_M, drawn_in) come first, to give the legs their
+        margin back. `after_climb`: called once the hand is in, before 'prep' (the
+        verification look); whatever it does, the releasing hand then
         goes to its prep pose straight (unplanned), then the arms to 'prep'
         (planned, the other arm's move), so the hand is never left over the tower.
         """
@@ -897,6 +921,14 @@ class PlaceSkill:
                 LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
                 APPROACH_ANG_TOL, 'climb after the release', target_w=up_w):
             return f'the climb of {RETREAT_HEIGHT_M * 100:.0f}cm stopped short'
+        # in toward the body before anything else, to give the legs their margin back
+        in_p = drawn_in(up_p, RETREAT_IN_M)
+        if not self._straight_line_move(
+                frame, in_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
+                DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                'in toward the body after the release',
+                target_w=self._transform_pose(in_p, 'pelvis', self.world_frame)):
+            return f'the move {RETREAT_IN_M * 100:.0f}cm in toward the body stopped short'
         if after_climb is not None:
             after_climb()
         # The releasing hand goes to its prep pose straight, in short unplanned goals:

@@ -290,8 +290,8 @@ class _RetreatNode(_ArmNode):
         return self.width
 
     def _frame_pose_in_pelvis(self, frame):
-        """Return the hand at the release height."""
-        return Pose(position=Point(z=RELEASE_Z), orientation=Quaternion(w=1.0))
+        """Return the hand at the release, out over a tower."""
+        return Pose(position=Point(x=0.40, y=-0.20, z=RELEASE_Z), orientation=Quaternion(w=1.0))
 
     def _transform_pose(self, pose, source, target):
         """Map between the pelvis and the world frame (a half turn about x is its own inverse)."""
@@ -321,9 +321,10 @@ def test_the_retreat_climbs_straight_up_then_goes_to_prep():
     """An open gripper: a RETREAT_HEIGHT_M climb, the hand straight to prep, then the posture."""
     node = _RetreatNode()
     assert _retreat(node) is None
-    climb, to_prep, prep = node.moves
+    climb, drawn, to_prep, prep = node.moves
     assert climb[0] == 'line'
     assert climb[1] == pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M)
+    assert drawn[:2] == ('line', pytest.approx(RELEASE_Z + RETREAT_HEIGHT_M))
     assert to_prep[:2] == ('line', PREP_POSE[2])
     assert prep == ('posture', 'prep')
 
@@ -418,7 +419,7 @@ def test_the_verification_runs_between_the_climb_and_prep():
                                SimpleNamespace(is_cancel_requested=False), 'right',
                                'right_graspgenx_frame', 1.0,
                                after_climb=lambda: node.moves.append(('look',))) is None
-    assert [m[0] for m in node.moves] == ['line', 'look', 'line', 'posture']
+    assert [m[0] for m in node.moves] == ['line', 'line', 'look', 'line', 'posture']
 
 
 def test_a_climb_that_stops_short_does_not_look():
@@ -540,3 +541,16 @@ def test_the_carry_moves_by_way_of_the_via_pose():
     gh = SimpleNamespace(is_cancel_requested=False)
     assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre, 'turn at the end')
     assert [m[0] for m in node.moves] == ['line', 'line', 'line']
+
+
+def test_the_hand_is_drawn_in_toward_the_body_before_the_look():
+    """drawn_in: RETREAT_IN_M horizontally toward the pelvis axis, height and orientation kept."""
+    from golem_skills.skills.place import RETREAT_IN_M, drawn_in
+    p = Pose(position=Point(x=0.40, y=-0.30, z=0.2),
+             orientation=Quaternion(x=0.0, y=0.6, z=0.0, w=0.8))
+    q = drawn_in(p, RETREAT_IN_M)
+    assert np.hypot(q.position.x, q.position.y) == pytest.approx(0.5 - RETREAT_IN_M)
+    assert q.position.z == pytest.approx(0.2)
+    assert q.position.y / q.position.x == pytest.approx(-0.75)
+    assert pose_quat(q) == pytest.approx(pose_quat(p))
+    assert np.hypot(*pose_xyz(drawn_in(p, 1.0))[:2]) == pytest.approx(0.0)

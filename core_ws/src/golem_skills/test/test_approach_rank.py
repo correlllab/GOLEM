@@ -297,3 +297,19 @@ def test_the_closing_pads_are_kept_above_the_support(pitch):
     high = top_down_pose(centre + [0, 0, 0.2], pitch, 0.0)
     assert support_clear_shift(high, bottom, CONTACT_OFFSET, 0.05) == 0.0
     assert GRIPPER_BASE_TO_CONTACT_M > 0
+
+
+def test_a_cloud_seen_before_the_pelvis_moved_follows_it():
+    """A point 0.30 m ahead, the pelvis then 4 cm back and turned 6 deg: seen where it is now."""
+    from golem_skills.skills.grasp import moved_points
+    import math as m
+    seen = np.eye(4)
+    now = np.eye(4)
+    a = m.radians(-6.0)
+    now[:2, :2] = [[m.cos(a), -m.sin(a)], [m.sin(a), m.cos(a)]]
+    now[0, 3] = -0.04
+    D = np.linalg.inv(now) @ seen
+    p = moved_points(np.array([[0.30, 0.0, -0.1]]), D)[0]
+    assert np.hypot(*p[:2]) == pytest.approx(0.34, abs=1e-6)
+    assert p[1] > 0.03 and p[2] == pytest.approx(-0.1)
+    assert moved_points(None, D) is None

@@ -1,0 +1,240 @@
+"""
+Test how a grasp picks its top_down approach: the margin ranking, the model's margin, the executor.
+
+The ReachModel tests build golem_upper_ik's H1-2 model (~15 s) once; the rest need no model
+and no ROS graph.
+"""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from golem_skills.grasp_synthesis import METHODS
+from golem_skills.grasp_synthesis.common import SynthesisInput
+from golem_skills.perception_utils import approach_pose, pose_to_matrix
+from golem_skills.reach_model import HAND_HIT_POINTS, ReachModel, ReachResult, hand_hits
+from golem_skills.skills.grasp import (CONTACT_OFFSET, LIFT_HEIGHT, GraspSkill,
+                                       approach_waypoints, ranked_approach_waypoints)
+from golem_skills.skills.grasp_reach import MARGIN_ENOUGH_RAD, closest_miss, pick_by_margin
+from golem_skills.grasp_synthesis.top_down import top_down_pose
+
+
+def ok(margin, joint='right_wrist_pitch_joint'):
+    """Return a passing ReachResult with `margin` rad at `joint`."""
+    return ReachResult(None, margin, joint)
+
+
+def miss(lin):
+    """Return an IK failure `lin` m short."""
+    return ReachResult(f'the IK stops {lin * 1000:.0f} mm short', residual=(lin, 0.0))
+
+
+SCENE = ReachResult('the hand would be in the scene at the pre-grasp (40 points)')
+
+
+def run(results):
+    """Return pick_by_margin over `results` and the indices it assessed."""
+    asked = []
+
+    def assess(i):
+        """Return the canned result of candidate i."""
+        asked.append(i)
+        return results[i]
+    order, got = pick_by_margin(assess, len(results))
+    return order, got, asked
+
+
+def test_the_first_with_enough_margin_ends_the_walk():
+    """Checks stop at the first candidate clear by MARGIN_ENOUGH_RAD; it comes first."""
+    order, _, asked = run([miss(0.05), ok(0.04), ok(MARGIN_ENOUGH_RAD + 0.01), ok(0.5)])
+    assert asked == [0, 1, 2]
+    assert order == [2, 1]
+
+
+def test_without_enough_margin_every_candidate_is_checked_and_the_most_wins():
+    """With no candidate clear enough, all are checked and ranked by margin."""
+    order, _, asked = run([ok(0.02), SCENE, ok(0.08), miss(0.03), ok(0.05)])
+    assert asked == [0, 1, 2, 3, 4]
+    assert order == [2, 4, 0]
+
+
+def test_unreachable_and_scene_hitting_candidates_are_skipped():
+    """No passing candidate gives an empty order; the closest IK miss is named."""
+    order, got, _ = run([SCENE, miss(0.04), miss(0.012), SCENE])
+    assert order == []
+    assert closest_miss(got) == 2
+    assert closest_miss({0: SCENE}) is None
+
+
+def test_a_check_that_cannot_run_stops_the_ranking():
+    """An unavailable check returns None, so the executor goes on unchecked."""
+    order, _, asked = run([ok(0.01), None, ok(0.5)])
+    assert order is None and asked == [0, 1]
+
+
+def test_the_ranked_waypoints_end_with_the_lift_and_judge_contact_and_top():
+    """The ranked check is the approach then the lift; the margin is read at contact and top."""
+    cur = top_down_pose((0.25, -0.20, -0.05))
+    g = top_down_pose((0.30, -0.20, -0.20), 60.0, 30.0)
+    contact = approach_pose(g, -CONTACT_OFFSET)
+    wps, at = ranked_approach_waypoints(cur, approach_pose(g, -0.10), contact)
+    n = len(approach_waypoints(cur, approach_pose(g, -0.10), contact))
+    assert at == (n - 1, len(wps) - 1)
+    top = pose_to_matrix(wps[-1][0])
+    np.testing.assert_allclose(top[:3, 3], pose_to_matrix(contact)[:3, 3] + [0, 0, LIFT_HEIGHT])
+    assert wps[-1][2] is not None and not wps[-1][3]
+
+
+def test_a_yawed_hand_whose_finger_meets_a_neighbour_is_in_the_scene():
+    """A cube where the turned jaws' open finger sits is a scene hit; at yaw 0 it is clear."""
+    rng = np.random.default_rng(0)
+    cube = (rng.random((3000, 3)) - 0.5) * 0.05
+    target = np.array([0.30, -0.20, -0.21])
+    straight = pose_to_matrix(top_down_pose(target, 50.0, 0.0))
+    turned = pose_to_matrix(top_down_pose(target, 50.0, -45.0))
+    # m, the open finger's middle in the grasp frame (reach_model.HAND_BOXES_M['magpie'])
+    finger = turned[:3, :3] @ [0.081, 0.0, 0.09] + turned[:3, 3]
+    neighbour = cube + finger
+    assert hand_hits(neighbour, straight, 'magpie') < HAND_HIT_POINTS
+    assert hand_hits(neighbour, turned, 'magpie') >= HAND_HIT_POINTS
+
+
+@pytest.fixture(scope='module')
+def reach():
+    """Return the H1-2's ReachModel and body q with the arms at 'prep'."""
+    model = ReachModel('h12')
+    q = np.zeros(model.model.num_motor)
+    q[model.model.reduced_mask] = model.profile.named_configs['prep']
+    return model, q
+
+
+def test_the_margin_is_the_arm_joint_nearest_its_limit(reach):
+    """At 'prep' with a wrist pitch set 0.03 rad inside its limit, that joint is the margin."""
+    model, q = reach
+    mr = model.model.model_body_reduced
+    j = list(mr.names).index('right_wrist_pitch_joint')
+    i = mr.joints[j].idx_q
+    q = q.copy()
+    body = np.flatnonzero(model.model.reduced_mask)
+    q[body[i]] = mr.upperPositionLimit[i] - 0.03
+    model.start(q)
+    m, joint = model.joint_margin('right')
+    assert joint == 'right_wrist_pitch_joint'
+    assert m == pytest.approx(0.03, abs=1e-6)
+    # the left arm's margin ignores the right arm's joints
+    assert model.joint_margin('left')[1].startswith('left_')
+
+
+def test_assess_reports_the_margin_and_check_keeps_its_answer(reach):
+    """The assessment gives a margin after a reached waypoint; check still answers as before."""
+    model, q = reach
+    frame = 'left_graspgenx_frame'
+    model.start(q)
+    here = model.frame_pose(frame)
+    r = model.assess(q, frame, [(here, 'pre-grasp', (0.025, 0.1), False)], None, (0,))
+    assert r.why is None and r.joint.startswith('left_') and r.margin > 0.0
+    far = here.copy()
+    far[0, 3] += 1.0
+    r = model.assess(q, frame, [(far, 'pre-grasp', (0.025, 0.1), False)], None, (0,))
+    assert r.why is not None and r.margin is None and r.residual[0] > 0.025
+    assert model.check(q, frame, [(far, 'pre-grasp', (0.025, 0.1), False)], None) == r.why
+
+
+class _Log:
+    """Collect log lines."""
+
+    def __init__(self):
+        """Start with no lines."""
+        self.lines = []
+
+    def info(self, msg):
+        """Collect an info line."""
+        self.lines.append(msg)
+
+    warn = error = info
+
+
+class _Node:
+    """Stand in for the skills node: canned reach results per (pitch, yaw), a logger."""
+
+    _rank_by_margin = GraspSkill._rank_by_margin
+
+    def __init__(self, results):
+        """Answer reach_assess from `results`, {(pitch, yaw): ReachResult}, default a miss."""
+        self.results = results
+        self.robot = SimpleNamespace(grasp_frames={'right': 'right_graspgenx_frame'})
+        self.log = _Log()
+        self.asked = []
+
+    def get_logger(self):
+        """Return the collecting logger."""
+        return self.log
+
+    def get_parameter(self, name):
+        """Return the contact offset parameter."""
+        return SimpleNamespace(value=CONTACT_OFFSET)
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand at a staging-like pose."""
+        return top_down_pose((0.25, -0.20, -0.05))
+
+    def reach_assess(self, frame, waypoints, obstacles, margin_at):
+        """Return the canned result for the waypoints' final approach."""
+        from golem_skills.grasp_synthesis.top_down import pitch_yaw
+        p, a = pitch_yaw(waypoints[margin_at[0]][0])
+        key = (round(p), round(a))
+        self.asked.append(key)
+        return self.results.get(key, miss(0.05 + 0.001 * len(self.asked)))
+
+
+def _cands(centroid=(0.38, -0.20, -0.21)):
+    """Return top_down's candidates for a 4 cm cube's top face at `centroid`, right arm."""
+    g = np.linspace(-0.02, 0.02, 21)
+    top = np.array([(x, y, 0.02) for x in g for y in g])
+    cloud = top + np.asarray(centroid) - [0.0, 0.0, 0.02]
+    inp = SynthesisInput(obj='red block', arm='right', cloud=cloud, scene=None,
+                         min_pitch_deg=0.0, plan_grasp=None, log=_Log(), gripper_name=None)
+    cands, err = METHODS['top_down'].synthesize(inp)
+    assert err is None
+    return cands
+
+
+def test_an_approach_square_to_the_object_wins_over_a_turned_one_with_more_margin():
+    """Yaw 0 squares the jaws with the cube: it is taken at 0.04 rad over yaw +15 at 0.2."""
+    node = _Node({(60, 0): ok(0.04), (60, 15): ReachResult(None, 0.2, 'right_wrist_yaw_joint')})
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    assert err is None
+    assert node.asked == [(60, 0), (70, 0), (50, 0), (80, 0)]
+    assert cands.labels == ['top_down-60deg-yaw+0']
+    assert 'pitched 60 deg, yaw +0 deg' in note
+    assert any('0 deg off the object\'s sides' in line for line in node.log.lines)
+
+
+def test_the_fixed_yaws_stand_in_least_misaligned_first_above_the_margin_floor():
+    """With no square approach reachable, the least turned yaw clear of the floor leads."""
+    node = _Node({(60, 15): ok(0.03), (60, -15): ok(0.06), (60, 45): ok(0.4)})
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    assert err is None
+    assert node.asked[:4] == [(60, 0), (70, 0), (50, 0), (80, 0)]
+    assert node.asked[4:] == [(60, 15), (60, -15)]
+    assert cands.labels == ['top_down-60deg-yaw-15', 'top_down-60deg-yaw+15']
+    assert 'yaw -15 deg' in note
+
+
+def test_the_default_approach_adds_no_note():
+    """An object the default 80 deg, yaw 0 approach reaches with margin gets no note."""
+    node = _Node({(80, 0): ok(0.3)})
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands((0.25, -0.2, -0.21)),
+                                            None)
+    assert err is None and note == '' and node.asked == [(80, 0)]
+
+
+def test_no_reachable_approach_aborts_naming_the_closest():
+    """With every approach missed, the error starts 'no reachable grasp' and names the closest."""
+    node = _Node({(50, -45): ReachResult('the IK stops 3 mm short', residual=(0.003, 0.0)),
+                  (70, 30): SCENE})
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    assert err.startswith('no reachable grasp for')
+    assert 'checked 28 approaches' in err and '1 of them hitting the scene' in err
+    assert 'top_down-50deg-yaw-45: the IK stops 3 mm short' in err

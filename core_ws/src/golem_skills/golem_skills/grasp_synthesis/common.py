@@ -24,6 +24,29 @@ GRIPPER_BASE_TO_CONTACT_M = 0.1146
 
 PLANNING_FRAME = 'pelvis'
 
+# percentile cut at each end of an object cloud's extents, against depth speckle and
+# the mask's bleed (robust_extents)
+EXTENT_PERCENTILE = 2.0
+
+
+def robust_extents(points):
+    """
+    Return (lo, hi): the per-axis EXTENT_PERCENTILE and 100 - EXTENT_PERCENTILE of `points`.
+
+    `points`: (N, k) array. A cube's visible faces (its top, and the side facing
+    the camera) span its whole footprint, so the extents' midpoint is its centre,
+    where the points' mean leans toward the camera.
+    """
+    pts = np.asarray(points, dtype=float)
+    return (np.percentile(pts, EXTENT_PERCENTILE, axis=0),
+            np.percentile(pts, 100.0 - EXTENT_PERCENTILE, axis=0))
+
+
+def extent_midpoint(points):
+    """Return the (x, y) midpoint of `points`' robust horizontal extents (robust_extents)."""
+    lo, hi = robust_extents(np.asarray(points, dtype=float)[:, :2])
+    return 0.5 * (lo + hi)
+
 
 @dataclass
 class SynthesisInput:
@@ -46,6 +69,8 @@ class SynthesisInput:
     # gripper_name the graspgen service plans for (robots.RobotProfile.graspgen_gripper);
     # None on a robot GraspGenX has no gripper model of
     gripper_name: Optional[str]
+    # m, pelvis z of the object's bottom (the support found under it), or None
+    bottom_z: Optional[float] = None
 
     @property
     def centroid(self):
@@ -77,10 +102,19 @@ class Candidates:
     # how many candidates the executor may move the arm for; the rest only stand in
     # for those the reach check skips (None: every one)
     attempts: Optional[int] = None
+    # per candidate, the group a margin-ranked method checks it in: lower groups first,
+    # a later group only when no candidate of the earlier ones is reachable (None: one)
+    rank_groups: Optional[list] = None
+    # per candidate, deg between its closing axis and the object's nearest side it may
+    # close along, or None without a footprint
+    misalign_deg: Optional[list] = None
+    # per candidate, m the object spans along its closing axis, or None when unknown
+    closing_widths: Optional[list] = None
 
 
 def make_candidates(poses, labels, arm, scores=None, total=None,
-                    gripper_width=0.0, attempts=None):
+                    gripper_width=0.0, attempts=None, rank_groups=None,
+                    misalign_deg=None, closing_widths=None):
     """Wrap pelvis-frame Poses, already in execution order, as Candidates."""
     from .ranking import priority_tier
     grasps = []
@@ -96,7 +130,78 @@ def make_candidates(poses, labels, arm, scores=None, total=None,
         tiers=[priority_tier(p, arm) for p in poses],
         total=len(poses) if total is None else total,
         gripper_width=float(gripper_width),
-        attempts=attempts)
+        attempts=attempts, rank_groups=rank_groups, misalign_deg=misalign_deg,
+        closing_widths=closing_widths)
+
+
+def reordered(cands, order):
+    """Return `cands` with only the candidates at indices `order`, in that order."""
+    def pick(values):
+        """Return `values` at `order`, or None."""
+        return None if values is None else [values[i] for i in order]
+    return Candidates(
+        grasps=pick(cands.grasps), scores=pick(cands.scores), labels=pick(cands.labels),
+        tiers=pick(cands.tiers), total=cands.total, gripper_width=cands.gripper_width,
+        attempts=cands.attempts, rank_groups=pick(cands.rank_groups),
+        misalign_deg=pick(cands.misalign_deg), closing_widths=pick(cands.closing_widths))
+
+
+# m: the band below the cloud's top (its TOP_FOOTPRINT_PERCENTILE height) whose points
+# are the top face top_footprint fits
+FOOTPRINT_BAND_M = 0.015
+TOP_FOOTPRINT_PERCENTILE = 95
+# top-face points a footprint needs
+FOOTPRINT_MIN_POINTS = 30
+# deg between the headings top_footprint tries
+FOOTPRINT_STEP_DEG = 1.0
+# 1 - the smallest over the largest bounding-rectangle area over the headings: 0.5 for a
+# square, 0.6 for a 3:8 rectangle, near 0 for a round top. Below this the top has no
+# preferred axis.
+FOOTPRINT_MIN_CONFIDENCE = 0.15
+
+
+@dataclass
+class Footprint:
+    """Hold the minimum-area rectangle of an object's top face, pelvis frame."""
+
+    # deg, heading of side u in [0, 90); side v is 90 deg on
+    yaw_deg: float
+    # m, the rectangle's extent along u and along v
+    size_u: float
+    size_v: float
+    # 1 - smallest / largest rectangle area over the headings (FOOTPRINT_MIN_CONFIDENCE)
+    confidence: float
+
+
+def top_footprint(cloud):
+    """
+    Return (Footprint, None) of the cloud's top face, or (None, why it gives no axis).
+
+    The top face is the cloud's points within FOOTPRINT_BAND_M below its
+    TOP_FOOTPRINT_PERCENTILE height; the rectangle is the smallest of the robust
+    (robust_extents) bounding rectangles at headings FOOTPRINT_STEP_DEG apart. Too
+    few points, or a top with no preferred axis (round, irregular), gives none. A
+    near-square top is fine: either of its sides serves.
+    """
+    pts = np.asarray(cloud, dtype=float)
+    if len(pts) < FOOTPRINT_MIN_POINTS:
+        return None, f'{len(pts)} points'
+    top = pts[pts[:, 2] > np.percentile(pts[:, 2], TOP_FOOTPRINT_PERCENTILE) - FOOTPRINT_BAND_M]
+    if len(top) < FOOTPRINT_MIN_POINTS:
+        return None, f'{len(top)} top-face points'
+    xy = top[:, :2] - top[:, :2].mean(axis=0)
+    fits = []
+    for deg in np.arange(0.0, 90.0, FOOTPRINT_STEP_DEG):
+        t = math.radians(deg)
+        proj = xy @ np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+        lo, hi = robust_extents(proj)
+        size = hi - lo
+        fits.append((float(size[0] * size[1]), float(deg), float(size[0]), float(size[1])))
+    best, worst = min(fits), max(fits)
+    confidence = 1.0 - best[0] / worst[0] if worst[0] > 0.0 else 0.0
+    if confidence < FOOTPRINT_MIN_CONFIDENCE:
+        return None, f'no preferred axis (confidence {confidence:.2f})'
+    return Footprint(best[1], best[2], best[3], confidence), None
 
 
 def pose_at(point):

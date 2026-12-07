@@ -139,7 +139,8 @@ VISUAL_SERVO_POST_MOVE_SLEEP_SEC = 0.25
 # `servo_depth`. Fixed values, not derived from TF (the hand-camera mount
 # transform is not trusted for this): correct a camera-to-finger offset by
 # measuring the mount, not with a trim here. Positive X puts the object further
-# right in the image, i.e. the hand further back along pelvis +X.
+# right in the image, i.e. the hand further back along the approach's horizontal
+# heading (pelvis +X at a top_down yaw of 0).
 VISUAL_SERVO_TARGET_XY_M = (0.012, 0.0)
 # m, depth floor of the servo's back-projection: base.DEPTH_MIN_M (0.1) is
 # above the target depth and would reject the measurements the servo needs

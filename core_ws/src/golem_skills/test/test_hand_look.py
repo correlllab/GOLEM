@@ -413,6 +413,14 @@ def test_a_target_cut_by_the_image_edge_is_no_sighting():
     assert sight is None and 'cut by the image edge' in why
 
 
+def test_a_target_cut_by_the_far_finger_link_is_no_sighting():
+    """A box reaching the far finger link's edge (0.86 of the width) is refused."""
+    node = _Node({'left': True, 'right': False})
+    node.others = {'red block': [58.0, 20.0, 68.0, 40.0]}
+    sight, why = node.hand_look('red block', ['left'], RUN, GH)
+    assert sight is None and 'or the fingers' in why
+
+
 def test_a_fresh_entry_stands_in_for_a_place_detection_and_a_hint_does_not():
     """With fresh_ok a fresh hand-camera entry is the target; without it the looks run."""
     f = _Finder(False, False, False)

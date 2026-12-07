@@ -115,15 +115,25 @@ STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
 STANCE_NEAR_MARGIN = 0.01  # m: the same on the near side, where the hand-camera looks degrade
-MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gives up
+RESTANCE_STEPS = 3  # /skill/step goals a restance before a grasp or place may send
+# rad: the yaw a restance tolerates (the band's own yaw_tol if smaller): left_only holds the
+# pelvis within +-3 deg per skill call, while right_only's drift (-8 to +21 deg) ends in falls
+RESTANCE_YAW_TOL = 0.08
+MAX_STANCE_STEPS = 6
+# m: the shortest move /skill/step makes: its step_lin_tol parameter (0.04, golem_skills
+# skills/step.py STEP_PARAMS) plus a margin; a shorter goal is answered "nothing to move:
+# the move is inside the tolerance" and costs a step from the budget for nothing
+STEP_LIN_TOL = 0.04
+STEP_MIN_MOVE = STEP_LIN_TOL + 0.01
+REAPPROACH_BACK = 0.10  # m: the step back when no in-band target is far enough to move to
+INSIDE_TOLERANCE = "inside the tolerance"  # /skill/step's message for a goal it will not move for  # /skill/step goals one stance phase may send before it gives up
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
 BACK_INSIDE = 0.03  # m inside the band's near limit a step back aims
-BIG_YAW = 0.15  # rad: a yaw error this large is corrected before any translation
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
 STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by ground truth is done
 # SkillStep's outcome constants (custom_ros_messages/action/SkillStep.action)
-STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED", 7: "UNSTEADY"}
+STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED", 7: "UNSTEADY", 8: "OVERSHOT"}
 STEP_REFUSED = 6
 
 FAILURE_CLASSES = ("stance", "detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
@@ -201,11 +211,41 @@ def reach_step(message):
         return None
 
 
+MAX_REACH_RETRIES = 2  # step-and-retries per sequence step: a step lands within about 4 cm
+
+
 def retry_for_reach(rec, vec, holding):
-    """Return whether to step by `vec` and retry the skill: it failed, asked for a step, was not
-    retried yet, and (a place) its hand still holds the block."""
-    return (vec is not None and not rec.get("success") and "reach_retry" not in rec
+    """Return whether to step by `vec` and retry the skill: it failed, asked for a step, has had
+    fewer than MAX_REACH_RETRIES retries, and (a place) its hand still holds the block."""
+    return (vec is not None and not rec.get("success") and len(rec.get("reach_retries", [])) < MAX_REACH_RETRIES
             and rec.get("skill") in ("grasp", "place") and bool(holding))
+
+
+OPEN_START_MM = 0.5  # mm: an aperture this close to its narrowest has not started to open
+
+
+def open_start(samples):
+    """Return the sim time the gripper started to open in [(t, aperture mm)], or None.
+
+    The opening is the first sample RELEASE_OPEN_MM past the narrowest so far; its start is
+    the last sample before it still within OPEN_START_MM of that narrowest (the aperture
+    was at rest there), so a release is measured before the block leaves the fingers.
+    """
+    lo = None
+    for i, (t, mm) in enumerate(samples):
+        lo = mm if lo is None else min(lo, mm)
+        if mm > lo + RELEASE_OPEN_MM:
+            for tb, mmb in reversed(samples[:i]):
+                if mmb <= lo + OPEN_START_MM:
+                    return tb
+            return t
+    return None
+
+
+def sample_at_or_before(samples, t):
+    """Return the last (t, ...) sample at or before sim time t (the first when all are later)."""
+    before = [x for x in samples if x[0] <= t]
+    return before[-1] if before else samples[0]
 
 
 def found_by(message):
@@ -265,21 +305,47 @@ def stance_ok(stance, band):
     return not any(stance_error(stance, band).values())
 
 
-def stance_action(stance, band, skip=()):
+def restance_band(band):
+    """Return the band a restance holds to: the stance band with yaw_tol at most RESTANCE_YAW_TOL."""
+    return {**band, "yaw_tol": min(band["yaw_tol"], RESTANCE_YAW_TOL)}
+
+
+def needs_restance(stance, band, skill):
+    """Return whether to restore the stance before a skill call: a grasp or place, out of restance_band."""
+    return skill in ("grasp", "place") and not stance_ok(stance, restance_band(band))
+
+
+def executable(d):
+    """Return d (m) as a move /skill/step will make: at least STEP_MIN_MOVE in its direction is
+    left as is, a shorter one is None (the skill answers "inside the tolerance" and stays)."""
+    return d if abs(d) >= STEP_MIN_MOVE else None
+
+
+def stance_action(stance, band, skip=(), enlarge=()):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame), kind one of ok, yaw, edge, y.
 
-    One axis per goal, judged by ground truth: a yaw error over BIG_YAW (or any yaw error
-    once the rest is inside) first, since a yawed robot's side-step runs at an angle to
-    the table; then the edge distance (forward to the band's middle, at most APPROACH_MAX,
+    One axis per goal, judged by ground truth: a yaw error outside the band or over
+    RESTANCE_YAW_TOL first, since a turned robot's forward guard misreads the table's edge
+    and its side-step runs at an angle to the table; then the edge distance (forward to the band's middle, at most APPROACH_MAX,
     or back to BACK_INSIDE inside its near limit);
     then y, toward the band's centre, rotated into the base frame. Axes in `skip` (the
     skill had no room for them) count as inside.
+
+    A correction shorter than STEP_MIN_MOVE (the step skill would call it inside its
+    tolerance and not move) aims instead at the band's far side in that direction; when
+    that is still too short, or the skill already answered "inside the tolerance" for that
+    axis (`enlarge`), the edge axis backs off REAPPROACH_BACK ("reapproach": the phase's
+    first move, after which the next goal approaches again) and the y axis overshoots to
+    STEP_MIN_MOVE.
     """
     err = {k: (0.0 if k in skip else v) for k, v in stance_error(stance, band).items()}
     if not any(err.values()):
         return "ok", (0.0, 0.0, 0.0)
     exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
-    if err["yaw"] and (abs(err["yaw"]) > BIG_YAW or not (err["edge_distance"] or err["y"])):
+    # Yaw first once it is past RESTANCE_YAW_TOL, even inside the band: a turned robot's
+    # forward guard reads the table's edge nearer than it is and refuses forward steps,
+    # and its side-steps run at an angle to the table.
+    if err["yaw"] or abs(exact_yaw) > RESTANCE_YAW_TOL:
         return "yaw", (0.0, 0.0, exact_yaw)
     c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
     if err["edge_distance"]:
@@ -288,11 +354,23 @@ def stance_action(stance, band, skip=()):
             # forward to the band's middle, planned from ground truth (the skill takes no
             # stopping distance; it only shortens a move that would pass its clearance)
             dX = min(e - (band["edge_min"] + band["edge_max"]) / 2, APPROACH_MAX)
+            far = e - band["edge_min"]
         else:
             # back only just inside: every step overshoots by a few cm and a turn drifts back
             dX = e - (band["edge_min"] + BACK_INSIDE)
+            far = e - band["edge_max"]
+        if "edge_distance" not in enlarge:
+            dX = executable(dX) or executable(far)
+        else:
+            dX = None
+        if dX is None:
+            return "reapproach", (c * -REAPPROACH_BACK, s * REAPPROACH_BACK, 0.0)
         return "edge", (c * dX, -s * dX, 0.0)
     dY = band["y"] - stance["y"]
+    far = dY + math.copysign(band["y_tol"], dY)
+    dY = (executable(dY) or executable(far)) if "y" not in enlarge else None
+    if dY is None:
+        dY = math.copysign(STEP_MIN_MOVE, band["y"] - stance["y"])
     return "y", (s * dY, c * dY, 0.0)
 
 
@@ -334,7 +412,8 @@ def tower_check(final, history_tail, tower):
 def classify_run(rec):
     """Return the failure class of a failed run record, from its steps' ground-truth measurements.
 
-    Order: the robot falling anywhere wins; then a stance that was not reached; then the steps in order, the first that
+    Order: the robot falling anywhere wins; then a stance that was not reached; then a block
+    lost during a restance step (lost_in_carry); then the steps in order, the first that
     went wrong; then the final tower (an off-centre release, a knocked tower or a
     topple after a clean release).
     """
@@ -342,6 +421,8 @@ def classify_run(rec):
         return "robot_fell"
     if rec.get("stance_failed"):
         return "stance"
+    if rec.get("lost_in_step"):
+        return "lost_in_carry"  # the held block fell during a restance step (rec["error"] says so)
     for s in rec["steps"]:
         if s.get("not_run"):
             break
@@ -687,15 +768,8 @@ class Harness:
         return float(at[held][2, 3] - at[target][2, 3] - BLOCK_SIDE)
 
     def gripper_open_time(self, arm, t0, t1):
-        """Return the sim time in [t0, t1] the gripper opened RELEASE_OPEN_MM past its narrowest, or None."""
-        lo = None
-        for t, mm in self.grip[arm]:
-            if not t0 <= t <= t1:
-                continue
-            lo = mm if lo is None else min(lo, mm)
-            if mm > lo + RELEASE_OPEN_MM:
-                return t
-        return None
+        """Return the sim time in [t0, t1] the gripper started to open (open_start), or None."""
+        return open_start([(t, mm) for t, mm in self.grip[arm] if t0 <= t <= t1])
 
     def fall_time(self, body, t0, t1):
         """Return the first sim time in [t0, t1] the block falls faster than FALL_SPEED, or None."""
@@ -773,12 +847,18 @@ class Harness:
                     or (t_open is not None and target and span and self._gap_at(span, t_open, held, target) < -DROP_Z)))
                 tr, source = (t_open, "gripper") if t_open is not None else (t_fall, "fall")
                 if tr is not None and target and span:
-                    at = min(span, key=lambda x: abs(x[0] - tr))[2]
+                    # at the open: the last sample at or before the aperture starts to grow
+                    at = sample_at_or_before(span, tr)[2]
                     d = at[held][:3, 3] - at[target][:3, 3]
                     rec["release"] = {
                         "t": tr - t0, "source": source, "dxy": float(np.linalg.norm(d[:2])),
                         "gap": float(d[2] - BLOCK_SIDE),
                         "target_moved": float(np.linalg.norm(at[target][:3, 3] - cubes0[target][:3, 3]))}
+                    # where it came to rest: the step's last sample, the retreat done
+                    end = span[-1][2]
+                    d = end[held][:3, 3] - end[target][:3, 3]
+                    rec["rest"] = {"dxy": float(np.linalg.norm(d[:2])), "dz": float(d[2] - BLOCK_SIDE),
+                                   "tilt_deg": P.tilt_from_up_deg(end[held])}
                 if rec["release"] is not None:
                     if target and target not in placed:
                         placed.append(target)
@@ -827,14 +907,17 @@ class Harness:
                        moved=[float(result.moved_dx), float(result.moved_dy), float(result.moved_dyaw)])
         return out
 
-    def reach_stance(self, band):
+    def reach_stance(self, band, max_steps=MAX_STANCE_STEPS, backoff=True):
         """Step the robot into the stance band from ground truth; return the stance record.
 
         The test side plays a caller with perfect knowledge of the pelvis pose here. Once
         per bringup (and again when a forward step answers that the map has not seen the
         edge) it first steps back BACKOFF_DX, so the navigation map sees the table's edge;
         then stance_action's corrections, one goal each, REACHED and BLOCKED alike, at
-        most MAX_STANCE_STEPS goals in all. A step with no result, or REFUSED for anything but
+        most MAX_STANCE_STEPS goals in all. Every finished step is re-measured and the next is
+        decided from ground truth: REACHED, BLOCKED, STALLED, OVERSHOT (stopped past the target)
+        and any outcome code the harness does not know (recorded as the code) alike. A step
+        with no result, or REFUSED for anything but
         stale odometry, ends it; a HALTED step (or one refused on stale odometry) is retried
         after 1 s of sim time, an UNSTEADY one (the legs did not settle) after 2 s, counted in
         "unsteady". Reached means inside the band by ground truth at the end.
@@ -856,15 +939,21 @@ class Harness:
             return s
 
         skip = set()  # axes /skill/step had no room for ("no room": forward toward the table)
-        while len(rec["steps"]) < MAX_STANCE_STEPS:
-            if not self.backed_off:
+        enlarge = set()  # axes whose last goal the skill found inside its tolerance
+        while len(rec["steps"]) < max_steps:
+            if backoff and not self.backed_off:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
             else:
-                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip)
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, skip, enlarge)
                 if kind == "ok":
                     break
                 s = send(kind, dx, dy, dyaw)
+                axis = {"edge": "edge_distance", "y": "y"}.get(kind)
+                if axis and INSIDE_TOLERANCE in (s["message"] or ""):
+                    enlarge.add(axis)  # never the same request twice: back off and approach again
+                elif kind == "reapproach":
+                    enlarge.discard("edge_distance")
                 if STEP_BACK_FIRST in (s["message"] or ""):
                     self.backed_off = False
             if s.get("outcome") == "REFUSED" and s["message"].startswith("no room") and s["kind"] in ("edge", "y"):
@@ -888,7 +977,7 @@ class Harness:
         if rec["reached"]:
             rec["message"] = ""
         elif not rec["message"]:
-            rec["message"] = f"stance not reached in {MAX_STANCE_STEPS} steps"
+            rec["message"] = f"stance not reached in {max_steps} steps"
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
@@ -899,11 +988,10 @@ class Harness:
         return bool(held) and held in cubes and self.rest_z is not None and left_table(cubes[held][2, 3], self.rest_z)
 
     def step_and_retry(self, step, first, vec, before, state, ref):
-        """Step by `vec` (the skill's reach request), then retry `step` once from the state before it.
+        """Step by `vec` (the skill's reach request), then retry `step` from the state before it.
 
-        Returns the retry's record with "reach_retry": the first attempt's result, the step's
-        record and the stance before and after it. One retry per sequence step: the retry's own
-        reach request is not followed.
+        Returns the retry's record with "reach_retries": the earlier attempts' list plus this
+        one (the attempt it follows, the step's record, the stance before and after it).
         """
         stance0 = stance_of(self.latest()[1])
         st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": 0.0}, {"held": None, "placed": []},
@@ -914,9 +1002,10 @@ class Harness:
         state.clear()
         state.update({**before, "placed": list(before["placed"])})
         s = self.run_step(step, state, ref)
-        s["reach_retry"] = {"vector": list(vec), "first": {"success": first["success"], "message": first["message"]},
-                            "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
-                            "stance_before": stance0, "stance_after": stance1}
+        s["reach_retries"] = first.get("reach_retries", []) + [{
+            "vector": list(vec), "after": {"success": first["success"], "message": first["message"]},
+            "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
+            "stance_before": stance0, "stance_after": stance1}]
         return s
 
     def reset(self, log):
@@ -973,8 +1062,26 @@ class Harness:
         t_start = self.latest()[0]
         ref = (self.lookup(SLAM_FRAME, "pelvis"), self.latest()[1])
         state = {"held": None, "placed": []}
+        rec["restances"] = []
+        band = seq["stance"]  # the stance the robot holds to now (a step may move it)
         for k, step in enumerate(seq["steps"]):
             want = seq["stance"] if k == 0 else step.get("stance")
+            if want is not None:
+                band = want
+            if use_stance and want is None and needs_restance(stance_of(self.latest()[1]), band, step["skill"]):
+                # The stance drifts across skill calls (yaw most): restore it before a grasp or a
+                # place, a few steps at most, then go on whatever the result; the skill may refuse
+                # for reach, which the reach retry handles.
+                st = self.reach_stance(restance_band(band), RESTANCE_STEPS, backoff=False)
+                st.update(at_step=k, skill=step["skill"], held=state.get("held"))
+                rec["restances"].append(st)
+                print(f"[stack_harness] restance before {step['skill']}: {stance_line(st)}", flush=True)
+                if state.get("held") and not self.still_holding(state):
+                    rec["lost_in_step"] = state["held"]
+                    rec["error"] = f"{state['held']} was lost during a restance step"
+                    rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
+                                     for x in seq["steps"][k:]]
+                    break
             if use_stance and want is not None:
                 st = self.reach_stance(want)
                 rec["stances"].append(st)
@@ -997,9 +1104,10 @@ class Harness:
             before = {**state, "placed": list(state["placed"])}
             s = self.run_step(step, state, ref)
             vec = reach_step(s.get("message")) if step["skill"] in ("grasp", "place") else None
-            if retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
+            while retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
                 s = self.step_and_retry(step, s, vec, before, state, ref)
-                rec["stepped_for_reach"] = True
+                rec["reach_steps"] = rec.get("reach_steps", 0) + 1
+                vec = reach_step(s.get("message"))
             rec["steps"].append(s)
             print(f"[stack_harness] {seq['name']}#{index} {step['skill']} "
                   f"{step.get('target_object') or step.get('place_target') or ''}: "
@@ -1075,14 +1183,15 @@ def step_line(x):
         out += f" ({x.get('camera')}" + (f", error xy {e['xy'] * 100:.1f} cm z {e['z'] * 100:+.1f} cm)" if e else ")")
     if x.get("found_by"):
         out += f", found by the {x['found_by']}"
-    if x.get("reach_retry"):
-        rr = x["reach_retry"]
+    for rr in x.get("reach_retries", []):
         out += f", after a reach step ({rr['vector'][0]:+.2f}, {rr['vector'][1]:+.2f}) m: {rr['step'].get('outcome')}"
     if x.get("reach_direction"):
         out += f", reach: {x['reach_direction']}"
     r = x.get("release")
     if r:
         out += f", release dxy {r['dxy'] * 100:.1f} cm gap {r['gap'] * 100:+.1f} cm ({r['source']})"
+    if x.get("rest"):
+        out += f", at rest dxy {x['rest']['dxy'] * 100:.1f} cm dz {x['rest']['dz'] * 100:+.1f} cm"
     if x["skill"] != "locate" and not ok:
         out += f": {x.get('message')!r}"
     return out
@@ -1138,6 +1247,8 @@ def summarise(records):
         "in_pinch_tilt_deg": median([s["in_pinch"]["tilt_deg"] for s in grasps if s.get("in_pinch")]),
         "release_dxy": median([r["dxy"] for r in rel]),
         "release_gap": median([r["gap"] for r in rel]),
+        "rest_dxy": median([x["rest"]["dxy"] for x in places if x.get("rest")]),
+        "rest_dz": median([x["rest"]["dz"] for x in places if x.get("rest")]),
         "release_target_moved": median([r["target_moved"] for r in rel]),
         "pelvis_disp": median([s["pelvis_disp"] for s in steps]),
         "pelvis_yaw_deg": median([abs(s["pelvis_yaw_deg"]) for s in steps]),
@@ -1165,8 +1276,12 @@ def summarise(records):
         return {"mean": sum(v) / len(v), "worst": max(v, key=abs), "n": len(v)} if v else None
 
     n = len(records)
-    stepped = [r for r in records if r.get("stepped_for_reach")]
-    extra = {"stepped_for_reach": {"runs": len(stepped), "passed": sum(bool(r["passed"]) for r in stepped)},
+    by_steps = {}
+    for r in records:
+        k = by_steps.setdefault(str(r.get("reach_steps", 0)), {"runs": 0, "passed": 0})
+        k["runs"] += 1
+        k["passed"] += int(bool(r["passed"]))
+    extra = {"reach_steps": by_steps,
              "skills": kinds, "found_by": found,
              "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs]),
                         "by_camera": {c: {"found": sum(1 for x in locs if x.get("camera") == c and x.get("error")),
@@ -1184,6 +1299,7 @@ def summarise(records):
                           "head_misses": (r.get("head_view") or {}).get("misses"),
                           "stances": [stance_line(st) for st in r.get("stances", [])],
                           "locates": r.get("locates"),
+                          "restances": [{"line": stance_line(x), "steps": len(x["steps"])} for x in r.get("restances", [])],
                           "steps": [step_line(x) for x in r["steps"] if not x.get("not_run")]} for r in records]}
 
 
@@ -1204,9 +1320,9 @@ def report_text(summary):
     lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
     lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
               f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
-    sr = summary.get("stepped_for_reach") or {}
-    lines += ["", f"Runs that stepped for reach (a skill's 'step dx= dy=' request, then one retry): "
-                  f"{sr.get('runs', 0)}, of which passed {sr.get('passed', 0)}."]
+    lines += ["", "Runs by the reach steps they needed (a skill's 'step dx= dy=' request, then a retry): "
+              + "; ".join(f"{k}: {v['runs']} runs, {v['passed']} passed"
+                          for k, v in sorted(summary.get("reach_steps", {}).items())) + "."]
     lines += ["", "## Skill calls", "", "| skill | sent | succeeded |", "|---|---|---|"]
     lines += [f"| {k} | {v['sent']} | {v['success']} |" for k, v in summary.get("skills", {}).items()]
     lines += ["", f"Targets found by: {summary.get('found_by')}."]
@@ -1227,7 +1343,10 @@ def report_text(summary):
                      f"(n {rel['dxy']['n']}).")
     lines += ["", "## Runs", ""]
     for r in summary["run_list"]:
-        lines.append(f"- {r['run']}: {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])}; locates {r.get('locates')}")
+        rs = r.get("restances") or []
+        lines.append(f"- {r['run']}: {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])}; locates {r.get('locates')}; "
+                     f"restances {len(rs)} ({sum(x['steps'] for x in rs)} steps)")
+        lines += [f"  - restance: {x['line']}" for x in rs]
         lines += [f"  - {x}" for x in r.get("steps", [])]
     lines += ["", "## Stances", ""]
     for r in summary["run_list"]:

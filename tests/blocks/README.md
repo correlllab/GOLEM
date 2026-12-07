@@ -116,7 +116,9 @@ STALLED or was UNSTEADY. Once per bringup, and again when a forward step says th
 not seen the edge, it first steps back 0.4 m so the navigation map sees the table's edge.
 At most six goals; REACHED, BLOCKED, STALLED and OVERSHOT alike, the result judged by
 ground truth. A stance not reached fails the run as `stance` before any grasp, unless it
-is marginal (still run, flagged). A `step` in a sequence counts as done when it ends
+is marginal (still run, flagged `stance_marginal`): the edge distance within the band's
+marginal range, y within its tolerance plus 2 cm, and yaw within 0.17 rad, a yaw beyond the
+band's 0.10 rad also recorded as `stance_marginal_yaw` (rad). A `step` in a sequence counts as done when it ends
 within 4 cm and 0.08 rad of its target by ground truth, whatever outcome the skill
 reported (both are recorded). The record also holds, at the first stance, each camera's
 view of the blocks (`camera_views`: blocks fully in the image, each centre pixel), and per

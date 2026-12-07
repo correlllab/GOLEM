@@ -790,3 +790,14 @@ def test_a_side_step_on_a_marginal_stance_is_still_stopped():
     result, _ = _run(node, dy=0.10)
     assert result.outcome == R.UNSTEADY
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals():
+    """Residuals that grew but end at rest inside tolerance end REACHED, not STALLED."""
+    node = StubNode()
+    # sizes 0.026, 0.056, 0.063 m grow, but the last is inside 0.04 m and 0.08 rad
+    residuals = iter([(0.0, 0.0, 0.085), (0.0, 0.03, 0.085), (0.0, 0.039, 0.079)])
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = lambda run, cfg: next(residuals)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message

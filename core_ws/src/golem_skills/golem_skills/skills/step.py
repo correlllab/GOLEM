@@ -1496,6 +1496,10 @@ class StepSkill:
                     self.get_logger().info(f'step: {past:.3f} m past the target along the '
                                            f'goal; not walking back: residual {_fmt(residual)}')
                 sizes.append(residual_size(residual))
+                # an outcome describes where the base ended: at rest inside tolerance is
+                # REACHED, whatever the path there
+                if within_tolerance(residual, cfg):
+                    break
                 if error_growing(sizes):
                     raise _StepEnd(R.STALLED, 'the base keeps drifting: the residual grew over '
                                               'two corrections (' + ', '.join(

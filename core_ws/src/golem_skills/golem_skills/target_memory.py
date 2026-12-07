@@ -165,6 +165,12 @@ class ObjectMemory:
                     return e.name
         return None
 
+    def with_bottom(self):
+        """Return the entries whose bottom is known, of objects not held."""
+        with self._lock:
+            return [e for e in self._entries.values()
+                    if e.bottom is not None and e.held_by is None]
+
     def recall(self, name):
         """Return the Entry of `name`, or None."""
         with self._lock:

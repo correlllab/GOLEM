@@ -445,6 +445,19 @@ def moved_points(points, D):
     return p @ D[:3, :3].T + D[:3, 3]
 
 
+def step_phrase(target, length):
+    """
+    Return 'step dx=+0.03 dy=+0.00': `length` m from the pelvis toward `target`, pelvis frame.
+
+    The fixed phrase a caller parses to chain /skill/step (x forward, y left, m, two
+    decimals, signed); `target` is (x, y, ...) in the pelvis frame.
+    """
+    d = np.asarray(target[:2], dtype=float)
+    n = float(np.linalg.norm(d))
+    dx, dy = (d / n * length) if n > 1e-6 else (length, 0.0)
+    return f'step dx={dx + 0.0:+.2f} dy={dy + 0.0:+.2f}'
+
+
 def lean_transform(lean, arm):
     """
     Return the 4x4 pelvis displacement a reach by `arm` leans the robot by (pelvis frame).
@@ -694,7 +707,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                      if method.reach_check or method.rank_by_margin else None)
         choice = ''
         if method.rank_by_margin:
-            cands, choice, err = self._rank_by_margin(obj, arm, cands, obstacles)
+            cands, choice, err = self._rank_by_margin(obj, arm, cands, obstacles,
+                                                      toward=centroid_p)
             if err:
                 # seen but out of reach before the arm moved: say which way
                 from .place import reach_hint
@@ -1052,7 +1066,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         return None, (f'no reachable grasp for {obj!r} '
                       f'(tried {tried}{checked}, of {cands.total})')
 
-    def _rank_by_margin(self, obj, arm, cands, obstacles):
+    def _rank_by_margin(self, obj, arm, cands, obstacles, toward=None):
         """
         Check `cands` on the reach model before the arm moves; return (Candidates, note, err).
 
@@ -1133,8 +1147,10 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             if best is not None:
                 # the closest approach's shortfall: a step toward the object at least this
                 # long, plus a centimetre, is what the caller can try
-                short = results[best].residual[0]
-                miss += f'; step about {math.ceil(short * 100) + 1:.0f} cm toward it'
+                length = (math.ceil(results[best].residual[0] * 100) + 1) / 100.0
+                miss += f'; step about {length * 100:.0f} cm toward it'
+                if toward is not None:
+                    miss += f' ({step_phrase(toward, length)})'
             if self.robot.reach_lean:
                 back, _, turn = self.robot.reach_lean
                 miss += (f'; allowing for the pelvis leaning {back * 100:.0f} cm back and '

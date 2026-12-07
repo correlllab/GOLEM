@@ -159,6 +159,7 @@ class _Node:
     """Stand in for the skills node: canned reach results per (pitch, yaw), a logger."""
 
     _rank_by_margin = GraspSkill._rank_by_margin
+    _search_step = GraspSkill._search_step
 
     def __init__(self, results):
         """Answer reach_assess from `results`, {(pitch, yaw): ReachResult}, default a miss."""
@@ -240,7 +241,8 @@ def test_no_reachable_approach_aborts_naming_the_closest():
     assert err.startswith('no reachable grasp for')
     assert 'checked 28 approaches' in err and '1 of them hitting the scene' in err
     assert 'top_down-50deg-yaw-45: the IK stops 3 mm short' in err
-    assert 'step about 2 cm toward it (step dx=+0.02 dy=-0.01)' in err
+    # the fake check misses the same way at every base step: no step phrase, the reason
+    assert 'step dx=' not in err and 'no step makes it reachable' in err
 
 
 def test_the_lean_moves_a_far_middle_target_out_and_toward_the_reaching_arm_s_other_side():
@@ -387,3 +389,30 @@ def test_a_stop_within_the_depth_tolerance_closes():
     """Stopped 1 cm short of the contact, the grasp closes there."""
     contact, why, _ = _axis(3, 0.01)
     assert contact is not None and why is None
+
+
+def test_a_refusal_by_the_scene_alone_asks_for_the_other_arm_not_a_step():
+    """Every approach hitting a neighbour: the abort says so and gives no step."""
+    node = _Node({})
+    node.reach_assess = lambda *a: SCENE
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None,
+                                            toward=(0.38, -0.20, -0.21))
+    assert err.startswith('no reachable grasp for') and 'step dx=' not in err
+    assert 'no base step changes that: try the other arm' in err
+
+
+def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
+    """A check that passes only once the pelvis steps 6 cm forward: the phrase says so."""
+    node = _Node({})
+
+    def assess(frame, waypoints, obstacles, margin_at):
+        """Pass when the contact lies within 0.34 m of the pelvis horizontally."""
+        p = pose_to_matrix(waypoints[margin_at[0]][0])[:3, 3]
+        if np.hypot(p[0], p[1]) <= 0.34:
+            return ok(0.2)
+        return miss(0.03)
+    node.reach_assess = assess
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands((0.44, -0.05, -0.21)),
+                                            None, toward=(0.44, -0.05, -0.21))
+    assert err.startswith('no reachable grasp for')
+    assert 'after step dx=+0.06 dy=+0.00 an approach is reachable' in err

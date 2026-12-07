@@ -434,6 +434,12 @@ def ranked_approach_waypoints(cur, pregrasp, contact):
     return approach + lift, (len(approach) - 1, len(approach) + len(lift) - 1)
 
 
+# m: the step a no-reachable abort asks for when no shortfall was measured, and its
+# least: a shorter step lands within the step skill's tolerance (4 cm) of where it was
+MIN_STEP_HINT_M = 0.06
+# candidates, those that missed by the least, a no-reachable refusal re-checks at each base
+# step step_search tries (8): about 0.3 s a check
+STEP_SEARCH_CANDIDATES = 3
 # m from the Magpie's GraspGenX gripper base to its hand camera along the approach
 # (grasp_servo's FINGERTIP_REACH_M are measured from the camera)
 MAGPIE_CAMERA_AHEAD_M = 0.044
@@ -765,10 +771,16 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 # next call aims a look there
                 from .place import reach_hint
                 if self._axis_shortfall is not None:
-                    length = (math.ceil(self._axis_shortfall * 100) + 1) / 100.0
+                    length = max((math.ceil(self._axis_shortfall * 100) + 1) / 100.0,
+                                 MIN_STEP_HINT_M)
                     err += (f'; the arm stopped {self._axis_shortfall * 100:.0f} cm short: '
                             f'step about {length * 100:.0f} cm toward it '
                             f'({step_phrase(centroid_p, length)})')
+                elif 'step dx=' not in err and 'scene beside it' not in err:
+                    # no shortfall measured: the smallest step that changes the reach
+                    err += (f'; no shortfall measured: step about '
+                            f'{MIN_STEP_HINT_M * 100:.0f} cm toward it '
+                            f'({step_phrase(centroid_p, MIN_STEP_HINT_M)})')
                 err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
             # A failed walk ends with the arms reset and a halted
             # arm must not move, so only a servo cut short retreats.
@@ -1109,8 +1121,16 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 f'{cands.tiers[i]}, score {cands.scores[i]:.2f}, '
                 f'width {width_mm:.1f}mm')
             contact, why = None, 'pre-grasp unreachable'
-            if self._approach_pregrasp(self.robot.grasp_frames[arm], targets.approaches_p[i],
-                                       run, gh, pregrasp_w=targets.approaches_w[i]):
+            reached = self._approach_pregrasp(self.robot.grasp_frames[arm],
+                                              targets.approaches_p[i], run, gh,
+                                              pregrasp_w=targets.approaches_w[i])
+            if not reached and strict_depth:
+                live = (self._live_pelvis_pose(targets.approaches_w[i])
+                        if targets.have_world else None) or targets.approaches_p[i]
+                cur = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
+                if cur is not None:
+                    self._axis_shortfall = float(np.linalg.norm(pose_xyz(live) - pose_xyz(cur)))
+            if reached:
                 if goal.visual_servo:
                     contact, err = self._servo_contact(run, gh, arm, obj, targets, i)
                     if err:
@@ -1174,13 +1194,25 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         obstacles_l = (None if obstacles is None else
                        (np.asarray(obstacles, dtype=float) - lean_T[:3, 3]) @ lean_T[:3, :3])
 
-        def assess(i):
-            """Return candidate i's ReachResult, or None when the check cannot run."""
+        def assess(i, D=None):
+            """
+            Return candidate i's ReachResult, or None when the check cannot run.
+
+            With `D`, the 4x4 displacement of a base step (pelvis frame), the target and
+            the scene are taken as the stepped pelvis sees them, and nothing is logged.
+            """
             g = approach_pose(cands.grasps[i].pose, GRASP_OFFSET)
+            obs = obstacles_l
+            if D is not None:
+                inv = np.linalg.inv(D)
+                g = matrix_to_pose(inv @ pose_to_matrix(g))
+                if obstacles is not None:
+                    o = moved_points(obstacles, inv)
+                    obs = (o - lean_T[:3, 3]) @ lean_T[:3, :3]
             wps, margin_at = ranked_approach_waypoints(
                 cur, approach_pose(g, -APPROACH_DIST), approach_pose(g, -offset))
-            r = self.reach_assess(frame, leaned(wps, lean_T), obstacles_l, margin_at)
-            if r is not None:
+            r = self.reach_assess(frame, leaned(wps, lean_T), obs, margin_at)
+            if r is not None and D is None:
                 self.get_logger().info(
                     f'grasp {i} ({cands.labels[i]}): ' + (
                         f'skipped, {r.why}' if r.why is not None else
@@ -1219,13 +1251,16 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             scene = sum(1 for r in results.values() if r.residual is None)
             miss = ('' if best is None else
                     f'; the closest, {cands.labels[best]}: {results[best].why}')
-            if best is not None:
-                # the closest approach's shortfall: a step toward the object at least this
-                # long, plus a centimetre, is what the caller can try
-                length = (math.ceil(results[best].residual[0] * 100) + 1) / 100.0
-                miss += f'; step about {length * 100:.0f} cm toward it'
-                if toward is not None:
-                    miss += f' ({step_phrase(toward, length)})'
+            verdict = self._search_step(assess, cands, results)
+            if verdict.phrase is not None:
+                miss += f'; after {verdict.phrase} an approach is reachable'
+            elif best is None and scene:
+                # no approach fell short: each put the hand in what stands beside the object
+                miss += ('; every approach puts the hand in the scene beside it (a neighbouring '
+                         'object), and no base step changes that: try the other arm')
+            else:
+                miss += (f'; no step makes it reachable ({verdict.reason}): try the other arm, '
+                         'or a hand-over through the middle')
             if self.robot.reach_lean:
                 back, _, turn = self.robot.reach_lean
                 miss += (f'; allowing for the pelvis leaning {back * 100:.0f} cm back and '
@@ -1258,6 +1293,38 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().info(
                 f'grasp: backed {min(shifts) * 1000:.0f}-{max(shifts) * 1000:.0f} mm off along '
                 'the approach so the closing pads stay clear of the support')
+
+    def _search_step(self, assess, cands, results):
+        """
+        Return step_search's verdict for the candidates that came nearest, the pelvis stepped.
+
+        `assess(i, D)` assesses candidate i with the pelvis displaced by the 4x4 `D`;
+        the STEP_SEARCH_CANDIDATES that missed by the least (scene hits last) are
+        tried at each base step, so a search makes at most 8 x that many checks.
+        """
+        from ..step_search import search_step
+        near = sorted(results, key=lambda i: (results[i].residual is None,
+                                              (results[i].residual or (0.0,))[0]))
+        near = near[:STEP_SEARCH_CANDIDATES]
+
+        def at_step(D):
+            """Return (passed, best margin, why) of the shortlist with the pelvis moved by D."""
+            best_margin, why = None, None
+            for i in near:
+                r = assess(i, D)
+                if r is None:
+                    return False, None, 'the reach check is unavailable'
+                if r.why is None:
+                    best_margin = r.margin if best_margin is None else max(best_margin, r.margin)
+                else:
+                    why = why or r.why
+            return best_margin is not None, best_margin, why
+        t0 = time.monotonic()
+        verdict = search_step(at_step, MARGIN_FLOOR_RAD)
+        self.get_logger().info(
+            f'grasp: step search: {verdict.phrase or verdict.reason} '
+            f'({verdict.assessed} steps x {len(near)} candidates, {time.monotonic() - t0:.1f}s)')
+        return verdict
 
     def _check_candidate_reach(self, arm, targets, idx, obstacles):
         """Return why candidate `idx`'s approach fails the reach check, or None."""

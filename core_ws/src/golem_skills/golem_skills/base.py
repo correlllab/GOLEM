@@ -24,6 +24,7 @@ otherwise. The heartbeat's silence counts the steady clock always, and so do the
 services, the action accepts and the cancels: host and link latency, not robot time.
 """
 
+import copy
 import threading
 import time
 
@@ -258,6 +259,29 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     goals = [{arm: w[min(k, len(w) - 1)] for arm, w in lines.items()} for k in range(n)]
     goals[-1] = dict(targets)
     return goals
+
+
+# m: after a posture's plan fails, each hand first climbs this far straight up
+# (pelvis +Z) and the plan is tried once more from there; the climb also lifts a
+# hand left low over the table. The route fallback then runs that much above the
+# higher of the hand and the posture.
+POSTURE_RETRY_CLIMB_M = 0.05
+
+
+def raised_route(start, target, clearance=POSTURE_RETRY_CLIMB_M):
+    """
+    Return the waypoints (Poses) of a hand's route from `start` to `target` over the top.
+
+    Straight up to `clearance` above the higher of the two (start's orientation),
+    across at that height to above the target (target's orientation), then
+    straight to the target. One frame for all, the pelvis frame's +Z up.
+    """
+    z = max(start.position.z, target.position.z) + clearance
+    up = Pose(position=Point(x=start.position.x, y=start.position.y, z=z),
+              orientation=start.orientation)
+    over = Pose(position=Point(x=target.position.x, y=target.position.y, z=z),
+                orientation=target.orientation)
+    return [up, over, target]
 
 
 # m, rad: a posture counts as reached when its move ends within these, also when
@@ -525,6 +549,8 @@ class SkillsBase(Node):
         self._last_beat = None
         self._safety_latched = False
         self._arm_halt_reason = None
+        # whether the last arm goal ended in a planning failure (goto_posture's fallback)
+        self._last_planning_failed = False
         # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
         self._leg_limits = load_leg_limits(self.robot.name)
         self.safety_heartbeat_sub = self.create_subscription(
@@ -1439,6 +1465,9 @@ class SkillsBase(Node):
             result_timeout=float(duration_sec) + 10.0, outer_gh=outer_gh,
             stop_event=stable_event, halt_check=self._arm_move_halt_reason)
         self._note_arm_move_status(response, f'arm move {tag!r}')
+        self._last_planning_failed = (
+            response is not None and response.status == GoalStatus.STATUS_ABORTED
+            and is_planning_failure(response.result.outcome, response.result.message))
         stable_stopped = stable_event is not None and stable_event.is_set()
         succeeded = (response is not None
                      and response.status == GoalStatus.STATUS_SUCCEEDED
@@ -1494,7 +1523,7 @@ class SkillsBase(Node):
     def goto_posture(self, name, posture, outer_gh=None, plan=True,
                      timeout_sec=POSTURE_TIMEOUT_SEC):
         """
-        Move both pinch frames to `posture` with one /grasp_frame_target goal; return reached.
+        Move both pinch frames to `posture`; return reached.
 
         `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
         pelvis frame (the profile's prep_posture or staging_postures); `name`
@@ -1502,19 +1531,81 @@ class SkillsBase(Node):
         the last move left them. Reached within POSTURE_LIN_TOL /
         POSTURE_ANG_TOL. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
+
+        When the planned move ends in a planning failure (the arms have not
+        moved), each hand climbs POSTURE_RETRY_CLIMB_M straight up and the plan
+        is tried once more; when that fails too, the hands take raised_route,
+        unplanned (so in short goals, _send_grasp_move). All within `timeout_sec`.
         """
         targets = {}
         for arm, (x, y, z, qx, qy, qz, qw) in posture.items():
             targets[arm] = Pose(
                 position=Point(x=float(x), y=float(y), z=float(z)),
                 orientation=Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw)))
-        ok = self._send_grasp_move(targets, timeout_sec, outer_gh, plan,
-                                   tag=f'posture {name!r}',
-                                   stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                                   lin_tol=POSTURE_LIN_TOL,
-                                   ang_tol=POSTURE_ANG_TOL)
+        deadline = self.robot_now() + float(timeout_sec)
+        ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
+        if not ok and plan and self._last_planning_failed:
+            ok = self._posture_fallback(name, targets, deadline, outer_gh)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
+
+    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag):
+        """Send one posture move (planned or not) at the posture tolerances; return reached."""
+        return self._send_grasp_move(targets, timeout_sec, outer_gh, plan, tag=tag,
+                                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                                     lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL)
+
+    def _posture_fallback(self, name, targets, deadline, outer_gh):
+        """
+        Reach `targets` after a planning failure: climb, re-plan once, then a raised route.
+
+        SAFETY: every move here starts with the hands going up, so a posture that
+        cannot be planned leaves no hand lower over the table than it found it.
+        Returns reached; stops at the first move that is halted or runs out of time.
+        """
+        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
+                  for arm in targets}
+        if any(p is None for p in starts.values()):
+            return False
+        self.get_logger().warn(
+            f'posture {name!r}: no plan from here; climbing '
+            f'{POSTURE_RETRY_CLIMB_M * 100:.0f}cm and planning once more')
+        climb = {}
+        for arm, p in starts.items():
+            up = copy.deepcopy(p)
+            up.position.z += POSTURE_RETRY_CLIMB_M
+            climb[arm] = up
+        left = deadline - self.robot_now()
+        if left <= 0.0 or not self._send_grasp_move(
+                climb, left, outer_gh, False, tag=f'posture {name!r} climb',
+                stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                lin_tol=SPLIT_LIN_TOL, ang_tol=SPLIT_ANG_TOL):
+            return False
+        left = deadline - self.robot_now()
+        if left <= 0.0:
+            return False
+        if self._posture_move(targets, left, outer_gh, True, f'posture {name!r} re-plan'):
+            return True
+        if not self._last_planning_failed:
+            return False
+        self.get_logger().warn(
+            f'posture {name!r}: still no plan; taking the raised straight route')
+        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
+                  for arm in targets}
+        if any(p is None for p in starts.values()):
+            return False
+        routes = {arm: raised_route(starts[arm], targets[arm]) for arm in targets}
+        for k in range(3):
+            left = deadline - self.robot_now()
+            leg = {arm: routes[arm][k] for arm in targets}
+            last = k == 2
+            if left <= 0.0 or not self._send_grasp_move(
+                    leg, left, outer_gh, False, tag=f'posture {name!r} route {k + 1}/3',
+                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                    lin_tol=POSTURE_LIN_TOL if last else SPLIT_LIN_TOL,
+                    ang_tol=POSTURE_ANG_TOL if last else SPLIT_ANG_TOL):
+                return False
+        return True
 
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, outer_gh=None,
                              duration_sec=10.0, *, max_iter, lin_tol, ang_tol,

@@ -727,7 +727,9 @@ controller aborts for anything but its timeout or a hold pinned at a joint
 limit (the result's `outcome`: `FAILED`, not `NOT_REACHED`) halts the arms for
 the rest of the skill goal, except a planning failure (a `FAILED` message that
 starts `planning failed:`: `golem_upper_ik` plans before it moves, so the arms
-have not moved), which fails only that move. Arm moves need a live
+have not moved), which fails only that move. A posture whose plan fails is tried again: the hands climb
+5 cm straight up and the plan is asked once more, then the hands take an unplanned
+route over the top (up, across 5 cm above the higher end, down onto the posture). Arm moves need a live
 `/safety/heartbeat`:
 `golem_skills` refuses to send one before the first true beat, after a false
 beat (until the node restarts) and when the last beat is older than

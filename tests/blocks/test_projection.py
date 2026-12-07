@@ -191,6 +191,29 @@ class TestColourGate(unittest.TestCase):
         self.assertGreater(P.colour_gate(img, (0.95, 0.85, 0.10))[65:95, 125:148].mean(), 0.8)
 
 
+class TestImageMoment(unittest.TestCase):
+    """Each request is projected at its image's own moment."""
+
+    def test_sample_at_the_stamp(self):
+        """With the camera moved since the image, the sample at the image's stamp is used, not the latest."""
+        samples = [(10.0 + 0.01 * i, P.pose_to_matrix([0.0, 0.0, 0.001 * i, 1, 0, 0, 0])) for i in range(500)]
+        s = P.sample_near(samples, 11.0, 0.1)
+        self.assertAlmostEqual(s[0], 11.0)
+        self.assertNotEqual(s[0], samples[-1][0])
+        self.assertIsNone(P.sample_near(samples, 20.0, 0.1))  # outside the buffer: refused
+        self.assertIsNone(P.sample_near([], 11.0, 0.1))
+
+    def test_moved_camera_changes_the_mask(self):
+        """A camera 12 cm farther along the ray (the hand having climbed) sees the cube smaller: the mask must
+        come from the image's moment, not the request's."""
+        then = P.pose_to_matrix([0, 0, 0, 1, 0, 0, 0])
+        now = P.pose_to_matrix([0, 0, -0.12, 1, 0, 0, 0])  # camera backed off 12 cm along its axis
+        cube = {"a": P.pose_to_matrix([0, 0, 0.3, 1, 0, 0, 0])}
+        m_then, _ = P.visible_mask(CAM, P.invert(then), cube, "a", SIDE)
+        m_now, _ = P.visible_mask(CAM, P.invert(now), cube, "a", SIDE)
+        self.assertGreater(m_then.sum(), 1.5 * m_now.sum())
+
+
 class TestNames(unittest.TestCase):
     """Object names and prompts."""
 

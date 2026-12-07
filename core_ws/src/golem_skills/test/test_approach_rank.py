@@ -535,13 +535,19 @@ class _StageNode:
 
     _stage_or_stay = GraspSkill._stage_or_stay
 
-    def __init__(self, reached, halt=None):
-        """Fix the posture move's result and the halt reason."""
+    def __init__(self, reached, halt=None, second=None):
+        """Fix the posture moves' results (`second`: the retry after prep) and the halt."""
         self.reached, self.halt, self.log = reached, halt, _Log()
+        self.second = reached if second is None else second
+        self.robot = SimpleNamespace(prep_posture={})
+        self.moves = []
 
     def goto_posture(self, name, posture, outer_gh=None):
-        """Return the fixed result."""
-        return self.reached
+        """Return the fixed result, prep always reached; record the move."""
+        self.moves.append(name)
+        if name == 'prep':
+            return True
+        return self.reached if self.moves.count(name) == 1 else self.second
 
     def arm_halt_reason(self):
         """Return the fixed halt reason."""
@@ -598,3 +604,39 @@ def test_the_result_states_the_executed_candidate_s_pitch():
     k = cands.labels.index('top_down-60deg-yaw+0')
     text = GraspSkill._executed_text(node, method, cands, k)
     assert 'executed approach pitched 60 deg, yaw +0 deg, 0.14 rad' in text
+
+
+def test_a_staging_posture_not_reached_is_tried_once_more_from_prep():
+    """The first move fails, prep is reached, the second staging move is reached."""
+    gh = SimpleNamespace(is_cancel_requested=False)
+    node = _StageNode(False, second=True)
+    assert node._stage_or_stay('staging right', {}, gh) is None
+    assert node.moves == ['staging right', 'prep', 'staging right']
+    assert not any('taken from where the hand is' in line for line in node.log.lines)
+
+
+class _WalkNode:
+    """Stand in for the pelvis's world pose: seen at the origin, now displaced."""
+
+    _pelvis_walked = GraspSkill._pelvis_walked
+
+    def __init__(self, dx, yaw_deg):
+        """Place the pelvis `dx` m forward and turned `yaw_deg` from where it saw the object."""
+        import math
+        self._seen_from = np.eye(4)
+        T = np.eye(4)
+        a = math.radians(yaw_deg)
+        T[:2, :2] = [[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]
+        T[0, 3] = dx
+        self.now = T
+
+    def _pelvis_in_world(self):
+        """Return the pelvis now."""
+        return self.now
+
+
+def test_a_pelvis_that_walked_off_stops_the_grasp_and_a_lean_does_not():
+    """32 cm forward stops it; a reach's lean (4 cm, 8 deg) does not."""
+    assert 'the robot walked' in _WalkNode(0.32, 8.8)._pelvis_walked()
+    assert _WalkNode(0.04, 8.0)._pelvis_walked() is None
+    assert 'turned 20 deg' in _WalkNode(0.0, 20.0)._pelvis_walked()

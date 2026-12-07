@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from golem_skills.look_aim import (
-    AIM_PIXEL, aim_pose, aimed_poses, arm_order, cube_box, look_rotation, project,
+    AIM_PIXEL, aim_pose, aimed_poses, arm_order, cube_box, look_from_pose, look_rotation,
+    project,
     support_height, sweep_design, sweep_steps, VISIBLE_U)
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.robots import H12
@@ -97,7 +98,7 @@ def test_aimed_poses_go_by_arm_then_ladder_and_frame_the_cube_whole():
     tries = aimed_poses(point, HALF, H12.look_aim_ladder, CAMS, MIN_DEPTH)
     arms = [a for a, _, _ in tries]
     assert arms[0] == 'left' and arms == sorted(arms, key=lambda a: a != 'left')
-    left = [r for a, _, r in tries if a == 'left']
+    left = [r[:3] for a, _, r in tries if a == 'left']
     assert left == [r for r in H12.look_aim_ladder if r in left]
     for arm, pose, _ in tries:
         assert cube_box(point, HALF, pose, T_PINCH_CAM, K, SIZE, MIN_DEPTH)[1]
@@ -172,3 +173,39 @@ def test_the_support_is_the_most_populated_layer_not_the_objects_on_it():
     assert z == pytest.approx(-0.132, abs=0.005)
     assert support_height(cubes[:50], (0.25, 0.75), (-0.4, 0.4), (-0.4, 0.0)) is None
     assert support_height(None, (0, 1), (0, 1), (0, 1)) is None
+
+
+@pytest.mark.parametrize('roll', [90.0, -90.0, 180.0])
+def test_a_roll_keeps_the_optical_axis_and_turns_the_image(roll):
+    """Rolled about the pinch +X, the approach (the optical axis) stays; the closing axis turns."""
+    R0 = look_rotation(math.radians(45), math.radians(20))
+    R = look_rotation(math.radians(45), math.radians(20), math.radians(roll))
+    assert R[:, 0] == pytest.approx(R0[:, 0], abs=1e-12)
+    assert float(R[:, 1] @ R0[:, 1]) == pytest.approx(math.cos(math.radians(roll)), abs=1e-12)
+
+
+def test_the_no_turn_look_keeps_the_hand_orientation_and_aims_the_point():
+    """look_from_pose shifts the hand only, and puts the point at AIM_PIXEL."""
+    hand = (0.30, -0.20, 0.05) + tuple(
+        float(v) for v in __import__('golem_skills.look_aim', fromlist=['rot_to_quat'])
+        .rot_to_quat(look_rotation(math.radians(60), 0.3)))
+    point = (0.46, -0.22, -0.107)
+    for depth in (None, 0.32):
+        pose = look_from_pose(hand, point, CAMS['right'], depth)
+        assert pose[3:] == pytest.approx(hand[3:], abs=1e-9)
+        u, v, d = project(point, pose[:3], quat_to_rot(*pose[3:]), T_PINCH_CAM, K)
+        assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(AIM_PIXEL, abs=1e-6)
+        assert 0.26 <= d <= 0.48
+
+
+def test_aimed_poses_add_the_rolls_and_the_no_turn_tries():
+    """With rolls and the hand's pose, the tries hold rolled rungs and 'here' tries."""
+    point = (0.47, 0.20, -0.107)
+    hand = (0.30, 0.25, 0.03) + tuple(
+        __import__('golem_skills.look_aim', fromlist=['rot_to_quat'])
+        .rot_to_quat(look_rotation(math.radians(55), -0.3)))
+    tries = aimed_poses(point, HALF, H12.look_aim_ladder, CAMS, MIN_DEPTH,
+                        rolls=(0.0, 90.0, -90.0, 180.0), hands={'left': hand})
+    rungs = {r for _, _, r in tries}
+    assert any(r[0] == 'here' for r in rungs)
+    assert {r[3] for r in rungs if r[0] != 'here'} - {0.0}

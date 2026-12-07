@@ -96,6 +96,11 @@ CONTACT_OFFSET = 0.25 * APPROACH_DIST
 # of 17 trials, one stopped on its last step (5-5.6 of 7.5 cm) lifted the part
 # in 17 of 22: the fingers had reached it. Less is a missed candidate.
 AXIS_APPROACH_MIN_FRACTION = 0.25
+# m: for a margin-ranked method (top_down) an axis move that stops short closes only
+# with the grasp frame within this of the planned contact along the grasp axis; farther
+# short, the candidate is missed and the next tried. In the Blocks sim a far-middle grasp
+# that closed 6 cm short under the fraction rule closed on the block's edge (22 mm).
+AXIS_CLOSE_DEPTH_TOL_M = 0.015
 
 
 # ---- post-grasp lift ---------------------------------------------------------
@@ -723,15 +728,22 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self._note_run_target(targets.centroid_w)
         reset = ((f'staging {arm}', self.robot.staging_postures[arm]) if method.staged
                  else ('prep', self.robot.prep_posture))
+        self._axis_shortfall = None
         contact, err = self._reach_candidate(run, gh, goal, obj, arm, cands,
                                              targets, reset,
-                                             method.reach_check, obstacles)
+                                             method.reach_check, obstacles,
+                                             strict_depth=method.rank_by_margin)
         if err:
             if err.startswith('no reachable grasp'):
                 # seen but out of reach: say where it is and which way, so the
                 # caller can step; the detection stays in the memory, so the
                 # next call aims a look there
                 from .place import reach_hint
+                if self._axis_shortfall is not None:
+                    length = (math.ceil(self._axis_shortfall * 100) + 1) / 100.0
+                    err += (f'; the arm stopped {self._axis_shortfall * 100:.0f} cm short: '
+                            f'step about {length * 100:.0f} cm toward it '
+                            f'({step_phrase(centroid_p, length)})')
                 err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
             # A failed walk ends with the arms reset and a halted
             # arm must not move, so only a servo cut short retreats.
@@ -980,7 +992,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         have_world=have_world, centroid_w=centroid_w)
 
     def _reach_candidate(self, run, gh, goal, obj, arm, cands, targets, reset,
-                         check_reach=False, obstacles=None):
+                         check_reach=False, obstacles=None, strict_depth=False):
         """
         Bring the gripper to the first candidate it can close on.
 
@@ -1046,7 +1058,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         mark(i, 'failed')
                         return contact, err
                 else:
-                    contact, why = self._move_in_along_axis(gh, arm, targets, i)
+                    contact, why = self._move_in_along_axis(gh, arm, targets, i,
+                                                            strict_depth)
             if contact is not None:
                 mark(i, 'chosen')
                 return contact, None
@@ -1299,7 +1312,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         """Return a self.world_frame pose re-resolved into the live pelvis frame, or None."""
         return self._transform_pose(pose_w, self.world_frame, 'pelvis')
 
-    def _move_in_along_axis(self, gh, arm, targets, idx):
+    def _move_in_along_axis(self, gh, arm, targets, idx, strict_depth=False):
         """
         Run approach stage 3 from candidate `idx`'s pre-grasp; return (_Contact or None, why).
 
@@ -1309,6 +1322,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         the approach into the object). The move stops at the first
         step that misses its tolerance; the gripper closes there when
         axis_approach_closes allows it, else the candidate is missed. With
+        `strict_depth` the gripper closes there only when the grasp frame is within
+        AXIS_CLOSE_DEPTH_TOL_M of the contact along the axis; farther short the
+        candidate is missed and the shortfall kept in self._axis_shortfall. With
         world anchoring each step is laid out along the world-frame grasp axis
         and re-resolved into the live pelvis frame, and a final world-frame
         correction removes the remaining pelvis drift. A cancel or an arm halt
@@ -1345,7 +1361,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return None, f'arm halted during the contact approach: {halt}'
             covered = depth * (k - 1) / n
             where = f'{covered * 100:.1f} of {depth * 100:.1f}cm'
-            if not axis_approach_closes(covered, depth):
+            if strict_depth:
+                short = self._depth_short(frame, contact_p)
+                if short is None or short > AXIS_CLOSE_DEPTH_TOL_M:
+                    self._axis_shortfall = short
+                    return None, (f'axis approach stopped at step {k}/{n} ({where}), '
+                                  + ('no pose of the hand' if short is None else
+                                     f'{short * 100:.1f}cm short of the contact'))
+            elif not axis_approach_closes(covered, depth):
                 return None, f'axis approach stopped at step {k}/{n} ({where})'
             self.get_logger().warn(
                 f'grasp: axis approach stopped at step {k}/{n} ({where}); closing here')
@@ -1362,6 +1385,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if halt is not None:
             return None, f'arm halted during the contact approach: {halt}'
         return _Contact(idx, contact_p, contact_w), None
+
+    def _depth_short(self, frame, contact_p):
+        """Return m `frame` lies short of `contact_p` along the grasp axis now, or None."""
+        cur = self._frame_pose_in_pelvis(frame)
+        if cur is None:
+            return None
+        T = pose_to_matrix(contact_p)
+        return float((T[:3, 3] - pose_xyz(cur)) @ T[:3, 2])
 
     def _lift_grasped(self, outcome, run, gh):
         """

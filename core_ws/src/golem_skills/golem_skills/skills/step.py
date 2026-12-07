@@ -200,6 +200,10 @@ STEP_PARAMS = {
     'step_pulse_max': (0.08, 'm: the most a pulse was seen to move the base, walk-on included '
                              '(0.03-0.08 m forward in the sim); no pulse toward an obstacle '
                              'starts that could end inside step_forward_clearance'),
+    'step_pulse_sec_side': (
+        0.6, 's of robot time of each sideways pulse: in the sim 0.3 s pulses moved the base '
+             '0.3-0.6 cm each and 10 cm side-steps ended within 5 cm 6 of 10 times, 0.6 s '
+             'pulses 8 of 10 (15 cm: 3 and 7 of 10)'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
                                'stance\'s recovery walk (_step_recover)'),
@@ -316,6 +320,7 @@ class StepConfig:
     pulse_below_yaw: float
     walkon_margin: float
     pulse_max: float
+    pulse_sec_side: float
     pulse_sec: float
     recover_min: float
     recover_floor: float
@@ -1073,7 +1078,8 @@ class StepSkill:
                                            'ahead')
                     return
             self._step_leg_check(run, cfg)
-            end = self.robot_now() + cfg.pulse_sec
+            side = not turn and abs(uy) > abs(ux)
+            end = self.robot_now() + (cfg.pulse_sec_side if side else cfg.pulse_sec)
             while self.robot_now() < end:
                 self._step_check(run, cfg)
                 self._step_guard(run, cfg)

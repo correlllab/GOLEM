@@ -163,7 +163,8 @@ class _Node:
     def __init__(self, results):
         """Answer reach_assess from `results`, {(pitch, yaw): ReachResult}, default a miss."""
         self.results = results
-        self.robot = SimpleNamespace(grasp_frames={'right': 'right_graspgenx_frame'})
+        self.robot = SimpleNamespace(grasp_frames={'right': 'right_graspgenx_frame'},
+                                     reach_lean=())
         self.log = _Log()
         self.asked = []
 
@@ -227,7 +228,7 @@ def test_the_default_approach_adds_no_note():
     node = _Node({(80, 0): ok(0.3)})
     cands, note, err = node._rank_by_margin('red block', 'right', _cands((0.25, -0.2, -0.21)),
                                             None)
-    assert err is None and note == '' and node.asked == [(80, 0)]
+    assert err is None and note == '' and node.asked[0] == (80, 0)
 
 
 def test_no_reachable_approach_aborts_naming_the_closest():
@@ -238,3 +239,78 @@ def test_no_reachable_approach_aborts_naming_the_closest():
     assert err.startswith('no reachable grasp for')
     assert 'checked 28 approaches' in err and '1 of them hitting the scene' in err
     assert 'top_down-50deg-yaw-45: the IK stops 3 mm short' in err
+    assert 'step about 2 cm toward it' in err
+
+
+def test_the_lean_moves_a_far_middle_target_out_and_toward_the_reaching_arm_s_other_side():
+    """With the right arm's lean, a block at (0.49, 0) is seen at about (0.52, 0.12)."""
+    from golem_skills.skills.grasp import lean_transform
+    L = lean_transform((0.04, 0.065, 6.5), 'right')
+    p = np.linalg.inv(L) @ [0.49, 0.0, -0.09, 1.0]
+    assert p[0] == pytest.approx(0.52, abs=0.01) and p[1] == pytest.approx(0.12, abs=0.01)
+    M = lean_transform((0.04, 0.065, 6.5), 'left')
+    q = np.linalg.inv(M) @ [0.49, 0.0, -0.09, 1.0]
+    assert q[1] == pytest.approx(-p[1]) and q[0] == pytest.approx(p[0])
+    np.testing.assert_allclose(lean_transform((), 'right'), np.eye(4))
+
+
+def test_only_the_waypoints_from_the_pre_grasp_on_are_leaned():
+    """The take-off and transit keep their poses; the pre-grasp, axis and lift move."""
+    from golem_skills.skills.grasp import lean_transform, leaned
+    cur = top_down_pose((0.25, -0.20, -0.05))
+    g = top_down_pose((0.45, -0.10, -0.09), 60.0, 0.0)
+    wps, _ = ranked_approach_waypoints(cur, approach_pose(g, -0.10), approach_pose(g, -0.025))
+    out = leaned(wps, lean_transform((0.04, 0.065, 6.5), 'right'))
+    k = [w[1] for w in wps].index('pre-grasp')
+    for (a, *_), (b, *_) in zip(wps[:k], out[:k]):
+        np.testing.assert_allclose(pose_to_matrix(a), pose_to_matrix(b))
+    for (a, *_), (b, *_) in zip(wps[k:], out[k:]):
+        assert pose_to_matrix(b)[1, 3] - pose_to_matrix(a)[1, 3] > 0.05
+
+
+def test_the_walk_goes_on_until_a_second_candidate_passes():
+    """With want=2, a first candidate clear by MARGIN_ENOUGH_RAD does not end the walk alone."""
+    results = [ok(0.3), miss(0.02), ok(0.05), ok(0.4)]
+    asked = []
+
+    def assess(i):
+        """Return the canned result of candidate i."""
+        asked.append(i)
+        return results[i]
+    order, _ = pick_by_margin(assess, len(results), want=2)
+    assert asked == [0, 1, 2] and order == [0, 2]
+
+
+@pytest.mark.parametrize('pitch', [80.0, 60.0, 50.0])
+def test_the_closing_pads_are_kept_above_the_support(pitch):
+    """A cube's grasp backs off so the closed pads end 5 mm above its support, not in it."""
+    from golem_skills.grasp_synthesis.common import GRIPPER_BASE_TO_CONTACT_M
+    from golem_skills.skills.grasp import (MAGPIE_CAMERA_AHEAD_M, PAD_SUPPORT_CLEARANCE_M,
+                                           support_clear_shift)
+    from golem_skills.skills.grasp_servo import close_reach
+    bottom, centre = -0.12, np.array([0.40, -0.20, -0.095])
+    g = top_down_pose(centre, pitch, 0.0)
+    s = support_clear_shift(g, bottom, CONTACT_OFFSET, 0.05)
+    assert s > 0.01
+    T = pose_to_matrix(approach_pose(g, -s))
+    tip = T[:3, 3] + (MAGPIE_CAMERA_AHEAD_M + close_reach(0.05) - CONTACT_OFFSET) * T[:3, 2]
+    assert tip[2] == pytest.approx(bottom + PAD_SUPPORT_CLEARANCE_M, abs=1e-6)
+    high = top_down_pose(centre + [0, 0, 0.2], pitch, 0.0)
+    assert support_clear_shift(high, bottom, CONTACT_OFFSET, 0.05) == 0.0
+    assert GRIPPER_BASE_TO_CONTACT_M > 0
+
+
+def test_a_cloud_seen_before_the_pelvis_moved_follows_it():
+    """A point 0.30 m ahead, the pelvis then 4 cm back and turned 6 deg: seen where it is now."""
+    from golem_skills.skills.grasp import moved_points
+    import math as m
+    seen = np.eye(4)
+    now = np.eye(4)
+    a = m.radians(-6.0)
+    now[:2, :2] = [[m.cos(a), -m.sin(a)], [m.sin(a), m.cos(a)]]
+    now[0, 3] = -0.04
+    D = np.linalg.inv(now) @ seen
+    p = moved_points(np.array([[0.30, 0.0, -0.1]]), D)[0]
+    assert np.hypot(*p[:2]) == pytest.approx(0.34, abs=1e-6)
+    assert p[1] > 0.03 and p[2] == pytest.approx(-0.1)
+    assert moved_points(None, D) is None

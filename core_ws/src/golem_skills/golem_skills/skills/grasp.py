@@ -410,6 +410,75 @@ def ranked_approach_waypoints(cur, pregrasp, contact):
     return approach + lift, (len(approach) - 1, len(approach) + len(lift) - 1)
 
 
+# m from the Magpie's GraspGenX gripper base to its hand camera along the approach
+# (grasp_servo's FINGERTIP_REACH_M are measured from the camera)
+MAGPIE_CAMERA_AHEAD_M = 0.044
+# m the closed pads' far edges stay above the support the object stands on
+PAD_SUPPORT_CLEARANCE_M = 0.005
+
+
+def support_clear_shift(grasp, bottom_z, contact_offset, width_m):
+    """
+    Return m to back `grasp` off along its approach so the closing pads clear the support.
+
+    `grasp`: the GraspGenX-frame Pose of a top-down grasp (pelvis frame); the contact
+    move stops `contact_offset` m short of it. Closing on a part `width_m` wide the
+    Magpie's linkage swings the pads' far edges to grasp_servo.close_reach ahead of the
+    hand camera, about 2 cm deeper than open; where that lies below `bottom_z` (m, pelvis
+    z of the support) + PAD_SUPPORT_CLEARANCE_M the pads would press the support and push
+    the hand up. 0 when they clear it.
+    """
+    from .grasp_servo import close_reach
+    T = pose_to_matrix(grasp)
+    a = T[:3, 2]
+    reach = MAGPIE_CAMERA_AHEAD_M + close_reach(width_m) - contact_offset
+    tip_z = T[2, 3] + reach * a[2]
+    below = bottom_z + PAD_SUPPORT_CLEARANCE_M - tip_z
+    return max(0.0, below / max(-a[2], 1e-6)) if a[2] < 0.0 else 0.0
+
+
+def moved_points(points, D):
+    """Return (N, 3) `points` transformed by the 4x4 `D` (None stays None)."""
+    if points is None:
+        return None
+    p = np.asarray(points, dtype=float)
+    return p @ D[:3, :3].T + D[:3, 3]
+
+
+def lean_transform(lean, arm):
+    """
+    Return the 4x4 pelvis displacement a reach by `arm` leans the robot by (pelvis frame).
+
+    `lean`: RobotProfile.reach_lean, (m back, m out to the arm's side, deg turned
+    toward it), or () for none (the identity).
+    """
+    T = np.eye(4)
+    if not lean:
+        return T
+    side = 1.0 if arm == 'left' else -1.0
+    back, out, turn = lean
+    a = math.radians(side * turn)
+    T[:2, :2] = [[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]
+    T[0, 3], T[1, 3] = -back, side * out
+    return T
+
+
+def leaned(waypoints, lean_T):
+    """
+    Return reach_check waypoints as the pelvis sees them once it has moved by `lean_T`.
+
+    The take-off and the transit up to the pre-grasp are left as they are (the arm is
+    still near the body); the pre-grasp, the axis steps and the lift are the world-anchored
+    target re-expressed in the leaned pelvis frame, inv(lean_T) @ pose.
+    """
+    inv = np.linalg.inv(lean_T)
+    out, near = [], False
+    for p, label, tol, scene in waypoints:
+        near = near or label == 'pre-grasp'
+        out.append((matrix_to_pose(inv @ pose_to_matrix(p)) if near else p, label, tol, scene))
+    return out
+
+
 def approach_choice_text(pitch, yaw, margin, joint):
     """Return the result message's note of a top_down approach, or '' for the default."""
     from ..grasp_synthesis.top_down import TOP_DOWN_PITCH_DEG
@@ -590,6 +659,10 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
         bottom = self._anchor_point(bottom_p)
+        # the pelvis in the world frame as the object was seen: the arm moves below lean
+        # the standing robot, so the clouds are re-expressed in the pelvis frame of the
+        # moment the candidates are made (follow_pelvis)
+        seen_from = self._pelvis_in_world()
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
             arm = self._closest_arm(centroid_p)
@@ -610,6 +683,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         if not run.phase('approach_grasp', 0.4):
             return run.result
+        obj_cloud, scene, bottom_p, centroid_p = self._follow_pelvis(
+            seen_from, obj_cloud, scene, bottom_p, centroid_p)
         cands, err = self.get_grasp_candidates(method, goal, obj, arm,
                                                obj_cloud, scene, bottom_p)
         if err:
@@ -626,6 +701,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return run.abort(
                     f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}')
 
+        if method.rank_by_margin and bottom_p is not None and self.robot.hand == 'magpie':
+            self._clear_support(cands, float(bottom_p[2]))
         targets = self._snapshot_targets(cands, centroid_p)
         # the run_telemetry target is the object centroid in the world frame
         if targets.centroid_w is not None:
@@ -724,6 +801,39 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             point = np.array([out['top'][0], out['top'][1],
                               out['top'][2] if out['bottom'] is not None else point[2]])
         return point[None, :], out['bottom'], height, None
+
+    def _pelvis_in_world(self):
+        """Return the pelvis's 4x4 pose in self.world_frame now, or None without the TF."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', Time(),
+                                                 timeout=RclpyDuration(seconds=0.5))
+        except TransformException:
+            return None
+        return transform_to_matrix(tf.transform)
+
+    def _follow_pelvis(self, seen_from, obj_cloud, scene, bottom_p, centroid_p):
+        """
+        Return the object's clouds and points re-expressed in the pelvis frame now.
+
+        `seen_from`: the pelvis's world pose when they were measured (_pelvis_in_world),
+        or None (they are returned as they are, and so without the world TF now). The
+        staging move leans the standing robot by centimetres (ground truth in the Blocks
+        sim: up to 4 cm and 6 deg), which a grasp planned in the pelvis frame of the
+        sighting would miss by.
+        """
+        now = self._pelvis_in_world()
+        if seen_from is None or now is None:
+            return obj_cloud, scene, bottom_p, centroid_p
+        D = np.linalg.inv(now) @ seen_from
+        moved = float(np.linalg.norm(D[:2, 3]))
+        if moved > 0.005:
+            self.get_logger().info(
+                f'grasp: the pelvis moved {moved * 100:.1f} cm and '
+                f'{math.degrees(math.atan2(D[1, 0], D[0, 0])):+.1f} deg since the object '
+                'was seen; its cloud follows')
+        return (moved_points(obj_cloud, D), moved_points(scene, D),
+                None if bottom_p is None else moved_points(np.asarray(bottom_p)[None, :], D)[0],
+                moved_points(np.asarray(centroid_p)[None, :], D)[0])
 
     def _anchor_point(self, point_p):
         """
@@ -970,13 +1080,17 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 f'grasp: no pose of {frame}; the approaches go unchecked, in their order')
             return cands, '', None
         offset = float(self.get_parameter('contact_offset').value)
+        lean_T = lean_transform(self.robot.reach_lean, arm)
+        # the scene near the object, as the leaned pelvis sees it
+        obstacles_l = (None if obstacles is None else
+                       (np.asarray(obstacles, dtype=float) - lean_T[:3, 3]) @ lean_T[:3, :3])
 
         def assess(i):
             """Return candidate i's ReachResult, or None when the check cannot run."""
             g = approach_pose(cands.grasps[i].pose, GRASP_OFFSET)
             wps, margin_at = ranked_approach_waypoints(
                 cur, approach_pose(g, -APPROACH_DIST), approach_pose(g, -offset))
-            r = self.reach_assess(frame, wps, obstacles, margin_at)
+            r = self.reach_assess(frame, leaned(wps, lean_T), obstacles_l, margin_at)
             if r is not None:
                 self.get_logger().info(
                     f'grasp {i} ({cands.labels[i]}): ' + (
@@ -998,7 +1112,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return (0, m, -r.margin) if r.margin >= MARGIN_FLOOR_RAD else (1, 0.0, -r.margin)
             got, res = pick_by_margin(lambda k, idx=idx: assess(idx[k]), len(idx),
                                       MARGIN_FLOOR_RAD if fixed else MARGIN_ENOUGH_RAD,
-                                      rank if fixed else None)
+                                      rank if fixed else None, want=cands.attempts or 1)
             results.update({idx[k]: r for k, r in res.items()})
             if got is None:
                 order = None
@@ -1016,6 +1130,15 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             scene = sum(1 for r in results.values() if r.residual is None)
             miss = ('' if best is None else
                     f'; the closest, {cands.labels[best]}: {results[best].why}')
+            if best is not None:
+                # the closest approach's shortfall: a step toward the object at least this
+                # long, plus a centimetre, is what the caller can try
+                short = results[best].residual[0]
+                miss += f'; step about {math.ceil(short * 100) + 1:.0f} cm toward it'
+            if self.robot.reach_lean:
+                back, _, turn = self.robot.reach_lean
+                miss += (f'; allowing for the pelvis leaning {back * 100:.0f} cm back and '
+                         f'{turn:.0f} deg as the arm reaches')
             return cands, '', (
                 f'no reachable grasp for {obj!r} (checked {len(results)} approaches in '
                 f'{took:.1f}s, {scene} of them hitting the scene{miss})')
@@ -1029,6 +1152,21 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             f'deg{squared}), {r.margin:.2f} rad from the {r.joint} limit; {len(order)} of '
             f'{len(results)} checked reachable, of {len(cands.grasps)}, in {took:.1f}s')
         return reordered(cands, order), approach_choice_text(pitch, yaw, r.margin, r.joint), None
+
+    def _clear_support(self, cands, bottom_z):
+        """Back each candidate off along its approach so the closed pads clear the support."""
+        offset = float(self.get_parameter('contact_offset').value)
+        shifts = []
+        for k, g in enumerate(cands.grasps):
+            w = (cands.closing_widths[k] if cands.closing_widths
+                 and cands.closing_widths[k] is not None else 0.05)
+            s = support_clear_shift(g.pose, bottom_z, offset, w)
+            g.pose = approach_pose(g.pose, -s)
+            shifts.append(s)
+        if shifts and max(shifts) > 0.0:
+            self.get_logger().info(
+                f'grasp: backed {min(shifts) * 1000:.0f}-{max(shifts) * 1000:.0f} mm off along '
+                'the approach so the closing pads stay clear of the support')
 
     def _check_candidate_reach(self, arm, targets, idx, obstacles):
         """Return why candidate `idx`'s approach fails the reach check, or None."""

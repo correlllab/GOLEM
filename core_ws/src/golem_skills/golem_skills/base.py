@@ -225,9 +225,6 @@ def is_planning_failure(outcome, message):
 # s of robot time a posture move may take, planning, the path and the hold
 # included (the controllers' default is 5 s)
 POSTURE_TIMEOUT_SEC = 60.0
-# m, rad: a posture move that ends within these counts as reached
-# (goto_posture). golem_upper_ik pins the staging postures' wrist yaw at its
-# limit, 1-3 mm short of the posture.
 # m, rad: the largest step one UNPLANNED /grasp_frame_target goal may ask of a
 # pinch frame; a longer one is sent as a straight line of goals this size
 # (_send_grasp_move). golem_upper_ik runs a direct goal as fast as its joint
@@ -263,8 +260,16 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     return goals
 
 
-POSTURE_LIN_TOL = 0.01
-POSTURE_ANG_TOL = 0.05
+# m, rad: a posture counts as reached when its move ends within these, also when
+# the controller ends it short (NOT_REACHED). The H1-2's postures (prep, staging,
+# the looks) put a wrist yaw at its limit, where the hold ends pinned short: in the
+# RoboCasa Blocks batches 95 of the 98 posture moves logged as failed ended so,
+# 14-28 mm and up to 0.115 rad from the posture (two more were planning failures,
+# one ended 12 mm short). A posture only clears the hands from the head camera's
+# view or starts a move that measures where the hand is (the approaches, the
+# looks), so that is reached for its purpose (goto_posture).
+POSTURE_LIN_TOL = 0.035
+POSTURE_ANG_TOL = 0.15
 # s of robot time to wait for a measured grasp-frame pose published after the request
 GRASP_POSE_WAIT_SEC = 0.5
 

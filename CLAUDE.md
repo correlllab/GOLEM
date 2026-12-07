@@ -583,7 +583,7 @@ pinch frames' poses in the pelvis frame, by forward kinematics of
 the GraspGenX gripper. The skills know no
 arm controller by name: they use only the shared arm interface
 (`/grasp_frame_target`, `/{left,right}_grasp_frame_pose`). Postures are
-pelvis-frame poses, reached within 10 mm and 0.05 rad, and detected targets are
+pelvis-frame poses, reached within 35 mm and 0.15 rad (the H1-2's postures end pinned at a wrist yaw limit about 2-3 cm short), and detected targets are
 anchored in FAST-LIO's `camera_init`. On the G1 the grasp closes the Dex3-1 through
 `dex_3`'s `/<arm>/hand/{open,close}` (the grip check reads the finger joints
 on `/joint_states`), starts from its `home` posture, and plans for

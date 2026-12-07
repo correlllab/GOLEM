@@ -207,7 +207,7 @@ class _Node(HandLook):
         m[20:40, 45:65] = 255
         return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes())
 
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1):
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True):
         """Lift with the camera 0.3 m above the pelvis origin, looking down."""
         T = np.diag([1.0, -1.0, -1.0, 1.0])
         return lift(frame, mask, T, min_depth, 3.0)

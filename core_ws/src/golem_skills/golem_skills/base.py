@@ -1085,19 +1085,21 @@ class SkillsBase(Node):
         # the depth's header names the optical frame the aligned depth is in
         return HandFrame(color, frame.depth, info, depth_msg.header.frame_id or None)
 
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M):
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True):
         """
         Back-project `mask` of a HandFrame into (N, 3) points in `target_frame`, or None.
 
         `mask` is bool HxW on the color grid, or None for every pixel with
         depth in (`min_depth`, DEPTH_MAX_M) [m]. The camera's pose is TF's at
         the frame's color stamp, so a camera that moved since is placed where
-        it took the frame; TF's latest when the stamp is not (yet) in the buffer.
-        None when TF has neither or the mask is off the depth grid.
+        it took the frame; with `latest_ok`, TF's latest when the stamp is not
+        (yet) in the buffer. None when TF has neither or the mask is off the
+        depth grid.
         """
         cam_frame = frame.frame_id
         tf = None
-        for when in (Time.from_msg(frame.color.header.stamp), Time()):
+        stamps = (Time.from_msg(frame.color.header.stamp),) + ((Time(),) if latest_ok else ())
+        for when in stamps:
             try:
                 tf = self.tf_buffer.lookup_transform(
                     target_frame, cam_frame, when, timeout=RclpyDuration(seconds=0.5))

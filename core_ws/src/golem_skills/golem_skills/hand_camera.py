@@ -131,20 +131,25 @@ class HandCameraCache:
         Return (HandFrame, None), or (None, reason); reason is None when there is no frame yet.
 
         With `stamp` ((sec, nanosec)), the colour frame nearest it within the
-        skew; otherwise the newest colour frame stamped strictly after `after`
-        ((sec, nanosec) or None) that has a depth within the skew. The depth
-        paired with it is the one stamped nearest it within max_skew.
+        skew; otherwise the newest colour frame that has a depth within the skew.
+        The depth paired with it is the one stamped nearest it within max_skew.
+        With `after` ((sec, nanosec) or None), both the colour frame and its depth
+        are stamped strictly after it: a pair whose either half was captured
+        before (while the hand still moved) is never returned.
         """
         with self._lock:
             colors, depths, info = list(self._color), list(self._depth), self._info
         if not colors or info is None:
             return None, None
+        if after is not None:
+            depths = [d for d in depths if stamp_tuple(d.header.stamp) > after]
         if stamp is not None:
             candidates = [c for c in [nearest_by_stamp(colors, stamp, self.max_skew)]
                           if c is not None]
         else:
-            candidates = [c for c in reversed(colors)
-                          if after is None or stamp_tuple(c.header.stamp) > after]
+            candidates = list(reversed(colors))
+        candidates = [c for c in candidates
+                      if after is None or stamp_tuple(c.header.stamp) > after]
         if not candidates:
             return None, None
         for color in candidates:

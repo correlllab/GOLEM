@@ -85,7 +85,7 @@ from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import stamp_tuple
 from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz,
-                                quat_to_rot)
+                                quat_geodesic, quat_to_rot)
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
@@ -160,6 +160,13 @@ VERIFY_MAX_HAND_SHIFT_M = 0.15
 # m: a verification look's pinch position may lie at most this much farther from the
 # body's vertical axis (horizontally) than the hand after the climb (verify_tries)
 VERIFY_MAX_OUTWARD_M = 0.01
+# rad: a verification look may turn the hand at most this far from its orientation
+# at the release. Every IK solution of a hand-down look near the body lies about 3
+# rad of wrist roll and 1.7-2.5 rad of shoulder from a release pose, so a look that
+# turns the hand much swings the arm, planned or not (lc/g run 2: 1.6 rad turned,
+# the robot tipped); across 60 bringups 77 of 644 moves turning 1 rad or more swung
+# wide, 1 of 152 turning under 0.5 rad
+VERIFY_MAX_TURN_RAD = 0.5
 # looks the verification makes at most (the first straight up from the release)
 VERIFY_MAX_LOOKS = 3
 # (u, v) image fractions the verification aims the expected top-face centre at.
@@ -440,7 +447,8 @@ def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_
     posture entries (x, y, z, qx, qy, qz, qw). The straight look first, then the
     others, nearest the body's vertical axis first (the least lean); every look
     within `max_shift` of the hand and no farther from that axis than the hand is
-    now (VERIFY_MAX_OUTWARD_M), at most `max_tries` in all. A look farther out leans
+    now (VERIFY_MAX_OUTWARD_M) and turned at most VERIFY_MAX_TURN_RAD from the
+    hand's orientation, at most `max_tries` in all. A look farther out leans
     the robot over a tower it has just leaned to build: in the Blocks sim a
     straight look 5 cm outward (the hand's distance from the axis 0.447 -> 0.466 m)
     after a second-level release brought the left ankle roll to its guard, and an
@@ -450,9 +458,10 @@ def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_
     reach = float(np.hypot(here[0], here[1])) + VERIFY_MAX_OUTWARD_M
 
     def ok(p):
-        """Return whether pose `p` is near the hand and no farther out than it."""
+        """Return whether pose `p` is near the hand, no farther out and hardly turned from it."""
         return (np.linalg.norm(pose_xyz(p) - here) <= max_shift
-                and float(np.hypot(p.position.x, p.position.y)) <= reach)
+                and float(np.hypot(p.position.x, p.position.y)) <= reach
+                and quat_geodesic(pose_quat(cur), pose_quat(p)) <= VERIFY_MAX_TURN_RAD)
 
     out = [('straight', straight)] if ok(straight) else []
     others = [('look posture', planned)] + [('aimed', posture_pose(p)) for p in aimed]

@@ -386,3 +386,20 @@ def test_a_look_farther_out_than_the_hand_is_not_made():
     tries = verify_tries(cur, outward, outward, [inward])
     assert [k for k, _ in tries] == ['aimed']
     assert verify_tries(cur, outward, outward, []) == []
+
+
+def test_a_look_that_turns_the_hand_much_is_not_made():
+    """verify_tries keeps only looks within VERIFY_MAX_TURN_RAD of the hand's orientation."""
+    from golem_skills.skills.place import VERIFY_MAX_TURN_RAD
+    cur = _hand(0.15)
+    straight = _hand(0.30)
+    a = VERIFY_MAX_TURN_RAD + 0.3
+    turned = Pose(position=Point(x=0.38, y=-0.19, z=0.25),
+                  orientation=Quaternion(x=0.0, y=float(np.sin((np.pi / 2 - a) / 2)), z=0.0,
+                                         w=float(np.cos((np.pi / 2 - a) / 2))))
+    q_small = Quaternion(x=0.0, y=float(np.sin((np.pi / 2 - 0.2) / 2)), z=0.0,
+                         w=float(np.cos((np.pi / 2 - 0.2) / 2)))
+    slight = Pose(position=Point(x=0.37, y=-0.19, z=0.25), orientation=q_small)
+    aimed = [tuple(pose_xyz(slight)) + tuple(pose_quat(slight))]
+    tries = verify_tries(cur, straight, turned, aimed)
+    assert [k for k, _ in tries] == ['straight', 'aimed']

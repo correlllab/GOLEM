@@ -693,7 +693,7 @@ arms to `prep`; a retreat that fails is named in the
 result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
 its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
 the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
-the aimed look's poses within 0.15 m of the hand and no farther from the body than it, nearest the body first (3 looks at
+the aimed look's poses within 0.15 m of the hand, no farther from the body than it and turned at most 0.5 rad from the release orientation (a look that turns the hand more swings the arm), nearest the body first (3 looks at
 most, each in short unplanned goals: planned, such a short move was routed through a
 wide swing that tipped the robot over; a move that stops short ends the looks): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands

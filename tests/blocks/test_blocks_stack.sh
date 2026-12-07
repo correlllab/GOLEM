@@ -50,8 +50,11 @@
 #                   the host records both windows with ffmpeg's x11grab into OUT/stack.mp4,
 #                   side by side (needs xauth, xwininfo and ffmpeg with x11grab). One file
 #                   per invocation: select one sequence and one run to film a single tower.
-#                   The windows cost rendering time: check the real-time factor printed at
-#                   the end. A video that fails is reported and does not fail the run.
+#                   The sim runs at GOLEM_SIM_RATE (default 0.5 for a video run: the windows
+#                   cost rendering time), and OUT/stack_2x.mp4 is the recording sped up by
+#                   1/GOLEM_SIM_RATE, at robot speed. Check the real-time factor printed at
+#                   the end holds at that rate. A video that fails is reported and does not
+#                   fail the run.
 #
 # Exit: 0 when at least 80% of the runs pass (or --no-harness/--keep without a harness
 #   failure to report); 1 when fewer pass or a container or wait fails; 2 for bad
@@ -91,11 +94,18 @@ fi
 # to start otherwise), the shell's camera and rate knobs.
 SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SIM_EXPERIMENT=1 -e "BLOCKS_TASK=$TASK")
 source "$HERE/../sim/common.sh"
+# The video (GOLEM_TEST_VIDEO=1): set before sim_test_setup, which points the containers at the
+# host's display; RViz is one of the two recorded windows, so the bringup starts it. The viewer
+# and the recording cannot keep the sim at real time, so a video run paces the sim at a steady
+# GOLEM_SIM_RATE (default 0.5) instead of letting it sag; the stack runs on sim time.
+SIM_TEST_VIDEO=${GOLEM_TEST_VIDEO:-0}
+if [ "$SIM_TEST_VIDEO" = 1 ]; then
+    export GOLEM_SIM_RATE=${GOLEM_SIM_RATE:-0.5}
+    [[ "$GOLEM_SIM_RATE" =~ ^0?\.[0-9]+$|^1(\.0*)?$ ]] ||
+        { echo "[test_blocks_stack] a video run needs a GOLEM_SIM_RATE between 0 and 1, not '$GOLEM_SIM_RATE'" >&2; exit 2; }
+fi
 sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
 
-# The video (GOLEM_TEST_VIDEO=1): set before sim_test_setup, which points the containers at the
-# host's display; RViz is one of the two recorded windows, so the bringup starts it.
-SIM_TEST_VIDEO=${GOLEM_TEST_VIDEO:-0}
 RVIZ=false
 [ "$SIM_TEST_VIDEO" != 1 ] || RVIZ=true
 
@@ -180,6 +190,13 @@ PY
 # Stop the video and the sim, print the sim's real-time factors, then pass or fail on the
 # harness's exit.
 sim_test_video_stop
+# The video at robot speed: OUT/stack.mp4 sped up by 1/GOLEM_SIM_RATE into OUT/stack_2x.mp4
+# (named for the default rate 0.5).
+if [ "$SIM_TEST_VIDEO" = 1 ] && [ -s "$OUT/stack.mp4" ]; then
+    ffmpeg -hide_banner -loglevel warning -nostdin -y -i "$OUT/stack.mp4" -an \
+        -filter:v "setpts=${GOLEM_SIM_RATE}*PTS" -c:v libx264 -crf 23 -pix_fmt yuv420p "$OUT/stack_2x.mp4" \
+        >> "$OUT/video.log" 2>&1 && echo "[test_blocks_stack] video at robot speed: $OUT/stack_2x.mp4"
+fi
 sim_test_stop_sim
 [ -f "$OUT/blocks/report.md" ] && cat "$OUT/blocks/report.md"
 echo "[test_blocks_stack] sim real-time factor (sim.log, count of 30 s windows):"

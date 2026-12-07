@@ -188,13 +188,18 @@ STEP_PARAMS = {
                                'landed within 0.047 m (x) and 0.035 m (y) at p80 in pulses, '
                                'against 0.051 and 0.055 m in one timed drive, taking twice as '
                                'long'),
-    'step_pulse_below_yaw': (0.0, 'rad: a pure turn smaller than this walks in pulses; 0 '
-                                  'turns them off (in the sim pulsed turns of 0.12-0.19 rad '
-                                  'ran out of time with 0.03 rad turned, or turned back)'),
+    'step_pulse_below_yaw': (0.30, 'rad: a pure turn smaller than this walks in pulses; 0 '
+                                   'turns them off. In the sim, turns of 0.25 rad ended '
+                                   'REACHED 9 of 10 in pulses (turned 0.19 rad median) '
+                                   'against 2 of 10 in one drive (7 STALLED), taking about '
+                                   '27 s instead of 12 s; at 0.17 rad both turned about 0.11'),
     'step_walkon_margin': (0.15, 'm short of its target a translation longer than '
                                  'step_pulse_below stops its continuous drive, then walks the '
                                  'rest in pulses: the legs walked on 0.06-0.15 m after a stop '
                                  'in the sim'),
+    'step_pulse_max': (0.08, 'm: the most a pulse was seen to move the base, walk-on included '
+                             '(0.03-0.08 m forward in the sim); no pulse toward an obstacle '
+                             'starts that could end inside step_forward_clearance'),
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
                                'stance\'s recovery walk (_step_recover)'),
@@ -310,6 +315,7 @@ class StepConfig:
     pulse_below: float
     pulse_below_yaw: float
     walkon_margin: float
+    pulse_max: float
     pulse_sec: float
     recover_min: float
     recover_floor: float
@@ -1050,10 +1056,22 @@ class StepSkill:
             else:
                 ux, uy = dx / math.hypot(dx, dy), dy / math.hypot(dx, dy)
                 left, tol = err[0] * ux + err[1] * uy, cfg.lin_tol
-                cmd = velocity_command((left * ux, left * uy, 0.0), cfg)
+                # SAFETY: a sideways pulse also walks back what the base drifted forward
+                # (in the sim side-steps near the table drifted toward it into the safety
+                # stop), never forward
+                back = min(0.0, err[0]) if abs(uy) > abs(ux) else 0.0
+                cmd = velocity_command((left * ux + back, left * uy, 0.0), cfg)
             self.get_logger().info(f'step: pulse {pulse}: {left:+.3f} left along the move')
             if left <= tol:
                 return
+            if not turn and ux > 0.0:
+                # SAFETY: as in the approach, no forward pulse that could end inside the
+                # clearance before the obstacle ahead in the map
+                ahead = self._step_map_room(cfg)['+x']
+                if ahead is not None and ahead * ux - cfg.pulse_max < cfg.forward_clearance:
+                    self.get_logger().info(f'step: no pulse: the obstacle is {ahead:.3f} m '
+                                           'ahead')
+                    return
             self._step_leg_check(run, cfg)
             end = self.robot_now() + cfg.pulse_sec
             while self.robot_now() < end:
@@ -1098,6 +1116,13 @@ class StepSkill:
             self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead '
                                    f'(asked {approach:.2f} m) after {pulse} pulses')
             if ahead <= approach + cfg.creep_band:
+                return ahead
+            # SAFETY: a pulse moved the base up to step_pulse_max (walk-on included), so
+            # none starts that could end inside the clearance
+            if ahead - cfg.pulse_max < cfg.forward_clearance:
+                self.get_logger().info(f'step: approach stops {ahead:.3f} m from the obstacle: '
+                                       'one more pulse could end inside the '
+                                       f'{cfg.forward_clearance:.2f} m clearance')
                 return ahead
             if pulse == cfg.creep_max:
                 break
@@ -1505,8 +1530,19 @@ class StepSkill:
             phase = 'step'
             if recovery_goal(dx, dy, dyaw, cfg) and self._step_marginal(run, cfg):
                 return self._step_recover(run, cfg, dx)
-            pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
             lin = math.hypot(dx, dy)
+            if lin > cfg.lin_tol and abs(dyaw) > cfg.ang_tol:
+                # SAFETY: a move that both turns and translates turns in place first. Sent
+                # together near the table, a turn of 0.12-0.24 rad with a 0.12-0.19 m back
+                # or side move walked the base 0.14 m forward into the safety stop (0.05-
+                # 0.07 m from the edge) in the sim
+                target = self._step_target
+                self._step_target = compose(self._step_start, 0.0, 0.0, dyaw)
+                self.get_logger().info(f'step: turning {dyaw:+.3f} rad in place first')
+                self._step_drive(run, cfg, 'step')
+                self._step_settle(run, cfg)
+                self._step_target = target
+            pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
             if (approach is None and not pulsed and cfg.pulse_below > 0.0
                     and lin > abs(dyaw) * YAW_LEVER_M):
                 # SAFETY: the continuous drive stops step_walkon_margin short of the target

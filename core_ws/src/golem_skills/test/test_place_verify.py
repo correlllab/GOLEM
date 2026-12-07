@@ -430,3 +430,17 @@ def test_heights_are_logged_in_the_level_frame_when_it_exists():
     PlaceSkill._log_level_height(_Node(True), 'target top (head camera)', (0.4, 0.2, -0.07))
     PlaceSkill._log_level_height(_Node(False), 'target top (head camera)', (0.4, 0.2, -0.07))
     assert lines == ['place: target top (head camera) at odom z 0.9300 m']
+
+
+@pytest.mark.parametrize('balance, marginal, words', [
+    ((0.30, 'left_ankle_roll_joint', False), False, 'left_ankle_roll_joint 0.300 rad'),
+    ((0.12, 'left_ankle_roll_joint', True), True, '(marginal)'),
+    ((None, None, True), True, 'no fresh leg reading'),
+])
+def test_the_legs_margin_is_logged_and_says_whether_to_look(balance, marginal, words):
+    """_log_balance logs leg_balance's margin and returns whether the stance is marginal."""
+    lines = []
+    node = SimpleNamespace(leg_balance=lambda: balance,
+                           get_logger=lambda: SimpleNamespace(info=lines.append))
+    got, _ = PlaceSkill._log_balance(node, 'after the retreat in')
+    assert got is marginal and words in lines[0] and 'after the retreat in' in lines[0]

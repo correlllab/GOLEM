@@ -671,8 +671,16 @@ class PlaceSkill:
         gh.publish_feedback(run.feedback)
         verdict = {}
 
+        self._log_balance('at the release')
+
         def verify():
             """Look at the placed object from above, between the climb and 'prep'."""
+            # SAFETY: the look is optional; with the legs near their limits (or no
+            # fresh reading) any further reach may tip the robot, so none is made
+            marginal, text = self._log_balance('after the retreat in')
+            if marginal:
+                verdict['result'] = (None, f'not verified: the stance is marginal ({text})')
+                return
             verdict['result'] = self._verify_place(
                 run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w)
 
@@ -728,6 +736,20 @@ class PlaceSkill:
             self.robot.pinch_frames[arm], pose, run, gh, DESCENT_STEP_M,
             LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
             label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame))
+
+    def _log_balance(self, when):
+        """
+        Log the legs' least margin now (SkillsBase.leg_balance); return (marginal, its text).
+
+        `when` names the moment in the log ('at the release', 'after the retreat
+        in'), so a run shows how much the retreat gives back.
+        """
+        margin, joint, marginal = self.leg_balance()
+        text = ('no fresh leg reading' if margin is None else
+                f'{joint} {margin:.3f} rad from its limit')
+        self.get_logger().info(f'place: legs {when}: {text}'
+                               + (' (marginal)' if marginal else ''))
+        return marginal, text
 
     def _log_level_height(self, what, point_p):
         """

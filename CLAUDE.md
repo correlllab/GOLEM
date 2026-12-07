@@ -727,7 +727,10 @@ the balance guard's rule (`balance_guard.lean_warning`) in each settle, before e
 correction and before a gait re-arm: on a trip the step commands zero and ends
 `UNSTEADY` without correcting; it ends `REACHED` only after the legs stood steady
 (least margin at least 0.16 rad, not closing faster than 0.05 rad/s) for 1 s, else
-`UNSTEADY`. Two corrections that each grew the error end it `STALLED`.
+`UNSTEADY`. Two corrections that each grew the error end it `STALLED`. A correction never walks back against
+the goal's direction of travel (ALMI lurched 0.16-0.19 m forward after forward corrections
+from rest): a step that ends past its target beyond tolerance ends `OVERSHOT` (success
+false, `moved_*` filled), after the same steady-legs test.
 Moves over
 0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
 not up). Not run on the real robot.

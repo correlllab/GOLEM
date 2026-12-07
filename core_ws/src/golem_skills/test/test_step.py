@@ -662,3 +662,50 @@ def test_a_base_drifting_further_after_each_correction_stops_stalled():
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.STALLED and 'keeps drifting' in result.message
     assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def _after_first_stop(dx=0.0, dy=0.0):
+    """Return a hook that moves the stub base by (dx, dy) once its first motion has stopped."""
+    state = {'moved': False, 'done': False}
+
+    def hook(n):
+        """Shift the base once, at the first zero command after motion."""
+        if n.cmd != (0.0, 0.0, 0.0):
+            state['moved'] = True
+        elif state['moved'] and not state['done']:
+            state['done'] = True
+            n.pose[0] += dx
+            n.pose[1] += dy
+    return hook
+
+
+def test_a_backward_step_that_overshoots_is_not_walked_forward():
+    """A step back carried 0.12 m too far ends OVERSHOT and never commands forward."""
+    node = StubNode()
+    node.hooks.append(_after_first_stop(dx=-0.12))
+    result, _ = _run(node, dx=-0.10)
+    assert result.outcome == R.OVERSHOT and 'overshot' in result.message
+    assert not result.success
+    assert all(c[0] <= 0.0 for c in node.sent)
+    assert result.moved_dx == pytest.approx(node.pose[0], abs=1e-6)
+
+
+def test_a_forward_step_that_falls_short_is_corrected_forward():
+    """A step forward pushed 0.08 m back after its stop is corrected and ends REACHED."""
+    node = StubNode()
+    node.table_x = 2.0
+    node.hooks.append(_after_first_stop(dx=-0.08))
+    result, _ = _run(node, dx=0.20)
+    assert result.outcome == R.REACHED, result.message
+    assert node.pose[0] == pytest.approx(0.20, abs=CFG.lin_tol)
+
+
+def test_a_lateral_residual_after_an_overshoot_is_still_corrected():
+    """Past the target backward and 0.10 m off to the left, the lateral part is corrected."""
+    node = StubNode()
+    node.hooks.append(_after_first_stop(dx=-0.12, dy=0.10))
+    result, _ = _run(node, dx=-0.10)
+    assert result.outcome == R.OVERSHOT, result.message
+    assert abs(node.pose[1]) <= CFG.lin_tol
+    assert any(c[1] < 0.0 for c in node.sent)
+    assert all(c[0] <= 0.0 for c in node.sent)

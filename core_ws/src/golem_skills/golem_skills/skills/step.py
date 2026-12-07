@@ -145,10 +145,11 @@ STEP_PARAMS = {
     'step_filter_sec': (0.6, 's of robot time of odometry averaged for the stop decision: '
                              'the pelvis sways several cm and rad with each step'),
     'step_stop_lead': (
-        0.0, 's after the middle of the averaging window at which the base, moving on at '
-             'its least-squares velocity, is predicted for the stop decision. 0: the averaged '
-             'pose itself; in the sim any lead stopped the motion early, the velocity being '
-             'mostly the pelvis sway'),
+        0.3, 's after the middle of the averaging window at which the base, moving on at '
+             'its least-squares velocity, is predicted for the stop decision: half of '
+             'step_filter_sec is where the base is now, since a correction does not walk an '
+             'overshoot back. A lead of 0.6 s stopped the motion early in the sim, the '
+             'velocity over the window being partly the pelvis sway'),
     'step_yaw_springback': (
         0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
              'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
@@ -452,6 +453,37 @@ def residual_size(err):
 def error_growing(sizes):
     """Return whether the last three residual sizes each grew: two corrections made it worse."""
     return len(sizes) >= 3 and sizes[-3] < sizes[-2] < sizes[-1]
+
+
+def travel_direction(start, dx, dy, dyaw):
+    """
+    Return the unit (x, y) in odom of a goal's direction of travel, or None for a turn.
+
+    `start`: the base's (x, y, yaw) in odom at acceptance; None when the goal is mainly a
+    turn (its yaw on YAW_LEVER_M at least its translation) or no translation at all.
+    """
+    lin = math.hypot(dx, dy)
+    if lin <= 0.0 or lin <= abs(dyaw) * YAW_LEVER_M:
+        return None
+    c, s = math.cos(start[2]), math.sin(start[2])
+    return ((c * dx - s * dy) / lin, (s * dx + c * dy) / lin)
+
+
+def overshoot_retarget(target, live, direction):
+    """
+    Return (target, m past it) with the part of the overshoot along `direction` accepted.
+
+    `target`, `live`: (x, y, yaw) in odom; `direction`: travel_direction's unit or None.
+    When the base stands past the target along the direction of travel, the target moves
+    along it to the base, so a correction keeps only the lateral and yaw parts; otherwise
+    it is unchanged and the overshoot is 0.
+    """
+    if direction is None:
+        return target, 0.0
+    along = (target[0] - live[0]) * direction[0] + (target[1] - live[1]) * direction[1]
+    if along >= 0.0:
+        return target, 0.0
+    return (target[0] - along * direction[0], target[1] - along * direction[1], target[2]), -along
 
 
 def settle_action(residual_ok, corrections_used, max_corrections):
@@ -1224,9 +1256,24 @@ class StepSkill:
             residual = self._step_err(cfg)
             # the residual's size after each settle (residual_size)
             sizes = []
+            travel = travel_direction(self._step_start, dx, dy, dyaw)
+            # m the base stood past the target along the travel when it was accepted
+            overshoot = 0.0
             while not within_tolerance(residual, cfg):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
+                # SAFETY: a correction never walks back against the goal's direction of
+                # travel: after a forward correction from rest ALMI lurched 0.16-0.19 m
+                # forward on zero commands, toward the table, in the sim. The overshoot
+                # along the travel is accepted and reported (OVERSHOT); lateral and yaw
+                # residuals, and an undershoot, are still corrected.
+                self._step_target, past = overshoot_retarget(
+                    self._step_target, self._step_last_pose, travel)
+                if past > 0.0:
+                    overshoot = max(overshoot, past)
+                    residual = self._step_err(cfg)
+                    self.get_logger().info(f'step: {past:.3f} m past the target along the '
+                                           f'goal; not walking back: residual {_fmt(residual)}')
                 sizes.append(residual_size(residual))
                 if error_growing(sizes):
                     raise _StepEnd(R.STALLED, 'the base keeps drifting: the residual grew over '
@@ -1255,6 +1302,10 @@ class StepSkill:
                                + ('no leg reading' if worst is None else
                                   f'{worst[0]} {worst[1]:.3f} rad from its limit')
                                + (f', closing at {rate:.3f} rad/s' if rate else '') + ')')
+            if overshoot > cfg.lin_tol:
+                return self._step_finish(run, R.OVERSHOT, f'overshot: {overshoot:.3f} m past '
+                                         'the target along the goal, not walked back; '
+                                         + done.replace('reached: ', ''))
             return self._step_finish(run, R.REACHED, done)
         except _StepEnd as end:
             return self._step_finish(run, end.outcome, end.message)

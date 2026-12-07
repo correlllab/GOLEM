@@ -375,6 +375,23 @@ def reach_hint(top, arm, what='target top'):
     return f'{where}: which way it is out of reach is not known'
 
 
+def step_hint(top, arm):
+    """
+    Return the base step that may bring `top` into `arm`'s reach, as the harness parses it.
+
+    `top`: (x, y, z), pelvis frame, m. 'step dx=+0.03 dy=+0.00' (m, robot frame: x
+    forward, y left) for a target past the REACH_* bounds (reach_hint's), toward it
+    until it is inside them; '' when no direction can be told.
+    """
+    x, y = float(top[0]), float(top[1])
+    side = 1.0 if arm == 'left' else -1.0
+    dx = x - REACH_FAR_X if x > REACH_FAR_X else (x - REACH_NEAR_X if x < REACH_NEAR_X else 0.0)
+    dy = y + side * REACH_ACROSS_M if side * y < -REACH_ACROSS_M else 0.0
+    if dx == 0.0 and dy == 0.0:
+        return ''
+    return f'step dx={dx:+.2f} dy={dy:+.2f}'
+
+
 def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEPTH_M):
     """
     Return the pinch-frame Pose, `cur`'s orientation kept, whose camera sees `top` at `aim`.
@@ -944,10 +961,11 @@ class PlaceSkill:
             return None, None, f'arm halted during the place: {halt}'
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return None, None, 'canceled or timed out during the place'
+        step = step_hint(top_p, arm)
         return None, None, (
-            f'no release pose above {place!r} is reachable for the {arm} hand '
-            f'({skipped} the IK does not reach, {tried} the arm stopped short of); '
-            + reach_hint(top_p, arm))
+            f'no release pose above {place!r} is reachable for the {arm} hand, which still '
+            f'holds the object ({skipped} the IK does not reach, {tried} the arm stopped '
+            f'short of); ' + reach_hint(top_p, arm) + (f'; {step}' if step else ''))
 
     def _carry(self, frame, pre_p, run, gh, pre_w=None):
         """

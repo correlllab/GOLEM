@@ -448,3 +448,16 @@ def test_the_carry_rises_to_the_pre_release_height_then_crosses():
     node = _RetreatNode(lines=[False])
     assert not PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre)
     assert len(node.moves) == 1
+
+
+@pytest.mark.parametrize('top, arm, step', [
+    ((0.60, -0.2, 0.0), 'right', 'step dx=+0.05 dy=+0.00'),
+    ((0.15, -0.2, 0.0), 'right', 'step dx=-0.05 dy=+0.00'),
+    ((0.40, 0.25, 0.0), 'right', 'step dx=+0.00 dy=+0.15'),
+    ((0.40, -0.25, 0.0), 'left', 'step dx=+0.00 dy=-0.15'),
+    ((0.40, -0.20, 0.0), 'right', ''),
+])
+def test_the_step_hint_is_the_phrase_the_harness_parses(top, arm, step):
+    """step_hint: signed metres in the robot frame toward the reach bounds, '' inside them."""
+    from golem_skills.skills.place import step_hint
+    assert step_hint(top, arm) == step

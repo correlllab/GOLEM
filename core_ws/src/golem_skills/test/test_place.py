@@ -4,6 +4,7 @@ Test the place skill's decisions: which release poses it tries, and which hand r
 No ROS graph is needed; importing the skill needs the workspace's messages.
 """
 
+import re
 from types import SimpleNamespace
 
 from geometry_msgs.msg import Point, Pose, Quaternion
@@ -522,18 +523,26 @@ class _UnreachableNode:
         return SimpleNamespace(info=lambda text: None, warn=lambda text: None)
 
 
-def test_an_unreachable_place_keeps_the_object_and_gives_the_step():
-    """No pose reachable: the message says the hand still holds it and the step to take."""
-    node = _UnreachableNode([0.05, 0.023, 0.04])
+def test_an_unreachable_place_keeps_the_object_and_gives_the_step_that_helps():
+    """No pose reachable here: the hand keeps the object and the message names the step found."""
+    from golem_skills.reach_model import ReachResult
+    node = _UnreachableNode([])
+
+    def near_only(frame, waypoints, obstacles, margin_at):
+        """Pass a release less than 0.42 m ahead, else refuse it 30 mm short."""
+        if waypoints[-1][0].position.x < 0.42:
+            return ReachResult(margin=0.2, joint='right_elbow_joint')
+        return ReachResult(why='the IK stops 30 mm short of the release pose',
+                           residual=(0.03, 0.0))
+    node.reach_assess = near_only
     run = SimpleNamespace(remaining=lambda: 600.0)
     gh = SimpleNamespace(is_cancel_requested=False)
-    top = np.array([0.45, -0.20, -0.07])
     frame, label, err = PlaceSkill._carry_to_release(
-        node, run, gh, 'right', 'blue block', top, None, 0.10, None)
+        node, run, gh, 'right', 'blue block', np.array([0.45, -0.20, -0.07]), None, 0.10, None)
     assert frame is None and 'still holds the object' in err
-    # the closest shortfall, 23 mm, rounded up plus 1 cm, toward the target from the pelvis
-    d = top[:2] / np.linalg.norm(top[:2]) * 0.04
-    assert f'step about 4 cm toward it (step dx={d[0]:+.2f} dy={d[1]:+.2f})' in err
+    # the shortest step that brings a release under 0.42 m: forward, or right then forward
+    assert re.search(r'; step dx=\+0\.\d\d dy=[+-]0\.\d\d$', err)
+    assert 'dx=+0.00' not in err and 'dx=-' not in err
 
 
 def test_the_carry_can_turn_the_hand_before_or_after_crossing():

@@ -176,8 +176,9 @@ class _Node:
         return self.log
 
     def get_parameter(self, name):
-        """Return the contact offset parameter."""
-        return SimpleNamespace(value=CONTACT_OFFSET)
+        """Return the contact offset, or the preferred pitch (self.prefer, 0 = none)."""
+        return SimpleNamespace(value=getattr(self, 'prefer', 0.0)
+                               if name == 'grasp_prefer_pitch_deg' else CONTACT_OFFSET)
 
     def _frame_pose_in_pelvis(self, frame):
         """Return the hand at a staging-like pose."""
@@ -561,3 +562,39 @@ def test_a_staging_posture_not_reached_leaves_the_grasp_going_on_from_where_the_
     assert 'halted' in _StageNode(False, 'heartbeat lost')._stage_or_stay('staging right', {}, gh)
     gh.is_cancel_requested = True
     assert 'canceled' in _StageNode(False)._stage_or_stay('staging right', {}, gh)
+
+
+def test_without_a_preference_the_most_margin_goes_first():
+    """60 deg at 0.14 rad and 70 deg at 0.21: the margin ranking puts 70 first."""
+    node = _Node({(60, 0): ok(0.14), (70, 0): ok(0.21)})
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    assert cands.labels[0] == 'top_down-70deg-yaw+0'
+
+
+def test_a_preferred_pitch_with_enough_margin_goes_first():
+    """Preferring 60: 60 deg at 0.14 rad goes before 70 deg at 0.21; the log says why."""
+    node = _Node({(60, 0): ok(0.14), (70, 0): ok(0.21)})
+    node.prefer = 60.0
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    assert cands.labels[0] == 'top_down-60deg-yaw+0'
+    assert any('preferred pitch 60: margin 0.14; best other 70 at 0.21' in line
+               for line in node.log.lines)
+
+
+def test_a_preferred_pitch_without_enough_margin_does_not_go_first():
+    """Preferring 60 with only 0.04 rad there: 70 deg at 0.21 goes first; 60 still passes."""
+    node = _Node({(60, 0): ok(0.04), (70, 0): ok(0.21)})
+    node.prefer = 60.0
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    assert cands.labels[0] == 'top_down-70deg-yaw+0'
+    assert 'top_down-60deg-yaw+0' in cands.labels
+
+
+def test_the_result_states_the_executed_candidate_s_pitch():
+    """The note comes from the executed candidate, not from the ranking's first."""
+    node = _Node({(60, 0): ok(0.14), (70, 0): ok(0.21)})
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
+    method = SimpleNamespace(rank_by_margin=True)
+    k = cands.labels.index('top_down-60deg-yaw+0')
+    text = GraspSkill._executed_text(node, method, cands, k)
+    assert 'executed approach pitched 60 deg, yaw +0 deg, 0.14 rad' in text

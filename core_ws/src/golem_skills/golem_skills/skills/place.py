@@ -155,8 +155,12 @@ DESCENT_STEP_SEC = 6.0
 REACH_NEAR_X = 0.20
 REACH_FAR_X = 0.55
 REACH_ACROSS_M = 0.10
-# m: the least the hand climbs straight up after the release, its orientation kept
-RETREAT_HEIGHT_M = 0.04
+# m: the least the hand climbs straight up after the release, its orientation kept,
+# whatever retreat_climb computes: the computed climbs were 4.6-6.0 cm in the Blocks
+# sim (pk), a few cm between the open pads and the block's top for the turn of up to
+# about 60 deg after it, and the one tower the retreat knocked over came after a 4 cm
+# climb (b3/side_tower-3). Unmeasured on the real H1-2.
+RETREAT_MIN_CLIMB_M = 0.08
 # m the open Magpie pads' far edges reach past the pinch point along the approach:
 # 126 mm ahead of the hand camera fully open (grasp_servo), the camera 44 mm ahead
 # of the GraspGenX base (grasp.MAGPIE_CAMERA_AHEAD_M), the pinch point 147 mm.
@@ -457,12 +461,12 @@ def retreat_climb(height, hang, approach_z):
     approach axis (negative pointing down). The open pads' far edges lie
     OPEN_TIP_BEYOND_PINCH_M along the approach past the pinch point; the climb
     brings them RETREAT_TIP_CLEARANCE_M above the object's top, at least
-    RETREAT_HEIGHT_M, and RETREAT_UNKNOWN_CLIMB_M when `height` or `hang` is None.
+    RETREAT_MIN_CLIMB_M, and RETREAT_UNKNOWN_CLIMB_M when `height` or `hang` is None.
     """
     if height is None or hang is None:
         return RETREAT_UNKNOWN_CLIMB_M
     tip_drop = OPEN_TIP_BEYOND_PINCH_M * max(0.0, -float(approach_z))
-    return max(RETREAT_HEIGHT_M, height - hang + tip_drop + RETREAT_TIP_CLEARANCE_M)
+    return max(RETREAT_MIN_CLIMB_M, height - hang + tip_drop + RETREAT_TIP_CLEARANCE_M)
 
 
 def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
@@ -1040,7 +1044,7 @@ class PlaceSkill:
         did not open (the climb then lifts what it holds). With a Magpie the
         climb waits until its state reads at least OPEN_GRIP_MIN_MM after
         `opened_at`, and is not made when it does not. Skipped while the arms
-        are halted. The climb (RETREAT_HEIGHT_M, orientation kept) comes first, then
+        are halted. The climb (RETREAT_MIN_CLIMB_M, orientation kept) comes first, then
         the legs' margin is read (SkillsBase.leg_balance). `after_climb(marginal)`:
         called after the climb, before 'prep' (the verification look), with the
         stance's text when it is marginal (the look is then not made) or None.

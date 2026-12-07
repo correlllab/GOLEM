@@ -86,6 +86,7 @@ from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import stamp_tuple
 from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz,
                                 quat_geodesic, quat_to_rot)
+from ..balance_guard import SHOULDER_Y_M
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
@@ -132,6 +133,28 @@ EDGE_MARGIN_PX = 2
 # the way (Blocks sim, pc/l: every set-down pose refused 25-86 mm short of a transit
 # step), where turning before or after crossing may not
 CARRY_ORDERS = ('turn while moving', 'turn at the end', 'turn first')
+# the carry's routes, each assessed on the reach model (carry_path): the straight
+# transit at carry_height in each order; the same at the lowest height the scene
+# under it allows ('low, <order>'); and 'retract' / 'retract high': the hand drawn
+# in toward its shoulder to RETRACT_X_M ahead of the pelvis, across there (the
+# turn made on the way), then out to the pre-release pose. A straight transit from
+# a far-left grasp to the far-middle column passes where the left arm has least
+# reach: every set-down pose fell 26-39 mm short of a transit step while the
+# pre-release and release poses were reached (Blocks sim, comb2/back_row2).
+CARRY_ROUTES = (CARRY_ORDERS + tuple(f'low, {o}' for o in CARRY_ORDERS)
+                + ('retract', 'retract high'))
+# m ahead of the pelvis: where the retract routes cross; the H1-2's arms keep margin
+# on every joint there (its 'prep' is 0.25 m out). Unmeasured.
+RETRACT_X_M = 0.33
+# m: 'retract high' crosses this much above carry_height
+RETRACT_HIGH_M = 0.08
+# m: a route keeps the held object's bottom this far above every scene point within
+# ROUTE_FOOTPRINT_M (horizontally) of its path; the scene within ROUTE_START_SKIP_M
+# of the hand's start (the held object itself, seen before the arms cleared the
+# view) is left out. Unmeasured.
+ROUTE_CLEARANCE_M = 0.03
+ROUTE_FOOTPRINT_M = 0.07
+ROUTE_START_SKIP_M = 0.10
 # rad: a release candidate whose carry the IK reaches only with an arm joint nearer
 # its limit than this is refused like one it does not reach. At 0.00 rad (the right
 # wrist pitch or elbow) the carry over the far-middle column at the third level
@@ -375,31 +398,130 @@ def carry_via(start, pre, order):
     return None
 
 
-def carry_waypoints(cur, pre, release, order='turn while moving'):
+def _at(pose, xyz, quat=None):
+    """Return a copy of `pose` at position `xyz`, with orientation `quat` if given."""
+    out = copy.deepcopy(pose)
+    out.position.x, out.position.y, out.position.z = (float(v) for v in xyz)
+    if quat is not None:
+        out.orientation = copy.deepcopy(quat)
+    return out
+
+
+def route_clear(points, scene, hang, start):
     """
-    Return the carry and descent as GraspReach.reach_check waypoints, in execution order.
+    Return whether a path through `points` (pelvis xyz, m) keeps the held object off `scene`.
+
+    `hang`: m from the pinch point down to the held object's bottom; `start`: the
+    hand's xyz at the carry's start, near which the scene is left out. Every 2 cm
+    of the path keeps the bottom ROUTE_CLEARANCE_M above the scene within
+    ROUTE_FOOTPRINT_M. With no scene, every path is clear.
+    """
+    if scene is None or len(scene) == 0:
+        return True
+    pts = np.asarray(scene, dtype=float)[:, :3]
+    pts = pts[np.hypot(pts[:, 0] - start[0], pts[:, 1] - start[1]) > ROUTE_START_SKIP_M]
+    for a, b in zip(points[:-1], points[1:]):
+        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        n = max(1, int(math.ceil(np.linalg.norm(b - a) / 0.02)))
+        for t in np.linspace(0.0, 1.0, n + 1):
+            p = a + t * (b - a)
+            near = pts[np.hypot(pts[:, 0] - p[0], pts[:, 1] - p[1]) <= ROUTE_FOOTPRINT_M]
+            if len(near) and p[2] - hang < float(near[:, 2].max()) + ROUTE_CLEARANCE_M:
+                return False
+    return True
+
+
+def lowest_clear_z(cur, pre, scene, hang):
+    """Return the pinch height (m) clearing `scene` on the way from `cur` to `pre`, or None."""
+    if scene is None or len(scene) == 0:
+        return None
+    pts = np.asarray(scene, dtype=float)[:, :3]
+    a, b = pose_xyz(cur)[:2], pose_xyz(pre)[:2]
+    pts = pts[np.hypot(pts[:, 0] - a[0], pts[:, 1] - a[1]) > ROUTE_START_SKIP_M]
+    d = b - a
+    t = np.clip(((pts[:, :2] - a) @ d) / max(float(d @ d), 1e-9), 0.0, 1.0)
+    dist = np.linalg.norm(pts[:, :2] - (a + t[:, None] * d), axis=1)
+    near = pts[dist <= ROUTE_FOOTPRINT_M]
+    floor = float(near[:, 2].max()) if len(near) else -np.inf
+    return max(pre.position.z, floor + ROUTE_CLEARANCE_M + hang)
+
+
+def carry_path(cur, pre, route, arm='right', scene=None, hang=0.0):
+    """
+    Return the carry's [(pose, label)] after `cur`, ending at `pre`, or None for `route`.
+
+    `cur`, `pre`: the hand now and the pre-release pose, pelvis frame; `route`: one
+    of CARRY_ROUTES; `scene`: pelvis-frame points (N x 3) the held object must
+    clear (route_clear), or None; `hang`: m from the pinch point to the held
+    object's bottom. Labels: 'take-off' for the vertical move at the start, the
+    others name the route. None when the route does not apply (a 'low' one no
+    lower than the straight one, a retract when the hand and the pre-release pose
+    are already in) or its path does not clear the scene.
+    """
+    z = carry_height(cur, pre)
+    order, out = route, []
+    if route.startswith('low, '):
+        order = route[len('low, '):]
+        low = lowest_clear_z(cur, pre, scene, hang)
+        if low is None or low >= z - 0.01:
+            return None
+        z = low
+    elif route.startswith('retract'):
+        z += RETRACT_HIGH_M if route == 'retract high' else 0.0
+        if cur.position.x <= RETRACT_X_M + 0.01 and pre.position.x <= RETRACT_X_M + 0.01:
+            return None
+    start = cur
+    if abs(z - cur.position.z) > 1e-3:
+        start = _at(cur, (cur.position.x, cur.position.y, z))
+        out.append((start, 'take-off' if z > cur.position.z else 'down to the carry height'))
+    if route.startswith('retract'):
+        sy = (1.0 if arm == 'left' else -1.0) * SHOULDER_Y_M
+
+        def drawn(p):
+            """Return (x, y) on the line from the shoulder to `p` at RETRACT_X_M ahead."""
+            k = min(1.0, RETRACT_X_M / max(p.position.x, 1e-6))
+            return RETRACT_X_M if k < 1.0 else p.position.x, sy + (p.position.y - sy) * k
+
+        x1, y1 = drawn(start)
+        x2, y2 = drawn(pre)
+        out.append((_at(start, (x1, y1, z)), f'{route}: in toward the shoulder'))
+        out.append((_at(start, (x2, y2, z), pre.orientation), f'{route}: across'))
+    else:
+        via = carry_via(start, pre, order)
+        if via is not None:
+            out.append((via, f'transit, {order}'))
+    out.append((pre, 'transit to the pre-release pose'))
+    if not route_clear([pose_xyz(cur)] + [pose_xyz(p) for p, _ in out], scene, hang,
+                       pose_xyz(cur)):
+        return None
+    return out
+
+
+def carry_waypoints(cur, pre, release, order='turn while moving', arm='right', scene=None,
+                    hang=0.0):
+    """
+    Return the carry and descent as GraspReach.reach_check waypoints, or None.
 
     `cur`, `pre`, `release`: the hand's pose now, the pre-release and the
-    release pose, pelvis frame. The take-off and transit are laid out as
-    PlaceSkill._carry lays them out (by way of carry_via's pose for `order`), the
-    descent in DESCENT_STEP_M steps; the take-off's top and every transit step
-    must be reached within the approach tolerances, the release pose within
-    RELEASE_LIN_TOL.
+    release pose, pelvis frame; `order`: the route (CARRY_ROUTES), laid out as
+    carry_path lays it out (None when it does not apply), each leg in
+    LINEAR_APPROACH_SEG_M steps, the descent in DESCENT_STEP_M steps; the
+    take-off's top and every transit step must be reached within the approach
+    tolerances, the release pose within RELEASE_LIN_TOL.
     """
+    path = carry_path(cur, pre, order, arm, scene, hang)
+    if path is None:
+        return None
     approach_tol = (APPROACH_LIN_TOL, APPROACH_ANG_TOL)
-    out = []
-    lift_z = carry_height(cur, pre)
-    start = cur
-    if lift_z - cur.position.z > 1e-3:
-        start = raised(cur, lift_z - cur.position.z)
-        up = line_waypoints(cur, start, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
-        for k, wp in enumerate(up, 1):
-            out.append((wp, 'take-off', approach_tol if k == len(up) else None, False))
-    via = carry_via(start, pre, order)
-    transit = ([] if via is None else
-               line_waypoints(start, via, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD))
-    transit += line_waypoints(via or start, pre, LINEAR_APPROACH_SEG_M,
-                              LINEAR_APPROACH_SEG_RAD)
+    out, transit, prev = [], [], cur
+    for pose, label in path:
+        steps = line_waypoints(prev, pose, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD)
+        if label in ('take-off', 'down to the carry height'):
+            for k, wp in enumerate(steps, 1):
+                out.append((wp, 'take-off', approach_tol if k == len(steps) else None, False))
+        else:
+            transit += steps
+        prev = pose
     for k, wp in enumerate(transit, 1):
         last = k == len(transit)
         # each transit step must be reached: a wrist pinned at its limit on the
@@ -412,6 +534,34 @@ def carry_waypoints(cur, pre, release, order='turn while moving'):
         out.append((wp, 'release pose' if last else f'descent {k}/{len(descent)}',
                     (RELEASE_LIN_TOL, SERVO_ANG_TOL) if last else None, False))
     return out
+
+
+def carry_hang(release, top):
+    """Return m from the pinch point at the `release` pose down to the held object's bottom."""
+    return max(0.0, release.position.z - float(top[2]) - SET_DOWN_GAP_M)
+
+
+def route_better(r, length, best, best_length):
+    """
+    Return whether ReachResult `r` (path `length` m) is a better carry than `best`.
+
+    A passing route beats a failing one; between passing ones the larger least
+    joint margin wins, ties (within 0.005 rad) to the shorter path; between
+    failing ones the smaller IK shortfall.
+    """
+    if (r.why is None) != (best.why is None):
+        return r.why is None
+    if r.why is None:
+        m, bm = r.margin or 0.0, best.margin or 0.0
+        return m > bm + 0.005 or (abs(m - bm) <= 0.005 and length < best_length)
+    return r.residual is not None and (best.residual is None or
+                                       r.residual[0] < best.residual[0])
+
+
+def path_length(cur, waypoints):
+    """Return the length (m) of the hand's path from `cur` through `waypoints`."""
+    pts = [pose_xyz(cur)] + [pose_xyz(wp[0]) for wp in waypoints]
+    return float(sum(np.linalg.norm(b - a) for a, b in zip(pts[:-1], pts[1:])))
 
 
 def carry_margin_at(waypoints):
@@ -672,7 +822,8 @@ class PlaceSkill:
             return run.result
         mine = outcome if outcome is not None and outcome.arm == arm else None
         frame, label, err = self._carry_to_release(
-            run, gh, arm, place, top_p, top_w, height, mine)
+            run, gh, arm, place, top_p, top_w, height, mine,
+            scene=found.scene if found.obj_cloud is not None else None)
         if err:
             return run.abort(err)
 
@@ -1036,7 +1187,8 @@ class PlaceSkill:
             return "the move to 'prep' failed"
         return None
 
-    def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome):
+    def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome,
+                          scene=None):
         """
         Move `arm`'s hand to the first release pose it reaches; return (frame, label, None).
 
@@ -1045,7 +1197,8 @@ class PlaceSkill:
         point in the pelvis frame at detection; `top_w`: the same in
         self.world_frame, or None without a world anchor; `height`: the goal's
         (0: set down); `outcome`: the GraspOutcome of this hand's last grasp,
-        or None.
+        or None; `scene`: the head camera's pelvis-frame scene points at detection,
+        which the carry's routes must clear (carry_path), or None.
         """
         frames = {PINCH: self.robot.pinch_frames[arm], GRASP: self.robot.grasp_frames[arm]}
         hand = self._frame_pose_in_pelvis(frames[PINCH])
@@ -1097,42 +1250,47 @@ class PlaceSkill:
             return kind, pose_p, label, pose_w, pre_p, pre_w
 
         def assess(i):
-            """Return (ReachResult or None, carry order) of candidate i's best carry."""
+            """Return (ReachResult or None, carry route) of candidate i's best carry."""
             got = poses(i)
             if isinstance(got, str):
-                return SimpleNamespace(why=got, residual=None, margin=None), CARRY_ORDERS[0]
+                return SimpleNamespace(why=got, residual=None, margin=None), CARRY_ROUTES[0]
             kind, pose_p, label, _, pre_p, _ = got
             cur = self._frame_pose_in_pelvis(frames[kind])
-            best = None
-            for order in CARRY_ORDERS if cur is not None else CARRY_ORDERS[:1]:
+            best, notes = None, []
+            for route in CARRY_ROUTES if cur is not None else CARRY_ROUTES[:1]:
                 # as the pelvis sees them once the reach has leaned it (the grasp's
                 # allowance, RobotProfile.reach_lean): the carry chases the
                 # world-anchored poses while the robot leans back and turns toward the arm
-                wps = (carry_waypoints(cur, pre_p, pose_p, order) if cur is not None else
+                wps = (carry_waypoints(cur, pre_p, pose_p, route, arm, scene,
+                                       carry_hang(pose_p, top_p)) if cur is not None else
                        [(pre_p, 'pre-release pose', (APPROACH_LIN_TOL, APPROACH_ANG_TOL),
                          False),
                         (pose_p, 'release pose', (RELEASE_LIN_TOL, SERVO_ANG_TOL), False)])
+                if wps is None:
+                    notes.append(f'{route}: n/a or blocked by the scene')
+                    continue
                 r = self.reach_assess(frames[kind], leaned(
                     wps, lean_transform(self.robot.reach_lean, arm), start='pre-release pose'),
                     None, carry_margin_at(wps))
                 if r is None:
-                    return None, order
-                if r.why is None and (best is None or best[0].why is not None
-                                      or (r.margin or 0.0) > (best[0].margin or 0.0)):
-                    best = (r, order)
-                elif best is None or (best[0].why is not None and r.residual is not None and (
-                        best[0].residual is None or r.residual[0] < best[0].residual[0])):
-                    best = (r, order)
+                    return None, route
+                length = path_length(cur, wps) if cur is not None else 0.0
+                notes.append(f'{route}: ' + (r.why if r.why is not None else
+                                             f'{r.margin or 0.0:.3f} rad ({r.joint})'))
+                if best is None or route_better(r, length, best[0], best[2]):
+                    best = (r, route, length)
                 if r.why is None and (r.margin or 0.0) >= MARGIN_ENOUGH_RAD:
+                    # margin enough: the routes after it are not checked (each check
+                    # costs about 0.2 s)
                     break
-            if best[0].why is not None:
-                self.get_logger().info(f'place: skipping {label}: {best[0].why}')
+            r, route = best[0], best[1]
+            if r.why is not None:
+                self.get_logger().info(f'place: skipping {label}: {r.why} ({"; ".join(notes)})')
             else:
                 self.get_logger().info(
-                    f'place: {label} reachable turning the hand '
-                    f'{best[1].replace("turn ", "")}, {best[0].margin or 0.0:.2f} rad from the '
-                    f'{best[0].joint} limit')
-            return best
+                    f'place: {label} reachable by the {route} route, {r.margin or 0.0:.3f} rad '
+                    f'from the {r.joint} limit ({"; ".join(notes)})')
+            return r, route
 
         # the candidates on the reach model, most joint margin at the release and
         # along the carry first (a wrist at its limit stops the straight carry short)
@@ -1174,17 +1332,18 @@ class PlaceSkill:
             if isinstance(got, str):
                 return None, None, got
             kind, pose_p, label, pose_w, pre_p, pre_w = got
-            frame, order = frames[kind], orders.get(i, CARRY_ORDERS[0])
+            frame, order = frames[kind], orders.get(i, CARRY_ROUTES[0])
             self.publish_tf(approach_target_tf(
                 self.world_frame if pose_w is not None else 'pelvis',
                 pose_w if pose_w is not None else pose_p,
                 self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
             self.get_logger().info(
-                f'place: the IK reaches the release pose ({label}, the carry turning the '
-                f'hand {order.replace("turn ", "")}); moving {frame} there')
+                f'place: the IK reaches the release pose ({label}, by the {order} route); '
+                f'moving {frame} there')
             tried += 1
             reached = self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w),
-                                          label, order)
+                                          label, order, scene=scene,
+                                          hang=carry_hang(pose_p, top_p))
             if reached:
                 return frame, label, None
             if reached is None:
@@ -1212,41 +1371,38 @@ class PlaceSkill:
             f'holds the object ({skipped} the IK does not reach or reaches only at a joint '
             f'limit, {tried} the arm stopped short of); ' + reach_hint(top_p, arm) + step)
 
-    def _carry(self, frame, pre_p, run, gh, pre_w=None, order=CARRY_ORDERS[0]):
+    def _carry(self, frame, pre_p, run, gh, pre_w=None, order=CARRY_ROUTES[0], arm='right',
+               scene=None, hang=0.0):
         """
-        Carry `frame` up to carry_height, then straight to the pre-release pose; return reached.
+        Carry `frame` along carry_path's route to the pre-release pose; return reached.
 
         `pre_p`: the pose in the live pelvis frame; `pre_w`: the same in
-        self.world_frame, or None; `order`: how the transit turns the hand
-        (carry_via). Every leg is short unplanned goals (_straight_line_move),
-        world-anchored with `pre_w`.
+        self.world_frame, or None; `order`: the route (CARRY_ROUTES); `arm`,
+        `scene`, `hang`: as carry_path takes them. Every leg is short unplanned
+        goals (_straight_line_move), world-anchored with `pre_w`.
         """
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
             return False
-        lift_z = carry_height(cur, pre_p)
-        if lift_z - cur.position.z > 1e-3:
-            up_p, up_w = self._above(cur, lift_z - cur.position.z, pre_w is not None)
-            if not self._straight_line_move(
-                    frame, up_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
-                    LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-                    'take-off (pelvis +Z)', target_w=up_w):
-                return False
-            cur = up_p
-        via = carry_via(cur, pre_p, order)
-        if via is not None and not self._straight_line_move(
-                frame, via, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
-                LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-                f'transit, {order}',
-                target_w=(self._transform_pose(via, 'pelvis', self.world_frame)
-                          if pre_w is not None else None)):
+        path = carry_path(cur, pre_p, order, arm, scene, hang)
+        if path is None:
             return False
-        return self._straight_line_move(
-            frame, pre_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
-            LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-            'transit to the pre-release pose', target_w=pre_w)
+        for k, (pose, label) in enumerate(path):
+            last = k == len(path) - 1
+            target_w = (pre_w if last else
+                        self._transform_pose(pose, 'pelvis', self.world_frame)
+                        if pre_w is not None else None)
+            if label == 'take-off':
+                label = 'take-off (pelvis +Z)'
+            if not self._straight_line_move(
+                    frame, pose, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+                    LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL, label,
+                    target_w=target_w):
+                return False
+        return True
 
-    def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0]):
+    def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ROUTES[0],
+                       scene=None, hang=0.0):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1266,8 +1422,9 @@ class PlaceSkill:
         """
         pre_p, pre_w = pre
         pose_p, pose_w = release
-        if not self._carry(frame, pre_p, run, gh, pre_w, order):
-            self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
+        arm = 'left' if frame.startswith('left') else 'right'
+        if not self._carry(frame, pre_p, run, gh, pre_w, order, arm, scene, hang):
+            self.get_logger().warn(f'place: the carry ({label}, {order}) stopped short')
             return None
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,

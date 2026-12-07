@@ -134,7 +134,7 @@ class _ArmNode:
         self.steps.append(args[0] if args else None)
         return self.lines.pop(0) if self.lines else True
 
-    def _carry(self, frame, pre, run, gh, pre_w=None, order=None):
+    def _carry(self, frame, pre, run, gh, pre_w=None, order=None, *args):
         """Record the straight carry (take-off and transit) to `pre`; return the next answer."""
         self.moves.append(('carry', pre.position.z))
         return self.carry.pop(0) if self.carry else True

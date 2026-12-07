@@ -19,7 +19,7 @@ from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
 from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
 from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
-                                       RETREAT_HEIGHT_M, RETREAT_MARGINAL_STEP_M,
+                                       RETREAT_MIN_CLIMB_M, RETREAT_MARGINAL_STEP_M,
                                        RETREAT_UNKNOWN_CLIMB_M,
                                        SET_DOWN_FALLBACK_M,
                                        SET_DOWN_GAP_M, SET_DOWN_YAWS_DEG, carry_waypoints,
@@ -595,24 +595,73 @@ def test_the_carry_moves_by_way_of_the_via_pose():
 class _AtLimitNode(_UnreachableNode):
     """Stand in for the reach model reaching every candidate only at a joint limit."""
 
+    def publish_tf(self, transform):
+        """Drop the marker."""
+
+    def get_clock(self):
+        """Return a clock whose now() has a message."""
+        from builtin_interfaces.msg import Time
+        return SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+
     def reach_assess(self, frame, waypoints, obstacles, margin_at):
         """Pass each check with the right wrist pitch at its limit."""
         from golem_skills.reach_model import ReachResult
         return ReachResult(margin=0.0, joint='right_wrist_pitch_joint')
 
 
-def test_a_release_reached_only_at_a_joint_limit_is_refused_before_the_carry():
-    """Every candidate at 0 rad of margin: no carry, the object stays held, no step offered."""
+def test_releases_reached_only_at_a_joint_limit_are_tried_last_and_backed_out_of():
+    """Every candidate at 0 rad: each is carried; a carry pinned short backs out, then the next."""
     node = _AtLimitNode([])
+    node._limit_where = lambda *a: 'on the way there'
+    node.balance_halt_reason = lambda: None
+    tried = []
+
+    def pinned(run, gh, frame, pre, release, label, order):
+        """Stop every carry short, as a wrist pinned at its limit does."""
+        tried.append(label)
+        return None
+    node._reach_release = pinned
+    node._retrace = lambda frame, run, gh: tried.append('back') or True
     run = SimpleNamespace(remaining=lambda: 600.0)
     gh = SimpleNamespace(is_cancel_requested=False)
-    top = np.array([0.50, 0.02, -0.02])
-    node._reach_release = lambda *a: pytest.fail('the carry must not start')
     frame, label, err = PlaceSkill._carry_to_release(
-        node, run, gh, 'right', 'yellow block', top, None, 0.10, None)
+        node, run, gh, 'right', 'yellow block', np.array([0.50, 0.02, -0.02]), None, 0.10, None)
     assert frame is None and 'still holds the object' in err
-    assert 'at a joint limit' in err and 'no step toward it is known' in err
-    assert 'step about' not in err
+    assert len(tried) >= 4 and tried[1] == 'back'
+    assert 'no step toward it is known' in err
+
+
+def test_a_release_at_a_joint_limit_says_so_in_the_result():
+    """Reached only at a limit and released: the label names the kind of candidate."""
+    node = _AtLimitNode([])
+    node._limit_where = lambda *a: 'at the release only'
+    node.balance_halt_reason = lambda: None
+    node._reach_release = lambda *a: True
+    frame, label, err = PlaceSkill._carry_to_release(
+        node, SimpleNamespace(remaining=lambda: 600.0), SimpleNamespace(is_cancel_requested=False),
+        'right', 'yellow block', np.array([0.50, 0.02, -0.02]), None, 0.10, None)
+    assert err is None and label.endswith(', at a joint limit')
+
+
+def test_last_resorts_go_limit_at_the_release_first_then_by_margin():
+    """last_resort_order: the release-only ones first, each group by margin."""
+    from golem_skills.skills.place import last_resort_order
+    where = {0: 'on the way there', 1: 'at the release only', 2: 'at the release only',
+             3: 'on the way there'}
+    margins = {0: 0.004, 1: 0.001, 2: 0.003, 3: 0.0}
+    assert last_resort_order([0, 1, 2, 3], where, margins) == [2, 1, 0, 3]
+
+
+def test_a_pinned_carry_backs_out_along_its_trail_last_point_first():
+    """_retrace: straight moves through the trail reversed, ending at the carry's start."""
+    node = _RetreatNode()
+    a, b, c = (Pose(position=Point(x=0.25, y=-0.28, z=z), orientation=Quaternion(w=1.0))
+               for z in (0.10, 0.20, 0.30))
+    node._carry_trail = [a, b, c]
+    assert PlaceSkill._retrace(node, 'right_graspgenx_frame',
+                               SimpleNamespace(remaining=lambda: 600.0),
+                               SimpleNamespace(is_cancel_requested=False))
+    assert [m[1] for m in node.moves] == [0.30, 0.20, 0.10]
 
 
 def test_a_shortfall_on_the_transit_gives_no_step_toward_the_target():
@@ -642,18 +691,18 @@ def test_a_gripper_that_never_reads_open_keeps_the_hand_still():
     assert node.moves == []
 
 
-@pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.093), (60.0, 0.090), (0.0, 0.070)])
+@pytest.mark.parametrize('pitch_deg, climb', [(90.0, 0.093), (60.0, 0.090), (0.0, 0.080)])
 def test_the_climb_lifts_the_open_pads_clear_of_the_object_top(pitch_deg, climb):
     """retreat_climb: height less hang, plus the pads' drop along the approach, plus clearance."""
     from golem_skills.skills.place import OPEN_TIP_BEYOND_PINCH_M, RETREAT_TIP_CLEARANCE_M
     from golem_skills.skills.place import retreat_climb
     approach_z = -np.sin(np.radians(pitch_deg))
     got = retreat_climb(0.05, 0.03, approach_z)
-    assert got == pytest.approx(0.05 - 0.03 + OPEN_TIP_BEYOND_PINCH_M * np.sin(np.radians(
-        pitch_deg)) + RETREAT_TIP_CLEARANCE_M)
+    assert got == pytest.approx(max(RETREAT_MIN_CLIMB_M, 0.05 - 0.03 + OPEN_TIP_BEYOND_PINCH_M
+                                    * np.sin(np.radians(pitch_deg)) + RETREAT_TIP_CLEARANCE_M))
     assert got == pytest.approx(climb, abs=0.001)
     assert retreat_climb(None, 0.03, -1.0) == RETREAT_UNKNOWN_CLIMB_M
-    assert retreat_climb(0.05, 0.10, -1.0) == RETREAT_HEIGHT_M
+    assert retreat_climb(0.05, 0.10, -1.0) == RETREAT_MIN_CLIMB_M
 
 
 def test_the_climb_is_the_retreat_s_first_move_and_is_vertical():

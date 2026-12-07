@@ -155,8 +155,12 @@ DESCENT_STEP_SEC = 6.0
 REACH_NEAR_X = 0.20
 REACH_FAR_X = 0.55
 REACH_ACROSS_M = 0.10
-# m: the least the hand climbs straight up after the release, its orientation kept
-RETREAT_HEIGHT_M = 0.04
+# m: the least the hand climbs straight up after the release, its orientation kept,
+# whatever retreat_climb computes: the computed climbs were 4.6-6.0 cm in the Blocks
+# sim (pk), a few cm between the open pads and the block's top for the turn of up to
+# about 60 deg after it, and the one tower the retreat knocked over came after a 4 cm
+# climb (b3/side_tower-3). Unmeasured on the real H1-2.
+RETREAT_MIN_CLIMB_M = 0.08
 # m the open Magpie pads' far edges reach past the pinch point along the approach:
 # 126 mm ahead of the hand camera fully open (grasp_servo), the camera 44 mm ahead
 # of the GraspGenX base (grasp.MAGPIE_CAMERA_AHEAD_M), the pinch point 147 mm.
@@ -437,6 +441,18 @@ def carry_waypoints(cur, pre, release, order='turn while moving'):
     return out
 
 
+def last_resort_order(at_limit, where, margins):
+    """
+    Return the candidates reached only at a joint limit in the order they are tried.
+
+    `where`: index -> 'at the release only' or 'on the way there' (_limit_where);
+    `margins`: index -> rad. Those at the limit only on the descent come first (the
+    route there has margin), then those pinned on the way; each group by margin,
+    most first.
+    """
+    return sorted(at_limit, key=lambda i: (where[i] != 'at the release only', -margins[i]))
+
+
 def carry_margin_at(waypoints):
     """
     Return the indices of carry_waypoints' waypoints whose joint margin ranks a release.
@@ -457,12 +473,12 @@ def retreat_climb(height, hang, approach_z):
     approach axis (negative pointing down). The open pads' far edges lie
     OPEN_TIP_BEYOND_PINCH_M along the approach past the pinch point; the climb
     brings them RETREAT_TIP_CLEARANCE_M above the object's top, at least
-    RETREAT_HEIGHT_M, and RETREAT_UNKNOWN_CLIMB_M when `height` or `hang` is None.
+    RETREAT_MIN_CLIMB_M, and RETREAT_UNKNOWN_CLIMB_M when `height` or `hang` is None.
     """
     if height is None or hang is None:
         return RETREAT_UNKNOWN_CLIMB_M
     tip_drop = OPEN_TIP_BEYOND_PINCH_M * max(0.0, -float(approach_z))
-    return max(RETREAT_HEIGHT_M, height - hang + tip_drop + RETREAT_TIP_CLEARANCE_M)
+    return max(RETREAT_MIN_CLIMB_M, height - hang + tip_drop + RETREAT_TIP_CLEARANCE_M)
 
 
 def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
@@ -1040,7 +1056,7 @@ class PlaceSkill:
         did not open (the climb then lifts what it holds). With a Magpie the
         climb waits until its state reads at least OPEN_GRIP_MIN_MM after
         `opened_at`, and is not made when it does not. Skipped while the arms
-        are halted. The climb (RETREAT_HEIGHT_M, orientation kept) comes first, then
+        are halted. The climb (RETREAT_MIN_CLIMB_M, orientation kept) comes first, then
         the legs' margin is read (SkillsBase.leg_balance). `after_climb(marginal)`:
         called after the climb, before 'prep' (the verification look), with the
         stance's text when it is marginal (the look is then not made) or None.
@@ -1225,12 +1241,18 @@ class PlaceSkill:
         at_limit = [i for i in ranked if results.get(i) is not None
                     and results[i].margin is not None
                     and results[i].margin < RELEASE_MARGIN_FLOOR_RAD]
+        # the candidates reached only at a joint limit are kept as last resorts: those
+        # at the limit only on the descent first (the transit has margin), then those
+        # pinned on the way there; each by its margin
+        where = {i: self._limit_where(i, poses, frames, orders, arm) for i in at_limit}
         for i in at_limit:
             self.get_logger().info(
-                f'place: refusing candidate {i}: the IK reaches it only with '
-                f'{results[i].joint} {results[i].margin:.3f} rad from its limit')
-        ranked = [i for i in ranked if i not in at_limit]
-        skipped = sum(1 for r in results.values() if r.why is not None) + len(at_limit)
+                f'place: candidate {i} reaches only at a joint limit: {results[i].joint} '
+                f'{results[i].margin:.3f} rad from it, {where[i]}; kept as a last resort')
+        at_limit = last_resort_order(at_limit, where, {i: results[i].margin for i in at_limit})
+        kinds = {i: 'at a joint limit' if i in at_limit else 'with margin' for i in ranked}
+        ranked = [i for i in ranked if i not in at_limit] + at_limit
+        skipped = sum(1 for r in results.values() if r.why is not None)
         for i in ranked:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, None, 'canceled or timed out during the place'
@@ -1253,7 +1275,15 @@ class PlaceSkill:
             reached = self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w),
                                           label, order)
             if reached:
-                return frame, label, None
+                return frame, f'{label}, {kinds.get(i, "unchecked")}', None
+            if reached is None and kinds.get(i) == 'at a joint limit' \
+                    and self.arm_halt_reason() is None and self.balance_halt_reason() is None:
+                # a carry pinned at the limit the reach model foresaw: back along the
+                # route it came, the object still held, then the next last resort
+                self.get_logger().warn(f'place: the carry ({label}) stopped short at its '
+                                       'joint limit; backing along its route')
+                if self._retrace(frame, run, gh):
+                    continue
             if reached is None:
                 halt = self.arm_halt_reason()
                 return None, None, (
@@ -1341,6 +1371,47 @@ class PlaceSkill:
             self.get_logger().info(f'place: carry start ({arm}) joints: ' + ', '.join(
                 f'{n} {q:+.4f}' for n, q in joints))
 
+    def _limit_where(self, i, poses, frames, orders, arm):
+        """
+        Return where candidate i meets its joint limit: at the release only, or on the way.
+
+        Re-assesses its carry with the margin taken over the transit alone: with
+        margin there, the limit is on the descent to the release pose.
+        """
+        got = poses(i)
+        if isinstance(got, str):
+            return 'on the way there'
+        kind, pose_p, _, _, pre_p, _ = got
+        cur = self._frame_pose_in_pelvis(frames[kind])
+        if cur is None:
+            return 'on the way there'
+        wps = carry_waypoints(cur, pre_p, pose_p, orders.get(i, CARRY_ORDERS[0]))
+        transit = tuple(k for k, wp in enumerate(wps)
+                        if wp[1].startswith('transit') or wp[1] == 'pre-release pose')
+        r = self.reach_assess(frames[kind], leaned(
+            wps, lean_transform(self.robot.reach_lean, arm), start='pre-release pose'),
+            None, transit)
+        if r is not None and r.why is None and (r.margin or 0.0) >= RELEASE_MARGIN_FLOOR_RAD:
+            return 'at the release only'
+        return 'on the way there'
+
+    def _retrace(self, frame, run, gh):
+        """
+        Move `frame` back through the carry's trail (_carry), last point first; return done.
+
+        The trail holds the hand's pose at the carry's start and at each leg it
+        reached, pelvis frame; every move is straight and unplanned.
+        """
+        trail = list(getattr(self, '_carry_trail', []))
+        for k, pose in enumerate(reversed(trail)):
+            if not self._straight_line_move(
+                    frame, pose, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
+                    LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
+                    f'back along the carry {k + 1}/{len(trail)}'):
+                self.get_logger().warn('place: the move back along the carry stopped short')
+                return False
+        return True
+
     def _carry(self, frame, pre_p, run, gh, pre_w=None, order=CARRY_ORDERS[0]):
         """
         Carry `frame` up to carry_height, then straight to the pre-release pose; return reached.
@@ -1353,6 +1424,7 @@ class PlaceSkill:
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
             return False
+        self._carry_trail = [cur]
         lift_z = carry_height(cur, pre_p)
         if lift_z - cur.position.z > 1e-3:
             up_p, up_w = self._above(cur, lift_z - cur.position.z, pre_w is not None)
@@ -1362,6 +1434,7 @@ class PlaceSkill:
                     'take-off (pelvis +Z)', target_w=up_w):
                 return False
             cur = up_p
+            self._carry_trail.append(up_p)
         via = carry_via(cur, pre_p, order)
         if via is not None and not self._straight_line_move(
                 frame, via, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
@@ -1370,6 +1443,8 @@ class PlaceSkill:
                 target_w=(self._transform_pose(via, 'pelvis', self.world_frame)
                           if pre_w is not None else None)):
             return False
+        if via is not None:
+            self._carry_trail.append(via)
         return self._straight_line_move(
             frame, pre_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
             LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,

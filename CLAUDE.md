@@ -601,7 +601,10 @@ jaws open; the fixed yaws 0, ±15, ±30, ±45 only when none of those is reachab
 misaligned first; the fixed yaws alone when the footprint has no axis); the grasp checks them on the reach model
 (approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
 takes the one whose arm stays furthest from its joint limits, stopping at the first
-0.1 rad clear once two have passed, and aborts before moving when none is reachable. The
+0.1 rad clear once two have passed, and aborts before moving when none is reachable. The node's
+`grasp_prefer_pitch_deg` (default 0, none) puts a candidate at that pitch first whenever
+one passes with 0.1 rad of margin, over another pitch with more; the result names the
+executed candidate's pitch, yaw and margin. The
 check allows for the standing H1-2 leaning as the arm reaches (the profile's `reach_lean`:
 the pelvis 4 cm back, 6.5 cm out to the reaching arm's side and turned 6.5 deg toward
 it, measured in the sim): the pre-grasp, contact and lift are checked where the
@@ -675,7 +678,9 @@ helps and why (a step that passes only if it lands exactly is named, without a p
 joint, or the scene beside the object: try the other arm); stopped short while
 executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
 goal that ends (its timeout, a cancel) with the hand at the object opens it and climbs
-straight up before returning. The post-grasp lift goes along the pelvis's up stated in
+straight up before returning. A staging (or reset) posture the arms do not reach, without a halt or a
+cancel, does not end the grasp: the candidates are checked and approached from where the
+hand is. The post-grasp lift goes along the pelvis's up stated in
 `camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
@@ -691,9 +696,11 @@ release pose leaves the held object's bottom (from the grasp: the support seen
 around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
 its centre over the face's centre, in the orientation of the grasp, then turned up to
 45 deg about the vertical (the object level in each), and nothing else, tried most
-arm joint-limit margin along the carry first; one the IK reaches only within 0.005 rad
-of a joint limit counts as unreachable, and none of
-them reachable fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from 6 and 12 cm forward or back, 8 cm sideways and the forward diagonals; `step dx=.. dy=..`), or saying no step is known to help.
+arm joint-limit margin along the carry first; those the IK reaches only within 0.005 rad
+of a joint limit are tried last (those at the limit only on the descent first), and a carry
+of one that stops short backs out along its route, the object held, before the next; the
+result says whether the released one had margin or was at a joint limit. None of
+them reached fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from 6 and 12 cm forward or back, 8 cm sideways and the forward diagonals; `step dx=.. dy=..`), or saying no step is known to help.
 Only without that bottom (or without this hand's grasp) do the grasp's orientation,
 top-down and the hand's current one put the finger contact point 10 cm above the
 face, and the object drops. With
@@ -703,7 +710,7 @@ and one the IK does not reach is skipped without moving the arm; a descent that
 fails backs up to the pre-release pose; with none reached the goal aborts saying
 where the target is in the pelvis frame and which way it is likely out of reach.
 After the release the hand waits for the gripper to read open (up to 2 s; else it does not move), climbs straight
-up, orientation kept, until the open pads' lowest point is 5 cm above the released object's top (about 9 cm for
+up, orientation kept, until the open pads' lowest point is 5 cm above the released object's top (at least 8 cm; about 9 cm for
 the 5 cm blocks; 10 cm when the object's height or bottom is unknown), and only then turns or moves sideways
 (no verification look goes lower than that), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
 arms to `prep`; a retreat that fails is named in the

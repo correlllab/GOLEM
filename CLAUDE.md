@@ -771,7 +771,10 @@ runs on (it relieves the lean); every other goal, planned ones included, is stop
 within 0.04 rad of a limit every goal stops. A stopped move never sends a hand outward: a
 hand whose start is nearer its shoulder goes back there, any other is pulled straight in
 toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orientation,
-until the margin is back at 0.15 rad. Nothing latches: the move fails. `leg_balance()`
+until the margin is back at 0.15 rad. Nothing latches: the move fails, and a skill goal
+that then fails ends its message with the guard's reason, "the stance is marginal (<joint>
+<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.06 dy=+0.00)",
+the step its caller can chain before retrying. `leg_balance()`
 returns the least margin, its joint and whether the stance is marginal (under 0.16 rad),
 for a skill deciding whether to make a move that leans.
 

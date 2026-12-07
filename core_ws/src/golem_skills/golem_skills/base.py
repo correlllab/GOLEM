@@ -76,8 +76,8 @@ from .hands import DEX3_NS
 from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
 from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                             LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, PULL_IN_MAX_M,
-                            PULL_IN_STEP_M, LeanTrend, arm_extension, lean_warning,
-                            load_leg_limits, pull_in, relieves, worst_margin)
+                            PULL_IN_STEP_M, LeanTrend, arm_extension,
+                            lean_warning, load_leg_limits, pull_in, relieves, worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -370,6 +370,8 @@ class _Run:
         self.deadline = node.robot_now() + node._timeout_sec(goal_handle.request)
         # an aborted arm move halts the arms for the goal that saw it only
         node._arm_halt_reason = None
+        # the balance guard's last marginal-stance stop in this goal (abort() appends it)
+        node._stance_halt = None
 
     def remaining(self):
         """Return the s of robot time left before the deadline (0 when past; inf without one)."""
@@ -410,6 +412,11 @@ class _Run:
         # a step that failed because the goal was canceled mid-motion ends as canceled
         if self._gh.is_cancel_requested:
             return self._finish_canceled()
+        # a goal that fails after the balance guard stopped an arm move says so, with
+        # the step that re-places the feet (the caller chains 'step dx= dy=')
+        stance = getattr(self._node, '_stance_halt', None)
+        if stance and 'step dx=' not in message:
+            message = f'{message}; {stance}'
         self.result.success = False
         self.result.message = message
         self._node.get_logger().error(f'[{self._label}] {message}')
@@ -575,6 +582,7 @@ class SkillsBase(Node):
         # reason the guard stopped the arm move in flight (None while it has not)
         self._lean_trend = LeanTrend()
         self._balance_trip = None
+        self._stance_halt = None
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
@@ -1384,6 +1392,7 @@ class SkillsBase(Node):
         if self._balance_trip is None:
             self.get_logger().error(f'arm move canceled: {balance}')
         self._balance_trip = balance
+        self._stance_halt = balance
         return balance
 
     def _retract_after_trip(self, starts, outer_gh, tag):

@@ -1422,7 +1422,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             covered = depth * (k - 1) / n
             where = f'{covered * 100:.1f} of {depth * 100:.1f}cm'
             if strict_depth:
-                short = self._depth_short(frame, contact_p)
+                # against the contact where the world-anchored target lies now: the
+                # pelvis leans on during the approach, so the snapshot's pelvis-frame
+                # contact would pass a hand still centimetres short
+                live = (self._live_pelvis_pose(contact_w) if targets.have_world else None)
+                short = self._depth_short(frame, live or contact_p)
                 if short is None or short > AXIS_CLOSE_DEPTH_TOL_M:
                     self._axis_shortfall = short
                     return None, (f'axis approach stopped at step {k}/{n} ({where}), '

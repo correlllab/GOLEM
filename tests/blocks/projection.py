@@ -260,3 +260,21 @@ def centre_pixel(cam, T_cam_world, T_world_cube):
     if c[2] <= NEAR:
         return None
     return float(cam.fx * c[0] / c[2] + cam.cx), float(cam.fy * c[1] / c[2] + cam.cy)
+
+
+def self_check_verdict(fractions, own_min=0.5, other_max=0.3, need=2):
+    """Judge a frame-convention check: return (passed, matched, occluded, misplaced) block lists.
+
+    fractions: {block: (own, other)}, for each block in view, the fractions of its projected
+    pixels in its own colour and in the most frequent other block colour. A block matches
+    with own >= own_min; it is misplaced when other >= other_max (its mask sits on another
+    block: a wrong convention or TF); otherwise it is occluded (by the robot's grey or
+    black gripper or arm, or anything without a block's colour). The check passes with no
+    misplaced block and at least min(need, blocks in view) matches: a wrong convention puts
+    no mask on its own colour, while occlusion hides only some.
+    """
+    matched = sorted(b for b, (own, _) in fractions.items() if own >= own_min)
+    misplaced = sorted(b for b, (own, other) in fractions.items() if own < own_min and other >= other_max)
+    occluded = sorted(set(fractions) - set(matched) - set(misplaced))
+    passed = not misplaced and len(matched) >= min(need, len(fractions))
+    return passed, matched, occluded, misplaced

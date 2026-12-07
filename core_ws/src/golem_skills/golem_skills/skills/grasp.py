@@ -46,7 +46,7 @@ from custom_ros_messages.action import SkillGrasp
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
-from ..grasp_synthesis.common import pose_at
+from ..grasp_synthesis.common import EXTENT_PERCENTILE, pose_at, robust_extents
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
 from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
@@ -54,7 +54,8 @@ from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
                                 transform_to_matrix)
 from .grasp_detection import GraspDetection, perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
-from .grasp_reach import GraspReach, closest_miss, pick_by_margin, scene_obstacles
+from .grasp_reach import (MARGIN_ENOUGH_RAD, MARGIN_FLOOR_RAD, GraspReach, closest_miss,
+                          pick_by_margin, scene_obstacles)
 from .grasp_servo import GraspServo
 from .hand_look import HandLook, look_arms
 
@@ -177,8 +178,6 @@ SUPPORT_MAX_UNSEEN_M = 0.06
 SUPPORT_ABOVE_LOW_M = 0.01
 # scene points the ring needs at the support's height, fewer is no support seen
 SUPPORT_MIN_POINTS = 20
-# percentile cut at each end of the object cloud's extents, against depth speckle
-EXTENT_PERCENTILE = 2.0
 
 
 def held_object_bottom(obj_cloud, scene):
@@ -196,8 +195,7 @@ def held_object_bottom(obj_cloud, scene):
     obj = np.asarray(obj_cloud, dtype=float)
     if scene is None or len(obj) == 0 or len(scene) == 0:
         return None
-    lo = np.percentile(obj, EXTENT_PERCENTILE, axis=0)
-    hi = np.percentile(obj, 100.0 - EXTENT_PERCENTILE, axis=0)
+    lo, hi = robust_extents(obj)
     s = np.asarray(scene, dtype=float)
     dx = np.maximum(np.maximum(lo[0] - s[:, 0], s[:, 0] - hi[0]), 0.0)
     dy = np.maximum(np.maximum(lo[1] - s[:, 1], s[:, 1] - hi[1]), 0.0)
@@ -612,7 +610,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not run.phase('approach_grasp', 0.4):
             return run.result
         cands, err = self.get_grasp_candidates(method, goal, obj, arm,
-                                               obj_cloud, scene)
+                                               obj_cloud, scene, bottom_p)
         if err:
             return fail(err)
 
@@ -656,7 +654,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not self.close_gripper(arm):
             return fail('gripper close failed')
         self.get_clock().sleep_for(RclpyDuration(seconds=POST_CLOSE_SETTLE_SEC))
-        width_mm = closing_width(obj_cloud, targets.grasps_p[contact.idx])
+        width_mm = (cands.closing_widths[contact.idx] * 1000.0
+                    if cands.closing_widths and cands.closing_widths[contact.idx] is not None
+                    else closing_width(obj_cloud, targets.grasps_p[contact.idx]))
         reason, held = self._grip_check(arm, closed_at, width_mm)
         if reason is not None:
             return fail(f'grasp of {obj!r} with {method.name} candidate '
@@ -699,9 +699,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         """
         Return (cloud, bottom, height, None) of a fresh memory entry, pelvis frame, or an error.
 
-        The cloud is the entry's point alone (the top-view cloud's centroid, about
-        1.5 cm above a 5 cm cube's centre in the Blocks sim), which top_down grasps
-        as the object's centroid; methods that need the object's shape find too
+        The cloud is one point: the entry's top-face centre (its horizontal
+        position the midpoint of the top face's robust extents, place.top_face_centre)
+        at the top's height when the entry has a bottom, so top_down grasps midway
+        between the two; without a bottom, or without a top, the entry's point (the
+        sighting cloud's mean). Methods that need the object's shape find too
         little there. The bottom and the height are None when the entry has no
         bottom.
         """
@@ -716,7 +718,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 return None, None, None, f'TF {entry.frame} -> pelvis unavailable'
         height = (float(out['top'][2] - out['bottom'][2])
                   if out['top'] is not None and out['bottom'] is not None else None)
-        return np.asarray(out['point'], dtype=float)[None, :], out['bottom'], height, None
+        point = np.asarray(out['point'], dtype=float)
+        if out['top'] is not None:
+            point = np.array([out['top'][0], out['top'][1],
+                              out['top'][2] if out['bottom'] is not None else point[2]])
+        return point[None, :], out['bottom'], height, None
 
     def _anchor_point(self, point_p):
         """
@@ -803,13 +809,18 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             return f'visual_servo needs hand cameras, and the {name} has none'
         return None
 
-    def get_grasp_candidates(self, method, goal, obj, arm, obj_cloud, scene):
-        """Run `method` on the segmented object; return (Candidates, None) or (None, reason)."""
+    def get_grasp_candidates(self, method, goal, obj, arm, obj_cloud, scene, bottom=None):
+        """
+        Run `method` on the segmented object; return (Candidates, None) or (None, reason).
+
+        `bottom`: the point under the object's centre on its support (pelvis), or None.
+        """
         inp = SynthesisInput(
             obj=obj, arm=arm, cloud=obj_cloud, scene=scene,
             min_pitch_deg=float(goal.min_downward_pitch_deg or 0.0),
             plan_grasp=self.plan_grasp, log=self.get_logger(),
-            gripper_name=self.robot.graspgen_gripper)
+            gripper_name=self.robot.graspgen_gripper,
+            bottom_z=None if bottom is None else float(bottom[2]))
         cands, err = method.synthesize(inp)
         if err is None and not cands.grasps:
             err = f'{method.name} produced no grasp for {obj!r}'
@@ -934,11 +945,16 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         """
         Check `cands` on the reach model before the arm moves; return (Candidates, note, err).
 
-        The candidates are checked in their order (approach, contact and the
-        LIFT_HEIGHT lift; ranked_approach_waypoints), with the hand tested
-        against `obstacles` (scene points near the object), until one keeps its
-        arm's joints MARGIN_ENOUGH_RAD from their limits (pick_by_margin). The
-        Candidates returned hold only those that passed, most margin first;
+        The candidates are checked group by group (Candidates.rank_groups, lowest
+        first; a later group only when no candidate of the earlier ones passes),
+        each in its order (approach, contact and the LIFT_HEIGHT lift;
+        ranked_approach_waypoints), with the hand tested against `obstacles`
+        (scene points near the object), until one keeps its arm's joints
+        MARGIN_ENOUGH_RAD from their limits (pick_by_margin). In a group whose
+        candidates carry a misalignment to the object (top_down's fixed yaws), the
+        walk stops at MARGIN_FLOOR_RAD instead and the least misaligned of those
+        with that margin ranks first. The Candidates returned hold only the
+        passing ones of the group that had any, best first;
         `note` is approach_choice_text's for the first; `err` starts 'no
         reachable grasp' when none passed, naming the best one's residual. When
         the check cannot run (no model, no joint state or no hand pose) the
@@ -968,7 +984,27 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             return r
 
         t0 = time.monotonic()
-        order, results = pick_by_margin(assess, len(cands.grasps))
+        groups = cands.rank_groups or [0] * len(cands.grasps)
+        misalign = cands.misalign_deg or [None] * len(cands.grasps)
+        order, results = [], {}
+        for g in sorted(set(groups)):
+            idx = [i for i in range(len(cands.grasps)) if groups[i] == g]
+            fixed = any(misalign[i] for i in idx)
+
+            def rank(k, r, idx=idx):
+                """Rank by alignment above MARGIN_FLOOR_RAD, then by margin."""
+                m = misalign[idx[k]] or 0.0
+                return (0, m, -r.margin) if r.margin >= MARGIN_FLOOR_RAD else (1, 0.0, -r.margin)
+            got, res = pick_by_margin(lambda k, idx=idx: assess(idx[k]), len(idx),
+                                      MARGIN_FLOOR_RAD if fixed else MARGIN_ENOUGH_RAD,
+                                      rank if fixed else None)
+            results.update({idx[k]: r for k, r in res.items()})
+            if got is None:
+                order = None
+                break
+            if got:
+                order = [idx[k] for k in got]
+                break
         took = time.monotonic() - t0
         if order is None:
             self.get_logger().warn(
@@ -985,9 +1021,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         first = order[0]
         pitch, yaw = pitch_yaw(cands.grasps[first].pose)
         r = results[first]
+        squared = ('' if cands.misalign_deg is None or cands.misalign_deg[first] is None
+                   else f', {cands.misalign_deg[first]:.0f} deg off the object\'s sides')
         self.get_logger().info(
             f'grasp: approach {cands.labels[first]} (pitch {pitch:.0f} deg, yaw {yaw:+.0f} '
-            f'deg), {r.margin:.2f} rad from the {r.joint} limit; {len(order)} of '
+            f'deg{squared}), {r.margin:.2f} rad from the {r.joint} limit; {len(order)} of '
             f'{len(results)} checked reachable, of {len(cands.grasps)}, in {took:.1f}s')
         return reordered(cands, order), approach_choice_text(pitch, yaw, r.margin, r.joint), None
 

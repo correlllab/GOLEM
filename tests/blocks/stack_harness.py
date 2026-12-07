@@ -120,6 +120,7 @@ WALL_SLACK = 60.0
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
+MARGINAL_YAW = 0.17  # rad: a stance yawed up to this (edge and y in their margins) still runs, flagged
 STANCE_NEAR_MARGIN = 0.01  # m: the same on the near side, where the hand-camera looks degrade
 # rad: the yaw a restance tolerates (the band's own yaw_tol if smaller): left_only holds the
 # pelvis within +-3 deg per skill call, while right_only's drift (-8 to +21 deg) ends in falls
@@ -195,7 +196,9 @@ def stance_marginal(stance, band):
 
     Marginal: at most STANCE_MARGIN beyond the band's far limit or STANCE_NEAR_MARGIN inside
     its near limit (the hand-camera looks miss blocks nearer), y within y_tol + STANCE_MARGIN,
-    yaw within its tolerance. A band's own marginal_min/marginal_max (m) replace the edge limits.
+    yaw within MARGINAL_YAW (the skills coped up to there; the phase still squares a yaw
+    beyond the band's yaw_tol once). A band's own marginal_min/marginal_max (m) replace the
+    edge limits.
     """
     e = stance["edge_distance"]
     lo = band.get("marginal_min", band["edge_min"] - STANCE_NEAR_MARGIN)
@@ -203,7 +206,7 @@ def stance_marginal(stance, band):
     dy = abs(band["y"] - stance["y"])
     dyaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
     return (lo <= e <= hi
-            and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= band["yaw_tol"])
+            and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= MARGINAL_YAW)
 
 
 REACH_STEP = re.compile(r"step dx=([-+0-9.]+) dy=([-+0-9.]+)")
@@ -1188,6 +1191,9 @@ class Harness:
                 if st["marginal"]:
                     # Run anyway, flagged, to learn what a marginal stance costs.
                     rec["stance_marginal"] = True
+                    yaw = math.remainder(want.get("yaw", 0.0) - st["after"]["yaw"], 2 * math.pi)
+                    if abs(yaw) > want["yaw_tol"]:
+                        rec["stance_marginal_yaw"] = yaw  # rad, how far the yaw stayed off
                 elif not st["reached"]:
                     rec["stance_failed"] = True
                     rec["error"] = st["message"]

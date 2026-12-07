@@ -37,6 +37,10 @@ class FakeSkills:
         """Return the fake robot time [s]."""
         return self.now
 
+    def arm_halt_reason(self):
+        """Return no halt."""
+        return None
+
     def get_logger(self):
         """Return a silent logger."""
         return _Log()
@@ -103,3 +107,22 @@ def test_raised_route_goes_over_the_top():
     assert abs(up.position.z - 0.23) < 1e-9 and abs(over.position.z - 0.23) < 1e-9
     assert (over.position.x, over.position.y) == (0.25, -0.28)
     assert end is target
+
+
+def test_a_hand_already_at_its_posture_holds():
+    """Only the hand away from its posture climbs; the other is left out of the climb."""
+    s = FakeSkills([(False, True), (True, False), (True, False)])
+    x, y, z, qx, qy, qz, qw = PREP['left']
+    s.hand['left'] = pose_at((x, y, z))
+    s.hand['left'].orientation.x, s.hand['left'].orientation.y = qx, qy
+    s.hand['left'].orientation.z, s.hand['left'].orientation.w = qz, qw
+    assert s.goto_posture('prep', PREP)
+    assert list(s.sent[1][2]) == ['right']
+
+
+def test_a_route_waypoint_stopped_short_is_passed_over():
+    """A route leg that stops short (no halt) does not end the route; the last leg decides."""
+    s = FakeSkills([(False, True), (True, False), (False, True),
+                    (False, False), (True, False), (True, False)])
+    assert s.goto_posture('prep', PREP)
+    assert s.sent[-1][0] == "posture 'prep' route 3/3"

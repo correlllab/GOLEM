@@ -712,7 +712,7 @@ class Harness:
         success, message, wall_timeout, result = self.send(step)
         t1, pelvis1, cubes1 = self.latest()
         rec = {"skill": step["skill"], "step": step, "success": success, "message": message,
-               "wall_timeout": wall_timeout, "wall_s": time.time() - w0, "sim_s": t1 - t0,
+               "wall_timeout": wall_timeout, "wall0": w0, "wall_s": time.time() - w0, "sim_s": t1 - t0,
                "pelvis_disp": float(np.linalg.norm(pelvis1[:2, 3] - pelvis0[:2, 3])),
                "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
                "loc_error": self.loc_error(ref)}
@@ -841,7 +841,7 @@ class Harness:
         """
         t0, w0 = self.latest()[0], time.time()
         before = stance_of(self.latest()[1])
-        rec = {"band": band, "before": before, "steps": [], "reached": False, "message": ""}
+        rec = {"band": band, "before": before, "steps": [], "reached": False, "message": "", "wall0": w0}
 
         def send(kind, dx, dy, dyaw):
             """Send one step goal and record it; return its record."""
@@ -1253,7 +1253,7 @@ def report_text(summary):
     return "\n".join(lines) + "\n"
 
 
-def load_sequences(path=SEQUENCES, task="Blocks"):
+def load_sequences(path=SEQUENCES, task="Blocks", band=None):
     """Return the sequences in `path` for `task`, with the file's defaults ("group", "stance") filled in.
 
     The stance bands' edge limits come from "stance_by_task" for the task (its table height),
@@ -1263,6 +1263,9 @@ def load_sequences(path=SEQUENCES, task="Blocks"):
         data = json.load(f)
     defaults = data.get("defaults", {})
     edge = data.get("stance_by_task", {}).get(task)
+    if band is not None:
+        # an override for a test of one stance: the band is its own marginal range
+        edge = {"edge_min": band[0], "edge_max": band[1], "marginal_min": band[0], "marginal_max": band[1]}
     if edge is None:
         raise KeyError(f"no stance band for task {task!r} in {path} (stance_by_task)")
     out = []
@@ -1292,7 +1295,8 @@ def select(seqs, names, group):
 def run(args):
     """Run the chosen sequences args.runs times each; return the exit code."""
     try:
-        seqs = select(load_sequences(task=args.task), args.sequences, args.group)
+        band = tuple(float(v) for v in args.stance_band.split(",")) if args.stance_band else None
+        seqs = select(load_sequences(task=args.task, band=band), args.sequences, args.group)
     except KeyError as e:
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
@@ -1344,6 +1348,8 @@ def main():
     parser.add_argument("--sequences", default="all", help="comma-separated names (any group), or all")
     parser.add_argument("--task", default="Blocks", help="the sim's Blocks task (its table height picks the stance band)")
     parser.add_argument("--group", default="default", help="the sequences' group to run without --sequences, or all")
+    parser.add_argument("--stance-band", default="", metavar="MIN,MAX",
+                        help="override the task's stance band (m from the table's edge), e.g. 0.37,0.40")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0, help="s of robot time per skill goal")

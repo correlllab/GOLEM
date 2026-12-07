@@ -154,6 +154,36 @@ class TestSelfCheckVerdict(unittest.TestCase):
         self.assertFalse(P.self_check_verdict({"block_red": (0.1, 0.0)})[0])
 
 
+class TestColourGate(unittest.TestCase):
+    """The colour gate on rendered sim images (testdata/, crops of the stand-in's overlays)."""
+
+    def load(self, name):
+        """Return testdata/<name> as an RGB uint8 array, or skip without PIL."""
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("PIL is needed to read the test images")
+        return np.asarray(Image.open(os.path.join(HERE, "testdata", name)).convert("RGB"))
+
+    def test_lit_top_face(self):
+        """A purple top face lit from above (saturation about 0.5) passes; the fingers and table do not."""
+        img = self.load("hand_lit_purple.png")  # a right-hand image: the block's top at rows 125-160
+        gate = P.colour_gate(img, (0.55, 0.15, 0.70))
+        self.assertGreater(gate[125:160, 35:65].mean(), 0.8)
+        self.assertEqual(gate[:, 100:].sum(), 0)  # the black finger
+        self.assertEqual(gate[200:, 40:100].sum(), 0)  # the table and the finger's dark edge
+
+    def test_table_stays_out(self):
+        """The table's tan passes no block's gate, the orange cube's included; orange and yellow cubes pass."""
+        img = self.load("head_table_orange.png")  # a head image: table, yellow, orange, part of red
+        table = img[0:40]
+        for rgb in ((0.85, 0.10, 0.10), (0.10, 0.65, 0.20), (0.10, 0.25, 0.85), (0.95, 0.85, 0.10),
+                    (0.95, 0.50, 0.05), (0.55, 0.15, 0.70)):
+            self.assertEqual(P.colour_gate(table, rgb).sum(), 0, rgb)
+        self.assertGreater(P.colour_gate(img, (0.95, 0.50, 0.05))[70:100, 235:260].mean(), 0.8)
+        self.assertGreater(P.colour_gate(img, (0.95, 0.85, 0.10))[65:95, 125:148].mean(), 0.8)
+
+
 class TestNames(unittest.TestCase):
     """Object names and prompts."""
 

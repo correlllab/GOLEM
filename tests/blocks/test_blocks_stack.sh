@@ -3,7 +3,7 @@
 # /skill/place stack 5 cm cubes into 3-block towers in the RoboCasa Blocks task, with
 # perception from ground-truth stand-ins, scored from the sim's ground truth.
 #
-#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]
+#   tests/blocks/test_blocks_stack.sh [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]
 #
 # Arguments:
 #   --sequences a,b   sequences of tests/blocks/sequences.json to run (default all)
@@ -12,6 +12,8 @@
 #   --task NAME       the sim's Blocks task (default Blocks, the 0.85 m table; Blocks75, ...:
 #                     golem_robocasa/blocks_env.py TABLE_HEIGHTS); the harness picks the stance
 #                     band for it (sequences.json stance_by_task)
+#   --stance-band MIN,MAX  override the task's stance band (m from the table's edge), e.g. to
+#                     test a skill from one stance
 #   --group G         without --sequences, run group G of sequences.json (default "default"; "all")
 #   --no-stance       skip the harness's stance phase (no /skill/step before the sequences)
 #   --visual-servo    ask every grasp for the hand-camera visual servo (stack_harness.py)
@@ -65,8 +67,8 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]" >&2; exit 2; }
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND=
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -75,6 +77,7 @@ while [ $# -gt 0 ]; do
         --visual-servo) SERVO=--visual-servo; shift ;;
         --group) GROUP=${2:?}; shift 2 ;;
         --task) TASK=${2:?}; shift 2 ;;
+        --stance-band) BAND=${2:?}; shift 2 ;;
         --no-stance) NOSTANCE=--no-stance; shift ;;
         --keep) KEEP=1; shift ;;
         --no-harness) HARNESS=0 KEEP=1; shift ;;
@@ -84,6 +87,7 @@ done
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$TASK" =~ ^[A-Za-z0-9_]+$ ]] || usage
+[ -z "$BAND" ] || [[ "$BAND" =~ ^0?\.[0-9]+,0?\.[0-9]+$ ]] || usage
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     echo 'Unset GOLEM_SIM_ODOM: the stack runs on FAST-LIO odometry, never the sim'"'"'s ground truth.' >&2
     exit 2
@@ -141,7 +145,7 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --group $GROUP --task $TASK $SERVO $NOSTANCE"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"

@@ -6,13 +6,16 @@ robosuite env, not a RoboCasa kitchen, around the robot the runner registers
 is the kitchen tasks'. The arena is the Blank task's (blank_env.BlankArena: a
 floor and a light) inside four plain walls, with a fixed table in front of the
 robot and BLOCKS on it,
-each a cube on a free joint, at the same poses every run. The table is placed
-for the H1-2, whose grippers reach every block with the arm of its side (the
-middle column with either); the G1 stands further back from a table at its
-pelvis height, and its hands stop about 0.1 m short of the near row.
+each a cube on a free joint, at the same poses every run. ``Blocks`` puts the
+table top at 0.85 m; ``Blocks75``, ``Blocks80`` and ``Blocks90`` are the same
+scene with the top at the height in cm their names give (TABLE_HEIGHTS). The
+table's near edge and the block layout are the same at every height; whether a
+robot's arms reach the blocks depends on where it stands, which the spawn
+search sets (it backs the robot off until it clears the table).
 
-Importing this module registers the env with robosuite (EnvMeta), so
-``robosuite.make("Blocks", robots=...)`` resolves it. The task has no scripted
+Importing this module registers one env class per name with robosuite
+(EnvMeta, which keys them by class name), so ``robosuite.make("Blocks",
+robots=...)`` and the other names resolve. The task has no scripted
 success: the RoboCasa task-signal surface the runners read (update_state /
 _check_success / reward / get_ep_meta) is stubbed (blank_env.FixedTask).
 """
@@ -22,8 +25,16 @@ from robosuite.environments.manipulation.manipulation_env import ManipulationEnv
 
 from blank_env import BlankArena, FixedTask
 
-# The --task names this module provides.
-TASKS = ("Blocks",)
+# m, the table top's height for each --task name this module provides: the first is the
+# default Blocks task, the others keep further heights at hand for comparing them. Adding a
+# height is one entry; the name is the env class's name.
+TABLE_HEIGHTS = {
+    "Blocks": 0.85,
+    "Blocks75": 0.75,
+    "Blocks80": 0.80,
+    "Blocks90": 0.90,
+}
+TASKS = tuple(TABLE_HEIGHTS)
 
 # Pelvis spawn (m, world) and orientation (euler rad): at the origin, facing +x
 # and the table. Each runner's spawn placement fits the floor clearance and
@@ -37,15 +48,15 @@ ROBOT_BASE_ORI = (0.0, 0.0, 0.0)
 SPAWN_MARGIN = 0.05
 
 # The table (m, world): its top is a slab TABLE_SIZE (x, y) by TABLE_THICKNESS
-# whose upper face is at TABLE_HEIGHT and whose near edge is at TABLE_NEAR_X;
+# whose upper face is at the task's height (TABLE_HEIGHT for Blocks) and whose near edge is at TABLE_NEAR_X;
 # it stands on four square legs of side TABLE_LEG, inset TABLE_LEG_INSET from
 # the slab's edges.
 # The near edge is closer than the spawn clearance allows, so the spawn search
-# backs each robot off to the nearest pose that clears the table (the H1-2 to
-# x = -0.12, the G1 to x = -0.20).
+# backs each robot off to the nearest pose that clears the table; where that is
+# depends on the height, since the table meets a different part of the body.
 TABLE_NEAR_X = 0.20
 TABLE_SIZE = (0.80, 1.20)
-TABLE_HEIGHT = 0.75
+TABLE_HEIGHT = TABLE_HEIGHTS["Blocks"]
 TABLE_THICKNESS = 0.04
 TABLE_LEG = 0.05
 TABLE_LEG_INSET = 0.05
@@ -116,9 +127,9 @@ def room_walls():
     }
 
 
-def block_positions():
-    """Return {block name: its start position (m, world)}, BLOCK_DROP above the table."""
-    z = TABLE_HEIGHT + BLOCK_SIDE / 2.0 + BLOCK_DROP
+def block_positions(table_height=TABLE_HEIGHT):
+    """Return {block name: its start position (m, world)}, BLOCK_DROP above a table top at table_height (m)."""
+    z = table_height + BLOCK_SIDE / 2.0 + BLOCK_DROP
     return {name: (TABLE_NEAR_X + dx, y, z) for name, _, dx, y in BLOCKS}
 
 
@@ -129,12 +140,13 @@ class BlocksArena(BlankArena):
     recolouring leaves their colours alone.
     """
 
-    def __init__(self):
-        """Load the Blank arena, then add the walls, the table and BLOCKS."""
+    def __init__(self, table_height=TABLE_HEIGHT):
+        """Load the Blank arena, then add the walls, the table with its top at table_height (m) and BLOCKS."""
         super().__init__()
+        self.table_height = table_height
         self._add_walls()
         self._add_table()
-        positions = block_positions()
+        positions = block_positions(table_height)
         for name, rgba, _, _ in BLOCKS:
             self._add_block(name, rgba, positions[name])
 
@@ -149,9 +161,9 @@ class BlocksArena(BlankArena):
         """Add the table's slab and four legs to the world as fixed geoms."""
         sx, sy = TABLE_SIZE
         cx = TABLE_NEAR_X + sx / 2.0
-        boxes = {"table_top": ((cx, 0.0, TABLE_HEIGHT - TABLE_THICKNESS / 2.0),
+        boxes = {"table_top": ((cx, 0.0, self.table_height - TABLE_THICKNESS / 2.0),
                                (sx / 2.0, sy / 2.0, TABLE_THICKNESS / 2.0))}
-        leg_height = TABLE_HEIGHT - TABLE_THICKNESS
+        leg_height = self.table_height - TABLE_THICKNESS
         dx = sx / 2.0 - TABLE_LEG_INSET - TABLE_LEG / 2.0
         dy = sy / 2.0 - TABLE_LEG_INSET - TABLE_LEG / 2.0
         for i, (kx, ky) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1))):
@@ -178,13 +190,28 @@ class BlocksArena(BlankArena):
 
 
 class Blocks(FixedTask, ManipulationEnv):
-    """Stand the robot in a walled room at a table with six coloured blocks on it."""
+    """Stand the robot in a walled room at a table, its top at table_height (m), with six coloured blocks on it."""
 
     ROBOT_BASE_POS = ROBOT_BASE_POS
     ROBOT_BASE_ORI = ROBOT_BASE_ORI
     GOAL = "blocks world: manipulate the coloured blocks on the table"
     spawn_margin = SPAWN_MARGIN
+    table_height = TABLE_HEIGHTS["Blocks"]
 
     def make_arena(self):
-        """Return a BlocksArena."""
-        return BlocksArena()
+        """Return a BlocksArena with the class's table height."""
+        return BlocksArena(self.table_height)
+
+
+def _register_heights():
+    """Define (and so register with robosuite) one Blocks subclass per further TABLE_HEIGHTS name."""
+    for name, height in TABLE_HEIGHTS.items():
+        if name != Blocks.__name__:
+            # type(Blocks) is robosuite's EnvMeta, which registers the class under its name.
+            globals()[name] = type(Blocks)(name, (Blocks,), {
+                "__doc__": f"Run the Blocks task with the table top at {height:.2f} m.",
+                "table_height": height,
+            })
+
+
+_register_heights()

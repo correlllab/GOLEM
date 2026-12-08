@@ -91,9 +91,14 @@ ARM_DETECTION_TOPICS = {
 # alone serves <ns>/reset_overload
 GRIPPER_NS = {'left': '/left/gripper', 'right': '/right/gripper'}
 
-# N, the grip-force limit set before every close. More than a small part needs
-# drives the Dynamixels into the overload the grip-hold loop has to keep clearing.
-GRIP_FORCE_N = 15.0
+# N, the grip-force limit set before every close. The magpie driver gives each finger
+# half of it as a Dynamixel torque limit (magpie_control's Gripper.N_to_load): 25.7 N is
+# limit 601, the driver's default, about 12.9 N per finger; 15 N is limit 341, 7.5 N.
+# In 60 s holds of a soft object on the H1-2's left gripper (2026-12-08) the driver
+# logged 126 overload errors at 25.7 N and 13 at 15 N; the grip-hold loop cleared them,
+# and no service call failed. Pass a lower force_n to close_gripper for fragile objects.
+# golem_robocasa's bridge applies the value to each pad, clipped at 32 N.
+GRIP_FORCE_N = 25.7
 # Hz of the grip-hold loop (close_gripper, _grip_hold_loop). The magpie fingers
 # are Dynamixels that trip into OVERLOAD while holding against an object and
 # then go limp, dropping it; reset_overload clears that without opening the

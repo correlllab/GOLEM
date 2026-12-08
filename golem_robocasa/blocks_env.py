@@ -1,0 +1,145 @@
+"""Register the Blocks task: the robot at a table with six coloured blocks on it.
+
+``golem_sim.py --task Blocks`` runs it, with or without ``--g1``. It is a
+robosuite env, not a RoboCasa kitchen, around the robot the runner registers
+(``H1_2`` or ``G1Dex3``), so every robot0_/gripper0_ name the bridges resolve
+is the kitchen tasks'. The arena is the Blank task's (blank_env.BlankArena: a
+floor and a light) with a fixed table in front of the robot and BLOCKS on it,
+each a cube on a free joint, at the same poses every run. The table is placed
+for the H1-2, whose grippers reach every block with the arm of its side (the
+middle column with either); the G1 stands further back from a table at its
+pelvis height, and its hands stop about 0.1 m short of the near row.
+
+Importing this module registers the env with robosuite (EnvMeta), so
+``robosuite.make("Blocks", robots=...)`` resolves it. The task has no scripted
+success: the RoboCasa task-signal surface the runners read (update_state /
+_check_success / reward / get_ep_meta) is stubbed (blank_env.FixedTask).
+"""
+import xml.etree.ElementTree as ET
+
+from robosuite.environments.manipulation.manipulation_env import ManipulationEnv
+
+from blank_env import BlankArena, FixedTask
+
+# The --task names this module provides.
+TASKS = ("Blocks",)
+
+# Pelvis spawn (m, world) and orientation (euler rad): at the origin, facing +x
+# and the table. Each runner's spawn placement fits the floor clearance and
+# backs the robot off along -x until it clears the table.
+ROBOT_BASE_POS = (0.0, 0.0, 1.0)
+ROBOT_BASE_ORI = (0.0, 0.0, 0.0)
+
+# m, the H1-2's spawn clearance for this task when GOLEM_SPAWN_MARGIN is unset
+# (the G1 sim uses its own, also 0.05). The kitchen default of 0.20 would stand
+# the robot too far back to reach the blocks.
+SPAWN_MARGIN = 0.05
+
+# The table (m, world): its top is a slab TABLE_SIZE (x, y) by TABLE_THICKNESS
+# whose upper face is at TABLE_HEIGHT and whose near edge is at TABLE_NEAR_X;
+# it stands on four square legs of side TABLE_LEG, inset TABLE_LEG_INSET from
+# the slab's edges.
+# The near edge is closer than the spawn clearance allows, so the spawn search
+# backs each robot off to the nearest pose that clears the table (the H1-2 to
+# x = -0.12, the G1 to x = -0.20).
+TABLE_NEAR_X = 0.20
+TABLE_SIZE = (0.80, 1.20)
+TABLE_HEIGHT = 0.75
+TABLE_THICKNESS = 0.04
+TABLE_LEG = 0.05
+TABLE_LEG_INSET = 0.05
+TABLE_RGBA = (0.72, 0.56, 0.38, 1.0)
+
+# Each block is a cube of side BLOCK_SIDE (m) and mass BLOCK_MASS (kg).
+BLOCK_SIDE = 0.05
+BLOCK_MASS = 0.10
+# m, the gap under each block at the start, so none starts in contact.
+BLOCK_DROP = 0.001
+# sliding, torsional, rolling
+BLOCK_FRICTION = (1.0, 0.005, 0.0001)
+# (name, rgba, x from the table's near edge (m), world y (m)): two rows of
+# three, 0.10 m apart in x and 0.20 m in y.
+BLOCKS = (
+    ("block_red", (0.85, 0.10, 0.10, 1.0), 0.07, 0.20),
+    ("block_green", (0.10, 0.65, 0.20, 1.0), 0.07, 0.00),
+    ("block_blue", (0.10, 0.25, 0.85, 1.0), 0.07, -0.20),
+    ("block_yellow", (0.95, 0.85, 0.10, 1.0), 0.17, 0.20),
+    ("block_orange", (0.95, 0.50, 0.05, 1.0), 0.17, 0.00),
+    ("block_purple", (0.55, 0.15, 0.70, 1.0), 0.17, -0.20),
+)
+
+# Geom group of the table and the blocks: the sims' viewer and cameras draw
+# groups 1 and 2 and hide group 0, and robosuite recolours group-0 geoms. The
+# geoms still collide; group only sets visibility.
+_GROUP = "2"
+
+
+def _fmt(values):
+    """Return values as an MJCF attribute string."""
+    return " ".join(f"{v:.9g}" for v in values)
+
+
+def block_positions():
+    """Return {block name: its start position (m, world)}, BLOCK_DROP above the table."""
+    z = TABLE_HEIGHT + BLOCK_SIDE / 2.0 + BLOCK_DROP
+    return {name: (TABLE_NEAR_X + dx, y, z) for name, _, dx, y in BLOCKS}
+
+
+class BlocksArena(BlankArena):
+    """Build the Blank arena with the table and the blocks.
+
+    They are added after Arena.__init__, so robosuite's collision-geom
+    recolouring leaves their colours alone.
+    """
+
+    def __init__(self):
+        """Load the Blank arena, then add the table and BLOCKS."""
+        super().__init__()
+        self._add_table()
+        positions = block_positions()
+        for name, rgba, _, _ in BLOCKS:
+            self._add_block(name, rgba, positions[name])
+
+    def _add_table(self):
+        """Add the table's slab and four legs to the world as fixed geoms."""
+        sx, sy = TABLE_SIZE
+        cx = TABLE_NEAR_X + sx / 2.0
+        boxes = {"table_top": ((cx, 0.0, TABLE_HEIGHT - TABLE_THICKNESS / 2.0),
+                               (sx / 2.0, sy / 2.0, TABLE_THICKNESS / 2.0))}
+        leg_height = TABLE_HEIGHT - TABLE_THICKNESS
+        dx = sx / 2.0 - TABLE_LEG_INSET - TABLE_LEG / 2.0
+        dy = sy / 2.0 - TABLE_LEG_INSET - TABLE_LEG / 2.0
+        for i, (kx, ky) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1))):
+            boxes[f"table_leg_{i}"] = ((cx + kx * dx, ky * dy, leg_height / 2.0),
+                                       (TABLE_LEG / 2.0, TABLE_LEG / 2.0, leg_height / 2.0))
+        for name, (pos, half) in boxes.items():
+            ET.SubElement(self.worldbody, "geom", {
+                "name": name, "type": "box", "pos": _fmt(pos), "size": _fmt(half),
+                "rgba": _fmt(TABLE_RGBA), "group": _GROUP})
+
+    def _add_block(self, name, rgba, pos):
+        """Add one cube on a free joint at pos (m, world), coloured rgba."""
+        body = ET.SubElement(self.worldbody, "body", {"name": name, "pos": _fmt(pos)})
+        # Explicit, since robosuite compiles the scene with inertiagrouprange
+        # "0 0" (mass from group-0 geoms only). A solid cube: I = m s^2 / 6.
+        inertia = BLOCK_MASS * BLOCK_SIDE ** 2 / 6.0
+        ET.SubElement(body, "inertial", {
+            "pos": "0 0 0", "mass": f"{BLOCK_MASS:.9g}", "diaginertia": _fmt([inertia] * 3)})
+        ET.SubElement(body, "freejoint", {"name": f"{name}_joint"})
+        ET.SubElement(body, "geom", {
+            "name": name, "type": "box", "size": _fmt([BLOCK_SIDE / 2.0] * 3),
+            "rgba": _fmt(rgba), "group": _GROUP, "condim": "4",
+            "friction": _fmt(BLOCK_FRICTION)})
+
+
+class Blocks(FixedTask, ManipulationEnv):
+    """Stand the robot at a table with six coloured blocks on it."""
+
+    ROBOT_BASE_POS = ROBOT_BASE_POS
+    ROBOT_BASE_ORI = ROBOT_BASE_ORI
+    GOAL = "blocks world: manipulate the coloured blocks on the table"
+    spawn_margin = SPAWN_MARGIN
+
+    def make_arena(self):
+        """Return a BlocksArena."""
+        return BlocksArena()

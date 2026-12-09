@@ -316,6 +316,25 @@ def arm_side_shift(target_y, arm, max_step=ARM_SIDE_MAX_STEP):
     return executable(dy)
 
 
+ARM_SIDE_TURN_MIN = 0.18  # rad: minimum resolvable in-place turn on ALMI
+ARM_SIDE_TURN_MAX = 0.30  # rad: cap per in-place turn (~17 deg; 0.45 rad tripped UNSTEADY on right_only)
+
+
+def arm_side_turn(target_x, target_y, arm, max_turn=ARM_SIDE_TURN_MAX):
+    """Return in-place turn dyaw (rad, + CCW) putting pelvis (x, y) at y' = +/-ARM_SIDE_AIM, or None."""
+    side = 1.0 if arm == "left" else -1.0
+    if side * target_y >= ARM_SIDE_MIN:
+        return None
+    r = math.hypot(target_x, target_y)
+    if r < 0.15:
+        return None
+    s_aim = max(-0.9, min(0.9, side * ARM_SIDE_AIM / r))
+    dyaw = math.atan2(target_y, target_x) - math.asin(s_aim)
+    if abs(dyaw) < ARM_SIDE_TURN_MIN:
+        dyaw = math.copysign(ARM_SIDE_TURN_MIN, dyaw)
+    return max(-max_turn, min(max_turn, dyaw))
+
+
 def arm_side_back(edge):
     """Return the backward move (m, negative) after a side-step that left the edge distance under ARM_SIDE_EDGE_MIN, or None."""
     if edge >= ARM_SIDE_EDGE_MIN:
@@ -1153,7 +1172,7 @@ class Harness:
         its request (m), or that left the stance outside the band with the yaw beyond MARGINAL_YAW."""
         yaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
         out = stance_error(stance, band)["edge_distance"] or abs(band["y"] - stance["y"]) > band["y_tol"]
-        if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn") and out and yaw > MARGINAL_YAW):
+        if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn", "arm-side-turn", "far-row", "arm-side back") and out and yaw > MARGINAL_YAW):
             if not self.base_wandered:
                 print(f"[stack_harness] base_wandered after a {kind} move: requested {request:.3f} m, moved "
                       f"{moved:.3f} m, yaw {yaw:.3f} rad; no further base move this run", flush=True)
@@ -1186,21 +1205,21 @@ class Harness:
             if legs_marginal or self.base_wandered:
                 break
             local = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
-            dy = arm_side_shift(local[1], arm, self.side_step_max)
-            if dy is None:
+            dyaw = arm_side_turn(local[0], local[1], arm)
+            if dyaw is None:
                 break
             p0 = self.latest()[1][:2, 3].copy()
-            r = self.run_step({"skill": "step", "dx": 0.0, "dy": dy, "dyaw": 0.0}, {"held": None, "placed": []},
+            r = self.run_step({"skill": "step", "dx": 0.0, "dy": 0.0, "dyaw": dyaw}, {"held": None, "placed": []},
                               (None, None))
             after = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
             moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))
             rec.setdefault("arm_side_steps", []).append({
-                "at_step": k, "skill": step["skill"], "arm": arm, "kind": "side", "request": dy,
+                "at_step": k, "skill": step["skill"], "arm": arm, "kind": "turn", "request": dyaw,
                 "target_y_before": float(local[1]), "target_y_after": float(after[1]), "outcome": r.get("outcome"),
                 "message": r.get("message"), "moved_gt": moved})
-            print(f"[stack_harness] arm-side step {dy:+.3f} m for the {arm} arm: target y {local[1]:+.3f} -> "
-                  f"{after[1]:+.3f} ({r.get('outcome')}, moved {moved:.3f} m)", flush=True)
-            self.check_wandered(abs(dy), moved, stance_of(self.latest()[1]), band, "arm-side")
+            print(f"[stack_harness] arm-side turn {dyaw:+.3f} rad for the {arm} arm: target y {local[1]:+.3f} -> "
+                  f"{after[1]:+.3f} ({r.get('outcome')}, drift {moved:.3f} m)", flush=True)
+            self.check_wandered(0.15, moved, stance_of(self.latest()[1]), band, "arm-side-turn")
             legs_marginal = (STANCE_MARGINAL_MSG in (r.get("message") or "")
                              or r.get("outcome") == "UNSTEADY")
             st = stance_of(self.latest()[1])

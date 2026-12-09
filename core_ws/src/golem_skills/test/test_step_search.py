@@ -1,3 +1,4 @@
+import math
 """Test search_step on a fake assessment: the smallest helpful step, the edge, and no step."""
 
 import re
@@ -82,3 +83,13 @@ def test_sideways_14cm_step_is_offered_when_8cm_is_not_robust():
         return ok, (0.12 if ok else None), (None if ok else 'across the body')
     v = search_step(assess, 0.05)
     assert v.phrase == 'step dx=+0.00 dy=-0.14'
+
+
+def test_in_place_turn_is_offered_when_rotation_makes_target_reachable():
+    """An in-place turn (dyaw=-0.30) is offered when rotation puts the target in reach."""
+    def assess(D):
+        yaw = math.atan2(D[1, 0], D[0, 0])
+        ok = yaw <= -0.20
+        return ok, (0.12 if ok else None), (None if ok else 'across the body')
+    v = search_step(assess, 0.05)
+    assert v.phrase == 'step dx=+0.00 dy=+0.00 dyaw=-0.30' and v.dyaw == -0.30

@@ -48,7 +48,7 @@ FRESH_MAX_AGE_SEC = 180.0
 # m the pelvis may have moved in the world frame since a fresh entry was written: the
 # 2 % drift of 0.15 m is 3 mm, below what the place's descent corrects (5 mm); a step
 # of the base walks further and makes the entry a hint only
-FRESH_MAX_MOVED_M = 0.05
+FRESH_MAX_MOVED_M = 0.10
 # what may write an entry
 SOURCES = ('head', 'left_hand', 'right_hand', 'placed', 'grasped')
 # the sources whose entries fresh() accepts: a hand camera's view of the top face, or

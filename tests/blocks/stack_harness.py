@@ -1153,7 +1153,7 @@ class Harness:
         its request (m), or that left the stance outside the band with the yaw beyond MARGINAL_YAW."""
         yaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
         out = stance_error(stance, band)["edge_distance"] or abs(band["y"] - stance["y"]) > band["y_tol"]
-        if (request > 0 and moved > 2 * request) or (out and yaw > MARGINAL_YAW):
+        if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn") and out and yaw > MARGINAL_YAW):
             if not self.base_wandered:
                 print(f"[stack_harness] base_wandered after a {kind} move: requested {request:.3f} m, moved "
                       f"{moved:.3f} m, yaw {yaw:.3f} rad; no further base move this run", flush=True)

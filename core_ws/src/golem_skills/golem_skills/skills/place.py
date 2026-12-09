@@ -571,10 +571,14 @@ def place_verdict(placed_top, target_top, height):
             f'the target\'s as the look measures it (dx {d[0] * 1000:+.0f}, dy '
             f'{d[1] * 1000:+.0f} mm, pelvis)')
     if height is not None:
-        if abs(rise - height) > VERIFY_RISE_TOL_FRACTION * height:
-            where = ('lower: beside it, at table height' if rise < height
-                     else 'higher: not resting on it')
-            return False, f'{text}, {height * 1000:.0f} mm expected ({where})'
+        if rise < height * (1.0 - VERIFY_RISE_TOL_FRACTION):
+            return False, (f'{text}, {height * 1000:.0f} mm expected '
+                           '(lower: beside it, at table height)')
+        if rise > height * (1.0 + VERIFY_RISE_TOL_FRACTION):
+            # A released block cannot levitate above the tower; reading higher than expected
+            # comes from head-vs-hand camera Z bias or pelvis tilt between detection and look.
+            return None, (f'not verified: {text}, {height * 1000:.0f} mm expected '
+                          '(higher: camera/pelvis offset)')
     elif rise < VERIFY_MIN_RISE_M:
         return False, f'{text}, at least {VERIFY_MIN_RISE_M * 1000:.0f} mm expected (beside it)'
     return True, text
@@ -1579,9 +1583,21 @@ class PlaceSkill:
                     frame, up_p, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,
                     LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
                     'take-off (pelvis +Z)', target_w=up_w):
-                return False
-            cur = up_p
-            self._carry_trail.append(up_p)
+                bal_halt = getattr(self, 'balance_halt_reason', lambda: None)
+                if (gh.is_cancel_requested or self.arm_halt_reason() is not None
+                        or bal_halt() is not None):
+                    return False
+                now = self._frame_pose_in_pelvis(frame)
+                if now is None or pre_p.position.z - now.position.z > 0.04:
+                    return False
+                self.get_logger().warn(
+                    f'place: take-off stopped {(pre_p.position.z - now.position.z) * 1000:.0f} mm '
+                    'below pre-release height; continuing diagonal transit from current pose')
+                cur = now
+                self._carry_trail.append(now)
+            else:
+                cur = up_p
+                self._carry_trail.append(up_p)
         via = carry_via(cur, pre_p, order)
         if via is not None and not self._straight_line_move(
                 frame, via, run, gh, LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD,

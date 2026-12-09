@@ -23,7 +23,8 @@ import numpy as np
 # (dx, dy) m in the pelvis frame (x forward, y left): forward and back 6 and 12 cm, left
 # and right 8 cm, and the two forward diagonals; tried smallest first
 STEP_CANDIDATES_M = ((0.06, 0.0), (-0.06, 0.0), (0.0, 0.08), (0.0, -0.08),
-                     (0.06, 0.08), (0.06, -0.08), (0.12, 0.0), (-0.12, 0.0))
+                     (0.06, 0.08), (0.06, -0.08), (0.12, 0.0), (-0.12, 0.0),
+                     (0.0, 0.14), (0.0, -0.14))
 # m: the nearest the step skill brings the pelvis to a table's near edge
 STEP_MIN_EDGE_M = 0.21
 # m: the step skill's landing error a step must survive, along its direction and across it

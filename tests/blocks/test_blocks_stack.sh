@@ -127,7 +127,11 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
                 --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE > "$OUT/$seq-$i.log" 2>&1 || true
-            [ -d "$OUT/$seq-$i/blocks/runs" ] && skip_build=1
+            if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
+                echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
+                exit 2
+            fi
+            skip_build=1
         done
     done
     python3 "$HERE/stack_harness.py" gather --out "$OUT" --task "$TASK" ${SERVO:+--visual-servo} \

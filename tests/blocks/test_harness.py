@@ -181,6 +181,13 @@ class TestTableHeight(unittest.TestCase):
         cubes["block_red"] = cube_at(*H.start_xy("block_red"), 0.95)
         self.assertIsNone(H.table_top(cubes))
 
+    def test_wrong_table_for_task(self):
+        """A 75 cm table is a valid Blocks75 run and an invalid Blocks comparison."""
+        H.check_table_height("Blocks75", H.table_top(self.scene(0.75)))
+        H.check_table_height("Blocks", H.table_top(self.scene(0.849)))
+        with self.assertRaisesRegex(ValueError, "measured 0.750 m"):
+            H.check_table_height("Blocks", H.table_top(self.scene(0.75)))
+
     def test_left_table_and_tower(self):
         """'Left the table' and a 3-block tower check follow the measured top at 0.75 and 0.85 m."""
         for top in (0.75, 0.85):

@@ -81,6 +81,7 @@ import projection as P  # noqa: E402
 # keep them in step. The table's height differs per task (blocks_env.TABLE_HEIGHTS): the
 # harness measures it from the blocks after each reset (table_top), never assumes it.
 TABLE_NEAR_X = 0.20  # m, world
+EXPECTED_TABLE_HEIGHT = {"Blocks": 0.85, "Blocks75": 0.75, "Blocks80": 0.80, "Blocks90": 0.90}
 BLOCK_SIDE = 0.05  # m
 BLOCK_DROP = 0.001  # m, the start gap under each block
 BLOCK_START_XY = {
@@ -363,6 +364,13 @@ def table_top(cubes):
     if not zs or max(zs) - min(zs) > TABLE_Z_SPREAD:
         return None
     return float(np.median(zs) - BLOCK_SIDE / 2)
+
+
+def check_table_height(task, top):
+    """Reject a measured scene that would exercise the wrong task's stance and reach."""
+    expected = EXPECTED_TABLE_HEIGHT.get(task)
+    if expected is not None and not math.isclose(top, expected, abs_tol=TABLE_Z_SPREAD):
+        raise ValueError(f"{task} expects a {expected:.3f} m table, measured {top:.3f} m")
 
 
 def left_table(z, rest_z):
@@ -1328,6 +1336,10 @@ class Harness:
         if not self.wait_until(self.blocks_reset, 10.0):
             return "the blocks did not come to rest at their start poses"
         top = table_top(self.latest()[2])
+        if top is None:
+            return "the blocks moved before the table height could be measured"
+        check_table_height(self.task, top)
+        print(f"[stack_harness] {self.task}: measured table height {top:.3f} m", flush=True)
         self.rest_z = top + BLOCK_SIDE / 2
         log["table_top"] = top
         r = self.call(self.memory_cli, timeout=2.0)
@@ -1854,6 +1866,12 @@ def gather(args):
     for path in sorted(glob.glob(os.path.join(args.out, "*", "blocks", "runs", "*.json"))):
         with open(path) as f:
             rec = json.load(f)
+        if rec.get("table_top") is not None:
+            try:
+                check_table_height(args.task, rec["table_top"])
+            except ValueError as error:
+                print(f"[stack_harness] {path}: {error}", file=sys.stderr)
+                return 2
         rec["run"] = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))  # the bringup
         records.append(rec)
     summary = write_summary(records, args, os.path.join(args.out, "blocks"))

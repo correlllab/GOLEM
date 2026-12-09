@@ -1324,8 +1324,14 @@ class PlaceSkill:
                 if p is None:
                     return f'{self.world_frame} -> pelvis TF lost before the place'
                 top_now = np.array([p.position.x, p.position.y, p.position.z])
-            top_now = np.asarray(top_now, dtype=float) - [shift[0], shift[1], 0.0]
-            if shift == (0.0, 0.0):
+            sx, sy = shift[0], shift[1]
+            syaw = shift[2] if len(shift) > 2 else 0.0
+            top_now = np.asarray(top_now, dtype=float) - [sx, sy, 0.0]
+            if syaw:
+                c, s = math.cos(-syaw), math.sin(-syaw)
+                top_now = np.array([c * top_now[0] - s * top_now[1],
+                                    s * top_now[0] + c * top_now[1], top_now[2]])
+            if sx == 0.0 and sy == 0.0 and syaw == 0.0:
                 # the target as this carry aims at it, for the verification's verdict
                 self._release_top_p = top_now
             grasp_quat = None
@@ -1500,7 +1506,9 @@ class PlaceSkill:
             """Return (passed, margin, why) of the nearest candidates with the pelvis at D."""
             best = (False, None, 'not reachable')
             for i in near:
-                got = assess(i, (D[0, 3], D[1, 3]), (orders.get(i, CARRY_ORDERS[0]),), False)
+                dyaw = math.atan2(D[1, 0], D[0, 0])
+                got = assess(i, (D[0, 3], D[1, 3], dyaw),
+                             (orders.get(i, CARRY_ORDERS[0]),), False)
                 r = got[0] if got is not None else None
                 if r is None:
                     continue

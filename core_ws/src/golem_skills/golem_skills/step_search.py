@@ -24,7 +24,9 @@ import numpy as np
 # and right 8 cm, and the two forward diagonals; tried smallest first
 STEP_CANDIDATES_M = ((0.06, 0.0), (-0.06, 0.0), (0.0, 0.08), (0.0, -0.08),
                      (0.06, 0.08), (0.06, -0.08), (0.12, 0.0), (-0.12, 0.0),
-                     (0.0, 0.14), (0.0, -0.14))
+                     (0.0, 0.14), (0.0, -0.14), (0.0, 0.0, 0.30), (0.0, 0.0, -0.30))
+# rad: landing error an in-place turn must survive (turns2_now median ang err ~0.07 rad)
+LAND_YAW_RAD = 0.08
 # m: the nearest the step skill brings the pelvis to a table's near edge
 STEP_MIN_EDGE_M = 0.21
 # m: the step skill's landing error a step must survive, along its direction and across it
@@ -41,9 +43,10 @@ ROBUST_MAX = 4
 class StepVerdict:
     """Carry search_step's answer: a step and its phrase, or why none helps."""
 
-    # m, pelvis frame; None when no step helps
+    # m (and rad for in-place turns), pelvis frame; None when no step helps
     dx: Optional[float] = None
     dy: Optional[float] = None
+    dyaw: Optional[float] = None
     # 'step dx=+0.06 dy=+0.00', or None when no step helps
     phrase: Optional[str] = None
     # why no step helps (the best assessment's reason), or None with a step
@@ -52,16 +55,20 @@ class StepVerdict:
     assessed: int = 0
 
 
-def step_matrix(dx, dy):
-    """Return the 4x4 pelvis displacement of a base step (dx, dy) m without a turn."""
+def step_matrix(dx, dy, dyaw=0.0):
+    """Return the 4x4 pelvis displacement of a base step (dx, dy) m and turn `dyaw` rad."""
     T = np.eye(4)
+    if dyaw:
+        c, s = math.cos(dyaw), math.sin(dyaw)
+        T[0, 0], T[0, 1], T[1, 0], T[1, 1] = c, -s, s, c
     T[0, 3], T[1, 3] = dx, dy
     return T
 
 
-def phrase(dx, dy):
-    """Return the fixed phrase a caller parses: 'step dx=+0.06 dy=+0.00' (m, two decimals)."""
-    return f'step dx={dx + 0.0:+.2f} dy={dy + 0.0:+.2f}'
+def phrase(dx, dy, dyaw=0.0):
+    """Return the fixed phrase a caller parses: 'step dx=+0.06 dy=+0.00' (and dyaw)."""
+    base = f'step dx={dx + 0.0:+.2f} dy={dy + 0.0:+.2f}'
+    return f'{base} dyaw={dyaw + 0.0:+.2f}' if dyaw else base
 
 
 def search_step(assess: Callable, margin_floor: float, edge_distance: Optional[float] = None,
@@ -98,31 +105,37 @@ def search_step(assess: Callable, margin_floor: float, edge_distance: Optional[f
                                else 'not reachable'))
         return False
 
+    norm = [(s[0], s[1], s[2] if len(s) > 2 else 0.0) for s in steps]
     exact = []
-    for dx, dy in sorted(steps, key=lambda s: math.hypot(*s)):
+    for dx, dy, dyaw in sorted(norm, key=lambda s: math.hypot(s[0], s[1]) + 0.35 * abs(s[2])):
         if edge_distance is not None and dx > 0.0 and edge_distance - dx < min_edge:
             continue
-        if ok(step_matrix(dx, dy)):
-            exact.append((dx, dy))
+        if ok(step_matrix(dx, dy, dyaw)):
+            exact.append((dx, dy, dyaw))
     robust = []
-    for dx, dy in exact[:robust_max]:
+    for dx, dy, dyaw in exact[:robust_max]:
         n = math.hypot(dx, dy)
-        u = (dx / n, dy / n)
-        v = (-u[1], u[0])
-        landings = [(dx + a * u[0] + b * v[0], dy + a * u[1] + b * v[1])
-                    for a, b in ((-LAND_ALONG_M, 0.0), (LAND_ALONG_M, 0.0),
-                                 (0.0, -LAND_ACROSS_M), (0.0, LAND_ACROSS_M))]
-        if all(ok(step_matrix(x, y)) for x, y in landings):
-            wide = sum(ok(step_matrix(dx + a * u[0], dy + a * u[1]))
-                       for a in (-WIDE_ALONG_M, WIDE_ALONG_M))
-            robust.append((-wide, n, dx, dy))
+        if n > 1e-9:
+            u = (dx / n, dy / n)
+            v = (-u[1], u[0])
+            landings = [(dx + a * u[0] + b * v[0], dy + a * u[1] + b * v[1], dyaw)
+                        for a, b in ((-LAND_ALONG_M, 0.0), (LAND_ALONG_M, 0.0),
+                                     (0.0, -LAND_ACROSS_M), (0.0, LAND_ACROSS_M))]
+            if all(ok(step_matrix(x, y, w)) for x, y, w in landings):
+                wide = sum(ok(step_matrix(dx + a * u[0], dy + a * u[1], dyaw))
+                           for a in (-WIDE_ALONG_M, WIDE_ALONG_M))
+                robust.append((-wide, n, dx, dy, dyaw))
+        elif abs(dyaw) > 1e-9:
+            landings = [(0.0, 0.0, dyaw - LAND_YAW_RAD), (0.0, 0.0, dyaw + LAND_YAW_RAD)]
+            if all(ok(step_matrix(x, y, w)) for x, y, w in landings):
+                robust.append((-1, 0.35 * abs(dyaw), 0.0, 0.0, dyaw))
     if robust:
-        _, _, dx, dy = min(robust)
-        return StepVerdict(dx, dy, phrase(dx, dy), None, made)
+        _, _, dx, dy, dyaw = min(robust)
+        return StepVerdict(dx, dy, dyaw if dyaw else None, phrase(dx, dy, dyaw), None, made)
     if exact:
-        dx, dy = exact[0]
+        dx, dy, dyaw = exact[0]
         return StepVerdict(reason=(
-            f'a step of dx={dx + 0.0:+.2f} dy={dy + 0.0:+.2f} would make it reachable only if '
+            f'a step of {phrase(dx, dy, dyaw)} would make it reachable only if '
             f'it lands within {LAND_ACROSS_M * 100:.0f}-{LAND_ALONG_M * 100:.0f} cm of that, '
             'and the step skill lands within about 5 cm'), assessed=made)
     reason = max(set(reasons), key=reasons.count) if reasons else 'no step could be tried'

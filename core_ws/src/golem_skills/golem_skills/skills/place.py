@@ -266,6 +266,9 @@ VERIFY_DEFAULT_HEIGHT_M = 0.05
 # (the hand's bottom point plus the grasp's height) by 33 mm (pb/l run 0), so it is
 # not a reference.
 VERIFY_RISE_TOL_FRACTION = 0.5
+# rad: skip the optional verification look when the legs' worst margin is under this,
+# so reaching the arm out to look does not topple a leaning stance after a good release.
+VERIFY_MIN_LEG_MARGIN_RAD = 0.21
 # m: without a measured object height, the placed top must stand at least this far
 # above the target's: a block beside the tower on the table stands lower
 VERIFY_MIN_RISE_M = 0.02
@@ -817,6 +820,14 @@ class PlaceSkill:
                 verdict['result'] = (
                     None, f'not verified: the stance is marginal ({marginal_text})')
                 return
+            leg_fn = getattr(self, 'leg_balance', None)
+            if leg_fn is not None:
+                margin, joint, _ = leg_fn()
+                if margin is not None and margin < VERIFY_MIN_LEG_MARGIN_RAD:
+                    verdict['result'] = (
+                        None, f'not verified: {joint} {margin:.3f} rad from its limit '
+                              f'(under {VERIFY_MIN_LEG_MARGIN_RAD:.2f} rad)')
+                    return
             verdict['result'] = self._verify_place(
                 run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w,
                 release_top=getattr(self, '_release_top_p', None))
@@ -1402,6 +1413,36 @@ class PlaceSkill:
                 """Return the pair correction (dx, dy) m, pelvis frame, or None."""
                 return self._pair_correction(arm, place, run, gh)
         ranked = [i for i in ranked if i not in at_limit] + at_limit
+        planned_fallback = False
+        if not ranked and results and hasattr(self, 'move_frame_to'):
+            # Every straight-line carry from 'prep' failed IK (typically wrist pitch pinned
+            # along transit 2/8 from 'prep' to a steep top-down orientation). Check whether
+            # [pre-release, descent] itself is reachable so a 7-DOF OMPL plan to pre-release
+            # can unwind the arm before the straight unplanned descent.
+            fb = []
+            for i in range(n):
+                got = poses(i)
+                if isinstance(got, str):
+                    continue
+                kind, pose_p, label, _, pre_p, _ = got
+                wps = carry_waypoints(pre_p, pre_p, pose_p, CARRY_ORDERS[0])
+                r = self.reach_assess(
+                    frames[kind],
+                    leaned(wps, lean_transform(self.robot.reach_lean, arm),
+                           start='pre-release pose'),
+                    None, carry_margin_at(wps))
+                if (r is not None and r.why is None
+                        and (r.margin or 0.0) >= RELEASE_MARGIN_FLOOR_RAD):
+                    fb.append((-(r.margin or 0.0), i, r.margin or 0.0, r.joint))
+            if fb:
+                fb.sort()
+                ranked = [i for _, i, _, _ in fb]
+                planned_fallback = True
+                for _, i, m, j in fb:
+                    kinds[i] = 'planned carry'
+                    self.get_logger().info(
+                        f'place: candidate {i} reachable via planned carry to pre-release '
+                        f'({m:.2f} rad from the {j} limit)')
         skipped = sum(1 for r in results.values() if r.why is not None)
         for i in ranked:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
@@ -1422,9 +1463,10 @@ class PlaceSkill:
                 f'place: the IK reaches the release pose ({label}, the carry turning the '
                 f'hand {order.replace("turn ", "")}); moving {frame} there')
             tried += 1
-            reached = self._reach_release(run, gh, frame, (pre_p, pre_w), (pose_p, pose_w),
-                                          label, order,
-                                          **({'correct': pair} if pair else {}))
+            reached = self._reach_release(
+                run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order,
+                **({'correct': pair} if pair else {}),
+                **({'planned_carry': True} if planned_fallback else {}))
             if reached:
                 return frame, f'{label}, {kinds.get(i, "unchecked")}', None
             if reached is None and kinds.get(i) == 'at a joint limit' \
@@ -1614,7 +1656,7 @@ class PlaceSkill:
             'transit to the pre-release pose', target_w=pre_w)
 
     def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0],
-                       correct=None):
+                       correct=None, planned_carry=False):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1636,7 +1678,14 @@ class PlaceSkill:
         """
         pre_p, pre_w = pre
         pose_p, pose_w = release
-        if not self._carry(frame, pre_p, run, gh, pre_w, order):
+        if planned_carry:
+            if not self.move_frame_to(
+                    frame, pre_p, outer_gh=gh, duration_sec=min(15.0, run.remaining()),
+                    do_plan=True, label=f'planned carry to pre-release ({label})',
+                    lin_tol=APPROACH_LIN_TOL, ang_tol=APPROACH_ANG_TOL):
+                self.get_logger().warn(f'place: the planned carry ({label}) failed')
+                return None
+        elif not self._carry(frame, pre_p, run, gh, pre_w, order):
             self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
             return None
         shift = correct() if correct is not None else None

@@ -70,11 +70,11 @@ def test_the_looks_horizontal_offset_is_reported_not_judged():
     assert on is True and 'centre 46 mm' in text and 'as the look measures it' in text
 
 
-def test_a_block_too_high_is_not_resting_on_it():
-    """A top more than half a height above the expected height: not resting on it."""
+def test_a_block_too_high_is_not_verified():
+    """A top more than half a height above expected is camera/pelvis offset: not verified."""
     rise = CUBE * (1 + VERIFY_RISE_TOL_FRACTION) + 0.005
     on, text = place_verdict(TARGET_TOP + [0.0, 0.0, rise], TARGET_TOP, CUBE)
-    assert on is False and 'not resting' in text
+    assert on is None and 'not verified' in text and 'higher' in text
 
 
 def test_without_a_height_the_top_must_rise_above_the_target():

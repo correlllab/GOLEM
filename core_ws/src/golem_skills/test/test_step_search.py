@@ -4,7 +4,7 @@ import re
 
 import numpy as np
 
-from golem_skills.step_search import STEP_MIN_EDGE_M, search_step
+from golem_skills.step_search import STEP_CANDIDATES_M, STEP_MIN_EDGE_M, search_step
 
 
 def reach_within(radius, target=(0.50, 0.0)):
@@ -43,7 +43,7 @@ def test_a_sideways_target_gets_a_sideways_step():
 def test_no_step_helps_says_why_without_a_phrase():
     """Out of reach from every step: no phrase, the reason, eight assessments at most."""
     v = search_step(lambda D: (False, None, 'left_shoulder_roll_joint at its limit'), 0.05)
-    assert v.phrase is None and 'shoulder' in v.reason and v.assessed == 8
+    assert v.phrase is None and 'shoulder' in v.reason and v.assessed == len(STEP_CANDIDATES_M)
 
 
 def test_a_pass_under_the_margin_floor_does_not_count():
@@ -73,3 +73,12 @@ def test_of_two_robust_steps_the_widest_wins():
         return good, (0.2 if good else None), None
     v = search_step(assess, 0.05)
     assert (v.dx, v.dy) == (0.12, 0.0)
+
+
+def test_sideways_14cm_step_is_offered_when_8cm_is_not_robust():
+    """When y <= -0.07 m is needed, -0.08 fails landing robustness (-0.03) but -0.14 passes."""
+    def assess(D):
+        ok = D[1, 3] <= -0.07
+        return ok, (0.12 if ok else None), (None if ok else 'across the body')
+    v = search_step(assess, 0.05)
+    assert v.phrase == 'step dx=+0.00 dy=-0.14'

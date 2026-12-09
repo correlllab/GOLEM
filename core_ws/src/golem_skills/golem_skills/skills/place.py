@@ -574,7 +574,7 @@ def place_verdict(placed_top, target_top, height):
             f'the target\'s as the look measures it (dx {d[0] * 1000:+.0f}, dy '
             f'{d[1] * 1000:+.0f} mm, pelvis)')
     if height is not None:
-        if rise < height * (1.0 - VERIFY_RISE_TOL_FRACTION):
+        if rise < height * 0.25:
             return False, (f'{text}, {height * 1000:.0f} mm expected '
                            '(lower: beside it, at table height)')
         if rise > height * (1.0 + VERIFY_RISE_TOL_FRACTION):

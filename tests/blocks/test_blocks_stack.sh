@@ -77,7 +77,7 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND=
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= GRASP_METHOD=top_down
 IN_BRINGUP=0 ARM_SIDE=on SIDE_MAX=0.15
 usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -90,6 +90,7 @@ while [ $# -gt 0 ]; do
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
         --side-step-max) SIDE_MAX=${2:?}; shift 2 ;;
         --visual-servo) SERVO=--visual-servo; shift ;;
+        --grasp-method) GRASP_METHOD=${2:?}; shift 2 ;;
         --group) GROUP=${2:?}; shift 2 ;;
         --task) TASK=${2:?}; shift 2 ;;
         --stance-band) BAND=${2:?}; shift 2 ;;
@@ -126,7 +127,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
                 --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --side-step-max "$SIDE_MAX" \
-                ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE > "$OUT/$seq-$i.log" 2>&1 || true
+                ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE --grasp-method "$GRASP_METHOD" > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
                 exit 2
@@ -196,7 +197,7 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE --grasp-method $GRASP_METHOD"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"
@@ -224,7 +225,7 @@ nav2 = os.path.join(get_package_share_directory('golem_slam'), 'config', 'h12', 
 fp = yaml.safe_load(open(nav2))['global_costmap']['global_costmap']['ros__parameters']['footprint']
 print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
-    'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp}}}))
+    'grasp_method': '$GRASP_METHOD', 'record_runs': True, 'footprint': fp}}}))
 PY
     ros2 run golem_skills skills --ros-args -r __node:=golem_skills --params-file /out/skills_params.yaml \
         > /out/skills.log 2>&1 &

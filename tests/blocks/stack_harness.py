@@ -637,6 +637,9 @@ def engage(out):
         d.close()
 
 
+GRASP_METHOD = "top_down"
+
+
 class Harness:
     """Run sequences against the stack: ground truth, gripper states, TF and the skill actions."""
 
@@ -858,7 +861,9 @@ class Harness:
         g = SkillGrasp.Goal()
         g.target_object = step["target_object"]
         g.arm = step.get("arm", "")
-        g.top_down = bool(step.get("top_down", False))
+        # GRASP_METHOD (--grasp-method): top_down keeps each step's flag; any other
+        # method clears it so the node's grasp_method parameter decides
+        g.top_down = bool(step.get("top_down", False)) and GRASP_METHOD == "top_down"
         g.visual_servo = bool(step.get("visual_servo", False) or self.visual_servo)
         g.timeout.sec = int(self.timeout_for("grasp"))
         return g
@@ -1830,6 +1835,8 @@ def run(args):
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
+    global GRASP_METHOD
+    GRASP_METHOD = args.grasp_method
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     h.arm_side = args.arm_side_stance == "on"
     h.side_step_max = args.side_step_max
@@ -1865,6 +1872,7 @@ def write_summary(records, args, out):
     """Write summary.json and report.md for `records` into `out`, print the report; return the summary."""
     summary = summarise(records)
     summary["visual_servo"] = args.visual_servo
+    summary["grasp_method"] = args.grasp_method
     summary["task"] = args.task
     summary["table_top"] = median([r.get("table_top") for r in records])
     summary["stance_phase"] = not args.no_stance
@@ -1918,6 +1926,8 @@ def main():
                         help="s of robot time per skill goal but a grasp's (locate, place, step)")
     parser.add_argument("--grasp-timeout", type=float, default=GRASP_TIMEOUT, help="s of robot time per grasp goal")
     parser.add_argument("--list", action="store_true", help="print the sequences and exit")
+    parser.add_argument("--grasp-method", default="top_down",
+                        help="top_down: the steps' own top_down flags; else every grasp runs this method")
     parser.add_argument("--visual-servo", action="store_true",
                         help="ask every grasp for the hand-camera visual servo (SkillGrasp.visual_servo)")
     a = parser.parse_args()

@@ -25,6 +25,9 @@
 #   --group G         without --sequences, run group G of sequences.json (default "default"; "all")
 #   --opening-backoff on|off  at the first stance, with both hands empty, step back until the map
 #                     sees the table edge, then walk in (default on)
+#   --look-guard on|off  golem_skills' place_look_guard: place's verification looks go no
+#                     wider than the hand after the climb, and stop once the legs' margin
+#                     falls under its look gate (default off)
 #   --yaw-cap RAD     arm-side turns keep the yaw within RAD of the band's (default 0: no cap)
 #   --far-row-place-aim M  a far-row place target's stance aims M from the edge (default: the
 #                     harness's FAR_ROW_AIM, 0.28 m)
@@ -36,8 +39,8 @@
 #                     exists; prints how to exec into the ros container
 #   --no-harness      start everything but the harness (implies --keep)
 #   --bag             record a rosbag2 per run in OUT/<run>/bag: the /grasp_frame_target feedback
-#                     and status, /{left,right}_grasp_frame_pose, /joint_states and the sim's
-#                     /sim/ground_truth (default off)
+#                     and status, /{left,right}_grasp_frame_pose, /joint_states, /lowstate and
+#                     the sim's /sim/ground_truth (default off)
 #
 # Builds core_ws (into container_cache/blocks_tests) and starts, with tests/sim/common.sh:
 #   1. the sim, headless: tests/blocks/blocks_sim.py runs golem_sim.py --h12 --task NAME
@@ -88,8 +91,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= ARM_STACK=upper_ik SEED= BAG=0
-IN_BRINGUP=0 ARM_SIDE=on OPENING=on SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -99,6 +102,7 @@ while [ $# -gt 0 ]; do
         --in-bringup) IN_BRINGUP=1; shift ;;
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
         --opening-backoff) OPENING=${2:?}; shift 2 ;;
+        --look-guard) LOOK_GUARD=${2:?}; shift 2 ;;
         --yaw-cap) YAW_CAP=${2:?}; shift 2 ;;
         --far-row-place-aim) FAR_AIM=${2:?}; shift 2 ;;
         --base-row) BASE_ROW=${2:?}; shift 2 ;;
@@ -121,6 +125,7 @@ done
 [[ "$GRASP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
 [[ "$OPENING" =~ ^(on|off)$ ]] || usage
+[[ "$LOOK_GUARD" =~ ^(on|off)$ ]] || usage
 [[ "$YAW_CAP" =~ ^[0-9]*\.?[0-9]+$ ]] || usage
 [ -z "$FAR_AIM" ] || [[ "$FAR_AIM" =~ ^0?\.[0-9]+$ ]] || usage
 [[ "$BASE_ROW" =~ ^(any|near)$ ]] || usage
@@ -146,7 +151,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" $([ "$BAG" = 1 ] && echo --bag) > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
@@ -245,13 +250,14 @@ sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
     python3 -u /home/code/tests/blocks/torso_log.py /out/torso.csv > /out/torso_log.log 2>&1 &
     TORSO=\$!
     # --bag: the arm goals' feedback (each arm's error from its target) and status, the measured
-    # grasp frames, the joints and the sim's ground truth (OUT/bag, rosbag2); the goals go by the
+    # grasp frames, the joints, /lowstate (the IMU and every motor) and the sim's ground truth
+    # (OUT/bag, rosbag2); the goals go by the
     # action's send_goal service, which rosbag2 on Humble cannot record
     BAG_PID=
     if [ $BAG = 1 ]; then
         ros2 bag record -o /out/bag --include-hidden-topics /grasp_frame_target/_action/feedback \
             /grasp_frame_target/_action/status /left_grasp_frame_pose /right_grasp_frame_pose \
-            /sim/ground_truth /joint_states > /out/bag.log 2>&1 &
+            /sim/ground_truth /joint_states /lowstate > /out/bag.log 2>&1 &
         BAG_PID=\$!
     fi
     # The perception stand-ins, on ground truth, saving an overlay per answer in /out/standin.
@@ -266,7 +272,8 @@ nav2 = os.path.join(get_package_share_directory('golem_slam'), 'config', 'h12', 
 fp = yaml.safe_load(open(nav2))['global_costmap']['global_costmap']['ros__parameters']['footprint']
 print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
-    'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp}}}))
+    'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp,
+    'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False)}}}))
 PY
     ros2 run golem_skills skills --ros-args -r __node:=golem_skills --params-file /out/skills_params.yaml \
         > /out/skills.log 2>&1 &

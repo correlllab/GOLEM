@@ -226,7 +226,8 @@ def reach_step(message):
         return None
 
 
-MAX_REACH_RETRIES = 2  # step-and-retries per sequence step: a step lands within about 4 cm
+MAX_REACH_RETRIES = 4  # step-and-retries per sequence step: the skill's hint may need two or three steps
+REACH_STEP_SENDS = 2  # sends of one reach step when the first lands under half of it (ALMI stalls on a short step)
 
 
 def retry_for_reach(rec, vec, holding):
@@ -671,6 +672,7 @@ class Harness:
         self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
         self.base_wandered = False  # set by a base move that went astray, per run
         self.edge_backoff_done = False  # the once-per-run "step back first" back-off
+        self.holding = False  # whether a hand holds a block before the current sequence step
         self.run_rec = {}  # the running run's record
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
         self.task = task  # the sim's --task, for the records
@@ -1249,14 +1251,17 @@ class Harness:
                 c, s_ = math.cos(st["yaw"]), math.sin(st["yaw"])
                 r = self.run_step({"skill": "step", "dx": c * dX, "dy": -s_ * dX, "dyaw": 0.0},
                                   {"held": None, "placed": []}, (None, None))
-                if needs_edge_backoff(r.get("outcome"), r.get("message"), dX):
+                backed = needs_edge_backoff(r.get("outcome"), r.get("message"), dX) and \
                     self.edge_seen_backoff(st["edge_distance"] - dX, "far-row move")
                 moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))
                 rec.setdefault("arm_side_steps", []).append({
                     "at_step": k, "skill": step["skill"], "kind": "far_row", "request": dX,
                     "edge_before": st["edge_distance"], "edge_after": stance_of(self.latest()[1])["edge_distance"],
-                    "outcome": r.get("outcome"), "message": r.get("message"), "moved_gt": moved})
-                self.check_wandered(abs(dX), moved, stance_of(self.latest()[1]), band, "far-row")
+                    "outcome": r.get("outcome"), "message": r.get("message"), "moved_gt": moved,
+                    "through_backoff": bool(backed)})
+                if not backed:
+                    # the back-off walks out to EDGE_SEEN_BACK and in again by design
+                    self.check_wandered(abs(dX), moved, stance_of(self.latest()[1]), band, "far-row")
 
     def still_holding(self, state):
         """Return whether the block `state` says is held is above the table by ground truth."""
@@ -1271,7 +1276,9 @@ class Harness:
         forward step to `wanted_edge` (m). Counts against no budget; recorded in the run as
         "edge_seen_backoff". A backward step refused, failed, HALTED or UNSTEADY ends it there.
         """
-        if self.edge_backoff_done or self.base_wandered:
+        if self.edge_backoff_done or self.base_wandered or self.holding:
+            # SAFETY: not while a hand holds a block: walking back leaves the held block's
+            # returns in the OctoMap ahead of the robot, and the walk back in stops on them.
             return False
         self.edge_backoff_done = True
         st0 = stance_of(self.latest()[1])
@@ -1309,6 +1316,24 @@ class Harness:
         stance0, p0 = stance_of(self.latest()[1]), self.latest()[1][:2, 3].copy()
         st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": 0.0}, {"held": None, "placed": []},
                            (None, None))
+        sends = 1
+        while (sends < REACH_STEP_SENDS and st.get("outcome") not in (None, "REFUSED", "HALTED", "UNSTEADY")
+               and not needs_edge_backoff(st.get("outcome"), st.get("message"), vec[0])):
+            # what is left of the step, in the frame the robot stands in now (ground truth, the
+            # caller's stand-in for its own odometry)
+            pelvis = self.latest()[1]
+            yaw0 = stance0["yaw"]
+            gx = p0[0] + math.cos(yaw0) * vec[0] - math.sin(yaw0) * vec[1]
+            gy = p0[1] + math.sin(yaw0) * vec[0] + math.cos(yaw0) * vec[1]
+            rem = P.invert(pelvis) @ np.array([gx, gy, pelvis[2, 3], 1.0])
+            if math.hypot(rem[0], rem[1]) < max(STEP_MIN_MOVE, 0.5 * math.hypot(*vec)):
+                break
+            left = scale_reach((float(rem[0]), float(rem[1])))
+            print(f"[stack_harness] reach step landed short; sending the rest ({left[0]:+.3f}, {left[1]:+.3f})",
+                  flush=True)
+            st = self.run_step({"skill": "step", "dx": left[0], "dy": left[1], "dyaw": 0.0},
+                               {"held": None, "placed": []}, (None, None))
+            sends += 1
         if needs_edge_backoff(st.get("outcome"), st.get("message"), vec[0]) and \
                 self.edge_seen_backoff(stance0["edge_distance"] - vec[0], f"reach step for {step['skill']}"):
             st = {**st, "outcome": "EDGE_SEEN_BACKOFF"}  # the move was made through the back-off
@@ -1318,7 +1343,7 @@ class Harness:
               f"retrying {step['skill']}", flush=True)
         entry = {
             "vector": list(vec), "hinted": list(hinted), "moved_gt": moved,
-            "did_not_move": moved < 0.5 * math.hypot(*vec),
+            "did_not_move": moved < 0.5 * math.hypot(*vec), "sends": sends,
             "after": {"success": first["success"], "message": first["message"]},
             "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
             "stance_before": stance0, "stance_after": stance1}
@@ -1330,12 +1355,7 @@ class Harness:
         state.clear()
         state.update({**before, "placed": list(before["placed"])})
         s = self.run_step(step, state, ref)
-        s["reach_retries"] = first.get("reach_retries", []) + [{
-            "vector": list(vec), "hinted": list(hinted), "moved_gt": moved,
-            "did_not_move": moved < 0.5 * math.hypot(*vec),
-            "after": {"success": first["success"], "message": first["message"]},
-            "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
-            "stance_before": stance0, "stance_after": stance1}]
+        s["reach_retries"] = first.get("reach_retries", []) + [entry]
         return s
 
     def reset(self, log, place_robot=False):
@@ -1429,6 +1449,7 @@ class Harness:
         self.runs_started += 1
         self.base_wandered = False  # set by a base move that went astray: no further base move this run
         self.edge_backoff_done = False
+        self.holding = False
         self.run_rec = rec
         rec["reset"] = {}
         why = self.reset(rec["reset"], place_robot=use_stance)
@@ -1457,6 +1478,7 @@ class Harness:
                     arm = grasp_arm(cubes[block][1, 3], cubes[target][1, 3])
                     if arm:
                         step = {**step, "arm": arm, "arm_rule": f"{target} stands in the {arm} column"}
+            self.holding = bool(state.get("held"))
             if use_stance and self.arm_side and step["skill"] in ("grasp", "place"):
                 self.arm_side_stance(step, state, rec, k, band)
             if step["skill"] in ("grasp", "place"):
@@ -1492,7 +1514,19 @@ class Harness:
                     yaw = math.remainder(want.get("yaw", 0.0) - st["after"]["yaw"], 2 * math.pi)
                     if abs(yaw) > want["yaw_tol"]:
                         rec["stance_marginal_yaw"] = yaw  # rad, how far the yaw stayed off
-                elif not st["reached"]:
+                if k == 0 and (st["reached"] or st["marginal"]) and not self.edge_backoff_done and not self.backed_off:
+                    # The opening sighting: once, with both hands empty, step back until the map
+                    # sees the table's edge and walk in again, so /skill/step allows the forward
+                    # steps before a later grasp or place (it caps them until the map has the edge).
+                    self.edge_seen_backoff(stance_of(self.latest()[1])["edge_distance"], "opening sighting")
+                    if not stance_ok(stance_of(self.latest()[1]), want):
+                        st = self.reach_stance(want, backoff=False)
+                        st["opening_restance"] = True
+                        rec["stances"].append(st)
+                    st["after"] = stance_of(self.latest()[1])
+                    st["reached"] = stance_ok(st["after"], want)
+                    st["marginal"] = not st["reached"] and stance_marginal(st["after"], want)
+                if not st["reached"] and not st["marginal"]:
                     rec["stance_failed"] = True
                     rec["error"] = st["message"]
                     rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}

@@ -59,9 +59,11 @@ robot frame), the harness, as the caller, sends that `/skill/step` (scaled up al
 direction to at least 6 cm: a shorter one is inside the step skill's tolerance and does
 not move the robot; a retry whose step moved the pelvis less than half the request is
 logged "did not move") and retries the skill,
-at most twice per sequence step (a step lands within about 4 cm; a place only while its
-hand still holds the block by ground truth; never after a step that was REFUSED or did not
-move the robot, which would repeat the same refusal). The run record counts `reach_steps`, the
+at most four times per sequence step (a far target's hint may take two or three steps; a
+place only while its hand still holds the block by ground truth; never after a step that was
+REFUSED or did not move the robot, which would repeat the same refusal). A reach step that
+lands under half its length, not refused, halted or UNSTEADY, is sent once more for what is
+left of it (by ground truth), counted in the retry's `sends`. The run record counts `reach_steps`, the
 call keeps `reach_retries` (each vector, the attempt it followed, the step's outcome, the
 stance before and after), and the report counts runs by the reach steps they needed. A
 failure after the last retry keeps its class.
@@ -190,7 +192,13 @@ the map has not seen the table's edge ("… step back that far first") is answer
 run: one backward step to 0.60 m from the edge, then one forward step to the distance the
 refused move wanted. It counts against no budget and is recorded as `edge_seen_backoff`
 (the edge distance before, at the far point and after, both outcomes); a backward step that
-is refused, halted or UNSTEADY ends it there.
+is refused, halted or UNSTEADY ends it there. The harness spends that one back-off at the
+run's opening stance, with both hands empty, unless the stance phase already stepped back:
+then the map holds the edge before any grasp or place, and /skill/step allows their forward
+moves. It never backs off while a hand holds a block: walking back leaves the held block's
+returns in the OctoMap ahead of the robot, and the walk back in stops on them (`BLOCKED`, "an
+obstacle 0.08 m ahead"). A far-row move made through the back-off does not count as a base
+that wandered.
 
 ## Locating first
 

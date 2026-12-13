@@ -312,13 +312,14 @@ class TestReachStep(unittest.TestCase):
         self.assertIsNone(H.reach_step(None))
 
     def test_retry_rule(self):
-        """Retry a failed grasp or place that asked for a step, at most twice, and not after a step that did
+        """Retry a failed grasp or place that asked for a step, at most MAX_REACH_RETRIES times, and not after a step that did
         not move; never a success or an empty hand."""
         fail = {"skill": "grasp", "success": False}
         self.assertTrue(H.retry_for_reach(fail, (0.03, 0.0), True))
         self.assertFalse(H.retry_for_reach({**fail, "success": True}, (0.03, 0.0), True))
         self.assertTrue(H.retry_for_reach({**fail, "reach_retries": [{}]}, (0.03, 0.0), True))
-        self.assertFalse(H.retry_for_reach({**fail, "reach_retries": [{}, {}]}, (0.03, 0.0), True))
+        self.assertTrue(H.retry_for_reach({**fail, "reach_retries": [{}] * (H.MAX_REACH_RETRIES - 1)}, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach({**fail, "reach_retries": [{}] * H.MAX_REACH_RETRIES}, (0.03, 0.0), True))
         self.assertFalse(H.retry_for_reach(fail, None, True))
         self.assertFalse(H.retry_for_reach({**fail, "reach_stopped": True}, (0.06, 0.0), True))
         self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))

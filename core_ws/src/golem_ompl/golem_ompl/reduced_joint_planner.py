@@ -10,9 +10,9 @@ from ompl import base as ob
 from ompl import geometric as og
 from dataclasses import dataclass
 
-# two arms of seven IK joints each, left first: an arm whose start and goal differ by less
-# than _ARM_MOVE_TOL (rad) on every joint is pinned when the caller gives no active mask
-_ARM_REDUCED_NQ = 14
+# An arm whose start and goal differ by less than _ARM_MOVE_TOL (rad) on every joint is pinned
+# when the caller gives no active mask; shared IK joints (e.g. torso_joint) move whenever they
+# or either arm moves.
 _ARM_MOVE_TOL = 2e-2
 # a sparse path is resampled to this many points before its frame path length is measured
 _LENGTH_ESTIMATE_STEPS = 50
@@ -557,15 +557,29 @@ class ReducedJointPlanner:
         return ''
 
     def _infer_active_mask(self, start, goal):
-        """Return a mask of the arms whose start and goal differ; None unless 14 IK joints."""
-        if self.nq != _ARM_REDUCED_NQ:
+        """Return a mask of the arms (and shared torso joints) moving between start and goal."""
+        body_to_reduced = {int(slot): idx for idx, slot in enumerate(
+            np.flatnonzero(self.robot_model.reduced_mask))}
+        left = [body_to_reduced[s] for s in self.robot_model.left_arm_index
+                if s in body_to_reduced]
+        right = [body_to_reduced[s] for s in self.robot_model.right_arm_index
+                 if s in body_to_reduced]
+        shared = [body_to_reduced[s] for s in getattr(self.robot_model, 'shared_ik_index', ())
+                  if s in body_to_reduced]
+        if not left or not right or len(left) + len(right) + len(shared) != self.nq:
             return None
 
         mask = np.zeros(self.nq, dtype=bool)
-        if np.max(np.abs(start[:7] - goal[:7])) > _ARM_MOVE_TOL:
-            mask[:7] = True
-        if np.max(np.abs(start[7:] - goal[7:])) > _ARM_MOVE_TOL:
-            mask[7:] = True
+        left_moved = bool(np.max(np.abs(start[left] - goal[left])) > _ARM_MOVE_TOL)
+        right_moved = bool(np.max(np.abs(start[right] - goal[right])) > _ARM_MOVE_TOL)
+        shared_moved = bool(
+            shared and np.max(np.abs(start[shared] - goal[shared])) > _ARM_MOVE_TOL)
+        if left_moved:
+            mask[left] = True
+        if right_moved:
+            mask[right] = True
+        if shared and (shared_moved or left_moved or right_moved):
+            mask[shared] = True
         return mask
 
     def plan(self, start, goal, active_mask=None):

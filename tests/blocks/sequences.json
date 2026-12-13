@@ -365,6 +365,28 @@
           "height": 0.0
         }
       ]
+    },
+    {
+      "name": "tall6",
+      "group": "tall",
+      "shuffle": true,
+      "tower": [
+        "block_red",
+        "block_yellow",
+        "block_green",
+        "block_orange",
+        "block_blue",
+        "block_purple"
+      ],
+      "locate": [
+        "red block",
+        "yellow block",
+        "green block",
+        "orange block",
+        "blue block",
+        "purple block"
+      ],
+      "steps": []
     }
   ]
 }

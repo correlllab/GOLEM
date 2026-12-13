@@ -63,6 +63,7 @@ camera_init -> pelvis) minus ground truth, each relative to its pose at the run'
 """
 import argparse
 import json
+import random
 import math
 import os
 import re
@@ -1412,7 +1413,13 @@ class Harness:
         With use_stance, the stance phase (reach_stance) runs first, to the sequence's
         stance, and again before each step that carries its own "stance".
         """
-        rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False,
+        seed = None
+        if seq.get("shuffle"):
+            seed = int.from_bytes(os.urandom(4), "little")
+            seq = shuffled_tower(seq, seed)
+            print(f"[stack_harness] {seq['name']}#{index} random order (seed {seed}): {' <- '.join(seq['tower'])}",
+                  flush=True)
+        rec = {"sequence": seq["name"], "run": index, "shuffle_seed": seed, "tower": seq["tower"], "steps": [], "passed": False,
                "stances": []}
         self.runs_started += 1
         self.base_wandered = False  # set by a base move that went astray: no further base move this run
@@ -1808,6 +1815,23 @@ def load_sequences(path=SEQUENCES, task="Blocks", band=None):
                         + seq["steps"])
         out.append(seq)
     return out
+
+
+def shuffled_tower(seq, seed):
+    """Return a copy of a "shuffle" sequence with its tower in a random order drawn from `seed`.
+
+    The tower's blocks are permuted, then the locates (every block) and the grasp/place
+    pairs are rebuilt for that order: each block above the base grasped top-down and
+    placed on the one below it, no arm named.
+    """
+    order = list(seq["tower"])
+    random.Random(seed).shuffle(order)
+    names = [b.replace("block_", "") + " block" for b in order]
+    steps = [{"skill": "locate", "target_object": n, "arm": ""} for n in names]
+    for below, above in zip(names, names[1:]):
+        steps += [{"skill": "grasp", "target_object": above, "arm": "", "top_down": True},
+                  {"skill": "place", "place_target": below, "arm": "", "height": 0.0}]
+    return {**seq, "tower": order, "steps": steps}
 
 
 def select(seqs, names, group):

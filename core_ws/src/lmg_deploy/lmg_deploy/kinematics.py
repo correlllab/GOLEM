@@ -163,8 +163,8 @@ class ArmKinematics:
         then a pull of the torso toward 0 (torso_center_gain of its angle) with each arm's free joints cancelling its
         wrist motion, scaled down to what they cancel within 5 %, without leaving [low, high] and within max_step;
         the step capped at max_step per joint and clamped into [low, high] (policy order). The other joints are held
-        at q0's. max_step, torso_weight and torso_center_gain are training's defaults, which its export does not
-        record.
+        at q0's. The defaults are training's; the controller passes the export's torso_weight and
+        torso_center_gain (arm_ik.solve) where it has them.
         """
         q = np.asarray(q0, dtype=np.float64).copy()
         cols = self.upper_cols

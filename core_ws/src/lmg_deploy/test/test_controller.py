@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from lmg_deploy import rotations as R
-from lmg_deploy.controller import ARMS_OBS_TERMS, LEGS_OBS_TERMS, MarlController, Mode, RobotState, _relative
+from lmg_deploy.controller import ARMS_OBS_TERMS, LEGS_OBS_TERMS, MarlController, Mode, RobotState, TORSO_DEFAULTS, _relative
 from lmg_deploy.imu_calibration import FEET
 from lmg_deploy.kinematics import ArmKinematics
 from shipped_policy import POLICY_DIR, URDF, ZERO_CALIBRATION, shipped_cfg
@@ -424,11 +424,35 @@ def test_arms_with_the_torso_held_are_refused(use_torso):
         _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"], "use_torso": use_torso}})
 
 
-def test_an_integral_without_the_torso_weight_is_refused():
-    """arm_ik.integral without torso_weight is refused at start, naming the key."""
+def test_torso_settings_absent_from_the_export_are_trainings_defaults():
+    """An export without the solve's torso_weight / torso_center_gain or the integral's torso_weight runs on
+    training's defaults (controller.TORSO_DEFAULTS)."""
     cfg = _cfg()
-    with pytest.raises(ValueError, match="torso_weight"):
-        _controller(arm_ik={**cfg["arm_ik"], "integral": {**cfg["arm_ik"]["integral"], "torso_weight": None}})
+    solve = {k: v for k, v in cfg["arm_ik"]["solve"].items() if k not in ("torso_weight", "torso_center_gain")}
+    integral = {**cfg["arm_ik"]["integral"], "torso_weight": None}
+    ctrl, _ = _controller(arm_ik={**cfg["arm_ik"], "solve": solve, "integral": integral})
+    assert ctrl.solve_torso_weight == TORSO_DEFAULTS["solve_torso_weight"] == 0.1
+    assert ctrl.solve_torso_center_gain == TORSO_DEFAULTS["solve_torso_center_gain"] == 0.3
+    assert ctrl.joint_weight[0] == TORSO_DEFAULTS["integral_torso_weight"] == 0.1
+
+
+def test_the_exports_torso_settings_reach_the_solve_and_the_integral(monkeypatch):
+    """The export's arm_ik.solve.torso_weight / torso_center_gain go to every upper-body solve, and
+    arm_ik.integral.torso_weight weights the integral's torso column."""
+    cfg = _cfg()
+    solve = {**cfg["arm_ik"]["solve"], "torso_weight": 0.05, "torso_center_gain": 1.0}
+    integral = {**cfg["arm_ik"]["integral"], "torso_weight": 0.07}
+    ctrl, cfg = _controller(arm_ik={**cfg["arm_ik"], "solve": solve, "integral": integral})
+    assert ctrl.joint_weight[0] == 0.07
+    seen = []
+    real = ctrl.kin.solve_upper
+    monkeypatch.setattr(ctrl.kin, "solve_upper",
+                        lambda *a, **kw: seen.append((kw["torso_weight"], kw["torso_center_gain"])) or real(*a, **kw))
+    state = _state(cfg)
+    ctrl.reset(state)
+    ctrl.request_arm_goal(ctrl.believed.copy(), arms=[0])
+    ctrl.step(state)
+    assert seen and set(seen) == {(0.05, 1.0)}
 
 
 @pytest.mark.parametrize("terms", [["base_lin_acc", "base_ang_vel"], ["arm_goal", "joint_pos"]])

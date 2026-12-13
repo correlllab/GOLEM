@@ -184,7 +184,11 @@ legs' stance marginal. Any base move (restance or arm-side) that went more than 
 request, or left the stance outside the band with the yaw more than 0.17 rad off the intended
 heading (the band's yaw turned by the arm-side turns asked for so far in the run), marks the run
 `base_wandered`: no further base move is sent in it (the skills are still called). A far-row target is then approached to at most 0.30 m from the edge with one
-forward move. Each move is an `arm_side_step` in the run record (target y or edge distance
+forward move (`--far-row-place-aim M` aims a far-row place target's move at M instead,
+e.g. 0.23 m, the band's near limit). `--yaw-cap RAD` cuts each arm-side turn so the yaw ends
+within RAD of the band's, and drops one left under 0.18 rad (default 0: no cap).
+`--base-row near` swaps a shuffled tower's base for a near-row block; it changes the task
+(the tower stands nearer), so it is a diagnostic only. Each move is an `arm_side_step` in the run record (target y or edge distance
 before and after, the step's outcome and true displacement), counted per run.
 
 ## "Step back that far first"

@@ -607,3 +607,26 @@ class TestRecords(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNextBatchArms(unittest.TestCase):
+    """The yaw cap, the far-row place aim and the near-row base keep today's behaviour by default."""
+
+    def test_capped_turn(self):
+        """A turn is cut to end within the cap of the band's yaw, dropped when too small, untouched with no cap."""
+        self.assertEqual(H.capped_turn(-0.30, -0.25, 0.0, 0.0), -0.30)
+        self.assertAlmostEqual(H.capped_turn(-0.30, 0.0, 0.0, 0.30), -0.30)
+        self.assertIsNone(H.capped_turn(-0.30, -0.25, 0.0, 0.30))
+        self.assertAlmostEqual(H.capped_turn(0.30, -0.25, 0.0, 0.30), 0.30)
+
+    def test_far_row_move_default_and_aim(self):
+        """With its defaults far_row_move aims at FAR_ROW_AIM; a 0.23 m aim moves the stance nearer."""
+        self.assertIsNone(H.far_row_move(H.FAR_ROW_EDGE))
+        self.assertAlmostEqual(H.far_row_move(0.38), 0.38 - H.FAR_ROW_AIM)
+        self.assertAlmostEqual(H.far_row_move(0.30, 0.23, 0.23 + H.STEP_MIN_MOVE), 0.30 - 0.23)
+
+    def test_near_row_base(self):
+        """A far-row base is swapped for the first near-row block; a near-row base stays."""
+        order = ["block_orange", "block_purple", "block_green", "block_red"]
+        self.assertEqual(H.near_row_base(order), ["block_green", "block_purple", "block_orange", "block_red"])
+        self.assertEqual(H.near_row_base(["block_red", "block_orange"]), ["block_red", "block_orange"])

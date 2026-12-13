@@ -229,20 +229,20 @@ sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
     LAUNCH=\$!
     # The legs: confirm the policy and wait for the band's release.
     python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out --confirm-service $CONFIRM 2>&1 | tee /out/engage.log
+    [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
     # torso_joint from /joint_states for the whole run (both arm stacks)
     python3 -u /home/code/tests/blocks/torso_log.py /out/torso.csv > /out/torso_log.log 2>&1 &
     TORSO=\$!
     # --bag: the arm goals' feedback (each arm's error from its target) and status, the measured
     # grasp frames, the joints and the sim's ground truth (OUT/bag, rosbag2); the goals go by the
     # action's send_goal service, which rosbag2 on Humble cannot record
-    BAG=
+    BAG_PID=
     if [ $BAG = 1 ]; then
         ros2 bag record -o /out/bag --include-hidden-topics /grasp_frame_target/_action/feedback \
             /grasp_frame_target/_action/status /left_grasp_frame_pose /right_grasp_frame_pose \
             /sim/ground_truth /joint_states > /out/bag.log 2>&1 &
-        BAG=\$!
+        BAG_PID=\$!
     fi
-    [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
     # The perception stand-ins, on ground truth, saving an overlay per answer in /out/standin.
     python3 -u /home/code/tests/blocks/standin_perception.py --ros-args -p overlay_dir:=/out/standin \
         > /out/standin.log 2>&1 &
@@ -268,7 +268,7 @@ PY
     fi
     touch /out/stop
     sleep 5
-    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG 2>/dev/null
+    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG_PID 2>/dev/null
     kill -INT \$LAUNCH
     wait \$LAUNCH
     exit \$rc"

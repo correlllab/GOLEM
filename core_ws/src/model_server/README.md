@@ -9,7 +9,7 @@ other workspace perception packages; the servers share only this package's
 
 | Executable | Service | Interface | Notes |
 |---|---|---|---|
-| `gemini_server` | `/gemini_query` | `custom_ros_messages/srv/GeminiQuery` | Image/text → Gemini text. Further `images`, each after its caption, follow the prompt, so one call compares several frames; `model` picks another Gemini model for one request (its own thinking default). Needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`). |
+| `gemini_server` | `/gemini_query`, `/gemini_point` | `custom_ros_messages/srv/GeminiQuery`, `custom_ros_messages/srv/GeminiPoint` | `/gemini_query`: image/text → Gemini text (optional captioned `images` and per-request `model`). `/gemini_point`: image + prompt → list of pixel points (`geometry_msgs/Point[]`, x=col, y=row) + labels from Gemini's normalized `[y, x]` output. Needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`). |
 | `sam_server` | `/sam_segment` | `custom_ros_messages/srv/SamSegment` | SAM3 promptable segmentation. Loads `weights/sam3.pt`. |
 | `graspgen_server` | `/graspgen` | `custom_ros_messages/srv/GraspGen` | GraspGenX 6-DOF grasp planning. Loads `weights/graspgen/release/{gen,dis}`. |
 | `yolo_server` | pub/sub: `<image_topic>/detections` | `custom_ros_messages/msg/DetectionBundle` | YOLO-World open-vocabulary detection. Subscribes to N `image_topics` (CompressedImage), publishes a DetectionBundle per input topic at `publish_rate_hz` (default 5 Hz). Classes come from the live `queries` param. Loads `weights/yolo_world_battery_best.pt`. |

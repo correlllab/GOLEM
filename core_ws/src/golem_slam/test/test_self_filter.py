@@ -6,7 +6,7 @@ from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import Header
 from tf2_ros import TransformException
 
-from golem_slam.self_filter import cloud_points, SelfFilter
+from golem_slam.self_filter import add_held_boxes, cloud_points, SelfFilter
 
 _BOX = (np.array([-0.1, -0.1, -0.1]), np.array([0.1, 0.1, 0.1]))
 
@@ -126,3 +126,22 @@ def test_warning_again_when_the_set_changes():
     assert len(unseen_warnings) == 2
     assert unseen_warnings[0].endswith('a, b')
     assert unseen_warnings[1].endswith('b')
+
+
+def test_held_boxes_add_a_padded_cube_per_frame():
+    """Each held-box frame gets a padded cube; a frame with a box gets the union of the two."""
+    boxes = add_held_boxes({'pelvis': _BOX}, ['left_grasp_frame', 'pelvis'], 0.10, 0.05)
+    np.testing.assert_allclose(boxes['left_grasp_frame'][0], [-0.10] * 3)
+    np.testing.assert_allclose(boxes['left_grasp_frame'][1], [0.10] * 3)
+    np.testing.assert_allclose(boxes['pelvis'][1], [0.10] * 3)
+    assert add_held_boxes({'pelvis': _BOX}, [], 0.10, 0.05) == {'pelvis': _BOX}
+
+
+def test_a_held_box_drops_the_held_object_points():
+    """A cloud point inside a grasp frame's held cube is dropped like a link's."""
+    boxes = add_held_boxes({}, ['right_grasp_frame'], 0.10, 0.05)
+    node, on_cloud, published = _filter([], [['right_grasp_frame']])
+    node.boxes = boxes
+    on_cloud(_cloud(100))
+    _, xyz = cloud_points(published[0])
+    np.testing.assert_allclose(xyz, [[1.0, 0.0, 0.0]])

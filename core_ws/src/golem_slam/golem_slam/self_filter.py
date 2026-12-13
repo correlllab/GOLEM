@@ -27,6 +27,12 @@ ROS parameters:
                   s, measured on the cloud stamps (sim time under
                   use_sim_time); how long after the first cloud with any TF
                   a link without one is waited for before it is skipped
+  held_box_frames TF frames (e.g. the grippers' grasp frames) each given a cube
+                  of held_box_size, centred on the frame and padded like the
+                  links, for an object a hand holds (it has no collision
+                  geometry in the URDF); empty (the default) adds none. The
+                  cube is filtered whether or not the hand holds anything
+  held_box_size   m, the cube's side before padding
 """
 
 import numpy as np
@@ -65,6 +71,22 @@ def cloud_points(msg):
     return arr, xyz
 
 
+def add_held_boxes(boxes, frames, size, padding):
+    """
+    Return boxes with a cube of side `size` (m) plus `padding` on every side centred on each frame.
+
+    A frame that already has a box gets the union of the two (the box enclosing both).
+    """
+    out = dict(boxes)
+    half = 0.5 * size + padding
+    for frame in frames:
+        lo, hi = np.full(3, -half), np.full(3, half)
+        if frame in out:
+            lo, hi = np.minimum(lo, out[frame][0]), np.maximum(hi, out[frame][1])
+        out[frame] = (lo, hi)
+    return out
+
+
 class SelfFilter(Node):
     """Republish each cloud without the points inside the robot's link boxes."""
 
@@ -77,6 +99,8 @@ class SelfFilter(Node):
             seconds=self.declare_parameter('max_tf_age', 0.2).value)
 
         self.unseen_link_grace = self.declare_parameter('unseen_link_grace', 2.0).value
+        self.held_frames = [f for f in self.declare_parameter('held_box_frames', ['']).value if f]
+        self.held_size = self.declare_parameter('held_box_size', 0.10).value
 
         self.boxes = None
         self.seen_links = set()
@@ -99,8 +123,11 @@ class SelfFilter(Node):
         except (OSError, ValueError, KeyError) as e:
             self.get_logger().error(f'cannot build link boxes from robot_description: {e}')
             return
-        self.boxes = {k: v for k, v in boxes.items() if k not in self.exclude}
-        self.get_logger().info(f'filtering {len(self.boxes)} links, padding {self.padding} m')
+        self.boxes = add_held_boxes({k: v for k, v in boxes.items() if k not in self.exclude},
+                                    self.held_frames, self.held_size, self.padding)
+        self.get_logger().info(f'filtering {len(self.boxes)} links, padding {self.padding} m'
+                               + (f'; held-object cubes of {self.held_size} m at '
+                                  + ', '.join(self.held_frames) if self.held_frames else ''))
 
     def _lookup(self, frame, link, stamp):
         """Return frame -> link at stamp, else the latest within max_tf_age; else raise."""

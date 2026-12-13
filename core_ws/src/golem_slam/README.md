@@ -36,7 +36,11 @@ The same nodes, executables and remaps on every robot:
   A link that has never had a TF (the G1's Dex3 finger links without a hand
   driver) is waited for `unseen_link_grace` (2 s of cloud-stamp time, default)
   after the first cloud with any TF, then skipped and logged once; a link that
-  had a TF and loses it always drops the cloud;
+  had a TF and loses it always drops the cloud. Its `held_box_frames` parameter
+  (empty by default, so off; no launch file sets it yet) adds a cube of
+  `held_box_size` (0.10 m) around each frame named, such as the grippers' grasp
+  frames, so an object a hand holds, which has no collision geometry, is not
+  mapped;
 - `level_odom`: gravity- and floor-aligned `odom`, and `odom → base_footprint`
   per FAST-LIO odometry, with `body → pelvis` at each odometry stamp;
 - OctoMap (`/projected_map`, the static layer of both costmaps);

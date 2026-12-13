@@ -31,8 +31,8 @@ legs:
 
 arms:
   policy: arms.pt
-  num_obs: 118
-  num_actions: 14
+  num_obs: 119
+  num_actions: 15
   ee_frames: [left_wrist_yaw_link, right_wrist_yaw_link]
 
 # FAST-LIO's body frame (/Odometry, camera_init -> body): the MID360's IMU chip, livox_imu_link in the URDF, the

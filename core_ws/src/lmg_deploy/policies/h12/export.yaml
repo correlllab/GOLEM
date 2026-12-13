@@ -117,56 +117,56 @@ imu:
   acc: dropped
 control_dt: 0.01
 kp:
-- 250.0
-- 250.0
-- 250.0
-- 400.0
-- 80.0
+- 200.0
+- 200.0
+- 200.0
+- 300.0
+- 60.0
 - 40.0
-- 250.0
-- 250.0
-- 250.0
-- 400.0
-- 80.0
+- 200.0
+- 200.0
+- 200.0
+- 300.0
+- 60.0
 - 40.0
 - 500.0
-- 250.0
-- 400.0
+- 160.0
+- 160.0
 - 80.0
 - 80.0
 - 20.0
 - 20.0
 - 20.0
-- 250.0
-- 400.0
+- 160.0
+- 160.0
 - 80.0
 - 80.0
 - 20.0
 - 20.0
 - 20.0
 kd:
-- 6.5
-- 6.5
-- 6.5
-- 10.0
-- 1.5
+- 5.5
+- 5.5
+- 5.5
+- 7.5
+- 1.8
 - 0.4
-- 6.5
-- 6.5
-- 6.5
-- 10.0
-- 1.5
+- 5.5
+- 5.5
+- 5.5
+- 7.5
+- 1.8
 - 0.4
 - 6.0
-- 6.0
-- 10.0
+- 4.5
+- 4.5
 - 2.0
 - 2.0
 - 1.0
 - 1.0
 - 1.0
-- 6.0
-- 10.0
+- 4.5
+- 4.5
 - 2.0
 - 2.0
 - 1.0
@@ -201,28 +201,29 @@ default_joint_pos:
 - 0.0
 - 0.0
 leg_action_scales:
-- 0.2
-- 0.2
-- 0.2
-- 0.1875
-- 0.125
 - 0.25
-- 0.2
-- 0.2
-- 0.2
-- 0.1875
-- 0.125
+- 0.25
+- 0.25
+- 0.25
+- 0.16666666666666666
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.16666666666666666
 - 0.25
 arm_residual_scales:
-- 0.048
-- 0.03
+- 0.04
+- 0.075
+- 0.075
 - 0.15
 - 0.1
 - 0.2
 - 0.2
 - 0.2
-- 0.048
-- 0.03
+- 0.075
+- 0.075
 - 0.15
 - 0.1
 - 0.2
@@ -249,6 +250,7 @@ arm_ik:
     clamp: 0.3
     damping: 0.05
     rot_weight: 0.3
+    torso_weight: 0.1
   residual_integrate:
     gain: 0.02
     leak_s: 5.0
@@ -264,7 +266,9 @@ arm_ik:
     rot_weight: 0.5
     joint_range_margin: 0.1
     random_starts: 3
+    use_torso: true
     low:
+    - -2.015
     - -2.8045
     - 0.0895
     - -2.2765
@@ -280,6 +284,7 @@ arm_ik:
     - -0.31625
     - -1.043
     high:
+    - 2.015
     - 1.2345
     - 3.1205
     - 2.6265
@@ -341,13 +346,13 @@ command_sampler:
   - 10.0
 arm_goals: true
 arm_goal_sampler:
-  pair_retries: 8
-  world_frame_prob: 0.0
   curriculum_levels: 10
   curriculum_drop: 0.3
-  goal_box_z_low: 0.05
+  goal_box_z_low: -0.28
+  z_on_pinch: true
   stance_height: 0.9798
-  wrist_up_cone_deg: 45.0
+  pair_retries: 8
+  wrist_up_cone_deg: 180.0
   pool: arm_goal_pool.npz
 reward_share:
   legs:
@@ -379,7 +384,7 @@ arms_obs_terms:
 - wrist_errors
 - reward_share
 source:
-  checkpoint: /home/max/Locomanipulation_game/paper_results/200k_paper_recipe_final/checkpoints/agent_200016.pt
-  goal_pool: /home/max/Locomanipulation_game/paper_results/200k_paper_recipe_final/arm_goal_pool.pt
+  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/checkpoints/agent_1000032.pt
+  goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/arm_goal_pool.pt
   task: LocoManip-Marl-Paper-v0
-  exported: '2026-12-04T10:38:31'
+  exported: '2026-12-12T21:28:28'

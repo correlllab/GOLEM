@@ -222,6 +222,25 @@ class ArmKinematics:
         return q
 
 
+    def upper_cost(self, goals: np.ndarray, q: np.ndarray, rot_weight: float) -> float:
+        """Return a joint solution's cost for both wrists' goals (arms, 7: x y z qw qx qy qz, pelvis frame) at q
+        (rad, policy order): over both wrists, the position error (m) plus rot_weight x the rotation error (rad), plus
+        1e-3 x |torso| (rad). Training's ArmKinematics.solve_best cost, less its 1e3 self-collision term: these
+        kinematics have no collision model. On data of its own: what update() left is not changed."""
+        q_pin = pin.neutral(self.model)
+        q_pin[self._q_idx] = q
+        data = self._sdata
+        pin.framesForwardKinematics(self.model, data, q_pin)
+        o_m_pelvis = data.oMf[self._pelvis_id]
+        cost = 1.0e-3 * abs(float(q[self.upper_cols[0]]))
+        for arm, fid in enumerate(self._ee_ids):
+            pelvis_m_ee = o_m_pelvis.actInv(data.oMf[fid])
+            pos_err, rot_err = compute_pose_error(pelvis_m_ee.translation, quat_from_matrix(pelvis_m_ee.rotation),
+                                                  goals[arm, :3], goals[arm, 3:])
+            cost += float(np.linalg.norm(pos_err)) + rot_weight * float(np.linalg.norm(rot_err))
+        return cost
+
+
 def _skew(v: np.ndarray) -> np.ndarray:
     """Return the cross-product matrix of v."""
     return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])

@@ -528,6 +528,53 @@ def test_a_goal_on_both_arms_is_solved_together():
     assert np.all(_solution_errors(ctrl) < 1e-4) and ctrl.seed_error < 1e-4
 
 
+def _warm_goal_case(draw_from_last):
+    """Return a controller (arm_ik.solve.draw_from_last as given) whose last solution is a fixed draw inside the solve's
+    range (torso 0.46 rad) that the goal pool's rows solve badly, after a goal on both arms at that solution's own
+    wrist poses, and that last solution."""
+    cfg = _cfg()
+    ctrl, cfg = _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"],
+                                                               "draw_from_last": draw_from_last}})
+    state = _state(cfg)
+    ctrl.reset(state)
+    lo, hi = ctrl.solve_low[12:], ctrl.solve_high[12:]
+    rng = np.random.default_rng(0)
+    for _ in range(3):
+        last = lo + (hi - lo) * rng.uniform(0.2, 0.8, 15)
+    ctrl.seed_q = last.copy()
+    q = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q[12:] = last
+    ctrl.kin.update(q)
+    goal = np.stack([np.concatenate(ctrl.kin.wrist_pose(arm)) for arm in range(2)])
+    ctrl.request_arm_goal(goal)
+    return ctrl, last
+
+
+def test_draw_from_last_keeps_the_better_of_the_pool_and_the_last_solution():
+    """With arm_ik.solve.draw_from_last a goal is also solved from the last solution, and the lower-cost solution is
+    kept (kinematics.upper_cost): a goal at the last solution's own wrists is reached from it, where the pool start
+    alone stays over 0.1 off."""
+    pool_only, _ = _warm_goal_case(False)
+    both, last = _warm_goal_case(True)
+    rot_weight = float(both.arm_ik["solve"]["rot_weight"])
+    assert pool_only._upper_cost(pool_only.seed_q, rot_weight) > 0.1
+    assert both._upper_cost(both.seed_q, rot_weight) < 1e-3
+    assert abs(both.seed_q[0] - last[0]) < abs(pool_only.seed_q[0] - last[0])
+
+
+def test_upper_cost_is_the_wrist_errors_plus_a_torso_term():
+    """kinematics.upper_cost: 0 wrist error at a solution's own wrists, leaving 1e-3 x |torso|; a 1 cm shift of one
+    wrist goal adds 0.01."""
+    ctrl, cfg = _controller()
+    q = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q[12] = 0.4
+    ctrl.kin.update(q)
+    goal = np.stack([np.concatenate(ctrl.kin.wrist_pose(arm)) for arm in range(2)])
+    assert ctrl.kin.upper_cost(goal, q, 0.5) == pytest.approx(4e-4, abs=1e-9)
+    goal[1, 0] += 0.01
+    assert ctrl.kin.upper_cost(goal, q, 0.5) == pytest.approx(0.0104, abs=1e-9)
+
+
 def test_hold_arms_stops_an_arm_and_the_torso_where_they_are():
     """hold_arms: the arm's command is its measured wrist pose, its and the torso's posture and trajectory their
     measured angles (at rest); the other arm keeps its command and posture. The held wrist then stays where it was,

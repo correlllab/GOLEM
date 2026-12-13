@@ -21,7 +21,7 @@ EXPECTED = {
         'planner_frames': ('left_grasp_frame', 'right_grasp_frame'),
         'grasp_frames': (('left_grasp_frame', None), ('right_grasp_frame', None)),
         'imu_frame': 'torso_link',
-        'held_joints': ('torso_joint',),
+        'held_joints': (),
         'urdf': 'h1_2_magpie.urdf',
         'collision': ('h1_2_magpie_sphere.urdf', 'h1_2_magpie_sphere_collision.srdf'),
         'shutdown_keeps_held_joints': False,

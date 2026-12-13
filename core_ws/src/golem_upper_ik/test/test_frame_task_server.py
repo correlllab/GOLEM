@@ -696,17 +696,17 @@ def _slot_commands(following, slots):
             np.array([motors[slot].tau for slot in slots]))
 
 
-def test_grasp_frame_target_leaves_the_other_arm_and_the_torso_alone(ros, models):
-    """A one-arm goal leaves the other arm's and the torso's command q and torque bias alone.
+def test_grasp_frame_target_leaves_the_other_arm_alone(ros, models):
+    """A one-arm goal leaves the other arm's command q and torque bias alone.
 
     The H1-2's hold integrates a torque bias (gains.ki) toward the held command; the other arm
-    and the torso sag 0.01 rad below theirs here, and a bias integrated on them would lift
-    them. The server starts without a bias, so their torque stays the gravity torque.
+    sags 0.01 rad below its command here, and a bias integrated on it would lift it. The server
+    starts without a bias, so the untargeted arm's torque stays the gravity torque.
     """
     profile = profile_of('h12')
     following, model, _, poses = grasp_server(ros, models, 'h12')
     others = [profile.body_joints.index(joint) for joint in profile.enabled_joints
-              if joint.startswith('right_')] + [profile.body_joints.index('torso_joint')]
+              if joint.startswith('right_')]
     sag = np.zeros(len(profile.body_joints))
     sag[others] = 0.01
     following.set_sag(sag)

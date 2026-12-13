@@ -76,6 +76,50 @@ JOINT_SPEED_CAP = 0.83
 # limited_step's weight on leaving its bounds, against the step's distance from the one asked
 # for (both in rad^2): leaving them by 1 urad costs as much as missing the step by 1 mrad
 LIMITED_STEP_SLACK_WEIGHT = 1e6
+# bias shared IK joints (the H1-2's torso_joint) toward 0 so the arms absorb reachable motion
+# first and the torso is recruited only when needed. During convergence, SHARED_DAMPING_COST
+# penalises torso steps without steady-state pose bias while SHARED_CENTER_COST pulls gently
+# toward 0; once converged, up to SHARED_RELAX_ITERS nullspace steps with SHARED_RELAX_COST
+# re-center any residual torso angle while keeping the frame errors below threshold.
+SHARED_CENTER_COST = 0.5
+SHARED_DAMPING_COST = 15.0
+SHARED_RELAX_COST = 2.0
+SHARED_RELAX_GAIN = 0.4
+SHARED_RELAX_ITERS = 30
+SHARED_RELAX_TOL = 5e-3  # rad
+SHARED_RELAX_MIN_STEP = 5e-4  # rad
+
+
+class _JointCenteringTask(pink.tasks.Task):
+    """Pull a subset of reduced joints toward 0 with optional step damping."""
+
+    def __init__(self, indices, cost: float, damping_cost: float = 0.0, gain: float = 1.0):
+        """Create a centering task on reduced joint indices."""
+        super().__init__(cost=cost, gain=gain, lm_damping=0.0)
+        self.indices = np.asarray(indices, dtype=int)
+        self.damping_cost = float(damping_cost)
+
+    def compute_error(self, configuration):
+        """Return the selected joints' displacement from 0."""
+        return configuration.q[self.indices]
+
+    def compute_jacobian(self, configuration):
+        """Return the selector Jacobian for the selected reduced joints."""
+        jac = np.zeros((len(self.indices), configuration.model.nv))
+        jac[np.arange(len(self.indices)), self.indices] = 1.0
+        return jac
+
+    def compute_qp_objective(self, configuration):
+        """Return (H, c) with optional step damping added on the selected joints."""
+        H, c = super().compute_qp_objective(configuration)
+        if self.damping_cost > 0.0:
+            H[self.indices, self.indices] += self.damping_cost ** 2
+        return H, c
+
+    def __repr__(self):
+        """Return a readable description of the task."""
+        return (f'_JointCenteringTask(indices={self.indices.tolist()}, '
+                f'cost={self.cost}, damping_cost={self.damping_cost}, gain={self.gain})')
 
 
 @dataclass
@@ -183,6 +227,25 @@ class IKSolver:
         self.step_limits_reduced = [brake, pink.limits.VelocityLimit(model)]
         self.capped_step_limits_reduced = [brake, pink.limits.VelocityLimit(
             model, np.minimum(model.velocityLimit, JOINT_SPEED_CAP))]
+        self._shared_reduced_indices = np.array(
+            [i for i, body_idx in enumerate(np.flatnonzero(robot_model.reduced_mask))
+             if body_idx in robot_model.shared_ik_index],
+            dtype=int,
+        )
+        if self._shared_reduced_indices.size > 0:
+            self._shared_centering_task = _JointCenteringTask(
+                self._shared_reduced_indices,
+                cost=SHARED_CENTER_COST,
+                damping_cost=SHARED_DAMPING_COST,
+            )
+            self._shared_relax_task = _JointCenteringTask(
+                self._shared_reduced_indices,
+                cost=SHARED_RELAX_COST,
+                gain=SHARED_RELAX_GAIN,
+            )
+        else:
+            self._shared_centering_task = None
+            self._shared_relax_task = None
 
     @property
     def q(self):
@@ -328,6 +391,14 @@ class IKSolver:
             candidates = attempts
         return min(candidates, key=self._task_error_score)
 
+    def _frame_tasks_with_regularization(self, relax: bool = False):
+        """Return frame tasks, posture regularizer, and any shared-joint centering task."""
+        tasks = list(self.frame_tasks.values()) + [self.posture_task]
+        shared_task = self._shared_relax_task if relax else self._shared_centering_task
+        if shared_task is not None:
+            tasks.append(shared_task)
+        return tasks
+
     def _solve_ik_reduced_attempt(self, seed_name, q_seed, alpha, timeout):
         """Iterate the IK from q_seed in steps of alpha until it converges or timeout.
 
@@ -347,20 +418,49 @@ class IKSolver:
             self.posture_task.set_target_from_configuration(
                 self.configuration_reduced,
             )
-            tasks = list(self.frame_tasks.values()) + [self.posture_task]
-            vel = self._ik_reduced(tasks, alpha)
+            vel = self._ik_reduced(self._frame_tasks_with_regularization(), alpha)
             self.configuration_reduced.update(
                 self._clamp_reduced(self.configuration_reduced.integrate(vel, alpha)))
             linear_err, angular_err = self._frame_task_errors(
                 self.configuration_reduced,
             )
 
+        converged = (
+            linear_err < LINEAR_THRESHOLD and
+            angular_err < ANGULAR_THRESHOLD
+        )
+        if converged and self._shared_relax_task is not None:
+            idx = self._shared_reduced_indices
+            for _ in range(SHARED_RELAX_ITERS):
+                if time.monotonic() - start_time >= timeout:
+                    break
+                cur = float(np.max(np.abs(self.configuration_reduced.q[idx])))
+                if cur < SHARED_RELAX_TOL:
+                    break
+                q_prev = self.q_reduced
+                self.posture_task.set_target_from_configuration(self.configuration_reduced)
+                try:
+                    vel = self._ik_reduced(
+                        self._frame_tasks_with_regularization(relax=True), alpha)
+                except pink.exceptions.NoSolutionFound:
+                    self.configuration_reduced.update(q_prev)
+                    break
+                q_next = self._clamp_reduced(self.configuration_reduced.integrate(vel, alpha))
+                self.configuration_reduced.update(q_next)
+                lin_n, ang_n = self._frame_task_errors(self.configuration_reduced)
+                nxt = float(np.max(np.abs(q_next[idx])))
+                if (
+                    lin_n >= LINEAR_THRESHOLD or
+                    ang_n >= ANGULAR_THRESHOLD or
+                    nxt >= cur - SHARED_RELAX_MIN_STEP
+                ):
+                    self.configuration_reduced.update(q_prev)
+                    break
+                linear_err, angular_err = lin_n, ang_n
+
         return IKResult(
             q=self._reduced_q_to_full(self.configuration_reduced.q),
-            success=(
-                linear_err < LINEAR_THRESHOLD and
-                angular_err < ANGULAR_THRESHOLD
-            ),
+            success=converged,
             linear_error=linear_err,
             angular_error=angular_err,
             seed_name=seed_name,
@@ -369,8 +469,8 @@ class IKSolver:
     def ik_step_reduced(self):
         """Return one IK step's body joint velocity (rad/s) for the frame tasks; others 0."""
         self.posture_task.set_target_from_configuration(self.configuration_reduced)
-        tasks = list(self.frame_tasks.values()) + [self.posture_task]
-        vel = self._ik_reduced(tasks, self.dt, self.step_limits_reduced)
+        vel = self._ik_reduced(
+            self._frame_tasks_with_regularization(), self.dt, self.step_limits_reduced)
         vel_full = self.robot_model.zero_q_body
         vel_full[self.robot_model.reduced_mask] = vel
         return vel_full

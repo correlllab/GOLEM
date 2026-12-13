@@ -114,11 +114,13 @@ class RobotModel:
         self.profile = profile
         self.body_joints = tuple(profile.body_joints)
         self.num_motor = len(self.body_joints)
-        # body-joint indices of each arm's IK joints
+        # body-joint indices of each arm's IK joints, and of shared IK joints (e.g. torso_joint)
         self.left_arm_index = [self.body_joints.index(joint) for joint in profile.enabled_joints
                                if joint.startswith('left_')]
         self.right_arm_index = [self.body_joints.index(joint)
                                 for joint in profile.enabled_joints if joint.startswith('right_')]
+        self.shared_ik_index = [self.body_joints.index(joint) for joint in profile.enabled_joints
+                                if not joint.startswith(('left_', 'right_'))]
 
         self.model = self._load_urdf_kinematics(filename, free_flyer=True)
         self._add_grasp_frames(self.model, filename)

@@ -258,8 +258,10 @@ def test_rebuild_reduced_rebinds_the_reduced_model(models, robot):
     from golem_upper_ik.core.ik_solver import IKSolver
     model = models(robot)
     solver = IKSolver(model, model.profile.named_configs)
-    # the H1-2's torso, the G1's waist yaw
-    held = model.profile.body_joints.index(model.profile.held_joints[0])
+    # a frozen joint (the G1's waist yaw, or a leg joint when every upper joint is in the IK)
+    frozen_name = (model.profile.held_joints[0] if model.profile.held_joints
+                   else model.profile.body_joints[0])
+    held = model.profile.body_joints.index(frozen_name)
     q = np.zeros(model.num_motor)
     q[held] = 0.3
     try:
@@ -515,7 +517,7 @@ def test_stepped_moves_away_from_limits_are_not_braked(models, robot, base):
                           pink.limits.VelocityLimit(model.model_body_reduced)]
 
         def check(q, vel):
-            default = solver._ik_reduced(list(solver.frame_tasks.values()) + [solver.posture_task],
+            default = solver._ik_reduced(solver._frame_tasks_with_regularization(),
                                          solver.dt, default_limits)
             distance = np.minimum(q - low, high - q)
             if np.all(distance * fraction > np.abs(default) * solver.dt + 1e-3):
@@ -600,3 +602,71 @@ def test_limited_step_keeps_the_limits_when_its_bounds_cannot(models, robot):
         model.state_subscriber = None
         model.set_position_limits(None)
         model.rebuild_reduced_model(np.zeros(model.num_motor))
+
+
+def test_h12_ik_biases_toward_centered_torso_and_recruits_when_needed(models):
+    """H1-2 IK keeps torso_joint near 0 when arms reach alone, and rotates it when needed."""
+    import pinocchio as pin
+    from golem_upper_ik.core.ik_solver import IKSolver
+
+    model = models('h12')
+    solver = IKSolver(model, model.profile.named_configs, dt=0.02, d_min=d_min_of('h12'))
+    mask = model.reduced_mask
+    torso_idx = list(model.profile.enabled_joints).index('torso_joint')
+    left_frame = model.profile.grasp_frames[0].name
+    right_frame = model.profile.grasp_frames[1].name
+
+    def fk(q_red):
+        q_full = model.zero_q_body.copy()
+        q_full[mask] = q_red
+        pin.framesForwardKinematics(model.model_body, model.data_body, q_full)
+        return (
+            model.data_body.oMf[model.model_body.getFrameId(left_frame)].copy(),
+            model.data_body.oMf[model.model_body.getFrameId(right_frame)].copy(),
+        )
+
+    try:
+        # 1. Arm-reachable target (torso=0) solved even from a twisted torso seed returns near 0
+        q_easy = np.asarray(model.profile.named_configs['home'], dtype=float).copy()
+        q_easy[1:8] = [-0.6, 0.3, 0.2, 0.9, 0.1, 0.1, 0.0]
+        q_easy[8:15] = [-0.5, -0.3, -0.2, 0.8, -0.1, -0.1, 0.0]
+        left_easy, right_easy = fk(q_easy)
+
+        q_seed_body = model.zero_q_body.copy()
+        q_seed_red = np.asarray(model.profile.named_configs['home'], dtype=float).copy()
+        q_seed_red[torso_idx] = 0.6
+        q_seed_body[mask] = q_seed_red
+        measured(model, q_seed_body)
+        solver.update_configurations()
+
+        solver.clear_frame_tasks()
+        solver.add_frame_task('left', left_frame, target=left_easy)
+        res_1arm = solver.solve_ik_reduced(alpha=0.1, timeout=2.0)
+        assert res_1arm.success
+        assert abs(res_1arm.q[mask][torso_idx]) < 0.03
+
+        solver.add_frame_task('right', right_frame, target=right_easy)
+        res_2arm = solver.solve_ik_reduced(alpha=0.1, timeout=2.0)
+        assert res_2arm.success
+        assert abs(res_2arm.q[mask][torso_idx]) < 0.05
+
+        # 2. Cross-midline / extended target unreachable at torso=0 recruits torso_joint
+        q_hard = np.asarray(model.profile.named_configs['home'], dtype=float).copy()
+        q_hard[torso_idx] = -0.8
+        q_hard[1:8] = [-1.5, -0.2, 0.0, 0.1, 0.0, 0.0, 0.0]
+        q_hard[8:15] = [0.2, -0.3, 0.0, 0.8, 0.0, 0.0, 0.0]
+        left_hard, right_hard = fk(q_hard)
+
+        q_home_body = model.zero_q_body.copy()
+        q_home_body[mask] = model.profile.named_configs['home']
+        measured(model, q_home_body)
+        solver.update_configurations()
+        solver.clear_frame_tasks()
+        solver.add_frame_task('left', left_frame, target=left_hard)
+        solver.add_frame_task('right', right_frame, target=right_hard)
+        res_hard = solver.solve_ik_reduced(alpha=0.1, timeout=2.0)
+        assert res_hard.success
+        assert abs(res_hard.q[mask][torso_idx]) > 0.3
+    finally:
+        model.state_subscriber = None
+        solver.clear_frame_tasks()

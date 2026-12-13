@@ -146,17 +146,17 @@ def test_g1_model_has_collision(models):
 
 
 def test_rebuild_reduced_relocks_at_measured(models):
-    """Re-locking puts the frozen torso at its measured angle, spheres included."""
-    model = models('h12')
-    torso = model.profile.body_joints.index('torso_joint')
+    """Re-locking puts frozen joints (G1 waist yaw) at their measured angle, spheres included."""
+    model = models('g1')
+    waist = model.profile.body_joints.index('waist_yaw_joint')
     q = np.zeros(model.num_motor)
-    q[model.reduced_mask] = model.profile.named_configs['prep']
-    q[torso] = 0.3
+    q[model.reduced_mask] = model.profile.named_configs['home']
+    q[waist] = 0.3
     at_zero = q.copy()
-    at_zero[torso] = 0.0
-    frame = 'left_wrist_yaw_link'
+    at_zero[waist] = 0.0
+    frame = model.profile.ee_frames[0]
     try:
-        model.state_subscriber = fixed_state(q)  # measured: the torso turned 0.3 rad
+        model.state_subscriber = fixed_state(q)  # measured: the waist turned 0.3 rad
 
         built = model.get_frame_transformation_reduced(frame, q[model.reduced_mask])
         np.testing.assert_allclose(built, model.get_frame_transformation_body(frame, at_zero),
@@ -476,18 +476,19 @@ def pelvis_quaternion(model, q, imu_wxyz):
 
 @pytest.mark.parametrize('robot', ['h12', 'g1'])
 def test_imu_orientation_gives_the_pelvis_orientation(models, robot):
-    """The pelvis orientation follows the IMU, through the held joint when the IMU is above it."""
+    """The pelvis orientation follows the IMU, through the torso/waist joint when above it."""
     from pyquaternion import Quaternion
     model = models(robot)
     profile = model.profile
-    first_held = profile.body_joints.index(profile.held_joints[0])
+    yaw_joint = 'torso_joint' if robot == 'h12' else profile.held_joints[0]
+    first_yaw = profile.body_joints.index(yaw_joint)
     imu = Quaternion(axis=[0.3, 1.0, 0.2], angle=0.4)
-    # the held joints at 0: the IMU frame sits level on the pelvis, so the pelvis is the IMU
+    # the torso/waist at 0: the IMU frame sits level on the pelvis, so the pelvis is the IMU
     q = np.zeros(model.num_motor)
     pelvis = pelvis_quaternion(model, q, imu.elements)
     assert Quaternion.absolute_distance(pelvis, imu) < 1e-6
-    # the first held joint (the H1-2's torso, the G1's waist yaw) turned 0.5 rad
-    q[first_held] = 0.5
+    # the H1-2's torso / G1's waist yaw turned 0.5 rad
+    q[first_yaw] = 0.5
     if robot == 'h12':
         # the IMU on torso_link turns with it: an IMU reading the turn has a level pelvis
         turned = Quaternion(axis=[0.0, 0.0, 1.0], angle=0.5)

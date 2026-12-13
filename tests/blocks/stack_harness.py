@@ -671,6 +671,7 @@ class Harness:
         self.arm_side = True  # --arm-side-stance: side-step so the target is on the working arm's side
         self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
         self.base_wandered = False  # set by a base move that went astray, per run
+        self.turned = 0.0  # rad (+ CCW): the arm-side turns asked for this run
         self.edge_backoff_done = False  # the once-per-run "step back first" back-off
         self.opening_backoff = True  # back off once at the first stance, hands empty
         self.holding = False  # whether a hand holds a block before the current sequence step
@@ -1168,7 +1169,9 @@ class Harness:
                 rec["unsteady"] = rec.get("unsteady", 0) + 1
                 self.wait_sim(2.0)
         rec["after"] = stance_of(self.latest()[1])
-        rec["reached"] = stance_ok(rec["after"], band)
+        # an edge-only restance corrects the edge distance alone, so only that decides it
+        rec["reached"] = (not stance_error(rec["after"], band)["edge_distance"]) if edge_only \
+            else stance_ok(rec["after"], band)
         if rec["reached"]:
             rec["message"] = ""
         elif not rec["message"]:
@@ -1178,8 +1181,13 @@ class Harness:
 
     def check_wandered(self, request, moved, stance, band, kind=""):
         """Mark the base as wandered (no more base moves this run) after a move that went more than twice
-        its request (m), or that left the stance outside the band with the yaw beyond MARGINAL_YAW."""
-        yaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
+        its request (m), or that left the stance outside the band with the yaw beyond MARGINAL_YAW.
+
+        The yaw is measured from the intended heading: the band's yaw turned by the arm-side turns
+        asked for this run (self.turned), so the turns the harness chose do not count as wander.
+        """
+        intended = band.get("yaw", 0.0) + getattr(self, "turned", 0.0)
+        yaw = abs(math.remainder(intended - stance["yaw"], 2 * math.pi))
         out = stance_error(stance, band)["edge_distance"] or abs(band["y"] - stance["y"]) > band["y_tol"]
         if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn", "arm-side-turn", "far-row", "arm-side back") and out and yaw > MARGINAL_YAW):
             if not self.base_wandered:
@@ -1220,6 +1228,7 @@ class Harness:
             p0 = self.latest()[1][:2, 3].copy()
             r = self.run_step({"skill": "step", "dx": 0.0, "dy": 0.0, "dyaw": dyaw}, {"held": None, "placed": []},
                               (None, None))
+            self.turned += dyaw
             after = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
             moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))
             rec.setdefault("arm_side_steps", []).append({
@@ -1449,6 +1458,7 @@ class Harness:
                "stances": []}
         self.runs_started += 1
         self.base_wandered = False  # set by a base move that went astray: no further base move this run
+        self.turned = 0.0
         self.edge_backoff_done = False
         self.holding = False
         self.run_rec = rec

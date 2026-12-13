@@ -133,7 +133,8 @@ Before every grasp and place (not before locates) the harness records the stance
 only when the edge distance is out of the band, restores that alone with one move forward
 or back (two if the first ends outside the band): no turn or side-step, whose back-off can
 strand the robot where the step skill will not approach. Then it goes on whatever the
-result. Each is a `restance` in the run record (before and after,
+result. A restance counts as reached when the edge distance is in the band, whatever
+the yaw and y. Each is a `restance` in the run record (before and after,
 steps); a held block lost during one is `lost_in_carry`. A skill that ends "the stance is
 marginal" (its 'step to re-place the feet' is not chained) ends the run as
 `stance_marginal`.
@@ -180,7 +181,8 @@ two per skill call, each re-measured, stopping once the target is 0.10 m to the 
 the edge distance under 0.26 m is followed by one step back to 0.33 m. No step goal both
 turns and translates: such a goal is sent as a turn, then the translation. None once a skill or step reported the
 legs' stance marginal. Any base move (restance or arm-side) that went more than twice its
-request, or left the stance outside the band with the yaw beyond 0.17 rad, marks the run
+request, or left the stance outside the band with the yaw more than 0.17 rad off the intended
+heading (the band's yaw turned by the arm-side turns asked for so far in the run), marks the run
 `base_wandered`: no further base move is sent in it (the skills are still called). A far-row target is then approached to at most 0.30 m from the edge with one
 forward move. Each move is an `arm_side_step` in the run record (target y or edge distance
 before and after, the step's outcome and true displacement), counted per run.

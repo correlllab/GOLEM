@@ -495,6 +495,20 @@ class TestWanderAndYaw(unittest.TestCase):
                 H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.21)), band)
                 self.assertTrue(h.base_wandered)
 
+    def test_wander_yaw_is_from_the_intended_heading(self):
+        """A yaw the harness's own arm-side turns asked for is not wander; drift off that heading is."""
+        import types
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        h = types.SimpleNamespace(base_wandered=False, turned=-0.55)
+        with open(os.devnull, "w") as null:
+            import contextlib
+            with contextlib.redirect_stdout(null):
+                H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.56)), band)
+                self.assertFalse(h.base_wandered)
+                h.turned = 0.0
+                H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.56)), band)
+                self.assertTrue(h.base_wandered)
+
 
 class TestOffsets(unittest.TestCase):
     """Release and tower offsets keep their direction."""

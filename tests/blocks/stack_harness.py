@@ -618,8 +618,8 @@ def classify_run(rec):
 
 # ---------------------------------------------------------------- ROS side
 
-def engage(out):
-    """Wait for the band's release, confirming the leg policy; return 0 once released."""
+def engage(out, confirm_service="/lowerbody/confirm_engage"):
+    """Wait for the band's release, confirming the leg policy on `confirm_service`; return 0 once released."""
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "g1"))
     import test_sim_bringup as bringup_test
     import test_sim_nav as nav_test
@@ -632,10 +632,15 @@ def engage(out):
 
     d = Engager(out, "blocks_engage")
     try:
-        ok = d.wait_band_released(timeout=600.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True)
+        ok = d.wait_band_released(timeout=600.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True,
+                                    confirm_service=confirm_service)
         return 0 if ok else 1
     finally:
         d.close()
+
+
+# --shuffle-seed: the tower order of a "shuffle" sequence; None draws one per run
+SHUFFLE_SEED = None
 
 
 class Harness:
@@ -1415,7 +1420,7 @@ class Harness:
         """
         seed = None
         if seq.get("shuffle"):
-            seed = int.from_bytes(os.urandom(4), "little")
+            seed = SHUFFLE_SEED if SHUFFLE_SEED is not None else int.from_bytes(os.urandom(4), "little")
             seq = shuffled_tower(seq, seed)
             print(f"[stack_harness] {seq['name']}#{index} random order (seed {seed}): {' <- '.join(seq['tower'])}",
                   flush=True)
@@ -1854,6 +1859,8 @@ def run(args):
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
+    global SHUFFLE_SEED
+    SHUFFLE_SEED = args.shuffle_seed
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     h.arm_side = args.arm_side_stance == "on"
     h.side_step_max = args.side_step_max
@@ -1942,6 +1949,10 @@ def main():
                         help="s of robot time per skill goal but a grasp's (locate, place, step)")
     parser.add_argument("--grasp-timeout", type=float, default=GRASP_TIMEOUT, help="s of robot time per grasp goal")
     parser.add_argument("--list", action="store_true", help="print the sequences and exit")
+    parser.add_argument("--shuffle-seed", type=int, default=None,
+                        help="seed of a shuffle sequence's tower order (default: a new one each run)")
+    parser.add_argument("--confirm-service", default="/lowerbody/confirm_engage",
+                        help="engage: the leg node's confirm service")
     parser.add_argument("--visual-servo", action="store_true",
                         help="ask every grasp for the hand-camera visual servo (SkillGrasp.visual_servo)")
     a = parser.parse_args()
@@ -1950,7 +1961,7 @@ def main():
             print(f"{s['name']} [{s.get('group')}]: {' <- '.join(s['tower'])} ({len(s['steps'])} steps)")
         return 0
     if a.role == "engage":
-        return engage(a.out)
+        return engage(a.out, a.confirm_service)
     if a.role == "names":
         # the selected sequences' names, one a line, for test_blocks_stack.sh's one-run bringups
         try:

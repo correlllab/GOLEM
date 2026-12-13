@@ -77,7 +77,7 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND=
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= ARM_STACK=upper_ik SEED=
 IN_BRINGUP=0 ARM_SIDE=on SIDE_MAX=0.15
 usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -90,6 +90,8 @@ while [ $# -gt 0 ]; do
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
         --side-step-max) SIDE_MAX=${2:?}; shift 2 ;;
         --visual-servo) SERVO=--visual-servo; shift ;;
+        --arm-stack) ARM_STACK=${2:?}; shift 2 ;;
+        --shuffle-seed) SEED=${2:?}; shift 2 ;;
         --group) GROUP=${2:?}; shift 2 ;;
         --task) TASK=${2:?}; shift 2 ;;
         --stance-band) BAND=${2:?}; shift 2 ;;
@@ -126,7 +128,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
                 --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --side-step-max "$SIDE_MAX" \
-                ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE > "$OUT/$seq-$i.log" 2>&1 || true
+                ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
                 exit 2
@@ -193,10 +195,18 @@ NSEQ=5
 [ "$SEQUENCES" = all ] || NSEQ=$(tr ',' '\n' <<< "$SEQUENCES" | grep -c .)
 BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 [ "$KEEP" = 0 ] || BUDGET=86400
+# --arm-stack: upper_ik is the H1-2 sim bringup (ALMI legs, golem_upper_ik arms); lmg is
+# lmg_deploy's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
+# started by this script for both
+case "$ARM_STACK" in
+    upper_ik) LAUNCH_ARGS="h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false" CONFIRM=/lowerbody/confirm_engage ;;
+    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false" CONFIRM=/marl_deploy_node/confirm_engage ;;
+    *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
+esac
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"
@@ -206,11 +216,14 @@ fi
 
 # The stack, the engage, the stand-ins, golem_skills, then the harness; then everything
 # stops, the sim first (it reads /out/stop) with the robot standing, then the bringup.
-sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false \
+sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
         > /out/launch.log 2>&1 &
     LAUNCH=\$!
     # The legs: confirm the policy and wait for the band's release.
-    python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out 2>&1 | tee /out/engage.log
+    python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out --confirm-service $CONFIRM 2>&1 | tee /out/engage.log
+    # torso_joint from /joint_states for the whole run (both arm stacks)
+    python3 -u /home/code/tests/blocks/torso_log.py /out/torso.csv > /out/torso_log.log 2>&1 &
+    TORSO=\$!
     [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
     # The perception stand-ins, on ground truth, saving an overlay per answer in /out/standin.
     python3 -u /home/code/tests/blocks/standin_perception.py --ros-args -p overlay_dir:=/out/standin \
@@ -237,7 +250,7 @@ PY
     fi
     touch /out/stop
     sleep 5
-    kill -INT \$SKILLS \$STANDIN 2>/dev/null
+    kill -INT \$SKILLS \$STANDIN \$TORSO 2>/dev/null
     kill -INT \$LAUNCH
     wait \$LAUNCH
     exit \$rc"

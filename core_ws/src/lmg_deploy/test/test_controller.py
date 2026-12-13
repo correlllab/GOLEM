@@ -28,8 +28,8 @@ LEGS = {"gyro": slice(0, 3), "gravity": slice(3, 6), "cmd": slice(6, 9), "ee_tar
         "q": slice(23, 50), "dq": slice(50, 77), "phase": slice(77, 79), "phase_cos": slice(79, 81),
         "actions": slice(81, 93), "reward_share": slice(93, 94)}
 ARMS = {"gyro": slice(0, 3), "gravity": slice(3, 6), "cmd": slice(6, 9), "ee_targets": slice(9, 23),
-        "q": slice(23, 50), "dq": slice(50, 77), "actions": slice(77, 91), "wrist_poses": slice(91, 105),
-        "wrist_errors": slice(105, 117), "reward_share": slice(117, 118)}
+        "q": slice(23, 50), "dq": slice(50, 77), "actions": slice(77, 92), "wrist_poses": slice(92, 106),
+        "wrist_errors": slice(106, 118), "reward_share": slice(118, 119)}
 
 
 def _cfg():
@@ -152,7 +152,8 @@ def test_matches_isaaclab():
 
 
 def test_jacobian_matches_finite_differences():
-    """The wrist Jacobian's linear rows are the COM point's (as PhysX reports them), its angular rows the link's."""
+    """The wrist Jacobian's linear rows are the COM point's (as PhysX reports them), its angular rows the link's, over
+    the torso and the arm's own joints."""
     cfg = _cfg()
     kin = _kin(cfg)
     q = np.array(cfg["default_joint_pos"]) + RNG.uniform(-0.3, 0.3, size=27)
@@ -165,11 +166,12 @@ def test_jacobian_matches_finite_differences():
 
     for arm in range(2):
         assert np.linalg.norm(kin._jac_points[arm]) > 0.02    # the URDF inertial origin was read
-        jac = kin._jacobians[arm]
+        jac = kin.upper_jacobian(arm)
         pos0, quat0 = kin.wrist_pose(arm)
         com0 = com(arm)
         eps = 1e-6
-        for k, col in enumerate(kin.arm_cols[arm]):
+        for k in [0, *kin.upper_arm_cols[arm]]:
+            col = kin.upper_cols[k]
             dq = q.copy()
             dq[col] += eps
             kin.update(dq)
@@ -180,6 +182,74 @@ def test_jacobian_matches_finite_differences():
         kin.update(q)
 
 
+def test_upper_jacobian_covers_the_torso_and_its_own_arm():
+    """Each wrist's upper-body Jacobian runs over [torso, left 7, right 7], the policy's joints 12-26, with zeros for the
+    other arm's columns and non-zero ones for the torso's."""
+    cfg = _cfg()
+    kin = _kin(cfg)
+    names = cfg["joint_names"]
+    assert [names[c] for c in kin.upper_cols] == names[12:]
+    kin.update(np.array(cfg["default_joint_pos"]) + RNG.uniform(-0.3, 0.3, size=27))
+    for arm in range(2):
+        jac = kin.upper_jacobian(arm)
+        assert jac.shape == (6, 15)
+        np.testing.assert_array_equal(jac[:, kin.upper_arm_cols[1 - arm]], 0.0)
+        assert np.linalg.norm(jac[:, 0]) > 0.1
+
+
+def _upper_bounds(cfg, kin):
+    """Return 27-wide solve bounds: the upper body inside its hard limits less 0.1 rad, the rest unbounded."""
+    low, high = np.full(27, -np.inf), np.full(27, np.inf)
+    cols = kin.upper_cols
+    low[cols], high[cols] = kin.joint_limits[cols, 0] + 0.1, kin.joint_limits[cols, 1] - 0.1
+    return low, high
+
+
+def test_solve_upper_reaches_both_wrists_and_holds_the_other_joints():
+    """solve_upper puts both wrists on goals the upper body reaches, inside its bounds, and leaves the legs as q0's."""
+    cfg = _cfg()
+    kin = _kin(cfg)
+    low, high = _upper_bounds(cfg, kin)
+    default = np.array(cfg["default_joint_pos"])
+    for _ in range(5):
+        q_goal = default.copy()
+        q_goal[kin.upper_cols] += RNG.uniform(-0.4, 0.4, size=15)
+        q_goal = np.clip(q_goal, low, high)
+        kin.update(q_goal)
+        goals = np.stack([np.concatenate(kin.wrist_pose(arm)) for arm in range(2)])
+        q0 = default + RNG.uniform(-0.05, 0.05, size=27)
+        q = kin.solve_upper(goals, q0, low, high, iters=60, damping=0.05, rot_weight=0.5)
+        others = np.setdiff1d(np.arange(27), kin.upper_cols)
+        np.testing.assert_array_equal(q[others], q0[others])
+        assert np.all(q >= low) and np.all(q <= high)
+        kin.update(q)
+        for arm in range(2):
+            pos, quat = kin.wrist_pose(arm)
+            pos_err, rot_err = R.compute_pose_error(pos, quat, goals[arm, :3], goals[arm, 3:])
+            assert np.linalg.norm(pos_err) < 2e-3 and np.linalg.norm(rot_err) < 2e-2
+
+
+def test_solve_upper_pulls_the_torso_toward_zero_where_the_arms_absorb_it():
+    """Started at goals the arms reach with the torso turned, the solve keeps the wrists there and brings the torso
+    back toward 0, the arms taking up its motion (here from 0.3 to about 0.13 rad, where the arms' wrist joints can no
+    longer cancel more of it); without the pull the torso stays turned."""
+    cfg = _cfg()
+    kin = _kin(cfg)
+    low, high = _upper_bounds(cfg, kin)
+    q0 = np.array(cfg["default_joint_pos"])
+    q0[kin.upper_cols] = [0.3, -0.2, 0.3, 0.0, 1.0, 0.0, 0.0, 0.0, -0.2, -0.3, 0.0, 1.0, 0.0, 0.0, 0.0]
+    kin.update(q0)
+    goals = np.stack([np.concatenate(kin.wrist_pose(arm)) for arm in range(2)])
+    pulled = kin.solve_upper(goals, q0, low, high, iters=60, damping=0.05, rot_weight=0.5)
+    held = kin.solve_upper(goals, q0, low, high, iters=60, damping=0.05, rot_weight=0.5, torso_center_gain=0.0)
+    torso = kin.upper_cols[0]
+    assert abs(pulled[torso]) < 0.15 and abs(held[torso] - 0.3) < 1e-6
+    kin.update(pulled)
+    for arm in range(2):
+        pos, _ = kin.wrist_pose(arm)
+        assert np.linalg.norm(pos - goals[arm, :3]) < 5e-3
+
+
 # -- controller --------------------------------------------------------------------
 
 
@@ -187,20 +257,20 @@ def _controller(legs=None, arms=None, **overrides):
     """Return a controller on the shipped config with the overrides, and the config; zero actors by default."""
     cfg = _cfg()
     cfg.update(overrides)
-    return MarlController(cfg, _kin(cfg), legs or ZeroNetwork(12), arms or ZeroNetwork(14),
+    return MarlController(cfg, _kin(cfg), legs or ZeroNetwork(12), arms or ZeroNetwork(15),
                           imu_calibration=ZERO_CALIBRATION), cfg
 
 
 def test_observation_sizes_and_layout():
-    """The legs see 94 inputs and the arms 118, each actor's terms in the export's order, its lambda last."""
-    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(14))
+    """The legs see 94 inputs and the arms 119, each actor's terms in the export's order, its lambda last."""
+    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(15))
     ctrl, cfg = _controller(legs=legs, arms=arms)
     state = _state(cfg)
     ctrl.reset(state)
     ctrl.set_velocity_command(np.array([0.5, 0.0, 0.0]))
     ctrl.step(state)
     lo, ao = legs.inputs[-1], arms.inputs[-1]
-    assert lo.shape == (94,) and ao.shape == (118,)
+    assert lo.shape == (94,) and ao.shape == (119,)
     np.testing.assert_allclose(lo[LEGS["gravity"]], [0, 0, -1])                   # projected gravity
     np.testing.assert_allclose(lo[LEGS["cmd"]], ctrl.observed_command())         # the low-passed command
     assert lo[LEGS["cmd"]][0] > 0.0
@@ -229,7 +299,7 @@ def test_gait_phase_zero_when_standing():
 
 def test_gait_phase_cos():
     """gait_phase_cos: each leg's phase cos after its sin, the legs half a period apart, by the step count."""
-    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(14))
+    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(15))
     ctrl, cfg = _controller(legs=legs, arms=arms)
     state = _state(cfg)
     ctrl.reset(state)
@@ -288,7 +358,7 @@ def test_example_config_builds_a_controller():
         with open(os.path.join(HERE, "..", "config", name)) as f:
             cfg.update(yaml.safe_load(f))
     cfg["arm_goal_sampler"]["pool"] = _cfg()["arm_goal_sampler"]["pool"]
-    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(14))
+    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(15))
     ctrl = MarlController(cfg, _kin(cfg), legs, arms, imu_calibration=ZERO_CALIBRATION)
     state = _state(cfg)
     ctrl.reset(state)
@@ -345,6 +415,22 @@ def test_an_arm_solve_without_its_settings_is_refused(key):
         _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"], key: None}})
 
 
+@pytest.mark.parametrize("use_torso", [False, None])
+def test_arms_with_the_torso_held_are_refused(use_torso):
+    """An export whose arms drive 14 joints with the torso held (arm_ik.solve.use_torso false or absent) is refused
+    at start, naming the key: this controller's arms drive the torso too."""
+    cfg = _cfg()
+    with pytest.raises(ValueError, match="use_torso"):
+        _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"], "use_torso": use_torso}})
+
+
+def test_an_integral_without_the_torso_weight_is_refused():
+    """arm_ik.integral without torso_weight is refused at start, naming the key."""
+    cfg = _cfg()
+    with pytest.raises(ValueError, match="torso_weight"):
+        _controller(arm_ik={**cfg["arm_ik"], "integral": {**cfg["arm_ik"]["integral"], "torso_weight": None}})
+
+
 @pytest.mark.parametrize("terms", [["base_lin_acc", "base_ang_vel"], ["arm_goal", "joint_pos"]])
 def test_older_observation_terms_are_refused(terms):
     """The accelerometer and the arm-goal flag, which no shipped actor observes, are not terms this controller
@@ -371,9 +457,17 @@ def test_arm_goal_replaces_the_command_and_walking_goes_on():
     assert np.linalg.norm(ctrl.observed_command()) > 0.0
 
 
-def test_a_one_arm_goal_leaves_the_other_arms_command_and_posture():
-    """A goal on one arm moves that arm's command and posture seed only; the other keeps both, from navigation (the
-    rest pose, the default angles) or from an earlier goal; its row of poses is not read."""
+def _solution_errors(ctrl):
+    """Return each wrist's position error (m) at the controller's joint solution, to its command."""
+    q = ctrl.default.copy()
+    q[12:] = ctrl.seed_q
+    return np.linalg.norm(ctrl.kin.wrist_positions(q) - ctrl.believed[:, :3], axis=1)
+
+
+def test_a_one_arm_goal_leaves_the_other_arms_command():
+    """A goal on one arm moves that arm's command only; the other keeps its command, from navigation (the rest pose)
+    or from an earlier goal, and its row of poses is not read. The upper body's solution, shared through the torso,
+    puts both wrists on their commands."""
     ctrl, cfg = _controller()
     state = _state(cfg)
     ctrl.reset(state)
@@ -384,82 +478,86 @@ def test_a_one_arm_goal_leaves_the_other_arms_command_and_posture():
     assert ctrl.mode == Mode.ARM
     np.testing.assert_allclose(ctrl.believed[0], goal[0], atol=1e-12)
     np.testing.assert_array_equal(ctrl.believed[1], ctrl.rest_pose[1])
-    np.testing.assert_array_equal(ctrl.seed_q[7:], ctrl.default[20:])
-    assert np.abs(ctrl.seed_q[:7] - ctrl.default[13:20]).max() > 0.05
-    left_seed = ctrl.seed_q[:7].copy()
+    assert np.abs(ctrl.seed_q[1:8] - ctrl.default[13:20]).max() > 0.05
+    assert np.all(_solution_errors(ctrl) < 2e-3)
     right = ctrl.rest_pose.copy()
     right[1, :3] += [0.08, 0.0, 0.12]
     ctrl.request_arm_goal(right, arms=[1])
     np.testing.assert_allclose(ctrl.believed[0], goal[0], atol=1e-12)
-    np.testing.assert_array_equal(ctrl.seed_q[:7], left_seed)
-    assert np.abs(ctrl.seed_q[7:] - ctrl.default[20:]).max() > 0.05
+    np.testing.assert_allclose(ctrl.believed[1], right[1], atol=1e-12)
+    assert np.all(_solution_errors(ctrl) < 2e-3)
 
 
-def test_both_arms_goal_seeds_as_one_goal_per_arm():
-    """A goal on both arms gives each arm the seed a goal on it alone gives (the arms' solves are their own)."""
+def test_a_goal_on_both_arms_is_solved_together():
+    """A goal on both arms is one coupled solve of the torso and both arms: both wrists of the solution reach their
+    goals, and the per-step solve then closes what the draw left."""
     ctrl, cfg = _controller()
     goal = ctrl.rest_pose.copy()
     goal[0, :3] += [0.08, 0.0, 0.12]
     goal[1, :3] += [0.05, -0.02, 0.10]
-    ctrl.reset(_state(cfg))
+    state = _state(cfg)
+    ctrl.reset(state)
     ctrl.request_arm_goal(goal)
-    both = ctrl.seed_q.copy()
-    for arm, cols in ((0, slice(0, 7)), (1, slice(7, 14))):
-        ctrl.reset(_state(cfg))
-        ctrl.request_arm_goal(goal, arms=[arm])
-        np.testing.assert_allclose(ctrl.seed_q[cols], both[cols], atol=1e-12)
+    assert np.all(_solution_errors(ctrl) < 2e-3)
+    for _ in range(30):
+        ctrl.step(state)
+    assert np.all(_solution_errors(ctrl) < 1e-4) and ctrl.seed_error < 1e-4
 
 
-def test_hold_arms_stops_an_arm_where_it_is():
-    """hold_arms: the arm's command is its measured wrist pose, its posture and trajectory its measured angles (at
-    rest); the other arm keeps its command and posture; the trajectory then stays on the measured angles."""
+def test_hold_arms_stops_an_arm_and_the_torso_where_they_are():
+    """hold_arms: the arm's command is its measured wrist pose, its and the torso's posture and trajectory their
+    measured angles (at rest); the other arm keeps its command and posture. The held wrist then stays where it was,
+    while the solve may turn the torso back toward 0 with the arm taking up the motion."""
     ctrl, cfg = _controller(torque_headroom=None)
     state = _state(cfg)
     ctrl.reset(state)
     goal = ctrl.rest_pose.copy()
     goal[:, :3] += [0.08, 0.0, 0.12]
     ctrl.request_arm_goal(goal)
-    right_cmd, right_seed = ctrl.believed[1].copy(), ctrl.seed_q[7:].copy()
+    right_cmd, right_seed = ctrl.believed[1].copy(), ctrl.seed_q[8:].copy()
     q = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q[12] = 0.2
     q[13:20] += np.array([-0.3, 0.2, 0.1, 0.4, 0.0, -0.1, 0.05])
     ctrl.hold_arms(q, [0])
     ctrl.kin.update(q)
-    np.testing.assert_allclose(ctrl.believed[0], np.concatenate(ctrl.kin.wrist_pose(0)), atol=1e-12)
-    np.testing.assert_array_equal(ctrl.seed_q[:7], q[13:20])
-    np.testing.assert_array_equal(ctrl.ik_q[:7], q[13:20])
-    np.testing.assert_array_equal(ctrl.traj_v[:7], 0.0)
+    held_pose = np.concatenate(ctrl.kin.wrist_pose(0))
+    np.testing.assert_allclose(ctrl.believed[0], held_pose, atol=1e-12)
+    np.testing.assert_array_equal(ctrl.seed_q[:8], q[12:20])
+    np.testing.assert_array_equal(ctrl.ik_q[:8], q[12:20])
+    np.testing.assert_array_equal(ctrl.traj_v[:8], 0.0)
     np.testing.assert_array_equal(ctrl.believed[1], right_cmd)
-    np.testing.assert_array_equal(ctrl.seed_q[7:], right_seed)
+    np.testing.assert_array_equal(ctrl.seed_q[8:], right_seed)
     held = _state(cfg, q)
     for _ in range(300):
         ctrl.step(held)
-    np.testing.assert_allclose(ctrl.ik_q[:7], q[13:20], atol=1e-6)
+    target = ctrl.default.copy()
+    target[12:] = ctrl.ik_q
+    np.testing.assert_allclose(ctrl.kin.wrist_positions(target)[0], held_pose[:3], atol=1e-4)
 
 
 # -- action terms ------------------------------------------------------------------------
 
 
 def test_targets_inside_the_safety_clip():
-    """Saturated actions keep every leg and arm target inside the URDF limits by the margin."""
-    ctrl, cfg = _controller(legs=ConstNetwork(np.full(12, 10.0)), arms=ConstNetwork(np.full(14, 10.0)))
+    """Saturated actions keep every leg, torso and arm target inside the URDF limits by the margin."""
+    ctrl, cfg = _controller(legs=ConstNetwork(np.full(12, 10.0)), arms=ConstNetwork(np.full(15, 10.0)))
     state = _state(cfg)
     ctrl.reset(state)
     for _ in range(20):
         cmd = ctrl.step(state)
     limits = ctrl.kin.joint_limits
-    legs_arms = np.r_[0:12, 13:27]
-    assert np.all(cmd.q[legs_arms] <= limits[legs_arms, 1] - 0.001 + 1e-12)
-    assert np.all(cmd.q[legs_arms] >= limits[legs_arms, 0] + 0.001 - 1e-12)
+    assert np.all(cmd.q <= limits[:, 1] - 0.001 + 1e-12)
+    assert np.all(cmd.q >= limits[:, 0] + 0.001 - 1e-12)
 
 
 def test_torque_headroom_bounds_the_pd_demand():
     """Every target's PD torque at the measured state is within torque_headroom x effort_limits."""
-    ctrl, cfg = _controller(legs=ConstNetwork(np.full(12, 10.0)), arms=ConstNetwork(np.full(14, -10.0)))
+    ctrl, cfg = _controller(legs=ConstNetwork(np.full(12, 10.0)), arms=ConstNetwork(np.full(15, -10.0)))
     state = _state(cfg)
     state.dq = RNG.normal(scale=2.0, size=27)
     ctrl.reset(state)
     cmd = ctrl.step(state)
-    joints = np.r_[0:12, 13:27]
+    joints = np.arange(27)
     demand = ctrl.kp[joints] * (cmd.q[joints] - state.q[joints]) - ctrl.kd[joints] * state.dq[joints]
     assert np.all(np.abs(demand) <= cfg["torque_headroom"] * ctrl.effort_limits[joints] + 1e-9)
 
@@ -508,7 +606,7 @@ def test_controller_reset_resets_recurrent_actors():
             """Count one reset."""
             self.resets += 1
 
-    legs, arms = Resettable(12), Resettable(14)
+    legs, arms = Resettable(12), Resettable(15)
     ctrl, cfg = _controller(legs=legs, arms=arms)
     before = legs.resets, arms.resets
     ctrl.reset(_state(cfg))
@@ -574,9 +672,9 @@ def test_warmed_controller_steps_as_a_cold_one(monkeypatch):
 def test_per_joint_action_scales():
     """Per-joint scales map each action to its target and back to the observed action; a wrong count raises."""
     scales = np.linspace(0.1, 0.3, 12)
-    residual = np.linspace(0.05, 0.4, 14)
+    residual = np.linspace(0.05, 0.4, 15)
     legs = ConstNetwork(np.ones(12))
-    ctrl, cfg = _controller(legs=legs, arms=ConstNetwork(np.ones(14)), leg_action_scales=scales.tolist(),
+    ctrl, cfg = _controller(legs=legs, arms=ConstNetwork(np.ones(15)), leg_action_scales=scales.tolist(),
                             arm_residual_scales=residual.tolist(), torque_headroom=None, target_limits=None,
                             target_margin=1.0)
     state = _state(cfg)
@@ -709,7 +807,7 @@ def test_obs_left_out_terms_are_cut_from_the_full_vector():
     a, b = full.last_obs["legs"], trimmed.last_obs["legs"]
     np.testing.assert_allclose(b, np.concatenate([a[3:77], a[79:]]))
     a, b = full.last_obs["arms"], trimmed.last_obs["arms"]
-    np.testing.assert_allclose(b, np.concatenate([a[0:9], a[23:91], a[105:]]))
+    np.testing.assert_allclose(b, np.concatenate([a[0:9], a[23:92], a[106:]]))
 
 
 # -- arm_ik: mdp.IKPostureArmAction ----------------------------------------------------------
@@ -729,10 +827,10 @@ def _ik_controller(arms_net=None, arm_ik=None, gravity=False, pool=None, **overr
                      "freeze": {**base["freeze"], "settle_s": 1e9}, **(arm_ik or {})}
     if pool is not None:
         cfg["arm_goal_sampler"] = {**cfg["arm_goal_sampler"], "pool": pool}
-    ctrl = MarlController(cfg, _kin(cfg), ZeroNetwork(12), arms_net or ZeroNetwork(14),
+    ctrl = MarlController(cfg, _kin(cfg), ZeroNetwork(12), arms_net or ZeroNetwork(15),
                           imu_calibration=ZERO_CALIBRATION)
     if not gravity:
-        ctrl._gravity_offset = lambda state, arm_q: np.zeros(14)
+        ctrl._gravity_offset = lambda state, upper_q: np.zeros(15)
     return ctrl, cfg
 
 
@@ -742,136 +840,138 @@ def _no_solve(cfg, **solve):
 
 
 def _arm_q(cfg, offsets):
-    """Return the default pose with the arm joints moved by offsets (14,)."""
+    """Return the default pose with the upper body (torso, left 7, right 7) moved by offsets (15,)."""
     q = np.array(cfg["default_joint_pos"], dtype=np.float64)
-    q[13:] += offsets
+    q[12:] += offsets
     return q
 
 
-def _wrist_goal(ctrl, arm_q):
-    """Return both wrists' poses (2, 7) at the default pose with the arms at arm_q (14,)."""
+def _wrist_goal(ctrl, upper_q):
+    """Return both wrists' poses (2, 7) at the default pose with the upper body at upper_q (15,)."""
     q = ctrl.default.copy()
-    q[13:] = arm_q
+    q[12:] = upper_q
     ctrl.kin.update(q)
     return np.stack([np.concatenate(ctrl.kin.wrist_pose(arm)) for arm in range(2)])
 
 
-def _pool(ctrl, cfg, joints_per_arm, path):
-    """Write a goal pool whose rows are the wrist poses at the given arm angles, in the stance frame at the default
-    pose (export_marl.py's arm_goal_pool.npz keys; the masks and drops the controller does not read are left out)."""
+def _pool(ctrl, cfg, upper_rows, path):
+    """Write a goal pool whose rows are the wrist poses at the given upper-body angles (15,: torso, left 7, right 7),
+    in the stance frame at the default pose, each arm's joints [torso, its 7] (export_marl.py's arm_goal_pool.npz
+    keys; the masks and drops the controller does not read are left out)."""
     stance = ctrl.stance_frame(_state(cfg))
     rows = {}
     for arm in range(2):
         poses = []
-        for joints in joints_per_arm:
-            pose = _wrist_goal(ctrl, np.asarray(joints).reshape(14))[arm]
+        for upper in upper_rows:
+            pose = _wrist_goal(ctrl, upper)[arm]
             poses.append(_relative(stance, pose))
         rows[f"poses_{arm}"] = np.array(poses, dtype=np.float32)
-        rows[f"joints_{arm}"] = np.array([j[arm] for j in joints_per_arm], dtype=np.float32)
+        rows[f"joints_{arm}"] = np.array([np.r_[u[0], u[1 + 7 * arm:8 + 7 * arm]] for u in upper_rows],
+                                         dtype=np.float32)
     np.savez(path, **rows)
     return str(path)
 
 
-POOL_ROWS = [np.zeros((2, 7)),
-             np.array([[-0.5, 0.3, 0.0, 0.8, 0.0, 0.0, 0.0], [-0.5, -0.3, 0.0, 0.8, 0.0, 0.0, 0.0]]),
-             np.array([[-1.0, 0.5, 0.3, 1.2, 0.2, 0.1, 0.0], [-1.0, -0.5, -0.3, 1.2, -0.2, 0.1, 0.0]])]
+POOL_ROWS = [np.zeros(15),
+             np.r_[0.0, [-0.5, 0.3, 0.0, 0.8, 0.0, 0.0, 0.0], [-0.5, -0.3, 0.0, 0.8, 0.0, 0.0, 0.0]],
+             np.r_[0.15, [-1.0, 0.5, 0.3, 1.2, 0.2, 0.1, 0.0], [-1.0, -0.5, -0.3, 1.2, -0.2, 0.1, 0.0]]]
 
 
 def test_arm_ik_reset_starts_the_trajectory_at_the_measured_arms():
-    """reset(state): the target's trajectory starts at the measured arm angles, at rest, with no residual or integral."""
-    ctrl, cfg = _ik_controller(arms_net=ConstNetwork(np.full(14, 0.5)))
-    state = _state(cfg, _arm_q(cfg, np.linspace(-0.2, 0.2, 14)))
+    """reset(state): the target's trajectory starts at the measured upper body, at rest, with no residual or
+    integral."""
+    ctrl, cfg = _ik_controller(arms_net=ConstNetwork(np.full(15, 0.5)))
+    state = _state(cfg, _arm_q(cfg, np.linspace(-0.2, 0.2, 15)))
     ctrl.reset(state)
     for _ in range(5):
         ctrl.step(state)
     assert np.abs(ctrl.residual).max() > 0 and np.abs(ctrl.traj_v).max() > 0
-    moved = _state(cfg, _arm_q(cfg, np.linspace(0.1, -0.1, 14)))
+    moved = _state(cfg, _arm_q(cfg, np.linspace(0.1, -0.1, 15)))
     ctrl.reset(moved)
-    np.testing.assert_allclose(ctrl.ik_q, moved.q[13:])
+    np.testing.assert_allclose(ctrl.ik_q, moved.q[12:])
     for value in (ctrl.traj_v, ctrl.integral, ctrl.residual, ctrl.arms_last):
         np.testing.assert_allclose(value, 0.0)
-    assert not ctrl.frozen and ctrl.residual.shape == (14,) and not ctrl.goal_arm.any()
-    np.testing.assert_allclose(ctrl.seed_q, ctrl.default[13:])
+    assert not ctrl.frozen and ctrl.residual.shape == (15,) and not ctrl.goal_arm.any()
+    np.testing.assert_allclose(ctrl.seed_q, ctrl.default[12:])
 
 
 def test_arm_ik_trajectory_is_synchronized_and_rate_limited():
-    """The target moves from its own last value (not the measured angles) to the posture, each arm's joints along one
-    straight line, within trajectory_max_vel and trajectory_max_acc, and stops there."""
+    """The target moves from its own last value (not the measured angles) to the posture, the torso's and both arms'
+    15 joints along one straight line, within trajectory_max_vel and trajectory_max_acc, and stops there."""
     ctrl, cfg = _ik_controller(torque_headroom=None)
     vmax, amax = cfg["arm_ik"]["trajectory_max_vel"], cfg["arm_ik"]["trajectory_max_acc"]
-    offsets = np.array([0.3, 0.1, -0.2, 0.25, 0.0, -0.1, 0.05] * 2)
+    offsets = np.r_[0.2, [0.3, 0.1, -0.2, 0.25, 0.0, -0.1, 0.05] * 2]
     start = _state(cfg, _arm_q(cfg, offsets))
     ctrl.reset(start)
     held = _state(cfg, _arm_q(cfg, 0.5 * offsets))   # the measured arms never move: the target ignores them
-    dt, prev_v = ctrl.dt, np.zeros(14)
+    dt, prev_v = ctrl.dt, np.zeros(15)
+    line = -offsets / np.linalg.norm(offsets)
     for _ in range(200):
         before = ctrl.ik_q.copy()
         cmd = ctrl.step(held)
         v = (ctrl.ik_q - before) / dt
         np.testing.assert_allclose(v, ctrl.traj_v, atol=1e-9)
-        for cols in (slice(0, 7), slice(7, 14)):
-            assert np.abs(v[cols]).max() <= vmax + 1e-9
-            assert np.abs(v[cols] - prev_v[cols]).max() <= amax * dt + 1e-9
-            # synchronized: the velocity is along the line from the start to the posture
-            line = -offsets[cols] / np.linalg.norm(offsets[cols])
-            np.testing.assert_allclose(v[cols] - (v[cols] @ line) * line, 0.0, atol=1e-9)
-        np.testing.assert_allclose(cmd.q[13:], ctrl.ik_q)   # no residual, no gravity offset, no integral
+        assert np.abs(v).max() <= vmax + 1e-9
+        assert np.abs(v - prev_v).max() <= amax * dt + 1e-9
+        # synchronized: the velocity is along the line from the start to the posture
+        np.testing.assert_allclose(v - (v @ line) * line, 0.0, atol=1e-9)
+        np.testing.assert_allclose(cmd.q[12:], ctrl.ik_q)   # no residual, no gravity offset, no integral
         prev_v = v
-    np.testing.assert_allclose(ctrl.ik_q, ctrl.default[13:], atol=1e-9)
+    np.testing.assert_allclose(ctrl.ik_q, ctrl.default[12:], atol=1e-9)
     assert np.abs(ctrl.traj_v).max() < 1e-9
 
 
 def test_arm_ik_residual_integrates_with_leak_and_clamp():
     """residual_integrate: r <- clip(exp(-dt / leak_s) r + gain a, +-clamp), added times the residual scale."""
-    a = np.linspace(-3.0, 3.0, 14)
+    a = np.linspace(-3.0, 3.0, 15)
     ctrl, cfg = _ik_controller(arms_net=ConstNetwork(a), torque_headroom=None)
     ri = cfg["arm_ik"]["residual_integrate"]
     state = _state(cfg)
     ctrl.reset(state)
-    leak, r = np.exp(-ctrl.dt / ri["leak_s"]), np.zeros(14)
+    leak, r = np.exp(-ctrl.dt / ri["leak_s"]), np.zeros(15)
     for _ in range(10):
         cmd = ctrl.step(state)
         r = np.clip(leak * r + ri["gain"] * a, -ri["clamp"], ri["clamp"])
         np.testing.assert_allclose(ctrl.residual, r, atol=1e-12)
         np.testing.assert_allclose(ctrl.arms_last, r, atol=1e-12)
-        np.testing.assert_allclose(cmd.q[13:], np.clip(ctrl.ik_q + ctrl.arms_scale * r, ctrl.lower[13:], ctrl.upper[13:]))
+        np.testing.assert_allclose(cmd.q[12:], np.clip(ctrl.ik_q + ctrl.arms_scale * r, ctrl.lower[12:], ctrl.upper[12:]))
     for _ in range(400):
         ctrl.step(state)
     assert np.abs(ctrl.residual).max() <= ri["clamp"] + 1e-12 and np.isclose(np.abs(ctrl.residual).max(), ri["clamp"])
 
 
 def test_a_goals_solution_starts_at_the_pools_nearest_row(tmp_path):
-    """A goal's joint solution starts at the goal pool's row nearest it (stance frame): with no solve iterations it is
-    that row's angles; each goal picks its own row."""
+    """A goal's joint solution starts at the goal pool's rows nearest it (stance frame): with no solve iterations it is
+    those rows' angles, the torso their mean; each goal picks its own rows."""
     ctrl, cfg = _ik_controller()
     ctrl, cfg = _ik_controller(arm_ik=_no_solve(cfg), pool=_pool(ctrl, cfg, POOL_ROWS, tmp_path / "pool.npz"))
     state = _state(cfg)
     ctrl.reset(state)
-    ctrl.request_arm_goal(_wrist_goal(ctrl, POOL_ROWS[1].reshape(14) + 0.02))
-    np.testing.assert_allclose(ctrl.seed_q, POOL_ROWS[1].reshape(14), atol=1e-6)
-    ctrl.request_arm_goal(_wrist_goal(ctrl, POOL_ROWS[2].reshape(14)))
-    np.testing.assert_allclose(ctrl.seed_q, POOL_ROWS[2].reshape(14), atol=1e-6)
+    ctrl.request_arm_goal(_wrist_goal(ctrl, POOL_ROWS[1] + 0.02))
+    np.testing.assert_allclose(ctrl.seed_q, POOL_ROWS[1], atol=1e-6)
+    ctrl.request_arm_goal(_wrist_goal(ctrl, POOL_ROWS[2]))
+    np.testing.assert_allclose(ctrl.seed_q, POOL_ROWS[2], atol=1e-6)
 
 
 def test_a_goals_solution_is_solved_for_it_and_followed_every_step():
-    """The joint solution is draw_iters damped-least-squares iterations toward the goal when it is set (the shipped
-    pool's nearest row first), then step_iters every step from the last; seed_error is its wrist error."""
+    """The joint solution is draw_iters coupled damped-least-squares iterations toward the goal when it is set (the
+    shipped pool's nearest rows first), then step_iters every step from the last; seed_error is its wrist error."""
     ctrl, cfg = _ik_controller()
     state = _state(cfg)
     ctrl.reset(state)
-    target_q = np.array([-0.4, 0.25, 0.1, 0.7, 0.1, 0.05, -0.1, -0.4, -0.25, -0.1, 0.7, -0.1, 0.05, 0.1])
+    target_q = np.array([0.1, -0.4, 0.25, 0.1, 0.7, 0.1, 0.05, -0.1, -0.4, -0.25, -0.1, 0.7, -0.1, 0.05, 0.1])
     goal = _wrist_goal(ctrl, target_q)
     ctrl.request_arm_goal(goal)
     drawn = ctrl.seed_q.copy()
     solve = cfg["arm_ik"]["solve"]
     full = ctrl.default.copy()
-    full[13:] = drawn
-    expected = ctrl.kin.solve_arms(goal, full, ctrl.solve_low, ctrl.solve_high, iters=solve["step_iters"],
-                                   damping=solve["damping"], rot_weight=solve["rot_weight"])[13:]
+    full[12:] = drawn
+    expected = ctrl.kin.solve_upper(goal, full, ctrl.solve_low, ctrl.solve_high, iters=solve["step_iters"],
+                                    damping=solve["damping"], rot_weight=solve["rot_weight"])[12:]
     ctrl.step(state)
     np.testing.assert_allclose(ctrl.believed, goal, atol=1e-12)    # the pelvis has not moved over the ground
     np.testing.assert_allclose(ctrl.seed_q, expected, atol=1e-12)
-    wrists = ctrl.kin.wrist_positions(np.r_[ctrl.default[:13], ctrl.seed_q])
+    wrists = ctrl.kin.wrist_positions(np.r_[ctrl.default[:12], ctrl.seed_q])
     assert ctrl.seed_error == pytest.approx(np.linalg.norm(wrists - goal[:, :3], axis=1).max())
     for _ in range(20):
         ctrl.step(state)
@@ -1005,10 +1105,11 @@ def test_gravity_torques_match_the_potential_energy():
 
 
 def test_arm_ik_gravity_offset_uses_the_pelvis_frame_gravity():
-    """The target carries minus the arm joints' gravity torque at the target over kp, with gravity in the pelvis frame
-    from the IMU's attitude carried through the IMU frame's pose (a tilted pelvis, a turned torso)."""
+    """The target carries minus the upper body's gravity torques at the target over kp (the torso's carrying the
+    torso and both arms), with gravity in the pelvis frame from the IMU's attitude carried through the IMU frame's
+    pose (a tilted pelvis, a turned torso)."""
     ctrl, cfg = _ik_controller(gravity=True, torque_headroom=None)
-    q = _arm_q(cfg, np.zeros(14))
+    q = _arm_q(cfg, np.zeros(15))
     q[12] = 0.3                                                  # the torso turned: the IMU frame with it
     q_wp = R.quat_mul(R.quat_from_rotvec(np.array([0.2, 0.0, 0.0])), R.quat_from_rotvec(np.array([0.0, -0.3, 0.1])))
     ctrl.kin.update(q)
@@ -1018,41 +1119,43 @@ def test_arm_ik_gravity_offset_uses_the_pelvis_frame_gravity():
     cmd = ctrl.step(state)
     g_b = R.quat_apply_inverse(q_wp, np.array([0.0, 0.0, -9.81]))
     np.testing.assert_allclose(ctrl.gravity_b(state), g_b, atol=1e-9)
-    held = ctrl.default.copy()                                    # training's kinematics: the torso at its default
-    held[13:] = ctrl.ik_q
-    tau = ctrl.kin.gravity_torques(held, g_b)[13:]
-    np.testing.assert_allclose(cmd.q[13:], np.clip(ctrl.ik_q - tau / ctrl.kp[13:], ctrl.lower[13:], ctrl.upper[13:]))
-    assert np.abs(tau).max() > 0.5                                # the arms' weight shows
+    held = ctrl.default.copy()
+    held[12:] = ctrl.ik_q
+    assert held[12] > 0.25                       # one step from the measured torso toward the posture: still turned
+    tau = ctrl.kin.gravity_torques(held, g_b)[12:]
+    np.testing.assert_allclose(cmd.q[12:], np.clip(ctrl.ik_q - tau / ctrl.kp[12:], ctrl.lower[12:], ctrl.upper[12:]))
+    assert np.abs(tau[1:]).max() > 0.5 and abs(tau[0]) > 0.5     # the arms' weight shows, and on the tilted torso
 
 
 def test_arm_ik_integral_adds_the_weighted_dls_step_once_arrived(tmp_path):
     """integral: leaks, and once arrived (the target at the posture, the solution's wrists on the goal) adds gain x
-    each arm's rot_weight-weighted DLS step (integral.damping) on its measured wrist's error; clamped."""
+    the coupled DLS step (integral.damping) over the torso and both arms on both measured wrists' errors, the rows
+    rot_weight-weighted and the torso's column torso_weight-weighted; clamped."""
     integral = {**_cfg()["arm_ik"]["integral"], "gain": 0.01, "leak_s": 60.0, "clamp": 0.3}
     ctrl, cfg = _ik_controller()
     pool = _pool(ctrl, cfg, POOL_ROWS, tmp_path / "pool.npz")   # the goal's nearest row: the default angles
     ctrl, cfg = _ik_controller(arm_ik={"integral": integral, **_no_solve(cfg)}, torque_headroom=None, pool=pool)
-    rot_weight, damping = integral["rot_weight"], integral["damping"]
+    rot_weight, damping, torso_weight = integral["rot_weight"], integral["damping"], integral["torso_weight"]
     state = _state(cfg)
     ctrl.reset(state)
     goal = ctrl.rest_pose.copy()
     goal[:, 2] -= 0.005                                     # within arrived_reach_tol of the default angles' wrists
     ctrl.request_arm_goal(goal)
     ctrl.step(state)
-    w = np.array([1, 1, 1, rot_weight, rot_weight, rot_weight])
-    expected = np.zeros(14)
-    for arm in range(2):
-        jac = ctrl.kin.jacobian(arm) * w[:, None]
-        pos, quat = ctrl.kin.wrist_pose(arm)
-        err = np.concatenate(R.compute_pose_error(pos, quat, goal[arm, :3], goal[arm, 3:])) * w
-        expected[7 * arm:7 * arm + 7] = 0.01 * jac.T @ np.linalg.solve(jac @ jac.T + damping ** 2 * np.eye(6), err)
+    w = np.tile([1, 1, 1, rot_weight, rot_weight, rot_weight], 2)
+    jac = np.vstack([ctrl.kin.upper_jacobian(arm) for arm in range(2)]) * w[:, None]
+    jac_q = jac * np.r_[torso_weight, np.ones(14)][None, :]
+    err = np.concatenate([np.concatenate(R.compute_pose_error(*ctrl.kin.wrist_pose(arm), goal[arm, :3], goal[arm, 3:]))
+                          for arm in range(2)]) * w
+    expected = 0.01 * jac_q.T @ np.linalg.solve(jac_q @ jac.T + damping ** 2 * np.eye(12), err)
+    assert abs(expected[0]) > 0.0                                # the torso takes a share
     np.testing.assert_allclose(ctrl.integral, expected, atol=1e-12)
     cmd = ctrl.step(state)
     np.testing.assert_allclose(ctrl.integral, np.clip(expected * np.exp(-ctrl.dt / 60.0) + expected, -0.3, 0.3),
                                atol=1e-12)
-    np.testing.assert_allclose(cmd.q[13:], np.clip(ctrl.ik_q + ctrl.integral, ctrl.lower[13:], ctrl.upper[13:]))
+    np.testing.assert_allclose(cmd.q[12:], np.clip(ctrl.ik_q + ctrl.integral, ctrl.lower[12:], ctrl.upper[12:]))
     # not arrived (the target still moving): the integral only leaks
-    ctrl.reset(_state(cfg, _arm_q(cfg, np.full(14, 0.1))))
+    ctrl.reset(_state(cfg, _arm_q(cfg, np.full(15, 0.1))))
     ctrl.integral[:] = 0.2
     ctrl.step(state)
     np.testing.assert_allclose(ctrl.integral, 0.2 * np.exp(-ctrl.dt / 60.0))
@@ -1061,7 +1164,7 @@ def test_arm_ik_integral_adds_the_weighted_dls_step_once_arrived(tmp_path):
 def test_arm_ik_freeze_latches_the_residual_on_the_goal_and_releases_it(tmp_path):
     """freeze: once arrived with both wrists on the command for settle_s the residual is held whatever the action;
     a new goal that moves the posture releases it."""
-    arms = ConstNetwork(np.full(14, 0.5))
+    arms = ConstNetwork(np.full(15, 0.5))
     freeze = {"pos_tol": 0.001, "rot_tol": 0.0873, "settle_s": 0.05}
     ctrl, cfg = _ik_controller()
     pool = _pool(ctrl, cfg, POOL_ROWS, tmp_path / "pool.npz")   # the goal's nearest row: the default angles
@@ -1081,11 +1184,11 @@ def test_arm_ik_freeze_latches_the_residual_on_the_goal_and_releases_it(tmp_path
     ctrl.step(state)                                              # the fifth step on the goal: 0.05 s
     assert ctrl.frozen
     held = ctrl.residual.copy()
-    arms.out = np.full(14, -1.0)
+    arms.out = np.full(15, -1.0)
     for _ in range(5):
         ctrl.step(state)
     np.testing.assert_allclose(ctrl.residual, held)
-    ctrl.request_arm_goal(_wrist_goal(ctrl, POOL_ROWS[1].reshape(14)))
+    ctrl.request_arm_goal(_wrist_goal(ctrl, POOL_ROWS[1]))
     ctrl.step(state)
     assert not ctrl.frozen
     ctrl.step(state)
@@ -1099,12 +1202,12 @@ def test_the_arm_controller_needs_the_imu_and_feet_frames(frames):
     names = cfg["joint_names"]
     kin = ArmKinematics(URDF, names, cfg["arms"]["ee_frames"], [names[13:20], names[20:]], extra_frames=frames)
     with pytest.raises(ValueError, match="extra frames"):
-        MarlController(cfg, kin, ZeroNetwork(12), ZeroNetwork(14), imu_calibration=ZERO_CALIBRATION)
+        MarlController(cfg, kin, ZeroNetwork(12), ZeroNetwork(15), imu_calibration=ZERO_CALIBRATION)
 
 
 def test_reward_share_is_observed_and_kept_inside_the_trained_range():
     """Each actor observes its own lambda, 0.5 by default; set_reward_share clips into the export's range."""
-    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(14))
+    legs, arms = ConstNetwork(np.zeros(12)), ConstNetwork(np.zeros(15))
     ctrl, cfg = _controller(legs=legs, arms=arms, reward_share={"legs": [0.0, 0.3], "arms": [0.2, 1.0]})
     np.testing.assert_allclose([ctrl.reward_share["legs"], ctrl.reward_share["arms"]], [0.3, 0.5])
     ctrl.set_reward_share(0.1, 1.5)

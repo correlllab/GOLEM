@@ -93,3 +93,9 @@ def test_in_place_turn_is_offered_when_rotation_makes_target_reachable():
         return ok, (0.12 if ok else None), (None if ok else 'across the body')
     v = search_step(assess, 0.05)
     assert v.phrase == 'step dx=+0.00 dy=+0.00 dyaw=-0.30' and v.dyaw == -0.30
+
+
+def test_a_target_far_ahead_gets_a_long_forward_step():
+    """A target 0.58 m ahead, reach 0.40 m: no step up to 12 cm helps; a long forward step that survives its landing does."""
+    v = search_step(reach_within(0.40, (0.58, 0.0)), 0.05)
+    assert v.phrase is not None and v.dx >= 0.18 and abs(v.dy) <= 0.08

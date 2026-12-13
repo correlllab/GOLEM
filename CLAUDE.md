@@ -671,8 +671,8 @@ from a step back, where the head sees a table's whole top, or at the table with
 both hands free, it fills the memory before a grasp or place. A grasp that sees its
 object but reaches no candidate ends saying where it is and what to do, and the memory
 keeps it: refused before moving, the base step after which an approach passes on the
-reach model however the step lands (`step_search.search_step`: 6 and 12 cm forward or
-back, 8 cm sideways, the forward diagonals, each also 5 cm shorter and longer and 3 cm to
+reach model however the step lands (`step_search.search_step`: 6-24 cm forward, 6-18 cm
+back, 8-20 cm sideways, the forward diagonals, turns of 0.3 rad, each also 5 cm shorter and longer and 3 cm to
 either side; the widest-passing first), as `step dx=+0.06 dy=+0.00`, or that no step
 helps and why (a step that passes only if it lands exactly is named, without a phrase) (a
 joint, or the scene beside the object: try the other arm); stopped short while
@@ -704,7 +704,7 @@ arm joint-limit margin along the carry first; those the IK reaches only within 0
 of a joint limit are tried last (those at the limit only on the descent first), and a carry
 of one that stops short backs out along its route, the object held, before the next; the
 result says whether the released one had margin or was at a joint limit. None of
-them reached fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from 6 and 12 cm forward or back, 8 cm sideways and the forward diagonals; `step dx=.. dy=..`), or saying no step is known to help.
+them reached fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from the same steps, 6-24 cm forward, 6-18 cm back, 8-20 cm sideways, the forward diagonals and turns; `step dx=.. dy=..`), or saying no step is known to help.
 Only without that bottom (or without this hand's grasp) do the grasp's orientation,
 top-down and the hand's current one put the finger contact point 10 cm above the
 face, and the object drops. With

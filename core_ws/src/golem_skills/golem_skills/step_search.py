@@ -20,11 +20,16 @@ from typing import Callable, Optional
 
 import numpy as np
 
-# (dx, dy) m in the pelvis frame (x forward, y left): forward and back 6 and 12 cm, left
-# and right 8 cm, and the two forward diagonals; tried smallest first
+# (dx, dy[, dyaw]) m (rad) in the pelvis frame (x forward, y left): forward 6-24 cm, back
+# 6-18 cm, left and right 8, 14 and 20 cm, the forward diagonals 8 cm out, and in-place
+# turns of 0.30 rad; tried smallest first. The long steps cover a target 0.15-0.25 m past
+# the arm's reach, as a tower base in the Blocks task's far row is from the opening stance.
 STEP_CANDIDATES_M = ((0.06, 0.0), (-0.06, 0.0), (0.0, 0.08), (0.0, -0.08),
                      (0.06, 0.08), (0.06, -0.08), (0.12, 0.0), (-0.12, 0.0),
-                     (0.0, 0.14), (0.0, -0.14), (0.0, 0.0, 0.30), (0.0, 0.0, -0.30))
+                     (0.0, 0.14), (0.0, -0.14), (0.12, 0.08), (0.12, -0.08),
+                     (0.18, 0.0), (-0.18, 0.0), (0.0, 0.20), (0.0, -0.20),
+                     (0.18, 0.08), (0.18, -0.08), (0.24, 0.0),
+                     (0.0, 0.0, 0.30), (0.0, 0.0, -0.30))
 # rad: landing error an in-place turn must survive (turns2_now median ang err ~0.07 rad)
 LAND_YAW_RAD = 0.08
 # m: the nearest the step skill brings the pelvis to a table's near edge

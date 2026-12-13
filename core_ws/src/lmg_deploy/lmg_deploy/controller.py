@@ -122,6 +122,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from lmg_deploy.imu_calibration import FEET, correct_imu, resolve_calibration
 from lmg_deploy.kinematics import ArmKinematics
@@ -484,6 +485,10 @@ class MarlController:
         pool = np.load(sampler["pool"])
         self.pool = [(pool[f"poses_{arm}"].astype(np.float64), pool[f"joints_{arm}"].astype(np.float64))
                      for arm in range(self.num_arms)]
+        # each arm's pool poses as points [position, 2 x rot_weight x quaternion]: their squared distance is
+        # _nearest_pool_row's metric for the quaternion's nearer sign, so a tree finds its row
+        self._pool_scale = 2.0 * float(c["solve"]["rot_weight"])
+        self._pool_trees = [cKDTree(np.hstack([poses[:, :3], self._pool_scale * poses[:, 3:]])) for poses, _ in self.pool]
         self.stance_height = float(sampler["stance_height"])   # m, the pelvis over the ground in the stance
         # the IMU frame the state's attitude is in (the gravity offset's pelvis-frame gravity) and the feet (the
         # stance frame's ground)
@@ -494,12 +499,16 @@ class MarlController:
 
     def _nearest_pool_row(self, arm: int) -> np.ndarray:
         """Return the joint angles [torso, the arm's 7] of the goal pool's row nearest the arm's goal (stance frame): squared position
-        distance plus (solve.rot_weight x rotation angle)^2, the angle squared from 8 (1 - |q . q_row|)."""
-        poses, joints = self.pool[arm]
+        distance plus (solve.rot_weight x rotation angle)^2, the angle squared from 8 (1 - |q . q_row|).
+
+        For unit quaternions 8 (1 - |q . q_row|) is 4 |q -+ q_row|^2 at the nearer sign, so the metric is the squared
+        distance between [p, 2 rot_weight q] points: the pool's tree is queried with the goal's quaternion and its
+        negative, and the nearer hit kept (the first on a tie)."""
         goal = self.goal_v[arm]
-        w2 = float(self.arm_ik["solve"]["rot_weight"]) ** 2
-        d = ((poses[:, :3] - goal[:3]) ** 2).sum(axis=1) + w2 * 8.0 * (1.0 - np.abs(poses[:, 3:] @ goal[3:]))
-        return joints[int(np.argmin(d))]
+        tree = self._pool_trees[arm]
+        hits = [tree.query(np.concatenate([goal[:3], sign * self._pool_scale * goal[3:]])) for sign in (1.0, -1.0)]
+        (d_pos, row_pos), (d_neg, row_neg) = hits
+        return self.pool[arm][1][int(row_pos if d_pos <= d_neg else row_neg)]
 
     def _solve(self, start: np.ndarray, iters: int) -> np.ndarray:
         """Return the upper body's joint solution (15,): iters coupled solve iterations from start's (27, policy order)

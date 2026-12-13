@@ -528,6 +528,29 @@ def test_a_goal_on_both_arms_is_solved_together():
     assert np.all(_solution_errors(ctrl) < 1e-4) and ctrl.seed_error < 1e-4
 
 
+def test_the_pool_lookup_finds_the_brute_force_nearest_row():
+    """_nearest_pool_row's tree lookup returns the row of least squared position distance plus
+    rot_weight^2 x 8 (1 - |q . q_row|), as a scan of every row does, for goals near pool rows and for random goals,
+    whichever sign the goal's quaternion has."""
+    ctrl, _ = _controller()
+    w2 = float(ctrl.arm_ik["solve"]["rot_weight"]) ** 2
+    rng = np.random.default_rng(7)
+    for arm in range(2):
+        poses, joints = ctrl.pool[arm]
+        for k in range(100):
+            if k % 2:
+                goal = poses[rng.integers(len(poses))].copy()
+                goal[:3] += rng.normal(0.0, 0.03, 3)
+                goal[3:] += rng.normal(0.0, 0.1, 4)
+            else:
+                goal = np.concatenate([rng.uniform(-0.3, 0.6, 3), rng.normal(0.0, 1.0, 4)])
+            goal[3:] /= np.linalg.norm(goal[3:])
+            goal[3:] *= -1.0 if k % 4 >= 2 else 1.0
+            ctrl.goal_v[arm] = goal
+            d = ((poses[:, :3] - goal[:3]) ** 2).sum(axis=1) + w2 * 8.0 * (1.0 - np.abs(poses[:, 3:] @ goal[3:]))
+            assert np.array_equal(ctrl._nearest_pool_row(arm), joints[int(np.argmin(d))])
+
+
 def _warm_goal_case(draw_from_last):
     """Return a controller (arm_ik.solve.draw_from_last as given) whose last solution is a fixed draw inside the solve's
     range (torso 0.46 rad) that the goal pool's rows solve badly, after a goal on both arms at that solution's own

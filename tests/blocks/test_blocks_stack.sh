@@ -23,11 +23,16 @@
 #   --stance-band MIN,MAX  override the task's stance band (m from the table's edge), e.g. to
 #                     test a skill from one stance
 #   --group G         without --sequences, run group G of sequences.json (default "default"; "all")
+#   --opening-backoff on|off  at the first stance, with both hands empty, step back until the map
+#                     sees the table edge, then walk in (default on)
 #   --no-stance       skip the harness's stance phase (no /skill/step before the sequences)
 #   --visual-servo    ask every grasp for the hand-camera visual servo (stack_harness.py)
 #   --keep            leave the sim and the stack up after the harness, until OUT/stop
 #                     exists; prints how to exec into the ros container
 #   --no-harness      start everything but the harness (implies --keep)
+#   --bag             record a rosbag2 per run in OUT/<run>/bag: the /grasp_frame_target feedback
+#                     and status, /{left,right}_grasp_frame_pose, /joint_states and the sim's
+#                     /sim/ground_truth (default off)
 #
 # Builds core_ws (into container_cache/blocks_tests) and starts, with tests/sim/common.sh:
 #   1. the sim, headless: tests/blocks/blocks_sim.py runs golem_sim.py --h12 --task NAME
@@ -77,9 +82,9 @@ set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
-SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= ARM_STACK=upper_ik SEED=
-IN_BRINGUP=0 ARM_SIDE=on SIDE_MAX=0.15
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
+SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= ARM_STACK=upper_ik SEED= BAG=0
+IN_BRINGUP=0 ARM_SIDE=on OPENING=on SIDE_MAX=0.15
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -88,10 +93,12 @@ while [ $# -gt 0 ]; do
         --grasp-timeout) GRASP_TIMEOUT=${2:?}; shift 2 ;;
         --in-bringup) IN_BRINGUP=1; shift ;;
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
+        --opening-backoff) OPENING=${2:?}; shift 2 ;;
         --side-step-max) SIDE_MAX=${2:?}; shift 2 ;;
         --visual-servo) SERVO=--visual-servo; shift ;;
         --arm-stack) ARM_STACK=${2:?}; shift 2 ;;
         --shuffle-seed) SEED=${2:?}; shift 2 ;;
+        --bag) BAG=1; shift ;;
         --group) GROUP=${2:?}; shift 2 ;;
         --task) TASK=${2:?}; shift 2 ;;
         --stance-band) BAND=${2:?}; shift 2 ;;
@@ -105,6 +112,7 @@ done
 [[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$GRASP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
+[[ "$OPENING" =~ ^(on|off)$ ]] || usage
 [[ "$SIDE_MAX" =~ ^0?\.[0-9]+$ ]] || usage
 [[ "$TASK" =~ ^[A-Za-z0-9_]+$ ]] || usage
 [[ "$SEQUENCES" =~ ^[A-Za-z0-9_,]+$ ]] || usage
@@ -127,8 +135,8 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --side-step-max "$SIDE_MAX" \
-                ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" > "$OUT/$seq-$i.log" 2>&1 || true
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --side-step-max "$SIDE_MAX" \
+                ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" $([ "$BAG" = 1 ] && echo --bag) > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
                 exit 2
@@ -206,7 +214,7 @@ esac
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"
@@ -224,6 +232,16 @@ sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
     # torso_joint from /joint_states for the whole run (both arm stacks)
     python3 -u /home/code/tests/blocks/torso_log.py /out/torso.csv > /out/torso_log.log 2>&1 &
     TORSO=\$!
+    # --bag: the arm goals' feedback (each arm's error from its target) and status, the measured
+    # grasp frames, the joints and the sim's ground truth (OUT/bag, rosbag2); the goals go by the
+    # action's send_goal service, which rosbag2 on Humble cannot record
+    BAG=
+    if [ $BAG = 1 ]; then
+        ros2 bag record -o /out/bag --include-hidden-topics /grasp_frame_target/_action/feedback \
+            /grasp_frame_target/_action/status /left_grasp_frame_pose /right_grasp_frame_pose \
+            /sim/ground_truth /joint_states > /out/bag.log 2>&1 &
+        BAG=\$!
+    fi
     [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
     # The perception stand-ins, on ground truth, saving an overlay per answer in /out/standin.
     python3 -u /home/code/tests/blocks/standin_perception.py --ros-args -p overlay_dir:=/out/standin \
@@ -250,7 +268,7 @@ PY
     fi
     touch /out/stop
     sleep 5
-    kill -INT \$SKILLS \$STANDIN \$TORSO 2>/dev/null
+    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG 2>/dev/null
     kill -INT \$LAUNCH
     wait \$LAUNCH
     exit \$rc"

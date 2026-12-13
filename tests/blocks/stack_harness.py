@@ -672,6 +672,7 @@ class Harness:
         self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
         self.base_wandered = False  # set by a base move that went astray, per run
         self.edge_backoff_done = False  # the once-per-run "step back first" back-off
+        self.opening_backoff = True  # back off once at the first stance, hands empty
         self.holding = False  # whether a hand holds a block before the current sequence step
         self.run_rec = {}  # the running run's record
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
@@ -1514,7 +1515,8 @@ class Harness:
                     yaw = math.remainder(want.get("yaw", 0.0) - st["after"]["yaw"], 2 * math.pi)
                     if abs(yaw) > want["yaw_tol"]:
                         rec["stance_marginal_yaw"] = yaw  # rad, how far the yaw stayed off
-                if k == 0 and (st["reached"] or st["marginal"]) and not self.edge_backoff_done and not self.backed_off:
+                if (k == 0 and self.opening_backoff and (st["reached"] or st["marginal"])
+                        and not self.edge_backoff_done and not self.backed_off):
                     # The opening sighting: once, with both hands empty, step back until the map
                     # sees the table's edge and walk in again, so /skill/step allows the forward
                     # steps before a later grasp or place (it caps them until the map has the edge).
@@ -1897,6 +1899,7 @@ def run(args):
     SHUFFLE_SEED = args.shuffle_seed
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     h.arm_side = args.arm_side_stance == "on"
+    h.opening_backoff = args.opening_backoff == "on"
     h.side_step_max = args.side_step_max
     records = []
     try:
@@ -1977,6 +1980,8 @@ def main():
                              "and bring a far-row target within 0.30 m of the edge (default on)")
     parser.add_argument("--side-step-max", type=float, default=ARM_SIDE_MAX_STEP,
                         help="m, the longest arm-side step (default 0.15)")
+    parser.add_argument("--opening-backoff", choices=["on", "off"], default="on",
+                        help="at the first stance, with both hands empty, step back until the map sees the table edge, then walk in")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0,

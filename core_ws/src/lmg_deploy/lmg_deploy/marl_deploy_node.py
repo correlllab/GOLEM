@@ -207,6 +207,7 @@ class MarlDeployNode(Node):
             ee_frames=cfg["arms"]["ee_frames"],
             arm_joint_names=[cfg["joint_names"][ARM_START:ARM_START + 7], cfg["joint_names"][ARM_START + 7:]],
             extra_frames=[IMU_FRAME, *FEET, *GRASP_FRAMES],
+            torso_joint_name="torso_joint",
         )
         kin.update(np.zeros(NUM_JOINTS))
         # The gyro low-pass the run trained with, per /lowstate sample; absent: none.

@@ -342,7 +342,7 @@ command_sampler:
 arm_goals: true
 arm_goal_sampler:
   pair_retries: 8
-  world_frame_prob: 0.0
+  world_frame_prob: 0.8
   curriculum_levels: 10
   curriculum_drop: 0.3
   goal_box_z_low: 0.05
@@ -379,7 +379,7 @@ arms_obs_terms:
 - wrist_errors
 - reward_share
 source:
-  checkpoint: /home/max/Locomanipulation_game/paper_results/200k_paper_recipe_final/checkpoints/agent_200016.pt
-  goal_pool: /home/max/Locomanipulation_game/paper_results/200k_paper_recipe_final/arm_goal_pool.pt
-  task: LocoManip-Marl-Paper-v0
-  exported: '2026-12-04T10:38:31'
+  checkpoint: /home/max/Locomanipulation_game_tabletop/logs/skrl/locomanip_marl/2026-12-07_17-58-13_Tabletop1M/checkpoints/agent_662400.pt
+  goal_pool: /home/max/Locomanipulation_game_tabletop/logs/skrl/locomanip_marl/2026-12-07_17-58-13_Tabletop1M/arm_goal_pool.pt
+  task: LocoManip-Marl-Tabletop-v0
+  exported: '2026-12-09T11:37:32'

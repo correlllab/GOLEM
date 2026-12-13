@@ -1113,3 +1113,133 @@ def test_reward_share_is_observed_and_kept_inside_the_trained_range():
     ctrl.step(state)
     assert legs.inputs[-1][LEGS["reward_share"]][0] == pytest.approx(0.1)
     assert arms.inputs[-1][ARMS["reward_share"]][0] == pytest.approx(1.0)
+
+
+def test_coupled_jacobian_and_solve_with_torso():
+    """With torso_joint unlocked, coupled_jacobian matches finite differences and solve_arms moves torso."""
+    cfg = _cfg()
+    kin = _kin(cfg)
+    assert kin.torso_col == 12 and kin.upper_cols is not None and len(kin.upper_cols) == 15
+    q = np.array(cfg["default_joint_pos"], dtype=np.float64) + RNG.uniform(-0.3, 0.3, size=27)
+    kin.update(q)
+    jac = kin.coupled_jacobian()
+    assert jac.shape == (12, 15)
+
+    def com(arm):
+        """Return the wrist link's COM in the pelvis frame."""
+        pos, quat = kin.wrist_pose(arm)
+        return pos + R.quat_apply(quat, kin._jac_points[arm])
+
+    eps = 1e-6
+    for arm in range(2):
+        _, quat0 = kin.wrist_pose(arm)
+        com0 = com(arm)
+        for k, col in enumerate(kin.upper_cols):
+            dq = q.copy()
+            dq[col] += eps
+            kin.update(dq)
+            _, quat1 = kin.wrist_pose(arm)
+            np.testing.assert_allclose((com(arm) - com0) / eps, jac[6 * arm:6 * arm + 3, k], atol=1e-4)
+            dtheta = R.axis_angle_from_quat(R.quat_mul(quat1, R.quat_conjugate(quat0))) / eps
+            np.testing.assert_allclose(dtheta, jac[6 * arm + 3:6 * arm + 6, k], atol=1e-4)
+        kin.update(q)
+
+    # solve_arms(use_torso=True) recruits torso_joint for a cross-midline target unreachable at torso=0
+    q_target = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q_target[12] = -0.8
+    q_target[13:20] = [-1.5, -0.2, 0.0, 0.1, 0.0, 0.0, 0.0]
+    q_target[20:27] = [0.2, -0.3, 0.0, 0.8, 0.0, 0.0, 0.0]
+    kin.update(q_target)
+    goals = np.stack([np.concatenate(kin.wrist_pose(arm)) for arm in range(2)])
+    low = kin.joint_limits[:, 0] + 0.05
+    high = kin.joint_limits[:, 1] - 0.05
+    q0 = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q_sol = kin.solve_arms(goals, q0, low, high, iters=60, damping=0.05, rot_weight=0.5, use_torso=True)
+    kin.update(q_sol)
+    for arm in range(2):
+        p_err, r_err = R.compute_pose_error(*kin.wrist_pose(arm), goals[arm, :3], goals[arm, 3:])
+        assert np.linalg.norm(p_err) < 1e-3 and np.linalg.norm(r_err) < 5e-3
+    assert abs(q_sol[12]) > 0.25
+
+    # an arm-reachable target stays centered at torso=0 even when seeded with a twisted torso
+    q_easy = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q_easy[13:20] = [-0.6, 0.3, 0.2, 0.9, 0.1, 0.1, 0.0]
+    q_easy[20:27] = [-0.5, -0.3, -0.2, 0.8, -0.1, -0.1, 0.0]
+    kin.update(q_easy)
+    easy_goals = np.stack([np.concatenate(kin.wrist_pose(arm)) for arm in range(2)])
+    q_biased = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q_biased[12] = 0.6
+    q_easy_sol = kin.solve_arms(easy_goals, q_biased, low, high, iters=60, damping=0.05, rot_weight=0.5, use_torso=True)
+    kin.update(q_easy_sol)
+    for arm in range(2):
+        p_err, r_err = R.compute_pose_error(*kin.wrist_pose(arm), easy_goals[arm, :3], easy_goals[arm, 3:])
+        assert np.linalg.norm(p_err) < 1e-4 and np.linalg.norm(r_err) < 1e-3
+    assert abs(q_easy_sol[12]) < 0.02
+
+
+def test_controller_with_unlocked_torso_15dof(tmp_path):
+    """A 15-DoF export with torso_joint drives slot 12 via IK, trajectory, gravity, integral, and residual."""
+    import copy
+
+    cfg = copy.deepcopy(_cfg())
+    cfg["arm_residual_scales"] = [0.04] + list(cfg["arm_residual_scales"])
+    cfg["arms"]["num_actions"] = 15
+    cfg["arms"]["num_obs"] = 119
+    cfg["arm_ik"]["solve"]["use_torso"] = True
+    cfg["arm_ik"]["solve"]["low"] = [-2.0] + list(cfg["arm_ik"]["solve"]["low"])
+    cfg["arm_ik"]["solve"]["high"] = [2.0] + list(cfg["arm_ik"]["solve"]["high"])
+    kin = _kin(cfg)
+    # build a small 8-column pool ([q_torso, q_arm_7]) around default and a cross-midline pose needing torso yaw
+    q_def = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q_twist = q_def.copy()
+    q_twist[12] = -0.8
+    q_twist[13:20] = [-1.5, -0.2, 0.0, 0.1, 0.0, 0.0, 0.0]
+    q_twist[20:27] = [0.2, -0.3, 0.0, 0.8, 0.0, 0.0, 0.0]
+    poses_0, poses_1, joints_0, joints_1 = [], [], [], []
+    for q_row in (q_def, q_twist):
+        kin.update(q_row)
+        poses_0.append(np.concatenate(kin.wrist_pose(0)))
+        poses_1.append(np.concatenate(kin.wrist_pose(1)))
+        joints_0.append(np.concatenate([[q_row[12]], q_row[13:20]]))
+        joints_1.append(np.concatenate([[q_row[12]], q_row[20:27]]))
+    pool_path = tmp_path / "pool15.npz"
+    np.savez(pool_path, poses_0=np.stack(poses_0), poses_1=np.stack(poses_1),
+             joints_0=np.stack(joints_0), joints_1=np.stack(joints_1),
+             masks_0=np.ones(2, dtype=np.int64), masks_1=np.ones(2, dtype=np.int64), drops=np.array([0.0]))
+    cfg["arm_goal_sampler"]["pool"] = str(pool_path)
+
+    legs = ConstNetwork(np.zeros(12))
+    arms = ConstNetwork(np.zeros(15))
+    ctrl = MarlController(cfg, kin, legs, arms, imu_calibration=ZERO_CALIBRATION)
+    assert ctrl.use_torso and ctrl.arm_start == 12 and ctrl.num_arm_joints == 15
+    state = _state(cfg)
+    ctrl.reset(state)
+    ctrl.step(state)
+    assert arms.inputs[-1].shape == (119,)
+
+    # request cross-midline wrist goals that require torso yaw and step toward them
+    goal_poses = np.stack([poses_0[1], poses_1[1]])
+    ctrl.request_arm_goal(goal_poses)
+    assert ctrl.seed_q.shape == (15,) and ctrl.seed_q[0] < -0.25
+    for _ in range(25):
+        cmd = ctrl.step(state)
+    assert cmd.q[12] < -0.05
+
+    # hold_arms freezes torso at the measured angle as well
+    q_hold = q_def.copy()
+    q_hold[12] = 0.25
+    ctrl.hold_arms(q_hold, [0])
+    assert ctrl.seed_q[0] == pytest.approx(0.25)
+    assert ctrl.ik_q[0] == pytest.approx(0.25)
+    assert ctrl.traj_v[0] == pytest.approx(0.0)
+
+    # pool-less 15-DoF export (no arm_goal_pool.npz) resolves IK directly on request_arm_goal and every step
+    cfg_nopool = copy.deepcopy(cfg)
+    cfg_nopool["arm_goal_sampler"].pop("pool", None)
+    ctrl_np = MarlController(cfg_nopool, kin, legs, arms, imu_calibration=ZERO_CALIBRATION)
+    assert ctrl_np.pool is None and ctrl_np.use_torso
+    ctrl_np.reset(state)
+    ctrl_np.request_arm_goal(goal_poses)
+    assert ctrl_np.seed_q.shape == (15,) and ctrl_np.seed_q[0] < -0.25
+    ctrl_np.step(state)
+    assert ctrl_np.seed_error < 1e-3

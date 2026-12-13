@@ -4,12 +4,15 @@ Runs a two-agent MARL policy from Locomanipulation_game (`LocoManip-Marl-Paper-v
 500 Hz, a 0-20 ms target delay in training) on the H1-2. The policies live one per robot, in `policies/h12/` and
 `policies/g1/` (empty so far), **one iteration at a time: a new export replaces the robot's
 folder, and old ones are deleted, not kept beside it** (`policies/README.md`). `policies/h12/` holds
-Paper200kFinal at its last step, 200,016 (LocoManip-Marl-Paper-v0, Locomanipulation_game 928c944, the paper's final
-recipe; its run folder is Locomanipulation_game's `paper_results/200k_paper_recipe_final/`: legs and arms trained
-together at 100 Hz; arm goals hold their height over the ground, upright, so the legs crouch for low ones, and the
-robot keeps walking during them; the arms steer to the arm command's joint solution, re-solved every step, plus the learned
-residual; each actor observes its reward-share lambda; the /lowstate torso IMU with the calibrated orientation, so it
-needs h12's entry in `config/imu_calibration.yaml`); its `export.yaml`'s `source` names the checkpoint. A
+Tabletop1M at step 662,400 (`LocoManip-Marl-Tabletop-v0`, Locomanipulation_game `tabletop-recipe` `9301bf6`, run folder
+`logs/skrl/locomanip_marl/2026-12-07_17-58-13_Tabletop1M/`: the paper recipe plus the tabletop top-down grasp
+distribution—100k tabletop rows per arm beside the 100k paper rows in `arm_goal_pool.npz`—goal sequences, one-arm
+moves, long holds and stands, base pulses with a pelvis pose target, gripper payloads and wrist contact pushes; legs and
+arms trained together at 100 Hz; arm goals hold their height over the ground, upright, so the legs crouch for low ones,
+and the robot keeps walking during them; the arms steer to the arm command's joint solution, re-solved every step, plus
+the learned residual; each actor observes its reward-share lambda; the /lowstate torso IMU with the calibrated
+orientation, so it needs h12's entry in `config/imu_calibration.yaml`); its `export.yaml`'s `source` names the
+checkpoint. A
 **legs** agent that walks on `/cmd_vel`, and an **arms** agent that reaches
 wrist-pose goals along an IK trajectory plus a learned residual, given as grasp-frame targets on
 `/grasp_frame_target` (Arm goals, below). One node, `marl_deploy_node`, owns all 27 joints. It publishes through the
@@ -96,8 +99,9 @@ It writes:
   starts, so a pelvis-frame target sent while the pelvis is lowered lands that much lower over the ground, and the
   same pelvis-frame pose sent again holds the pelvis wherever it is. The node broadcasts the stance frame on TF
   (`pelvis` → `stance`, 25 Hz, from the first `/lowstate`): a target with `frame_id: stance` keeps its height over
-  the ground whatever the pelvis's height, and a rest posture sent in it brings the pelvis back up. Every goal rides on the stance frame, walking or standing, as in the shipped run (`world_frame_prob` 0);
-  the deploy has no world-fixed goals (no odometry in the arm path). In Locomanipulation_game's MuJoCo twin the soles' ground
+  the ground whatever the pelvis's height, and a rest posture sent in it brings the pelvis back up. Every goal rides on the stance frame, walking or standing;
+  the deploy has no world-fixed goals (no odometry in the arm path), even when training used `world_frame_prob` > 0
+  while standing (`0.8` in Tabletop1M). In Locomanipulation_game's MuJoCo twin the soles' ground
   is within 1 mm of the true floor standing or crouching, up to 15 mm while walking (a foot on its heel or toe).
 - `arm_ik` (the arms trained with `mdp.IKPostureArmAction`): the arm target moves from its own last value to the arm
   command's joint solution (each arm's joints together, at `trajectory_max_vel` / `trajectory_max_acc`); plus the

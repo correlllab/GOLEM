@@ -573,16 +573,55 @@ def _warm_goal_case(draw_from_last):
     return ctrl, last
 
 
-def test_draw_from_last_keeps_the_better_of_the_pool_and_the_last_solution():
-    """With arm_ik.solve.draw_from_last a goal is also solved from the last solution, and the lower-cost solution is
-    kept (kinematics.upper_cost): a goal at the last solution's own wrists is reached from it, where the pool start
-    alone stays over 0.1 off."""
+def test_draw_from_last_reaches_a_goal_the_pool_start_misses():
+    """With arm_ik.solve.draw_from_last a goal at the last solution's own wrists is reached (kinematics.upper_cost
+    under 1e-3), where the pool start alone stays over 0.1 off."""
     pool_only, _ = _warm_goal_case(False)
     both, last = _warm_goal_case(True)
     rot_weight = float(both.arm_ik["solve"]["rot_weight"])
     assert pool_only._upper_cost(pool_only.seed_q, rot_weight) > 0.1
     assert both._upper_cost(both.seed_q, rot_weight) < 1e-3
     assert abs(both.seed_q[0] - last[0]) < abs(pool_only.seed_q[0] - last[0])
+
+
+@pytest.mark.parametrize("draw_from_last, costs, kept", [
+    (True, [0.3, 0.2, 0.1], 2),    # the default angles' solution is best
+    (True, [0.3, 0.1, 0.1], 1),    # a tie between the last and the default: the earlier start, the last
+    (True, [0.1, 0.1, 0.1], 0),    # a three-way tie: the pool's
+    (False, [0.3, 0.2, 0.1], 0),   # draw_from_last off: the pool start alone
+])
+def test_a_goal_keeps_the_least_cost_of_the_pool_last_and_default_starts(draw_from_last, costs, kept):
+    """With arm_ik.solve.draw_from_last a goal is solved from three starts in order, the pool's rows, the last
+    solution and the default angles, each for draw_iters, and the least-cost solution is kept, the earlier start on a
+    tie; without it, from the pool's rows alone."""
+    cfg = _cfg()
+    ctrl, cfg = _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"],
+                                                               "draw_from_last": draw_from_last}})
+    ctrl.reset(_state(cfg))
+    last = ctrl.default[12:] + 0.05
+    ctrl.seed_q = last.copy()
+    calls = []
+
+    def solve(start, iters):
+        calls.append((start.copy(), iters))
+        return np.full(15, float(len(calls) - 1))   # solution i from start i
+
+    ctrl._solve = solve
+    ctrl._upper_cost = lambda upper, rot_weight: costs[int(upper[0])]
+    ctrl.request_arm_goal(ctrl.rest_pose.copy())
+    assert len(calls) == (3 if draw_from_last else 1)
+    assert all(iters == int(cfg["arm_ik"]["solve"]["draw_iters"]) for _, iters in calls)
+    if draw_from_last:
+        np.testing.assert_array_equal(calls[1][0][12:], last)
+        np.testing.assert_array_equal(calls[2][0], ctrl.default)
+    np.testing.assert_array_equal(ctrl.seed_q, float(kept))
+
+
+def test_an_export_with_the_samplers_pair_torso_tol_is_accepted():
+    """arm_goal_sampler.pair_torso_tol (training's pairing of rows by torso angle) is accepted and not read: the deploy
+    picks each arm's nearest row on its own."""
+    cfg = _cfg()
+    _controller(arm_goal_sampler={**cfg["arm_goal_sampler"], "pair_torso_tol": 0.2})
 
 
 def test_upper_cost_is_the_wrist_errors_plus_a_torso_term():

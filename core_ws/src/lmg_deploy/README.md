@@ -117,9 +117,10 @@ It writes:
   take up where they can; each of the three torso settings absent from the export is training's default,
   `controller.TORSO_DEFAULTS`; `kinematics.solve_upper`,
   matched to training's code within 1e-6 rad): `draw_iters` iterations from the pool's nearest rows when a goal is
-  set (with `solve.draw_from_last` also from the last solution, keeping the one with the lower wrist error plus
-  1e-3 x |torso|, `kinematics.upper_cost`: training's `ArmKinematics.solve_best` less its self-collision term, as
-  these kinematics have no collision model; absent or false, the pool start alone), then `step_iters` every step,
+  set (with `solve.draw_from_last` also from the last solution and from the default angles, each for `draw_iters`,
+  keeping the one with the least wrist error plus 1e-3 x |torso|, `kinematics.upper_cost`, the earlier start of
+  pool, last, default on a tie: training's `ArmKinematics.solve_best`; absent or false, the pool start alone), then
+  `step_iters` every step,
   inside `low` / `high`. Navigation's is the default angles. A goal on one arm
   keeps the other arm's command, but that arm's joints may move in the solution to hold its wrist there while the
   torso turns. `reset` (engage, band release) starts the target at the measured upper body. The node runs numpy's

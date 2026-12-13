@@ -35,7 +35,8 @@ coupled damped least squares for both wrists on the URDF's kinematics
 (kinematics.solve_upper, arm_ik.solve): draw_iters iterations when a goal is
 set, each targeted arm and the torso started at the goal pool's
 (arm_goal_pool.npz) rows nearest it (with arm_ik.solve.draw_from_last also
-from the last solution, the better of the two kept: request_arm_goal), then
+from the last solution and from the default angles, the best of the three
+kept: request_arm_goal), then
 step_iters every step from the last step's; seed_error is the solution's wrist position error (m, the worse goal
 arm). Training's world-fixed goals (held in the world while the velocity
 command is still) are not run here: every goal rides on the stance frame.
@@ -357,8 +358,9 @@ class MarlController:
         pose is kept in the stance frame from now on (module doc). The upper body's joint solution is solved for both
         wrists' commands from the last one, each targeted arm's joints and the torso started at the goal pool's rows
         nearest its goal (the torso at their mean, as training combines a pair of rows). With arm_ik.solve.draw_from_last
-        it is also solved from the last solution unchanged, and the solution of lower kinematics.upper_cost is kept,
-        the pool start's on a tie (training's ArmKinematics.solve_best, without its self-collision term).
+        it is also solved from the last solution unchanged and from the default joint angles, each for draw_iters, and
+        the solution of least kinematics.upper_cost is kept, the earlier start (pool, last, default) on a tie
+        (training's ArmKinematics.solve_best).
         """
         arms = list(range(self.num_arms)) if arms is None else list(arms)
         poses = np.asarray(poses, dtype=np.float64).reshape(self.num_arms, 7)
@@ -377,14 +379,20 @@ class MarlController:
         start[UPPER_START] = float(np.mean([row[0] for row in rows]))
         solve = self.arm_ik["solve"]
         iters = int(solve["draw_iters"])
-        seed = self._solve(start, iters)
+        starts = [start]
         if solve.get("draw_from_last"):
-            warm = self.default.copy()
-            warm[UPPER_START:] = self.seed_q
-            warm_seed = self._solve(warm, iters)
+            last = self.default.copy()
+            last[UPPER_START:] = self.seed_q
+            starts += [last, self.default.copy()]
+        seed = self._solve(starts[0], iters)
+        if len(starts) > 1:
             rot_weight = float(solve["rot_weight"])
-            if self._upper_cost(warm_seed, rot_weight) < self._upper_cost(seed, rot_weight):
-                seed = warm_seed
+            best = self._upper_cost(seed, rot_weight)
+            for other in starts[1:]:
+                candidate = self._solve(other, iters)
+                cost = self._upper_cost(candidate, rot_weight)
+                if cost < best:   # strictly lower: a tie keeps the earlier start
+                    seed, best = candidate, cost
         self.seed_q = seed
 
     def _upper_cost(self, upper: np.ndarray, rot_weight: float) -> float:

@@ -341,7 +341,7 @@ class UpperController:
         self.startup_timeout = controller['startup_timeout']
         self.startup_move_timeout = controller['startup_move_timeout']
         self.hold_targets = np.array(
-            [controller['hold_targets'][joint] for joint in profile.held_joints])
+            [controller['hold_targets'][joint] for joint in profile.held_joints], dtype=np.float64)
         body = profile.body_joints
         self.enabled_ids = [body.index(joint) for joint in profile.enabled_joints]
         self._held_ids = [body.index(joint) for joint in profile.held_joints]
@@ -514,6 +514,8 @@ class UpperController:
 
     def _move_held_joints_to_targets(self, deadline):
         """Ease the held joints (the torso, the waist) to exactly their hold targets."""
+        if not self._held_ids:
+            return
         held = ', '.join(self.profile.held_joints)
         desc = f'Moving {held} to the hold targets'
         handler = self.low_cmd_handler
@@ -584,10 +586,15 @@ class UpperController:
         self._command(q, np.zeros(self.robot_model.num_motor), tau)
 
     def arm_joint_ids(self, arms):
-        """Return the body joint ids of the IK joints of arms ('left', 'right'), sorted."""
+        """Return the body joint ids of the IK joints moving arms ('left', 'right'), sorted."""
+        if not arms:
+            return []
         index = {'left': self.robot_model.left_arm_index,
                  'right': self.robot_model.right_arm_index}
-        return sorted(joint for arm in arms for joint in index[arm])
+        joints = set(self.robot_model.shared_ik_index)
+        for arm in arms:
+            joints.update(index[arm])
+        return sorted(joints)
 
     def check_state_fresh(self):
         """Raise StaleStateError if /lowstate is staler than max_state_lag_ms (when on)."""
@@ -1062,23 +1069,34 @@ class UpperController:
         return bool(np.max(np.abs(q_error[self.upper_ids])) < threshold)
 
     def _limit_joint_vel(self, vel):
-        """Return vel with each arm scaled under dq_lim, v_lim and w_lim.
+        """Return vel with each arm (and shared torso joints) scaled under dq_lim, v_lim and w_lim.
 
-        Each arm's joints are scaled together, so its direction is kept; the other joints
-        pass through.
+        Each arm's joints are scaled together, so its direction is kept; shared IK joints (e.g.
+        torso_joint) take the tightest of their own dq_lim and both end effectors' twist limits;
+        the other joints pass through.
         """
         dynamics = self.robot_model.dynamics
         vel_scaled = np.array(vel, dtype=np.float64)
+        shared = self.robot_model.shared_ik_index
+        shared_scaler = (min(1.0, float(np.min(self.dq_lim / (np.abs(vel[shared]) + 1e-6))))
+                         if shared else 1.0)
         for frame, arm in ((self.left_ee_name, self.robot_model.left_arm_index),
                            (self.right_ee_name, self.robot_model.right_arm_index)):
             twist = dynamics.compute_frame_twist(frame, vel)
-            scaler = min([
+            twist_scaler = min(
                 1.0,
-                np.min(self.dq_lim / (np.abs(vel[arm]) + 1e-6)),
                 self.v_lim / (np.linalg.norm(twist[:3]) + 1e-6),
                 self.w_lim / (np.linalg.norm(twist[3:]) + 1e-6),
-            ])
+            )
+            scaler = min(
+                twist_scaler,
+                float(np.min(self.dq_lim / (np.abs(vel[arm]) + 1e-6))),
+            )
             vel_scaled[arm] = scaler * vel[arm]
+            if shared:
+                shared_scaler = min(shared_scaler, twist_scaler)
+        if shared:
+            vel_scaled[shared] = shared_scaler * vel[shared]
         return vel_scaled
 
     def _limit_joint_acc(self, vel, vel_ik, capped=False):
@@ -1106,7 +1124,10 @@ class UpperController:
         if limited is not None:
             vel[mask] = limited / dt
             return vel
-        for arm in (self.robot_model.left_arm_index, self.robot_model.right_arm_index):
+        groups = [self.robot_model.left_arm_index, self.robot_model.right_arm_index]
+        if self.robot_model.shared_ik_index:
+            groups.append(self.robot_model.shared_ik_index)
+        for arm in groups:
             vel[arm] *= accel_scale(vel[arm] * dt, np.asarray(vel_ik)[arm] * dt,
                                     self._last_step[arm], change)
         return vel
@@ -1122,7 +1143,8 @@ class UpperController:
         """
         low, high = self._q_clip_limits[:, 0], self._q_clip_limits[:, 1]
         q = np.clip(np.asarray(q, dtype=np.float64), low, high)
-        q[self._held_ids] = self.low_cmd_handler.hold
+        if self._held_ids:
+            q[self._held_ids] = self.low_cmd_handler.hold
         self._tau_bias = np.clip(self._tau_bias,
                                  -self._kp * (q - low + BIAS_PAST_CLIP),
                                  self._kp * (high - q + BIAS_PAST_CLIP))

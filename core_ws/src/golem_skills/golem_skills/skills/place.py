@@ -239,6 +239,13 @@ VERIFY_MAX_SIGHT_OFFSET_M = 0.07
 # m: a verification look's pinch position may lie at most this much farther from the
 # body's vertical axis (horizontally) than the hand after the climb (verify_tries)
 VERIFY_MAX_OUTWARD_M = 0.01
+# m: with the node's place_look_guard, a verification look's pinch position may lie at
+# most this much farther to its side (|y| in the pelvis frame) than the hand after the
+# climb (verify_tries). The outward bound above allows a look that trades depth for
+# width: in the Blocks sim a straight look that pulled the hand 17 cm in and 6 cm wider
+# (y 0.341 -> 0.401 m) ended with the right ankle roll 0.03 rad from its limit and the
+# robot fell (rs2 off/left_only-7)
+VERIFY_MAX_LATERAL_M = 0.01
 # rad: a verification look may turn the hand at most this far from its orientation
 # at the release. Every IK solution of a hand-down look near the body lies about 3
 # rad of wrist roll and 1.7-2.5 rad of shoulder from a release pose, so a look that
@@ -601,7 +608,8 @@ def look_offsets(cur, pose):
 
 
 def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_M,
-                 max_tries=VERIFY_MAX_LOOKS, straight_shift=VERIFY_MAX_STRAIGHT_SHIFT_M):
+                 max_tries=VERIFY_MAX_LOOKS, straight_shift=VERIFY_MAX_STRAIGHT_SHIFT_M,
+                 max_lateral=None):
     """
     Return the verification looks to try, in order: [(kind, pinch Pose)], pelvis frame.
 
@@ -613,7 +621,9 @@ def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_
     look within `straight_shift` of the hand and every other within `max_shift`,
     each no farther from that axis than the hand is now (VERIFY_MAX_OUTWARD_M) and
     turned at most VERIFY_MAX_TURN_RAD from the hand's orientation, at most
-    `max_tries` in all. A look farther out leans the robot over a tower it has
+    `max_tries` in all; with `max_lateral` (m, None for no bound) also no more than
+    that farther to the hand's side (|y|) than the hand is now. A look farther out
+    leans the robot over a tower it has
     just leaned to build: in the Blocks sim a
     straight look 5 cm outward (the hand's distance from the axis 0.447 -> 0.466 m)
     after a second-level release brought the left ankle roll to its guard, and an
@@ -629,6 +639,7 @@ def verify_tries(cur, straight, planned, aimed, max_shift=VERIFY_MAX_HAND_SHIFT_
         return (np.linalg.norm(pose_xyz(p) - here) <= shift
                 and p.position.z >= here[2] - VERIFY_MIN_DROP_M
                 and float(np.hypot(p.position.x, p.position.y)) <= reach
+                and (max_lateral is None or abs(p.position.y) <= abs(here[1]) + max_lateral)
                 and quat_geodesic(pose_quat(cur), pose_quat(p)) <= VERIFY_MAX_TURN_RAD)
 
     out = [('straight', straight)] if ok(straight, straight_shift) else []
@@ -830,7 +841,8 @@ class PlaceSkill:
                     return
             verdict['result'] = self._verify_place(
                 run, gh, arm, placed, place, top_p, top_w, height_held, bottom_w,
-                release_top=getattr(self, '_release_top_p', None))
+                release_top=getattr(self, '_release_top_p', None),
+                guard=bool(self.get_parameter('place_look_guard').value))
 
         err = self._retreat(run, gh, arm, frame, opened_at, after_climb=verify, climb=climb,
                             held_mm=held_mm)
@@ -966,7 +978,7 @@ class PlaceSkill:
                                            self.pelvis_in_world(), top=xyz[1], bottom=xyz[2])
 
     def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height, bottom=None,
-                      release_top=None):
+                      release_top=None, guard=False):
         """
         Look at `name`, just placed on `target`, with `arm`'s camera; return (on, text).
 
@@ -992,6 +1004,13 @@ class PlaceSkill:
         anchor carried back into the pelvis frame slid 6-13 cm against the truth
         while the pelvis truly moved 2-3 cm (Blocks sim, pn/right_only-2 and -3:
         odometry under arm motion). Without it, `top_w` re-projected now.
+
+        `guard` (the node's place_look_guard): no look goes more than
+        VERIFY_MAX_LATERAL_M wider than the hand (verify_tries), and before each look
+        after the first the legs' least margin is read (SkillsBase.leg_balance): under
+        VERIFY_MIN_LEG_MARGIN_RAD, or no fresh reading, ends the looks, not verified.
+        SAFETY: the balance guard judges only while an arm goal runs; between two looks
+        (the frame wait and the pipeline) nothing stops a lean that grows.
         """
         if name is None:
             return None, 'not verified: the memory does not say what the hand held'
@@ -1032,24 +1051,36 @@ class PlaceSkill:
         look_q = Pose(orientation=Quaternion(x=float(q[0]), y=float(q[1]), z=float(q[2]),
                                              w=float(q[3])))
         straight = verify_pose(cur, expected, *model)
-        tries = verify_tries(cur, straight, verify_pose(look_q, expected, *model), aimed)
+        tries = verify_tries(cur, straight, verify_pose(look_q, expected, *model), aimed,
+                             max_lateral=VERIFY_MAX_LATERAL_M if guard else None)
         sight, why, stopped = None, 'no look within reach of the hand', False
         if not tries or tries[0][0] != 'straight':
             # what verify_tries refused the straight look for, to tell the limits apart
             shift, outward, turn = look_offsets(cur, straight)
+            wider = abs(straight.position.y) - abs(cur.position.y)
             why = (f'no look within reach of the hand (the straight look: '
                    f'{shift * 100:.0f} cm from the hand, {outward * 100:+.0f} cm out, '
-                   f'turned {turn:.2f} rad)') if not tries else why
+                   f'{wider * 100:+.0f} cm wider, turned {turn:.2f} rad)') if not tries else why
             self.get_logger().info(
                 f'place: the straight verification look is refused: {shift * 100:.0f} cm '
                 f'from the hand (at most {VERIFY_MAX_STRAIGHT_SHIFT_M * 100:.0f}), '
                 f'{outward * 100:+.0f} cm farther from the body (at most '
-                f'{VERIFY_MAX_OUTWARD_M * 100:.0f}), turned {turn:.2f} rad (at most '
-                f'{VERIFY_MAX_TURN_RAD:.2f})')
+                f'{VERIFY_MAX_OUTWARD_M * 100:.0f}), {wider * 100:+.0f} cm wider'
+                + (f' (at most {VERIFY_MAX_LATERAL_M * 100:.0f})' if guard else '')
+                + f', turned {turn:.2f} rad (at most {VERIFY_MAX_TURN_RAD:.2f})')
         for i, (kind, pose) in enumerate(tries):
             if gh.is_cancel_requested or self.arm_halt_reason() is not None:
                 break
             label = f'verification look {i + 1}/{len(tries)} ({kind})'
+            if guard and i > 0:
+                margin, joint, _ = self.leg_balance()
+                if margin is None or margin < VERIFY_MIN_LEG_MARGIN_RAD:
+                    legs = ('no fresh leg reading' if margin is None else
+                            f'{joint} {margin:.3f} rad from its limit')
+                    self.get_logger().warn(f'place: {label} not made: {legs} (under '
+                                           f'{VERIFY_MIN_LEG_MARGIN_RAD:.2f} rad)')
+                    return None, (f'not verified: looks stopped, {legs} (under '
+                                  f'{VERIFY_MIN_LEG_MARGIN_RAD:.2f} rad)')
             if kind != 'straight' and self.reach_check(
                     self.robot.pinch_frames[arm], [(pose, label, AIM_REACH_TOL, False)], None):
                 why = f'{label}: the reach model refuses it'

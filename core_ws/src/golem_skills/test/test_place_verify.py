@@ -99,12 +99,14 @@ class _VerifyNode:
     """Stand in for the skills node during the verification looks."""
 
     def __init__(self, sight=None, line_ok=True, cameras=True, halt=None, later=None,
-                 refuse=False):
+                 refuse=False, legs=None, climbed=None):
         """
         Script the looks: `sight` the first look's cloud (or None), `later` every later one's.
 
         `line_ok`: the straight move reaches; `refuse`: the reach model refuses
-        every planned look; `halt`: the arms' halt reason.
+        every planned look; `halt`: the arms' halt reason; `legs`: the least leg
+        margins leg_balance returns, one per call (None: no fresh reading);
+        `climbed`: the hand after the climb (default CLIMBED).
         """
         self.robot = SimpleNamespace(
             look_postures={'right': (0.2, -0.2, 0.1) + tuple(pose_quat(_hand()))}
@@ -116,6 +118,8 @@ class _VerifyNode:
         self.later, self.line_ok, self.halt, self.refuse = later, line_ok, halt, refuse
         self.calls, self.remembered = [], []
         self.object_memory = ObjectMemory()
+        self.legs = list(legs or [])
+        self.climbed = climbed
 
     def robot_now(self):
         """Return robot time zero."""
@@ -143,7 +147,7 @@ class _VerifyNode:
 
     def _frame_pose_in_pelvis(self, frame):
         """Return the hand after the climb, out to the side of the target as after a reach."""
-        return CLIMBED
+        return self.climbed or CLIMBED
 
     def _straight_line_move(self, frame, target, run, gh, *args, **kwargs):
         """Record the straight move to look; return the scripted answer."""
@@ -162,6 +166,12 @@ class _VerifyNode:
     def arm_halt_reason(self):
         """Return the scripted halt."""
         return self.halt
+
+    def leg_balance(self):
+        """Return the next scripted least leg margin; record the reading."""
+        self.calls.append(('legs',))
+        margin = self.legs.pop(0) if self.legs else None
+        return margin, 'right_ankle_roll_joint', margin is None or margin < 0.16
 
     def balance_halt_reason(self):
         """Return no lean."""
@@ -205,12 +215,12 @@ def _cube_top(centre_top):
     return np.stack([gx.ravel(), gy.ravel(), np.zeros(gx.size)], axis=1) + centre_top
 
 
-def _verify(node, name='purple block', height=CUBE, bottom=None):
+def _verify(node, name='purple block', height=CUBE, bottom=None, guard=False):
     """Run _verify_place for the right hand on the target; return its (on, text)."""
     return PlaceSkill._verify_place(
         node, SimpleNamespace(remaining=lambda: 600.0),
         SimpleNamespace(is_cancel_requested=False), 'right', name, 'blue block',
-        TARGET_TOP, None, height, bottom)
+        TARGET_TOP, None, height, bottom, guard=guard)
 
 
 ON_TOP = TARGET_TOP + [0.0, 0.0, CUBE]
@@ -499,3 +509,59 @@ def test_the_verdict_compares_against_the_top_the_release_aimed_at():
         SimpleNamespace(is_cancel_requested=False), 'right', 'purple block', 'blue block',
         TARGET_TOP, slid, CUBE, None)
     assert on is not True
+
+
+def test_with_the_guard_a_look_wider_than_the_hand_is_not_made():
+    """verify_tries with max_lateral drops a look nearer the body's axis but wider (|y|)."""
+    from golem_skills.skills.place import VERIFY_MAX_LATERAL_M
+    # the fall's straight look: the hand pulled 17 cm in, 6 cm wider (rs2 off/left_only-7)
+    cur = Pose(position=Point(x=0.354, y=0.341, z=0.113), orientation=DOWN)
+    wide = Pose(position=Point(x=0.169, y=0.401, z=0.140), orientation=DOWN)
+    assert float(np.hypot(0.169, 0.401)) < float(np.hypot(0.354, 0.341))
+    assert [k for k, _ in verify_tries(cur, wide, wide, [], straight_shift=0.22)] == ['straight']
+    assert verify_tries(cur, wide, wide, [], straight_shift=0.22,
+                        max_lateral=VERIFY_MAX_LATERAL_M) == []
+    level = Pose(position=Point(x=0.25, y=0.341 + VERIFY_MAX_LATERAL_M, z=0.14), orientation=DOWN)
+    assert [k for k, _ in verify_tries(cur, level, wide, [], straight_shift=0.22,
+                                       max_lateral=VERIFY_MAX_LATERAL_M)] == ['straight']
+
+
+# the hand after the climb wider than every look over the target, so the guard's lateral
+# bound passes them all
+WIDE_CLIMBED = Pose(position=Point(x=0.42, y=-0.30, z=0.05 + RETREAT_MIN_CLIMB_M),
+                    orientation=DOWN)
+
+
+def test_with_the_guard_the_looks_stop_once_the_legs_margin_falls():
+    """Guarded: the legs are read before each later look; under the gate, no further move."""
+    from golem_skills.skills.place import VERIFY_MIN_LEG_MARGIN_RAD
+    node = _VerifyNode(sight=None, later=_cube_top(ON_TOP),
+                       legs=[VERIFY_MIN_LEG_MARGIN_RAD - 0.01],
+                       climbed=WIDE_CLIMBED)
+    on, text = _verify(node, guard=True)
+    assert on is None and 'looks stopped' in text and 'right_ankle_roll_joint' in text
+    assert [c[0] for c in node.calls] == ['straight', 'sight', 'legs']
+
+
+def test_with_the_guard_and_steady_legs_the_later_look_is_made():
+    """Guarded, the legs at the gate or more: the later look runs and verifies."""
+    from golem_skills.skills.place import VERIFY_MIN_LEG_MARGIN_RAD
+    node = _VerifyNode(sight=None, later=_cube_top(ON_TOP), legs=[VERIFY_MIN_LEG_MARGIN_RAD],
+                       climbed=WIDE_CLIMBED)
+    on, _ = _verify(node, guard=True)
+    assert on is True
+    assert [c[0] for c in node.calls] == ['straight', 'sight', 'legs', 'straight', 'sight']
+
+
+def test_with_the_guard_no_fresh_leg_reading_stops_the_looks():
+    """Guarded, without a fresh leg reading the later look is not made."""
+    node = _VerifyNode(sight=None, later=_cube_top(ON_TOP), legs=[None], climbed=WIDE_CLIMBED)
+    on, text = _verify(node, guard=True)
+    assert on is None and 'no fresh leg reading' in text
+
+
+def test_without_the_guard_the_legs_are_not_read_between_looks():
+    """Unguarded (the default) the looks run as before: no leg reading between them."""
+    node = _VerifyNode(sight=None, later=_cube_top(ON_TOP), legs=[0.0])
+    on, _ = _verify(node)
+    assert on is True and ('legs',) not in node.calls

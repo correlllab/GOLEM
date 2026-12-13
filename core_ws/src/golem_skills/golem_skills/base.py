@@ -729,6 +729,11 @@ class SkillsBase(Node):
                          'head-camera frame at the pre-release pose and moves the release '
                          'by the difference (pair_measure.py), when the target stands far '
                          'enough ahead for the head to see it; read per place')))
+        self.declare_parameter('place_look_guard', False, ParameterDescriptor(
+            description=('true: place\'s verification looks go no wider (|y|, pelvis) '
+                         'than the hand after the climb, and stop once the legs\' least '
+                         'margin falls under the look gate between looks (skills/place.py '
+                         '_verify_place); read per place')))
         self.servo_box_source = make_box_source(
             box_source, self, detection_topics, self._cb_group)
 

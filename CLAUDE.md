@@ -723,7 +723,7 @@ its orientation kept, to where its camera sees the expected top 0.30 m away, and
 the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
 the aimed look's poses within 0.15 m of the hand (the straight look within 0.22 m), no farther from the body than it and turned at most 0.5 rad from the release orientation (a look that turns the hand more swings the arm), nearest the body first (3 looks at
 most, each in short unplanned goals: planned, such a short move was routed through a
-wide swing that tipped the robot over; a move that stops short ends the looks): seen, the object is written to the object memory as a hand-camera sighting (a
+wide swing that tipped the robot over; a move that stops short ends the looks; with the node's `place_look_guard` (default false) no look goes more than 1 cm wider, |y| in the pelvis frame, than the hand after the climb, and before each look after the first the legs' least margin is read: under 0.21 rad, or no fresh reading, ends the looks, "placed, not verified"): seen, the object is written to the object memory as a hand-camera sighting (a
 following place onto it finds it fresh) and judged on the target when its top stands
 within half the object's height of one object height above the target's top; the look's horizontal offset is
 reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A sighting more than 7 cm from the target the release was aimed at and higher than the object would stand on it is the look's error: not judged, not remembered, "placed, not verified". A verified

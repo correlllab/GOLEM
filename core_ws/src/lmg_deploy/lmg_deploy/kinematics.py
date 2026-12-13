@@ -225,8 +225,8 @@ class ArmKinematics:
     def upper_cost(self, goals: np.ndarray, q: np.ndarray, rot_weight: float) -> float:
         """Return a joint solution's cost for both wrists' goals (arms, 7: x y z qw qx qy qz, pelvis frame) at q
         (rad, policy order): over both wrists, the position error (m) plus rot_weight x the rotation error (rad), plus
-        1e-3 x |torso| (rad). Training's ArmKinematics.solve_best cost, less its 1e3 self-collision term: these
-        kinematics have no collision model. On data of its own: what update() left is not changed."""
+        1e-3 x |torso| (rad): training's ArmKinematics.solve_best cost. On data of its own: what update() left is not
+        changed."""
         q_pin = pin.neutral(self.model)
         q_pin[self._q_idx] = q
         data = self._sdata

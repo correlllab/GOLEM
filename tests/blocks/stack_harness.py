@@ -356,11 +356,34 @@ def split_goal(dx, dy, dyaw):
     return [(0.0, 0.0, dyaw), (c * dx - s * dy, s * dx + c * dy, 0.0)]
 
 
-def far_row_move(edge):
-    """Return the forward move (m) that brings a far-row target's stance to at most FAR_ROW_EDGE, or None."""
-    if edge <= FAR_ROW_EDGE:
+def far_row_move(edge, aim=FAR_ROW_AIM, edge_max=FAR_ROW_EDGE):
+    """Return the forward move (m) that brings a far-row target's stance to at most `edge_max`, aiming at `aim`, or None."""
+    if edge <= edge_max:
         return None
-    return executable(edge - FAR_ROW_AIM) or executable(edge - (FAR_ROW_AIM - STEP_MIN_MOVE))
+    return executable(edge - aim) or executable(edge - (aim - STEP_MIN_MOVE))
+
+
+def capped_turn(dyaw, yaw, band_yaw, cap):
+    """Return dyaw (rad) cut so the yaw ends within `cap` of the band's, or None when what is left is under ARM_SIDE_TURN_MIN.
+
+    `cap` <= 0 leaves dyaw as it is.
+    """
+    if cap <= 0:
+        return dyaw
+    off = math.remainder(yaw - band_yaw, 2 * math.pi)
+    cut = max(-cap - off, min(cap - off, dyaw))
+    return cut if abs(cut) >= ARM_SIDE_TURN_MIN and cut * dyaw > 0 else None
+
+
+def near_row_base(order):
+    """Return the tower order with its base swapped for the first near-row block in it (no change when the base is in the near row)."""
+    near = [b for b in order if start_xy(b)[0] <= TABLE_NEAR_X + FAR_ROW_X]
+    if not near or order[0] in near:
+        return list(order)
+    out = list(order)
+    i = out.index(near[0])
+    out[0], out[i] = out[i], out[0]
+    return out
 
 
 def found_by(message):
@@ -642,6 +665,9 @@ def engage(out, confirm_service="/lowerbody/confirm_engage"):
 
 # --shuffle-seed: the tower order of a "shuffle" sequence; None draws one per run
 SHUFFLE_SEED = None
+# --base-row near: a shuffled tower's base swapped for a near-row block (a diagnostic: it
+# changes the task, making the tower's places nearer)
+NEAR_ROW_BASE = False
 
 
 class Harness:
@@ -674,6 +700,8 @@ class Harness:
         self.turned = 0.0  # rad (+ CCW): the arm-side turns asked for this run
         self.edge_backoff_done = False  # the once-per-run "step back first" back-off
         self.opening_backoff = True  # back off once at the first stance, hands empty
+        self.yaw_cap = 0.0  # rad: arm-side turns keep the yaw within this of the band's; 0 no cap
+        self.far_row_place_aim = None  # m: a far-row place target's edge aim; None FAR_ROW_AIM
         self.holding = False  # whether a hand holds a block before the current sequence step
         self.run_rec = {}  # the running run's record
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
@@ -1223,6 +1251,8 @@ class Harness:
                 break
             local = (P.invert(self.latest()[1]) @ self.latest()[2][body])[:3, 3]
             dyaw = arm_side_turn(local[0], local[1], arm)
+            if dyaw is not None:
+                dyaw = capped_turn(dyaw, stance_of(self.latest()[1])["yaw"], band.get("yaw", 0.0), self.yaw_cap)
             if dyaw is None:
                 break
             p0 = self.latest()[1][:2, 3].copy()
@@ -1255,7 +1285,9 @@ class Harness:
                 self.check_wandered(abs(back), moved, stance_of(self.latest()[1]), band, "arm-side back")
         st = stance_of(self.latest()[1])
         if cubes[body][0, 3] > TABLE_NEAR_X + FAR_ROW_X and not self.base_wandered:
-            dX = far_row_move(st["edge_distance"])
+            aim = self.far_row_place_aim if step["skill"] == "place" and self.far_row_place_aim else FAR_ROW_AIM
+            dX = far_row_move(st["edge_distance"], aim,
+                             FAR_ROW_EDGE if aim == FAR_ROW_AIM else aim + STEP_MIN_MOVE)
             if dX is not None:
                 p0 = self.latest()[1][:2, 3].copy()
                 c, s_ = math.cos(st["yaw"]), math.sin(st["yaw"])
@@ -1877,6 +1909,8 @@ def shuffled_tower(seq, seed):
     """
     order = list(seq["tower"])
     random.Random(seed).shuffle(order)
+    if NEAR_ROW_BASE:
+        order = near_row_base(order)
     names = [b.replace("block_", "") + " block" for b in order]
     steps = [{"skill": "locate", "target_object": n, "arm": ""} for n in names]
     for below, above in zip(names, names[1:]):
@@ -1905,11 +1939,14 @@ def run(args):
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
-    global SHUFFLE_SEED
+    global SHUFFLE_SEED, NEAR_ROW_BASE
     SHUFFLE_SEED = args.shuffle_seed
+    NEAR_ROW_BASE = args.base_row == "near"
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     h.arm_side = args.arm_side_stance == "on"
     h.opening_backoff = args.opening_backoff == "on"
+    h.yaw_cap = args.yaw_cap
+    h.far_row_place_aim = args.far_row_place_aim
     h.side_step_max = args.side_step_max
     records = []
     try:
@@ -1992,6 +2029,12 @@ def main():
                         help="m, the longest arm-side step (default 0.15)")
     parser.add_argument("--opening-backoff", choices=["on", "off"], default="on",
                         help="at the first stance, with both hands empty, step back until the map sees the table edge, then walk in")
+    parser.add_argument("--yaw-cap", type=float, default=0.0,
+                        help="rad: arm-side turns keep the yaw within this of the band's (0, the default: no cap)")
+    parser.add_argument("--far-row-place-aim", type=float, default=None,
+                        help="m from the edge a far-row place target's stance aims at (default: FAR_ROW_AIM)")
+    parser.add_argument("--base-row", choices=["any", "near"], default="any",
+                        help="near: a shuffled tower's base is a near-row block (a diagnostic; changes the task)")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0,

@@ -84,6 +84,11 @@ deg.
 """
 
 import os
+
+# One OpenBLAS thread, set before numpy loads it: the upper body's 12 x 15 solves otherwise wake its worker threads,
+# which stalled about one control step in a hundred past the 10 ms period on a host under load.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import time
 
 import numpy as np

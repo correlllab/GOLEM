@@ -28,6 +28,8 @@
 #   --look-guard on|off  golem_skills' place_look_guard: place's verification looks go no
 #                     wider than the hand after the climb, and stop once the legs' margin
 #                     falls under its look gate (default off)
+#   --seeded-carry on|off  golem_skills' place_seeded_carry: with no straight carry reaching,
+#                     place checks the planned carry from golem_ompl's goal IK (default off)
 #   --yaw-cap RAD     arm-side turns keep the yaw within RAD of the band's (default 0: no cap)
 #   --far-row-place-aim M  a far-row place target's stance aims M from the edge (default: the
 #                     harness's FAR_ROW_AIM, 0.28 m)
@@ -91,8 +93,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= ARM_STACK=upper_ik SEED= BAG=0
-IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off SEEDED_CARRY=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--seeded-carry on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -103,6 +105,7 @@ while [ $# -gt 0 ]; do
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
         --opening-backoff) OPENING=${2:?}; shift 2 ;;
         --look-guard) LOOK_GUARD=${2:?}; shift 2 ;;
+        --seeded-carry) SEEDED_CARRY=${2:?}; shift 2 ;;
         --yaw-cap) YAW_CAP=${2:?}; shift 2 ;;
         --far-row-place-aim) FAR_AIM=${2:?}; shift 2 ;;
         --base-row) BASE_ROW=${2:?}; shift 2 ;;
@@ -126,6 +129,7 @@ done
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
 [[ "$OPENING" =~ ^(on|off)$ ]] || usage
 [[ "$LOOK_GUARD" =~ ^(on|off)$ ]] || usage
+[[ "$SEEDED_CARRY" =~ ^(on|off)$ ]] || usage
 [[ "$YAW_CAP" =~ ^[0-9]*\.?[0-9]+$ ]] || usage
 [ -z "$FAR_AIM" ] || [[ "$FAR_AIM" =~ ^0?\.[0-9]+$ ]] || usage
 [[ "$BASE_ROW" =~ ^(any|near)$ ]] || usage
@@ -151,7 +155,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --seeded-carry "$SEEDED_CARRY" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" $([ "$BAG" = 1 ] && echo --bag) > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
@@ -273,7 +277,8 @@ fp = yaml.safe_load(open(nav2))['global_costmap']['global_costmap']['ros__parame
 print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
     'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp,
-    'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False)}}}))
+    'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False),
+    'place_seeded_carry': $([ "$SEEDED_CARRY" = on ] && echo True || echo False)}}}))
 PY
     ros2 run golem_skills skills --ros-args -r __node:=golem_skills --params-file /out/skills_params.yaml \
         > /out/skills.log 2>&1 &

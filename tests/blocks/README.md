@@ -190,7 +190,9 @@ within RAD of the band's, and drops one left under 0.18 rad (default 0: no cap).
 `--base-row near` swaps a shuffled tower's base for a near-row block; it changes the task
 (the tower stands nearer), so it is a diagnostic only. `--look-guard on` starts golem_skills with
 `place_look_guard` (place's verification looks no wider than the hand and stopped between
-looks once the legs' margin falls under 0.21 rad; default off). `--bag` also records
+looks once the legs' margin falls under 0.21 rad; default off). `--seeded-carry on` starts it
+with `place_seeded_carry` (with no straight carry reaching, place checks the planned carry to
+the pre-release pose from golem_ompl's goal-IK solution; default off). `--bag` also records
 `/lowstate`, so a fall shows the legs and the IMU. Each move is an `arm_side_step` in the run record (target y or edge distance
 before and after, the step's outcome and true displacement), counted per run.
 

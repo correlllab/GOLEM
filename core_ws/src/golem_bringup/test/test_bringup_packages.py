@@ -155,9 +155,13 @@ def test_lmg_sim_runs_lmg_reals_operator_gates(monkeypatch):
 
 
 def test_lmg_sends_nav2_to_the_policys_second_input(monkeypatch):
-    """SAFETY: under lmg_sim and lmg_real Nav2's smoother publishes on a topic of its own, not /cmd_vel, and the policy
-    takes that topic as its Nav2 input, below the operator's /cmd_vel; the H1-2's other bringups keep Nav2 on
-    /cmd_vel."""
+    """
+    SAFETY: lmg_sim and lmg_real send Nav2 to the policy's input below the operator.
+
+    Nav2's smoother publishes on a topic of its own, not /cmd_vel, and the policy takes
+    that topic as its Nav2 input, below the operator's /cmd_vel; the H1-2's other
+    bringups keep Nav2 on /cmd_vel.
+    """
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')
     game = 'h12_locomanipulationgame.launch.py'
     for launch_file in ('lmg_sim.launch.py', 'lmg_real.launch.py'):
@@ -168,7 +172,8 @@ def test_lmg_sends_nav2_to_the_policys_second_input(monkeypatch):
         node = _walk(game, **{**passed, 'start_position_verified': 'true'})['marl_deploy_node']
         assert node.parameters['nav_cmd_vel_topic'] == topic, launch_file
     for launch_file in ('h12_sim.launch.py', 'h12_real_robot.launch.py'):
-        assert 'nav_cmd_vel_topic' not in _passed_to(launch_file, 'navigation.launch.py'), launch_file
+        passed = _passed_to(launch_file, 'navigation.launch.py')
+        assert 'nav_cmd_vel_topic' not in passed, launch_file
     alone = _walk(game, start_position_verified='true', urdf_path='/dev/null')['marl_deploy_node']
     assert alone.parameters['nav_cmd_vel_topic'] == ''
 

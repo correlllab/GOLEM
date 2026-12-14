@@ -37,8 +37,9 @@ from launch.substitutions import LaunchConfiguration
 
 # The arguments passed through to h12_locomanipulationgame.launch.py as they are.
 GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel')
-# Nav2's velocity smoother publishes here, not on /cmd_vel, and marl_deploy_node walks on it only while
-# the operator's /cmd_vel is quiet, so a Nav2 tail cannot walk the robot against the operator.
+# Nav2's velocity smoother publishes here, not on /cmd_vel, and marl_deploy_node walks on
+# it only while the operator's /cmd_vel is quiet, so a Nav2 tail cannot walk the robot
+# against the operator.
 NAV_CMD_VEL_TOPIC = '/nav_cmd_vel'
 
 
@@ -98,9 +99,9 @@ def generate_launch_description():
             'engage_wait_for_confirm': 'true',
             'disable_elastic_band': 'false',
         }),
-        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC. The local costmap's footprint is the
-        # body polygon alone (arm_footprint false), as the game has always run: the arms
-        # widening it is off until someone turns it on for the game.
+        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC. The local costmap's
+        # footprint is the body polygon alone (arm_footprint false), as the game has always
+        # run: the arms widening it is off until someone turns it on for the game.
         include('golem_slam', 'navigation.launch.py',
                 {**wall_time, 'robot': 'h12', 'arm_footprint': 'false',
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},

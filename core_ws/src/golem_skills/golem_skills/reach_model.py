@@ -39,6 +39,11 @@ REACH_STEPS_MAX = 200
 # REACH_STABLE_STEPS steps, as the executor stops a move whose feedback is stable
 REACH_STABLE_M = 0.0005
 REACH_STABLE_STEPS = 20
+# s of steady time each IK seed gets in ReachModel.seeded_goal (one pass, as
+# solve_ik_reduced runs a budget of SEED_FIRST_PASS or less). golem_ompl gives each seed
+# controller.timeout (5 s on the H1-2), so a seed that converges only after 1 s is
+# missed here: the check errs toward refusing. Four seeds keep a check under 5 s.
+SEEDED_IK_TIMEOUT_S = 1.0
 
 # Each hand's volume in its grasp frame (the GraspGenX gripper-base convention: +Z the
 # approach, +X the finger-closing axis), as axis-aligned boxes (x0, x1, y0, y1, z0, z1)
@@ -179,6 +184,8 @@ class ReachResult:
     travel: Optional[float] = None
     # the joint that changes most; None with `travel`
     travel_joint: Optional[str] = None
+    # the IK seed whose solution the waypoints were followed from (assess_seeded), or None
+    seed: Optional[str] = None
 
 
 class ReachModel:
@@ -327,6 +334,52 @@ class ReachModel:
         return ReachResult(None, margin if joint is not None else None, joint,
                            travel=travel, travel_joint=travel_joint)
 
+    def seeded_goal(self, q_body, frame, T):
+        """
+        Return (seed name, body q) of the IK solution golem_ompl would plan to for `frame` at `T`.
+
+        `T`: 4x4 pose, pelvis frame, of the grasp or pinch frame `frame`, reached through
+        its arm's pinch frame (pinch_target). The seeds and their order are
+        golem_ompl's goal IK (arm_planner.plan_pose_goal): the measured pose
+        ('current', `q_body`), then golem_upper_ik's SEED_CONFIGS, the first that
+        converges taken, each given SEEDED_IK_TIMEOUT_S. Returns (None, `q_body`)
+        when no seed converges or an IK step has no QP solution.
+        """
+        from pink.exceptions import NoSolutionFound
+        self.start(q_body)
+        # the 'current' seed is the robot model's state (IKSolver._default_seed_items)
+        self.model.state_subscriber = FixedState(q_body)
+        pinch, Tp = self.pinch_target(frame, T)
+        self.ik.clear_frame_tasks()
+        self.ik.add_frame_task('seeded', pinch, target=pin.SE3(Tp[:3, :3], Tp[:3, 3]))
+        try:
+            result = self.ik.solve_ik_reduced(timeout=SEEDED_IK_TIMEOUT_S)
+        except NoSolutionFound:
+            return None, q_body
+        if not result.success:
+            return None, q_body
+        q = np.asarray(q_body, dtype=float).copy()
+        mask = self.model.reduced_mask
+        q[mask] = np.asarray(result.q, dtype=float)[mask]
+        return result.seed_name, q
+
+    def assess_seeded(self, q_body, frame, waypoints, obstacles, margin_at=()):
+        """
+        Return the ReachResult of `waypoints` followed from golem_ompl's goal IK for the first.
+
+        As assess, but the IK starts at seeded_goal's solution for the first waypoint's
+        pose instead of at `q_body`: the arm reaches that waypoint by a planned move,
+        which goes to that solution, and follows the rest from there. The result names
+        the seed; no converged seed fails it.
+        """
+        T0, label = waypoints[0][0], waypoints[0][1]
+        seed, q = self.seeded_goal(q_body, frame, T0)
+        if seed is None:
+            return ReachResult(f'no IK seed converges on the {label}')
+        result = self.assess(q, frame, waypoints, obstacles, margin_at)
+        result.seed = seed
+        return result
+
     def joint_travel(self, arm, q0):
         """
         Return (rad, joint name): how far `arm`'s IK joint that moved most is from `q0`.
@@ -354,7 +407,8 @@ def serve(conn, robot):
     Sends ('ready', build s) or ('error', reason) once, then for each request
     (joint names, positions, frame, waypoints, obstacles) one ('ok', ReachModel.check's
     answer), for each one with margin_at appended one ('ok', ReachModel.assess's
-    ReachResult), or ('error', reason).
+    ReachResult), for each one with margin_at and 'seeded' appended one ('ok',
+    ReachModel.assess_seeded's ReachResult), or ('error', reason).
     """
     try:
         t0 = time.monotonic()
@@ -371,8 +425,12 @@ def serve(conn, robot):
         try:
             names, positions, frame, waypoints, obstacles = request[:5]
             q = model.body_q(names, positions)
-            reply = ('ok', model.check(q, frame, waypoints, obstacles) if len(request) == 5
-                     else model.assess(q, frame, waypoints, obstacles, request[5]))
+            if len(request) == 5:
+                reply = ('ok', model.check(q, frame, waypoints, obstacles))
+            elif len(request) > 6 and request[6] == 'seeded':
+                reply = ('ok', model.assess_seeded(q, frame, waypoints, obstacles, request[5]))
+            else:
+                reply = ('ok', model.assess(q, frame, waypoints, obstacles, request[5]))
         except Exception as e:  # noqa: BLE001 - one bad request leaves the model serving
             reply = ('error', f'{type(e).__name__}: {e}')
         conn.send(reply)

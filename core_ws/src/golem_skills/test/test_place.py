@@ -659,6 +659,69 @@ def test_a_release_at_a_joint_limit_says_so_in_the_result():
     assert err is None and label.endswith(', at a joint limit')
 
 
+class _SeededCarryNode(_AtLimitNode):
+    """Stand in for a place whose straight carries all stop short, with the planned fallback."""
+
+    def __init__(self, seeded_param):
+        """`seeded_param`: the node's place_seeded_carry value."""
+        super().__init__([])
+        self.seeded_param = seeded_param
+        self.checks = []
+
+    def get_parameter(self, name):
+        """Return the pair correction off and place_seeded_carry as given."""
+        return SimpleNamespace(value={'place_pair_correction': False,
+                                      'place_seeded_carry': self.seeded_param}[name])
+
+    def move_frame_to(self, *args, **kwargs):
+        """Exist, so the planned-carry fallback is offered; never called here."""
+        raise AssertionError('the release is stubbed')
+
+    def reach_assess(self, frame, waypoints, obstacles, margin_at, seeded=False):
+        """Refuse carries that start away from the pre-release pose; pass the rest seeded."""
+        from golem_skills.reach_model import ReachResult
+        fallback = waypoints[0][1] == 'pre-release pose'
+        self.checks.append((fallback, seeded))
+        if not fallback:
+            return ReachResult(why='the IK stops 30 mm short of the take-off',
+                               residual=(0.03, 0.0))
+        if seeded:
+            return ReachResult(margin=0.12, joint='right_wrist_yaw_joint', seed='home')
+        return ReachResult(why='the IK stops 40 mm short of the transit 1/2',
+                           residual=(0.04, 0.0))
+
+
+def _seeded_place(seeded_param):
+    """Run _carry_to_release on _SeededCarryNode; return (node, label, err, releases tried)."""
+    node = _SeededCarryNode(seeded_param)
+    node._limit_where = lambda *a: 'on the way there'
+    node.balance_halt_reason = lambda: None
+    tried = []
+    node._reach_release = lambda run, gh, frame, pre, release, label, order, **kw: (
+        tried.append((label, kw.get('planned_carry', False))) or True)
+    frame, label, err = PlaceSkill._carry_to_release(
+        node, SimpleNamespace(remaining=lambda: 600.0), SimpleNamespace(is_cancel_requested=False),
+        'right', 'yellow block', np.array([0.45, -0.05, 0.03]), None, 0.10, None)
+    return node, label, err, tried
+
+
+def test_the_seeded_carry_check_lets_the_planned_fallback_release():
+    """place_seeded_carry: the fallback checks from the goal IK, and a pass releases by plan."""
+    node, label, err, tried = _seeded_place(True)
+    assert err is None and tried == [(tried[0][0], True)] and label.endswith(', planned carry')
+    # the straight carries are checked from the measured joints, the fallback from the goal IK
+    assert all(seeded == fallback for fallback, seeded in node.checks)
+    assert any(fallback for fallback, _ in node.checks)
+
+
+def test_without_the_seeded_carry_the_fallback_checks_from_the_measured_joints():
+    """place_seeded_carry false: no check asks for the goal IK, and nothing is reachable."""
+    node, label, err, tried = _seeded_place(False)
+    assert not any(seeded for _, seeded in node.checks)
+    assert any(fallback for fallback, _ in node.checks)
+    assert err is not None and 'still holds the object' in err and not tried
+
+
 def test_last_resorts_go_limit_at_the_release_first_then_by_margin():
     """last_resort_order: the release-only ones first, each group by margin."""
     from golem_skills.skills.place import last_resort_order

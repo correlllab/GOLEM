@@ -1455,7 +1455,13 @@ class PlaceSkill:
             # Every straight-line carry from 'prep' failed IK (typically wrist pitch pinned
             # along transit 2/8 from 'prep' to a steep top-down orientation). Check whether
             # [pre-release, descent] itself is reachable so a 7-DOF OMPL plan to pre-release
-            # can unwind the arm before the straight unplanned descent.
+            # can unwind the arm before the straight unplanned descent. With
+            # place_seeded_carry the check starts where that plan ends, golem_ompl's goal
+            # IK for the pre-release pose (ReachModel.assess_seeded), not at the measured
+            # joints: from 'prep' the arm sits at a wrist yaw limit, where the IK stepped
+            # from there stops 25-40 mm short of pre-release poses a seeded solution reaches
+            # with 0.04-0.22 rad of margin (Blocks sim, 6 of 18 out-of-reach places, offline)
+            seeded = bool(self.get_parameter('place_seeded_carry').value)
             fb = []
             for i in range(n):
                 got = poses(i)
@@ -1467,7 +1473,12 @@ class PlaceSkill:
                     frames[kind],
                     leaned(wps, lean_transform(self.robot.reach_lean, arm),
                            start='pre-release pose'),
-                    None, carry_margin_at(wps))
+                    None, carry_margin_at(wps), **({'seeded': True} if seeded else {}))
+                if seeded and r is not None:
+                    self.get_logger().info(
+                        f'place: planned carry check of candidate {i} from the goal IK: '
+                        + (r.why or f'reachable from seed {r.seed!r}, {r.margin or 0.0:.2f} '
+                           f'rad from the {r.joint} limit'))
                 if (r is not None and r.why is None
                         and (r.margin or 0.0) >= RELEASE_MARGIN_FLOOR_RAD):
                     fb.append((-(r.margin or 0.0), i, r.margin or 0.0, r.joint))

@@ -166,16 +166,18 @@ class GraspReach:
         """
         return self._reach_request(frame, waypoints, obstacles, None)
 
-    def reach_assess(self, frame, waypoints, obstacles, margin_at):
+    def reach_assess(self, frame, waypoints, obstacles, margin_at, seeded=False):
         """
         Return reach_model.ReachResult of the approach, or None when the check cannot run.
 
         As reach_check, plus the arm's joint-limit margin after the waypoints whose
-        indices are in `margin_at` (ReachModel.assess).
+        indices are in `margin_at` (ReachModel.assess). With `seeded`, the IK starts at
+        golem_ompl's goal-IK solution for the first waypoint instead of at the measured
+        joints (ReachModel.assess_seeded): for a first waypoint reached by a planned move.
         """
-        return self._reach_request(frame, waypoints, obstacles, tuple(margin_at))
+        return self._reach_request(frame, waypoints, obstacles, tuple(margin_at), seeded)
 
-    def _reach_request(self, frame, waypoints, obstacles, margin_at):
+    def _reach_request(self, frame, waypoints, obstacles, margin_at, seeded=False):
         """Send one check to the child process; return its answer, or None (logged) without."""
         self._reach_model_start()
         with self._reach_lock:
@@ -192,6 +194,8 @@ class GraspReach:
                        obstacles)
             if margin_at is not None:
                 request += (margin_at,)
+                if seeded:
+                    request += ('seeded',)
             try:
                 self._reach_conn.send(request)
                 if not self._reach_conn.poll(REACH_CHECK_TIMEOUT_SEC):

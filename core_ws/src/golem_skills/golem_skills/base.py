@@ -734,6 +734,11 @@ class SkillsBase(Node):
                          'than the hand after the climb, and stop once the legs\' least '
                          'margin falls under the look gate between looks (skills/place.py '
                          '_verify_place); read per place')))
+        self.declare_parameter('place_seeded_carry', False, ParameterDescriptor(
+            description=('true: when no straight carry reaches, place checks the planned '
+                         'carry to the pre-release pose from golem_ompl\'s goal-IK solution '
+                         '(its seeds, in its order) instead of from the measured joints '
+                         '(reach_model.ReachModel.assess_seeded); read per place')))
         self.servo_box_source = make_box_source(
             box_source, self, detection_topics, self._cb_group)
 

@@ -187,6 +187,54 @@ def test_a_cross_body_grasp_is_not(reach):
                    approach_pose(grasp, -0.025)) is not None
 
 
+def _named_pose(reach, frame, name):
+    """Return `frame`'s 4x4 pose at golem_upper_ik's named config `name`, the IK left there."""
+    model, q = reach
+    qn = q.copy()
+    qn[model.model.reduced_mask] = model.profile.named_configs[name]
+    model.start(qn)
+    return model.frame_pose(frame)
+
+
+def test_the_seeded_goal_reaches_a_pose_from_golem_ompls_seeds(reach):
+    """seeded_goal: a pose of a named config converges, its solution puts the frame there."""
+    model, q = reach
+    frame = 'right_graspgenx_frame'
+    T = _named_pose(reach, frame, 'arms_front_45')
+    seed, qg = model.seeded_goal(q, frame, T)
+    assert seed is not None
+    model.start(qg)
+    assert np.linalg.norm(model.frame_pose(frame)[:3, 3] - T[:3, 3]) < 0.002
+    # only the IK joints move
+    held = ~model.model.reduced_mask
+    assert np.array_equal(qg[held], q[held])
+
+
+def test_no_seed_converges_on_a_pose_out_of_the_arms_reach(reach):
+    """seeded_goal and assess_seeded: 1.5 m ahead, no seed, and the result says so."""
+    model, q = reach
+    frame = 'right_graspgenx_frame'
+    T = np.eye(4)
+    T[:3, 3] = (1.5, -0.2, 0.1)
+    seed, qg = model.seeded_goal(q, frame, T)
+    assert seed is None and np.array_equal(qg, q)
+    r = model.assess_seeded(q, frame, [(T, 'pre-release pose', (0.025, 0.1), False)], None, (0,))
+    assert r.why == 'no IK seed converges on the pre-release pose' and r.seed is None
+
+
+def test_assess_seeded_follows_the_rest_from_the_goal_solution(reach):
+    """assess_seeded: the first waypoint by the goal IK, a 2 cm descent from there; named seed."""
+    model, q = reach
+    frame = 'right_graspgenx_frame'
+    T = _named_pose(reach, frame, 'arms_front_45')
+    down = T.copy()
+    down[2, 3] -= 0.02
+    wps = [(T, 'pre-release pose', (0.025, 0.1), False),
+           (down, 'release pose', (0.01, 0.05), False)]
+    r = model.assess_seeded(q, frame, wps, None, (0, 1))
+    assert r.why is None and r.seed is not None and r.margin is not None
+
+
 class _Node(GraspReach):
     """Stand in for the skills node: a logger and a fixed /joint_states."""
 

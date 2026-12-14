@@ -264,41 +264,44 @@ arm_ik:
     step_iters: 3
     damping: 0.05
     rot_weight: 0.5
-    joint_range_margin: 0.1
+    joint_range_margin: 0.03
     random_starts: 3
     use_torso: true
+    draw_from_last: true
+    torso_weight: 0.1
+    torso_center_gain: 0.3
     low:
-    - -2.015
-    - -2.8045
-    - 0.0895
-    - -2.2765
-    - -0.6435
-    - -2.622
-    - -0.31625
-    - -1.043
-    - -2.8045
-    - -3.1205
-    - -2.6265
-    - -0.6435
-    - -2.362
-    - -0.31625
-    - -1.043
+    - -2.085
+    - -2.8745
+    - -0.05
+    - -2.3465
+    - -0.75
+    - -2.692
+    - -0.38625
+    - -1.139
+    - -2.8745
+    - -3.191
+    - -2.6965
+    - -0.75
+    - -2.431999
+    - -0.38625
+    - -1.139
     high:
-    - 2.015
-    - 1.2345
-    - 3.1205
-    - 2.6265
-    - 2.8735
-    - 2.362
-    - 0.31625
-    - 1.043
-    - 1.2345
-    - -0.0895
-    - 2.2765
-    - 2.8735
-    - 2.622
-    - 0.31625
-    - 1.043
+    - 2.085
+    - 1.3045
+    - 3.191
+    - 2.6965
+    - 2.944
+    - 2.431999
+    - 0.38625
+    - 1.139
+    - 1.3045
+    - 0.05
+    - 2.3465
+    - 2.944
+    - 2.692
+    - 0.38625
+    - 1.139
 gait_period: 0.7
 zero_cmd_eps: 0.03
 command_ranges:
@@ -323,7 +326,7 @@ command_sampler:
     ang_vel_z:
     - -1.0
     - 1.0
-  rel_standing_envs: 0.25
+  rel_standing_envs: 0.4
   pure_longitudinal_prob: 0.2
   pure_longitudinal_speed:
   - 0.1
@@ -352,6 +355,7 @@ arm_goal_sampler:
   z_on_pinch: true
   stance_height: 0.9798
   pair_retries: 8
+  pair_torso_tol: 0.2
   wrist_up_cone_deg: 180.0
   pool: arm_goal_pool.npz
 reward_share:
@@ -384,7 +388,7 @@ arms_obs_terms:
 - wrist_errors
 - reward_share
 source:
-  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/checkpoints/agent_1000032.pt
-  goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/arm_goal_pool.pt
-  task: LocoManip-Marl-Paper-v0
-  exported: '2026-12-12T21:28:28'
+  checkpoint: /home/max/lmg_wt/integrate/logs/skrl/locomanip_marl/2026-12-13_14-32-12_Skills200k_s42/checkpoints/agent_105600.pt
+  goal_pool: /home/max/lmg_wt/integrate/logs/skrl/locomanip_marl/2026-12-13_14-32-12_Skills200k_s42/arm_goal_pool.pt
+  task: LocoManip-Marl-Skills-v0
+  exported: '2026-12-13T23:09:22'

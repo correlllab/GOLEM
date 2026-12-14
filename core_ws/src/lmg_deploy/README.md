@@ -4,11 +4,11 @@ Runs a two-agent MARL policy from Locomanipulation_game (`LocoManip-Marl-Paper-v
 500 Hz, a 0-20 ms target delay in training) on the H1-2. The policies live one per robot, in `policies/h12/` and
 `policies/g1/` (empty so far), **one iteration at a time: a new export replaces the robot's
 folder, and old ones are deleted, not kept beside it** (`policies/README.md`). `policies/h12/` holds
-Paper15DoF_Expanded1M_s42 at its final step, 1,000,032 (LocoManip-Marl-Paper-v0 with the torso unlocked,
-trained on Locomanipulation_game 8502ec3 and exported from c9d249a; its run folder is Locomanipulation_game's
-`logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/`: legs and arms trained together at 100 Hz;
+Skills200k_s42 at step 105,600 (LocoManip-Marl-Skills-v0: the paper task with the torso unlocked and the arm goals
+`golem_skills`' grasp and pick_place send, trained on Locomanipulation_game's fix/integrate branch; its run folder is
+`logs/skrl/locomanip_marl/2026-12-13_14-32-12_Skills200k_s42/` there: legs and arms trained together at 100 Hz;
 arm goals hold their height over the ground, upright, so the legs crouch for low ones, and the robot keeps walking
-during them; the arms' agent drives the torso and both arms, 15 joints, steering them to the arm command's coupled
+during them; a goal's joint solution is drawn from three starts, `arm_ik.solve.draw_from_last`; the arms' agent drives the torso and both arms, 15 joints, steering them to the arm command's coupled
 joint solution, re-solved every step, plus the learned residual; each actor observes its reward-share lambda; the /lowstate torso IMU with the calibrated orientation, so it
 needs h12's entry in `config/imu_calibration.yaml`); its `export.yaml`'s `source` names the checkpoint. A
 **legs** agent that walks on `/cmd_vel`, and an **arms** agent that reaches

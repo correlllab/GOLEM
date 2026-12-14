@@ -75,6 +75,13 @@ arm_ik:
     step_iters: 3           # iterations every step after, from the last step's solution
     damping: 0.05           # the DLS damping
     rot_weight: 0.5         # m per rad: the rotation error's weight against the position's, and the pool's nearest row
+    torso_weight: 0.1       # the torso's column's weight in each solve step (each arm joint's 1): the arms take up
+                            # what they reach first; absent: 0.1 (controller.TORSO_DEFAULTS)
+    torso_center_gain: 0.3  # each solve step's pull of the torso toward 0, this share of its angle, the arms'
+                            # free joints holding the wrists; absent: 0.3 (controller.TORSO_DEFAULTS)
+    draw_from_last: true    # a goal is solved from three starts, the pool's rows, the last solution and the default
+                            # angles, each for draw_iters, and the least-cost solution kept (the earlier on a tie);
+                            # false or absent: the pool's rows alone
     joint_range_margin: 0.1  # rad, the margin inside the soft limits low and high carry; not read
     random_starts: 3        # the multi-start solve's random starts (training's draw of a non-pool pose); not read
     use_torso: true         # the solve and the arms' action cover the torso and both arms (15 joints); false (14,
@@ -109,6 +116,7 @@ command_sampler:            # mdp.ModalVelocityCommand's draw in training, for L
 arm_goals: true             # the run trained arm goals; false (arm_goal_prob 0) is refused at start
 arm_goal_sampler:           # mdp.ArmTargetsCommand's goals
   pair_retries: 8           # training's redraws of a colliding pair; not read
+  pair_torso_tol: 0.2       # rad, training's draw keeps a goal's two pool rows' torso angles this close; not read
   curriculum_levels: 10     # training's goal curriculum; not read
   curriculum_drop: 0.3      # m, the lowest pelvis drop the curriculum opens; not read
   goal_box_z_low: -0.28     # m, the goal box's lower bound in the stance frame; not read

@@ -37,6 +37,7 @@ the first latches it silent.
 | `config/imu_calibration.yaml` | each robot's torso-IMU calibration (`h12`, `g1`), with how and when it was measured |
 | `lmg_deploy/marl_deploy_node.py` | the ROS node: safety channels, heartbeat, pre-pose, band, operator interface |
 | `lmg_deploy/velocity_input.py` | ROS-free: `/cmd_vel`'s deadband and staleness timeout (`VelocityInput`) |
+| `lmg_deploy/tick_timing.py` | ROS-free: `is_catch_up`, the node's guard that skips rclpy's catch-up tick after a tick that overran the control period, and nothing after a long tick that did not |
 | `lmg_deploy/grasp_server.py` | `/grasp_frame_target`, the `/{left,right}_grasp_frame_pose` topics and the `stance` TF frame: the action server on threads of its own, the goals run by the control tick |
 | `lmg_deploy/grasp_goal.py` | ROS-free: the wrist <-> grasp-frame transform from the URDF, the goals' errors and their settle judge |
 | `config/example.yaml`, `config/example.export.yaml` | every key of a deploy config and of `export.yaml`, with its meaning and units (nothing loads them; `test/test_example_configs.py` keeps their keys in step) |
@@ -46,9 +47,10 @@ the first latches it silent.
 | `test/test_node_config.py` | the node refuses, at start, an export it would misread |
 | `test/test_grasp_goal.py`, `test/test_grasp_server.py` | the grasp-frame maths; `/grasp_frame_target` over ROS against a stand-in controller (success, timeout, cancel, world frames through TF, the queue, refusals, each with its outcome) and the pose topics |
 | `test/sim_drive.py` | a scripted drive in the Robocasa sim (stand, walk, turn, side-step, a `/grasp_frame_target` goal), measured on FAST-LIO's `/Odometry` |
-| `test/test_heartbeat_gate.py` | a real node with the shipped policy on a non-zero DDS domain: silent, in `waiting_heartbeat`, until the first beat, then it pre-poses from the pose at the beat |
+| `test/test_heartbeat_gate.py` | a real node with the shipped policy on a non-zero DDS domain: silent, in `waiting_heartbeat`, until the first beat, then it pre-poses from the pose at the beat; the catch-up tick after an overrun is skipped, a tick after a long one within its period is not |
 | `test/test_cmd_vel_input.py` | `/cmd_vel`'s deadband and timeout, alone and in a real node (the node tests on a non-zero DDS domain) |
 | `test/test_imu_calibration.py` | the calibration's math, the export contract in the controller, the estimator on synthetic kinematics |
+| `test/test_tick_timing.py` | the catch-up guard: a tick right after an overrun is skipped, one after a long tick within its period is not (`test_heartbeat_gate.py` checks both in a real node) |
 | `test/test_gyro_lowpass.py` | the gyro low-pass: a Butterworth at any sample rate, its step response, its restart after a dropout |
 
 ## Exporting a checkpoint

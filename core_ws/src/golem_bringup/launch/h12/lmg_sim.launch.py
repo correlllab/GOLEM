@@ -7,7 +7,8 @@ Start the loco-manipulation game against the sim: lmg_deploy's MARL policy on al
 Start the simulator first. Everything starts at once: the state publishers (h12_state),
 the command path (h12_control without frame_task_server, with the sim's estop box and the
 real robot's delay), the policy (h12_locomanipulationgame: lmg_deploy's policies/h12/),
-navigation (use_slam),
+navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy walks on only while the
+operator's /cmd_vel is quiet),
 golem_skills (use_skills: /skill/*, among them /skill/frontier_explore, which walks the
 policy through Nav2) and RViz for Nav2 goals (use_rviz). golem_skills does not wait for
 the perception and gripper services or frame_task_server, none of which run here, and
@@ -45,6 +46,9 @@ import yaml
 
 # The arguments passed through to h12_locomanipulationgame.launch.py as they are: lmg_real's.
 GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel')
+# Nav2's velocity smoother publishes here, not on /cmd_vel, and marl_deploy_node walks on it only while
+# the operator's /cmd_vel is quiet, so a Nav2 tail cannot walk the robot against the operator.
+NAV_CMD_VEL_TOPIC = '/nav_cmd_vel'
 
 
 def h12_footprint():
@@ -83,7 +87,8 @@ def generate_launch_description():
                                           'or a path'),
         DeclareLaunchArgument('use_slam', default_value='true',
                               description="true: start golem_slam's navigation, which drives "
-                                          'the policy on /cmd_vel'),
+                                          'the policy on NAV_CMD_VEL_TOPIC (/nav_cmd_vel) while '
+                                          "the operator's /cmd_vel is quiet"),
         DeclareLaunchArgument('use_skills', default_value='false',
                               description='true: start golem_skills (/skill/*, among them '
                                           '/skill/frontier_explore); needs use_slam'),
@@ -113,6 +118,7 @@ def generate_launch_description():
             **sim_time,
             **{name: LaunchConfiguration(name) for name in GAME_ARGS},
             'urdf_path': urdf_path('h12'),
+            'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
             # SAFETY: the operator's confirm, fixed as in lmg_real, not an argument.
             'engage_wait_for_confirm': 'true',
             # Sim only: release the elastic band once engaged.
@@ -120,11 +126,12 @@ def generate_launch_description():
             # Sim only: the sim's torso IMU is exact, so no offset is removed from it.
             'imu_calibration_robot': 'h12_sim',
         }),
-        # SLAM and Nav2, driving the policy on /cmd_vel. The local costmap's footprint is the
+        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC. The local costmap's footprint is the
         # body polygon alone (arm_footprint false), as the game has always run: the arms
         # widening it is off until someone turns it on for the game.
         include('golem_slam', 'navigation.launch.py',
-                {**sim_time, 'robot': 'h12', 'arm_footprint': 'false'},
+                {**sim_time, 'robot': 'h12', 'arm_footprint': 'false',
+                 'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
         # The /skill/* action servers, without waiting for the H1-2's perception and
         # gripper services or frame_task_server, which the game does not run, on the

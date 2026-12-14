@@ -22,10 +22,13 @@ Flow
    policy's first free step is its episode's first.
 
 While engaged the robot walks on /cmd_vel, the arms at the rest pose until
-the first arm goal. A /cmd_vel whose norm is under ``cmd_vel_deadband`` is zero
-velocity, and so is the last one once it is ``cmd_vel_timeout`` old
-(velocity_input.py): the legs stand, at their standing height, only on a zero
-command. /grasp_frame_target (custom_ros_messages/GraspFrameTarget,
+the first arm goal. With ``nav_cmd_vel_topic`` set (the lmg bringups pass Nav2's
+velocity smoother's output there) it also walks on Nav2's commands, but only
+while the operator's /cmd_vel is quiet: an operator command, zero included, that
+is at most ``cmd_vel_timeout`` old wins (velocity_input.VelocitySources). A
+command whose norm is under ``cmd_vel_deadband`` is zero velocity, and so is the
+last one once it is ``cmd_vel_timeout`` old: the legs stand, at their standing
+height, only on a zero command. /grasp_frame_target (custom_ros_messages/GraspFrameTarget,
 grasp_server.py) moves each arm's grasp frame to a target, the policy's wrist
 goal set to put it there; the legs keep walking on /cmd_vel through it. It is
 refused until the node has engaged (and, in the sim, released the elastic
@@ -54,8 +57,10 @@ SAFETY: a /lowstate older than ``lowstate_timeout`` (wall clock) skips that
 tick's policy step and publish, since stepping on a frozen state would
 integrate garbage.
 
-SAFETY: a /cmd_vel older than ``cmd_vel_timeout`` (wall clock) is zero
-velocity, so the robot stops walking when its publisher stops or dies.
+SAFETY: a velocity command older than ``cmd_vel_timeout`` (wall clock) is zero
+velocity, so the robot stops walking when its publisher stops or dies; a live
+operator /cmd_vel overrides Nav2's, so a Nav2 tail cannot walk the robot
+against the operator.
 
 SAFETY: a non-finite state, observation or target latches the node silent
 instead of sending it (golem_safety would latch its estop, every motor limp, on
@@ -126,7 +131,7 @@ from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
 from lmg_deploy.rotations import projected_gravity
 from lmg_deploy.tick_timing import is_catch_up
-from lmg_deploy.velocity_input import VelocityInput
+from lmg_deploy.velocity_input import VelocitySources
 
 MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
 SAFETY_HEARTBEAT_TOPIC = "/safety/heartbeat"
@@ -172,6 +177,8 @@ class MarlDeployNode(Node):
         # norm of (m/s, m/s, rad/s); a /cmd_vel under it is zero velocity (0: none is). Not above the smallest
         # command Nav2 is tuned to send (golem_slam's nav2.yaml, VelocityDeadbandCritic), or Nav2's slow turns stall.
         self.declare_parameter("cmd_vel_deadband", 0.05)
+        # Nav2's velocity commands, below the operator's /cmd_vel in priority; "": none, /cmd_vel alone.
+        self.declare_parameter("nav_cmd_vel_topic", "")
         # The robot's torso-IMU calibration (config/imu_calibration.yaml); "": defaults from the policy folder.
         # robot h12_sim is the H1-2's simulators' entry (no offset), which lmg_sim passes.
         self.declare_parameter("robot", "")                  # its entry; "": the policy folder's name (h12)
@@ -263,8 +270,9 @@ class MarlDeployNode(Node):
         self._lowstate_timeout = float(self.get_parameter("lowstate_timeout").value)
         self._hb_timeout = float(self.get_parameter("heartbeat_timeout").value)
         self._hb_last: float | None = None
-        self._cmd_input = VelocityInput(float(self.get_parameter("cmd_vel_timeout").value),
-                                        float(self.get_parameter("cmd_vel_deadband").value))
+        self._cmd_input = VelocitySources(float(self.get_parameter("cmd_vel_timeout").value),
+                                          float(self.get_parameter("cmd_vel_deadband").value))
+        self._nav_cmd_vel_topic = str(self.get_parameter("nav_cmd_vel_topic").value)
         self._dead = False                  # latched: never publishes again
         self._state_name = ""
 
@@ -274,6 +282,8 @@ class MarlDeployNode(Node):
                              history=HistoryPolicy.KEEP_LAST, depth=1)
         self.create_subscription(LowState, "/lowstate", self._on_lowstate, lowstate_qos)
         self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10)
+        if self._nav_cmd_vel_topic:
+            self.create_subscription(Twist, self._nav_cmd_vel_topic, self._on_nav_cmd_vel, 10)
         self.create_subscription(Bool, SAFETY_HEARTBEAT_TOPIC, self._on_heartbeat, 10)
         self._lower_pub = self.create_publisher(LowCmd, "/safety/lowcmd_lower_in", 10)
         self._upper_pub = self.create_publisher(LowCmd, "/safety/lowcmd_upper_in", 10)
@@ -325,12 +335,32 @@ class MarlDeployNode(Node):
         self._lowstate_gyro = gyro
 
     def _on_cmd_vel(self, msg: Twist) -> None:
-        """Set the velocity command from /cmd_vel: zero under the deadband (VelocityInput)."""
-        cmd = np.array([msg.linear.x, msg.linear.y, msg.angular.z])
-        self.controller.set_velocity_command(self._cmd_input.receive(cmd, time.monotonic()))
+        """Take the operator's /cmd_vel, which wins over Nav2's while it is live."""
+        self._receive_velocity(VelocitySources.OPERATOR, msg)
+
+    def _on_nav_cmd_vel(self, msg: Twist) -> None:
+        """Take Nav2's velocity command (nav_cmd_vel_topic), used while the operator's /cmd_vel is quiet."""
+        self._receive_velocity(VelocitySources.NAV, msg)
+
+    def _receive_velocity(self, source: str, msg: Twist) -> None:
+        """Hand a velocity command from source to VelocitySources and set the controller's command from it."""
+        now = time.monotonic()
+        self._cmd_input.receive(source, np.array([msg.linear.x, msg.linear.y, msg.angular.z]), now)
+        self._apply_velocity(now)
+
+    def _apply_velocity(self, now: float) -> None:
+        """Set the controller's velocity command to what VelocitySources picks at now, logging a change of input."""
+        cmd, changed_to = self._cmd_input.update(now)
+        self.controller.set_velocity_command(cmd)
+        if changed_to == VelocitySources.NAV:
+            self.get_logger().info(f"walking on Nav2's {self._nav_cmd_vel_topic} (no operator /cmd_vel)")
+        elif changed_to == VelocitySources.OPERATOR:
+            self.get_logger().info("walking on the operator's /cmd_vel")
+        elif changed_to is not None:
+            self.get_logger().info(f"no velocity command for {self._cmd_input.timeout:.1f} s: velocity command zeroed")
 
     def _zero_velocity_command(self) -> None:
-        """Zero the velocity command and forget the /cmd_vel it came from."""
+        """Zero the velocity command and forget both inputs' commands."""
         self._cmd_input.clear()
         self.controller.set_velocity_command(np.zeros(3))
 
@@ -449,10 +479,9 @@ class MarlDeployNode(Node):
         step and the arm goal."""
         now = time.monotonic()
         self._publish_grasp_poses(now)
-        if self._cmd_input.went_stale(now):
-            # SAFETY: before every gate below, so a policy that resumes after a pause does not walk on an old command.
-            self.controller.set_velocity_command(np.zeros(3))
-            self.get_logger().info(f"no /cmd_vel for {self._cmd_input.timeout:.1f} s: velocity command zeroed")
+        # SAFETY: before every gate below, so a policy that resumes after a pause does not walk on an old command,
+        # and an operator /cmd_vel that went quiet hands over to Nav2's (or zero) here.
+        self._apply_velocity(now)
         if self._dead:
             return
         if self._hb_last is not None and now - self._hb_last > self._hb_timeout:

@@ -83,7 +83,7 @@ def test_a_live_operator_beats_a_nav2_tail():
     """SAFETY: while the operator's commands are live, Nav2's (its smoother's tail included) are not walked on,
     and a live operator zero stops the robot against a moving Nav2 command."""
     sources = VelocitySources(timeout=0.5, deadband=0.05)
-    for k in range(10):   # 2 s of Nav2 at 20 Hz, the operator streaming at 10 Hz from 0.5 s
+    for k in range(10):   # 0.45 s of Nav2 at 20 Hz, the operator streaming at 10 Hz from 0.2 s
         t = 0.05 * k
         sources.receive(NAV_SOURCE, NAV, t)
         if k % 2 == 0 and t >= 0.2:

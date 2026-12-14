@@ -18,7 +18,7 @@ SAFETY: nothing commands the robot until both operator gates pass:
   1. start_position_verified:=true starts marl_deploy_node; it ramps all 27 joints to
      the policy's default pose and holds there;
   2. ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger engages it.
-The robot then walks on /cmd_vel.
+The robot then walks on the operator's /cmd_vel, and on Nav2's /nav_cmd_vel while that is quiet.
 
 SAFETY: marl_deploy_node has no fall check, and a stale /lowstate only
 pauses its publishing; golem_safety then keeps relaying its last targets, which do not
@@ -37,6 +37,9 @@ from launch.substitutions import LaunchConfiguration
 
 # The arguments passed through to h12_locomanipulationgame.launch.py as they are.
 GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel')
+# Nav2's velocity smoother publishes here, not on /cmd_vel, and marl_deploy_node walks on it only while
+# the operator's /cmd_vel is quiet, so a Nav2 tail cannot walk the robot against the operator.
+NAV_CMD_VEL_TOPIC = '/nav_cmd_vel'
 
 
 def generate_launch_description():
@@ -59,7 +62,8 @@ def generate_launch_description():
                                           'or a path'),
         DeclareLaunchArgument('use_slam', default_value='true',
                               description="true: start golem_slam's navigation, which drives "
-                                          'the policy on /cmd_vel'),
+                                          'the policy on NAV_CMD_VEL_TOPIC (/nav_cmd_vel) while '
+                                          "the operator's /cmd_vel is quiet"),
         # The MID-360 is SLAM's lidar and IMU.
         DeclareLaunchArgument('use_lidar', default_value='true',
                               description='true: start the MID-360 driver'),
@@ -88,15 +92,17 @@ def generate_launch_description():
             **wall_time,
             **{name: LaunchConfiguration(name) for name in GAME_ARGS},
             'urdf_path': urdf_path('h12'),
+            'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
             # SAFETY: the operator gate is fixed on the real robot, not an argument;
             # the real robot has no elastic band to release.
             'engage_wait_for_confirm': 'true',
             'disable_elastic_band': 'false',
         }),
-        # SLAM and Nav2, driving the policy on /cmd_vel. The local costmap's footprint is the
+        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC. The local costmap's footprint is the
         # body polygon alone (arm_footprint false), as the game has always run: the arms
         # widening it is off until someone turns it on for the game.
         include('golem_slam', 'navigation.launch.py',
-                {**wall_time, 'robot': 'h12', 'arm_footprint': 'false'},
+                {**wall_time, 'robot': 'h12', 'arm_footprint': 'false',
+                 'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
     ])

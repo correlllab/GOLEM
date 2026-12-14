@@ -194,11 +194,16 @@ def test_arm_footprint_false_keeps_the_body_polygon():
 
 
 def test_nav2_publishes_on_cmd_vel_unless_told_otherwise():
-    """By default the smoother's output keeps navigation_launch's /cmd_vel (no rule of ours); nav_cmd_vel_topic
-    moves it, on both robots."""
+    """
+    Nav2 publishes on /cmd_vel by default, and on nav_cmd_vel_topic when given.
+
+    By default the smoother keeps navigation_launch's own remap (no rule of
+    ours); nav_cmd_vel_topic adds the one rule that moves it, on both robots.
+    """
     for robot in ROBOTS:
         default = graph(*pipeline(robot))
-        assert not [entry for entry in default if entry[0] == 'remap' and entry[1].startswith('velocity_smoother')]
+        assert not [entry for entry in default
+                    if entry[0] == 'remap' and entry[1].startswith('velocity_smoother')]
         moved = graph(*pipeline(robot, nav_cmd_vel_topic='/nav_cmd_vel'))
         assert ('remap', 'velocity_smoother:cmd_vel_smoothed', '/nav_cmd_vel') in moved
         assert moved - default == {('remap', 'velocity_smoother:cmd_vel_smoothed', '/nav_cmd_vel')}

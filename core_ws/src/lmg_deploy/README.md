@@ -159,7 +159,8 @@ block `h12_locomanipulationgame.launch.py`):
   (default `false`) starts it, and it holds the pre-pose under the sim's elastic band until `~/confirm_engage`,
   then releases the band;
 - SLAM: `golem_slam/launch/navigation.launch.py` with `robot: h12` (FAST-LIO, the floor-level laser scan, slam_toolbox and nav2),
-  which drives the policy on `/cmd_vel`.
+  whose velocity smoother publishes on `/nav_cmd_vel` (`nav_cmd_vel_topic`), which drives the policy while no
+  operator `/cmd_vel` is live.
 
 `frame_task_server` and the lower-body RL node stay off, so this node is the only publisher on each safety channel.
 
@@ -175,7 +176,7 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger   # term
 ```
 
 **Launch arguments:** `start_position_verified` (default `false`, as in `lmg_real`), `use_slam` (default `true`:
-navigation on `/cmd_vel`), `use_rviz`, `prepose_ramp_s`, `prepose_max_vel`,
+navigation on `/nav_cmd_vel`), `use_rviz`, `prepose_ramp_s`, `prepose_max_vel`,
 `safety_config`, `use_skills` (default `false`; `true` starts `golem_skills`, whose `/skill/frontier_explore` explores
 the kitchen through Nav2: `tests/sim/test_lmg_explore.sh` runs it closed loop).
 
@@ -204,8 +205,8 @@ ros2 topic echo /marl_deploy_node/state         # idle, waiting_heartbeat, prepo
   that arm's command and posture as they are; a goal without any target, or with a non-finite value, aborts.
 - `/cmd_vel` is a stream: the node walks on the newest message and zeroes the velocity command once that message is
   `cmd_vel_timeout` old (0.5 s, wall clock; it cannot be turned off), so a publisher that stops or dies stops the
-  robot, and one message (`ros2 topic pub --once`) walks it for 0.5 s. With `nav_cmd_vel_topic` set (Nav2's
-  velocity smoother's output, when navigation publishes it there) Nav2's commands are a second stream, with the same
+  robot, and one message (`ros2 topic pub --once`) walks it for 0.5 s. With `nav_cmd_vel_topic` set (the lmg
+  bringups pass `/nav_cmd_vel`, Nav2's velocity smoother's output) Nav2's commands are a second stream, with the same
   timeout and deadband, walked on only while the operator's `/cmd_vel` is quiet: an operator message, zero included,
   less than `cmd_vel_timeout` old wins (so a publisher that streams zeros on `/cmd_vel` holds Nav2 off), and Nav2's
   smoother, which keeps republishing its last command for its `velocity_timeout` after Nav2 stops, cannot walk the

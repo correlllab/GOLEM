@@ -13,6 +13,8 @@ directory.
   `arm_footprint` (default `true`) widens the local costmap's footprint by the
   arms (`dynamic_footprint`, below); `false` keeps it the body polygon, as the
   `lmg_*` bringups do.
+  `nav_cmd_vel_topic` (default `/cmd_vel`) is the topic Nav2's velocity
+  smoother publishes on; the `lmg_*` bringups pass `/nav_cmd_vel`.
 
 Arguments: `use_sim_time` (default false), and the files, each defaulting to
 the robot's: `fast_lio_config` (`config/<robot>/fastlio.yaml`; the G1 sim
@@ -55,7 +57,9 @@ The same nodes, executables and remaps on every robot:
   reaching for a handle or a counter does not stop the base. The global costmap
   keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
-  Nav2 command goes through the velocity smoother.
+  Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
+  or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
+  pass `/nav_cmd_vel`, which `lmg_deploy` arbitrates with the operator's `/cmd_vel`).
 
 ## Configs
 

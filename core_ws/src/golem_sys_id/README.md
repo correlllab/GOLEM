@@ -39,7 +39,8 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
 
 ## Bags
 
-`bags/` holds the zero-torque runs of the real H1-2 (`.db3` in Git LFS); `bags/README.md`
+`bags/` holds recordings of the real H1-2 (`.db3` in Git LFS): this package's zero-torque runs and
+the `lmg_deploy` runs of the 2026-11-24 ankle zero check and torso-IMU calibration. `bags/README.md`
 describes each run, the robot's state on the day and what it showed.
 
 ## `set_zero_torque`

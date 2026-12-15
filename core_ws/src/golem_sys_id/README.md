@@ -37,6 +37,11 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
    `use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
 4. after `zero_torque_delay` (5 s), `set_zero_torque`.
 
+## Bags
+
+`bags/` holds recordings of the real H1-2 (`.db3` in Git LFS): this package's zero-torque runs and
+the `lmg_deploy` runs of the 2026-11-24 ankle zero check and torso-IMU calibration. `bags/README.md`
+describes each run, the robot's state on the day and what it showed.
 ## Ankle limits
 
 `ankle_limits` reads a zero-torque bag's `/lowstate` and reports the ankles' stops, left

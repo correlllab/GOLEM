@@ -4,11 +4,12 @@ Runs a two-agent MARL policy from Locomanipulation_game (`LocoManip-Marl-Paper-v
 500 Hz, a 0-20 ms target delay in training) on the H1-2. The policies live one per robot, in `policies/h12/` and
 `policies/g1/` (empty so far), **one iteration at a time: a new export replaces the robot's
 folder, and old ones are deleted, not kept beside it** (`policies/README.md`). `policies/h12/` holds
-Paper200kFinal at its last step, 200,016 (LocoManip-Marl-Paper-v0, Locomanipulation_game 928c944, the paper's final
-recipe; its run folder is Locomanipulation_game's `paper_results/200k_paper_recipe_final/`: legs and arms trained
-together at 100 Hz; arm goals hold their height over the ground, upright, so the legs crouch for low ones, and the
-robot keeps walking during them; the arms steer to the arm command's joint solution, re-solved every step, plus the learned
-residual; each actor observes its reward-share lambda; the /lowstate torso IMU with the calibrated orientation, so it
+Paper15DoF_Expanded1M_s42 at its final step, 1,000,032 (LocoManip-Marl-Paper-v0 with the torso unlocked,
+trained on Locomanipulation_game 8502ec3 and exported from c9d249a; its run folder is Locomanipulation_game's
+`logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/`: legs and arms trained together at 100 Hz;
+arm goals hold their height over the ground, upright, so the legs crouch for low ones, and the robot keeps walking
+during them; the arms' agent drives the torso and both arms, 15 joints, steering them to the arm command's coupled
+joint solution, re-solved every step, plus the learned residual; each actor observes its reward-share lambda; the /lowstate torso IMU with the calibrated orientation, so it
 needs h12's entry in `config/imu_calibration.yaml`); its `export.yaml`'s `source` names the checkpoint. A
 **legs** agent that walks on `/cmd_vel`, and an **arms** agent that reaches
 wrist-pose goals along an IK trajectory plus a learned residual, given as grasp-frame targets on
@@ -27,7 +28,7 @@ the first latches it silent.
 | File | What it is |
 |---|---|
 | `lmg_deploy/controller.py` | ROS-free env step: commands (the arm command in the stance frame and its joint solution) → observations (each actor's terms as the export's `legs_obs_terms` / `arms_obs_terms` list them, in the controller's order, any left out) → joint targets; refuses an export format the shipped policy does not use (`_check_format`) |
-| `lmg_deploy/kinematics.py` | Pinocchio wrist FK and Jacobian, in the pelvis frame; the arm joints' gravity torques and the arm command's joint solve |
+| `lmg_deploy/kinematics.py` | Pinocchio wrist FK and the wrists' Jacobians over the upper body (torso, left 7, right 7), in the pelvis frame; the upper body's gravity torques and the arm command's coupled joint solve |
 | `lmg_deploy/rotations.py` | numpy versions of the isaaclab.utils.math functions training used |
 | `lmg_deploy/networks.py` | TorchScript loader for the exported actors |
 | `lmg_deploy/gyro_lowpass.py` | `GyroLowpass`, the 2nd-order Butterworth training ran on the torso IMU's angular velocity |
@@ -36,6 +37,7 @@ the first latches it silent.
 | `config/imu_calibration.yaml` | each robot's torso-IMU calibration (`h12`, `g1`), with how and when it was measured |
 | `lmg_deploy/marl_deploy_node.py` | the ROS node: safety channels, heartbeat, pre-pose, band, operator interface |
 | `lmg_deploy/velocity_input.py` | ROS-free: `/cmd_vel`'s deadband and staleness timeout (`VelocityInput`) |
+| `lmg_deploy/tick_timing.py` | ROS-free: `is_catch_up`, the node's guard that skips rclpy's catch-up tick after a tick that overran the control period, and nothing after a long tick that did not |
 | `lmg_deploy/grasp_server.py` | `/grasp_frame_target`, the `/{left,right}_grasp_frame_pose` topics and the `stance` TF frame: the action server on threads of its own, the goals run by the control tick |
 | `lmg_deploy/grasp_goal.py` | ROS-free: the wrist <-> grasp-frame transform from the URDF, the goals' errors and their settle judge |
 | `config/example.yaml`, `config/example.export.yaml` | every key of a deploy config and of `export.yaml`, with its meaning and units (nothing loads them; `test/test_example_configs.py` keeps their keys in step) |
@@ -45,9 +47,10 @@ the first latches it silent.
 | `test/test_node_config.py` | the node refuses, at start, an export it would misread |
 | `test/test_grasp_goal.py`, `test/test_grasp_server.py` | the grasp-frame maths; `/grasp_frame_target` over ROS against a stand-in controller (success, timeout, cancel, world frames through TF, the queue, refusals, each with its outcome) and the pose topics |
 | `test/sim_drive.py` | a scripted drive in the Robocasa sim (stand, walk, turn, side-step, a `/grasp_frame_target` goal), measured on FAST-LIO's `/Odometry` |
-| `test/test_heartbeat_gate.py` | a real node with the shipped policy on a non-zero DDS domain: silent, in `waiting_heartbeat`, until the first beat, then it pre-poses from the pose at the beat |
+| `test/test_heartbeat_gate.py` | a real node with the shipped policy on a non-zero DDS domain: silent, in `waiting_heartbeat`, until the first beat, then it pre-poses from the pose at the beat; the catch-up tick after an overrun is skipped, a tick after a long one within its period is not |
 | `test/test_cmd_vel_input.py` | `/cmd_vel`'s deadband and timeout, alone and in a real node (the node tests on a non-zero DDS domain) |
 | `test/test_imu_calibration.py` | the calibration's math, the export contract in the controller, the estimator on synthetic kinematics |
+| `test/test_tick_timing.py` | the catch-up guard: a tick right after an overrun is skipped, one after a long tick within its period is not (`test_heartbeat_gate.py` checks both in a real node) |
 | `test/test_gyro_lowpass.py` | the gyro low-pass: a Butterworth at any sample rate, its step response, its restart after a dropout |
 
 ## Exporting a checkpoint
@@ -80,7 +83,9 @@ It writes:
   action scales, the target bounds, the gait clock, the command ranges and low-pass (`command_filter_tau`), `arm_ik`,
   `arm_goal_sampler`, `reward_share` and each actor's observation terms, which the controller checks against its own.
 - `arm_goal_pool.npz`: the run's goal pool (`arm_goal_sampler.pool`): per arm the wrist poses in the stance frame and
-  a joint solution of each. A goal's joint solution starts at the row nearest it.
+  a joint solution of each, [torso, the arm's 7]. A goal's joint solution starts at each targeted arm's row nearest
+  it, the torso at their mean (as training combines a pair of rows), so a goal from the pool is solved as training
+  solved it.
 - `imu`: `source: lowstate` and `frame: imu_link` (trained on the torso IMU as /lowstate reports it): the node reads
   `LowState.imu_state`'s quaternion and its gyroscope through `imu.gyro_lowpass_hz` (marl_deploy_node.py's IMU
   section). `orientation: calibrated` (the robot's static offset removed, only `imu.residual_deg` drawn): the deploy
@@ -99,15 +104,23 @@ It writes:
   the ground whatever the pelvis's height, and a rest posture sent in it brings the pelvis back up. Every goal rides on the stance frame, walking or standing, as in the shipped run (`world_frame_prob` 0);
   the deploy has no world-fixed goals (no odometry in the arm path). In Locomanipulation_game's MuJoCo twin the soles' ground
   is within 1 mm of the true floor standing or crouching, up to 15 mm while walking (a foot on its heel or toe).
-- `arm_ik` (the arms trained with `mdp.IKPostureArmAction`): the arm target moves from its own last value to the arm
-  command's joint solution (each arm's joints together, at `trajectory_max_vel` / `trajectory_max_acc`); plus the
-  arms' gravity torque at the target over kp (gravity in the pelvis frame from the IMU attitude), the pose-error
-  integral (`integral`, once arrived: the target within `arrived_tol` of the solution and the solution's wrists
-  within `arrived_reach_tol` of the goal) and the residual (integrated with `residual_integrate`, latched on the goal
-  with `freeze`). The solution (`arm_ik.solve`, mdp.ArmTargetsCommand's) is damped least squares on the URDF's
-  kinematics: `draw_iters` iterations from the pool's nearest row when a goal is set, then `step_iters` every step,
-  inside `low` / `high`. Navigation's is the default angles. `reset` (engage, band release) starts the target at the
-  measured arm angles. Locomanipulation_game's `evals/mujoco/sim.py` (`MarlMujoco`) is the same path in numpy.
+- `arm_ik` (the arms trained with `mdp.IKPostureArmAction`, the torso unlocked: `solve.use_torso`): the arms' action
+  drives the upper body, policy joints 12-26 (torso, left 7, right 7). Its target moves from its own last value to
+  the arm command's joint solution (all 15 joints together, at `trajectory_max_vel` / `trajectory_max_acc`); plus
+  each joint's gravity torque at the target over kp (the torso's carrying the torso and both arms; gravity in the
+  pelvis frame from the IMU attitude), the pose-error integral (`integral`, once arrived: the target within
+  `arrived_tol` of the solution and the solution's wrists within `arrived_reach_tol` of the goal; one coupled step
+  over both wrists, the torso's column weighted by `integral.torso_weight`) and the residual (integrated with
+  `residual_integrate`, latched on the goal with `freeze`). The solution (`arm_ik.solve`, mdp.ArmTargetsCommand's)
+  is training's coupled damped least squares on the URDF's kinematics for both wrists at once (the torso's column
+  down-weighted, and a pull of the torso toward 0 that the arms take up where they can; `kinematics.solve_upper`,
+  matched to training's code within 1e-6 rad): `draw_iters` iterations from the pool's nearest rows when a goal is
+  set, then `step_iters` every step, inside `low` / `high`. Navigation's is the default angles. A goal on one arm
+  keeps the other arm's command, but that arm's joints may move in the solution to hold its wrist there while the
+  torso turns. `reset` (engage, band release) starts the target at the measured upper body. The node runs numpy's
+  OpenBLAS on one thread: its worker threads, woken by the coupled solves, stalled some steps past the 10 ms period.
+  Locomanipulation_game's `evals/mujoco/sim.py` (`MarlMujoco`) is
+  the same path in numpy.
 - `reward_share`: each agent's lambda range in training. Each actor observes its own lambda; the node holds one per
   agent, its `reward_share_legs` / `reward_share_arms` parameters (0.5 by default), clipped into the range.
 
@@ -115,7 +128,8 @@ It writes:
 one (`controller._check_format`, `imu_calibration.resolve_calibration`, the node's IMU check): an IMU other than the
 calibrated torso IMU (the `/livox/imu` attitude path, `imu.orientation` raw), no `arm_ik` or one without a term of
 this format (its trajectory limits, `arrived_tol`, `arrived_reach_tol`, `integral`, `residual_integrate`, `freeze`,
-`solve` and the solve's settings), the arm seed table of exports before LocoManip-Marl-Paper-v0 (`arm_seed_table`,
+`solve` and the solve's settings), arms of 14 joints with the torso held (`arm_ik.solve.use_torso` false or absent,
+or no `arm_ik.integral.torso_weight`), the arm seed table of exports before LocoManip-Marl-Paper-v0 (`arm_seed_table`,
 `arm_goal_frame`, `arm_goal_keeps_walking`), no `arm_goal_sampler` (stance height and pool) or `reward_share`,
 `arm_goals: false`, no term lists or terms no shipped actor observes (`base_lin_acc`, `arm_goal`), no `rest_pose`,
 and a settle at the mode switch (`settle_to_arm_s`, `settle_to_nav_s`).
@@ -193,8 +207,9 @@ ros2 topic echo /marl_deploy_node/state         # idle, waiting_heartbeat, prepo
 - Goals run one at a time, in the order they came; the legs keep walking on `/cmd_vel` throughout. A goal succeeds
   once every targeted grasp frame has stayed within the tolerance of its target, as the node keeps it in the stance
   frame, for the settle time, and aborts at its `timeout`
-  (robot time from its start; 0: the default); a cancel or the timeout stops the targeted arms where they are (their
-  command, posture and trajectory set to the measured pose and angles). After any end the arms hold their last
+  (robot time from its start; 0: the default); a cancel or the timeout stops the targeted arms and the torso where
+  they are (their command, posture and trajectory set to the measured pose and angles; the solve may then turn the
+  torso back toward 0, the arms holding their wrists). After any end the arms hold their last
   command. Feedback (25 Hz) is each arm's grasp-frame error, m and rad, pelvis frame (0 without a target). `plan` is
   ignored: the policy moves directly. The result's `outcome` is `REACHED` on success, `NOT_REACHED` at the timeout,
   `CANCELED` on a cancel (of a running or a queued goal) and `FAILED` for every other abort (below).

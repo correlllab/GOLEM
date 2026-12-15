@@ -32,8 +32,8 @@ legs:
 
 arms:
   policy: arms.pt           # the arms' TorchScript actor, relative to this file
-  num_obs: 118              # the actor's input size: the sizes of the terms export.yaml's arms_obs_terms lists
-  num_actions: 14           # one residual per arm joint
+  num_obs: 119              # the actor's input size: the sizes of the terms export.yaml's arms_obs_terms lists
+  num_actions: 15           # one residual per upper-body joint: the torso, then each arm's 7
   ee_frames: [left_wrist_yaw_link, right_wrist_yaw_link]   # URDF wrist frames the arm goals are for, left then right
 
 # Not read by the node: the URDF frame of FAST-LIO's body (livox_imu_link). Locomanipulation_game's

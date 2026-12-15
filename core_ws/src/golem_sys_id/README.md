@@ -3,7 +3,7 @@
 System identification of the H1-2. Its one run puts every body motor at zero torque through
 `golem_safety` and records a bag, so the operator can move each joint by hand to its limits
 and the measured joint ranges (and the rest of `/lowstate`) can be compared with the robot's
-model.
+model. `ankle_limits` reports the ankles' stops from such a bag, left against right.
 
 ## Running it
 
@@ -36,6 +36,29 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
 3. after `safety_delay` (3 s), `golem_safety`'s `safety_node` (its `safety.launch.py`,
    `use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
 4. after `zero_torque_delay` (5 s), `set_zero_torque`.
+
+## Ankle limits
+
+`ankle_limits` reads a zero-torque bag's `/lowstate` and reports the ankles' stops, left
+against right, in rad as `/lowstate` reports them in PR mode (pitch and roll):
+
+```bash
+ros2 run golem_sys_id ankle_limits core_ws/bags/<bag>
+```
+
+1. every push to each stop (approaches 0.5 s or more apart, within `--window`, 0.03 rad, of
+   the extreme), with the other axis at that moment: the linkage makes one axis's stop
+   depend on the other;
+2. each ankle's pitch range at roll near 0 and roll range at pitch near 0 (within half of
+   `--bin`, 0.05 rad), and the right less the left;
+3. the pitch range in each roll bin, the left's beside the right's at the same and at the
+   mirrored roll; a bin with fewer than `--min-samples` (50) samples is blank. A range that
+   shrinks in some bins is a stop only where the push table shows pushes there.
+
+For a usable comparison, move both ankles in one session, with roughly the same force: pitch
+to each stop 4 times with the foot square, roll to each stop 4 times with pitch near 0, then
+2-3 slow laps around the edge of the range, on the stops. A stop pushed by hand is good to
+about 0.01-0.02 rad, so a left-right difference smaller than that is not an offset.
 
 ## `set_zero_torque`
 
@@ -75,6 +98,7 @@ docker/scripts/docker_run.sh ros --restart bash -lc \
 
 `test/test_zero_torque.py` checks the command on every body slot, the refusals, and that
 `golem_safety_dump_config` loads the config with zero gains and torque and the widened estop
-range; `test/test_launch.py` that the real file passes `safety_node` `sim` and
+range; `test/test_ankle_limits.py` the push detection, ranges and report on synthetic traces;
+`test/test_launch.py` that the real file passes `safety_node` `sim` and
 `use_sim_time` false and the sim file true, the sim's estop port and the refusal of an
 existing bag; flake8 and pep257 run on the package.

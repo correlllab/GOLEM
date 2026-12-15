@@ -1,4 +1,4 @@
-"""Install golem_sys_id: its module, console script, launch file and safety config."""
+"""Install golem_sys_id: its module, console scripts, launch files and safety config."""
 import os
 from glob import glob
 
@@ -39,6 +39,7 @@ setup(
     entry_points={
         'console_scripts': [
             'set_zero_torque = golem_sys_id.set_zero_torque:main',
+            'ankle_limits = golem_sys_id.ankle_limits:main',
         ],
     },
 )

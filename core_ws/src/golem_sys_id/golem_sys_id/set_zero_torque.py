@@ -31,7 +31,9 @@ SAFETY_INPUT_PREFIX = '/safety/'
 COMMAND_QOS = QoSProfile(
     history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.RELIABLE)
 # unitree_hg motor modes: 0 off (the stack's limp command, as golem_safety's zero_command and
-# frame_task_server's exit), 1 on (FOC with the commanded gains, here all 0).
+# frame_task_server's exit), 1 on (FOC with the commanded gains, here all 0). On the real H1-2
+# a joint at mode 0 resists being moved by hand; at mode 1 with every gain and torque 0 it
+# moves freely, so 1 is the default.
 MOTOR_MODES = (0, 1)
 
 
@@ -68,7 +70,7 @@ class SetZeroTorque(Node):
         robot = self.declare_parameter('robot', 'h12').value
         topic = self.declare_parameter('topic', '/safety/lowcmd_in').value
         rate_hz = float(self.declare_parameter('rate_hz', 100.0).value)
-        motor_mode = int(self.declare_parameter('motor_mode', 0).value)
+        motor_mode = int(self.declare_parameter('motor_mode', 1).value)
 
         if not str(topic).startswith(SAFETY_INPUT_PREFIX):
             raise ValueError(f"refusing to publish commands on '{topic}': this node writes "

@@ -2,7 +2,7 @@
 # moved by hand to its limits while golem_safety relays set_zero_torque's command.
 # Keys, units and allowed values: golem_safety's config/example.yaml. The values not
 # commented here are relax_safety_full's.
-# SAFETY: the robot must hang from its gantry: every leg motor is off for the whole run.
+# SAFETY: the robot must hang from its gantry: no motor carries the robot for the whole run.
 mode: full_body_mode
 
 topics:
@@ -38,7 +38,7 @@ limits:
   estop:
     # rad, negative: the range widened by 0.5 rad at each end, so moving a joint by hand
     # onto its hard stop, past the profile's table limit, does not latch the estop and cut
-    # the run short. The motors are off either way.
+    # the run short. The motors give no torque either way.
     position_offset: -0.5
     velocity_ratio:
       - 1.00 # left_hip_yaw_joint

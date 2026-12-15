@@ -16,11 +16,13 @@ The real and sim files differ only in safety_node's sim and every node's use_sim
 false on the real robot, true in the sim) and the estop box's default port.
 
 SAFETY: the robot must hang from its gantry before launching: safety_node streams
-zero-gain /lowcmd from its start, so every motor, the legs' and torso's included, is off for
-the whole run. safety_node always reads the hardware estop (use_estop true) and latches until
-restart on a triggered, unplugged or silent box; the motors are off either way, and the bag
-keeps recording /lowstate after a latch. safety_delay must cover the time estop_node takes to
-connect (golem_bringup's h12_control.launch.py).
+zero-gain /lowcmd (mode 0, every motor off) from its start, and once set_zero_torque engages
+every motor, the legs' and torso's included, is at motor_mode with kp, kd and tau clipped to 0,
+so no motor carries the robot for the whole run. safety_node always reads the hardware estop
+(use_estop true) and latches until restart on a triggered, unplugged or silent box; its estop
+command turns every motor off (mode 0), and the bag keeps recording /lowstate after a latch.
+safety_delay must cover the time estop_node takes to connect (golem_bringup's
+h12_control.launch.py).
 """
 
 from datetime import datetime
@@ -154,9 +156,11 @@ def zero_motors_description(sim: bool) -> LaunchDescription:
             'zero_torque_delay', default_value='5.0',
             description='s (wall clock) before set_zero_torque starts, >= 0'),
         DeclareLaunchArgument(
-            'motor_mode', default_value='0',
-            description='0|1: the mode set_zero_torque commands on every body motor, 0 off '
-                        '(the stack\'s limp command) or 1 on with every gain and torque 0'),
+            'motor_mode', default_value='1',
+            description='0|1: the mode set_zero_torque commands on every body motor, 1 on '
+                        'with every gain and torque 0 (the joints move freely by hand) or 0 '
+                        'off (the stack\'s limp command; the real H1-2\'s joints then resist '
+                        'being moved by hand)'),
         DeclareLaunchArgument(
             'record_bag', default_value='true',
             description='true|false: record the bag'),

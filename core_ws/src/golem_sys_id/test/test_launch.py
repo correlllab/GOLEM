@@ -77,3 +77,12 @@ def test_existing_bag_is_refused(tmp_path):
     context.launch_configurations.update({'bag_dir': str(tmp_path), 'bag_name': 'taken'})
     with pytest.raises(RuntimeError, match='already exists'):
         description.entities[-1].execute(context)
+
+
+@pytest.mark.parametrize('name', ['h12_zero_motors.launch.py', 'h12_zero_motors_sim.launch.py'])
+def test_motor_mode_defaults_to_on_at_zero_gains(name):
+    """Both files command mode 1 by default: at mode 0 the real H1-2's joints resist the hand."""
+    defaults = {entity.name: entity.default_value[0].text
+                for entity in load(name).entities
+                if type(entity).__name__ == 'DeclareLaunchArgument'}
+    assert defaults['motor_mode'] == '1'

@@ -11,8 +11,9 @@ the boot clock) and set_zero_torque, in the order and with the arguments
 golem_sys_id.zero_motors_launch's docstring gives. h12_zero_motors_sim.launch.py runs the
 same in the RoboCasa H1-2 sim.
 
-SAFETY: the robot must hang from its gantry before launching: every motor is off from
-safety_node's start until the launch stops.
+SAFETY: the robot must hang from its gantry before launching: from safety_node's start until
+the launch stops, every motor is off, then at zero gains and torque once set_zero_torque
+engages, so none carries the robot.
 """
 
 from golem_sys_id.zero_motors_launch import zero_motors_description

@@ -7,8 +7,9 @@ model.
 
 ## Running it
 
-The robot hangs from its gantry first: every motor, the legs' included, is off for the whole
-run.
+The robot hangs from its gantry first: no motor, the legs' included, carries the robot for the
+whole run. Every motor is off (mode 0) from `safety_node`'s start, then on at zero gains and
+torque (mode 1) once `set_zero_torque` engages, 2 s later.
 
 ```bash
 # real robot, onboard PC
@@ -49,7 +50,12 @@ dq, tau, kp and kd all 0. It refuses a topic outside `/safety/`. On exit it stop
 | `robot` | `h12` | the `golem_safety` robot profile whose body slots are commanded |
 | `topic` | `/safety/lowcmd_in` | the `golem_safety` input |
 | `rate_hz` | `100.0` | Hz of robot time |
-| `motor_mode` | `0` | 0 off (the stack's limp command, as `golem_safety`'s zero command) or 1 on with every gain and torque 0 |
+| `motor_mode` | `1` | 1 on with every gain and torque 0, or 0 off (the stack's limp command, as `golem_safety`'s zero command) |
+
+On the real H1-2 a joint at mode 0 resists being moved by hand; at mode 1 with every gain and
+torque 0 it moves freely, which is why 1 is the default. At mode 1 `/lowstate` reports mode 10
+on the hip, knee and torso motors (a motor type with one temperature sensor) and 1 on the
+ankles and arms; at mode 0 every motor reports 0.
 
 ## The safety config
 

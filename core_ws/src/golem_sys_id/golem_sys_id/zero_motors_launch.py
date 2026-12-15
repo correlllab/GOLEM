@@ -4,7 +4,8 @@ Build the H1-2 zero-torque launch that h12_zero_motors.launch.py and its sim twi
 The operator moves each joint by hand to its limits; the bag's /lowstate (q, dq, tau_est,
 IMU) is then compared with the robot's model. In order, on the wall clock:
 
-1. at once, the bag (record_bag): ros2 bag record of BAG_TOPICS into <bag_dir>/<bag_name>;
+1. at once, with record_bag (default false), the bag: ros2 bag record of BAG_TOPICS into
+   <bag_dir>/<bag_name>;
 2. at once, estop_node, the hardware estop box (as every H1-2 bringup runs it);
 3. after safety_delay, golem_safety's safety_node (its safety.launch.py) on this package's
    config/h12/zero_torque_full.yaml: full-body mode, kp, kd and tau clipped to 0 and the
@@ -16,11 +17,12 @@ The real and sim files differ only in safety_node's sim and every node's use_sim
 false on the real robot, true in the sim) and the estop box's default port.
 
 SAFETY: the robot must hang from its gantry before launching: safety_node streams
-zero-gain /lowcmd from its start, so every motor, the legs' and torso's included, is off for
-the whole run. safety_node always reads the hardware estop (use_estop true) and latches until
-restart on a triggered, unplugged or silent box; the motors are off either way, and the bag
-keeps recording /lowstate after a latch. safety_delay must cover the time estop_node takes to
-connect (golem_bringup's h12_control.launch.py).
+zero-gain /lowcmd from its start, so every motor, the legs' and torso's included, gives zero
+torque for the whole run (off, or with motor_mode 1, the default, on with every gain 0).
+safety_node always reads the hardware estop (use_estop true) and latches until restart on a
+triggered, unplugged or silent box; the motors are off either way, and the bag keeps recording
+/lowstate after a latch. safety_delay must cover the time estop_node takes to connect
+(golem_bringup's h12_control.launch.py).
 """
 
 from datetime import datetime
@@ -154,11 +156,11 @@ def zero_motors_description(sim: bool) -> LaunchDescription:
             'zero_torque_delay', default_value='5.0',
             description='s (wall clock) before set_zero_torque starts, >= 0'),
         DeclareLaunchArgument(
-            'motor_mode', default_value='0',
+            'motor_mode', default_value='1',
             description='0|1: the mode set_zero_torque commands on every body motor, 0 off '
                         '(the stack\'s limp command) or 1 on with every gain and torque 0'),
         DeclareLaunchArgument(
-            'record_bag', default_value='true',
+            'record_bag', default_value='false',
             description='true|false: record the bag'),
         DeclareLaunchArgument(
             'bag_dir', default_value='',

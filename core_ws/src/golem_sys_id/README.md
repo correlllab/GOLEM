@@ -37,6 +37,11 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
    `use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
 4. after `zero_torque_delay` (5 s), `set_zero_torque`.
 
+## Bags
+
+`bags/` holds the zero-torque runs of the real H1-2 (`.db3` in Git LFS); `bags/README.md`
+describes each run, the robot's state on the day and what it showed.
+
 ## `set_zero_torque`
 
 Publishes one `unitree_hg/LowCmd` on `golem_safety`'s full-body input at `rate_hz` of robot

@@ -37,8 +37,8 @@ default_joint_pos: [0, -0.375, 0, 0.697, -0.322, 0, 0, -0.375, 0, 0.697, -0.322,
                     0, 0, 0, 0, 0, 0, 0]
 # rad per action unit, 12 values: leg target = scale x action + default
 leg_action_scales: [0.2, 0.2, 0.2, 0.1875, 0.125, 0.25, 0.2, 0.2, 0.2, 0.1875, 0.125, 0.25]
-# rad per residual unit, 14 values: the arm target's residual term
-arm_residual_scales: [0.048, 0.03, 0.15, 0.1, 0.2, 0.2, 0.2, 0.048, 0.03, 0.15, 0.1, 0.2, 0.2, 0.2]
+# rad per residual unit, 15 values (torso, left 7, right 7): the upper-body target's residual term
+arm_residual_scales: [0.04, 0.075, 0.075, 0.15, 0.1, 0.2, 0.2, 0.2, 0.075, 0.075, 0.15, 0.1, 0.2, 0.2, 0.2]
 clip_actions: 10.0          # every raw action is clamped to +-this
 target_margin: -0.001       # rad: the joint target bounds are the URDF hard limits widened by this (negative: inside)
 torque_headroom: 0.85       # share of effort_limits the PD torque of each target may ask for at the measured state,
@@ -60,6 +60,8 @@ arm_ik:
     clamp: 0.3              # rad, per joint
     damping: 0.05           # the DLS damping
     rot_weight: 0.3         # m per rad: the rotation error's weight against the position's
+    torso_weight: 0.1       # the torso's column's weight in the coupled step (each arm joint's 1): the arms take up
+                            # what they reach first
   residual_integrate:       # the arms' action, integrated into the residual
     gain: 0.02              # residual units per action unit per step
     leak_s: 5.0             # s, its leak's time constant
@@ -75,10 +77,12 @@ arm_ik:
     rot_weight: 0.5         # m per rad: the rotation error's weight against the position's, and the pool's nearest row
     joint_range_margin: 0.1  # rad, the margin inside the soft limits low and high carry; not read
     random_starts: 3        # the multi-start solve's random starts (training's draw of a non-pool pose); not read
-    # rad, 14 values each, the arms' joint order: the solve's bounds (the soft limits less joint_range_margin)
-    low: [-2.8045, 0.0895, -2.2765, -0.6435, -2.622, -0.31625, -1.043, -2.8045, -3.1205, -2.6265, -0.6435,
+    use_torso: true         # the solve and the arms' action cover the torso and both arms (15 joints); false (14,
+                            # the torso held) is refused at start
+    # rad, 15 values each, [torso, left 7, right 7]: the solve's bounds (the soft limits less joint_range_margin)
+    low: [-2.015, -2.8045, 0.0895, -2.2765, -0.6435, -2.622, -0.31625, -1.043, -2.8045, -3.1205, -2.6265, -0.6435,
           -2.362, -0.31625, -1.043]
-    high: [1.2345, 3.1205, 2.6265, 2.8735, 2.362, 0.31625, 1.043, 1.2345, -0.0895, 2.2765, 2.8735, 2.622,
+    high: [2.015, 1.2345, 3.1205, 2.6265, 2.8735, 2.362, 0.31625, 1.043, 1.2345, -0.0895, 2.2765, 2.8735, 2.622,
            0.31625, 1.043]
 
 gait_period: 0.7            # s, the gait clock's period; the legs' phases start at 0 and 0.5 and advance together
@@ -105,16 +109,16 @@ command_sampler:            # mdp.ModalVelocityCommand's draw in training, for L
 arm_goals: true             # the run trained arm goals; false (arm_goal_prob 0) is refused at start
 arm_goal_sampler:           # mdp.ArmTargetsCommand's goals
   pair_retries: 8           # training's redraws of a colliding pair; not read
-  world_frame_prob: 0.8     # training's share of goals held in the world while standing; not read (every deploy goal
-                            # rides on the stance frame)
   curriculum_levels: 10     # training's goal curriculum; not read
   curriculum_drop: 0.3      # m, the lowest pelvis drop the curriculum opens; not read
-  goal_box_z_low: 0.05      # m, the goal box's lower bound in the stance frame; not read
+  goal_box_z_low: -0.28     # m, the goal box's lower bound in the stance frame; not read
+  z_on_pinch: true          # the box's height bounds the pinch point's, not the wrist's; not read
   stance_height: 0.9798     # m: the pelvis's height over the ground in the stance, the stance frame's (upright, on
                             # the pelvis's heading)
-  wrist_up_cone_deg: 45.0   # deg, the goals' wrist z axis within this of up; not read
+  wrist_up_cone_deg: 180.0  # deg, the goals' wrist z axis within this of up (180: any); not read
   pool: arm_goal_pool.npz   # the goal pool, relative to this file: per arm the wrist poses (poses_<arm>, stance frame,
-                            # x y z qw qx qy qz) and their joint solutions (joints_<arm>), with the pelvis drops each is
+                            # x y z qw qx qy qz) and their joint solutions (joints_<arm>: the torso, then the arm's 7
+                            # joints), with the pelvis drops each is
                             # reached at (masks_<arm>, drops; not read)
 reward_share:               # each agent's lambda range in training; the deploy's lambda is clipped into it
   legs: [0.0, 1.0]
@@ -128,5 +132,5 @@ arms_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, ee_targets,
 source:                     # what was exported, for the record; not read
   checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/checkpoints/agent_<step>.pt
   goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/arm_goal_pool.pt
-  task: LocoManip-Marl-Tabletop-v0
-  exported: '2026-12-09T11:37:00'
+  task: LocoManip-Marl-Paper-v0
+  exported: '2026-12-04T10:38:31'

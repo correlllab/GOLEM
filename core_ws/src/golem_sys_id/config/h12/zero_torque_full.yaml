@@ -1,0 +1,76 @@
+# golem_safety config for zero-torque system identification on the H1-2: every joint is
+# moved by hand to its limits while golem_safety relays set_zero_torque's command.
+# Keys, units and allowed values: golem_safety's config/example.yaml. The values not
+# commented here are relax_safety_full's.
+# SAFETY: the robot must hang from its gantry: every leg motor is off for the whole run.
+mode: full_body_mode
+
+topics:
+  low_cmd_in: /safety/lowcmd_in
+  low_cmd_out: /lowcmd
+  low_state: /lowstate
+
+control:
+  publish_hz: 500.0
+  state_lag_ms: 100.0
+
+stale:
+  lower_seconds: 0.2
+  state_seconds: 0.1
+
+estop_response:
+  mode: zero
+  after: burst_then_silence
+  burst_count: 50
+
+limits:
+  clip:
+    position_offset: 0.001
+    velocity_ratio: 1.00
+    # SAFETY: zero torque and zero gains, whatever an input asks: golem_safety cannot relay
+    # a command that drives a motor, so a joint held against its stop by hand never fights
+    # the operator.
+    torque_ratio: 0.0
+    kp_max: 0.0
+    kd_max: 0.0
+    # Never binds: with kp, kd and tau clipped to 0 every relayed command asks 0 N*m.
+    total_torque_ratio: 0.05
+  estop:
+    # rad, negative: the range widened by 0.5 rad at each end, so moving a joint by hand
+    # onto its hard stop, past the profile's table limit, does not latch the estop and cut
+    # the run short. The motors are off either way.
+    position_offset: -0.5
+    velocity_ratio:
+      - 1.00 # left_hip_yaw_joint
+      - 1.00 # left_hip_pitch_joint
+      - 1.00 # left_hip_roll_joint
+      - 1.00 # left_knee_joint
+      - 3.00 # left_ankle_pitch_joint
+      - 3.00 # left_ankle_roll_joint
+      - 1.00 # right_hip_yaw_joint
+      - 1.00 # right_hip_pitch_joint
+      - 1.00 # right_hip_roll_joint
+      - 1.00 # right_knee_joint
+      - 3.00 # right_ankle_pitch_joint
+      - 3.00 # right_ankle_roll_joint
+      - 1.00 # torso_joint
+      - 1.00 # left_shoulder_pitch_joint
+      - 1.00 # left_shoulder_roll_joint
+      - 1.00 # left_shoulder_yaw_joint
+      - 1.00 # left_elbow_joint
+      - 1.00 # left_wrist_roll_joint
+      - 1.00 # left_wrist_pitch_joint
+      - 1.00 # left_wrist_yaw_joint
+      - 1.00 # right_shoulder_pitch_joint
+      - 1.00 # right_shoulder_roll_joint
+      - 1.00 # right_shoulder_yaw_joint
+      - 1.00 # right_elbow_joint
+      - 1.00 # right_wrist_roll_joint
+      - 1.00 # right_wrist_pitch_joint
+      - 1.00 # right_wrist_yaw_joint
+    torque_ratio: 1.00
+
+logging:
+  enabled: false
+  base_dir: /tmp/golem_safety
+  chunk_prefix: chunk_

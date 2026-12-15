@@ -84,6 +84,11 @@ deg.
 """
 
 import os
+
+# One OpenBLAS thread, set before numpy loads it: the upper body's 12 x 15 solves otherwise wake its worker threads,
+# which stalled about one control step in a hundred past the 10 ms period on a host under load.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import time
 
 import numpy as np
@@ -120,6 +125,7 @@ from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
 from lmg_deploy.rotations import projected_gravity
+from lmg_deploy.tick_timing import is_catch_up
 from lmg_deploy.velocity_input import VelocityInput
 
 MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
@@ -127,8 +133,9 @@ SAFETY_HEARTBEAT_TOPIC = "/safety/heartbeat"
 PREPOSE_TOL = 0.15          # rad; max |q - default| over all 27 joints to count as posed
 PREPOSE_SETTLE_S = 0.2      # s of consecutive in-tolerance ticks
 PREPOSE_MAX_S = 8.0         # s after the ramp; posed or not, stop waiting
-# A tick this soon after the last command (a fraction of the control period) sends nothing: after an overrun rclpy
-# runs the missed tick at once, which sent the next targets 2-5 ms after the late ones (the 11-23 bags' engage).
+# After a tick that overran the control period, a tick this soon after its command (a fraction of the period) sends
+# nothing: rclpy runs the missed tick at once, which sent the next targets 2-5 ms after the late ones (the 11-23 bags'
+# engage). A long tick that did not overrun skips nothing (tick_timing.is_catch_up).
 MIN_COMMAND_GAP = 0.5
 TILT_CHECK_HOLD_S = 5.0     # s standing still on both feet before the IMU tilt is compared with the kinematic one
 TILT_CHECK_TOL_DEG = 1.0    # deg; a larger difference warns once
@@ -207,7 +214,6 @@ class MarlDeployNode(Node):
             ee_frames=cfg["arms"]["ee_frames"],
             arm_joint_names=[cfg["joint_names"][ARM_START:ARM_START + 7], cfg["joint_names"][ARM_START + 7:]],
             extra_frames=[IMU_FRAME, *FEET, *GRASP_FRAMES],
-            torso_joint_name="torso_joint",
         )
         kin.update(np.zeros(NUM_JOINTS))
         # The gyro low-pass the run trained with, per /lowstate sample; absent: none.
@@ -249,6 +255,7 @@ class MarlDeployNode(Node):
         self._prepose_start: np.ndarray | None = None
         self._last_sent: np.ndarray | None = None   # rad, the last 27 targets published (the engage blend starts there)
         self._last_publish: float | None = None     # monotonic time they went out
+        self._last_tick_start: float | None = None  # monotonic start of the tick that sent them
         self._engaged = False
         self._band_released = not bool(self.get_parameter("disable_elastic_band").value)
         self._band_release_at: float | None = None
@@ -470,11 +477,13 @@ class MarlDeployNode(Node):
         if not (np.isfinite(state.q).all() and np.isfinite(state.quat).all()):
             self._latch("non-finite /lowstate")
             return
-        if self._last_publish is not None and now - self._last_publish < MIN_COMMAND_GAP / self._control_hz:
+        if is_catch_up(now, self._last_tick_start, self._last_publish, 1.0 / self._control_hz,
+                       MIN_COMMAND_GAP / self._control_hz):
             # rclpy's catch-up for a tick an overrun missed: the next tick on the timer's grid steps instead
             self.get_logger().warn(f"tick {1e3 * (now - self._last_publish):.1f} ms after the last command "
                                    "(the previous tick overran); skipping it", throttle_duration_sec=1.0)
             return
+        self._last_tick_start = now
 
         if not self._engaged:
             self._prepose(state, msg.mode_machine)

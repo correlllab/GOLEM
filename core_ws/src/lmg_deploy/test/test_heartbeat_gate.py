@@ -114,18 +114,50 @@ def test_silent_until_the_first_heartbeat_then_pre_poses_from_the_pose_at_the_be
     assert rig.lower[0].mode_machine == H12_MODE_MACHINE
 
 
-def test_a_tick_right_after_a_command_sends_nothing(rig):
-    """A tick within half a control period of the last command (rclpy's catch-up after an overrun) is skipped."""
+def _slow_prepose(node, seconds):
+    """Make the node's pre-pose ticks take seconds longer before they publish."""
+    inner = node._prepose
+
+    def slow(*args):
+        time.sleep(seconds)
+        inner(*args)
+
+    node._prepose = slow
+
+
+def test_the_tick_right_after_an_overrun_sends_nothing(rig):
+    """A tick that starts right after a tick that overran the control period (rclpy's catch-up for the slot it missed)
+    is skipped; the timer's next ticks send again."""
     rig.beating = True
     rig.spin(5.0, until=lambda: rig.lower and rig.states[-1] == "preposing")
     node = rig.node
-    time.sleep(0.6 / node._control_hz)   # not spinning: no timer tick in between
+    period = 1.0 / node._control_hz
+    time.sleep(0.6 * period)              # not spinning: no timer tick in between
+    _slow_prepose(node, 1.5 * period)
     before, ticks = node._last_publish, node._prepose_ticks
-    node._tick()                          # on time: sends
+    node._tick()                          # overruns: sends late
     sent = node._last_publish
     assert sent > before and node._prepose_ticks == ticks + 1
     node._tick()                          # at once: skipped
     assert node._last_publish == sent and node._prepose_ticks == ticks + 1
+    del node._prepose                     # the class's method again
     n = len(rig.lower)
     rig.spin(0.2)
     assert len(rig.lower) > n            # the timer's next ticks send again
+
+
+def test_a_long_tick_that_did_not_overrun_skips_nothing(rig):
+    """A tick that publishes late in its period but within it: the next tick, under half a period after that command,
+    still sends."""
+    rig.beating = True
+    rig.spin(5.0, until=lambda: rig.lower and rig.states[-1] == "preposing")
+    node = rig.node
+    period = 1.0 / node._control_hz
+    time.sleep(0.6 * period)
+    _slow_prepose(node, 0.7 * period)
+    node._tick()                          # long, within its period
+    del node._prepose
+    sent, ticks = node._last_publish, node._prepose_ticks
+    time.sleep(0.2 * period)              # the next tick on the grid, 0.2 period after the command
+    node._tick()
+    assert node._last_publish > sent and node._prepose_ticks == ticks + 1

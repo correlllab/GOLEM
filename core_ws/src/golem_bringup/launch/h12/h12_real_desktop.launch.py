@@ -55,8 +55,9 @@ def generate_launch_description():
                                           'pick_place run under its logs/runs/<skill>/'),
 
         # Both hand RealSense cameras and their camera -> link static TFs. They
-        # run here because the wrists' USB cables do; the head camera starts
-        # with the onboard drivers (h12_real_drivers.launch.py).
+        # run here when the wrists' USB cables do (lmg_real.launch.py starts them on the
+        # onboard PC instead: never both); the head camera starts with the onboard
+        # drivers (h12_real_drivers.launch.py).
         include('cl_realsense', 'h12_hand_cameras.launch.py',
                 condition=IfCondition(LaunchConfiguration('use_hand_cameras'))),
 

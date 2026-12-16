@@ -17,6 +17,7 @@ its `cpu` job as a required branch-protection check to gate merges.
 | `tests/g1/` | the G1 acceptance tests: sim + whole G1 bringup | `tests/g1/README.md` |
 | `tests/sim/` | one closed-loop test of either robot: sim + whole bringup with navigation (standing, walking to a goal, arm moves, SLAM); and the H1-2's frontier exploration on `lmg_deploy`'s policy | `tests/sim/README.md` |
 | `tests/docker/` | the wrappers, compose files, launchers and pins (CPU) | this page |
+| `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_upper_ik`, `lmg_deploy`, `golem_lowerbody_rl`) against `CL_Assets/robots/h1_2/joint_limits.yaml` (CPU, PyYAML only) | this page |
 
 No test runs on DDS domain 0. The H1-2 tests use the domains shown on this
 page and in `tests/stack/README.md`; the G1 tests, the closed-loop test of
@@ -33,6 +34,7 @@ See the workflow for the exact dependency setup.
 PYTHONPATH=CL_isaaclab_sim:unitree_sdk2_python python -m unittest discover -s tests/isaaclab -p 'test_*.py' -v
 PYTHONPATH=golem_robocasa python -m unittest discover -s tests/robocasa -p test_loop_timing.py -v
 python -m unittest discover -s tests/docker -v
+python -m unittest discover -s tests/model -v
 ```
 
 Using existing Docker images:

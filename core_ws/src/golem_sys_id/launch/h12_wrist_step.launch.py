@@ -12,7 +12,8 @@ golem_sys_id.wrist_step_launch's docstring gives. h12_wrist_step_sim.launch.py r
 in the RoboCasa H1-2 sim.
 
 SAFETY: the robot must hang from its gantry before launching: every motor but the wrist under
-test is off from safety_node's start until the launch stops.
+test and the held shoulders and elbows (hold_arms, default true) is off from safety_node's
+start until the launch stops.
 """
 
 from golem_sys_id.wrist_step_launch import wrist_step_description

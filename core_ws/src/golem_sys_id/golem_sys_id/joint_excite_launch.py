@@ -10,9 +10,13 @@ order, on the wall clock:
 2. at once, estop_node, the hardware estop box;
 3. after safety_delay, golem_safety's safety_node on this package's
    config/h12/joint_excite_full.yaml: full-body mode, kp <= 200 and kd <= 5, no feed-forward
-   torque, the total-torque bound at 0.15 (legs, torso) or 0.30 (arms, ankles) of the effort;
+   torque, the total-torque bound at 0.15 (legs, torso), 0.30 (shoulder pitch and roll,
+   wrists, ankles) or 0.50 (shoulder yaw, elbows) of the effort;
 4. after step_delay, joint_excite on the joint and mode arguments (its caps per joint group
-   are in golem_sys_id/joint_excite.py), which exits when the schedule ends;
+   are in golem_sys_id/joint_excite.py), which exits when the schedule ends; with hold_arms
+   (default true) it first moves the shoulders and elbows to 0 (upper arms down, forearms
+   forward and level), holds all but the joint under test through the run and moves them
+   back;
 5. when joint_excite exits (done, refused or interrupted), the launch shuts down: the bag
    is closed with its metadata.yaml, and safety_node and estop_node stop.
 
@@ -20,9 +24,10 @@ The real and sim files differ as zero_motors_launch's do: safety_node's sim and 
 use_sim_time, and the estop box's default port.
 
 SAFETY: the robot must hang from its gantry, feet clear of the ground: every motor but the
-joint under test is off for the whole run. safety_node always reads the hardware estop and
-latches until restart on a triggered, unplugged or silent box. The launch shuts itself
-down once joint_excite has exited; if it does not, Ctrl-C it.
+joint under test and, with hold_arms, the shoulders and elbows is off for the whole run.
+safety_node always reads the hardware estop and latches until restart on a triggered,
+unplugged or silent box. The launch shuts itself down once joint_excite has exited; if it
+does not, Ctrl-C it.
 """
 
 from datetime import datetime
@@ -45,7 +50,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 # joint_excite's float parameters, each a launch argument of the same name.
 FLOAT_ARGUMENTS = ('kp', 'kd', 'amplitude', 'center_offset', 'hold_s', 'f0', 'f1', 'duration_s',
-                   'speed')
+                   'speed', 'arm_kp', 'arm_kd', 'arm_move_s')
 
 
 def _actions(context: LaunchContext, sim: bool) -> list:
@@ -120,6 +125,7 @@ def _actions(context: LaunchContext, sim: bool) -> list:
             'mode': ParameterValue(text('mode'), value_type=str),
             **{k: float(text(k)) for k in FLOAT_ARGUMENTS},
             'cycles': int(text('cycles')),
+            'hold_arms': flag('hold_arms'),
             'use_sim_time': use_sim_time,
         }],
     )
@@ -183,6 +189,21 @@ def joint_excite_description(sim: bool) -> LaunchDescription:
         DeclareLaunchArgument(
             'speed', default_value='0.2',
             description="rad/s, the sweep speed; at most the group's cap"),
+        DeclareLaunchArgument(
+            'hold_arms', default_value='true',
+            description='true|false: hold the shoulders and elbows at 0 (upper arms down, '
+                        'forearms forward and level) through the run, all but the joint under '
+                        'test; false leaves them off'),
+        DeclareLaunchArgument(
+            'arm_kp', default_value='60.0',
+            description='N*m/rad, the arm hold\'s kp, (0, 60]'),
+        DeclareLaunchArgument(
+            'arm_kd', default_value='2.0',
+            description='N*m*s/rad, the arm hold\'s kd, [0, 2]'),
+        DeclareLaunchArgument(
+            'arm_move_s', default_value='4.0',
+            description='s each arm move (in and out) takes; no arm joint moves faster than '
+                        '0.5 rad/s on average'),
         DeclareLaunchArgument(
             'estop_serial_port', default_value=estop_port,
             description="estop_node's serial_port: empty to find the real box on USB "

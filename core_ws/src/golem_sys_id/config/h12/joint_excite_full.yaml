@@ -1,5 +1,6 @@
 # golem_safety config for hung-robot joint excitation (golem_sys_id joint_excite): one joint at a
-# time is stepped, chirped or swept about where it hangs, every other motor off.
+# time is stepped, chirped or swept about where it hangs, every other motor off, optionally
+# with the shoulders and elbows held at 0 (hold_arms).
 # Keys, units and allowed values: golem_safety's config/example.yaml. The values not
 # commented here are zero_torque_full's.
 # SAFETY: the robot must hang from its gantry, feet clear of the ground: every leg motor not
@@ -35,8 +36,10 @@ limits:
     kp_max: 200.0
     kd_max: 5.0
     # SAFETY: the total-torque bound: 0.15 of the effort on the hips, knees and torso (30-45
-    # N*m), 0.30 on the arms, wrists and ankles, whatever an input asks; well under the estop
-    # torque limits. A clipped command shows in the relayed /lowcmd the analysis reads.
+    # N*m), 0.30 on the shoulder pitch and roll (12 N*m), wrists and ankles, and 0.50 on the
+    # shoulder yaw and elbow (9 N*m: the hold's ~4.6 N*m of gravity on the elbow with the
+    # forearm level, the URDF's, plus an excitation's PD torque), whatever an input asks; well
+    # under the estop torque limits. A clipped command shows in the relayed /lowcmd the analysis reads.
     total_torque_ratio:
       - 0.15 # left_hip_yaw_joint
       - 0.15 # left_hip_pitch_joint
@@ -53,15 +56,15 @@ limits:
       - 0.15 # torso_joint
       - 0.30 # left_shoulder_pitch_joint
       - 0.30 # left_shoulder_roll_joint
-      - 0.30 # left_shoulder_yaw_joint
-      - 0.30 # left_elbow_joint
+      - 0.50 # left_shoulder_yaw_joint
+      - 0.50 # left_elbow_joint
       - 0.30 # left_wrist_roll_joint
       - 0.30 # left_wrist_pitch_joint
       - 0.30 # left_wrist_yaw_joint
       - 0.30 # right_shoulder_pitch_joint
       - 0.30 # right_shoulder_roll_joint
-      - 0.30 # right_shoulder_yaw_joint
-      - 0.30 # right_elbow_joint
+      - 0.50 # right_shoulder_yaw_joint
+      - 0.50 # right_elbow_joint
       - 0.30 # right_wrist_roll_joint
       - 0.30 # right_wrist_pitch_joint
       - 0.30 # right_wrist_yaw_joint

@@ -3,9 +3,10 @@ Excite one joint of the hanging H1-2 through golem_safety: steps, a chirp or a s
 
     ros2 run golem_sys_id joint_excite --ros-args -p joint:=right_elbow_joint -p mode:=step
 
-On the first /lowstate the node takes the joint's angle q0 and checks the request against the
-joint's group caps (GROUPS). Publishing on golem_safety's full-body input (/safety/lowcmd_in)
-at rate_hz of robot time, it then:
+The node takes the joint's angle q0 and checks the request against the joint's group caps
+(GROUPS): from the first /lowstate, or with hold_arms once the arms are in (below).
+Publishing on golem_safety's full-body input (/safety/lowcmd_in) at rate_hz of robot time, it
+then:
 
 1. ramps the joint's kp and kd from 0 over ramp_s with the target at q0, and moves the target
    to the centre (q0 + center_offset) over move_s;
@@ -20,14 +21,24 @@ at rate_hz of robot time, it then:
 3. moves the target back to q0 over move_s, ramps the gains out, sends the zero command and
    exits 0.
 
-Every other body slot carries mode 0 and zeros.
+Every other body slot carries mode 0 and zeros, except with hold_arms
+(golem_sys_id.arm_hold): before step 1 the eight shoulder and elbow joints ramp their gains
+(arm_kp, arm_kd) in at the angles they hang at over ramp_s, move to 0 over arm_move_s and
+settle for settle_s; q0 is then read; through steps 1-3 every arm joint but the one under
+test stays held at 0; after step 3 the arms move back to where they hung over arm_move_s and
+their gains ramp out over ramp_s, then the zero command. An arm joint under test moves to 0
+with the others, so its q0 is about 0, and its gains blend between the hold's and the
+request's during the ramps of steps 1 and 3.
 
 SAFETY: only joints in GROUPS are accepted, each with its own kp, kd, amplitude, chirp
 frequency and sweep speed caps, and the whole excursion (centre +- amplitude) must stay
 LIMIT_MARGIN inside golem_safety's joint table; the node refuses otherwise (exit 1) before it
-publishes. It never writes /lowcmd. On SIGINT it sends the zero command once and exits, and
-golem_safety keeps relaying that (every motor off). config/h12/joint_excite_full.yaml bounds
-every joint's total torque independently of this node.
+publishes; with hold_arms, golem_sys_id.arm_hold checks the hold before anything is
+published, and a request refused after the arms are in moves them back out first, then exits
+1. It never writes /lowcmd. On SIGINT it sends the zero command once and exits, and
+golem_safety keeps relaying that (every motor off: held forearms drop to hanging).
+config/h12/joint_excite_full.yaml bounds every joint's total torque independently of this
+node.
 """
 
 import math
@@ -35,6 +46,7 @@ import os
 import sys
 
 from ament_index_python.packages import get_package_share_directory
+from golem_sys_id.arm_hold import ARM_JOINTS, arm_phases, check_arms, check_targets, phase_at
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -158,19 +170,23 @@ def offset_in_mode(t: float, mode: str, p: dict) -> float:
     return a * (4 * phase if phase < 0.25 else 2 - 4 * phase if phase < 0.75 else 4 * phase - 4)
 
 
-def command(slots: list, slot: int, target: float, kp: float, kd: float) -> LowCmd:
-    """Return a LowCmd: slot at mode 1 with target, kp and kd; every other body slot off."""
+def command(slots: list, slot, target: float, kp: float, kd: float, holds=None) -> LowCmd:
+    """Return a LowCmd: slot (None: none) and holds' {slot: (q, kp, kd)} on; the rest off."""
     msg = LowCmd()
     for s in slots:
         m = msg.motor_cmd[s]
         m.mode, m.q, m.dq, m.tau, m.kp, m.kd = 0, 0.0, 0.0, 0.0, 0.0, 0.0
-    m = msg.motor_cmd[slot]
-    m.mode, m.q, m.kp, m.kd = 1, float(target), float(kp), float(kd)
+    for s, (q, hold_kp, hold_kd) in (holds or {}).items():
+        m = msg.motor_cmd[s]
+        m.mode, m.q, m.kp, m.kd = 1, float(q), float(hold_kp), float(hold_kd)
+    if slot is not None:
+        m = msg.motor_cmd[slot]
+        m.mode, m.q, m.kp, m.kd = 1, float(target), float(kp), float(kd)
     return msg
 
 
 class JointExcite(Node):
-    """Run one excitation on one joint, then stop."""
+    """Run one excitation on one joint, with the arms optionally held at 0, then stop."""
 
     PARAMETERS = {'kp': 20.0, 'kd': 0.5, 'amplitude': 0.1, 'center_offset': 0.0,
                   'ramp_s': 1.0, 'move_s': 1.0, 'hold_s': 1.5, 'cycles': 3,
@@ -185,6 +201,11 @@ class JointExcite(Node):
         rate_hz = float(self.declare_parameter('rate_hz', 500.0).value)
         self.p = {k: type(v)(self.declare_parameter(k, v).value)
                   for k, v in self.PARAMETERS.items()}
+        self.hold_arms = bool(self.declare_parameter('hold_arms', False).value)
+        self.arm_kp = float(self.declare_parameter('arm_kp', 60.0).value)
+        self.arm_kd = float(self.declare_parameter('arm_kd', 2.0).value)
+        self.arm_move_s = float(self.declare_parameter('arm_move_s', 4.0).value)
+        self.settle_s = float(self.declare_parameter('settle_s', 1.0).value)
         path = os.path.join(get_package_share_directory('golem_safety'), 'robots',
                             f'{robot}.yaml')
         with open(path) as stream:
@@ -195,6 +216,15 @@ class JointExcite(Node):
         self.slot = by_name[self.joint]['slot']
         self.limits = by_name[self.joint]['position']
         self.slots = [j['slot'] for j in joints]
+        # Every arm joint moves in and out; the one under test is not held during the test.
+        self.arm_slots = [by_name[name]['slot'] for name in ARM_JOINTS]
+        # SAFETY: the hold target, 0, must sit inside every arm joint's table.
+        reason = check_targets(by_name, LIMIT_MARGIN)
+        if reason:
+            raise ValueError(reason)
+        self.state = None
+        self.arm_start = None
+        self.stage = None       # 'in', 'excite', 'out'
         self.q0 = None
         self.done = False
         self.exit_code = 0
@@ -202,40 +232,96 @@ class JointExcite(Node):
         self.create_subscription(LowState, '/lowstate', self._on_state, STATE_QOS)
         self._timer = self.create_timer(1.0 / rate_hz, self._tick)
         self.get_logger().info(f'joint_excite: {self.joint} (slot {self.slot}) {self.mode}, '
-                               'waiting for /lowstate')
+                               f'hold_arms {self.hold_arms}, waiting for /lowstate')
 
     def _on_state(self, msg: LowState):
-        """Take q0 from the first /lowstate and check the request against it."""
-        if self.q0 is not None or self.done:
+        """Keep the latest /lowstate; on the first, start the first stage."""
+        self.state = msg
+        if self.stage is not None or self.done:
             return
-        q0 = float(msg.motor_state[self.slot].q)
-        reason = check_request(self.joint, self.mode, self.p, q0, self.limits)
+        if not self.hold_arms:
+            self._start_excite()
+            return
+        self.arm_start = [float(msg.motor_state[s].q) for s in self.arm_slots]
+        reason = check_arms(self.arm_kp, self.arm_kd, self.arm_move_s, self.arm_start)
         if reason:
             self.get_logger().error(f'joint_excite refuses to start: {reason}')
             self.exit_code, self.done = 1, True
             return
+        self.get_logger().info('joint_excite: arms in, from ' + ', '.join(
+            f'{q:+.3f}' for q in self.arm_start) + f' to 0 over {self.arm_move_s} s')
+        self._begin('in', arm_phases(self.arm_start, self.p['ramp_s'], self.arm_move_s,
+                                     self.settle_s, out=False))
+
+    def _begin(self, stage: str, phases):
+        """Start stage (with its arm phases, if any) at the current robot time."""
+        self.stage, self.phases, self.start = stage, phases, self.get_clock().now()
+
+    def _start_excite(self):
+        """Take q0 from the latest /lowstate, check the request and start the excitation."""
+        q0 = float(self.state.motor_state[self.slot].q)
+        reason = check_request(self.joint, self.mode, self.p, q0, self.limits)
+        if reason:
+            self.get_logger().error(f'joint_excite refuses to start: {reason}')
+            self.exit_code = 1
+            self._end_excite()
+            return
         self.q0 = q0
-        self.start = self.get_clock().now()
+        self._begin('excite', None)
         total = (2 * (self.p['ramp_s'] + self.p['move_s'])
                  + run_length(self.mode, self.p))
         self.get_logger().info(f'joint_excite: q0 {q0:+.4f}, {self.mode} {self.p}, '
                                f'{total:.1f} s')
 
+    def _end_excite(self):
+        """Move held arms back out, or stop when none are held."""
+        if self.hold_arms and self.arm_start is not None:
+            # An arm joint under test starts back from its own q0, the others from 0.
+            begin = [self.q0 if s == self.slot and self.q0 is not None else 0.0
+                     for s in self.arm_slots]
+            self.get_logger().info('joint_excite: arms out')
+            self._begin('out', arm_phases(self.arm_start, self.p['ramp_s'], self.arm_move_s,
+                                          self.settle_s, out=True, begin=begin))
+        else:
+            self.stop()
+
+    def _arm_holds(self, scale: float, targets: list, skip=None) -> dict:
+        """Return the arms' holds at targets with the gains times scale, less slot skip."""
+        return {s: (q, self.arm_kp * scale, self.arm_kd * scale)
+                for s, q in zip(self.arm_slots, targets) if s != skip}
+
     def _tick(self):
-        """Publish the schedule's command for now; stop at its end."""
-        if self.q0 is None or self.done:
+        """Publish the current stage's command for now; go on at the stage's end."""
+        if self.stage is None or self.done:
             return
         t = (self.get_clock().now() - self.start).nanoseconds / 1e9
-        target, scale, finished = target_at(t, self.mode, self.p, self.q0)
-        if finished:
-            self.stop()
+        if self.stage == 'excite':
+            target, scale, finished = target_at(t, self.mode, self.p, self.q0)
+            if finished:
+                self._end_excite()
+                return
+            kp, kd = self.p['kp'] * scale, self.p['kd'] * scale
+            holds = None
+            if self.hold_arms:
+                holds = self._arm_holds(1.0, [0.0] * len(self.arm_slots), skip=self.slot)
+                if self.slot in self.arm_slots:
+                    # The hold hands the arm joint under test over to the request's gains.
+                    kp += self.arm_kp * (1.0 - scale)
+                    kd += self.arm_kd * (1.0 - scale)
+            self._publisher.publish(command(self.slots, self.slot, target, kp, kd, holds))
             return
-        self._publisher.publish(command(self.slots, self.slot, target,
-                                        self.p['kp'] * scale, self.p['kd'] * scale))
+        now = phase_at(self.phases, t)
+        if now is not None:
+            self._publisher.publish(command(self.slots, None, 0.0, 0.0, 0.0,
+                                            self._arm_holds(*now)))
+        elif self.stage == 'in':
+            self._start_excite()
+        else:
+            self.stop()
 
     def stop(self):
         """Send the zero command once and mark the run done."""
-        if self.q0 is not None and not self.done:
+        if self.stage is not None and not self.done:
             try:
                 self._publisher.publish(command(self.slots, self.slot, 0.0, 0.0, 0.0))
             except Exception as error:   # the context is gone after rclpy's SIGINT handler

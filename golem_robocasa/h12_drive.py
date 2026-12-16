@@ -16,11 +16,13 @@ under the same PD follows 20 Hz targets 5-20x less, so a policy that damps hip r
   * rt/lowstate's dq of LAG_SLOTS goes through a 2nd-order Butterworth at LAG_HZ, sampled every physics step;
   * tau_est of the modelled joints is tau_pd, as the robot reports its PD's torque.
 
-The parameters were fitted to the robot's bags (Locomanipulation_game evals/mujoco/drive20.json, robocasa plant: the
-same joint classes as this MJCF) by matching the hip roll's command -> reported angle and the policy-rate target ->
-reported velocity responses at 10-30 Hz: the sim's hip roll then follows 20 Hz targets 0.10 at -86 deg (the robot
-0.11 at -94 deg; the rigid joint 0.004-0.03), and Coop150k rings there as on the robot (hip-roll 15-25 Hz targets 96
-mrad, the robot's 78-99) while FastEnv60k does not (24, the robot's 18).
+The parameters were fitted to the robot's bags (Locomanipulation_game evals/mujoco/drive20.json, robocasa plant) by
+matching the hip roll's command -> reported angle and the policy-rate target -> reported velocity responses at 10-30
+Hz, first on the MJCF's earlier joint dynamics (damping 10 on every joint) and again on the measured ones
+(CL_Assets robots/h1_2/joint_dynamics.yaml, the hip-roll link undamped), where the same J, k and c fit as well: the
+sim's hip roll follows 20 Hz targets 0.10 at -85 deg (the robot 0.11 at -94 deg; the rigid joint 0.004-0.03). On
+the earlier dynamics Coop150k rang there as on the robot (hip-roll 15-25 Hz targets 96 mrad, the robot's 78-99)
+while FastEnv60k did not (24, the robot's 18).
 """
 import numpy as np
 

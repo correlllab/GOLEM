@@ -5,7 +5,9 @@ The robot argument picks a config directory, config/<robot>/: FAST-LIO
 (fastlio.yaml), Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline
 profile (pipeline.yaml: the lidar link, the scan's height band, level_odom's
 values and the arm links that widen the local costmap's footprint). The nodes,
-their executables and remaps are the same on every robot.
+their executables and remaps are the same on every robot. Nav2's velocity
+smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names
+another topic.
 
 Every node starts at once, with no delays or conditions; each waits for its inputs
 (TF, clouds, the map) itself. Data flows: MID-360 -> FAST-LIO -> self_filter ->
@@ -30,6 +32,9 @@ from nav2_common.launch import RewrittenYaml
 
 from golem_slam.body_to_pelvis import LIVOX_FRAME, static_transform_arguments, transform
 
+# Where Nav2's velocity smoother publishes unless nav_cmd_vel_topic names another
+# topic: the robot's /cmd_vel, which the leg controllers walk on.
+DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
                  ('level_odom', 'min_floor_depth'), ('footprint', 'arm_links'),
@@ -248,11 +253,19 @@ def _pipeline(context):
             'navigate_to_pose_humanoid.xml')},
         convert_types=True,
     )
+    # The topic Nav2's smoothed commands go out on. Humble's navigation_launch
+    # remaps the smoother's cmd_vel_smoothed onto cmd_vel; this node-scoped rule,
+    # added only for another topic, comes first among the smoother's remaps and
+    # rcl applies the first rule that matches.
+    nav_cmd_vel_topic = LaunchConfiguration('nav_cmd_vel_topic').perform(context)
+    smoother_remap = ([] if nav_cmd_vel_topic == DEFAULT_NAV_CMD_VEL_TOPIC else
+                      [SetRemap(src='velocity_smoother:cmd_vel_smoothed', dst=nav_cmd_vel_topic)])
     nav2_launch = GroupAction(actions=[
         # Humble's navigation_launch remaps the controller's cmd_vel to the
         # velocity smoother's input but not the recoveries'; this node-scoped rule
         # sends every Nav2 command through the smoother and its limits.
         SetRemap(src='behavior_server:cmd_vel', dst='cmd_vel_nav'),
+        *smoother_remap,
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(nav2_bringup_dir, 'launch', 'navigation_launch.py')),
@@ -295,6 +308,11 @@ def generate_launch_description():
         DeclareLaunchArgument('slam_params_file', default_value=os.path.join(
             _config_dir(), 'slam_toolbox.yaml'),
             description='slam_toolbox parameter file (path), shared by both robots'),
+        DeclareLaunchArgument('nav_cmd_vel_topic', default_value=DEFAULT_NAV_CMD_VEL_TOPIC,
+                              description="topic Nav2's velocity smoother publishes on: "
+                                          '/cmd_vel (default) drives the legs directly; '
+                                          'another (the lmg bringups: /nav_cmd_vel) is for '
+                                          'a controller that arbitrates it with /cmd_vel'),
         DeclareLaunchArgument('arm_footprint', default_value='true',
                               description="true: the local costmap's footprint is widened by "
                                           "the arms (pipeline.yaml's footprint.arm_links); "

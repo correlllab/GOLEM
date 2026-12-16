@@ -2,6 +2,7 @@
 Analyse the lmg_deploy walking bags: events, command tracking, leg symmetry and gait timing.
 
     python3 walking.py overview|tracking|legs|gait [--npz-dir DIR]
+    python3 walking.py drift --bag <npz> [--window START END]
 
 - overview: per bag, the policy's states, the cmd_vel windows, the odometry span and the
   /rosout lines about engaging, goals and estops;
@@ -12,7 +13,11 @@ Analyse the lmg_deploy walking bags: events, command tracking, leg symmetry and 
   and walk segment: mean q, tau_est, tracking error q_cmd - q, kp, and the torso IMU's roll
   and pitch;
 - gait: each leg's stance and swing time from knee load (filtered, with hysteresis), and the
-  torso gyro's yaw rate while walking less while standing.
+  torso gyro's yaw rate while walking less while standing;
+- drift: over a window of a standing bag (s from its first /lowstate; default all of it), the
+  pelvis's drift over the floor from FAST-LIO (rotated upright): its least-squares rate
+  (mm/min), the net drift and path length over 1 s means (mm; the raw path is FAST-LIO's
+  jitter), and the heading change (deg, deg/min).
 
 The segment windows (s from the bag's first /lowstate) are read off the overview.
 """
@@ -175,11 +180,43 @@ def gait(npz_dir: str):
         print(f'  torso gyro z, walk less stand: {gz:+.4f} rad/s')
 
 
+def drift(bag_npz: str, window) -> None:
+    """Print the pelvis's horizontal drift and heading change over a window of a standing bag."""
+    d = np.load(bag_npz, allow_pickle=True)
+    t0 = d['ls_t'][0]
+    t_ns, xy, yaw = common.body_frame_odometry(d)
+    t = (t_ns - t0) / 1e9
+    start, end = window if window else (t[0], t[-1])
+    m = (t >= start) & (t <= end)
+    if m.sum() < 2:
+        raise SystemExit(f'no /Odometry in {start}-{end} s of {bag_npz}')
+    tm, p, y = t[m], xy[m], yaw[m]
+    minutes = (tm[-1] - tm[0]) / 60.0
+    # 1 s means: FAST-LIO's ~30 Hz jitter would otherwise add up to metres of path
+    bins = np.floor(tm - tm[0]).astype(int)
+    p1 = np.array([p[bins == b].mean(0) for b in np.unique(bins)])
+    net = np.linalg.norm(p1[-1] - p1[0]) * 1000.0
+    path = np.sum(np.linalg.norm(np.diff(p1, axis=0), axis=1)) * 1000.0
+    # least-squares drift rate over the window, mm/min
+    a = np.c_[tm - tm[0], np.ones(len(tm))]
+    vx, vy = (np.linalg.lstsq(a, p[:, k], rcond=None)[0][0] for k in (0, 1))
+    rate = np.hypot(vx, vy) * 60000.0
+    turn = np.degrees(y[-1] - y[0])
+    print(f'{bag_npz} {tm[0]:.1f}-{tm[-1]:.1f} s ({minutes:.2f} min): pelvis drift rate '
+          f'{rate:.1f} mm/min (least squares), net {net:.1f} mm and path {path:.1f} mm over '
+          f'1 s means, heading {turn:+.2f} deg ({turn / minutes:+.2f} deg/min)')
+
+
 def main():
     """Run the analysis named on the command line."""
     p = common.parser(__doc__.strip().splitlines()[0])
-    p.add_argument('analysis', choices=['overview', 'tracking', 'legs', 'gait'])
+    p.add_argument('analysis', choices=['overview', 'tracking', 'legs', 'gait', 'drift'])
+    p.add_argument('--bag', help='drift: the npz extract.py wrote for a standing bag')
+    p.add_argument('--window', nargs=2, type=float, help='drift: s from the first /lowstate')
     args = p.parse_args()
+    if args.analysis == 'drift':
+        drift(args.bag, args.window)
+        return
     {'overview': overview, 'tracking': tracking, 'legs': legs, 'gait': gait}[args.analysis](
         args.npz_dir)
 

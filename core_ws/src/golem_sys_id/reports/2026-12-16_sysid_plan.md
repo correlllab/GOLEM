@@ -50,10 +50,12 @@ bag name and what happened. Do not re-run a refused or latched run without under
 | 6 | c: sweeps on the gravity-loaded joints | 15 min | hung, one joint on | friction and damping (now unidentified or gravity-biased) |
 | 7 | e2: IMU on the feet (A/B) | 15 min | on its feet, hoist taut, pre-pose | the kinematic IMU calibration, repeated |
 | 8 | e3: open-loop straight walk, both ways | 15 min | walking, hoist slack | the +0.021 rad/s left yaw drift |
+| 10 | optional: standing under arm motion | 5 min | on its feet, policy engaged, hoist slack, zero /cmd_vel | the real feet's creep under arm goals, the reference for the sim's 30-100 mm/min |
 | – | g, h: latency, tau_est | 0 min | from items 3-6 | come out of the same fits |
 | 9 | data handling | 15 min | – | bags to Git LFS |
 
-About 2 h 30 min with changeovers. If time is short, stop after item 5.
+About 2 h 30 min with changeovers, plus 5 min for the optional item 10. If time is short,
+stop after item 5.
 
 ## Item 1 (e1). IMU mounting offset and gyro bias, hung still: 10 min
 
@@ -304,6 +306,71 @@ table (wz bias = measured − 0). The A/B pair cancels floor slope.
 **Updates:** report section 3.5; if the drift remains with the IMU calibrated and the right
 ankle re-zeroed, it is the policy's (LMG training) and the next check is the same command in
 the sim.
+
+## Item 10 (optional). Standing under arm motion: 5 min
+
+**Why:** in the sim (c6), the feet creep 30-100 mm/min while the arms move. The real feet in the
+coop150k bags creep only a few mm, but those bags have almost no arm motion. A real standing bag
+with skill-like arm goals is the missing reference.
+
+**State:** after item 8, on its feet on level floor, `lmg_real` engaged and standing, hoist
+slack but attached, **zero `/cmd_vel`**. `ros2 topic info /cmd_vel` shows no publisher, and
+Nav2 has no goal; `lmg_deploy` takes no `/cmd_vel` as zero velocity. The item 7 IMU
+calibration is applied. Mark both feet's outlines on the floor with tape before starting.
+
+```bash
+# terminal 1 (onboard): lmg_real running and engaged since item 8
+# terminal 2 (onboard): record, with the action's hidden topics
+ros2 bag record --include-hidden-topics -o core_ws/bags/0216_stand_arm_goals \
+  /lowstate /lowcmd /Odometry /tf /tf_static /left_grasp_frame_pose /right_grasp_frame_pose \
+  /marl_deploy_node/arm_goal /marl_deploy_node/state /grasp_frame_target/_action/status \
+  /grasp_frame_target/_action/feedback /cmd_vel /rosout
+# terminal 3: 60 s quiet stand (baseline), then 20 left-arm goals as golem_skills sends them
+# under lmg_deploy (stance frame, the 'prep' pinch pose of golem_skills.robots.H12_LMG_PREP as
+# home, the right arm holding), then 60 s quiet stand
+sleep 60
+Q='orientation: {x: -0.1359, y: 0.2319, z: -0.0340, w: 0.9626}'   # H12_LMG_PREP left
+PREP='0.40 0.27 -0.03'
+for g in '0.48 0.27 -0.03' '0.40 0.18 -0.03' '0.40 0.34 -0.03' '0.40 0.27 0.06' \
+         '0.40 0.27 -0.10' '0.46 0.20 0.03' '0.34 0.30 -0.08' '0.48 0.30 -0.08' \
+         '0.36 0.22 0.05' '0.44 0.25 -0.12'; do
+  for p in "$g" "$PREP"; do
+    set -- $p
+    echo "$(date +%T.%N) goal left $1 $2 $3" >> core_ws/bags/0216_stand_arm_goals.log
+    ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
+      "{left: {header: {frame_id: stance}, pose: {position: {x: $1, y: $2, z: $3}, $Q}}, \
+        timeout: {sec: 6}}" | grep -E 'outcome|message' >> core_ws/bags/0216_stand_arm_goals.log
+    sleep 3
+  done
+done
+sleep 60
+# then Ctrl-C the recorder (terminal 2)
+```
+
+The ten targets sit within ±0.09 m of `prep` (forward, in, out, up, down and diagonals, the
+lowest a place-like height). That's inside the arm policy's training pool around `prep`, and
+`lmg_deploy` clips every arm target to its own limits. Each goal runs at most 6 s, then holds
+3 s; the whole item takes about 5 min.
+
+**Limits:** the policy's own, and `golem_safety` (`relax_safety_split`) as in every `lmg_real`
+run. The operator stays on the estop. Abort if a foot slips, lifts or leaves its tape outline, or
+if the stand starts to oscillate.
+
+**Analysis:**
+1. Convert: `python3 analysis/extract.py <npz dir> "/Odometry,/marl_deploy_node/state,/rosout" core_ws/bags/0216_stand_arm_goals`.
+2. Feet: c6's `real_feet.py` (forward kinematics from `/lowstate`: the left foot's pose in the
+   right foot's frame over time; a shift means a foot slid). Run it on the bag over the baseline,
+   the goals and the after windows, as c6's README gives.
+3. Pelvis: `python3 analysis/walking.py drift --bag <npz>/0216_stand_arm_goals.npz --window <a> <b>`,
+   for the same three windows. It gives the pelvis's drift rate (mm/min) and heading change from
+   FAST-LIO. On the coop150k quiet stands this is 12-14 mm/min. Over half-minute windows it is
+   dominated by sway: a stand oscillating after a walk read 110 mm/min. Use the 60 s windows, and
+   read the feet's creep from step 2.
+4. Compare the goals window with the baseline. Then compare with the sim's 30-100 mm/min under
+   the same goals (c6).
+
+**Updates:** none in GOLEM. It is the reference for c6's sim foot-creep question: foot contact
+friction and the plant in LMG training and the MuJoCo evals.
 
 ## Items g and h: latency and tau_est (from items 3-6, no extra time)
 

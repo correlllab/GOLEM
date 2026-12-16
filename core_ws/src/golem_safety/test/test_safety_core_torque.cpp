@@ -321,14 +321,16 @@ TEST(TorqueBound, AHeldCommandIsBoundedAnewEachStep)
 // past it: clipping again would raise the torque past the bound.
 TEST(TorqueBound, AStatePastTheClipRangeIsFollowedOutOfIt)
 {
-  const SafetyConfig cfg = config(h12(), "relax_safety_split", 1.0);
+  // a bound of 0.2 x 19 N*m = 3.8 N*m, under the 300 x 0.015 = 4.5 N*m the clip alone gives
+  const SafetyConfig cfg = config(h12(), "relax_safety_split", 0.2);
   const double clip_high = cfg.limits.q_clip_high[kWristPitch];
-  const float q = static_cast<float>(clip_high + 0.09);  // inside the widened estop range
-  H12 run(1.0, state_of(h12(), kWristPitch, q), command(h12(), kWristPitch, 0.9F, 300.0F, 2.0F));
+  // inside the estop range, 1 deg (0.017453 rad) past the clip range
+  const float q = static_cast<float>(clip_high + 0.015);
+  H12 run(0.2, state_of(h12(), kWristPitch, q), command(h12(), kWristPitch, 0.9F, 300.0F, 2.0F));
   const auto motor = run.step(kDt).motor_cmd[kWristPitch];
   EXPECT_GT(motor.q, clip_high);
   EXPECT_LT(motor.q, q);
-  EXPECT_NEAR(total(motor, q, 0.0), -19.0, kTorqueTolerance);
+  EXPECT_NEAR(total(motor, q, 0.0), -3.8, kTorqueTolerance);
 }
 
 // SAFETY: once latched the estop command is written as it is, never bounded, whether a command

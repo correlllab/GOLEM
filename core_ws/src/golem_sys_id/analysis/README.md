@@ -1,0 +1,39 @@
+# golem_sys_id analysis
+
+Offline analysis of this package's bags, behind
+`../reports/2026-12-15_joint_limits_and_walking.md` and the H1-2 joint-limit table
+`h1_2_joint_limits.yaml`. Plain scripts, not installed; run them from this directory.
+
+## 1. Convert the bags (in the `ros` container)
+
+`extract.py` reads each bag with rosbag2_py and writes one `.npz` per bag. The scripts below
+read `core_ws/build/sysid_npz/` by default (`--npz-dir` for another directory):
+
+```bash
+docker/scripts/docker_run.sh ros bash -lc '
+  source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash &&
+  cd /home/code/core_ws/src/golem_sys_id/bags &&
+  python3 ../analysis/extract.py /home/code/core_ws/build/sysid_npz "" \
+    joint_limits_test joint_limits_test_2 ankle_limits_test &&
+  python3 ../analysis/extract.py /home/code/core_ws/build/sysid_npz \
+    "/Odometry,/cmd_vel,/cmd_vel_nav,/marl_deploy_node/state,/rosout,/goal_pose" \
+    coop150k_walk_ankleoffsets_2026-11-24_1418 coop150k_walk_ankleoffsets_2026-11-24_1433 \
+    lmg_legsenergy200k_s43_2026-11-20_1157 lmg_legsenergy200k_s43_2026-11-20_1449 \
+    coop150k_standing_1 coop150k_standing_2'
+```
+
+`git lfs pull --include="core_ws/src/golem_sys_id/bags/**"` first: the `.db3` files are in Git LFS.
+
+## 2. Analyse (anywhere with numpy and PyYAML)
+
+| command | report section |
+|---|---|
+| `python3 limits.py` | 1: each joint's measured range against golem_safety's table and the URDF; the stop checks (largest sample-to-sample change, time held on each stop, reported motor mode) |
+| `python3 make_limits_yaml.py <out.yaml>` | the joint-limit table: measured stop, uncertainty, source, e-stop (1 deg inside; ankles 1 deg + 0.02 rad), target clip (2 deg inside; ankles' recommended 2 deg + 0.02 rad) |
+| `python3 walking.py overview` | 2: each walking bag's states, cmd_vel windows, odometry span, events |
+| `python3 walking.py tracking` | 3.1-3.2: FAST-LIO body velocity (the upside-down MID-360 rotated back) against /cmd_vel |
+| `python3 walking.py legs` | 3.3: left against right leg in stand and walk |
+| `python3 walking.py gait` | 3.3: stance and swing time per leg, torso gyro yaw rate |
+
+`sysid_common.py` holds the paths, the joint table (golem_safety's `robots/h12.yaml`, with the
+URDF's shoulder roll) and the odometry frame correction.

@@ -42,6 +42,14 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
 `bags/` holds recordings of the real H1-2 (`.db3` in Git LFS): this package's zero-torque runs and
 the `lmg_deploy` runs of the 2026-11-24 ankle zero check and torso-IMU calibration. `bags/README.md`
 describes each run, the robot's state on the day and what it showed.
+## Analysis and reports
+
+`analysis/` holds the offline scripts that read the bags (`analysis/README.md`: convert them
+in the `ros` container, then analyse with numpy); they are not installed. `reports/` holds
+what they found: `reports/2026-12-15_joint_limits_and_walking.md` (the measured joint stops
+against every model in the stack, and why the robot does not walk straight). The joint-limit
+table derived from it is written by `analysis/make_limits_yaml.py`.
+
 ## Ankle limits
 
 `ankle_limits` reads a zero-torque bag's `/lowstate` and reports the ankles' stops, left

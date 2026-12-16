@@ -42,6 +42,9 @@ docker/scripts/docker_run.sh ros bash -lc '
 | `python3 wrists.py step --bag <npz> --joint <wrist joint>` | 6.5: fit a wrist step-test run (`launch/h12_wrist_step.launch.py`) |
 | `python3 link_inertia.py <urdf> <out.json>` (ros container, pinocchio) | 6.4, 7: each joint's distal-link inertia about its axis |
 | `python3 friction.py <link_inertia.json>` | 6.4, 7: every joint's coast-downs, deceleration = A + B × speed, and the damping bound |
+| `python3 joint_dynamics.py <friction.py --out json> <out.yaml>` | the best-estimate armature, damping and frictionloss table (`h1_2_joint_dynamics.yaml`), with sources and confidences |
+| `python3 excite.py step\|chirp --bag <npz> --joint <joint>`, `python3 excite.py sweep --joint <joint> <npz> ...` | fit a `joint_excite` run (`../reports/2026-12-16_sysid_plan.md`) |
+| `python3 imu_static.py --bag <npz> [--window START END]` | the torso IMU's static roll/pitch (quaternion and accelerometer) and gyro bias |
 
 `sysid_common.py` holds the paths, the joint table (golem_safety's `robots/h12.yaml`, with the
 URDF's shoulder roll) and the odometry frame correction.

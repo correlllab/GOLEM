@@ -77,6 +77,33 @@ launch once it has exited.
 joint (the node sends 0 on all but the tested one), no feed-forward torque, and the total-torque
 bound at 0.05 of the effort on every joint but the wrists (0.30 there).
 
+## Joint excitation
+
+`launch/h12_joint_excite.launch.py` (real robot) and `h12_joint_excite_sim.launch.py` (the
+H1-2 sim) excite one joint of the hanging robot and record a bag: `mode:=step` (inertia,
+damping, friction), `chirp` (frequency response, actuation delay, the hip roll's series drive)
+or `sweep` (friction and damping with gravity separated). The robot hangs from its gantry with
+its feet clear; every other motor is off. `reports/2026-12-16_sysid_plan.md` gives every
+joint's arguments.
+
+```bash
+export ROS_DOMAIN_ID=0
+ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=right_elbow_joint mode:=step \
+  kp:=40.0 kd:=1.0 amplitude:=0.1
+python3 analysis/excite.py step --bag <npz> --joint right_elbow_joint
+```
+
+The launch starts what `h12_wrist_step` does, with `config/h12/joint_excite_full.yaml` (kp up to
+200 and kd up to 5 relayed, no feed-forward torque, the total-torque bound at 0.15 of the effort
+on hips, knees and torso and 0.30 on arms, wrists and ankles) and `joint_excite`
+(`golem_sys_id/joint_excite.py`). The node ramps the joint's gains in at its angle q0, moves to
+q0 + `center_offset`, runs the mode, moves back, ramps out, sends the zero command and exits. It
+refuses, before it publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude,
+chirp frequency (or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an
+excursion within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`,
+`kd`, `amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
+launch argument's description gives units and meaning).
+
 ## Analysis and reports
 
 `analysis/` holds the offline scripts that read the bags (`analysis/README.md`: convert them

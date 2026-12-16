@@ -1,0 +1,105 @@
+# golem_safety config for hung-robot joint excitation (golem_sys_id joint_excite): one joint at a
+# time is stepped, chirped or swept about where it hangs, every other motor off.
+# Keys, units and allowed values: golem_safety's config/example.yaml. The values not
+# commented here are zero_torque_full's.
+# SAFETY: the robot must hang from its gantry, feet clear of the ground: every leg motor not
+# under test is off for the whole run.
+mode: full_body_mode
+
+topics:
+  low_cmd_in: /safety/lowcmd_in
+  low_cmd_out: /lowcmd
+  low_state: /lowstate
+
+control:
+  publish_hz: 500.0
+  state_lag_ms: 100.0
+
+stale:
+  lower_seconds: 0.2
+  state_seconds: 0.1
+
+estop_response:
+  mode: zero
+  after: burst_then_silence
+  burst_count: 50
+
+limits:
+  clip:
+    position_offset: 0.001
+    velocity_ratio: 1.00
+    # SAFETY: no feed-forward torque on any joint; the excitation uses the PD only.
+    torque_ratio: 0.0
+    # SAFETY: the hip chirp's walking gains at most. The limit applies to every joint;
+    # joint_excite caps each joint group lower and sends 0 on every joint but the one under test.
+    kp_max: 200.0
+    kd_max: 5.0
+    # SAFETY: the total-torque bound: 0.15 of the effort on the hips, knees and torso (30-45
+    # N*m), 0.30 on the arms, wrists and ankles, whatever an input asks; well under the estop
+    # torque limits. A clipped command shows in the relayed /lowcmd the analysis reads.
+    total_torque_ratio:
+      - 0.15 # left_hip_yaw_joint
+      - 0.15 # left_hip_pitch_joint
+      - 0.15 # left_hip_roll_joint
+      - 0.15 # left_knee_joint
+      - 0.30 # left_ankle_pitch_joint
+      - 0.30 # left_ankle_roll_joint
+      - 0.15 # right_hip_yaw_joint
+      - 0.15 # right_hip_pitch_joint
+      - 0.15 # right_hip_roll_joint
+      - 0.15 # right_knee_joint
+      - 0.30 # right_ankle_pitch_joint
+      - 0.30 # right_ankle_roll_joint
+      - 0.15 # torso_joint
+      - 0.30 # left_shoulder_pitch_joint
+      - 0.30 # left_shoulder_roll_joint
+      - 0.30 # left_shoulder_yaw_joint
+      - 0.30 # left_elbow_joint
+      - 0.30 # left_wrist_roll_joint
+      - 0.30 # left_wrist_pitch_joint
+      - 0.30 # left_wrist_yaw_joint
+      - 0.30 # right_shoulder_pitch_joint
+      - 0.30 # right_shoulder_roll_joint
+      - 0.30 # right_shoulder_yaw_joint
+      - 0.30 # right_elbow_joint
+      - 0.30 # right_wrist_roll_joint
+      - 0.30 # right_wrist_pitch_joint
+      - 0.30 # right_wrist_yaw_joint
+  estop:
+    # rad, negative: zero_torque_full's widened range, so a hanging joint pushed onto a hard
+    # stop does not latch the estop.
+    position_offset: -0.5
+    velocity_ratio:
+      - 1.00 # left_hip_yaw_joint
+      - 1.00 # left_hip_pitch_joint
+      - 1.00 # left_hip_roll_joint
+      - 1.00 # left_knee_joint
+      - 3.00 # left_ankle_pitch_joint
+      - 3.00 # left_ankle_roll_joint
+      - 1.00 # right_hip_yaw_joint
+      - 1.00 # right_hip_pitch_joint
+      - 1.00 # right_hip_roll_joint
+      - 1.00 # right_knee_joint
+      - 3.00 # right_ankle_pitch_joint
+      - 3.00 # right_ankle_roll_joint
+      - 1.00 # torso_joint
+      - 1.00 # left_shoulder_pitch_joint
+      - 1.00 # left_shoulder_roll_joint
+      - 1.00 # left_shoulder_yaw_joint
+      - 1.00 # left_elbow_joint
+      - 1.00 # left_wrist_roll_joint
+      - 1.00 # left_wrist_pitch_joint
+      - 1.00 # left_wrist_yaw_joint
+      - 1.00 # right_shoulder_pitch_joint
+      - 1.00 # right_shoulder_roll_joint
+      - 1.00 # right_shoulder_yaw_joint
+      - 1.00 # right_elbow_joint
+      - 1.00 # right_wrist_roll_joint
+      - 1.00 # right_wrist_pitch_joint
+      - 1.00 # right_wrist_yaw_joint
+    torque_ratio: 1.00
+
+logging:
+  enabled: false
+  base_dir: /tmp/golem_safety
+  chunk_prefix: chunk_

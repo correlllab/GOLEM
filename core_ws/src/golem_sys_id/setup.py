@@ -41,6 +41,7 @@ setup(
             'set_zero_torque = golem_sys_id.set_zero_torque:main',
             'ankle_limits = golem_sys_id.ankle_limits:main',
             'wrist_step = golem_sys_id.wrist_step:main',
+            'joint_excite = golem_sys_id.joint_excite:main',
         ],
     },
 )

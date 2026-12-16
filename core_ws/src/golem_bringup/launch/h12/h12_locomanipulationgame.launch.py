@@ -8,7 +8,8 @@ and SLAM. The node runs lmg_deploy's policies/h12/, the H1-2's one policy. It st
 with start_position_verified:=true; it ramps the joints to the policy's default pose,
 holds it until ~/confirm_engage (with engage_wait_for_confirm). imu_calibration_robot
 picks the torso-IMU calibration the policy runs with: the real robot's (h12, the default)
-or the sim's (h12_sim).
+or the sim's (h12_sim). nav_cmd_vel_topic names a second velocity input for Nav2's commands,
+which the node walks on only while the operator's /cmd_vel is quiet ("": none, /cmd_vel alone).
 """
 import os
 
@@ -55,6 +56,10 @@ def generate_launch_description():
                               description="the entry of lmg_deploy's config/imu_calibration.yaml "
                                           "whose torso-IMU offset is removed: h12 (the real "
                                           "robot's) or h12_sim (none: the sim's IMU is exact)"),
+        DeclareLaunchArgument('nav_cmd_vel_topic', default_value='',
+                              description="topic of Nav2's velocity commands, walked on only "
+                                          "while the operator's /cmd_vel is quiet; '' (default): "
+                                          'none, /cmd_vel alone'),
         # The policy on all 27 joints, through safety_node's split inputs.
         Node(
             package='lmg_deploy',
@@ -77,6 +82,8 @@ def generate_launch_description():
                     LaunchConfiguration('prepose_max_vel'), value_type=float),
                 'robot': ParameterValue(
                     LaunchConfiguration('imu_calibration_robot'), value_type=str),
+                'nav_cmd_vel_topic': ParameterValue(
+                    LaunchConfiguration('nav_cmd_vel_topic'), value_type=str),
             }],
         ),
     ])

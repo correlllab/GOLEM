@@ -112,7 +112,8 @@ def test_robot_is_required_and_the_files_default_per_robot():
     declared = {a.name: a for a in _description().entities
                 if isinstance(a, DeclareLaunchArgument)}
     assert set(declared) == {'robot', 'use_sim_time', 'fast_lio_config', 'nav2_params_file',
-                             'octomap_params_file', 'slam_params_file', 'arm_footprint'}
+                             'octomap_params_file', 'slam_params_file', 'arm_footprint',
+                             'nav_cmd_vel_topic'}
     assert declared['robot'].default_value is None
 
 
@@ -190,6 +191,22 @@ def test_arm_footprint_false_keeps_the_body_polygon():
     context, actions = pipeline('h12')
     _, values, _ = nodes(context, actions)['dynamic_footprint']
     assert [link for link in values['arm_links'] if link]
+
+
+def test_nav2_publishes_on_cmd_vel_unless_told_otherwise():
+    """
+    Nav2 publishes on /cmd_vel by default, and on nav_cmd_vel_topic when given.
+
+    By default the smoother keeps navigation_launch's own remap (no rule of
+    ours); nav_cmd_vel_topic adds the one rule that moves it, on both robots.
+    """
+    for robot in ROBOTS:
+        default = graph(*pipeline(robot))
+        assert not [entry for entry in default
+                    if entry[0] == 'remap' and entry[1].startswith('velocity_smoother')]
+        moved = graph(*pipeline(robot, nav_cmd_vel_topic='/nav_cmd_vel'))
+        assert ('remap', 'velocity_smoother:cmd_vel_smoothed', '/nav_cmd_vel') in moved
+        assert moved - default == {('remap', 'velocity_smoother:cmd_vel_smoothed', '/nav_cmd_vel')}
 
 
 def test_the_arguments_override_the_profile_files():

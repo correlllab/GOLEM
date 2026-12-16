@@ -1,9 +1,10 @@
-"""Check every copy of the H1-2's joint position limits against CL_Assets' measured table.
+"""Check every copy of the H1-2's joint position limits and wrist friction against CL_Assets' table.
 
 CL_Assets/robots/h1_2/joint_limits.yaml holds the measured stops and each joint's estop and
 target-clip offsets. Every package that bounds an H1-2 joint position must agree with it: the
 models (URDFs, MJCFs), golem_safety's joint table and presets, golem_upper_ik's clips,
-lmg_deploy's target bounds and golem_lowerbody_rl's leg target clips. golem_ompl and
+lmg_deploy's target bounds and golem_lowerbody_rl's leg target clips. The MJCFs also carry the
+table's wrist friction (actuator.wrist_frictionloss). golem_ompl and
 golem_skills' reach model take their limits from the URDF and golem_upper_ik, and the RoboCasa
 sim from robosuite_assets' MJCF. Needs PyYAML only (no ROS):
 
@@ -53,20 +54,41 @@ class TableTests(unittest.TestCase):
                             joint['upper']['stop'] - joint['target_clip_offset'], name)
 
 
+def load_apply_tool():
+    """Import CL_Assets' apply_joint_limits.py as a module."""
+    spec = importlib.util.spec_from_file_location(
+        'apply_joint_limits', TABLE.parent / 'apply_joint_limits.py')
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    return tool
+
+
 class ModelTests(unittest.TestCase):
-    """Every H1-2 URDF and MJCF in CL_Assets carries the measured stops."""
+    """Every H1-2 URDF and MJCF in CL_Assets carries the measured stops and wrist friction."""
 
     def test_models_carry_the_measured_stops(self):
-        """apply_joint_limits.py would change nothing in any model file."""
-        spec = importlib.util.spec_from_file_location(
-            'apply_joint_limits', TABLE.parent / 'apply_joint_limits.py')
-        tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tool)
+        """apply_joint_limits.py would change no joint limit in any model file."""
+        tool = load_apply_tool()
         stops = tool.load_stops()
         files = ([(f, 'urdf') for f in tool.URDFS]
                  + [(f, 'mjcf') for f in tool.MJCFS + tool.GENERATED_MJCFS])
         for rel, kind in files:
             _, changes = tool._apply((ROOT / 'CL_Assets' / rel).read_text(), stops, kind)
+            self.assertEqual(changes, [], rel)
+
+    def test_friction_covers_exactly_the_six_wrist_joints(self):
+        """The table's wrist friction names each wrist joint of the table, and nothing else."""
+        friction = load_apply_tool().load_frictionloss()
+        wrists = {name for name in load_table() if '_wrist_' in name}
+        self.assertEqual(len(wrists), 6)
+        self.assertEqual(set(friction), wrists)
+
+    def test_mjcfs_carry_the_wrist_friction(self):
+        """Every H1-2 MJCF gives each wrist joint the table's frictionloss."""
+        tool = load_apply_tool()
+        friction = tool.load_frictionloss()
+        for rel in tool.MJCFS + tool.GENERATED_MJCFS:
+            _, changes = tool._apply_frictionloss((ROOT / 'CL_Assets' / rel).read_text(), friction)
             self.assertEqual(changes, [], rel)
 
 

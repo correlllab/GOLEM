@@ -28,6 +28,11 @@ Analysis: `/lowstate`, `/lowcmd`, `/cmd_vel`, FAST-LIO `/Odometry` and `/rosout`
    The likely causes, in order: the right ankle's remaining encoder offset (measured 0.021 rad today), the torso-IMU roll offset (+1.0°, not applied in these walks), and the policy's own response to both. Section 3 has the evidence and what's still unproven.
 4. **The 2026-11-24 estop was a model-range problem.** `left_ankle_roll` reached -0.2618 against the safety layer's -0.262 estop limit, while the joint can physically reach -0.31. An estop 1° (0.017 rad) inside the current ankle-roll limit would sit at ±0.245, and the walks already reach ±0.26 under load. Section 5 covers this.
 
+5. **The real wrists stay tight; the sim's are too loose.** While walking, real wrist pitch
+   and yaw hold within 0.01-0.03 rad of a steady gravity offset from their targets at any
+   body motion, and never come within 0.43 rad of a stop. With motors off they show about
+   0.3-0.5 N·m of Coulomb friction, which the sim's wrists lack (section 6).
+
 ## 1. Measured joint stops (zero torque, pushed by hand)
 
 The extremes are real stops, not glitches:
@@ -187,6 +192,65 @@ Other model differences that affect walking, from the same audit:
 3. **Fix the encoder and IMU offsets before tuning gait.** Re-zero the right ankle pitch (0.021 rad), apply the PR #53 IMU calibration everywhere the robot walks, and make `golem_lowerbody_rl`'s trim agree with it. Then repeat the open-loop straight walk (3.5).
 4. **Fix the two inconsistent files now:** `h1_2_handless.xml`'s shoulder roll (0.38, against its URDF's 0.19), and `golem_safety`'s shoulder roll (0.38, against the robot's 0.20-0.22).
 
+## 6. Wrists: tracking while walking and motors-off friction
+
+The question: in Isaac training (wrist kp 20 / kd 1, armature 0.01, no friction), the wrists
+swing about 0.19 rad past their targets into the hard stops while the body sways, and an estop
+1° inside the stops trips on every contact. Do the real wrists do the same?
+`analysis/wrists.py`.
+
+### 6.1 While walking (the 4 coop150k bags, 5 Nav2 walks, 67 s; wrist kp 20, kd 1, mode 1)
+
+- **Wrist pitch sits at a steady offset from its command; it doesn't swing.** Signed
+  q − q_cmd: left mean +0.048 (std 0.008, range +0.028 to +0.077), right mean +0.063 (std
+  0.0095, range +0.024 to +0.101). It has the same sign on both sides and in every bag: the
+  gripper sagging under gravity against kp 20, about 1.0-1.3 N·m. Around that offset (the
+  error less its 1 s mean), the 99th percentile is 0.007-0.015 rad.
+- **Wrist yaw:** no offset (mean +0.004 / −0.003), std 0.013 / 0.006, range within ±0.036.
+- **No pendulum response.** Pooled pitch and yaw |q − q_cmd| has a median of 0.028-0.034 and
+  a 95th percentile of 0.068-0.076 at every torso angular speed from 0 to 1.5 rad/s. It goes
+  above 0.1 only at < 0.1 rad/s (0.3% of samples), from the steady pitch offset.
+- **Stops are never reached:** the wrists come no closer than 0.43 rad to a measured stop
+  while walking, and 0.17 rad in all the engaged time (an arm goal). Wrist |dq| while
+  walking is at most 0.6-1.0 rad/s. Real wrist targets while walking stay within pitch
+  −0.10 to +0.13 and yaw ±0.2.
+
+### 6.2 Motors off (zero-torque runs)
+
+| joint | coasts | stops in (median) | linear deceleration, rad/s² (median [IQR]) | linear fit better |
+|---|---|---|---|---|
+| left wrist roll | 98 | 0.058 s | 24 [16-35] | 80% |
+| left wrist pitch | 61 | 0.040 s | 29 [16-37] | 84% |
+| left wrist yaw | 46 | 0.040 s | 26 [14-37] | 61% |
+| right wrist roll | 116 | 0.042 s | 33 [22-43] | 84% |
+| right wrist pitch | 79 | 0.054 s | 16 [10-29] | 85% |
+| right wrist yaw | 87 | 0.058 s | 15 [8-29] | 78% |
+
+Coasts start from about 0.8-0.9 rad/s and exclude any that end within 0.03 rad of a stop.
+
+- **The decay is mostly linear, which points to Coulomb (gear) friction.** Median R² is
+  0.96-0.99 for the linear fit against 0.91-0.95 for the exponential. Read as viscous
+  damping instead, the time constant would be 13-27 ms.
+- **Friction torque is the effective inertia × the deceleration.** The effective inertia
+  (reflected rotor plus gripper about the axis) can't be measured here. For 0.01-0.02 kg·m²
+  the friction is about 0.15-0.65 N·m, and about 0.3-0.5 N·m at the medians.
+- **Static friction, weak evidence.** With motors off, wrist pitch stays still
+  (|dq| < 0.02) 71-79% of the time the shoulder or elbow swings above 0.5 rad/s, with up to
+  14 holds of 0.3 s or more per run. The operator may have been holding the gripper to move
+  the arm, which would look the same.
+- **Caveat:** a hand may have braked some coasts. The agreement across 6 joints and 487
+  events argues for friction in the joint. Confidence: medium.
+
+### 6.3 Conclusion
+
+The real wrists hold within about 0.01-0.03 rad of a steady gravity offset from their
+targets at any body motion, and stay at least 0.43 rad from their stops. The sim's 0.19 rad
+swings come from a wrist model with no friction. The sim needs about 0.3-0.5 N·m of Coulomb
+friction on wrist roll, pitch and yaw (with kp 20, a 0.015-0.025 rad deadband, matching the
+real swing). The real gains don't need raising. Two checks for the sim: a released wrist at
+0.8 rad/s should stop in about 0.05 s, and the static pitch sag at kp 20 should match the
+real +0.05-0.06 rad (this checks the gripper's mass and centre of mass).
+
 ## Confidence
 
 | item | confidence |
@@ -196,4 +260,6 @@ Other model differences that affect walking, from the same audit:
 | left yaw bias +0.02 rad/s beyond the command | medium-high: 5 of 5 segments agree in sign, but walks are closed-loop and the lidar sits ahead of the pelvis (lever arm) |
 | leg asymmetries (hip yaw, right-ankle load) | high, within these walks |
 | cause ranking (ankle offset, IMU roll, policy) | low-medium: the data is consistent with it, not proof; needs 3.5 |
-| PD, armature, friction, inertia, hip-roll drive, delay | not identified |
+| wrists stay tight while walking (6.1) | high |
+| wrist Coulomb friction ~0.3-0.5 N·m (6.2) | medium: the inertia is assumed and a hand may have braked some coasts |
+| PD, armature, inertia, hip-roll drive, delay; friction outside the wrists | not identified |

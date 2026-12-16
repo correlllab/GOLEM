@@ -60,6 +60,15 @@ def test_safety_node_sim_and_clock(name, sim, tmp_path):
     assert isinstance(timer.actions[0], Node)
 
 
+@pytest.mark.parametrize('name', ['h12_zero_motors.launch.py', 'h12_zero_motors_sim.launch.py'])
+def test_motors_on_at_zero_gains_and_bag_recorded_by_default(name):
+    """Both files default to motor_mode 1 (on, every gain and torque 0) and record the bag."""
+    defaults = {entity.name: entity.default_value[0].text for entity in load(name).entities
+                if type(entity).__name__ == 'DeclareLaunchArgument'}
+    assert defaults['motor_mode'] == '1'
+    assert defaults['record_bag'] == 'true'
+
+
 def test_sim_estop_port_follows_the_domain(monkeypatch):
     """The sim's estop box is on port 15700 + ROS_DOMAIN_ID."""
     monkeypatch.setenv('ROS_DOMAIN_ID', '42')

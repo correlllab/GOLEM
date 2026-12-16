@@ -7,8 +7,9 @@ model. `ankle_limits` reports the ankles' stops from such a bag, left against ri
 
 ## Running it
 
-The robot hangs from its gantry first: every motor, the legs' included, is off for the whole
-run.
+The robot hangs from its gantry first: every motor, the legs' included, gives zero torque for
+the whole run (on at zero gains: the launches pass `motor_mode` 1 unless told `motor_mode:=0`,
+off).
 
 ```bash
 # real robot, onboard PC
@@ -148,7 +149,7 @@ dq, tau, kp and kd all 0. It refuses a topic outside `/safety/`. On exit it stop
 | `robot` | `h12` | the `golem_safety` robot profile whose body slots are commanded |
 | `topic` | `/safety/lowcmd_in` | the `golem_safety` input |
 | `rate_hz` | `100.0` | Hz of robot time |
-| `motor_mode` | `0` | 0 off (the stack's limp command, as `golem_safety`'s zero command) or 1 on with every gain and torque 0 |
+| `motor_mode` | `0` (the launch files pass `1`) | 0 off (the stack's limp command, as `golem_safety`'s zero command) or 1 on with every gain and torque 0 |
 
 ## The safety config
 

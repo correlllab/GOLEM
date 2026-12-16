@@ -3,10 +3,73 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## System identification, 2026-12-16
+
+The checklist was `reports/2026-12-16_sysid_plan.md` (GOLEM PR #111); item numbers below are its
+items. Every bag was recorded on the operator desktop in the `golem_ros` container (`ros2 bag
+record` over DDS; `/lowstate` at 499-500 Hz in every bag), every launch on the onboard PC run with
+`record_bag:=false`. Unless the table says otherwise the topics are `/lowstate`, `/lowcmd`,
+`/safety/lowcmd_in`, `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in` and `/rosout`.
+The right ankle's zero offsets were the 2026-11-24 ones (motor 10 -3.4, motor 11 4.7), not
+re-read in the Unitree app on the day.
+
+The `wrist_step` and `joint_excite` runs used the onboard PC's arm hold (`hold_arms`, default true:
+the 8 shoulder and elbow joints held at 0, the arms forward, at kp 60 and kd 2, around each test),
+committed there as 3a6dcb2 on `golem_sys_id/hold-arms` and not yet in this repo. In those runs every
+body slot other than the test joint and the held arms carries mode 0, whose drivers brake the
+motors (below), so the other joints were braked rather than free.
+
+| Item | Bags | Start (local) | Length | What it is |
+|---|---|---|---|---|
+| 1 | `0216_imu_hung` | 10:59:48 | 48 s | hanging still from the gantry, `h12_zero_motors.launch.py` with `motor_mode` 1 (every gain and torque 0). Inclinometer on the torso: about 1.3 deg x, 0.2 deg y |
+| 2 | `0216_encoders` | 11:03:36 | 428 s | the same launch; every joint moved by hand to its stops. The ankle pitch stops were not reached here: see `0216_encoders_ankles` |
+| 2 | `0216_encoders_ankles` | 14:49:09 | 128 s | the same launch (`motor_mode` 1), both ankles: pitch and roll to every stop, 7-10 pushes each, then laps on the stops |
+| 3 | `0216_wrist_step_{left,right}_wrist_{roll,pitch,yaw}` | 11:38-11:43 | 41-57 s | `h12_wrist_step.launch.py joint:=<joint>`, kp 20, arms held. The three left bags end during the arms' return (no `done` in `/rosout`); every step is in them |
+| 4 | `0216_excite_{left,right}_hip_roll_chirp` | 11:56, 11:58 | 52, 48 s | `h12_joint_excite.launch.py mode:=chirp`, 1-25 Hz, 0.018 rad, kp 200, kd 5, 20 s |
+| 4 | `0216_excite_{left,right}_hip_roll_step` | 11:57, 11:59 | 45, 46 s | `mode:=step`, 0.05 rad, kp 200, kd 5, 3 cycles |
+| 5 | `0216_excite_<joint>_step` (21 bags) | 12:01-12:22 | 37-47 s | `mode:=step`, 2 cycles: legs and torso kp 100 kd 3 at 0.1 rad, arms kp 40 kd 1 at 0.1 rad, ankles kp 30 kd 1 at 0.08 rad; knees centred 0.3 rad bent, shoulder rolls 0.3 rad outward. `{left,right}_hip_roll_step_kp100` are the hip rolls at the leg settings. `left_shoulder_pitch`, `right_hip_yaw`, `right_ankle_roll` and `right_hip_roll_kp100` end during the arms' return; every step is in them |
+| 6 | `0216_excite_<joint>_sweep_{0.05,0.1,0.2}` (42 bags) | 13:29-14:06 | 35-63 s | `mode:=sweep`, +-0.15 rad at 0.05, 0.1 and 0.2 rad/s, 2 cycles: knees, hip pitch, hip yaw and hip roll at kp 150 kd 2 (knees centred 0.3 rad bent), shoulder pitch, shoulder roll and elbows at kp 60 kd 2 (shoulder rolls 0.3 rad outward) |
+| 7 | `0216_imucal_{A1,B1,A2,B2}` | 14:16-14:21 | 22-52 s | `lmg_real.launch.py start_position_verified:=true`, never confirmed: the pre-pose on its feet, hoist taut, on the 2026-11-24 taped spot, A facing forward and B turned 180 deg |
+| 8 | `0216_paper15dof_engage{2,3}` | 14:39:12, 14:41:38 | 34, 61 s | `lmg_real.launch.py start_position_verified:=true` and the confirm, with `Paper15DoF_Expanded1M_s42` (GOLEM PR #98), hoist taut; also `/marl_deploy_node/state`, `/Odometry`, `/cmd_vel`. Both ended on the operator's estop. Item 8's walk was not run |
+
+What they showed (the fits: `analysis/`; the arm fits took the test's kp phase, not the arm hold's):
+
+- **Zero-torque mode.** The H1-2's motor drivers brake the motors in mode 0: a joint moved by hand
+  resists. Items 1 and 2 ran in mode 1, so their stops and coasts are free; the 2026-12-15 runs
+  above were in mode 0.
+- **IMU (item 1).** Hanging still, the quaternion reads roll +0.46, pitch +0.05 deg and the
+  accelerometer roll +0.66, pitch +2.39 deg: the same 2.3 deg pitch gap as on 2026-12-15. Gyro bias
+  at most 0.005 rad/s.
+- **IMU on the feet (item 7).** `ros2 run lmg_deploy calibrate_imu 0216_imucal_A1 0216_imucal_B1
+  0216_imucal_A2 0216_imucal_B2`: roll +1.29, pitch -1.54 deg (pairs +1.40 / -1.55 and +1.17 /
+  -1.52), against `imu_calibration.yaml`'s +1.0 / -1.7 (PR #53); not changed. The feet disagree by
+  0.40-0.50 deg pitch in all four, the right reading less toe-down.
+- **Right ankle zero (item 2).** `ankle_limits 0216_encoders_ankles`, the foot square: the right
+  ankle pitch reads +0.028 rad above the left at both stops (-0.855 / +0.552 against -0.883 /
+  +0.526; 2026-12-15, in mode 0: +0.021). The roll stops read +0.040 / +0.042 right less left
+  (2026-12-15: mirrored within 0.002), not yet explained.
+- **Stops (item 2).** The left hip roll's upper stop is 3.178 (2026-12-15: 3.174); hip yaw, hip
+  pitch and knee stops repeat 2026-12-15's within 0.01 rad.
+- **Joint dynamics (items 3-5).** Against the URDF link inertia at the test pose, the motors add
+  about 0.04 (knee), 0.07 (hip yaw), 0.05 (ankles), 0.01 (wrist roll) and 0.006 (wrist yaw, elbow)
+  kg m^2; `h1_2_joint_dynamics.yaml` assumes 0.01 (0.02 at the ankles). Damping is well above the
+  table on the knees (about 2.9 N m s/rad), hip yaw (1.6), torso (3.8) and the hip pitch and roll
+  (about 14, which the rigid fit cannot separate from their series drive). `tau_est` reads 0.40-0.57
+  of the PD torque on the ankles, 0.77-0.84 on hip yaw and shoulder yaw, about 0.95 elsewhere.
+  Wrist pitch and shoulder yaw fit below their URDF inertia.
+- **Hip roll drive (item 4).** The chirp's gain at 20-25 Hz is the sim's (0.081), with about 14 ms
+  more lag than `h12_drive.py`.
+- **The engage (item 8).** At the confirm the policy moved the leg targets by up to 0.57 rad
+  (`engage2`) and 0.75 rad (`engage3`: the right ankle pitch from -0.32 to +0.45) within 30 ms. In
+  `engage2` the torso then rocked in pitch to -2 / +8 deg; in `engage3` it held a stance about 8 deg
+  pitched from the pre-pose on a lopsided load (right hip roll -76 N m, right knee -60 N m, the left's
+  24 and 22) for 45 s. The item 6 sweeps' friction and damping are not fitted yet.
+
 ## Zero-torque runs, 2026-12-15
 
 `/lowstate` only, at 500 Hz with no drops. Every run: the robot hanging from its gantry, `ros2 launch golem_sys_id h12_zero_motors.launch.py
-record_bag:=false` on the onboard PC (`motor_mode` 0: every body motor off), the bag recorded on the
+record_bag:=false` on the onboard PC (`motor_mode` 0: every body motor off, the drivers braking
+the motors, so each joint moved by hand against the brake), the bag recorded on the
 operator desktop in the `golem_ros` container (`ros2 bag record /lowstate`), the operator moving the
 joints by hand. The right ankle's zero offsets on the motor controller were the ones set on
 2026-11-24 (Unitree app: motor 10 -3.4, motor 11 4.7; `lmg_deploy/config/imu_calibration.yaml`);

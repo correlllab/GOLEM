@@ -554,10 +554,10 @@ TEST(Limits, MeasuredPastEstopLatches)
   {
     SafetyCore core(h12(), cfg, false, kDomain);
     core.on_state(state_of(h12()), 0.0);
-    // Past the clip range but inside the estop range: no latch. Slot 25, the right wrist
-    // pitch, whose estop range is 0.1 rad wider than its clip range.
+    // Past the clip range but inside the estop range, 1 deg (0.017453 rad) wider: no latch.
+    // Slot 25, the right wrist pitch.
     LowState inside = state_of(h12());
-    inside.motor_state[25].q = static_cast<float>(limits.q_clip_high[25] + 0.05);
+    inside.motor_state[25].q = static_cast<float>(limits.q_clip_high[25] + 0.01);
     core.on_state(inside, 0.002);
     EXPECT_FALSE(core.estopped());
 

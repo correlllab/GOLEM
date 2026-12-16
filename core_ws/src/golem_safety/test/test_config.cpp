@@ -451,13 +451,14 @@ TEST(Config, NegativePositionOffsetWidensAndTooLargeThrows)
   EXPECT_DOUBLE_EQ(wide.limits.q_estop_low[0], h12().joints[0].q_low - 1.01);
   EXPECT_DOUBLE_EQ(wide.limits.q_estop_high[0], h12().joints[0].q_high + 1.01);
 
-  // left_ankle_roll_joint spans +-0.261799, so an offset of 0.3 inverts it.
+  // left_ankle_roll_joint spans [-0.3113, 0.296], the narrowest range, so an offset of 0.31
+  // inverts it first.
   const std::string message =
-    parse_error("limits:\n  clip: {position_offset: 0.3}\n", h12());
+    parse_error("limits:\n  clip: {position_offset: 0.31}\n", h12());
   EXPECT_TRUE(contains(message, "'limits.clip.position_offset'")) << message;
   EXPECT_TRUE(contains(message, "left_ankle_roll_joint")) << message;
   EXPECT_TRUE(
-    contains(parse_error("limits:\n  estop: {position_offset: 0.3}\n", h12()),
+    contains(parse_error("limits:\n  estop: {position_offset: 0.31}\n", h12()),
     "'limits.estop.position_offset'"));
 }
 

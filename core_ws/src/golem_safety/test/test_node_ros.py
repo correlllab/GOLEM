@@ -860,7 +860,8 @@ def test_state_limits(stack, robot, config):
         assert published and all(is_zeroed(msg, joints) for _, msg in published)
         assert published[-1][0] < time.time() - 0.1, 'the burst, then silence'
         (reason,) = reasons(run.node)
-        assert reason.startswith('motor 3 (left_knee_joint) q out of estop range: -0.32 (limit')
+        # the measured knee stop (-0.1374) less 0.2
+        assert reason.startswith('motor 3 (left_knee_joint) q out of estop range: -0.3374 (limit')
         return
 
     # Checked from the first /lowstate; the G1 keeps writing the estop command, every motor

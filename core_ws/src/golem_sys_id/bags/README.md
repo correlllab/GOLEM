@@ -15,9 +15,9 @@ re-read in the Unitree app on the day.
 
 The `wrist_step` and `joint_excite` runs used the onboard PC's arm hold (`hold_arms`, default true:
 the 8 shoulder and elbow joints held at 0, the arms forward, at kp 60 and kd 2, around each test),
-committed there as 3a6dcb2 on `golem_sys_id/hold-arms` and not yet in this repo. In those runs every
-body slot other than the test joint and the held arms carries mode 0, whose drivers brake the
-motors (below), so the other joints were braked rather than free.
+committed there as 3a6dcb2 on `golem_sys_id/hold-arms` and not yet in this repo. In those runs
+(items 3-6) every body slot other than the test joint and the held arms carries mode 0, whose
+drivers brake the motors (below): the other joints were braked, not free, during the excitation.
 
 | Item | Bags | Start (local) | Length | What it is |
 |---|---|---|---|---|
@@ -63,7 +63,10 @@ What they showed (the fits: `analysis/`; the arm fits took the test's kp phase, 
   (`engage2`) and 0.75 rad (`engage3`: the right ankle pitch from -0.32 to +0.45) within 30 ms. In
   `engage2` the torso then rocked in pitch to -2 / +8 deg; in `engage3` it held a stance about 8 deg
   pitched from the pre-pose on a lopsided load (right hip roll -76 N m, right knee -60 N m, the left's
-  24 and 22) for 45 s. The item 6 sweeps' friction and damping are not fitted yet.
+  24 and 22) for 45 s. `npz/0216_paper15dof_engage{2,3}.npz` are the two bags converted for
+  replay (`python3 analysis/extract.py <dir> "/rosout,/marl_deploy_node/state" <bag>`: `/lowstate`,
+  `/lowcmd`, `/rosout`, `/marl_deploy_node/state`).
+- The item 6 sweeps' friction and damping are not fitted yet.
 
 ## Zero-torque runs, 2026-12-15
 

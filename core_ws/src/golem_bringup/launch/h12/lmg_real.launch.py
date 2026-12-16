@@ -1,18 +1,18 @@
 """
 Start the loco-manipulation game on the real H1-2's onboard PC.
 
-    ros2 launch golem_bringup lmg_real.launch.py
+    ros2 launch golem_bringup lmg_real.launch.py [use_hand_cameras:=false]
 
 The policy reads the torso IMU as /lowstate reports it, with the real robot's calibration
 removed (lmg_deploy's README, "IMU calibration").
 
 What it starts, all at once and INSTEAD of h12_real_robot.launch.py, never
 beside it: the drivers (h12_real_drivers: the MID-360, the head camera and the grippers,
-each of which its use_* argument can turn off), the state publishers, the command path
-with the hardware estop but without frame_task_server, because marl_deploy_node owns both
-safety inputs, the policy
-(h12_locomanipulationgame) and navigation (use_slam). Keep the lower-body RL controller
-off.
+each of which its use_* argument can turn off), the hand cameras (use_hand_cameras, on
+by default; keep h12_real_desktop's off), the state publishers, the command
+path with the hardware estop but without frame_task_server, because marl_deploy_node owns
+both safety inputs, the policy (h12_locomanipulationgame) and navigation (use_slam). Keep
+the lower-body RL controller off.
 
 SAFETY: nothing commands the robot until both operator gates pass:
   1. start_position_verified:=true starts marl_deploy_node; it ramps all 27 joints to
@@ -68,11 +68,19 @@ def generate_launch_description():
                               description='true: start the head RealSense'),
         DeclareLaunchArgument('use_grippers', default_value='true',
                               description='true: start the left and right gripper nodes'),
+        DeclareLaunchArgument('use_hand_cameras', default_value='true',
+                              description='true: start both hand RealSense cameras and their '
+                                          'static TFs here; leave h12_real_desktop\'s '
+                                          'use_hand_cameras false then'),
 
         # The MID-360, the head camera and the grippers, each unless turned off.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', {
             name: LaunchConfiguration(name)
             for name in ('use_lidar', 'use_head_camera', 'use_grippers')}),
+        # Both hand RealSense cameras and their camera -> link static TFs, for golem_skills'
+        # visual_servo grasp, when their USB cables run to the onboard PC.
+        include('cl_realsense', 'h12_hand_cameras.launch.py',
+                condition=IfCondition(LaunchConfiguration('use_hand_cameras'))),
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', wall_time),
         # safety_node with the hardware estop; the policy owns both of its inputs,

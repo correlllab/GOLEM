@@ -140,6 +140,19 @@ def test_lmg_real_starts_the_head_camera_and_grippers_by_default():
     assert passed == {'use_lidar': 'true', 'use_head_camera': 'true', 'use_grippers': 'true'}
 
 
+@pytest.mark.parametrize('use_hand_cameras', ['false', 'true'])
+def test_lmg_real_starts_the_hand_cameras_only_when_asked(use_hand_cameras):
+    """lmg_real starts the hand cameras only with use_hand_cameras:=true (the default)."""
+    description = _load('lmg_real.launch.py').generate_launch_description()
+    context = _context(description)
+    assert context.launch_configurations['use_hand_cameras'] == 'true'
+    context.launch_configurations['use_hand_cameras'] = use_hand_cameras
+    (include,) = [entity for entity in description.entities
+                  if isinstance(entity, IncludeLaunchDescription)
+                  and Path(_location(entity)).name == 'h12_hand_cameras.launch.py']
+    assert include.condition.evaluate(context) == (use_hand_cameras == 'true')
+
+
 def test_lmg_sim_runs_lmg_reals_operator_gates(monkeypatch):
     """SAFETY: lmg_sim passes the policy lmg_real's gates: verified start off, confirm on."""
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')

@@ -6,12 +6,17 @@ import os
 import subprocess
 
 from ament_index_python.packages import get_package_prefix
-from golem_sys_id.joint_excite import check_request, group_of, GROUPS, JointExcite, target_at
+from golem_sys_id.arm_hold import ARM_JOINTS, check_targets
+from golem_sys_id.joint_excite import check_request, command, group_of, GROUPS, JointExcite
+from golem_sys_id.joint_excite import target_at
 from launch import LaunchContext
 from launch.actions import IncludeLaunchDescription
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 import numpy as np
 import pytest
+import rclpy
+from rclpy.serialization import serialize_message
+from unitree_hg.msg import LowState
 
 HERE = os.path.dirname(__file__)
 CONFIG = os.path.join(HERE, '..', 'config', 'h12', 'joint_excite_full.yaml')
@@ -80,7 +85,7 @@ def test_schedule_is_continuous_and_bounded(mode):
 
 
 def test_safety_config_bounds_torque_per_group():
-    """golem_safety loads the config: kp <= 200, no tau, the bound 0.15 legs and 0.30 arms."""
+    """golem_safety loads the config: kp <= 200, no tau, the bound per group, the hold's room."""
     tool = os.path.join(get_package_prefix('golem_safety'), 'lib', 'golem_safety',
                         'golem_safety_dump_config')
     out = subprocess.run([tool, 'h12', os.path.abspath(CONFIG)], check=True,
@@ -89,7 +94,11 @@ def test_safety_config_bounds_torque_per_group():
     assert (limits['kp_max'], limits['kd_max']) == (200.0, 5.0)
     assert all(tau == 0.0 for tau in limits['tau_clip'])
     assert limits['tau_total'][2] == pytest.approx(0.15 * 200.0)   # left hip roll
-    assert limits['tau_total'][16] == pytest.approx(0.30 * 18.0)   # left elbow
+    assert limits['tau_total'][16] == pytest.approx(0.50 * 18.0)   # left elbow
+    assert limits['tau_total'][15] == pytest.approx(0.50 * 18.0)   # left shoulder yaw
+    assert limits['tau_total'][20] == pytest.approx(0.30 * 40.0)   # right shoulder pitch
+    assert limits['tau_total'][17] == pytest.approx(0.30 * 19.0)   # left wrist roll
+    assert limits['kp_max'] >= 60.0                                 # the arm hold's kp
 
 
 def test_every_group_cap_is_within_the_config():
@@ -140,3 +149,156 @@ def test_launch_requires_a_joint(tmp_path):
     """Without joint:= the launch stops before any node starts."""
     with pytest.raises(RuntimeError, match='joint:= is required'):
         run(load('h12_joint_excite.launch.py'), bag_dir=str(tmp_path))
+
+
+ARM_START = [0.1, 0.2, 0.0, 1.4, 0.1, -0.2, 0.0, 1.4]     # rad, ARM_JOINTS hanging
+
+
+class FakeClock:
+    """A clock the test advances by hand, in s."""
+
+    def __init__(self):
+        """Start at 0."""
+        self.t = 0.0
+
+    def now(self):
+        """Return the time as an rclpy Time."""
+        return rclpy.time.Time(nanoseconds=int(self.t * 1e9))
+
+
+def drive(arguments, hanging, level, until=200.0):
+    """Run JointExcite on a fake clock from hanging, then level; return (node, [(stage, msg)])."""
+    rclpy.init(args=['--ros-args'] + [a for k, v in arguments.items()
+                                      for a in ('-p', f'{k}:={v}')])
+    try:
+        node = JointExcite()
+        clock = FakeClock()
+        node.get_clock = lambda: clock
+        sent = []
+        node._publisher.publish = lambda msg: sent.append((node.stage, msg))
+        node._on_state(hanging)
+        while not node.done and clock.t < until:
+            node._on_state(level)
+            clock.t += 0.01
+            node._tick()
+        node.destroy_node()
+        if sent and node.done:
+            sent[-1] = ('zero', sent[-1][1])       # stop()'s zero command
+        return node, sent
+    finally:
+        rclpy.shutdown()
+
+
+def lowstate(**slots):
+    """Return a LowState with motor_state[slot].q set from slot=q pairs (keys s<slot>)."""
+    msg = LowState()
+    for key, q in slots.items():
+        msg.motor_state[int(key[1:])].q = q
+    return msg
+
+
+def hanging_state(**extra):
+    """Return the hanging /lowstate: the arms at ARM_START, extra slots as given."""
+    slots = {f's{s}': q for s, q in zip((13, 14, 15, 16, 20, 21, 22, 23), ARM_START)}
+    slots.update(extra)
+    return lowstate(**slots)
+
+
+def test_hold_off_sends_exactly_the_schedule():
+    """hold_arms false: every command is the schedule's own, byte for byte; the arms stay off."""
+    arguments = {'joint': 'left_hip_yaw_joint', 'mode': 'step', 'kp': 100.0, 'kd': 3.0,
+                 'cycles': 1, 'hold_s': 0.3}
+    state = hanging_state(s0=0.05)
+    node, sent = drive(arguments, state, state)
+    assert node.done and node.exit_code == 0
+    slots = node.slots
+    p = node.p
+    clock_t = 0.01
+    for stage, msg in sent[:-1]:
+        target, scale, _ = target_at(int(clock_t * 1e9) / 1e9, 'step', p, 0.05)
+        assert serialize_message(msg) == serialize_message(
+            command(slots, 0, target, p['kp'] * scale, p['kd'] * scale))
+        clock_t += 0.01
+    assert serialize_message(sent[-1][1]) == serialize_message(command(slots, 0, 0.0, 0.0, 0.0))
+    assert all(m.motor_cmd[23].mode == 0 for _, m in sent)
+
+
+def test_hold_on_holds_the_arms_around_a_leg_run():
+    """A leg joint: arms to 0, q0 read there, the run with all 8 held, arms back, zero."""
+    arguments = {'joint': 'left_hip_yaw_joint', 'mode': 'step', 'kp': 100.0, 'kd': 3.0,
+                 'cycles': 1, 'hold_s': 0.3, 'hold_arms': 'true'}
+    node, sent = drive(arguments, hanging_state(s0=0.05), lowstate(s0=-0.02))
+    assert node.done and node.exit_code == 0
+    stages = [s for s, _ in sent]
+    assert stages[0] == 'in' and 'excite' in stages and stages[-2:] == ['out', 'zero']
+    moving_in = [m for s, m in sent if s == 'in']
+    assert moving_in[0].motor_cmd[23].q == pytest.approx(1.4)
+    assert moving_in[-1].motor_cmd[23].q == pytest.approx(0.0, abs=1e-3)
+    assert all(m.motor_cmd[0].mode == 0 for m in moving_in)      # the leg waits, off
+    exciting = [m for s, m in sent if s == 'excite']
+    assert exciting[0].motor_cmd[0].q == pytest.approx(-0.02)    # q0 after the lift
+    for slot in (13, 14, 15, 16, 20, 21, 22, 23):
+        assert all((m.motor_cmd[slot].mode, m.motor_cmd[slot].q, m.motor_cmd[slot].kp,
+                    m.motor_cmd[slot].kd) == (1, 0.0, 60.0, 2.0) for m in exciting)
+    moving_out = [m for s, m in sent if s == 'out']
+    assert moving_out[-1].motor_cmd[23].q == pytest.approx(1.4, abs=1e-3)
+    assert moving_out[-1].motor_cmd[23].kp == pytest.approx(0.0, abs=1.0)
+    assert all(m.kp == 0.0 and m.kd == 0.0 for m in sent[-1][1].motor_cmd)
+
+
+def test_hold_on_with_an_arm_joint_under_test():
+    """An arm joint: lifted with the others, run about q0 ~ 0 at its own gains, 7 held."""
+    arguments = {'joint': 'right_shoulder_roll_joint', 'mode': 'step', 'kp': 40.0, 'kd': 1.0,
+                 'center_offset': -0.3, 'cycles': 1, 'hold_s': 0.3, 'hold_arms': 'true'}
+    node, sent = drive(arguments, hanging_state(), lowstate(s21=-0.01))
+    assert node.done and node.exit_code == 0
+    moving_in = [m for s, m in sent if s == 'in']
+    assert moving_in[0].motor_cmd[21].q == pytest.approx(-0.2)   # it lifts with the others
+    assert moving_in[-1].motor_cmd[21].q == pytest.approx(0.0, abs=1e-3)
+    exciting = [m for s, m in sent if s == 'excite']
+    assert exciting[0].motor_cmd[21].kp == pytest.approx(60.0, abs=1.0)   # handed over
+    assert any(m.motor_cmd[21].kp == pytest.approx(40.0) for m in exciting)   # its own
+    assert max(m.motor_cmd[21].kp for m in exciting) <= 60.0
+    assert min(m.motor_cmd[21].q for m in exciting) == pytest.approx(-0.01 - 0.3 - 0.1)
+    for slot in (13, 14, 15, 16, 20, 22, 23):
+        assert all((m.motor_cmd[slot].q, m.motor_cmd[slot].kp) == (0.0, 60.0)
+                   for m in exciting)
+    moving_out = [m for s, m in sent if s == 'out']
+    assert moving_out[0].motor_cmd[21].q == pytest.approx(-0.01, abs=1e-3)  # from its q0
+    assert moving_out[-1].motor_cmd[21].q == pytest.approx(-0.2, abs=1e-3)
+
+
+def test_a_request_refused_after_the_lift_moves_the_arms_back_out():
+    """q0 after the lift fails the limit rule: no excitation, arms back out, exit 1."""
+    arguments = {'joint': 'right_shoulder_roll_joint', 'mode': 'step', 'kp': 40.0,
+                 'center_offset': 0.3, 'hold_arms': 'true'}
+    node, sent = drive(arguments, hanging_state(), lowstate())
+    assert node.done and node.exit_code == 1
+    stages = {s for s, _ in sent}
+    assert 'excite' not in stages and 'out' in stages
+    assert [m for s, m in sent if s == 'out'][-1].motor_cmd[21].q == pytest.approx(
+        -0.2, abs=1e-3)
+
+
+def test_a_bad_hold_is_refused_before_anything_is_published():
+    """arm_kp over its cap publishes nothing and exits 1."""
+    arguments = {'joint': 'left_hip_yaw_joint', 'hold_arms': 'true', 'arm_kp': 61.0}
+    node, sent = drive(arguments, hanging_state(), lowstate())
+    assert node.done and node.exit_code == 1 and sent == []
+
+
+def test_a_hold_target_outside_the_table_is_refused():
+    """0 less than the margin inside an arm joint's table refuses the hold."""
+    table = {name: {'position': [-1.0, 1.0]} for name in ARM_JOINTS}
+    assert check_targets(table, 0.1) == ''
+    table['right_shoulder_roll_joint'] = {'position': [-3.4, 0.05]}
+    assert 'right_shoulder_roll_joint' in check_targets(table, 0.1)
+
+
+@pytest.mark.parametrize('name', ['h12_joint_excite.launch.py', 'h12_joint_excite_sim.launch.py'])
+def test_launch_holds_the_arms_by_default(name):
+    """Both files default to hold_arms true at kp 60, kd 2 and a 4 s move."""
+    defaults = {e.name: e.default_value[0].text for e in load(name).entities
+                if type(e).__name__ == 'DeclareLaunchArgument' and e.default_value}
+    assert (defaults['hold_arms'], defaults['arm_kp'], defaults['arm_kd'],
+            defaults['arm_move_s']) == ('true', '60.0', '2.0', '4.0')

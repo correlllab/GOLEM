@@ -9,19 +9,21 @@ joint's inertia, damping and friction. In order, on the wall clock:
    <bag_dir>/<bag_name>;
 2. at once, estop_node, the hardware estop box;
 3. after safety_delay, golem_safety's safety_node on this package's
-   config/h12/wrist_step_full.yaml: full-body mode, kp <= 30 and kd <= 2, no feed-forward
-   torque, the total-torque bound near zero on every joint but the wrists;
+   config/h12/wrist_step_full.yaml: full-body mode, kp <= 60 and kd <= 2, no feed-forward
+   torque, the total-torque bound near zero on the legs and torso;
 4. after step_delay, wrist_step on the joint argument, which exits when the schedule ends;
+   with hold_arms (default true) it first moves the shoulders and elbows to 0 (upper arms
+   down, forearms forward and level), holds them through the steps and moves them back;
 5. when wrist_step exits (done, refused or interrupted), the launch shuts down: the bag is
    closed with its metadata.yaml, and safety_node and estop_node stop.
 
 The real and sim files differ as zero_motors_launch's do: safety_node's sim and every node's
 use_sim_time, and the estop box's default port.
 
-SAFETY: the robot must hang from its gantry: every motor but the wrist under test is off
-for the whole run. safety_node always reads the hardware estop and latches until restart on
-a triggered, unplugged or silent box. The launch shuts itself down once wrist_step has
-exited; if it does not, Ctrl-C it.
+SAFETY: the robot must hang from its gantry: every motor but the wrist under test and, with
+hold_arms, the shoulders and elbows is off for the whole run. safety_node always reads the
+hardware estop and latches until restart on a triggered, unplugged or silent box. The launch
+shuts itself down once wrist_step has exited; if it does not, Ctrl-C it.
 """
 
 from datetime import datetime
@@ -117,6 +119,10 @@ def _actions(context: LaunchContext, sim: bool) -> list:
             'step': float(text('step')),
             'hold_s': float(text('hold_s')),
             'cycles': int(text('cycles')),
+            'hold_arms': flag('hold_arms'),
+            'arm_kp': float(text('arm_kp')),
+            'arm_kd': float(text('arm_kd')),
+            'arm_move_s': float(text('arm_move_s')),
             'use_sim_time': use_sim_time,
         }],
     )
@@ -159,6 +165,20 @@ def wrist_step_description(sim: bool) -> LaunchDescription:
         DeclareLaunchArgument(
             'cycles', default_value='3',
             description='repeats of [+step, 0, -step, 0]'),
+        DeclareLaunchArgument(
+            'hold_arms', default_value='true',
+            description='true|false: hold both shoulders and elbows at 0 (upper arms down, '
+                        'forearms forward and level) through the steps; false leaves them off'),
+        DeclareLaunchArgument(
+            'arm_kp', default_value='60.0',
+            description='N*m/rad, the arm hold\'s kp, (0, 60]'),
+        DeclareLaunchArgument(
+            'arm_kd', default_value='2.0',
+            description='N*m*s/rad, the arm hold\'s kd, [0, 2]'),
+        DeclareLaunchArgument(
+            'arm_move_s', default_value='4.0',
+            description='s each arm move (in and out) takes; no arm joint moves faster than '
+                        '0.5 rad/s on average'),
         DeclareLaunchArgument(
             'estop_serial_port', default_value=estop_port,
             description="estop_node's serial_port: empty to find the real box on USB "

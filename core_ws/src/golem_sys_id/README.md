@@ -46,10 +46,12 @@ describes each run, the robot's state on the day and what it showed.
 
 `launch/h12_wrist_step.launch.py` (real robot) and `h12_wrist_step_sim.launch.py` (the H1-2
 sim) step one wrist joint around where it hangs and record a bag, to measure the joint's
-inertia, damping and friction. The robot hangs from its gantry; every other motor is off.
+inertia, damping and friction. The robot hangs from its gantry. By default (`hold_arms`) the
+shoulders and elbows are held at 0, upper arms down and forearms forward and level; every
+other motor is off.
 
 ```bash
-# real robot, onboard PC (about 30 s per joint)
+# real robot, onboard PC (about 30 s per joint, 40 s with the arm hold)
 export ROS_DOMAIN_ID=0
 ros2 launch golem_sys_id h12_wrist_step.launch.py joint:=right_wrist_pitch_joint
 # then, on the bag (analysis/README.md):
@@ -59,11 +61,18 @@ python3 analysis/wrists.py step --bag <npz dir>/<bag>.npz --joint right_wrist_pi
 
 The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
 `config/h12/wrist_step_full.yaml` after `safety_delay` (3 s), and `wrist_step` after
-`step_delay` (5 s). `wrist_step` (`golem_sys_id/wrist_step.py`) takes the joint's angle q0 from
-the first `/lowstate`, ramps its gains in over 1 s at q0, holds q0 + step, q0, q0 − step, q0
-for `hold_s` each, `cycles` times, ramps the gains out, sends the zero command and exits. It
-refuses (exit 1, before it publishes) any joint but the six wrists, kp above 30, kd above 2, a
-step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. When it
+`step_delay` (5 s). With `hold_arms`, `wrist_step` (`golem_sys_id/wrist_step.py`) first ramps
+the shoulders' and elbows' gains in at the angles they hang at, moves them to 0 over `arm_move_s`
+on a smooth path and lets them settle for 1 s. It then takes the joint's angle q0 from the
+latest `/lowstate`, ramps its gains in over 1 s at q0, holds q0 + step, q0, q0 − step, q0
+for `hold_s` each, `cycles` times, and ramps the gains out; held arms then move back to where
+they hung and their gains ramp out. It sends the zero command and exits. It refuses (exit 1)
+any joint but the six wrists, kp above 30, kd above 2, a step above 0.2 rad, or a step within
+0.1 rad of `golem_safety`'s joint limits, and with `hold_arms` an `arm_kp` above 60, an
+`arm_kd` above 2 or an arm move faster than 0.5 rad/s on average (`golem_sys_id/arm_hold.py`,
+shared with `joint_excite`). An arm refusal comes before
+it publishes; a step refused after the arms are in moves them back out first. On Ctrl-C the
+held forearms drop to hanging. When it
 exits (done, refused or interrupted), the launch shuts itself down: the bag is closed with its
 `metadata.yaml`, and `safety_node` and `estop_node` stop. If the launch does not exit, Ctrl-C
 it; a bag left without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`.
@@ -74,10 +83,14 @@ it; a bag left without `metadata.yaml` is recovered with `ros2 bag reindex <bag>
 | `kp`, `kd` | 20.0, 0.5 | the joint's gains during the steps (the policies run kp 20) |
 | `step` | 0.1 | rad each side of q0 |
 | `hold_s`, `cycles` | 1.5, 3 | s per target; repeats of the four targets |
+| `hold_arms` | true | hold both shoulders and elbows at 0 through the steps; false leaves them off |
+| `arm_kp`, `arm_kd` | 60.0, 2.0 | the arm hold's gains (about 0.08 rad of sag at a level forearm) |
+| `arm_move_s` | 4.0 | s per arm move, in and out |
 
-`config/h12/wrist_step_full.yaml` is `zero_torque_full` with kp up to 30 and kd up to 2 on every
-joint (the node sends 0 on all but the tested one), no feed-forward torque, and the total-torque
-bound at 0.05 of the effort on every joint but the wrists (0.30 there).
+`config/h12/wrist_step_full.yaml` is `zero_torque_full` with kp up to 60 and kd up to 2 on every
+joint (the node sends 0 on all but the tested one and the held arms), no feed-forward torque,
+and the total-torque bound at 0.05 of the effort on the legs and torso, 0.25 on the shoulder
+pitch and roll, 0.50 on the shoulder yaw and elbow, and 0.30 on the wrists.
 
 ## Joint excitation
 
@@ -85,7 +98,8 @@ bound at 0.05 of the effort on every joint but the wrists (0.30 there).
 H1-2 sim) excite one joint of the hanging robot and record a bag: `mode:=step` (inertia,
 damping, friction), `chirp` (frequency response, actuation delay, the hip roll's series drive)
 or `sweep` (friction and damping with gravity separated). The robot hangs from its gantry with
-its feet clear; every other motor is off. `reports/2026-12-16_sysid_plan.md` gives every
+its feet clear. By default (`hold_arms`) the shoulders and elbows are held at 0, as in the
+wrist step test, all but the joint under test; every other motor is off. `reports/2026-12-16_sysid_plan.md` gives every
 joint's arguments.
 
 ```bash
@@ -97,15 +111,27 @@ python3 analysis/excite.py step --bag <npz> --joint right_elbow_joint
 
 The launch starts what `h12_wrist_step` does, with `config/h12/joint_excite_full.yaml` (kp up to
 200 and kd up to 5 relayed, no feed-forward torque, the total-torque bound at 0.15 of the effort
-on hips, knees and torso and 0.30 on arms, wrists and ankles) and `joint_excite`
+on hips, knees and torso, 0.30 on the shoulder pitch and roll, wrists and ankles, and 0.50 on
+the shoulder yaw and elbows) and `joint_excite`
 (`golem_sys_id/joint_excite.py`). The node ramps the joint's gains in at its angle q0, moves to
 q0 + `center_offset`, runs the mode, moves back, ramps out, sends the zero command and exits,
 and the launch shuts down with it, as `h12_wrist_step`'s does. It
 refuses, before it publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude,
 chirp frequency (or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an
 excursion within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`,
-`kd`, `amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
+`kd`, `amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed`,
+`hold_arms` (default true), `arm_kp` (60.0), `arm_kd` (2.0) and `arm_move_s` (4.0) (each
 launch argument's description gives units and meaning).
+
+With `hold_arms` the run goes as the wrist step test's: the arm gains ramp in at the hanging
+angles over 1 s, the arms move to 0 over `arm_move_s` and settle for 1 s, and only then is q0
+read; through the run every arm joint but the one under test stays at 0, and afterwards the
+arms move back over `arm_move_s` and the gains ramp out over 1 s. That adds 6 s before the
+run and 5 s after it at the defaults. An arm joint under test moves to 0 with the others (its
+q0 is then about 0, so `center_offset` is measured from 0), and its gains blend from the
+hold's to the request's over the ramp-in and back over the ramp-out. The limit rule applies to
+that q0, and a request it refuses moves the arms back out first, then exits 1.
+`hold_arms:=false` sends exactly the commands of a run without the hold.
 
 ## Analysis and reports
 

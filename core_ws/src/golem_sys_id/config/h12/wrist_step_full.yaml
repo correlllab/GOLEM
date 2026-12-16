@@ -1,5 +1,6 @@
 # golem_safety config for the hung-robot wrist step test (golem_sys_id wrist_step): one wrist
-# joint at a time steps around where it hangs, at wrist-sized gains, every other motor off.
+# joint at a time steps around where it hangs, at wrist-sized gains, optionally with the
+# shoulders and elbows held at 0 (hold_arms); every other motor off.
 # Keys, units and allowed values: golem_safety's config/example.yaml. The values not
 # commented here are zero_torque_full's.
 # SAFETY: the robot must hang from its gantry: every leg motor is off for the whole run.
@@ -29,13 +30,16 @@ limits:
     velocity_ratio: 1.00
     # SAFETY: no feed-forward torque on any joint; the step uses the PD only.
     torque_ratio: 0.0
-    # SAFETY: wrist-sized gains at most. The limit applies to every joint; wrist_step sends
-    # kp and kd 0 on every joint but the one under test.
-    kp_max: 30.0
+    # SAFETY: the arm hold's gains at most (wrist_step caps the wrist under test at kp 30).
+    # The limit applies to every joint; wrist_step sends kp and kd 0 on every joint but the
+    # one under test and, with hold_arms, the shoulders and elbows.
+    kp_max: 60.0
     kd_max: 2.0
-    # SAFETY: the total-torque bound keeps every joint but the wrists near zero torque
-    # whatever an input asks (0.05 of the effort), and a wrist at 0.30 (5.7 N*m), above the
-    # step's ~3.5 N*m (kp 20 x 0.1 rad plus the gripper's ~1.2 N*m of gravity).
+    # SAFETY: the total-torque bound keeps the legs and torso near zero torque whatever an
+    # input asks (0.05 of the effort), a wrist at 0.30 (5.7 N*m), above the step's ~3.5 N*m
+    # (kp 20 x 0.1 rad plus the gripper's ~1.2 N*m of gravity), and the shoulders and elbows
+    # at about 9-10 N*m (0.25 of 40, 0.50 of 18), twice the ~4.6 N*m of gravity on the
+    # shoulder pitch and elbow with the forearm held level (the URDF's).
     total_torque_ratio:
       - 0.05 # left_hip_yaw_joint
       - 0.05 # left_hip_pitch_joint
@@ -50,17 +54,17 @@ limits:
       - 0.05 # right_ankle_pitch_joint
       - 0.05 # right_ankle_roll_joint
       - 0.05 # torso_joint
-      - 0.05 # left_shoulder_pitch_joint
-      - 0.05 # left_shoulder_roll_joint
-      - 0.05 # left_shoulder_yaw_joint
-      - 0.05 # left_elbow_joint
+      - 0.25 # left_shoulder_pitch_joint
+      - 0.25 # left_shoulder_roll_joint
+      - 0.50 # left_shoulder_yaw_joint
+      - 0.50 # left_elbow_joint
       - 0.30 # left_wrist_roll_joint
       - 0.30 # left_wrist_pitch_joint
       - 0.30 # left_wrist_yaw_joint
-      - 0.05 # right_shoulder_pitch_joint
-      - 0.05 # right_shoulder_roll_joint
-      - 0.05 # right_shoulder_yaw_joint
-      - 0.05 # right_elbow_joint
+      - 0.25 # right_shoulder_pitch_joint
+      - 0.25 # right_shoulder_roll_joint
+      - 0.50 # right_shoulder_yaw_joint
+      - 0.50 # right_elbow_joint
       - 0.30 # right_wrist_roll_joint
       - 0.30 # right_wrist_pitch_joint
       - 0.30 # right_wrist_yaw_joint

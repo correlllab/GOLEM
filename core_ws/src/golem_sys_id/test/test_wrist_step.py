@@ -6,11 +6,16 @@ import os
 import subprocess
 
 from ament_index_python.packages import get_package_prefix
+from golem_sys_id import wrist_step
+from golem_sys_id.arm_hold import arm_phases, blend, check_arms
 from golem_sys_id.wrist_step import check_request, command, schedule
 from launch import LaunchContext
 from launch.actions import IncludeLaunchDescription, TimerAction
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 import pytest
+import rclpy
+from rclpy.serialization import serialize_message
+from unitree_hg.msg import LowState
 
 HERE = os.path.dirname(__file__)
 CONFIG = os.path.join(HERE, '..', 'config', 'h12', 'wrist_step_full.yaml')
@@ -56,18 +61,117 @@ def test_command_drives_only_the_joint_under_test():
             assert (m.mode, m.q, m.dq, m.tau, m.kp, m.kd) == (0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def test_safety_config_allows_wrist_gains_and_no_feed_forward():
-    """golem_safety loads the config: kp <= 30, kd <= 2, no tau, the bound low off the wrists."""
+def test_command_holds_the_arms_beside_the_joint_under_test():
+    """Each held slot is on at its target and gains, beside the tested slot; the rest off."""
+    msg = command(list(range(27)), 25, 0.12, 20.0, 0.5, {20: (0.3, 60.0, 2.0)})
+    assert (msg.motor_cmd[20].mode, msg.motor_cmd[20].kp, msg.motor_cmd[20].kd) == (1, 60.0, 2.0)
+    assert msg.motor_cmd[20].q == pytest.approx(0.3)
+    assert (msg.motor_cmd[25].mode, msg.motor_cmd[25].kp) == (1, 20.0)
+    assert (msg.motor_cmd[24].mode, msg.motor_cmd[24].kp) == (0, 0.0)
+    assert command(list(range(27)), None, 0.0, 0.0, 0.0).motor_cmd[25].mode == 0
+
+
+@pytest.mark.parametrize('kp, kd, move_s, start, words', [
+    (61.0, 2.0, 4.0, [0.0] * 8, 'arm_kp'),
+    (60.0, 2.5, 4.0, [0.0] * 8, 'arm_kd'),
+    (60.0, 2.0, 4.0, [float('nan')] + [0.0] * 7, 'not finite'),
+    (60.0, 2.0, 2.0, [1.5] + [0.0] * 7, 'faster'),
+])
+def test_unsafe_arm_holds_are_refused(kp, kd, move_s, start, words):
+    """Arm gains too large, a non-finite hanging angle or a move too fast is refused."""
+    assert check_arms(60.0, 2.0, 4.0, [1.5] + [0.0] * 7) == ''
+    assert words in check_arms(kp, kd, move_s, start)
+
+
+def test_arm_phases_move_in_to_zero_and_back_out():
+    """In: ramp at the start, move to 0, settle; out: move back, ramp out at the start."""
+    start = [0.4, -1.0]
+    assert arm_phases(start, 1.0, 4.0, 0.5, out=False) == [
+        (1.0, 0.0, 1.0, start, start), (4.0, 1.0, 1.0, start, [0.0, 0.0]),
+        (0.5, 1.0, 1.0, [0.0, 0.0], [0.0, 0.0])]
+    assert arm_phases(start, 1.0, 4.0, 0.5, out=True) == [
+        (4.0, 1.0, 1.0, [0.0, 0.0], start), (1.0, 1.0, 0.0, start, start)]
+    assert blend([0.0], [1.0], 0.5) == pytest.approx([0.5])
+    assert blend([0.0], [1.0], 0.0) == [0.0] and blend([0.0], [1.0], 1.0) == [1.0]
+
+
+class FakeClock:
+    """A clock the test advances by hand, in s."""
+
+    def __init__(self):
+        """Start at 0."""
+        self.t = 0.0
+
+    def now(self):
+        """Return the time as an rclpy Time."""
+        return rclpy.time.Time(nanoseconds=int(self.t * 1e9))
+
+
+def test_node_holds_the_arms_through_the_step_and_returns_them():
+    """hold_arms: arms to 0, q0 taken there, the step with the arms held, arms back, zero."""
+    rclpy.init(args=['--ros-args', '-p', 'joint:=right_wrist_pitch_joint',
+                     '-p', 'hold_arms:=true', '-p', 'cycles:=1'])
+    try:
+        node = wrist_step.WristStep()
+        clock = FakeClock()
+        node.get_clock = lambda: clock
+        sent = []
+        node._publisher.publish = sent.append
+        arms = node.arm_slots
+        hanging = LowState()
+        for slot, q in zip(arms, [0.1, -0.2, 0.0, 1.4, 0.1, 0.2, 0.0, 1.4]):
+            hanging.motor_state[slot].q = q
+        hanging.motor_state[25].q = 0.05            # the wrist, forearm down
+        node._on_state(hanging)
+        assert node.stage == 'in'
+
+        def run_until(stage_done, level=None):
+            """Tick in 10 ms steps until the stage changes; return the commands sent."""
+            stage, first = node.stage, len(sent)
+            while node.stage == stage and not node.done:
+                if level is not None:
+                    node._on_state(level)
+                clock.t += 0.01
+                node._tick()
+            return sent[first:]
+
+        level = LowState()
+        level.motor_state[25].q = -0.12             # the wrist, forearm level
+        moving_in = run_until('in', level)
+        assert moving_in[0].motor_cmd[23].kp == pytest.approx(0.0, abs=1.0)
+        assert moving_in[0].motor_cmd[23].q == pytest.approx(1.4)
+        assert moving_in[-1].motor_cmd[23].q == pytest.approx(0.0, abs=1e-3)
+        assert all(m.motor_cmd[25].mode == 0 for m in moving_in)
+        assert node.stage == 'step'
+        stepping = run_until('step')
+        targets = {round(m.motor_cmd[25].q, 3) for m in stepping}
+        assert targets == {-0.12, -0.02, -0.22}      # q0 from the level forearm
+        assert all((m.motor_cmd[23].q, m.motor_cmd[23].kp) == (0.0, 60.0) for m in stepping)
+        assert node.stage == 'out'
+        moving_out = run_until('out')
+        assert moving_out[-2].motor_cmd[23].q == pytest.approx(1.4, abs=1e-3)
+        assert moving_out[-2].motor_cmd[23].kp == pytest.approx(0.0, abs=1.0)
+        assert node.done and node.exit_code == 0
+        assert all(m.kp == 0.0 and m.kd == 0.0 for m in moving_out[-1].motor_cmd)
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def test_safety_config_allows_the_arm_hold_and_no_feed_forward():
+    """golem_safety loads the config: kp <= 60, kd <= 2, no tau, the bound low on the legs."""
     tool = os.path.join(get_package_prefix('golem_safety'), 'lib', 'golem_safety',
                         'golem_safety_dump_config')
     out = subprocess.run([tool, 'h12', os.path.abspath(CONFIG)], check=True,
                          capture_output=True, text=True).stdout
     limits = json.loads(out)['limits']
-    assert (limits['kp_max'], limits['kd_max']) == (30.0, 2.0)
+    assert (limits['kp_max'], limits['kd_max']) == (60.0, 2.0)
     assert all(tau == 0.0 for tau in limits['tau_clip'])
     total = limits['tau_total']
     assert total[25] == pytest.approx(0.30 * 19.0)    # right wrist pitch
     assert total[3] == pytest.approx(0.05 * 300.0)    # left knee
+    assert total[20] == pytest.approx(0.25 * 40.0)    # right shoulder pitch
+    assert total[23] == pytest.approx(0.50 * 18.0)    # right elbow
 
 
 def load(name):
@@ -114,3 +218,46 @@ def test_launch_requires_a_joint(tmp_path):
     """Without joint:= the launch stops before any node starts."""
     with pytest.raises(RuntimeError, match='joint:= is required'):
         run(load('h12_wrist_step.launch.py'), bag_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize('name', ['h12_wrist_step.launch.py', 'h12_wrist_step_sim.launch.py'])
+def test_launch_holds_the_arms_by_default(name):
+    """Both files default to hold_arms true at kp 60, kd 2 and a 4 s move."""
+    defaults = {e.name: e.default_value[0].text for e in load(name).entities
+                if type(e).__name__ == 'DeclareLaunchArgument' and e.default_value}
+    assert (defaults['hold_arms'], defaults['arm_kp'], defaults['arm_kd'],
+            defaults['arm_move_s']) == ('true', '60.0', '2.0', '4.0')
+
+
+def test_hold_off_sends_exactly_the_schedule():
+    """hold_arms false: every command is the schedule's own, byte for byte; the arms stay off."""
+    rclpy.init(args=['--ros-args', '-p', 'joint:=right_wrist_pitch_joint',
+                     '-p', 'cycles:=1', '-p', 'hold_s:=0.3'])
+    try:
+        node = wrist_step.WristStep()
+        clock = FakeClock()
+        node.get_clock = lambda: clock
+        sent = []
+        node._publisher.publish = sent.append
+        state = LowState()
+        state.motor_state[25].q = 0.05
+        node._on_state(state)
+        times = []
+        while not node.done:
+            clock.t += 0.01
+            times.append(int(clock.t * 1e9) / 1e9)
+            node._tick()
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()
+    expected = []
+    for t in times[:-1]:
+        for duration, scale0, scale1, target in schedule(0.05, 0.1, 1.0, 0.3, 1):
+            if t < duration:
+                scale = scale0 + (scale1 - scale0) * t / duration
+                expected.append(command(node.slots, 25, target, 20.0 * scale, 0.5 * scale))
+                break
+            t -= duration
+    expected.append(command(node.slots, 25, 0.0, 0.0, 0.0))
+    assert [serialize_message(m) for m in sent] == [serialize_message(m) for m in expected]
+    assert all(m.motor_cmd[23].mode == 0 for m in sent)

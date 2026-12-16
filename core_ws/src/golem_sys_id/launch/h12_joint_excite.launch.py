@@ -12,7 +12,8 @@ golem_sys_id.joint_excite_launch's docstring gives. h12_joint_excite_sim.launch.
 in the RoboCasa H1-2 sim.
 
 SAFETY: the robot must hang from its gantry before launching: every motor but the joint under
-test is off from safety_node's start until the launch stops.
+test and the held shoulders and elbows (hold_arms, default true) is off from safety_node's
+start until the launch stops.
 """
 
 from golem_sys_id.joint_excite_launch import joint_excite_description

@@ -1,12 +1,20 @@
 """
 Hold the H1-2's joint table, the source of robots/h12.yaml (tools/generate_robot_data.py).
 
-The body joints in slot order: position in rad, velocity in rad/s, torque in N*m. These are
-the H1-2's own limits, not its URDF's: shoulder roll is +-0.38 rad here and +-0.19 rad in
-h1_2_magpie.urdf.
+The body joints in slot order: position in rad, velocity in rad/s, torque in N*m. The
+positions are the hard stops measured on the robot, read from CL_Assets'
+robots/h1_2/joint_limits.yaml (the single source, which also writes them into the H1-2's
+URDFs and MJCFs); the velocity and torque limits are Unitree's, as in the URDFs.
 """
+from pathlib import Path
+
+import yaml
 
 MOTOR_COUNT = 27
+
+# the repo's CL_Assets submodule: tools/ -> golem_safety -> src -> core_ws -> repo root
+H12_JOINT_LIMITS = (Path(__file__).resolve().parents[4]
+                    / 'CL_Assets' / 'robots' / 'h1_2' / 'joint_limits.yaml')
 
 JOINT_NAMES = [
     'left_hip_yaw_joint',
@@ -38,35 +46,17 @@ JOINT_NAMES = [
     'right_wrist_yaw_joint',
 ]
 
-URDF_POSITION_LIMITS = [
-    {'low': -0.43, 'high': 0.43},         # left_hip_yaw_joint
-    {'low': -3.14, 'high': 2.5},          # left_hip_pitch_joint
-    {'low': -0.43, 'high': 3.14},         # left_hip_roll_joint
-    {'low': -0.12, 'high': 2.19},         # left_knee_joint
-    {'low': -0.897334, 'high': 0.523598}, # left_ankle_pitch_joint
-    {'low': -0.261799, 'high': 0.261799}, # left_ankle_roll_joint
-    {'low': -0.43, 'high': 0.43},         # right_hip_yaw_joint
-    {'low': -3.14, 'high': 2.5},          # right_hip_pitch_joint
-    {'low': -3.14, 'high': 0.43},         # right_hip_roll_joint
-    {'low': -0.12, 'high': 2.19},         # right_knee_joint
-    {'low': -0.897334, 'high': 0.523598}, # right_ankle_pitch_joint
-    {'low': -0.261799, 'high': 0.261799}, # right_ankle_roll_joint
-    {'low': -2.35, 'high': 2.35},         # torso_joint
-    {'low': -3.14, 'high': 1.57},         # left_shoulder_pitch_joint
-    {'low': -0.38, 'high': 3.4},          # left_shoulder_roll_joint
-    {'low': -2.66, 'high': 3.01},         # left_shoulder_yaw_joint
-    {'low': -0.95, 'high': 3.18},         # left_elbow_joint
-    {'low': -3.01, 'high': 2.75},         # left_wrist_roll_joint
-    {'low': -0.4625, 'high': 0.4625},     # left_wrist_pitch_joint
-    {'low': -1.27, 'high': 1.27},         # left_wrist_yaw_joint
-    {'low': -3.14, 'high': 1.57},         # right_shoulder_pitch_joint
-    {'low': -3.4, 'high': 0.38},          # right_shoulder_roll_joint
-    {'low': -3.01, 'high': 2.66},         # right_shoulder_yaw_joint
-    {'low': -0.95, 'high': 3.18},         # right_elbow_joint
-    {'low': -2.75, 'high': 3.01},         # right_wrist_roll_joint
-    {'low': -0.4625, 'high': 0.4625},     # right_wrist_pitch_joint
-    {'low': -1.27, 'high': 1.27},         # right_wrist_yaw_joint
-]
+def _measured_stops():
+    """Return the measured stops of CL_Assets/robots/h1_2/joint_limits.yaml in slot order."""
+    with open(H12_JOINT_LIMITS) as handle:
+        joints = yaml.safe_load(handle)['joints']
+    if list(joints) != JOINT_NAMES:
+        raise ValueError(f'{H12_JOINT_LIMITS}: joints differ from JOINT_NAMES')
+    return [{'low': float(j['lower']['stop']), 'high': float(j['upper']['stop'])}
+            for j in joints.values()]
+
+
+URDF_POSITION_LIMITS = _measured_stops()
 
 URDF_VELOCITY_LIMITS = [
     23.0, # left_hip_yaw_joint

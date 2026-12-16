@@ -35,36 +35,38 @@ grasp_frames:
 imu_frame: torso_link
 
 # Arm postures over enabled_joints (left arm, then right), rad, all inside the joint limits.
+# Elbow 0 is bent 90 degrees, the forearm square to the upper arm; +1.57 is the arm straight.
 # Arms horizontal load the shoulders and elbows most, which the system-identification runs
 # cycle through with the robot on a gantry.
 named_configs:
-  # arms down, the low-load baseline
+  # every joint 0: upper arms down, forearms forward and level, the low-load baseline
   home: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-  # arms out to the sides, horizontal
+  # upper arms out to the sides, horizontal, forearms forward
   t_pose: [0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0,
            0.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
-  # forward 45 deg, mid load
+  # upper arms forward 45 deg below horizontal, forearms 45 deg above it, mid load
   arms_front_45: [-0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                   -0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-  # arms overhead, gravity along the arm
+  # upper arms overhead, gravity along them, forearms forward and level
   arms_overhead: [0.0, 2.9, 0.0, 0.0, 0.0, 0.0, 0.0,
                   0.0, -2.9, 0.0, 0.0, 0.0, 0.0, 0.0]
-  # left arm forward, right arm to the side
+  # left upper arm forward, right upper arm to the side, both horizontal, elbows at 90 deg
   arms_asym: [-1.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
               0.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
-  # forward with a shoulder-yaw twist, loading the upper arm axially
+  # upper arms forward with a shoulder-yaw twist, loading the upper arm axially, forearms
+  # raised
   arms_front_yaw: [-1.45, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
                    -1.45, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]
-  # the start-up stages: arms sideways with the elbows bent, then swung back, then the
-  # elbows straightened
+  # the start-up stages: arms a little out from the sides and nearly straight (forearms down),
+  # then swung back, then the elbows bent to 90 deg (forearms forward)
   init_1: [0.0, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0,
            0.0, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0]
   init_2: [0.7, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0,
            0.7, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0]
   init_3: [0.7, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0,
            0.7, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0]
-  # init_3 with the elbows bent, for level, raised grasp frames
+  # init_3 with the elbows bent 0.7 rad further, forearms level, for level, raised grasp frames
   prep: [0.7, 0.35, 0.0, -0.7, 0.0, 0.0, 0.0,
          0.7, -0.35, 0.0, -0.7, 0.0, 0.0, 0.0]
   # right arm as recorded from the real robot's /lowstate (slots 20-26) at the grasp staging

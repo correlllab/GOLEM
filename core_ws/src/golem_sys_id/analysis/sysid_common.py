@@ -10,6 +10,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE_WS = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
 DEFAULT_NPZ_DIR = os.path.join(CORE_WS, 'build', 'sysid_npz')
+# golem_safety's robot profile: the source tree's, else the installed package's.
 PROFILE = os.path.join(CORE_WS, 'src', 'golem_safety', 'robots', 'h12.yaml')
 ZERO_TORQUE_BAGS = ['joint_limits_test', 'joint_limits_test_2', 'ankle_limits_test']
 # Left leg joint order in /lowstate slots 0-5 (right: 6-11).
@@ -35,9 +36,17 @@ def load(npz_dir: str, bag: str):
     return np.load(os.path.join(npz_dir, bag + '.npz'), allow_pickle=True)
 
 
+def profile_path() -> str:
+    """Return golem_safety's robots/h12.yaml: the source tree's, else the installed one."""
+    if os.path.exists(PROFILE):
+        return PROFILE
+    from ament_index_python.packages import get_package_share_directory
+    return os.path.join(get_package_share_directory('golem_safety'), 'robots', 'h12.yaml')
+
+
 def joints() -> list:
     """Return golem_safety's H1-2 joint table: dicts of name, slot, position, velocity, effort."""
-    with open(PROFILE) as stream:
+    with open(profile_path()) as stream:
         return yaml.safe_load(stream)['joints']
 
 

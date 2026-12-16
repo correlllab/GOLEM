@@ -38,6 +38,10 @@ docker/scripts/docker_run.sh ros bash -lc '
 | `python3 wrists.py split` | 6.1: the walks' wrist error as a steady offset and a swing |
 | `python3 wrists.py coast` | 6.2: motors-off coast-downs: deceleration, Coulomb against viscous fits |
 | `python3 wrists.py stiction` | 6.2: how much a motors-off wrist stays still while the arm swings |
+| `python3 wrists.py ident` | 6.4: the wrists' powered fit of inertia, damping and friction (walking bags; inertia a lower bound) |
+| `python3 wrists.py step --bag <npz> --joint <wrist joint>` | 6.5: fit a wrist step-test run (`launch/h12_wrist_step.launch.py`) |
+| `python3 link_inertia.py <urdf> <out.json>` (ros container, pinocchio) | 6.4, 7: each joint's distal-link inertia about its axis |
+| `python3 friction.py <link_inertia.json>` | 6.4, 7: every joint's coast-downs, deceleration = A + B × speed, and the damping bound |
 
 `sysid_common.py` holds the paths, the joint table (golem_safety's `robots/h12.yaml`, with the
 URDF's shoulder roll) and the odometry frame correction.

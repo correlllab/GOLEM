@@ -1,7 +1,8 @@
 """
 Analyse the H1-2's wrists: tracking while walking, and their motors-off friction.
 
-    python3 wrists.py walk|split|coast|stiction [--npz-dir DIR] [--limits h1_2_joint_limits.yaml]
+    python3 wrists.py walk|split|coast|stiction|ident [--npz-dir DIR] [--limits LIMITS]
+    python3 wrists.py step --bag <npz of a wrist_step bag> --joint <wrist joint>
 
 - walk: per walking bag, engaged and walking, each wrist joint's gains, |q - q_cmd|
   percentiles, range, command range, nearest approach to its measured stop and largest |dq|;
@@ -12,7 +13,17 @@ Analyse the H1-2's wrists: tracking while walking, and their motors-off friction
   a stop, fitted with a linear decay of dq (Coulomb friction) and an exponential one
   (viscous damping): deceleration, time constant and which fits better;
 - stiction: in the zero-torque runs, how much of the time the shoulder or elbow swings
-  (|dq| > 0.5 rad/s) each wrist stays still (|dq| < 0.02), and the holds of 0.3 s or more.
+  (|dq| > 0.5 rad/s) each wrist stays still (|dq| < 0.02), and the holds of 0.3 s or more;
+- ident: in the walking bags' engaged time (kp 20 / kd 1), fit tau = I ddq + b dq +
+  c sign(dq) + an offset per window, over moving samples (|dq| > 0.05), for two torque sources:
+  tau_est and the PD law kp (q_cmd - q) + kd (dq_cmd - dq) + tau_ff. I is the joint's whole
+  effective inertia (rotor and distal links). ddq comes from differentiating dq twice, and its
+  noise biases I low (errors in a regressor): read I as a lower bound. The 5-95% intervals
+  come from 200 bootstrap resamples of 1 s blocks;
+- step: a wrist_step run (launch/h12_wrist_step.launch.py, converted by extract.py): while the
+  joint's gains are at full scale, fit the PD-law torque kp (q_cmd - q) - kd dq =
+  I ddq + b dq + c sign(dq) + offset, with the inertia well excited (5-95% from 200 bootstrap
+  resamples of whole steps), and print each step's overshoot and 2% settling time.
 
 walk reads the measured stops from the table make_limits_yaml.py writes (--limits).
 """
@@ -180,17 +191,137 @@ def stiction(npz_dir: str):
                   + ' | '.join(out))
 
 
+def ident_rows(npz_dir: str, slot: int, source: str) -> tuple:
+    """Return (ddq, dq, tau, window id) over the engaged windows for one wrist joint."""
+    hz = common.STATE_HZ
+    rows, window = [], 0
+    for bag, windows in ENGAGED.items():
+        d = common.load(npz_dir, bag)
+        ts, q, q_cmd = tracking_arrays(d)[:3]
+        tc = common.seconds(d, 'lc_t', d['ls_t'][0])
+        idx = np.clip(np.searchsorted(tc, ts) - 1, 0, len(tc) - 1)
+        for start, end in windows:
+            m = (ts >= start) & (ts <= end)
+            dq_raw = d['ls_dq'][m, slot]
+            dq = smooth(dq_raw)
+            ddq = np.gradient(smooth(dq)) * hz
+            if source == 'est':
+                tau = d['ls_tau'][m, slot]
+            else:
+                kp, kd, dq_cmd, tau_ff = (d[k][idx][m, slot] for k in
+                                          ('lc_kp', 'lc_kd', 'lc_dq', 'lc_tau'))
+                tau = kp * (q_cmd[m, slot] - q[m, slot]) + kd * (dq_cmd - dq_raw) + tau_ff
+            rows.append((ddq, dq, smooth(tau), np.full(m.sum(), window)))
+            window += 1
+    return tuple(np.concatenate([r[k] for r in rows]) for k in range(4))
+
+
+def smooth(x: np.ndarray) -> np.ndarray:
+    """Return x through an 18 ms moving mean (9 samples at 500 Hz)."""
+    return np.convolve(x, np.ones(9) / 9, mode='same')
+
+
+def ident_fit(ddq, dq, tau, window) -> np.ndarray:
+    """Return [I, b, c] of tau = I ddq + b dq + c sign(dq) + an offset per window."""
+    offsets = np.eye(int(window.max()) + 1)[window]
+    x = np.c_[ddq, dq, np.sign(dq), offsets]
+    coef, *_ = np.linalg.lstsq(x, tau, rcond=None)
+    return coef[:3]
+
+
+def ident(npz_dir: str):
+    """Print each wrist joint's powered fit of inertia, damping and friction, both sources."""
+    rng = np.random.default_rng(0)
+    block = int(common.STATE_HZ)   # 1 s blocks for the bootstrap
+    print(f'{"joint":13s} src | {"I kg*m^2 [5-95%]":>24s} | {"b N*m*s/rad":>11s} | '
+          f'{"c N*m":>6s} | moving s')
+    for slot, name in WRISTS.items():
+        for source in ('est', 'pd'):
+            ddq, dq, tau, window = ident_rows(npz_dir, slot, source)
+            moving = np.abs(dq) > 0.05
+            ddq, dq, tau, window = ddq[moving], dq[moving], tau[moving], window[moving]
+            inertia, damping, friction = ident_fit(ddq, dq, tau, window)
+            starts = np.arange(0, len(dq) - block, block)
+            boot = []
+            for _ in range(200):
+                pick = np.concatenate([np.arange(s, s + block)
+                                       for s in rng.choice(starts, len(starts))])
+                boot.append(ident_fit(ddq[pick], dq[pick], tau[pick], window[pick])[0])
+            lo, hi = np.percentile(boot, [5, 95])
+            print(f'{name:13s} {source:3s} | {inertia:7.4f} [{lo:7.4f},{hi:7.4f}] | '
+                  f'{damping:11.3f} | {friction:6.3f} | {moving.sum() / common.STATE_HZ:.0f}')
+
+
+def step(bag_npz: str, joint: str):
+    """Print a wrist_step run's fitted inertia, damping and friction, and each step's response."""
+    slot = [j['name'] for j in common.joints()].index(joint)
+    d = np.load(bag_npz)
+    t0 = d['ls_t'][0]
+    ts, tc = common.seconds(d, 'ls_t', t0), common.seconds(d, 'lc_t', t0)
+    idx = np.clip(np.searchsorted(tc, ts) - 1, 0, len(tc) - 1)
+    q, dq_raw = d['ls_q'][:, slot], d['ls_dq'][:, slot]
+    q_cmd, kp, kd = (d[k][idx, slot] for k in ('lc_q', 'lc_kp', 'lc_kd'))
+    full = kp > 0.99 * kp.max()
+    if not full.any():
+        raise SystemExit(f'no command with gains on {joint} in {bag_npz}')
+    dq = smooth(dq_raw)
+    ddq = np.gradient(smooth(dq)) * common.STATE_HZ
+    tau = smooth(kp * (q_cmd - q) - kd * dq_raw)
+    # each step starts where the target changes while the gains are full
+    changes = np.flatnonzero(full[1:] & (np.abs(np.diff(q_cmd)) > 1e-4)) + 1
+    edges = list(changes) + [np.flatnonzero(full)[-1]]
+    steps = [np.arange(a, b) for a, b in zip(edges[:-1], edges[1:]) if b - a > 50]
+    window = np.concatenate([np.full(len(s), i) for i, s in enumerate(steps)])
+    pick = np.concatenate(steps)
+    moving = np.abs(dq[pick]) > 0.02
+    sel = pick[moving]
+    inertia, damping, friction = ident_fit(ddq[sel], dq[sel], tau[sel], window[moving])
+    rng = np.random.default_rng(0)
+    boot = []
+    for _ in range(200):
+        chosen = rng.integers(0, len(steps), len(steps))
+        rows = np.concatenate([steps[i] for i in chosen])
+        win = np.concatenate([np.full(len(steps[i]), k) for k, i in enumerate(chosen)])
+        m = np.abs(dq[rows]) > 0.02
+        boot.append(ident_fit(ddq[rows][m], dq[rows][m], tau[rows][m], win[m]))
+    boot = np.array(boot)
+    print(f'{joint}: {len(steps)} steps at kp {kp.max():.1f}, kd {kd[full].mean():.2f}')
+    for name, value, column in (('I kg*m^2', inertia, 0), ('b N*m*s/rad', damping, 1),
+                                ('c N*m', friction, 2)):
+        lo, hi = np.percentile(boot[:, column], [5, 95])
+        print(f'  {name:12s} {value:8.4f}  [5-95% {lo:8.4f}, {hi:8.4f}]')
+    print('  per step: target change, overshoot (fraction), 2% settling s')
+    for s in steps:
+        start, target = q[s[0]], q_cmd[s[0]]
+        size = target - start
+        if abs(size) < 1e-3:
+            continue
+        travel = (q[s] - start) / size
+        outside = np.abs(travel - 1.0) > 0.02
+        if outside[-1]:
+            settled = 'not within 2% by the end of the hold'
+        else:
+            last = np.flatnonzero(outside)[-1] + 1 if outside.any() else 0
+            settled = f'settles in {last / common.STATE_HZ:.3f} s'
+        print(f'    {size:+.3f} rad: overshoot {max(travel.max() - 1.0, 0.0):.3f}, {settled}')
+
+
 def main():
     """Run the analysis named on the command line."""
     p = common.parser(__doc__.strip().splitlines()[0])
-    p.add_argument('analysis', choices=['walk', 'split', 'coast', 'stiction'])
+    p.add_argument('analysis', choices=['walk', 'split', 'coast', 'stiction', 'ident', 'step'])
+    p.add_argument('--bag', help='step: the npz extract.py wrote for a wrist_step bag')
+    p.add_argument('--joint', help='step: the wrist joint the run stepped')
     p.add_argument('--limits', default='h1_2_joint_limits.yaml',
                    help="make_limits_yaml.py's table, for walk's distance to the stops")
     args = p.parse_args()
     if args.analysis == 'walk':
         walk(args.npz_dir, args.limits)
+    elif args.analysis == 'step':
+        step(args.bag, args.joint)
     else:
-        {'split': split, 'coast': coast, 'stiction': stiction}[args.analysis](args.npz_dir)
+        analyses = {'split': split, 'coast': coast, 'stiction': stiction, 'ident': ident}
+        analyses[args.analysis](args.npz_dir)
 
 
 if __name__ == '__main__':

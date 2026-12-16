@@ -30,8 +30,11 @@ Analysis: `/lowstate`, `/lowcmd`, `/cmd_vel`, FAST-LIO `/Odometry` and `/rosout`
 
 5. **The real wrists stay tight; the sim's are too loose.** While walking, real wrist pitch
    and yaw hold within 0.01-0.03 rad of a steady gravity offset from their targets at any
-   body motion, and never come within 0.43 rad of a stop. With motors off they show about
-   0.3-0.5 N·m of Coulomb friction, which the sim's wrists lack (section 6).
+   body motion, and never come within 0.43 rad of a stop. With motors off they decelerate
+   at 10-27 rad/s² from Coulomb friction (about 0.05-0.5 N·m depending on the joint and its
+   inertia), with viscous damping ≤ 0.4 N·m·s/rad, which the sims get wrong both ways: Isaac
+   has no friction, and the MuJoCo models put damping 10 and armature 0.1 on every joint
+   (sections 6, 7).
 
 ## 1. Measured joint stops (zero torque, pushed by hand)
 
@@ -231,9 +234,8 @@ Coasts start from about 0.8-0.9 rad/s and exclude any that end within 0.03 rad o
 - **The decay is mostly linear, which points to Coulomb (gear) friction.** Median R² is
   0.96-0.99 for the linear fit against 0.91-0.95 for the exponential. Read as viscous
   damping instead, the time constant would be 13-27 ms.
-- **Friction torque is the effective inertia × the deceleration.** The effective inertia
-  (reflected rotor plus gripper about the axis) can't be measured here. For 0.01-0.02 kg·m²
-  the friction is about 0.15-0.65 N·m, and about 0.3-0.5 N·m at the medians.
+- **Friction torque is the effective inertia × the deceleration.** The coasts alone can't
+  give the inertia; section 6.4 brackets it and gives the torques.
 - **Static friction, weak evidence.** With motors off, wrist pitch stays still
   (|dq| < 0.02) 71-79% of the time the shoulder or elbow swings above 0.5 rad/s, with up to
   14 holds of 0.3 s or more per run. The operator may have been holding the gripper to move
@@ -245,11 +247,131 @@ Coasts start from about 0.8-0.9 rad/s and exclude any that end within 0.03 rad o
 
 The real wrists hold within about 0.01-0.03 rad of a steady gravity offset from their
 targets at any body motion, and stay at least 0.43 rad from their stops. The sim's 0.19 rad
-swings come from a wrist model with no friction. The sim needs about 0.3-0.5 N·m of Coulomb
-friction on wrist roll, pitch and yaw (with kp 20, a 0.015-0.025 rad deadband, matching the
+swings come from a wrist model with no friction. The sim needs the robot's Coulomb friction on
+wrist roll, pitch and yaw: set so the sim decelerates at the measured A (section 6.4), which
+with armature 0.01 is about 0.2-0.5 N·m (with kp 20, a 0.01-0.025 rad deadband, matching the
 real swing). The real gains don't need raising. Two checks for the sim: a released wrist at
 0.8 rad/s should stop in about 0.05 s, and the static pitch sag at kp 20 should match the
 real +0.05-0.06 rad (this checks the gripper's mass and centre of mass).
+
+### 6.4 Inertia, damping and armature
+
+Two fits, with the inertia bracketed because neither measures it cleanly for pitch and yaw.
+
+**Coast-downs, Coulomb plus viscous** (`analysis/friction.py`; 5-95% from 300 bootstrap
+resamples of whole coasts). Deceleration = A + B × speed, so A = Coulomb / I and B =
+viscous / I, both independent of the inertia:
+
+| joint | A, rad/s² [5-95%] | B, 1/s [5-95%] |
+|---|---|---|
+| left wrist roll | 18.8 [14.2, 21.5] | 5.0 [2.3, 12.4] |
+| left wrist pitch | 18.9 [14.9, 24.0] | 6.4 [1.2, 10.7] |
+| left wrist yaw | 23.4 [15.3, 28.2] | 0.5 [−1.1, 12.6] |
+| right wrist roll | 27.0 [23.5, 30.6] | 2.4 [0.8, 4.8] |
+| right wrist pitch | 9.8 [5.4, 13.9] | 13.4 [6.6, 24.8] |
+| right wrist yaw | 9.7 [6.2, 12.1] | 9.5 [5.9, 18.1] |
+
+**Powered fit** (`analysis/wrists.py ident`; the 4 coop150k bags' engaged time, kp 20 / kd 1):
+tau = I·ddq + b·dq + c·sign(dq) + an offset per window, with tau from the motor's estimate and
+from the PD law (they agree). The acceleration comes from differentiating the encoder twice,
+and its noise biases I low, so these are **lower bounds** on the total inertia (rotor plus
+distal links):
+
+| joint | I lower bound, kg·m² (5-95%, two torque sources) | URDF distal links, kg·m² |
+|---|---|---|
+| left wrist roll | 0.0086-0.0127 (0.0058-0.0160) | 0.0024 |
+| left wrist pitch | 0.0048-0.0049 (0.0036-0.0060) | 0.0121 |
+| left wrist yaw | 0.0073-0.0093 (0.0062-0.0105) | 0.0107 |
+| right wrist roll | 0.0104-0.0132 (0.0090-0.0146) | 0.0024 |
+| right wrist pitch | 0.0062-0.0064 (0.0055-0.0073) | 0.0121 |
+| right wrist yaw | 0.0052-0.0067 (0.0042-0.0080) | 0.0107 |
+
+(URDF links from `analysis/link_inertia.py`, pinocchio, arm at q = 0.)
+
+- **Roll inertia is identified:** 0.009-0.013 total, so about 0.006-0.011 of rotor armature
+  beyond the links.
+- **Pitch and yaw inertia are not identified.** The lower bound sits below the URDF's links
+  alone. With an armature like roll's, about 0.01, the totals would be about 0.022 (pitch) and
+  0.021 (yaw), if the URDF's gripper inertia is right. Section 6.5's step test measures them.
+- **Viscous damping:** the powered fit gives |b| ≤ 0.33 N·m·s/rad, with its sign varying. The
+  coasts give B × I = 0.004-0.30 over the inertia bracket, at most 0.36 at B's 95% bound.
+  **Damping is ≤ 0.4 N·m·s/rad, best about 0.05-0.15**: about 100 times below the MuJoCo
+  models' 10.
+- **Armature:** about 0.01 kg·m² (0.005-0.015), from roll. That matches Isaac's 0.01 and
+  Unitree's own G1 model (armature 0.01, damping 0.05, friction 0.1-0.2 on its small arm
+  joints). It is about 10 times below the MuJoCo models' 0.1.
+- **Coulomb friction:** A × I, over the inertia bracket: left roll 0.16-0.23, right roll
+  0.28-0.33, left pitch 0.09-0.42, right pitch 0.06-0.22, left yaw 0.17-0.48, right yaw
+  0.05-0.20 N·m.
+- **For a sim:** whatever its inertia, frictionloss = A × I_sim and damping = B × I_sim make
+  it decelerate as the robot does. With armature 0.01 that is frictionloss about 0.2-0.5 and
+  damping about 0.01-0.3.
+
+### 6.5 The wrist step test (ready, not run on the robot)
+
+To measure pitch and yaw inertia, `launch/h12_wrist_step.launch.py` steps one wrist joint of
+the hanging robot around where it hangs, through `golem_safety` on
+`config/h12/wrist_step_full.yaml` (the package README has the procedure and its refusals).
+`analysis/wrists.py step` fits the response with the same torque model, now with the
+acceleration well excited. It takes about 30 s per joint.
+
+Checked in the RoboCasa H1-2 sim, whose wrist has damping 10, armature 0.1 and frictionloss
+0.2 (right wrist pitch, 12 steps of ±0.1 rad at kp 20, kd 0.5):
+
+| | fit [5-95%] | the sim's model |
+|---|---|---|
+| inertia, kg·m² | 0.131 [0.130, 0.132] | 0.1 armature + the model's links (0.012 in the URDF) |
+| damping, N·m·s/rad | 9.87 [9.87, 9.87] | 10 |
+| Coulomb friction, N·m | 0.193 [0.190, 0.197] | 0.2 |
+
+No step settled within 2% in its 1.5 s hold. That is the sim's damping of 10 against kp 20,
+together with its friction.
+
+## 7. The other joints: damping, armature and friction
+
+The MuJoCo models (`h1_2_magpie.xml`'s default class "h1_2", and the RoboCasa sim's robosuite
+`robot.xml`) put damping 10, armature 0.1 and frictionloss 0.2 on every joint. The motors-off
+coasts (`analysis/friction.py`) give, per joint:
+
+| joint | coasts | A, rad/s² [5-95%] | B, 1/s [5-95%] | URDF links, kg·m² | damping upper bound, N·m·s/rad (B 95% × (links + 0.1)) |
+|---|---|---|---|---|---|
+| left hip yaw | 27 | 9.7 [6.2, 14.6] | −1.2 [−8.8, 8.1] | 0.092 | 1.55 |
+| left hip pitch | 53 | 3.1 [2.5, 4.1] | −0.5 [−3.4, 1.6] | 2.115 | 3.49 |
+| left hip roll | 32 | 2.4 [1.8, 3.6] | −0.2 [−4.0, 1.6] | 2.106 | 3.45 |
+| left knee | 37 | 2.7 [0.6, 3.8] | 1.9 [−1.1, 9.0] | 0.312 | 3.73 |
+| left ankle pitch | 37 | 9.0 [5.6, 13.5] | 10.9 [4.0, 15.8] | (linkage) | n/a |
+| left ankle roll | 75 | 13.5 [8.0, 20.5] | 19.6 [10.4, 32.2] | (linkage) | n/a |
+| right hip yaw | 39 | 2.9 [1.7, 4.8] | 6.7 [2.2, 9.4] | 0.092 | 1.81 |
+| right hip pitch | 39 | 2.6 [2.0, 3.5] | −1.0 [−2.6, 0.3] | 2.115 | 0.60 |
+| right hip roll | 35 | 2.7 [1.9, 4.2] | −1.0 [−4.1, 0.7] | 2.106 | 1.51 |
+| right knee | 27 | 3.3 [2.5, 4.6] | 1.0 [−1.5, 2.4] | 0.312 | 0.97 |
+| right ankle pitch | 59 | 13.9 [9.1, 18.4] | 6.9 [0.1, 17.3] | (linkage) | n/a |
+| right ankle roll | 79 | 6.5 [2.4, 11.9] | 21.4 [12.7, 30.6] | (linkage) | n/a |
+| torso | 33 | 2.3 [1.5, 3.6] | 0.6 [−2.9, 3.8] | 0.963 (see below) | 4.01 |
+| left shoulder pitch | 30 | 2.3 [1.4, 3.5] | 0.3 [−1.8, 2.3] | 0.447 | 1.24 |
+| left shoulder roll | 4 | too few coasts | | 0.336 | |
+| left shoulder yaw | 78 | 7.5 [5.8, 9.6] | 9.2 [5.5, 11.5] | 0.123 | 2.57 |
+| left elbow | 39 | 2.3 [1.3, 3.6] | 5.7 [2.9, 8.3] | 0.116 | 1.79 |
+| right shoulder pitch | 39 | 1.3 [0.8, 2.1] | 5.5 [3.2, 7.2] | 0.448 | 3.92 |
+| right shoulder roll | 25 | 1.8 [1.1, 2.8] | 1.1 [−1.3, 3.2] | 0.336 | 1.40 |
+| right shoulder yaw | 84 | 7.1 [5.2, 8.9] | 10.1 [8.7, 12.8] | 0.123 | 2.87 |
+| right elbow | 59 | 2.9 [1.6, 4.5] | 5.8 [2.6, 8.7] | 0.116 | 1.87 |
+
+- **Damping 10 is too high on every joint.** With an armature of at most 0.1, the 95% upper
+  bound on viscous damping is 0.6-4.0 N·m·s/rad on the legs, torso, shoulders and elbows. The
+  bound scales with the armature assumed: armature on the big leg motors is not measured here,
+  and if it were well above 0.1 the hip and knee bounds would rise with it.
+- **Friction is identified only where gravity doesn't act during a coast.**
+  - Hip yaw, with the leg hanging, has a vertical axis: Coulomb about 0.3-0.9 N·m (A × links).
+  - On hip pitch and roll, knee, shoulder pitch and roll, and elbow, gravity acts during the
+    coasts. The coasts kept are the decelerating ones, which favour swings against gravity, so A
+    there overstates friction.
+  - The torso's coasts turn the hanging upper body against the legs, so its inertia is neither
+    the URDF's 0.96 nor known.
+- **Ankles:** their motors drive the joint through a linkage whose inertia the URDF doesn't
+  hold, so A and B can't be turned into torques without the linkage's reflected inertia.
+- **Armature:** not identified for any joint but wrist roll (section 6.4). These coasts give
+  ratios to the inertia, not the inertia.
 
 ## Confidence
 
@@ -261,5 +383,9 @@ real +0.05-0.06 rad (this checks the gripper's mass and centre of mass).
 | leg asymmetries (hip yaw, right-ankle load) | high, within these walks |
 | cause ranking (ankle offset, IMU roll, policy) | low-medium: the data is consistent with it, not proof; needs 3.5 |
 | wrists stay tight while walking (6.1) | high |
-| wrist Coulomb friction ~0.3-0.5 N·m (6.2) | medium: the inertia is assumed and a hand may have braked some coasts |
-| PD, armature, inertia, hip-roll drive, delay; friction outside the wrists | not identified |
+| wrist decelerations A, B (6.4) | medium-high: 487 coasts, event-level bootstrap; a hand may have braked some |
+| wrist roll inertia, armature ~0.01 (6.4) | medium |
+| wrist pitch and yaw inertia | not identified: the step test (6.5) measures it |
+| wrist damping ≤ 0.4, every other joint ≤ 0.6-4 with armature ≤ 0.1 (6.4, 7) | medium: bounds, with the armature assumed |
+| friction on the gravity-loaded joints and the ankles (7) | not identified |
+| PD, armature (but wrist roll), hip-roll drive, delay | not identified |

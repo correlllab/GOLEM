@@ -163,6 +163,13 @@ ms late, and the hip, knee and torso velocities are low-passed at 21 Hz as the m
 drivers report them, so a policy that rings at 20 Hz on the robot rings in the sim too.
 `GOLEM_H12_DRIVE_MODEL=0` gives the ideal motors of before (rigid joints, PD on the true
 state).
+Each driven H1-2 motor's kd is MuJoCo's joint damping for the step, integrated implicitly
+(`golem_robocasa/unitree_interface.py`), as a motor servo much faster than the 2 ms step would
+be: an explicit kd is stable only while kd·dt/I < 2, which the wrists under `golem_upper_ik`'s
+kd 12 break at their measured armature. A motor at its torque limit keeps the explicit, clamped
+PD for that step, the hip rolls' rotor PD stays explicit (`h12_drive.py`), and `tau_est` reports
+the PD's whole torque. `GOLEM_H12_IMPLICIT_KD=0` keeps every kd explicit. The G1's motors are
+unchanged.
 `GOLEM_SPAWN_MARGIN=<m>` sets the minimum spawn clearance from non-floor geoms
 (the H1-2's default 0.20, which a task env can set via `spawn_margin`, as
 `battery_env.py` does; the G1's 0.05). Both robots' spawn searches

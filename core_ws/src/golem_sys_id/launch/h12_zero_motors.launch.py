@@ -13,6 +13,9 @@ same in the RoboCasa H1-2 sim.
 
 SAFETY: the robot must hang from its gantry before launching: every motor gives zero
 torque from safety_node's start until the launch stops.
+
+Keep motor_mode at its default, 1: in mode 0 the motor drivers brake the motors, and the
+joints resist being moved by hand.
 """
 
 from golem_sys_id.zero_motors_launch import zero_motors_description

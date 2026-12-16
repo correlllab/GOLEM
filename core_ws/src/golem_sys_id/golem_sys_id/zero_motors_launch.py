@@ -18,7 +18,9 @@ false on the real robot, true in the sim) and the estop box's default port.
 
 SAFETY: the robot must hang from its gantry before launching: safety_node streams
 zero-gain /lowcmd from its start, so every motor, the legs' and torso's included, gives zero
-torque for the whole run (off, or with motor_mode 1, the default, on with every gain 0).
+torque for the whole run (with motor_mode 1, the default, on with every gain 0).
+Keep motor_mode 1: in mode 0 the motor drivers brake the motors, so a joint moved by hand
+resists instead of moving freely and the bag's stops and friction are wrong.
 safety_node always reads the hardware estop (use_estop true) and latches until restart on a
 triggered, unplugged or silent box; the motors are off either way, and the bag keeps recording
 /lowstate after a latch. safety_delay must cover the time estop_node takes to connect
@@ -157,8 +159,9 @@ def zero_motors_description(sim: bool) -> LaunchDescription:
             description='s (wall clock) before set_zero_torque starts, >= 0'),
         DeclareLaunchArgument(
             'motor_mode', default_value='1',
-            description='0|1: the mode set_zero_torque commands on every body motor, 0 off '
-                        '(the stack\'s limp command) or 1 on with every gain and torque 0'),
+            description='0|1: the mode set_zero_torque commands on every body motor; 1 (use '
+                        'it for every run) on with every gain and torque 0, or 0 off, where the '
+                        'drivers brake the motors and the joints resist being moved by hand'),
         DeclareLaunchArgument(
             'record_bag', default_value='false',
             description='true|false: record the bag'),

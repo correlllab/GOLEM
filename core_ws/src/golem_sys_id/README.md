@@ -38,6 +38,11 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
    `use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
 4. after `zero_torque_delay` (5 s), `set_zero_torque`.
 
+**Always run it with `motor_mode` 1, the launch default; do not pass `motor_mode:=0`.** In
+mode 0 the H1-2's motor drivers brake the motors: a joint moved by hand meets the brake's
+resistance instead of moving freely, so the measured stops, coasts and friction are wrong.
+Mode 1 keeps the drivers on with every gain and torque 0, and the joints move freely.
+
 ## `set_zero_torque`
 
 Publishes one `unitree_hg/LowCmd` on `golem_safety`'s full-body input at `rate_hz` of robot
@@ -50,7 +55,7 @@ dq, tau, kp and kd all 0. It refuses a topic outside `/safety/`. On exit it stop
 | `robot` | `h12` | the `golem_safety` robot profile whose body slots are commanded |
 | `topic` | `/safety/lowcmd_in` | the `golem_safety` input |
 | `rate_hz` | `100.0` | Hz of robot time |
-| `motor_mode` | `0` (the launch files pass `1`) | 0 off (the stack's limp command, as `golem_safety`'s zero command) or 1 on with every gain and torque 0 |
+| `motor_mode` | `0` (the launch files pass `1`) | 0 off (the stack's limp command, as `golem_safety`'s zero command; the drivers brake the motors, so not for moving joints by hand) or 1 on with every gain and torque 0 (every zero-torque run) |
 
 ## The safety config
 

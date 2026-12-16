@@ -7,6 +7,9 @@ import pytest
 import yaml
 
 FIXTURES = Path(__file__).parent / 'fixtures'
+# the H1-2's measured stops: test/ -> golem_safety -> src -> core_ws -> repo root
+H12_JOINT_LIMITS = (Path(__file__).resolve().parents[4]
+                    / 'CL_Assets' / 'robots' / 'h1_2' / 'joint_limits.yaml')
 
 SCHEMA = {
     'h12': {
@@ -47,9 +50,14 @@ def test_robot_file_has_the_schema_and_robot_facts(robot):
         assert joint['velocity'] > 0 and joint['effort'] > 0, joint['name']
 
 
-def check_against_table(robot, fixture, joint_count):
-    """Assert that the profile of `robot` holds the fixture table's joints, in slot order."""
+def check_against_table(robot, fixture, joint_count, positions=None):
+    """Assert that the profile of `robot` holds the fixture table's joints, in slot order.
+
+    positions: [low, high] per slot, in place of the fixture's position_limits.
+    """
     table = json.loads((FIXTURES / fixture).read_text())
+    if positions is None:
+        positions = [[p['low'], p['high']] for p in table['position_limits']]
     data = load_robot(robot)
 
     names = table['joint_names']
@@ -58,17 +66,22 @@ def check_against_table(robot, fixture, joint_count):
         name = names[index]
         assert entry['name'] == name
         assert entry['slot'] == index, name
-        assert entry['position'] == [
-            table['position_limits'][index]['low'],
-            table['position_limits'][index]['high'],
-        ], name
+        assert entry['position'] == positions[index], name
         assert entry['velocity'] == table['velocity_limits'][index], name
         assert entry['effort'] == table['torque_limits'][index], name
 
 
+def h12_measured_stops():
+    """Return CL_Assets' measured H1-2 stops as {joint name: [lower, upper]} (rad)."""
+    joints = yaml.safe_load(H12_JOINT_LIMITS.read_text())['joints']
+    return {name: [j['lower']['stop'], j['upper']['stop']] for name, j in joints.items()}
+
+
 def test_h12_data_matches_todays_table():
-    """The H1-2 profile holds the recorded H1-2 joint table."""
-    check_against_table('h12', 'h12_joint_limits.json', 27)
+    """The H1-2 profile holds the measured stops and the recorded velocities and torques."""
+    names = json.loads((FIXTURES / 'h12_joint_limits.json').read_text())['joint_names']
+    stops = h12_measured_stops()
+    check_against_table('h12', 'h12_joint_limits.json', 27, [stops[name] for name in names])
 
 
 def test_g1_data_matches_todays_table():
@@ -90,9 +103,3 @@ def test_g1_slot_groups_partition_the_body():
     assert all(name.startswith(('left_shoulder', 'right_shoulder')) for name in
                left_arm[:3] + right_arm[:3])
 
-
-def test_h12_shoulder_roll_keeps_the_table_limits_not_the_urdfs():
-    """The H1-2's shoulder roll limits are its joint table's, not its URDF's."""
-    by_name = {joint['name']: joint for joint in load_robot('h12')['joints']}
-    assert by_name['left_shoulder_roll_joint']['position'] == [-0.38, 3.4]
-    assert by_name['right_shoulder_roll_joint']['position'] == [-3.4, 0.38]

@@ -23,7 +23,36 @@ estop_response:
 
 limits:
   clip:
-    position_offset: 0.05
+    # rad: 0.05 inside the measured stops, the ankles their target_clip_offset (2 deg
+    # + 0.02 rad, 0.054907) from CL_Assets robots/h1_2/joint_limits.yaml, so every clip lies inside its estop.
+    position_offset:
+      - 0.05     # left_hip_yaw_joint
+      - 0.05     # left_hip_pitch_joint
+      - 0.05     # left_hip_roll_joint
+      - 0.05     # left_knee_joint
+      - 0.054907 # left_ankle_pitch_joint
+      - 0.054907 # left_ankle_roll_joint
+      - 0.05     # right_hip_yaw_joint
+      - 0.05     # right_hip_pitch_joint
+      - 0.05     # right_hip_roll_joint
+      - 0.05     # right_knee_joint
+      - 0.054907 # right_ankle_pitch_joint
+      - 0.054907 # right_ankle_roll_joint
+      - 0.05     # torso_joint
+      - 0.05     # left_shoulder_pitch_joint
+      - 0.05     # left_shoulder_roll_joint
+      - 0.05     # left_shoulder_yaw_joint
+      - 0.05     # left_elbow_joint
+      - 0.05     # left_wrist_roll_joint
+      - 0.05     # left_wrist_pitch_joint
+      - 0.05     # left_wrist_yaw_joint
+      - 0.05     # right_shoulder_pitch_joint
+      - 0.05     # right_shoulder_roll_joint
+      - 0.05     # right_shoulder_yaw_joint
+      - 0.05     # right_elbow_joint
+      - 0.05     # right_wrist_roll_joint
+      - 0.05     # right_wrist_pitch_joint
+      - 0.05     # right_wrist_yaw_joint
     velocity_ratio: 0.08
     torque_ratio: 0.25
     kp_max: 500.0
@@ -59,7 +88,37 @@ limits:
       - 0.38 # right_wrist_pitch_joint
       - 0.38 # right_wrist_yaw_joint
   estop:
-    position_offset: 0.002
+    # SAFETY: rad, each joint's estop_offset in CL_Assets robots/h1_2/joint_limits.yaml: the estop
+    # latches 1 deg (0.017453) inside the measured stops, the ankles 1 deg + 0.02 rad
+    # (0.037453, for the ankle linkage's roll-dependent pitch stop).
+    position_offset:
+      - 0.017453 # left_hip_yaw_joint
+      - 0.017453 # left_hip_pitch_joint
+      - 0.017453 # left_hip_roll_joint
+      - 0.017453 # left_knee_joint
+      - 0.037453 # left_ankle_pitch_joint
+      - 0.037453 # left_ankle_roll_joint
+      - 0.017453 # right_hip_yaw_joint
+      - 0.017453 # right_hip_pitch_joint
+      - 0.017453 # right_hip_roll_joint
+      - 0.017453 # right_knee_joint
+      - 0.037453 # right_ankle_pitch_joint
+      - 0.037453 # right_ankle_roll_joint
+      - 0.017453 # torso_joint
+      - 0.017453 # left_shoulder_pitch_joint
+      - 0.017453 # left_shoulder_roll_joint
+      - 0.017453 # left_shoulder_yaw_joint
+      - 0.017453 # left_elbow_joint
+      - 0.017453 # left_wrist_roll_joint
+      - 0.017453 # left_wrist_pitch_joint
+      - 0.017453 # left_wrist_yaw_joint
+      - 0.017453 # right_shoulder_pitch_joint
+      - 0.017453 # right_shoulder_roll_joint
+      - 0.017453 # right_shoulder_yaw_joint
+      - 0.017453 # right_elbow_joint
+      - 0.017453 # right_wrist_roll_joint
+      - 0.017453 # right_wrist_pitch_joint
+      - 0.017453 # right_wrist_yaw_joint
     velocity_ratio:
       - 0.15 # left_hip_yaw_joint
       - 0.15 # left_hip_pitch_joint

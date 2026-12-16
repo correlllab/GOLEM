@@ -5,7 +5,9 @@ target-clip offsets. Every package that bounds an H1-2 joint position must agree
 models (URDFs, MJCFs), golem_safety's joint table and presets, golem_upper_ik's clips,
 lmg_deploy's target bounds and golem_lowerbody_rl's leg target clips. golem_ompl and
 golem_skills' reach model take their limits from the URDF and golem_upper_ik, and the RoboCasa
-sim from robosuite_assets' MJCF. Needs PyYAML only (no ROS):
+sim from robosuite_assets' MJCF. The MJCFs' joint dynamics (armature, damping, friction) are
+checked against CL_Assets/robots/h1_2/joint_dynamics.yaml by its apply tool, which needs mujoco;
+that one test is skipped, saying so, without it. Otherwise PyYAML only (no ROS):
 
   python -m unittest discover -s tests/model -v
 """
@@ -67,6 +69,26 @@ class ModelTests(unittest.TestCase):
                  + [(f, 'mjcf') for f in tool.MJCFS + tool.GENERATED_MJCFS])
         for rel, kind in files:
             _, changes = tool._apply((ROOT / 'CL_Assets' / rel).read_text(), stops, kind)
+            self.assertEqual(changes, [], rel)
+
+
+class DynamicsTests(unittest.TestCase):
+    """Every H1-2 MJCF carries the measured joint dynamics, by mujoco_joint_dynamics.yaml's rule."""
+
+    def test_mjcfs_carry_the_measured_dynamics(self):
+        """apply_joint_dynamics.py would change no armature, damping or frictionloss in any MJCF."""
+        try:
+            import mujoco  # noqa: F401
+        except ImportError:
+            self.skipTest('mujoco is not installed: the rule needs the model\'s inertia')
+        spec = importlib.util.spec_from_file_location(
+            'apply_joint_dynamics', TABLE.parent / 'apply_joint_dynamics.py')
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        dynamics = tool.derived_dynamics()
+        self.assertEqual(set(dynamics), set(load_table()))
+        for rel in tool.MJCFS + tool.GENERATED_MJCFS:
+            _, changes = tool._apply((ROOT / 'CL_Assets' / rel).read_text(), dynamics)
             self.assertEqual(changes, [], rel)
 
 

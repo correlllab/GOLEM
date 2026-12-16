@@ -17,7 +17,7 @@ its `cpu` job as a required branch-protection check to gate merges.
 | `tests/g1/` | the G1 acceptance tests: sim + whole G1 bringup | `tests/g1/README.md` |
 | `tests/sim/` | one closed-loop test of either robot: sim + whole bringup with navigation (standing, walking to a goal, arm moves, SLAM); and the H1-2's frontier exploration on `lmg_deploy`'s policy | `tests/sim/README.md` |
 | `tests/docker/` | the wrappers, compose files, launchers and pins (CPU) | this page |
-| `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_upper_ik`, `lmg_deploy`, `golem_lowerbody_rl`) against `CL_Assets/robots/h1_2/joint_limits.yaml` (CPU, PyYAML only) | this page |
+| `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_upper_ik`, `lmg_deploy`, `golem_lowerbody_rl`) against `CL_Assets/robots/h1_2/joint_limits.yaml`, and the MJCFs' joint dynamics against `joint_dynamics.yaml` (CPU, PyYAML; mujoco for the dynamics) | this page |
 
 No test runs on DDS domain 0. The H1-2 tests use the domains shown on this
 page and in `tests/stack/README.md`; the G1 tests, the closed-loop test of

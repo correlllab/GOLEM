@@ -86,14 +86,14 @@ H12 = RobotProfile(
     pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'},
     prep_posture=H12_PREP,
     # 'staging_left' and 'staging_right': the grasping arm above the workspace
-    # for a steep top-down approach, the other arm at 'prep'. The IK reaches
-    # them with the wrist yaw at its limit, where golem_upper_ik's goal ends
-    # pinned at the limit about 1-3 mm short.
+    # for a steep top-down approach, the other arm at 'prep'. Their wrist yaw
+    # sits 6.8 mrad inside golem_upper_ik's clip, and each side's own measured
+    # stop places it, so the two are not mirror images.
     staging_postures={
-        'left': {'left': (0.3030, 0.2030, 0.0557, -0.0017, 0.6429, -0.0032, 0.7660),
+        'left': {'left': (0.3028, 0.1856, 0.0564, -0.0258, 0.6424, -0.0319, 0.7653),
                  'right': H12_PREP['right']},
         'right': {'left': H12_PREP['left'],
-                  'right': (0.3030, -0.2030, 0.0557, 0.0017, 0.6429, 0.0032, 0.7660)},
+                  'right': (0.3028, -0.1822, 0.0567, 0.0306, 0.6422, 0.0375, 0.7650)},
     },
     graspgen_gripper='magpie',
     hand='magpie',

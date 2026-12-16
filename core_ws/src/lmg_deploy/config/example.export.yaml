@@ -9,10 +9,11 @@ rest_pose:
 - [0.234, 0.2095, 0.09498, 1.0, 0.0, 0.0, 0.0]
 - [0.234, -0.2095, 0.09498, 1.0, 0.0, 0.0, 0.0]
 
-# joint name -> [low, high] rad, the position e-stop range of GOLEM's safety layer the run trained inside; it narrows
-# the joint target bounds. One entry shown; the export lists every joint.
+# joint name -> [low, high] rad, the target clip the run trained inside: CL_Assets robots/h1_2/joint_limits.yaml's
+# stops less each joint's target_clip_offset (GOLEM's clip, 1 deg inside its estop); it narrows the joint target
+# bounds. One entry shown; the export lists every joint.
 target_limits:
-  left_ankle_roll_joint: [-0.220799, 0.220799]
+  left_ankle_roll_joint: [-0.256393, 0.241093]
 
 imu:
   source: lowstate          # the policy reads /lowstate imu_state (frame imu_link); marl_deploy_node refuses any other

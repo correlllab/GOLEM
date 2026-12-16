@@ -113,9 +113,15 @@ It writes:
   over both wrists, the torso's column weighted by `integral.torso_weight`) and the residual (integrated with
   `residual_integrate`, latched on the goal with `freeze`). The solution (`arm_ik.solve`, mdp.ArmTargetsCommand's)
   is training's coupled damped least squares on the URDF's kinematics for both wrists at once (the torso's column
-  down-weighted, and a pull of the torso toward 0 that the arms take up where they can; `kinematics.solve_upper`,
+  down-weighted by `solve.torso_weight`, and a pull of the torso toward 0, `solve.torso_center_gain`, that the arms
+  take up where they can; each of the three torso settings absent from the export is training's default,
+  `controller.TORSO_DEFAULTS`; `kinematics.solve_upper`,
   matched to training's code within 1e-6 rad): `draw_iters` iterations from the pool's nearest rows when a goal is
-  set, then `step_iters` every step, inside `low` / `high`. Navigation's is the default angles. A goal on one arm
+  set (with `solve.draw_from_last` also from the last solution and from the default angles, each for `draw_iters`,
+  keeping the one with the least wrist error plus 1e-3 x |torso|, `kinematics.upper_cost`, the earlier start of
+  pool, last, default on a tie: training's `ArmKinematics.solve_best`; absent or false, the pool start alone), then
+  `step_iters` every step,
+  inside `low` / `high`. Navigation's is the default angles. A goal on one arm
   keeps the other arm's command, but that arm's joints may move in the solution to hold its wrist there while the
   torso turns. `reset` (engage, band release) starts the target at the measured upper body. The node runs numpy's
   OpenBLAS on one thread: its worker threads, woken by the coupled solves, stalled some steps past the 10 ms period.
@@ -129,7 +135,7 @@ one (`controller._check_format`, `imu_calibration.resolve_calibration`, the node
 calibrated torso IMU (the `/livox/imu` attitude path, `imu.orientation` raw), no `arm_ik` or one without a term of
 this format (its trajectory limits, `arrived_tol`, `arrived_reach_tol`, `integral`, `residual_integrate`, `freeze`,
 `solve` and the solve's settings), arms of 14 joints with the torso held (`arm_ik.solve.use_torso` false or absent,
-or no `arm_ik.integral.torso_weight`), the arm seed table of exports before LocoManip-Marl-Paper-v0 (`arm_seed_table`,
+), the arm seed table of exports before LocoManip-Marl-Paper-v0 (`arm_seed_table`,
 `arm_goal_frame`, `arm_goal_keeps_walking`), no `arm_goal_sampler` (stance height and pool) or `reward_share`,
 `arm_goals: false`, no term lists or terms no shipped actor observes (`base_lin_acc`, `arm_goal`), no `rest_pose`,
 and a settle at the mode switch (`settle_to_arm_s`, `settle_to_nav_s`).

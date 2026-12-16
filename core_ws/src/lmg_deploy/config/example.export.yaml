@@ -61,7 +61,7 @@ arm_ik:
     damping: 0.05           # the DLS damping
     rot_weight: 0.3         # m per rad: the rotation error's weight against the position's
     torso_weight: 0.1       # the torso's column's weight in the coupled step (each arm joint's 1): the arms take up
-                            # what they reach first
+                            # what they reach first; absent: 0.1 (controller.TORSO_DEFAULTS)
   residual_integrate:       # the arms' action, integrated into the residual
     gain: 0.02              # residual units per action unit per step
     leak_s: 5.0             # s, its leak's time constant

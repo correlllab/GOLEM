@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from lmg_deploy import rotations as R
-from lmg_deploy.controller import ARMS_OBS_TERMS, LEGS_OBS_TERMS, MarlController, Mode, RobotState, _relative
+from lmg_deploy.controller import ARMS_OBS_TERMS, LEGS_OBS_TERMS, MarlController, Mode, RobotState, TORSO_DEFAULTS, _relative
 from lmg_deploy.imu_calibration import FEET
 from lmg_deploy.kinematics import ArmKinematics
 from shipped_policy import POLICY_DIR, URDF, ZERO_CALIBRATION, shipped_cfg
@@ -424,11 +424,35 @@ def test_arms_with_the_torso_held_are_refused(use_torso):
         _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"], "use_torso": use_torso}})
 
 
-def test_an_integral_without_the_torso_weight_is_refused():
-    """arm_ik.integral without torso_weight is refused at start, naming the key."""
+def test_torso_settings_absent_from_the_export_are_trainings_defaults():
+    """An export without the solve's torso_weight / torso_center_gain or the integral's torso_weight runs on
+    training's defaults (controller.TORSO_DEFAULTS)."""
     cfg = _cfg()
-    with pytest.raises(ValueError, match="torso_weight"):
-        _controller(arm_ik={**cfg["arm_ik"], "integral": {**cfg["arm_ik"]["integral"], "torso_weight": None}})
+    solve = {k: v for k, v in cfg["arm_ik"]["solve"].items() if k not in ("torso_weight", "torso_center_gain")}
+    integral = {**cfg["arm_ik"]["integral"], "torso_weight": None}
+    ctrl, _ = _controller(arm_ik={**cfg["arm_ik"], "solve": solve, "integral": integral})
+    assert ctrl.solve_torso_weight == TORSO_DEFAULTS["solve_torso_weight"] == 0.1
+    assert ctrl.solve_torso_center_gain == TORSO_DEFAULTS["solve_torso_center_gain"] == 0.3
+    assert ctrl.joint_weight[0] == TORSO_DEFAULTS["integral_torso_weight"] == 0.1
+
+
+def test_the_exports_torso_settings_reach_the_solve_and_the_integral(monkeypatch):
+    """The export's arm_ik.solve.torso_weight / torso_center_gain go to every upper-body solve, and
+    arm_ik.integral.torso_weight weights the integral's torso column."""
+    cfg = _cfg()
+    solve = {**cfg["arm_ik"]["solve"], "torso_weight": 0.05, "torso_center_gain": 1.0}
+    integral = {**cfg["arm_ik"]["integral"], "torso_weight": 0.07}
+    ctrl, cfg = _controller(arm_ik={**cfg["arm_ik"], "solve": solve, "integral": integral})
+    assert ctrl.joint_weight[0] == 0.07
+    seen = []
+    real = ctrl.kin.solve_upper
+    monkeypatch.setattr(ctrl.kin, "solve_upper",
+                        lambda *a, **kw: seen.append((kw["torso_weight"], kw["torso_center_gain"])) or real(*a, **kw))
+    state = _state(cfg)
+    ctrl.reset(state)
+    ctrl.request_arm_goal(ctrl.believed.copy(), arms=[0])
+    ctrl.step(state)
+    assert seen and set(seen) == {(0.05, 1.0)}
 
 
 @pytest.mark.parametrize("terms", [["base_lin_acc", "base_ang_vel"], ["arm_goal", "joint_pos"]])
@@ -502,6 +526,115 @@ def test_a_goal_on_both_arms_is_solved_together():
     for _ in range(30):
         ctrl.step(state)
     assert np.all(_solution_errors(ctrl) < 1e-4) and ctrl.seed_error < 1e-4
+
+
+def test_the_pool_lookup_finds_the_brute_force_nearest_row():
+    """_nearest_pool_row's tree lookup returns the row of least squared position distance plus
+    rot_weight^2 x 8 (1 - |q . q_row|), as a scan of every row does, for goals near pool rows and for random goals,
+    whichever sign the goal's quaternion has."""
+    ctrl, _ = _controller()
+    w2 = float(ctrl.arm_ik["solve"]["rot_weight"]) ** 2
+    rng = np.random.default_rng(7)
+    for arm in range(2):
+        poses, joints = ctrl.pool[arm]
+        for k in range(100):
+            if k % 2:
+                goal = poses[rng.integers(len(poses))].copy()
+                goal[:3] += rng.normal(0.0, 0.03, 3)
+                goal[3:] += rng.normal(0.0, 0.1, 4)
+            else:
+                goal = np.concatenate([rng.uniform(-0.3, 0.6, 3), rng.normal(0.0, 1.0, 4)])
+            goal[3:] /= np.linalg.norm(goal[3:])
+            goal[3:] *= -1.0 if k % 4 >= 2 else 1.0
+            ctrl.goal_v[arm] = goal
+            d = ((poses[:, :3] - goal[:3]) ** 2).sum(axis=1) + w2 * 8.0 * (1.0 - np.abs(poses[:, 3:] @ goal[3:]))
+            assert np.array_equal(ctrl._nearest_pool_row(arm), joints[int(np.argmin(d))])
+
+
+def _warm_goal_case(draw_from_last):
+    """Return a controller (arm_ik.solve.draw_from_last as given) whose last solution is a fixed draw inside the solve's
+    range (torso 0.46 rad) that the goal pool's rows solve badly, after a goal on both arms at that solution's own
+    wrist poses, and that last solution."""
+    cfg = _cfg()
+    ctrl, cfg = _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"],
+                                                               "draw_from_last": draw_from_last}})
+    state = _state(cfg)
+    ctrl.reset(state)
+    lo, hi = ctrl.solve_low[12:], ctrl.solve_high[12:]
+    rng = np.random.default_rng(0)
+    for _ in range(3):
+        last = lo + (hi - lo) * rng.uniform(0.2, 0.8, 15)
+    ctrl.seed_q = last.copy()
+    q = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q[12:] = last
+    ctrl.kin.update(q)
+    goal = np.stack([np.concatenate(ctrl.kin.wrist_pose(arm)) for arm in range(2)])
+    ctrl.request_arm_goal(goal)
+    return ctrl, last
+
+
+def test_draw_from_last_reaches_a_goal_the_pool_start_misses():
+    """With arm_ik.solve.draw_from_last a goal at the last solution's own wrists is reached (kinematics.upper_cost
+    under 1e-3), where the pool start alone stays over 0.1 off."""
+    pool_only, _ = _warm_goal_case(False)
+    both, last = _warm_goal_case(True)
+    rot_weight = float(both.arm_ik["solve"]["rot_weight"])
+    assert pool_only._upper_cost(pool_only.seed_q, rot_weight) > 0.1
+    assert both._upper_cost(both.seed_q, rot_weight) < 1e-3
+    assert abs(both.seed_q[0] - last[0]) < abs(pool_only.seed_q[0] - last[0])
+
+
+@pytest.mark.parametrize("draw_from_last, costs, kept", [
+    (True, [0.3, 0.2, 0.1], 2),    # the default angles' solution is best
+    (True, [0.3, 0.1, 0.1], 1),    # a tie between the last and the default: the earlier start, the last
+    (True, [0.1, 0.1, 0.1], 0),    # a three-way tie: the pool's
+    (False, [0.3, 0.2, 0.1], 0),   # draw_from_last off: the pool start alone
+])
+def test_a_goal_keeps_the_least_cost_of_the_pool_last_and_default_starts(draw_from_last, costs, kept):
+    """With arm_ik.solve.draw_from_last a goal is solved from three starts in order, the pool's rows, the last
+    solution and the default angles, each for draw_iters, and the least-cost solution is kept, the earlier start on a
+    tie; without it, from the pool's rows alone."""
+    cfg = _cfg()
+    ctrl, cfg = _controller(arm_ik={**cfg["arm_ik"], "solve": {**cfg["arm_ik"]["solve"],
+                                                               "draw_from_last": draw_from_last}})
+    ctrl.reset(_state(cfg))
+    last = ctrl.default[12:] + 0.05
+    ctrl.seed_q = last.copy()
+    calls = []
+
+    def solve(start, iters):
+        calls.append((start.copy(), iters))
+        return np.full(15, float(len(calls) - 1))   # solution i from start i
+
+    ctrl._solve = solve
+    ctrl._upper_cost = lambda upper, rot_weight: costs[int(upper[0])]
+    ctrl.request_arm_goal(ctrl.rest_pose.copy())
+    assert len(calls) == (3 if draw_from_last else 1)
+    assert all(iters == int(cfg["arm_ik"]["solve"]["draw_iters"]) for _, iters in calls)
+    if draw_from_last:
+        np.testing.assert_array_equal(calls[1][0][12:], last)
+        np.testing.assert_array_equal(calls[2][0], ctrl.default)
+    np.testing.assert_array_equal(ctrl.seed_q, float(kept))
+
+
+def test_an_export_with_the_samplers_pair_torso_tol_is_accepted():
+    """arm_goal_sampler.pair_torso_tol (training's pairing of rows by torso angle) is accepted and not read: the deploy
+    picks each arm's nearest row on its own."""
+    cfg = _cfg()
+    _controller(arm_goal_sampler={**cfg["arm_goal_sampler"], "pair_torso_tol": 0.2})
+
+
+def test_upper_cost_is_the_wrist_errors_plus_a_torso_term():
+    """kinematics.upper_cost: 0 wrist error at a solution's own wrists, leaving 1e-3 x |torso|; a 1 cm shift of one
+    wrist goal adds 0.01."""
+    ctrl, cfg = _controller()
+    q = np.array(cfg["default_joint_pos"], dtype=np.float64)
+    q[12] = 0.4
+    ctrl.kin.update(q)
+    goal = np.stack([np.concatenate(ctrl.kin.wrist_pose(arm)) for arm in range(2)])
+    assert ctrl.kin.upper_cost(goal, q, 0.5) == pytest.approx(4e-4, abs=1e-9)
+    goal[1, 0] += 0.01
+    assert ctrl.kin.upper_cost(goal, q, 0.5) == pytest.approx(0.0104, abs=1e-9)
 
 
 def test_hold_arms_stops_an_arm_and_the_torso_where_they_are():

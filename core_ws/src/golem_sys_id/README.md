@@ -42,10 +42,46 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
 `bags/` holds recordings of the real H1-2 (`.db3` in Git LFS): this package's zero-torque runs and
 the `lmg_deploy` runs of the 2026-11-24 ankle zero check and torso-IMU calibration. `bags/README.md`
 describes each run, the robot's state on the day and what it showed.
+## Wrist step test
+
+`launch/h12_wrist_step.launch.py` (real robot) and `h12_wrist_step_sim.launch.py` (the H1-2
+sim) step one wrist joint around where it hangs and record a bag, to measure the joint's
+inertia, damping and friction. The robot hangs from its gantry; every other motor is off.
+
+```bash
+# real robot, onboard PC (about 30 s per joint)
+export ROS_DOMAIN_ID=0
+ros2 launch golem_sys_id h12_wrist_step.launch.py joint:=right_wrist_pitch_joint
+# then, on the bag (analysis/README.md):
+python3 analysis/extract.py <npz dir> '' core_ws/bags/<bag>
+python3 analysis/wrists.py step --bag <npz dir>/<bag>.npz --joint right_wrist_pitch_joint
+```
+
+The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
+`config/h12/wrist_step_full.yaml` after `safety_delay` (3 s), and `wrist_step` after
+`step_delay` (5 s). `wrist_step` (`golem_sys_id/wrist_step.py`) takes the joint's angle q0 from
+the first `/lowstate`, ramps its gains in over 1 s at q0, holds q0 + step, q0, q0 − step, q0
+for `hold_s` each, `cycles` times, ramps the gains out, sends the zero command and exits. It
+refuses (exit 1, before it publishes) any joint but the six wrists, kp above 30, kd above 2, a
+step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. Ctrl-C the
+launch once it has exited.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `joint` | required | the wrist joint, e.g. `left_wrist_yaw_joint` |
+| `kp`, `kd` | 20.0, 0.5 | the joint's gains during the steps (the policies run kp 20) |
+| `step` | 0.1 | rad each side of q0 |
+| `hold_s`, `cycles` | 1.5, 3 | s per target; repeats of the four targets |
+
+`config/h12/wrist_step_full.yaml` is `zero_torque_full` with kp up to 30 and kd up to 2 on every
+joint (the node sends 0 on all but the tested one), no feed-forward torque, and the total-torque
+bound at 0.05 of the effort on every joint but the wrists (0.30 there).
+
 ## Analysis and reports
 
 `analysis/` holds the offline scripts that read the bags (`analysis/README.md`: convert them
-in the `ros` container, then analyse with numpy); they are not installed. `reports/` holds
+in the `ros` container, then analyse with numpy), and the wrist step test's fit; they are not
+installed. `reports/` holds
 what they found: `reports/2026-12-15_joint_limits_and_walking.md` (the measured joint stops
 against every model in the stack, and why the robot does not walk straight). The joint-limit
 table derived from it is written by `analysis/make_limits_yaml.py`.

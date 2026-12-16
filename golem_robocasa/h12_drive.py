@@ -159,7 +159,8 @@ def _interface_class():
                 cmd = None if self._lowcmd_timed_out else self._lowcmd
             self.cmds.append(cmd)
             cmd = self.cmds[0]
-            tau = cmd.torques(q, dq) if cmd is not None else np.zeros(len(q))
+            # the hip rolls' PD acts on their rotors, substepped here, so its kd stays explicit
+            tau = self.motor_torques(cmd, q, dq, explicit=self.drive.slots)
             tau[self.drive.slots] = self.drive.step(cmd, d.qpos[r.motor_qpos], d.qvel[r.motor_qvel], self.frc,
                                                     float(self.model.opt.timestep))
             d.ctrl[r.motor_ctrl] = tau
@@ -170,7 +171,7 @@ def _interface_class():
             the sim tests' recorder wraps, publishes it."""
             q, dq = self.reported()
             dq[self.lag_slots] = self.lag(dq[self.lag_slots], float(self.model.opt.timestep))
-            tau = self.data.sensordata[self.resolver.motor_tau].copy()
+            tau = self.reported_tau(self.data.qvel[self.resolver.motor_qvel])
             tau[self.drive.slots] = self.drive.tau_pd
             return q, dq, tau
 

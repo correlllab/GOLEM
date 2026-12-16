@@ -160,7 +160,10 @@ class H12UnitreeInterfaceTests(unittest.TestCase):
         self.assertIn('(5 since the last warning)', lines[0])
 
     def test_first_valid_lowcmd_drives_motors(self):
-        """The first valid frame drives each motor at tau + kp*(q - q_meas) + kd*(dq - dq_meas), unclipped, in mode 1 only."""
+        """The first valid frame drives each motor at tau + kp*(q - q_meas) + kd*(dq - dq_meas), unclipped, in mode 1 only.
+
+        The -kd*dq_meas term is the joint's damping (implicit), the rest is ctrl.
+        """
         self.data.qpos[self.r.motor_qpos] = np.linspace(-0.3, 0.3, N)
         self.data.qvel[self.r.motor_qvel] = 0.2
         lines = self.quiet(self.deliver, lowcmd(q=0.3, dq=0.1, kp=4000.0, kd=2.0, tau=0.5))
@@ -170,8 +173,8 @@ class H12UnitreeInterfaceTests(unittest.TestCase):
         self.iface.write_ctrl()
         q, dq = self.state()
         # No torque limit: kp 4000 over 0.6 rad is 2400 N*m.
-        expected = 0.5 + 4000.0 * (0.3 - q) + 2.0 * (0.1 - dq)
-        np.testing.assert_allclose(self.ctrl(), expected)
+        np.testing.assert_allclose(self.ctrl() - 2.0 * dq, 0.5 + 4000.0 * (0.3 - q) + 2.0 * (0.1 - dq))
+        np.testing.assert_allclose(self.model.dof_damping[self.r.motor_qvel], 2.0)
         self.assertGreater(np.max(np.abs(self.ctrl())), 1000.0)
         # Motor mode 1 is on, every other mode off.
         for mode in (0, 2):
@@ -283,7 +286,9 @@ class H12UnitreeInterfaceTests(unittest.TestCase):
         np.testing.assert_allclose([m.dq for m in msg.motor_state[:N]],
                                    self.data.qvel[self.r.motor_qvel], atol=1e-6)
         tau_est = [m.tau_est for m in msg.motor_state[:N]]
-        np.testing.assert_allclose(tau_est, sd[self.r.motor_tau], atol=1e-4)
+        # the actuator's torque less the kd 1.0 the joint's damping applied
+        dq = self.data.qvel[self.r.motor_qvel]
+        np.testing.assert_allclose(tau_est, sd[self.r.motor_tau] - 1.0 * dq, atol=1e-4)
         self.assertTrue(np.any(np.abs(tau_est) > 1.0))
         adr = {k: v[0] for k, v in self.r.sensor_adr.items()}
         np.testing.assert_allclose(msg.imu_state.quaternion, sd[adr['imu_quat']:][:4], atol=1e-6)
@@ -307,6 +312,119 @@ class H12UnitreeInterfaceTests(unittest.TestCase):
         """rt/lowstate and the command timeout run in the physics loop, not in threads."""
         self.assertFalse(hasattr(ui, 'RecurrentThread'))
         self.assertFalse([t for t in vars(self.iface).values() if hasattr(t, 'Start')])
+
+
+class ImplicitKdTests(unittest.TestCase):
+    """A driven motor's kd is its joint's damping for the step (GOLEM_H12_IMPLICIT_KD, on by default)."""
+
+    def make(self, implicit='', frc=None):
+        """Make a SimInterface on the stand-in model; frc (N m) limits every motor joint's actuatorfrcrange."""
+        fake_dds(self, ui)
+        self.model, self.r = model_and_resolver()
+        if frc is not None:
+            self.model.jnt_actfrclimited[:N] = 1
+            self.model.jnt_actfrcrange[:N] = (-frc, frc)
+        self.model.dof_damping[self.r.motor_qvel] = 0.3   # the joints' own, passive damping
+        self.data = mujoco.MjData(self.model)
+        mujoco.mj_forward(self.model, self.data)
+        with mock.patch.dict(os.environ, {'GOLEM_H12_IMPLICIT_KD': implicit}):
+            self.iface = ui.SimInterface(self.model, self.data, resolver=self.r)
+        self.deliver = FakeSubscriber.by_topic['rt/lowcmd'].handler
+
+    def send(self, **kw):
+        """Deliver one lowcmd frame, its log line swallowed."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.deliver(lowcmd(**kw))
+
+    def damping(self):
+        """Return the motors' joint damping (N m s/rad)."""
+        return self.model.dof_damping[self.r.motor_qvel]
+
+    def ring(self, kd, steps=1000):
+        """Return the largest |dq| (rad/s) over the last half of steps under kd, from a 0.05 rad offset; inf once it diverges."""
+        self.data.qpos[self.r.motor_qpos] = 0.05
+        self.send(q=0.0, dq=0.0, kp=100.0, kd=kd, tau=0.0)
+        peak = 0.0
+        with contextlib.redirect_stdout(io.StringIO()):
+            for k in range(steps):
+                self.iface.write_ctrl()
+                mujoco.mj_step(self.model, self.data)
+                self.iface.after_step()
+                dq = self.data.qvel[self.r.motor_qvel]
+                # MuJoCo resets a diverged simulation to rest, counting a bad-acceleration warning
+                if self.data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number > 0:
+                    return math.inf
+                if k >= steps // 2:
+                    peak = max(peak, float(np.max(np.abs(dq))))
+        return peak
+
+    def test_kd_is_the_joints_damping_and_off_motors_keep_their_own(self):
+        """kd joins the passive damping while a motor is on, and only the passive damping is left when it is off."""
+        self.make()
+        np.testing.assert_allclose(self.damping(), 0.3)
+        self.send(kd=2.0)
+        self.iface.write_ctrl()
+        np.testing.assert_allclose(self.damping(), 2.3)
+        self.send(kd=2.0, mode=0)   # motors off
+        self.iface.write_ctrl()
+        np.testing.assert_allclose(self.damping(), 0.3)
+        self.assertTrue(np.all(self.data.ctrl[self.r.motor_ctrl] == 0.0))
+        self.send(kd=2.0)
+        self.data.time = self.iface.lowcmd_timeout + 0.01   # silent past the timeout
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.iface.write_ctrl()
+        np.testing.assert_allclose(self.damping(), 0.3)
+
+    def test_a_motor_at_its_torque_limit_keeps_the_explicit_pd(self):
+        """A motor whose whole PD torque passes its joint's limit gets it all in ctrl (MuJoCo clamps it), no added damping."""
+        self.make(frc=19.0)
+        self.data.qvel[self.r.motor_qvel] = 0.5
+        self.send(q=0.0, dq=0.0, kp=100.0, kd=12.0, tau=0.0)
+        self.data.qpos[self.r.motor_qpos] = np.where(np.arange(N) % 2, 0.5, 0.01)   # odd slots saturate
+        self.iface.write_ctrl()
+        q, dq = self.data.qpos[self.r.motor_qpos], self.data.qvel[self.r.motor_qvel]
+        full = 100.0 * (0.0 - q) + 12.0 * (0.0 - dq)
+        odd, even = np.arange(N) % 2 == 1, np.arange(N) % 2 == 0
+        np.testing.assert_allclose(self.data.ctrl[self.r.motor_ctrl][odd], full[odd])
+        np.testing.assert_allclose(self.damping()[odd], 0.3)
+        np.testing.assert_allclose(self.data.ctrl[self.r.motor_ctrl][even], full[even] + 12.0 * dq[even])
+        np.testing.assert_allclose(self.damping()[even], 12.3)
+
+    def test_settles_where_an_explicit_kd_rings(self):
+        """kd 30 on the stand-in's 0.017 kg m^2 joints (kd dt / I 3.6) settles implicitly and rings explicitly."""
+        self.make()
+        self.assertLess(self.ring(30.0), 1e-3)
+        self.make(implicit='0')
+        self.assertGreater(self.ring(30.0), 1.0)
+
+    def test_matches_the_explicit_pd_where_both_are_stable(self):
+        """At kd dt / I 0.24 the implicit and explicit kd give the same motion within 5 % of the offset.
+
+        The two integrate the damping differently (backward against forward Euler), which at
+        this ratio differs by a few percent of the motion.
+        """
+        runs = []
+        for implicit in ('', '0'):
+            self.make(implicit)
+            self.data.qpos[self.r.motor_qpos] = 0.05
+            self.send(q=0.0, dq=0.0, kp=100.0, kd=2.0, tau=0.0)
+            trace = []
+            for _ in range(200):
+                self.iface.write_ctrl()
+                mujoco.mj_step(self.model, self.data)
+                trace.append(self.data.qpos[self.r.motor_qpos][0])
+            runs.append(np.array(trace))
+        self.assertLess(np.max(np.abs(runs[0] - runs[1])), 0.05 * 0.05)
+
+    def test_knob_0_keeps_every_kd_explicit(self):
+        """GOLEM_H12_IMPLICIT_KD=0: the whole PD torque in ctrl and the passive damping untouched."""
+        self.make(implicit='0')
+        self.data.qvel[self.r.motor_qvel] = 0.2
+        self.send(q=0.3, dq=0.1, kp=40.0, kd=2.0, tau=0.5)
+        self.iface.write_ctrl()
+        q, dq = self.data.qpos[self.r.motor_qpos], self.data.qvel[self.r.motor_qvel]
+        np.testing.assert_allclose(self.data.ctrl[self.r.motor_ctrl], 0.5 + 40.0 * (0.3 - q) + 2.0 * (0.1 - dq))
+        np.testing.assert_allclose(self.damping(), 0.3)
 
 
 if __name__ == '__main__':

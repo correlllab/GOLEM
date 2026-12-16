@@ -3,7 +3,7 @@
 System identification of the H1-2. Its one run puts every body motor at zero torque through
 `golem_safety` and can record a bag, so the operator can move each joint by hand to its limits
 and the measured joint ranges (and the rest of `/lowstate`) can be compared with the robot's
-model.
+model. `ankle_limits` reports the ankles' stops from such a bag, left against right.
 
 ## Running it
 
@@ -43,6 +43,105 @@ mode 0 the H1-2's motor drivers brake the motors: a joint moved by hand meets th
 resistance instead of moving freely, so the measured stops, coasts and friction are wrong.
 Mode 1 keeps the drivers on with every gain and torque 0, and the joints move freely.
 
+## Bags
+
+`bags/` holds recordings of the real H1-2 (`.db3` in Git LFS): this package's zero-torque runs and
+the `lmg_deploy` runs of the 2026-11-24 ankle zero check and torso-IMU calibration. `bags/README.md`
+describes each run, the robot's state on the day and what it showed.
+## Wrist step test
+
+`launch/h12_wrist_step.launch.py` (real robot) and `h12_wrist_step_sim.launch.py` (the H1-2
+sim) step one wrist joint around where it hangs and record a bag, to measure the joint's
+inertia, damping and friction. The robot hangs from its gantry; every other motor is off.
+
+```bash
+# real robot, onboard PC (about 30 s per joint)
+export ROS_DOMAIN_ID=0
+ros2 launch golem_sys_id h12_wrist_step.launch.py joint:=right_wrist_pitch_joint
+# then, on the bag (analysis/README.md):
+python3 analysis/extract.py <npz dir> '' core_ws/bags/<bag>
+python3 analysis/wrists.py step --bag <npz dir>/<bag>.npz --joint right_wrist_pitch_joint
+```
+
+The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
+`config/h12/wrist_step_full.yaml` after `safety_delay` (3 s), and `wrist_step` after
+`step_delay` (5 s). `wrist_step` (`golem_sys_id/wrist_step.py`) takes the joint's angle q0 from
+the first `/lowstate`, ramps its gains in over 1 s at q0, holds q0 + step, q0, q0 − step, q0
+for `hold_s` each, `cycles` times, ramps the gains out, sends the zero command and exits. It
+refuses (exit 1, before it publishes) any joint but the six wrists, kp above 30, kd above 2, a
+step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. Ctrl-C the
+launch once it has exited.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `joint` | required | the wrist joint, e.g. `left_wrist_yaw_joint` |
+| `kp`, `kd` | 20.0, 0.5 | the joint's gains during the steps (the policies run kp 20) |
+| `step` | 0.1 | rad each side of q0 |
+| `hold_s`, `cycles` | 1.5, 3 | s per target; repeats of the four targets |
+
+`config/h12/wrist_step_full.yaml` is `zero_torque_full` with kp up to 30 and kd up to 2 on every
+joint (the node sends 0 on all but the tested one), no feed-forward torque, and the total-torque
+bound at 0.05 of the effort on every joint but the wrists (0.30 there).
+
+## Joint excitation
+
+`launch/h12_joint_excite.launch.py` (real robot) and `h12_joint_excite_sim.launch.py` (the
+H1-2 sim) excite one joint of the hanging robot and record a bag: `mode:=step` (inertia,
+damping, friction), `chirp` (frequency response, actuation delay, the hip roll's series drive)
+or `sweep` (friction and damping with gravity separated). The robot hangs from its gantry with
+its feet clear; every other motor is off. `reports/2026-12-16_sysid_plan.md` gives every
+joint's arguments.
+
+```bash
+export ROS_DOMAIN_ID=0
+ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=right_elbow_joint mode:=step \
+  kp:=40.0 kd:=1.0 amplitude:=0.1
+python3 analysis/excite.py step --bag <npz> --joint right_elbow_joint
+```
+
+The launch starts what `h12_wrist_step` does, with `config/h12/joint_excite_full.yaml` (kp up to
+200 and kd up to 5 relayed, no feed-forward torque, the total-torque bound at 0.15 of the effort
+on hips, knees and torso and 0.30 on arms, wrists and ankles) and `joint_excite`
+(`golem_sys_id/joint_excite.py`). The node ramps the joint's gains in at its angle q0, moves to
+q0 + `center_offset`, runs the mode, moves back, ramps out, sends the zero command and exits. It
+refuses, before it publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude,
+chirp frequency (or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an
+excursion within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`,
+`kd`, `amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
+launch argument's description gives units and meaning).
+
+## Analysis and reports
+
+`analysis/` holds the offline scripts that read the bags (`analysis/README.md`: convert them
+in the `ros` container, then analyse with numpy), and the wrist step test's fit; they are not
+installed. `reports/` holds
+what they found: `reports/2026-12-15_joint_limits_and_walking.md` (the measured joint stops
+against every model in the stack, and why the robot does not walk straight). The joint-limit
+table derived from it is written by `analysis/make_limits_yaml.py`.
+
+## Ankle limits
+
+`ankle_limits` reads a zero-torque bag's `/lowstate` and reports the ankles' stops, left
+against right, in rad as `/lowstate` reports them in PR mode (pitch and roll):
+
+```bash
+ros2 run golem_sys_id ankle_limits core_ws/bags/<bag>
+```
+
+1. every push to each stop (approaches 0.5 s or more apart, within `--window`, 0.03 rad, of
+   the extreme), with the other axis at that moment: the linkage makes one axis's stop
+   depend on the other;
+2. each ankle's pitch range at roll near 0 and roll range at pitch near 0 (within half of
+   `--bin`, 0.05 rad), and the right less the left;
+3. the pitch range in each roll bin, the left's beside the right's at the same and at the
+   mirrored roll; a bin with fewer than `--min-samples` (50) samples is blank. A range that
+   shrinks in some bins is a stop only where the push table shows pushes there.
+
+For a usable comparison, move both ankles in one session, with roughly the same force: pitch
+to each stop 4 times with the foot square, roll to each stop 4 times with pitch near 0, then
+2-3 slow laps around the edge of the range, on the stops. A stop pushed by hand is good to
+about 0.01-0.02 rad, so a left-right difference smaller than that is not an offset.
+
 ## `set_zero_torque`
 
 Publishes one `unitree_hg/LowCmd` on `golem_safety`'s full-body input at `rate_hz` of robot
@@ -81,6 +180,7 @@ docker/scripts/docker_run.sh ros --restart bash -lc \
 
 `test/test_zero_torque.py` checks the command on every body slot, the refusals, and that
 `golem_safety_dump_config` loads the config with zero gains and torque and the widened estop
-range; `test/test_launch.py` that the real file passes `safety_node` `sim` and
+range; `test/test_ankle_limits.py` the push detection, ranges and report on synthetic traces;
+`test/test_launch.py` that the real file passes `safety_node` `sim` and
 `use_sim_time` false and the sim file true, the sim's estop port and the refusal of an
 existing bag; flake8 and pep257 run on the package.

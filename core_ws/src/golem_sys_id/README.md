@@ -63,8 +63,10 @@ The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_es
 the first `/lowstate`, ramps its gains in over 1 s at q0, holds q0 + step, q0, q0 − step, q0
 for `hold_s` each, `cycles` times, ramps the gains out, sends the zero command and exits. It
 refuses (exit 1, before it publishes) any joint but the six wrists, kp above 30, kd above 2, a
-step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. Ctrl-C the
-launch once it has exited.
+step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. When it
+exits (done, refused or interrupted), the launch shuts itself down: the bag is closed with its
+`metadata.yaml`, and `safety_node` and `estop_node` stop. If the launch does not exit, Ctrl-C
+it; a bag left without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`.
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -97,7 +99,8 @@ The launch starts what `h12_wrist_step` does, with `config/h12/joint_excite_full
 200 and kd up to 5 relayed, no feed-forward torque, the total-torque bound at 0.15 of the effort
 on hips, knees and torso and 0.30 on arms, wrists and ankles) and `joint_excite`
 (`golem_sys_id/joint_excite.py`). The node ramps the joint's gains in at its angle q0, moves to
-q0 + `center_offset`, runs the mode, moves back, ramps out, sends the zero command and exits. It
+q0 + `center_offset`, runs the mode, moves back, ramps out, sends the zero command and exits,
+and the launch shuts down with it, as `h12_wrist_step`'s does. It
 refuses, before it publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude,
 chirp frequency (or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an
 excursion within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`,

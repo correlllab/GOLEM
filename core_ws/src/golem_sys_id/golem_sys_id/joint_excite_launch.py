@@ -12,15 +12,17 @@ order, on the wall clock:
    config/h12/joint_excite_full.yaml: full-body mode, kp <= 200 and kd <= 5, no feed-forward
    torque, the total-torque bound at 0.15 (legs, torso) or 0.30 (arms, ankles) of the effort;
 4. after step_delay, joint_excite on the joint and mode arguments (its caps per joint group
-   are in golem_sys_id/joint_excite.py), which exits when the schedule ends.
+   are in golem_sys_id/joint_excite.py), which exits when the schedule ends;
+5. when joint_excite exits (done, refused or interrupted), the launch shuts down: the bag
+   is closed with its metadata.yaml, and safety_node and estop_node stop.
 
 The real and sim files differ as zero_motors_launch's do: safety_node's sim and every node's
 use_sim_time, and the estop box's default port.
 
 SAFETY: the robot must hang from its gantry, feet clear of the ground: every motor but the
 joint under test is off for the whole run. safety_node always reads the hardware estop and
-latches until restart on a triggered, unplugged or silent box. Stop the launch (Ctrl-C) once
-joint_excite has exited.
+latches until restart on a triggered, unplugged or silent box. The launch shuts itself
+down once joint_excite has exited; if it does not, Ctrl-C it.
 """
 
 from datetime import datetime
@@ -31,8 +33,11 @@ from ament_index_python.packages import get_package_share_directory
 from golem_sys_id.zero_motors_launch import BAG_TOPICS, default_bag_dir, ROBOT, sim_estop_port
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
-from launch.actions import OpaqueFunction, TimerAction
+from launch.actions import EmitEvent, LogInfo, OpaqueFunction, RegisterEventHandler
+from launch.actions import TimerAction
 from launch.conditions import evaluate_condition_expression
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -101,24 +106,34 @@ def _actions(context: LaunchContext, sim: bool) -> list:
                 'start_delay': text('safety_delay'),
             }.items(),
         ),
-        # The excitation on golem_safety's full-body input.
-        TimerAction(period=float(text('step_delay')), actions=[
-            Node(
-                package='golem_sys_id',
-                executable='joint_excite',
-                name='joint_excite',
-                output='screen',
-                emulate_tty=True,
-                parameters=[{
-                    'robot': ROBOT,
-                    'joint': ParameterValue(joint, value_type=str),
-                    'mode': ParameterValue(text('mode'), value_type=str),
-                    **{k: float(text(k)) for k in FLOAT_ARGUMENTS},
-                    'cycles': int(text('cycles')),
-                    'use_sim_time': use_sim_time,
-                }],
-            ),
-        ]),
+    ]
+    # The excitation on golem_safety's full-body input.
+    joint_excite = Node(
+        package='golem_sys_id',
+        executable='joint_excite',
+        name='joint_excite',
+        output='screen',
+        emulate_tty=True,
+        parameters=[{
+            'robot': ROBOT,
+            'joint': ParameterValue(joint, value_type=str),
+            'mode': ParameterValue(text('mode'), value_type=str),
+            **{k: float(text(k)) for k in FLOAT_ARGUMENTS},
+            'cycles': int(text('cycles')),
+            'use_sim_time': use_sim_time,
+        }],
+    )
+    actions += [
+        TimerAction(period=float(text('step_delay')), actions=[joint_excite]),
+        # When joint_excite exits (done, refused or interrupted), shut the whole launch
+        # down: the bag recorder then closes its bag and writes metadata.yaml, and
+        # safety_node and estop_node stop.
+        # SAFETY: joint_excite has sent its zero command before it exits; golem_safety relays
+        # it until its own exit, then /lowcmd falls silent (as at any bringup's exit).
+        RegisterEventHandler(OnProcessExit(target_action=joint_excite, on_exit=[
+            LogInfo(msg='joint_excite exited: shutting the launch down'),
+            EmitEvent(event=Shutdown(reason='joint_excite exited')),
+        ])),
     ]
     return actions
 

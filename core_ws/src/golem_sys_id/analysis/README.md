@@ -34,6 +34,7 @@ docker/scripts/docker_run.sh ros bash -lc '
 | `python3 walking.py tracking` | 3.1-3.2: FAST-LIO body velocity (the upside-down MID-360 rotated back) against /cmd_vel |
 | `python3 walking.py legs` | 3.3: left against right leg in stand and walk |
 | `python3 walking.py gait` | 3.3: stance and swing time per leg, torso gyro yaw rate |
+| `python3 walking.py drift --bag <npz> [--window START END]` | a standing bag's pelvis drift rate and heading change from FAST-LIO (the 12-16 plan's item 10) |
 | `python3 wrists.py walk --limits <h1_2_joint_limits.yaml>` | 6.1: each wrist's tracking while walking, its distance to the measured stops, error against body angular speed |
 | `python3 wrists.py split` | 6.1: the walks' wrist error as a steady offset and a swing |
 | `python3 wrists.py coast` | 6.2: motors-off coast-downs: deceleration, Coulomb against viscous fits |

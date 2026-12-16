@@ -1,14 +1,14 @@
 # golem_sys_id
 
 System identification of the H1-2. Its one run puts every body motor at zero torque through
-`golem_safety` and records a bag, so the operator can move each joint by hand to its limits
+`golem_safety` and can record a bag, so the operator can move each joint by hand to its limits
 and the measured joint ranges (and the rest of `/lowstate`) can be compared with the robot's
 model. `ankle_limits` reports the ankles' stops from such a bag, left against right.
 
 ## Running it
 
-The robot hangs from its gantry first: every motor, the legs' included, is off for the whole
-run.
+The robot hangs from its gantry first: every motor, the legs' included, gives zero
+torque for the whole run.
 
 ```bash
 # real robot, onboard PC
@@ -19,7 +19,8 @@ ros2 launch golem_sys_id h12_zero_motors.launch.py
 ros2 launch golem_sys_id h12_zero_motors_sim.launch.py
 ```
 
-Move each joint slowly to both of its stops, then Ctrl-C. The bag is
+Move each joint slowly to both of its stops, then Ctrl-C. The launch commands `motor_mode` 1
+and records no bag by default; with `record_bag:=true` the bag is
 `core_ws/bags/h12_zero_motors_<YYYYmmdd-HHMMSS>` unless `bag_dir` / `bag_name` say otherwise.
 
 The two files start the same nodes; `golem_sys_id/zero_motors_launch.py` builds both (its
@@ -31,11 +32,16 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
 
 1. at once, `ros2 bag record` of `/lowstate`, `/lowcmd`, `/safety/lowcmd_in`,
    `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in` and `/rosout`
-   (`record_bag`, default true);
+   (`record_bag`, default false);
 2. at once, `estop_node`, the hardware estop box, as every H1-2 bringup runs it;
 3. after `safety_delay` (3 s), `golem_safety`'s `safety_node` (its `safety.launch.py`,
    `use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
 4. after `zero_torque_delay` (5 s), `set_zero_torque`.
+
+**Always run it with `motor_mode` 1, the launch default; do not pass `motor_mode:=0`.** In
+mode 0 the H1-2's motor drivers brake the motors: a joint moved by hand meets the brake's
+resistance instead of moving freely, so the measured stops, coasts and friction are wrong.
+Mode 1 keeps the drivers on with every gain and torque 0, and the joints move freely.
 
 ## Bags
 
@@ -151,7 +157,7 @@ dq, tau, kp and kd all 0. It refuses a topic outside `/safety/`. On exit it stop
 | `robot` | `h12` | the `golem_safety` robot profile whose body slots are commanded |
 | `topic` | `/safety/lowcmd_in` | the `golem_safety` input |
 | `rate_hz` | `100.0` | Hz of robot time |
-| `motor_mode` | `0` | 0 off (the stack's limp command, as `golem_safety`'s zero command) or 1 on with every gain and torque 0 |
+| `motor_mode` | `0` (the launch files pass `1`) | 0 off (the stack's limp command, as `golem_safety`'s zero command; the drivers brake the motors, so not for moving joints by hand) or 1 on with every gain and torque 0 (every zero-torque run) |
 
 ## The safety config
 

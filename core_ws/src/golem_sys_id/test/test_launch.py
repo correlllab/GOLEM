@@ -74,6 +74,7 @@ def test_existing_bag_is_refused(tmp_path):
     for entity in description.entities:
         if type(entity).__name__ == 'DeclareLaunchArgument':
             context.launch_configurations[entity.name] = entity.default_value[0].text
-    context.launch_configurations.update({'bag_dir': str(tmp_path), 'bag_name': 'taken'})
+    context.launch_configurations.update(
+        {'record_bag': 'true', 'bag_dir': str(tmp_path), 'bag_name': 'taken'})
     with pytest.raises(RuntimeError, match='already exists'):
         description.entities[-1].execute(context)

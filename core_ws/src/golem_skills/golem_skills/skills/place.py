@@ -1,8 +1,9 @@
 """
-Execute /skill/place: release the object a hand holds above a named place target.
+Execute /skill/place: release the object a hand holds above a place target or pointed spot.
 
-prep -> detect the place target (Gemini box, SAM mask) -> the holding hand to a
-reachable release pose above the target's top face -> open the hand.
+prep -> detect the place target (Gemini box + SAM mask, or /gemini_point with
+`use_pointing=true` for bare-tabletop / surface spots) -> the holding hand to a
+reachable release pose above the target point -> open the hand.
 
 The skill does not grasp, lower the object onto the target or retreat: the
 object is dropped from the release pose and the arm stays there.
@@ -190,29 +191,41 @@ class PlaceSkill:
         # failure here leaves everything where it was.
         if not self.goto_posture('prep', self.postures.prep, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
-        cloud, _, err = self.detect_object_cloud(place, run, gh)
-        if err:
-            return run.abort(f'place target: {err}')
-        # (x, y, z_top), pelvis frame
-        top_p = _top_face_point(cloud)
-        top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
+        use_pointing = bool(getattr(goal, 'use_pointing', False))
+        if use_pointing:
+            target_points, target_labels, err = self.detect_place_points(place, run, gh)
+            if err:
+                return run.abort(f'place target: {err}')
+        else:
+            cloud, _, err = self.detect_object_cloud(place, run, gh)
+            if err:
+                return run.abort(f'place target: {err}')
+            # (x, y, z_top), pelvis frame
+            target_points = [_top_face_point(cloud)]
+            target_labels = ['']
+        anchored = [
+            (pt, self._transform_pose(pose_at(pt), 'pelvis', self.world_frame), lbl)
+            for pt, lbl in zip(target_points, target_labels)
+        ]
+        first_p, first_w, _ = anchored[0]
         self.publish_tf(approach_target_tf(
-            self.world_frame if top_w is not None else 'pelvis',
-            top_w if top_w is not None else pose_at(top_p),
+            self.world_frame if first_w is not None else 'pelvis',
+            first_w if first_w is not None else pose_at(first_p),
             self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
         outcome = getattr(self, '_last_grasp_outcome', None)
         arm, why = holding_arm(
             requested, {a: self.gripper_aperture(a) for a in ARMS}
             if self.robot.hand == 'magpie' else {},
-            outcome.arm if outcome is not None else None, self._closest_arm(top_p))
+            outcome.arm if outcome is not None else None, self._closest_arm(first_p))
+        mode = f'pointed ({len(anchored)} spot(s))' if use_pointing else 'top face'
         self.get_logger().info(
-            f'place: {place!r} top face at pelvis ({top_p[0]:.3f}, {top_p[1]:.3f}, '
-            f'{top_p[2]:.3f}), world anchor {"ok" if top_w is not None else "UNAVAILABLE"}; '
+            f'place: {place!r} {mode} at pelvis ({first_p[0]:.3f}, {first_p[1]:.3f}, '
+            f'{first_p[2]:.3f}), world anchor {"ok" if first_w is not None else "UNAVAILABLE"}; '
             f'releasing the {arm} hand ({why})')
 
         if not run.phase('place', 0.4):
             return run.result
-        label, err = self._carry_to_release(run, gh, arm, place, top_p, top_w, height)
+        label, err = self._carry_to_any_target(run, gh, arm, place, anchored, height)
         if err:
             return run.abort(err)
 
@@ -224,6 +237,35 @@ class PlaceSkill:
         if outcome is not None and outcome.arm == arm:
             self._last_grasp_outcome = None
         return run.succeed(f'released the {arm} hand above {place!r} ({label})')
+
+    def _carry_to_any_target(self, run, gh, arm, place, anchored, height):
+        """
+        Try `_carry_to_release` across candidate `(top_p, top_w, spot_label)` targets in order.
+
+        Stops on the first reachable target, or immediately on cancel, timeout
+        or an arm halt. Returns `(label, None)` on success or `(None, err)`.
+        """
+        last_err = None
+        for idx, (top_p, top_w, spot_label) in enumerate(anchored):
+            if idx > 0:
+                self.get_logger().info(
+                    f'place: trying next pointed spot {idx + 1}/{len(anchored)}'
+                    + (f' ({spot_label})' if spot_label else '')
+                    + f' at pelvis ({top_p[0]:.3f}, {top_p[1]:.3f}, {top_p[2]:.3f})')
+                self.publish_tf(approach_target_tf(
+                    self.world_frame if top_w is not None else 'pelvis',
+                    top_w if top_w is not None else pose_at(top_p),
+                    self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
+            label, err = self._carry_to_release(run, gh, arm, place, top_p, top_w, height)
+            if err is None:
+                if spot_label:
+                    return f'{spot_label}: {label}', None
+                return label, None
+            last_err = err
+            if (gh.is_cancel_requested or run.remaining() <= 0.0
+                    or self.arm_halt_reason() is not None):
+                return None, err
+        return None, last_err
 
     def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height):
         """

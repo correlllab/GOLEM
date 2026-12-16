@@ -16,7 +16,10 @@ The findings this plan follows up are in `2026-12-15_joint_limits_and_walking.md
 - [ ] `ros2 pkg executables golem_sys_id` lists `set_zero_torque`, `wrist_step` and `joint_excite`.
 - [ ] **Nothing else writes `/lowcmd`.** No bringup, `lmg_real`, Unitree sport mode or another
       `safety_node` is running: `ros2 node list` shows none of them. Every launch below starts
-      its own `safety_node`, so run **one launch at a time** and Ctrl-C it before the next.
+      its own `safety_node`, so run **one launch at a time**. The `wrist_step` and
+      `joint_excite` launches exit by themselves after "done"; if one doesn't, Ctrl-C it. Check
+      it has exited (`ros2 node list` shows no `safety_node`) before the next. A forgotten
+      launch keeps recording: one wrote 22 GB in 3 h in a dry run.
 - [ ] `export ROS_DOMAIN_ID=0` in every onboard terminal.
 - [ ] **Gantry.** The robot hangs with its feet at least 15 cm clear of the floor, and nothing
       within reach of a swinging leg or arm. It must not twist: steady it, then check
@@ -122,7 +125,7 @@ three `right_` ones (about 30 s each, plus 8 s of start-up):
 ```bash
 ros2 launch golem_sys_id h12_wrist_step.launch.py joint:=right_wrist_pitch_joint \
   bag_name:=0216_wrist_step_right_wrist_pitch
-# wait for "wrist_step: done, zero command sent", then Ctrl-C
+# the launch exits by itself after "wrist_step: done, zero command sent"; if it doesn't, Ctrl-C
 ```
 
 **Limits** (enforced by `wrist_step`, which refuses before it publishes): wrist joints only;
@@ -153,6 +156,7 @@ ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=left_hip_roll_joint m
 # step at the same gains, for the ring-down (about 30 s each)
 ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=left_hip_roll_joint mode:=step \
   kp:=200.0 kd:=5.0 amplitude:=0.05 cycles:=3 bag_name:=0216_excite_left_hip_roll_step
+# each launch exits by itself after "joint_excite: done"; if it doesn't, Ctrl-C
 # then the same two for right_hip_roll_joint
 ```
 
@@ -198,6 +202,7 @@ light joint first. Each run is about 25 s plus 8 s of start-up.
 ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=<side>_<joint>_joint mode:=step \
   kp:=<kp> kd:=<kd> amplitude:=<amplitude> center_offset:=<offset> cycles:=2 \
   bag_name:=0216_excite_<side>_<joint>_step
+# the launch exits by itself after "joint_excite: done"; if it doesn't, Ctrl-C
 ```
 
 **Joints safe to step while hung:** every joint above, at these gains, with the robot on the
@@ -240,7 +245,7 @@ for v in 0.05 0.1 0.2; do
   ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=<side>_<joint>_joint mode:=sweep \
     kp:=<60 arms | 150 legs> kd:=2.0 amplitude:=0.15 speed:=$v cycles:=2 center_offset:=<as item 5> \
     bag_name:=0216_excite_<side>_<joint>_sweep_$v
-  # Ctrl-C after "joint_excite: done"
+  # the launch exits by itself after "joint_excite: done"; if it doesn't, Ctrl-C
 done
 ```
 
@@ -321,10 +326,12 @@ the sim.
 2. Add a 2026-12-16 section to `bags/README.md`: per bag, the item, the joint, the arguments,
    the robot state, and what went wrong if anything (the right ankle's app offsets as read in
    pre-flight).
-3. Convert for analysis (in the `ros` container):
+3. Check every bag has its `metadata.yaml`. If a bag lacks it (a launch killed rather than
+   shut down), run `ros2 bag reindex <bag>` on it first; `extract.py` can't open it otherwise.
+4. Convert for analysis (in the `ros` container):
    `python3 analysis/extract.py /home/code/core_ws/build/sysid_npz "" <bag> ...`; for item 8 add
    `"/Odometry,/cmd_vel,/rosout"` as the topics.
-4. A branch from `main` (`golem_sys_id/2026-12-16-bags`), `git add` the bag directories by
+5. A branch from `main` (`golem_sys_id/2026-12-16-bags`), `git add` the bag directories by
    path, commit, and a pull request like #101. Max merges.
 
 ## Sim dry runs of the new tools (2026-12-15, RoboCasa H1-2; its MJCF has damping 10, armature 0.1, frictionloss 0.2 on every joint)

@@ -78,8 +78,8 @@ It writes:
   what no run changes: the joint order, the effort limits, the networks' files and sizes, the wrist frames
   (`config/example.yaml`). A `grasp_frame_target` block, when a policy needs other values, is added to it by hand.
 - `export.yaml`: everything the run trained with (`config/example.export.yaml` documents every key), loaded over the
-  deploy yaml: the rest pose, `target_limits` (GOLEM's position e-stop range: joint -> [low, high], narrowing the
-  target bounds), `imu`, the control rate (`control_dt` 0.01; the node runs at its inverse), gains, stance, per-joint
+  deploy yaml: the rest pose, `target_limits` (joint -> [low, high]: the target clip of CL_Assets
+  `robots/h1_2/joint_limits.yaml`, 2° inside the measured stops, narrowing the target bounds), `imu`, the control rate (`control_dt` 0.01; the node runs at its inverse), gains, stance, per-joint
   action scales, the target bounds, the gait clock, the command ranges and low-pass (`command_filter_tau`), `arm_ik`,
   `arm_goal_sampler`, `reward_share` and each actor's observation terms, which the controller checks against its own.
 - `arm_goal_pool.npz`: the run's goal pool (`arm_goal_sampler.pool`): per arm the wrist poses in the stance frame and

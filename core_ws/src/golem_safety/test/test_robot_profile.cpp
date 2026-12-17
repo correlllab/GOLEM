@@ -87,20 +87,21 @@ TEST(RobotProfile, LoadsH12)
   EXPECT_EQ(p.joints[26].name, "right_wrist_yaw_joint");
 }
 
-// The H1-2's shoulder roll limits are its joint table's (+-0.38 rad), not its URDF's.
-TEST(RobotProfile, H12ShoulderRollKeepsTheTableLimitsNotTheUrdfs)
+// The H1-2's shoulder roll limits are the stops measured on the robot, per side
+// (CL_Assets robots/h1_2/joint_limits.yaml), with Unitree's velocity and torque.
+TEST(RobotProfile, H12ShoulderRollHasTheMeasuredStops)
 {
   const RobotProfile p = golem_safety::load_robot_profile("h12");
   const JointLimit & left = p.joints[14];
   EXPECT_EQ(left.name, "left_shoulder_roll_joint");
-  EXPECT_DOUBLE_EQ(left.q_low, -0.38);
-  EXPECT_DOUBLE_EQ(left.q_high, 3.4);
+  EXPECT_DOUBLE_EQ(left.q_low, -0.2037);
+  EXPECT_DOUBLE_EQ(left.q_high, 3.4074);
   EXPECT_DOUBLE_EQ(left.dq_max, 9.0);
   EXPECT_DOUBLE_EQ(left.tau_max, 40.0);
   const JointLimit & right = p.joints[21];
   EXPECT_EQ(right.name, "right_shoulder_roll_joint");
-  EXPECT_DOUBLE_EQ(right.q_low, -3.4);
-  EXPECT_DOUBLE_EQ(right.q_high, 0.38);
+  EXPECT_DOUBLE_EQ(right.q_low, -3.4056);
+  EXPECT_DOUBLE_EQ(right.q_high, 0.2177);
 }
 
 // The installed G1 profile has the G1's facts, slot ranges, modes and joint order.

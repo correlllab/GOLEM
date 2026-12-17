@@ -13,14 +13,22 @@ under the same PD follows 20 Hz targets 5-20x less, so a policy that damps hip r
         J th'' = tau_pd - k (th - q) - c (th' - q'),   tau_pd = clip(kp (q_cmd - th) + kd (dq_cmd - th') + tau, frc)
   * the latched rt/lowcmd reaches the motors DELAY_STEPS physics steps late (4 ms, fitted with the drive; the robot's
     ~6 ms from /lowcmd to the motor less the sim's own step);
-  * rt/lowstate's dq of LAG_SLOTS goes through a 2nd-order Butterworth at LAG_HZ, sampled every physics step;
+  * rt/lowstate's dq of LAG_SLOTS goes through a 2nd-order Butterworth at LAG_HZ (20 Hz, confirmed at
+    19.0-20.6 Hz on the 2026-12-16 SysID bags), sampled every physics step;
+  * arm and wrist joints (ARM_SLOTS, slots 13-26) run on a slower ~235 Hz bus (ARM_HOLD_STEPS = 2 at 500 Hz,
+    250 Hz sample-and-hold on rt/lowstate) with ARM_EXTRA_DELAY_STEPS additional command lag (8 ms total vs
+    4 ms on legs/torso, matching the 2026-12-16 measured 8-10 ms vs 4-6 ms cmd->tau_est delay; disable with
+    GOLEM_H12_ARM_BUS=0);
   * tau_est of the modelled joints is tau_pd, as the robot reports its PD's torque.
 
 The parameters were fitted to the robot's bags (Locomanipulation_game evals/mujoco/drive20.json, robocasa plant: the
 same joint classes as this MJCF) by matching the hip roll's command -> reported angle and the policy-rate target ->
 reported velocity responses at 10-30 Hz: the sim's hip roll then follows 20 Hz targets 0.10 at -86 deg (the robot
 0.11 at -94 deg; the rigid joint 0.004-0.03), and Coop150k rings there as on the robot (hip-roll 15-25 Hz targets 96
-mrad, the robot's 78-99) while FastEnv60k does not (24, the robot's 18).
+mrad, the robot's 78-99) while FastEnv60k does not (24, the robot's 18). Note: the 2026-12-16 hung 1-25 Hz chirps
+fitted lower dynamic stiffness (k ~ 526 N m/rad, J ~ 0.131 kg m^2), whereas standing engage replays (0216_paper15dof_engage2)
+show static stance sag matches k = 2000 N m/rad (0.0075 rad vs 0.035 rad at k = 526); DRIVE_K stays at 2000 pending
+loaded-stance SysID.
 """
 import numpy as np
 
@@ -33,9 +41,15 @@ LINK_ARMATURE = 0.01
 # state with no latency of its own) put 2 ms on the commands and 6 ms on the readings; here lmg_deploy's own reading
 # (a /lowstate sample behind, then inference) and golem_safety's relay supply part of that, so 4 ms is added.
 DELAY_STEPS = 2
-# the drivers' reported-velocity low-pass: hip yaw/pitch/roll and knee of both legs, and the torso
+# the drivers' reported-velocity low-pass: hip yaw/pitch/roll and knee of both legs, and the torso (2026-12-16 SysID:
+# 19.0-20.6 Hz, mean 19.7 Hz, 11.5 ms group delay)
 LAG_SLOTS = (0, 1, 2, 3, 6, 7, 8, 9, 12)
-LAG_HZ = 21.0
+LAG_HZ = 20.0
+# arm and wrist bus (slots 13-26): 2026-12-16 SysID measured ~235 Hz encoder updates (repeat_frac ~0.53) and 8-10 ms
+# cmd->tau_est delay vs 4-6 ms on slots 0-12. Modeled at 500 Hz as 2-step sample-and-hold (250 Hz) + 2 extra delay steps.
+ARM_SLOTS = tuple(range(13, 27))
+ARM_EXTRA_DELAY_STEPS = 2
+ARM_HOLD_STEPS = 2
 # rotor integration substeps per physics step (the spring never enters MuJoCo's integrator)
 SUBSTEPS = 10
 
@@ -107,16 +121,58 @@ class SeriesDrive:
         return spring / SUBSTEPS
 
 
+def _merge_arm_cmd(cmd_leg, cmd_arm, arm_slots, n_motors):
+    """Merge leg/torso command cmd_leg with older arm command cmd_arm on arm_slots, handling None."""
+    if cmd_leg is None and cmd_arm is None:
+        return None
+    if cmd_leg is cmd_arm:
+        return cmd_leg
+    if cmd_leg is None:
+        on = np.zeros(n_motors, dtype=bool)
+        q = np.zeros(n_motors)
+        dq = np.zeros(n_motors)
+        tau = np.zeros(n_motors)
+        kp = np.zeros(n_motors)
+        kd = np.zeros(n_motors)
+        t = cmd_arm.time
+    else:
+        on = cmd_leg.on.copy()
+        q = cmd_leg.q.copy()
+        dq = cmd_leg.dq.copy()
+        tau = cmd_leg.tau.copy()
+        kp = cmd_leg.kp.copy()
+        kd = cmd_leg.kd.copy()
+        t = cmd_leg.time
+    if cmd_arm is None:
+        on[arm_slots] = False
+        q[arm_slots] = 0.0
+        dq[arm_slots] = 0.0
+        tau[arm_slots] = 0.0
+        kp[arm_slots] = 0.0
+        kd[arm_slots] = 0.0
+    else:
+        on[arm_slots] = cmd_arm.on[arm_slots]
+        q[arm_slots] = cmd_arm.q[arm_slots]
+        dq[arm_slots] = cmd_arm.dq[arm_slots]
+        tau[arm_slots] = cmd_arm.tau[arm_slots]
+        kp[arm_slots] = cmd_arm.kp[arm_slots]
+        kd[arm_slots] = cmd_arm.kd[arm_slots]
+    cls = type(cmd_leg if cmd_leg is not None else cmd_arm)
+    return cls(on, q, dq, tau, kp, kd, t)
+
+
 def _interface_class():
     """Return DriveSimInterface, imported late so this module's numbers load without the Unitree SDK."""
     from collections import deque
 
+    import sim_common
     import unitree_interface as ui
 
     class DriveSimInterface(ui.SimInterface):
-        """SimInterface with the drive model: rt/lowcmd reaches the motors DELAY_STEPS steps late, the hip rolls are
-        series-elastic (SeriesDrive) and rt/lowstate reports their rotors, LAG_SLOTS' dq comes through the drivers'
-        low-pass, and the hip rolls' tau_est is their PD's torque."""
+        """SimInterface with the drive model: rt/lowcmd reaches the motors DELAY_STEPS steps late (arms
+        ARM_EXTRA_DELAY_STEPS later when GOLEM_H12_ARM_BUS is on), the hip rolls are series-elastic
+        (SeriesDrive) and rt/lowstate reports their rotors, LAG_SLOTS' dq comes through the drivers'
+        low-pass, ARM_SLOTS refresh every ARM_HOLD_STEPS steps, and the hip rolls' tau_est is their PD's torque."""
 
         def __init__(self, model, data, resolver=None):
             """Set up the drive on SimInterface's model: the hip rolls' armature moves to the rotor, and their
@@ -131,11 +187,19 @@ def _interface_class():
                 model.dof_armature[r.motor_qvel[s]] = LINK_ARMATURE
             self.lag = VelocityLowpass(LAG_HZ)
             self.lag_slots = np.asarray(LAG_SLOTS, dtype=int)
-            # the delay line: the motors act on the oldest entry; empty slots are no command (motors off)
+            self.arm_bus = sim_common.env_flag("GOLEM_H12_ARM_BUS", True)
+            self.arm_slots = np.asarray(ARM_SLOTS, dtype=int)
+            arm_delay = DELAY_STEPS + (ARM_EXTRA_DELAY_STEPS if self.arm_bus else 0)
+            # the delay lines: the motors act on the oldest entry; empty slots are no command (motors off)
             self.cmds = deque([None] * DELAY_STEPS, maxlen=DELAY_STEPS + 1)
+            self.arm_cmds = deque([None] * arm_delay, maxlen=arm_delay + 1)
+            self._arm_step = 0
+            self._arm_held = None
             self._placed = False
+            arm_note = (f", arms {ARM_HOLD_STEPS}-step hold + {arm_delay}-step cmd lag"
+                        if self.arm_bus else ", arm bus model off")
             print(f"[h12_drive] drive model on: hip rolls J {DRIVE_J} k {DRIVE_K} c {DRIVE_C}, rt/lowcmd "
-                  f"{DELAY_STEPS} steps late, dq of slots {LAG_SLOTS} low-passed at {LAG_HZ} Hz")
+                  f"{DELAY_STEPS} steps late, dq of slots {LAG_SLOTS} low-passed at {LAG_HZ} Hz{arm_note}")
 
         def reported(self):
             """Return what the encoders read: the links' q and dq, the rotors' on the drive's slots."""
@@ -146,8 +210,8 @@ def _interface_class():
             return q, dq
 
         def write_ctrl(self):
-            """Write the torques of the command DELAY_STEPS steps old: the PD on what the encoders read, the
-            springs' on the hip rolls (advancing their rotors)."""
+            """Write the torques of the command DELAY_STEPS steps old (and arm slots ARM_EXTRA_DELAY_STEPS older):
+            the PD on what the encoders read, the springs' on the hip rolls (advancing their rotors)."""
             d, r = self.data, self.resolver
             if not self._placed:
                 self.drive.reset(d.qpos[r.motor_qpos], d.qvel[r.motor_qvel])
@@ -158,29 +222,44 @@ def _interface_class():
                 self._lowcmd_torques(q, dq, float(d.time))   # the timeout's bookkeeping and log
                 cmd = None if self._lowcmd_timed_out else self._lowcmd
             self.cmds.append(cmd)
-            cmd = self.cmds[0]
+            self.arm_cmds.append(cmd)
+            cmd_leg = self.cmds[0]
+            cmd_eff = (_merge_arm_cmd(cmd_leg, self.arm_cmds[0], self.arm_slots, len(r.motor_ctrl))
+                       if self.arm_bus else cmd_leg)
             # the hip rolls' PD acts on their rotors, substepped here, so its kd stays explicit
-            tau = self.motor_torques(cmd, q, dq, explicit=self.drive.slots)
-            tau[self.drive.slots] = self.drive.step(cmd, d.qpos[r.motor_qpos], d.qvel[r.motor_qvel], self.frc,
+            tau = self.motor_torques(cmd_eff, q, dq, explicit=self.drive.slots)
+            tau[self.drive.slots] = self.drive.step(cmd_leg, d.qpos[r.motor_qpos], d.qvel[r.motor_qvel], self.frc,
                                                     float(self.model.opt.timestep))
             d.ctrl[r.motor_ctrl] = tau
 
         def lowstate_motors(self):
-            """Return what rt/lowstate reports, as the robot does: the hip rolls' rotors and PD torque, and LAG_SLOTS'
-            dq through the drivers' low-pass (sampled here, once per physics step). SimInterface.after_step, which
-            the sim tests' recorder wraps, publishes it."""
+            """Return what rt/lowstate reports, as the robot does: the hip rolls' rotors and PD torque, LAG_SLOTS'
+            dq through the drivers' low-pass, and ARM_SLOTS held every ARM_HOLD_STEPS steps (~250 Hz).
+            SimInterface.after_step, which the sim tests' recorder wraps, publishes it."""
             q, dq = self.reported()
             dq[self.lag_slots] = self.lag(dq[self.lag_slots], float(self.model.opt.timestep))
             tau = self.reported_tau(self.data.qvel[self.resolver.motor_qvel])
             tau[self.drive.slots] = self.drive.tau_pd
+            if self.arm_bus and ARM_HOLD_STEPS > 1:
+                if self._arm_held is None or (self._arm_step % ARM_HOLD_STEPS == 0):
+                    self._arm_held = (q[self.arm_slots].copy(), dq[self.arm_slots].copy(),
+                                      tau[self.arm_slots].copy())
+                else:
+                    q[self.arm_slots], dq[self.arm_slots], tau[self.arm_slots] = self._arm_held
+                self._arm_step += 1
             return q, dq, tau
 
         def physics_reset(self):
-            """Restamp the latch; the rotors, the delay line and the low-pass start over at the next step."""
+            """Restamp the latch; the rotors, the delay lines, arm hold and low-pass start over at the next step."""
             super().physics_reset()
             self._placed = False
             self.cmds.clear()
             self.cmds.extend([None] * DELAY_STEPS)
+            arm_delay = DELAY_STEPS + (ARM_EXTRA_DELAY_STEPS if self.arm_bus else 0)
+            self.arm_cmds.clear()
+            self.arm_cmds.extend([None] * arm_delay)
+            self._arm_step = 0
+            self._arm_held = None
             self.lag.reset()
 
     return DriveSimInterface

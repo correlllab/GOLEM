@@ -55,13 +55,16 @@ frequency:
   pub_hz: 500
 
 gains:
-  # torso, then the left and right arms, in slot order
+  # torso, then the left and right arms, in slot order.
+  # Wrists use kd=3.0 (from 12.0) to match 2026-12-16 measured wrist inertias (roll 0.011,
+  # pitch 0.006, yaw 0.017 kg*m^2 -> zeta = 1.04-1.75 instead of 4.2-7.1, avoiding explicit-kd
+  # instability and 235 Hz encoder-noise chatter).
   kp: [160.0,
        240.0, 200.0, 150.0, 150.0, 120.0, 120.0, 120.0,
        240.0, 200.0, 150.0, 150.0, 120.0, 120.0, 120.0]
   kd: [10.0,
-       12.0, 12.0, 12.0, 12.0, 12.0, 12.0, 12.0,
-       12.0, 12.0, 12.0, 12.0, 12.0, 12.0, 12.0]
+       12.0, 12.0, 12.0, 12.0, 3.0, 3.0, 3.0,
+       12.0, 12.0, 12.0, 12.0, 3.0, 3.0, 3.0]
   ki: [60.0,
        600.0, 600.0, 400.0, 400.0, 100.0, 100.0, 100.0,
        600.0, 600.0, 400.0, 400.0, 100.0, 100.0, 100.0]

@@ -38,9 +38,13 @@
 # and a board tilt, so the policy sees torso_link's attitude. rotate_gyro stays false: about 1 deg of the offset
 # would be a physical tilt, which leaves the gyro ~1 deg off its axes, and rotating it by the whole offset would
 # over-rotate it by the estimator's ~2.4 deg.
+# Updated 2026-12-16 from 0216_imucal_{A1,B1,A2,B2} (two 180-deg turned pairs on flat feet, pre-pose,
+# hoist taut; floor pitch -0.34 deg cancels identically across A1/B1 and A2/B2):
+#   roll +1.29 deg (5-95% CI [+1.22, +1.30]), pitch -1.53 deg (5-95% CI [-1.56, -1.47]);
+#   matches calibrate_imu to 0.0005 deg (core_ws/src/golem_sys_id/reports/2026-12-17_sim_to_real.md).
 h12:
-  roll_deg: 1.0
-  pitch_deg: -1.7
+  roll_deg: 1.29
+  pitch_deg: -1.53
   yaw_deg: 0.0
   rotate_gyro: false
 

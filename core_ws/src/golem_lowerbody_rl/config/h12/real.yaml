@@ -36,6 +36,8 @@ faults:
   # unset until the pre-flight measurement of the tick lag on the onboard PC
   max_latency: null
 
-# negative pitch is an anti-lean bias: the policy believes it pitches further forward and
-# fights harder; the hanging-plumb static calibration would be +0.264
-imu_trim_deg: [0.5, -2.5, 0.0]
+# Feet-flat 180-deg paired IMU calibration from 2026-12-16 SysID (0216_imucal_{A1,B1,A2,B2}):
+# roll +1.29 deg (CI [+1.22, +1.30]), pitch -1.53 deg (CI [-1.56, -1.47]), matching
+# lmg_deploy/config/imu_calibration.yaml (same reported = true * R_bias convention).
+# Previously [0.5, -2.5, 0.0], which carried an ad-hoc ~1 deg anti-lean pitch offset over true level.
+imu_trim_deg: [1.29, -1.53, 0.0]

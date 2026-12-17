@@ -135,8 +135,8 @@ def generate_launch_description():
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
         # The /skill/* action servers, without waiting for the H1-2's perception and
-        # gripper services or frame_task_server, which the game does not run, on the
-        # postures the game's arm policy reaches.
+        # gripper services or frame_task_server, which the game does not run. Its arm
+        # moves go to /grasp_frame_target's server, the game here.
         Node(
             package='golem_skills',
             executable='skills',
@@ -144,7 +144,6 @@ def generate_launch_description():
             parameters=[{'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'),
                                                         value_type=bool),
                          'wait_for_services': False,
-                         'arm_controller': 'lmg_deploy',
                          'footprint': h12_footprint()}],
             output='screen',
             emulate_tty=True,

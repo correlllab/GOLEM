@@ -4,14 +4,18 @@
 robosuite env, not a RoboCasa kitchen, around the robot the runner registers
 (``H1_2`` or ``G1Dex3``), so every robot0_/gripper0_ name the bridges resolve
 is the kitchen tasks'. The arena is the Blank task's (blank_env.BlankArena: a
-floor and a light) with a fixed table in front of the robot and BLOCKS on it,
-each a cube on a free joint, at the same poses every run. The table is placed
-for the H1-2, whose grippers reach every block with the arm of its side (the
-middle column with either); the G1 stands further back from a table at its
-pelvis height, and its hands stop about 0.1 m short of the near row.
+floor and a light) inside four plain walls, with a fixed table in front of the
+robot and BLOCKS on it,
+each a cube on a free joint, at the same poses every run. ``Blocks`` puts the
+table top at 0.85 m; ``Blocks75``, ``Blocks80`` and ``Blocks90`` are the same
+scene with the top at the height in cm their names give (TABLE_HEIGHTS). The
+table's near edge and the block layout are the same at every height; whether a
+robot's arms reach the blocks depends on where it stands, which the spawn
+search sets (it backs the robot off until it clears the table).
 
-Importing this module registers the env with robosuite (EnvMeta), so
-``robosuite.make("Blocks", robots=...)`` resolves it. The task has no scripted
+Importing this module registers one env class per name with robosuite
+(EnvMeta, which keys them by class name), so ``robosuite.make("Blocks",
+robots=...)`` and the other names resolve. The task has no scripted
 success: the RoboCasa task-signal surface the runners read (update_state /
 _check_success / reward / get_ep_meta) is stubbed (blank_env.FixedTask).
 """
@@ -21,8 +25,16 @@ from robosuite.environments.manipulation.manipulation_env import ManipulationEnv
 
 from blank_env import BlankArena, FixedTask
 
-# The --task names this module provides.
-TASKS = ("Blocks",)
+# m, the table top's height for each --task name this module provides: the first is the
+# default Blocks task, the others keep further heights at hand for comparing them. Adding a
+# height is one entry; the name is the env class's name.
+TABLE_HEIGHTS = {
+    "Blocks": 0.85,
+    "Blocks75": 0.75,
+    "Blocks80": 0.80,
+    "Blocks90": 0.90,
+}
+TASKS = tuple(TABLE_HEIGHTS)
 
 # Pelvis spawn (m, world) and orientation (euler rad): at the origin, facing +x
 # and the table. Each runner's spawn placement fits the floor clearance and
@@ -36,15 +48,15 @@ ROBOT_BASE_ORI = (0.0, 0.0, 0.0)
 SPAWN_MARGIN = 0.05
 
 # The table (m, world): its top is a slab TABLE_SIZE (x, y) by TABLE_THICKNESS
-# whose upper face is at TABLE_HEIGHT and whose near edge is at TABLE_NEAR_X;
+# whose upper face is at the task's height (TABLE_HEIGHT for Blocks) and whose near edge is at TABLE_NEAR_X;
 # it stands on four square legs of side TABLE_LEG, inset TABLE_LEG_INSET from
 # the slab's edges.
 # The near edge is closer than the spawn clearance allows, so the spawn search
-# backs each robot off to the nearest pose that clears the table (the H1-2 to
-# x = -0.12, the G1 to x = -0.20).
+# backs each robot off to the nearest pose that clears the table; where that is
+# depends on the height, since the table meets a different part of the body.
 TABLE_NEAR_X = 0.20
 TABLE_SIZE = (0.80, 1.20)
-TABLE_HEIGHT = 0.75
+TABLE_HEIGHT = TABLE_HEIGHTS["Blocks"]
 TABLE_THICKNESS = 0.04
 TABLE_LEG = 0.05
 TABLE_LEG_INSET = 0.05
@@ -68,7 +80,27 @@ BLOCKS = (
     ("block_purple", (0.55, 0.15, 0.70, 1.0), 0.17, -0.20),
 )
 
-# Geom group of the table and the blocks: the sims' viewer and cameras draw
+# The room's walls (m, world): the inner faces at x = ROOM_BACK_X and ROOM_FRONT_X and
+# y = ROOM_RIGHT_Y and ROOM_LEFT_Y, each wall ROOM_WALL_THICKNESS thick and ROOM_WALL_HEIGHT
+# high. They give the head MID-360 surfaces within the navigation scan's 3 m range in every
+# direction, so FAST-LIO and SLAM lock on as in the kitchens. The floor behind the origin
+# leaves room for GOLEM_SPAWN_BACKOFF (up to about 2 m) and a step back, and each side and
+# beyond the table (far edge x = 1.00) leaves about 2 m to step and turn. The distances
+# differ left/right and front/back, so no rotation of the room maps it onto itself and a
+# scan matcher cannot confuse orientations.
+ROOM_BACK_X = -2.70
+ROOM_FRONT_X = 3.20
+ROOM_RIGHT_Y = -2.10
+ROOM_LEFT_Y = 2.40
+ROOM_WALL_THICKNESS = 0.10
+ROOM_WALL_HEIGHT = 2.50
+# Opaque (the lidar's caster skips alpha-0 geoms), a pale grey-blue unlike the floor, the
+# table and the blocks.
+ROOM_WALL_RGBA = (0.80, 0.83, 0.88, 1.0)
+# Not "wall_": BlankArena removes geoms with that prefix (EmptyArena's visual walls).
+ROOM_WALL_PREFIX = "room_wall_"
+
+# Geom group of the walls, the table and the blocks: the sims' viewer and cameras draw
 # groups 1 and 2 and hide group 0, and robosuite recolours group-0 geoms. The
 # geoms still collide; group only sets visibility.
 _GROUP = "2"
@@ -79,34 +111,59 @@ def _fmt(values):
     return " ".join(f"{v:.9g}" for v in values)
 
 
-def block_positions():
-    """Return {block name: its start position (m, world)}, BLOCK_DROP above the table."""
-    z = TABLE_HEIGHT + BLOCK_SIDE / 2.0 + BLOCK_DROP
+def room_walls():
+    """Return {wall geom name: (centre, half-size)} (m, world) for the room's four walls."""
+    t, h = ROOM_WALL_THICKNESS, ROOM_WALL_HEIGHT
+    cx = (ROOM_BACK_X + ROOM_FRONT_X) / 2.0
+    cy = (ROOM_RIGHT_Y + ROOM_LEFT_Y) / 2.0
+    # The x walls run past the y walls' outer faces, so the corners are closed.
+    half_x = (ROOM_FRONT_X - ROOM_BACK_X) / 2.0 + t
+    half_y = (ROOM_LEFT_Y - ROOM_RIGHT_Y) / 2.0
+    return {
+        f"{ROOM_WALL_PREFIX}back": ((ROOM_BACK_X - t / 2.0, cy, h / 2.0), (t / 2.0, half_y, h / 2.0)),
+        f"{ROOM_WALL_PREFIX}front": ((ROOM_FRONT_X + t / 2.0, cy, h / 2.0), (t / 2.0, half_y, h / 2.0)),
+        f"{ROOM_WALL_PREFIX}right": ((cx, ROOM_RIGHT_Y - t / 2.0, h / 2.0), (half_x, t / 2.0, h / 2.0)),
+        f"{ROOM_WALL_PREFIX}left": ((cx, ROOM_LEFT_Y + t / 2.0, h / 2.0), (half_x, t / 2.0, h / 2.0)),
+    }
+
+
+def block_positions(table_height=TABLE_HEIGHT):
+    """Return {block name: its start position (m, world)}, BLOCK_DROP above a table top at table_height (m)."""
+    z = table_height + BLOCK_SIDE / 2.0 + BLOCK_DROP
     return {name: (TABLE_NEAR_X + dx, y, z) for name, _, dx, y in BLOCKS}
 
 
 class BlocksArena(BlankArena):
-    """Build the Blank arena with the table and the blocks.
+    """Build the Blank arena with the room's walls, the table and the blocks.
 
     They are added after Arena.__init__, so robosuite's collision-geom
     recolouring leaves their colours alone.
     """
 
-    def __init__(self):
-        """Load the Blank arena, then add the table and BLOCKS."""
+    def __init__(self, table_height=TABLE_HEIGHT):
+        """Load the Blank arena, then add the walls, the table with its top at table_height (m) and BLOCKS."""
         super().__init__()
+        self.table_height = table_height
+        self._add_walls()
         self._add_table()
-        positions = block_positions()
+        positions = block_positions(table_height)
         for name, rgba, _, _ in BLOCKS:
             self._add_block(name, rgba, positions[name])
+
+    def _add_walls(self):
+        """Add the room's four walls to the world as fixed geoms."""
+        for name, (pos, half) in room_walls().items():
+            ET.SubElement(self.worldbody, "geom", {
+                "name": name, "type": "box", "pos": _fmt(pos), "size": _fmt(half),
+                "rgba": _fmt(ROOM_WALL_RGBA), "group": _GROUP})
 
     def _add_table(self):
         """Add the table's slab and four legs to the world as fixed geoms."""
         sx, sy = TABLE_SIZE
         cx = TABLE_NEAR_X + sx / 2.0
-        boxes = {"table_top": ((cx, 0.0, TABLE_HEIGHT - TABLE_THICKNESS / 2.0),
+        boxes = {"table_top": ((cx, 0.0, self.table_height - TABLE_THICKNESS / 2.0),
                                (sx / 2.0, sy / 2.0, TABLE_THICKNESS / 2.0))}
-        leg_height = TABLE_HEIGHT - TABLE_THICKNESS
+        leg_height = self.table_height - TABLE_THICKNESS
         dx = sx / 2.0 - TABLE_LEG_INSET - TABLE_LEG / 2.0
         dy = sy / 2.0 - TABLE_LEG_INSET - TABLE_LEG / 2.0
         for i, (kx, ky) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1))):
@@ -133,13 +190,28 @@ class BlocksArena(BlankArena):
 
 
 class Blocks(FixedTask, ManipulationEnv):
-    """Stand the robot at a table with six coloured blocks on it."""
+    """Stand the robot in a walled room at a table, its top at table_height (m), with six coloured blocks on it."""
 
     ROBOT_BASE_POS = ROBOT_BASE_POS
     ROBOT_BASE_ORI = ROBOT_BASE_ORI
     GOAL = "blocks world: manipulate the coloured blocks on the table"
     spawn_margin = SPAWN_MARGIN
+    table_height = TABLE_HEIGHTS["Blocks"]
 
     def make_arena(self):
-        """Return a BlocksArena."""
-        return BlocksArena()
+        """Return a BlocksArena with the class's table height."""
+        return BlocksArena(self.table_height)
+
+
+def _register_heights():
+    """Define (and so register with robosuite) one Blocks subclass per further TABLE_HEIGHTS name."""
+    for name, height in TABLE_HEIGHTS.items():
+        if name != Blocks.__name__:
+            # type(Blocks) is robosuite's EnvMeta, which registers the class under its name.
+            globals()[name] = type(Blocks)(name, (Blocks,), {
+                "__doc__": f"Run the Blocks task with the table top at {height:.2f} m.",
+                "table_height": height,
+            })
+
+
+_register_heights()

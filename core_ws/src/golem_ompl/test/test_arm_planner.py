@@ -117,23 +117,37 @@ def in_process_pose_plan(planner, measured_q, start, targets):
 @pytest.mark.parametrize('robot', ROBOTS)
 @pytest.mark.parametrize('arms', [('left',), ('left', 'right')])
 def test_a_pose_goal_plans_the_controllers_path(planners, robot, arms):
-    """A pose goal 5 cm forward gives exactly the path the controller planned in process."""
+    """A pose goal 5 cm forward plans from start, reaches targets, and matches unbiased parity."""
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
     # the command sits a little above the measured pose, as gravity leaves an arm
     start = measured_q[planner.ik_model.reduced_mask] + 0.01
     targets = frame_targets(planner, body_q(planner, start), arms, shift=(0.05, 0.0, 0.0))
+
+    # Default elbows-out plan reaches targets accurately and keeps idle arm pinned
     plan = planner.plan_pose_goal(measured_q, start, targets, timing(planner))
     assert plan.outcome == 'planned' and plan.message == 'direct path', plan.message
-    path, seed = in_process_pose_plan(planner, measured_q, start, targets)
-    assert plan.seed == seed == 'current'
-    np.testing.assert_array_equal(plan.path, path)
+    assert plan.seed == 'current'
     np.testing.assert_array_equal(plan.path[0], start)
-    # the arm without a target stays at its start
+    for arm, target in targets.items():
+        end_T = planner.ik_model.get_frame_transformation_body(
+            planner.grasp_frames[arm], body_q(planner, plan.path[-1]))
+        assert np.linalg.norm(end_T[:3, 3] - target[:3, 3]) < 1e-3
     for arm in set(('left', 'right')) - set(arms):
         columns = [planner.arm_joints.index(name) for name in planner.arm_joint_names[arm]]
         np.testing.assert_array_equal(plan.path[:, columns],
                                       np.tile(start[columns], (len(plan.path), 1)))
+
+    # With elbow_out_bias disabled, the path matches the unbiased in-process reference exactly
+    saved = planner.base_planner_config
+    planner.base_planner_config = replace(saved, elbow_out_bias=False)
+    try:
+        unbiased = planner.plan_pose_goal(measured_q, start, targets, timing(planner))
+    finally:
+        planner.base_planner_config = saved
+    path, seed = in_process_pose_plan(planner, measured_q, start, targets)
+    assert unbiased.seed == seed == 'current'
+    np.testing.assert_array_equal(unbiased.path, path)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)

@@ -197,21 +197,32 @@ Field reference:
 
 ---
 
-## Grasp (`/skill/grasp`)
+## Grasp skills (`/skill/*_grasp`)
 
-Pick up a named object. Does **not** lift after grasping — the skill computes the
-approach and grasp width itself. `arm` is `"left"` or `"right"`; `""` (or
-`"none"`) auto-selects the arm currently closest to the object.
+Each grasp strategy is its own action server (all taking
+`custom_ros_messages/action/SkillGrasp`):
+
+| Action | Strategy | Notes |
+|---|---|---|
+| `/skill/heuristic_grasp` | Fixed level-wrist grasps at the object centroid | Fast default, no learned grasp model |
+| `/skill/top_down_grasp` | Straight top-down (90°) grasp planned via OMPL directly from `prep` | No staging posture; pairs well with `visual_servo` |
+| `/skill/centroid_grasp` | Surface-tilted grasps at the robust top-surface centroid | Shape-blind top-surface baseline |
+| `/skill/antipodal_grasp` | 2D PCA on the top slab, closing across the narrowest span | Shape-aware without GraspGenX |
+| `/skill/graspgenx_grasp` | 6-DOF grasps from `graspgen_server`, filtered and reach-checked | H1-2 only (needs a GraspGenX gripper model) |
+
+`arm` is `"left"` or `"right"`; `""` (or `"none"`) auto-selects the arm
+currently closest to the object.
 
 ```bash
-ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
+# heuristic grasp, right arm
+ros2 action send_goal /skill/heuristic_grasp custom_ros_messages/action/SkillGrasp \
   "{target_object: 'vertical fridge handle', arm: 'right', timeout: {sec: 60, nanosec: 0}}" \
   --feedback
 ```
 
 ```bash
-# left arm, tabletop object
-ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
+# antipodal grasp, left arm, tabletop object
+ros2 action send_goal /skill/antipodal_grasp custom_ros_messages/action/SkillGrasp \
   "{target_object: 'mug', arm: 'left', timeout: {sec: 60, nanosec: 0}}" \
   --feedback
 ```
@@ -219,8 +230,8 @@ ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
 ```bash
 # top-down + visual servo: auto arm, steep from above (battery-workcell part).
 # No timeout -> runs to completion; cancel with Ctrl-C to stop it.
-ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
-  "{target_object: 'screw', arm: '', top_down: true, visual_servo: true}" \
+ros2 action send_goal /skill/top_down_grasp custom_ros_messages/action/SkillGrasp \
+  "{target_object: 'screw', arm: '', visual_servo: true}" \
   --feedback
 ```
 
@@ -228,52 +239,29 @@ Optional goal fields (omit / `false` / `0` = off):
 
 | Field | Meaning |
 |---|---|
-| `top_down` | use the `top_down` synthesis method for this goal, overriding `grasp_method` (below): ONE synthetic grasp above the object — the tier-1 orientation (forward azimuth, fingers across pelvis ±Y, level wrist) pitched `TOP_DOWN_PITCH_DEG` = 80° below horizontal, base backed 0.1146 m off along that approach so the fingers close on the cloud centroid. Still steeper than the arm's ~45° practical reach, and there is no second candidate to fall back to, so an unreachable pose aborts the skill. |
-| `min_downward_pitch_deg` | every synthesis method keeps only grasps approaching at least this far below horizontal (a *minimum* pitch, not proximity to vertical) |
-| `visual_servo` | at the pre-grasp, close the loop on the arm's hand camera: translate (orientation frozen) until the object sits at a fixed setpoint in the camera optical frame — `VISUAL_SERVO_TARGET_XY_M` = (+12, 0) mm laterally, `VISUAL_SERVO_DEPTH_M` = 0.10 m in range — then close **there** instead of running the contact descent. Tolerances are **per axis**, because the camera axes mean different things to a parallel gripper: 1 mm across the jaws (optical X — what a grasp depends on), 2 mm in range (optical Z — whether the jaws close around the part or above it), 5 mm along the jaws (optical Y — the jaws span 106 mm, so this is the forgiving one). 90 s budget (~50 corrections), and it gives up early if the error stops improving. If it loses sight of the object for 5 s, **or** reads it closer than 5.5 cm on two consecutive frames, it backs straight up 5 cm (pelvis +Z) and keeps servoing — up to twice between the two cases. If it still can't converge the skill **aborts** — there is no open-loop fallback, so the result tells you the grasp was never aligned. The 7 YOLO battery classes are boxed by the hand YOLO detector; any other object is boxed by Gemini on the hand frame (seconds per correction). Both need `yolo_server` running, which supplies the hand depth. |
+| `min_downward_pitch_deg` | keep only grasps approaching at least this far below horizontal (a *minimum* pitch, not proximity to vertical) |
+| `visual_servo` | at the pre-grasp, close the loop on the arm's hand camera until the object sits at `VISUAL_SERVO_TARGET_XY_M` = (+12, 0) mm and `servo_depth` (0.10 m, raised for short parts) in the optical frame, then close there. Needs `yolo_server` running (`use_yolo:=true`, default). |
 
-**Synthesis method.** Without `top_down`, the grasp candidates come from the
-skills node's `grasp_method` parameter (default `heuristic`). Every method
-gets the same segmented cloud and runs through the same approach / contact /
-servo executor, so switching methods changes only the grasps:
+Every grasp skill detects the target with `yolo_server` on the head camera
+(adding `target_object` to `yolo_server`'s live `queries` parameter if needed)
+and then calls `sam_server`'s `sam_segment` service with the YOLO box + text
+prompt to produce the segmented point cloud (falling back to text-only SAM if
+YOLO returns no box).
 
-```bash
-ros2 param set /golem_skills grasp_method antipodal      # takes effect on the next goal
-ros2 param describe /golem_skills grasp_method
-```
-
-The method names and what each does are in
-`golem_skills/golem_skills/grasp_synthesis/` (registry: `METHODS` in its
-`__init__.py`); an unknown name is rejected by `ros2 param set`.
-`visual_servo` composes with any of them.
-
-Every target goes through Gemini + SAM, on the head camera and in the visual
-servo, in the sim and on the robot alike: the pipeline the sim grasp tables
-measure. A battery-workcell YOLO class label as `target_object` (e.g.
-`OrageCover`) is sent to Gemini as a readable phrase (`GEMINI_NAMES` in
-`skills/grasp_detection.py`); a descriptive name such as
-`'orange cover with a pink dot'` is used as given. The hand YOLO stream
-(`use_yolo:=true`) is still needed for the servo's aligned depth and intrinsics.
-
-The full sequence runs: pre-grasp standoff → contact move (`APPROACH_DIST −` the
-`contact_offset` parameter, default 2.5 cm, = 7.5 cm along the approach) → force close at
-`base.GRIP_FORCE_N` → grip check. A contact move that stops before covering a
-quarter of its path drops that candidate and tries the next, and a close that
-leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`) fails the
-goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
-the grip again: an object lost in the lift fails the goal, and a lift that stops short
-leaves the grasp a success whose message says why.
+The full sequence runs: prep → YOLO detect → SAM segment → pre-grasp standoff →
+contact move (`APPROACH_DIST −` the `contact_offset` parameter, default 2.5 cm,
+= 7.5 cm along the approach) → force close at `base.GRIP_FORCE_N` → grip check
+→ 10 cm straight-up lift (`LIFT_HEIGHT`, in 5 cm rungs) → post-lift grip check.
 
 ---
 
 ## Pick and place (`/skill/pick_place`)
 
 Grasp a named object, carry it, place it on a named destination and release.
-Internally sends its own `/skill/grasp` goal, so everything the grasp section
-above says about detection routing still applies to `target_object`. Like
-`/skill/grasp`, `arm` is optional — `""`, `"none"`, or omitting it entirely
-lets the grasp skill pick the arm nearest the object, and the carry/place/release
-motions then follow whichever hand it chose.
+Internally calls `/skill/top_down_grasp` when `top_down: true`, else
+`/skill/heuristic_grasp`. Like the grasp skills, `arm` is optional — `""`,
+`"none"`, or omitting it entirely lets the grasp skill pick the arm nearest the
+object, and the carry/place/release motions then follow whichever hand it chose.
 
 ```bash
 # auto arm, top-down + visual servo pick of a battery-workcell screw onto a plate.
@@ -295,8 +283,8 @@ Optional goal fields (omit / `false` = off):
 | Field | Meaning |
 |---|---|
 | `arm` | `""` / `"none"` / omitted = auto: the grasp skill takes the arm whose gripper is currently closest to the object. Anything other than `left`/`right`/empty aborts the goal. |
-| `top_down` | forwarded verbatim to the inner `/skill/grasp` — same 80°-below-horizontal synthetic grasp, same reachability caveat as the grasp table above. Off by default. |
-| `visual_servo` | forwarded verbatim to the inner `/skill/grasp` — same hand-camera alignment and the same abort-on-failure behavior. Off by default. ⚠️ Budget: the servo alone can take 90 s, and pick_place spends its Gemini place-target detect *before* the grasp, so prefer omitting `timeout` (run to completion) when using this. |
+| `top_down` | True calls `/skill/top_down_grasp`, False `/skill/heuristic_grasp`. Off by default. |
+| `visual_servo` | forwarded verbatim to the inner grasp skill — same hand-camera alignment and the same abort-on-failure behavior. Off by default. ⚠️ Budget: the servo alone can take 90 s, and pick_place spends its Gemini place-target detect *before* the grasp, so prefer omitting `timeout` (run to completion) when using this. |
 
 The `place_target` is located with Gemini + SAM (not YOLO, whatever
 `target_object` routes to) and its **top face** becomes the drop point, anchored

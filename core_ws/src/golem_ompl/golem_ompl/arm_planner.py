@@ -24,6 +24,7 @@ position range other than the last one's narrows both models to it and rebuilds 
 from dataclasses import dataclass, replace
 
 import numpy as np
+import pink
 from pink.exceptions import NoSolutionFound
 import pinocchio as pin
 
@@ -242,20 +243,57 @@ class ArmPlanner:
             solver.add_frame_task(f'{self.grasp_frames[arm]}_task', self.grasp_frames[arm],
                                   target=pin.SE3(np.asarray(target, dtype=float)))
         active_mask = self._arm_mask(targets)
+        cfg = self.planner.config
+        elbow_model = self.planner.elbow_model
+        use_elbow_bias = cfg.elbow_out_bias and elbow_model.available
+        target_arms = tuple(targets.keys())
         planned = {}
+        best_ok = None
+
+        if use_elbow_bias and cfg.elbow_out_ik_cost > 0.0:
+            q_bias, w_bias = elbow_model.ik_bias_target_and_cost(
+                start, target_arms, cfg.elbow_out_preferred_roll,
+                cfg.elbow_out_ik_cost)
+            bias_task = pink.tasks.PostureTask(cost=w_bias)
+            bias_task.set_target(q_bias)
+            solver.extra_tasks = [bias_task]
+        else:
+            solver.extra_tasks = []
 
         def plannable(ik_result):
-            """Plan to a converged seed's solution; return whether a path was found."""
-            result = self.planner.plan(start, ik_result.q[ik_model.reduced_mask],
-                                       active_mask=active_mask)
+            """Plan to a converged seed's solution; prefer elbows-out over collapsed."""
+            nonlocal best_ok
+            q_goal = ik_result.q[ik_model.reduced_mask]
+            result = self.planner.plan(start, q_goal, active_mask=active_mask)
             planned['result'], planned['seed'] = result, ik_result.seed_name
-            if not result.success and log is not None:
-                log(f"The IK converged from seed '{ik_result.seed_name}', but planning to it "
-                    f'failed: {result.reason}; trying the next seed')
-            return result.success
+            if not result.success:
+                if log is not None:
+                    log(f"The IK converged from seed '{ik_result.seed_name}', but planning to "
+                        f'it failed: {result.reason}; trying the next seed')
+                return False
+            if not use_elbow_bias:
+                return True
+            body_q = self.planner._motor_q(q_goal)
+            cost = elbow_model.posture_cost(
+                q_goal, body_q, target_arms, cfg.elbow_out_preferred_roll,
+                cfg.elbow_out_min_roll, cfg.elbow_out_min_y)
+            if best_ok is None or cost < best_ok[0]:
+                best_ok = (cost, result, ik_result.seed_name)
+            collapsed = elbow_model.is_collapsed(
+                q_goal, body_q, target_arms,
+                cfg.elbow_out_min_roll, cfg.elbow_out_min_y)
+            if collapsed and log is not None:
+                log(f"Seed '{ik_result.seed_name}' collapsed an elbow inward "
+                    f'(cost={cost:.3f}); checking remaining seeds for an elbows-out solution')
+            return not collapsed
 
         timeout = self.default_ik_timeout if ik_timeout is None else float(ik_timeout)
-        solver.solve_ik_reduced(timeout=timeout, accept=plannable)
+        try:
+            solver.solve_ik_reduced(timeout=timeout, accept=plannable)
+        finally:
+            solver.extra_tasks = []
+        if best_ok is not None:
+            return self._arm_plan(best_ok[1], best_ok[2])
         if 'result' not in planned:
             return ArmPlan('no_ik_solution', self._empty_path(), NO_IK_SOLUTION)
         return self._arm_plan(planned['result'], planned['seed'])

@@ -24,7 +24,7 @@ def generate_launch_description():
             'use_skills', default_value='true',
             description='true: start graspgen_server and the golem_skills action servers'),
         DeclareLaunchArgument(
-            'use_yolo', default_value='false',
+            'use_yolo', default_value='true',
             description='true: start the YOLO-World detection publisher'),
         # Each node's debug output lands in its package's logs/<model>/.
         DeclareLaunchArgument('model_logging', default_value='true',
@@ -96,8 +96,8 @@ def generate_launch_description():
         ),
 
         # GraspGenX grasp planning loads a heavy GPU model, so it starts only with
-        # the skills that use it; the grasp skill chains
-        # gemini -> sam -> graspgen -> /grasp_frame_target.
+        # the skills that use it; /skill/graspgenx_grasp chains
+        # yolo -> sam -> graspgen -> /grasp_frame_target.
         Node(
             package='model_server',
             executable='graspgen_server',

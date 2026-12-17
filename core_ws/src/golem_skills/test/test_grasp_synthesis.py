@@ -12,13 +12,22 @@ import pytest
 
 from geometry_msgs.msg import PoseStamped
 
-from golem_skills.grasp_synthesis import (DEFAULT_METHOD, METHODS,
-                                          SynthesisInput, method_name)
+from golem_skills.grasp_synthesis import (
+    SynthesisInput, antipodal, centroid, graspgenx, heuristic, top_down)
 from golem_skills.grasp_synthesis.common import (GRIPPER_BASE_TO_CONTACT_M,
                                                  approach_from_az_pitch,
                                                  level_pose)
 from golem_skills.grasp_synthesis.ranking import CROSS_BODY_TIER
 from golem_skills.perception_utils import pose_to_matrix
+
+SYNTHESIZERS = {
+    'heuristic': heuristic.synthesize,
+    'top_down': top_down.synthesize,
+    'centroid': centroid.synthesize,
+    'antipodal': antipodal.synthesize,
+    'graspgenx_raw': graspgenx.synthesize_raw,
+    'graspgenx': graspgenx.synthesize_filtered,
+}
 
 
 class _Log:
@@ -109,46 +118,32 @@ def _planner_pool():
     return poses
 
 
-def test_registry():
-    """The registry holds the six methods, the default among them, and only top_down is staged."""
-    assert DEFAULT_METHOD in METHODS
-    assert set(METHODS) == {'heuristic', 'top_down', 'centroid', 'antipodal',
-                            'graspgenx', 'graspgenx_filtered'}
-    assert [m for m in METHODS.values() if m.staged] == [METHODS['top_down']]
-
-
-def test_goal_top_down_overrides_the_parameter():
-    """goal.top_down selects top_down over the parameter, which is stripped."""
-    assert method_name(True, 'antipodal') == 'top_down'
-    assert method_name(False, ' antipodal ') == 'antipodal'
-
-
-@pytest.mark.parametrize('name', sorted(METHODS))
+@pytest.mark.parametrize('name', sorted(SYNTHESIZERS))
 def test_every_method_produces_valid_candidates(name):
     """Every method returns valid candidates for a box-shaped object."""
     cloud = _box_cloud(OBJ, (0.04, 0.10, 0.06))
-    cands, err = METHODS[name].synthesize(
+    cands, err = SYNTHESIZERS[name](
         _input(cloud, planner=_fake_planner(_planner_pool())))
     assert err is None
     _assert_valid(cands)
 
 
 def test_top_down_contact_on_centroid():
-    """top_down puts the contact point on the centroid, 80 deg down, closing along pelvis +Y."""
+    """top_down puts the contact on the centroid, straight down (90 deg), closing along +Y."""
     cloud = _box_cloud(OBJ, (0.03, 0.03, 0.03))
-    cands, _ = METHODS['top_down'].synthesize(_input(cloud))
+    cands, _ = top_down.synthesize(_input(cloud))
     assert len(cands.grasps) == 1
     pose = cands.grasps[0].pose
     np.testing.assert_allclose(_contact(pose), cloud.mean(axis=0), atol=1e-6)
     R = pose_to_matrix(pose)[:3, :3]
-    assert math.degrees(math.asin(-R[2, 2])) == pytest.approx(80.0, abs=1e-6)
+    assert math.degrees(math.asin(-R[2, 2])) == pytest.approx(90.0, abs=1e-6)
     np.testing.assert_allclose(R[:, 0], [0.0, 1.0, 0.0], atol=1e-6)
 
 
 def test_heuristic_level_wrist_and_tier_order():
     """Heuristic grasps have a level wrist, contact on the centroid, in tier order."""
     cloud = _box_cloud(OBJ, (0.05, 0.05, 0.05))
-    cands, _ = METHODS['heuristic'].synthesize(_input(cloud))
+    cands, _ = heuristic.synthesize(_input(cloud))
     assert cands.tiers == sorted(cands.tiers)
     assert CROSS_BODY_TIER not in cands.tiers
     for g in cands.grasps:
@@ -163,7 +158,7 @@ def test_heuristic_level_wrist_and_tier_order():
 def test_heuristic_mirrors_per_arm(arm):
     """The heuristic method never approaches from across the body, for either arm."""
     cloud = _box_cloud(OBJ, (0.05, 0.05, 0.05))
-    cands, _ = METHODS['heuristic'].synthesize(_input(cloud, arm=arm))
+    cands, _ = heuristic.synthesize(_input(cloud, arm=arm))
     sign = 1.0 if arm == 'right' else -1.0
     for g in cands.grasps:
         ay = pose_to_matrix(g.pose)[1, 2]
@@ -173,7 +168,7 @@ def test_heuristic_mirrors_per_arm(arm):
 def test_centroid_closes_across_pelvis_y():
     """The centroid method closes across pelvis Y first and ends with the 45 deg X fallback."""
     cloud = _box_cloud(OBJ, (0.10, 0.02, 0.04))
-    cands, _ = METHODS['centroid'].synthesize(_input(cloud))
+    cands, _ = centroid.synthesize(_input(cloud))
     first = pose_to_matrix(cands.grasps[0].pose)[:3, :3]
     assert abs(first[1, 0]) > 0.9       # closing axis ~ pelvis Y
     assert cands.labels[-1] == 'centroid-x-45deg'
@@ -184,7 +179,7 @@ def test_antipodal_closes_across_minor_axis(long_axis):
     """The antipodal method closes across the minor axis and plans the minor extent."""
     size = (0.12, 0.03, 0.04) if long_axis == 'x' else (0.03, 0.12, 0.04)
     cloud = _box_cloud(OBJ, size)
-    cands, _ = METHODS['antipodal'].synthesize(_input(cloud))
+    cands, _ = antipodal.synthesize(_input(cloud))
     closing = pose_to_matrix(cands.grasps[0].pose)[:3, 0]
     minor = np.array([0.0, 1.0, 0.0]) if long_axis == 'x' else np.array([1.0, 0.0, 0.0])
     horiz = closing[:2] / np.linalg.norm(closing[:2])
@@ -194,10 +189,10 @@ def test_antipodal_closes_across_minor_axis(long_axis):
 
 
 def test_graspgenx_raw_executes_server_order_untouched():
-    """The graspgenx method keeps the server's grasps unchanged and in order, moving for five."""
+    """The raw GraspGenX helper keeps the server's grasps unchanged and in order."""
     pool = _planner_pool()
     planner = _fake_planner(pool)
-    cands, _ = METHODS['graspgenx'].synthesize(_input(
+    cands, _ = graspgenx.synthesize_raw(_input(
         _box_cloud(OBJ, (0.04, 0.04, 0.04)), planner=planner))
     assert len(cands.grasps) == len(pool)   # under MAX_GRASP_CHECKS
     assert cands.attempts == 5              # MAX_GRASP_ATTEMPTS
@@ -211,7 +206,7 @@ def test_graspgenx_raw_executes_server_order_untouched():
 def test_graspgenx_filtered_rerolls_and_drops_cross_body():
     """graspgenx_filtered drops the cross-body grasp and re-levels the mis-rolled one."""
     pool = _planner_pool()
-    cands, _ = METHODS['graspgenx_filtered'].synthesize(_input(
+    cands, _ = graspgenx.synthesize_filtered(_input(
         _box_cloud(OBJ, (0.04, 0.04, 0.04)), planner=_fake_planner(pool)))
     assert CROSS_BODY_TIER not in cands.tiers
     assert cands.tiers == sorted(cands.tiers)
@@ -231,7 +226,7 @@ def test_graspgenx_filtered_keeps_steep_grasps_with_their_roll():
     T[:3, :2] = T[:3, :2] @ np.array([[0.0, -1.0], [1.0, 0.0]])  # roll 90 deg
     from golem_skills.perception_utils import matrix_to_pose
     pool = _planner_pool() + [matrix_to_pose(T)]
-    cands, _ = METHODS['graspgenx_filtered'].synthesize(_input(
+    cands, _ = graspgenx.synthesize_filtered(_input(
         _box_cloud(OBJ, (0.04, 0.04, 0.04)), planner=_fake_planner(pool)))
     label = f'ggx-{len(pool) - 1}'
     assert label in cands.labels
@@ -239,17 +234,11 @@ def test_graspgenx_filtered_keeps_steep_grasps_with_their_roll():
         pose_to_matrix(cands.grasps[cands.labels.index(label)].pose), T, atol=1e-9)
 
 
-def test_only_graspgenx_methods_are_reach_checked():
-    """The executor's reach check runs for the two GraspGenX methods and no other."""
-    assert {m.name for m in METHODS.values() if m.reach_check} == {
-        'graspgenx', 'graspgenx_filtered'}
-
-
-@pytest.mark.parametrize('name', sorted(METHODS))
+@pytest.mark.parametrize('name', sorted(SYNTHESIZERS))
 def test_min_pitch_gate(name):
     """Every method honours the minimum downward pitch or reports why it cannot."""
     cloud = _box_cloud(OBJ, (0.04, 0.04, 0.04))
-    cands, err = METHODS[name].synthesize(
+    cands, err = SYNTHESIZERS[name](
         _input(cloud, min_pitch=25.0, planner=_fake_planner(_planner_pool())))
     if err is not None:
         assert 'pitched' in err
@@ -263,23 +252,18 @@ def test_planner_failure_is_a_reason_not_an_exception():
     def no_plan(*_, **__):
         """Return no plan."""
         return None
-    for name in ('graspgenx', 'graspgenx_filtered'):
-        cands, err = METHODS[name].synthesize(
+    for fn in (graspgenx.synthesize_raw, graspgenx.synthesize_filtered):
+        cands, err = fn(
             _input(_box_cloud(OBJ, (0.04, 0.04, 0.04)), planner=no_plan))
         assert cands is None and 'no grasp planned' in err
 
 
-@pytest.mark.parametrize('name', ['graspgenx', 'graspgenx_filtered'])
-def test_graspgenx_without_a_gripper_model_plans_nothing(name):
+@pytest.mark.parametrize('fn', [graspgenx.synthesize_raw, graspgenx.synthesize_filtered])
+def test_graspgenx_without_a_gripper_model_plans_nothing(fn):
     """With no GraspGenX gripper for the robot, the service is not called and the method fails."""
     planner = _fake_planner(_planner_pool())
     inp = _input(_box_cloud(OBJ, (0.04, 0.04, 0.04)), planner=planner)
     inp.gripper_name = None
-    cands, err = METHODS[name].synthesize(inp)
+    cands, err = fn(inp)
     assert cands is None and 'no model' in err
     assert planner.calls == []
-
-
-def test_only_the_graspgenx_methods_need_graspgen():
-    """The heuristic methods run on any robot; the two GraspGenX ones need its model."""
-    assert {n for n, m in METHODS.items() if m.graspgen} == {'graspgenx', 'graspgenx_filtered'}

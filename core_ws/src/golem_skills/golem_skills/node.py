@@ -21,14 +21,17 @@ from .run_telemetry import describe_goal
 from model_server.model_logging import ModelLogger, declare_logging_params
 from .skills import (
     OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
-    GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
-    FrontierExploreSkill,
+    GraspSkill, HeuristicGraspSkill, TopDownGraspSkill, CentroidGraspSkill,
+    AntipodalGraspSkill, GraspGenXGraspSkill, PickPlaceSkill, PlaceSkill,
+    PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill,
 )
 
 
 class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
-                 CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
-                 PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill):
+                 CloseLidSkill, NavigateSkill, GraspSkill, HeuristicGraspSkill,
+                 TopDownGraspSkill, CentroidGraspSkill, AntipodalGraspSkill,
+                 GraspGenXGraspSkill, PickPlaceSkill, PlaceSkill, PressSkill,
+                 SlideRackSkill, TurnSkill, FrontierExploreSkill):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -46,7 +49,11 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             'open_lid':   self._exec_open_lid,
             'close_lid':  self._exec_close_lid,
             'navigate':   self._exec_navigate,
-            'grasp':      self._exec_grasp,
+            'heuristic_grasp':  self._exec_heuristic_grasp,
+            'top_down_grasp':   self._exec_top_down_grasp,
+            'centroid_grasp':   self._exec_centroid_grasp,
+            'antipodal_grasp':  self._exec_antipodal_grasp,
+            'graspgenx_grasp':  self._exec_graspgenx_grasp,
             'pick_place': self._exec_pick_place,
             'place':      self._exec_place,
             'press':      self._exec_press,

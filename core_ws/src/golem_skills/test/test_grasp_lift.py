@@ -50,14 +50,14 @@ def _lift(node, frame=SLAM_FRAME, remaining=60.0, cancel=False):
 
 
 def test_the_lift_is_absolute_rungs_up_from_the_grasp_pose_on_the_pinch_frame():
-    """Each rung is LIFT_STEP more above the grasp pose, unplanned, on the hand's pinch frame."""
+    """Each rung is LIFT_STEP above the grasp pose, OMPL-planned, on the hand's pinch frame."""
     node = _Node()
     assert _lift(node) is None
     rungs = int(round(LIFT_HEIGHT / LIFT_STEP))
     assert [frame for frame, _, _, _ in node.moves] == ['left_grasp_frame'] * rungs
     np.testing.assert_allclose([z for _, z, _, _ in node.moves],
                                [GRASP_POSE.position.z + (k + 1) * LIFT_STEP for k in range(rungs)])
-    assert all(world_ok and not do_plan for _, _, world_ok, do_plan in node.moves)
+    assert all(world_ok and do_plan for _, _, world_ok, do_plan in node.moves)
 
 
 def test_a_grasp_without_a_world_anchor_lifts_in_the_pelvis_frame():

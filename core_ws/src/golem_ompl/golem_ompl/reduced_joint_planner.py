@@ -10,6 +10,8 @@ from ompl import base as ob
 from ompl import geometric as og
 from dataclasses import dataclass
 
+from golem_ompl.elbow_bias import ElbowOutModel
+
 # two arms of seven IK joints each, left first: an arm whose start and goal differ by less
 # than _ARM_MOVE_TOL (rad) on every joint is pinned when the caller gives no active mask
 _ARM_REDUCED_NQ = 14
@@ -62,6 +64,13 @@ class PlannerConfig:
     # the start is the robot's measured pose, which can sit marginally past a joint limit;
     # an overshoot up to this is clamped into the limits, a larger one fails the plan
     start_limit_tolerance: float = 0.05
+    # elbows-out bias: keeps active arms from collapsing inward during IK and OMPL planning,
+    # relaxing only if no elbows-out path exists
+    elbow_out_bias: bool = True
+    elbow_out_min_roll: float = 0.0
+    elbow_out_min_y: float = 0.0
+    elbow_out_preferred_roll: float = 0.45
+    elbow_out_ik_cost: float = 1.0
 
 
 @dataclass
@@ -90,6 +99,9 @@ class ReducedJointPlanner:
         self.corridor_min_z = {}
         # an ObstacleChecker for the current plan, or None: no obstacles are checked
         self.obstacles = None
+        # elbows-out model and per-plan floors (active during the guarded pass)
+        self.elbow_model = ElbowOutModel(self.robot_model)
+        self._elbow_floors = None
         # the joints that may move, and where the others are pinned
         self.active_mask = np.ones(self.nq, dtype=bool)
         self.pinned_q = np.zeros(self.nq)
@@ -179,9 +191,12 @@ class ReducedJointPlanner:
         return bounds
 
     def _apply_active_bounds(self):
-        """Collapse the OMPL bounds of the inactive joints to their pinned values."""
+        """Collapse inactive joint bounds to pinned values and apply any elbows-out guard."""
         lower = np.copy(self.model_lower)
         upper = np.copy(self.model_upper)
+        if self._elbow_floors:
+            lower, upper = self.elbow_model.apply_roll_bounds(
+                lower, upper, self._elbow_floors)
         lower[~self.active_mask] = self.pinned_q[~self.active_mask]
         upper[~self.active_mask] = self.pinned_q[~self.active_mask]
         self.space.setBounds(self._make_bounds(lower, upper))
@@ -275,7 +290,17 @@ class ReducedJointPlanner:
         reason = self._workspace_constraint_failure(q, name)
         if reason:
             return reason
+        reason = self._elbow_failure(q, name)
+        if reason:
+            return reason
         return ''
+
+    def _elbow_failure(self, q_reduced, name):
+        """Return why q_reduced collapses an active elbow inward, or '' when unguarded."""
+        if not self._elbow_floors:
+            return ''
+        return self.elbow_model.collapse_failure(
+            q_reduced, self._motor_q(q_reduced), self._elbow_floors, name)
 
     def _obstacle_failure(self, q_reduced, name):
         """Return why q_reduced brings an arm too near an obstacle, or '' (or no obstacles)."""
@@ -551,7 +576,8 @@ class ReducedJointPlanner:
                 q = (1.0 - segment_alpha) * path[idx]
                 q += segment_alpha * path[idx + 1]
                 reason = (self._obstacle_failure(q, f'path segment {idx}') or
-                          self._workspace_constraint_failure(q, f'path segment {idx}'))
+                          self._workspace_constraint_failure(q, f'path segment {idx}') or
+                          self._elbow_failure(q, f'path segment {idx}'))
                 if reason:
                     return reason
         return ''
@@ -586,6 +612,7 @@ class ReducedJointPlanner:
         self._set_workspace_corridor(start, goal)
 
         # invalid endpoints are refused before OMPL does any sampling
+        self._elbow_floors = None
         for name, q in [('start', start), ('goal', goal)]:
             reason = self._validity_failure(q, name)
             if reason:
@@ -595,6 +622,26 @@ class ReducedJointPlanner:
                     reason=reason,
                 )
 
+        try:
+            if self.config.elbow_out_bias and self.elbow_model.available:
+                active_arms = self.elbow_model.active_arms(self.active_mask)
+                if active_arms:
+                    self._elbow_floors = self.elbow_model.guard_floors(
+                        start, goal, self._motor_q(start), self._motor_q(goal),
+                        active_arms, self.config.elbow_out_min_roll,
+                        self.config.elbow_out_min_y)
+                    result = self._plan_once(start, goal)
+                    if result.success:
+                        return result
+                    # No elbows-out path exists (e.g. obstacle-constrained); relax
+                    # and retry across the full joint limits.
+                    self._elbow_floors = None
+            return self._plan_once(start, goal)
+        finally:
+            self._elbow_floors = None
+
+    def _plan_once(self, start, goal):
+        """Try direct path then OMPL from start to goal under current bounds and guards."""
         direct_failure = ''
         if self.config.try_direct:
             path = self._direct_path(start, goal)

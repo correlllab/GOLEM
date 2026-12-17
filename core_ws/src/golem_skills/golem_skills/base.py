@@ -8,7 +8,7 @@ inherits from it and from every mixin under skills/). It owns:
   * the clients: /grasp_frame_target (the arm controller, golem_upper_ik or
     lmg_deploy) and the measured grasp-frame poses it publishes, the per-arm
     gripper services, gemini_query, sam_segment and graspgen, and the node's
-    own /skill/grasp (for pick_place);
+    own grasp skills (for pick_place);
   * the head-camera caches (color, aligned depth, intrinsics), the hand
     cameras' yolo_server bundles (each frame with its aligned depth and
     intrinsics) and TF;
@@ -36,7 +36,8 @@ from rclpy.duration import Duration as RclpyDuration
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
+from rcl_interfaces.msg import Parameter, ParameterDescriptor, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
 
 from action_msgs.msg import GoalStatus
 from builtin_interfaces.msg import Duration
@@ -66,7 +67,6 @@ from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
     gemini_boxes,
 )
-from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
 from .robots import (ARM_CONTROLLERS, ARMS, DEFAULT_ARM_CONTROLLER, DEFAULT_ROBOT, ROBOTS,
@@ -79,6 +79,10 @@ CAMERA_NS = '/realsense/head'
 COLOR_IMAGE_TOPIC = f'{CAMERA_NS}/color/image_raw/compressed'
 DEPTH_IMAGE_TOPIC = f'{CAMERA_NS}/aligned_depth_to_color/image_raw/compressedDepth'
 CAMERA_INFO_TOPIC = f'{CAMERA_NS}/color/camera_info'
+# head-camera YOLO DetectionBundle topic (yolo_server publishes it at ~5 Hz)
+HEAD_DETECTION_TOPIC = f'{COLOR_IMAGE_TOPIC}/detections'
+# s to wait on yolo_server's parameter service when adding an open-vocab query
+YOLO_PARAM_TIMEOUT_SEC = 2.0
 # yolo_server's DetectionBundle per hand camera; the visual servo reads the
 # grasping arm's bundle, which carries that camera's aligned depth and intrinsics
 ARM_DETECTION_TOPICS = {
@@ -104,7 +108,7 @@ GRIP_FORCE_N = 25.7
 # then go limp, dropping it; reset_overload clears that without opening the
 # fingers, so a thread per arm calls reset_overload then close every tick. The
 # loop prevents those gripper overload crashes. It outlives the skill that
-# started it (the object is still held after /skill/grasp returns) and stops
+# started it (the object is still held after a grasp skill returns) and stops
 # only when the gripper is commanded to an aperture again (open_gripper,
 # set_gripper) or the node exits (daemon thread).
 GRIP_HOLD_RATE_HZ = 5.0
@@ -229,26 +233,35 @@ ROBOT_WAIT_POLL_SEC = 0.01
 # /safety/heartbeat (10 Hz) may stay silent before arm motion halts
 HEARTBEAT_TIMEOUT_SEC = 0.5
 
+# Grasp skills served by SkillsNode (each its own /skill/<name> action)
+GRASP_SKILLS = frozenset({
+    'heuristic_grasp', 'top_down_grasp', 'centroid_grasp',
+    'antipodal_grasp', 'graspgenx_grasp',
+})
+
 # Skills whose runs get a run_telemetry directory: the implemented manipulation
 # skills that move the base. pick_place's in-process grasp shares the outer
 # pick_place recorder.
-RECORDED_SKILLS = frozenset({'grasp', 'pick_place'})
+RECORDED_SKILLS = GRASP_SKILLS | {'pick_place'}
 
-# skill name -> (action type, action server name); SkillsNode serves every
-# entry and the grasp client below uses the grasp entry
+# skill name -> (action type, action server name); SkillsNode serves every entry
 SKILL_ACTIONS = {
-    'close_door':  (SkillCloseDoor,  '/skill/close_door'),
-    'open_door':   (SkillOpenDoor,   '/skill/open_door'),
-    'close_lid':   (SkillCloseLid,   '/skill/close_lid'),
-    'open_lid':    (SkillOpenLid,    '/skill/open_lid'),
-    'navigate':    (SkillNavigate,   '/skill/navigate'),
-    'grasp':       (SkillGrasp,      '/skill/grasp'),
-    'pick_place':  (SkillPickPlace,  '/skill/pick_place'),
-    'place':       (SkillPlace,      '/skill/place'),
-    'press':       (SkillPress,      '/skill/press'),
-    'slide_rack':  (SkillSlideRack,  '/skill/slide_rack'),
-    'turn_lever':  (SkillTurnLever,  '/skill/turn_lever'),
-    'twist_knob':  (SkillTwistKnob,  '/skill/twist_knob'),
+    'close_door':       (SkillCloseDoor,       '/skill/close_door'),
+    'open_door':        (SkillOpenDoor,        '/skill/open_door'),
+    'close_lid':        (SkillCloseLid,        '/skill/close_lid'),
+    'open_lid':         (SkillOpenLid,         '/skill/open_lid'),
+    'navigate':         (SkillNavigate,        '/skill/navigate'),
+    'heuristic_grasp':  (SkillGrasp,           '/skill/heuristic_grasp'),
+    'top_down_grasp':   (SkillGrasp,           '/skill/top_down_grasp'),
+    'centroid_grasp':   (SkillGrasp,           '/skill/centroid_grasp'),
+    'antipodal_grasp':  (SkillGrasp,           '/skill/antipodal_grasp'),
+    'graspgenx_grasp':  (SkillGrasp,           '/skill/graspgenx_grasp'),
+    'pick_place':       (SkillPickPlace,       '/skill/pick_place'),
+    'place':            (SkillPlace,           '/skill/place'),
+    'press':            (SkillPress,           '/skill/press'),
+    'slide_rack':       (SkillSlideRack,       '/skill/slide_rack'),
+    'turn_lever':       (SkillTurnLever,       '/skill/turn_lever'),
+    'twist_knob':       (SkillTwistKnob,       '/skill/twist_knob'),
     'frontier_explore': (SkillFrontierExplore, '/skill/frontier_explore'),
 }
 
@@ -345,7 +358,7 @@ class SkillsBase(Node):
 
         # One reentrant group for everything, so a skill's execute callback can
         # block on inner futures while the executor's other threads complete
-        # them, and pick_place can call this node's own /skill/grasp.
+        # them, and pick_place can call this node's own grasp skills.
         self._cb_group = ReentrantCallbackGroup()
 
         # The robot the skills drive (robots.py): its grasp frames, named
@@ -442,13 +455,18 @@ class SkillsBase(Node):
             callback_group=self._cb_group)
 
         # gemini_query: image (+ text) -> text; sam_segment: image + text/boxes ->
-        # mono8 mask; graspgen: object cloud -> ranked 6-DOF grasps
+        # mono8 mask; graspgen: object cloud -> ranked 6-DOF grasps;
+        # yolo_server parameter services: add open-vocab queries dynamically
         self.gemini_cli = self.create_client(
             GeminiQuery, 'gemini_query', callback_group=self._cb_group)
         self.sam_cli = self.create_client(
             SamSegment, 'sam_segment', callback_group=self._cb_group)
         self.graspgen_cli = self.create_client(
             GraspGen, 'graspgen', callback_group=self._cb_group)
+        self.yolo_get_params_cli = self.create_client(
+            GetParameters, '/yolo_server/get_parameters', callback_group=self._cb_group)
+        self.yolo_set_params_cli = self.create_client(
+            SetParameters, '/yolo_server/set_parameters', callback_group=self._cb_group)
 
         # the arm controller's grasp-frame action (golem_upper_ik's
         # frame_task_server or lmg_deploy's marl_deploy_node)
@@ -491,13 +509,16 @@ class SkillsBase(Node):
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
 
-        # pick_place runs the grasp through this node's own /skill/grasp server
+        # pick_place runs its inner grasp through this node's own grasp servers
         # (safe under the reentrant group and multithreaded executor). The
-        # server comes up with this node, so there is no wait_for_server. The
+        # servers come up with this node, so there is no wait_for_server. The
         # SkillGrasp result carries only success and message, so the grasp
         # hands its GraspOutcome to the caller on the instance (skills/grasp.py).
-        self.grasp_skill_cli = ActionClient(
-            self, SkillGrasp, SKILL_ACTIONS['grasp'][1],
+        self.heuristic_grasp_cli = ActionClient(
+            self, SkillGrasp, SKILL_ACTIONS['heuristic_grasp'][1],
+            callback_group=self._cb_group)
+        self.top_down_grasp_cli = ActionClient(
+            self, SkillGrasp, SKILL_ACTIONS['top_down_grasp'][1],
             callback_group=self._cb_group)
         # GraspOutcome of the last successful grasp, or None
         self._last_grasp_outcome = None
@@ -546,6 +567,8 @@ class SkillsBase(Node):
         self._latest_depth = None
         # color CameraInfo (intrinsics and optical frame)
         self._latest_caminfo = None
+        # (DetectionBundle, robot_now arrival time) from head-camera yolo_server
+        self._latest_head_detections = (None, 0.0)
         self._latest_arm_detections = {arm: None for arm in ARM_DETECTION_TOPICS}
         self.create_subscription(
             CompressedImage, COLOR_IMAGE_TOPIC, self._on_color_image,
@@ -555,6 +578,9 @@ class SkillsBase(Node):
             qos_profile_sensor_data, callback_group=self._cb_group)
         self.create_subscription(
             CameraInfo, CAMERA_INFO_TOPIC, self._on_caminfo,
+            qos_profile_sensor_data, callback_group=self._cb_group)
+        self.create_subscription(
+            DetectionBundle, HEAD_DETECTION_TOPIC, self._on_head_detections,
             qos_profile_sensor_data, callback_group=self._cb_group)
         for arm, topic in ARM_DETECTION_TOPICS.items():
             self.create_subscription(
@@ -592,15 +618,8 @@ class SkillsBase(Node):
         self._run_lock = threading.Lock()
         self._active_run = None
 
-        # read per goal, so `ros2 param set /golem_skills grasp_method <name>`
-        # applies to the next grasp; _check_grasp_method refuses unknown names
-        self.declare_parameter('grasp_method', DEFAULT_METHOD, ParameterDescriptor(
-            description=('grasp_synthesis method for /skill/grasp, one of '
-                         f'{sorted(METHODS)}; goal.top_down overrides it')))
-        self.add_on_set_parameters_callback(self._check_grasp_method)
-        # Grasp execution depths, read per goal like grasp_method; the defaults
-        # are the grasp skill's constants, imported here because its modules
-        # import this one.
+        # Grasp execution depths, read per goal; the defaults are the grasp
+        # skill's constants, imported here because its modules import this one.
         from .skills.grasp import CONTACT_OFFSET
         from .skills.grasp_servo import VISUAL_SERVO_DEPTH_M
         self.declare_parameter('contact_offset', CONTACT_OFFSET, ParameterDescriptor(
@@ -623,6 +642,10 @@ class SkillsBase(Node):
         """Cache the latest head-camera color CameraInfo."""
         self._latest_caminfo = msg
 
+    def _on_head_detections(self, msg: DetectionBundle):
+        """Cache the latest head-camera YOLO DetectionBundle and its arrival time."""
+        self._latest_head_detections = (msg, self.robot_now())
+
     def _on_arm_detections(self, arm, msg: DetectionBundle):
         """Cache the latest hand-camera YOLO DetectionBundle for `arm`."""
         self._latest_arm_detections[arm] = msg
@@ -634,6 +657,48 @@ class SkillsBase(Node):
     def latest_caminfo(self):
         """Return the latest head-camera color CameraInfo, or None."""
         return self._latest_caminfo
+
+    def latest_head_detections(self):
+        """Return (latest head-camera YOLO DetectionBundle or None, robot arrival time)."""
+        return self._latest_head_detections
+
+    def ensure_yolo_query(self, obj, outer_gh=None):
+        """
+        Ensure `obj` is in yolo_server's live `queries` parameter; return timestamp [s].
+
+        Returns 0.0 when `obj` is already queried (or yolo_server's parameter
+        service is unavailable), so an already-cached DetectionBundle can be
+        used immediately. When `obj` is appended to `queries`, returns the
+        robot time right after SetParameters so callers wait for a fresh cycle.
+        """
+        from .skills.grasp_detection import yolo_label_matches
+        if not (self.yolo_get_params_cli.service_is_ready()
+                and self.yolo_set_params_cli.service_is_ready()):
+            return 0.0
+        get_req = GetParameters.Request(names=['queries'])
+        get_resp = self._call_service(
+            self.yolo_get_params_cli, get_req, 'yolo_server/get_parameters',
+            timeout_sec=YOLO_PARAM_TIMEOUT_SEC, outer_gh=outer_gh)
+        if get_resp is None or not get_resp.values:
+            return 0.0
+        current = list(get_resp.values[0].string_array_value)
+        if any(yolo_label_matches(q, obj) for q in current):
+            return 0.0
+        updated = current + [obj]
+        param = Parameter(
+            name='queries',
+            value=ParameterValue(
+                type=ParameterType.PARAMETER_STRING_ARRAY,
+                string_array_value=updated))
+        set_req = SetParameters.Request(parameters=[param])
+        set_resp = self._call_service(
+            self.yolo_set_params_cli, set_req, 'yolo_server/set_parameters',
+            timeout_sec=YOLO_PARAM_TIMEOUT_SEC, outer_gh=outer_gh)
+        if set_resp is None or not set_resp.results or not set_resp.results[0].successful:
+            self.get_logger().warn(f'ensure_yolo_query: failed to add {obj!r} to yolo_server')
+            return 0.0
+        self.get_logger().info(f'ensure_yolo_query: added {obj!r} to yolo_server queries')
+        return self.robot_now()
 
     def latest_arm_detections(self, arm):
         """Return the latest hand-camera YOLO DetectionBundle for `arm`, or None."""
@@ -695,15 +760,6 @@ class SkillsBase(Node):
         for t in tfs:
             t.header.stamp = stamp
         self.tf_broadcaster.sendTransform(tfs)
-
-    def _check_grasp_method(self, params):
-        """Refuse a `grasp_method` value that is not in METHODS."""
-        for p in params:
-            if p.name == 'grasp_method' and p.value not in METHODS:
-                return SetParametersResult(
-                    successful=False,
-                    reason=f'grasp_method must be one of {sorted(METHODS)}')
-        return SetParametersResult(successful=True)
 
     def _on_skill_cancel(self, _cancel_request):
         """Accept every cancel request of a skill goal."""
@@ -1823,10 +1879,6 @@ class SkillsBase(Node):
             out_dir = run_dir(self._run_log_root, skill,
                               getattr(goal, 'target_object', ''))
             request = describe_goal(goal)
-            # grasp and pick_place goals
-            if hasattr(goal, 'top_down'):
-                request['grasp_method'] = method_name(
-                    goal.top_down, self.get_parameter('grasp_method').value)
             try:
                 rec = RunRecorder(
                     self, skill, out_dir, self.world_frame, self.robot.grasp_frames,

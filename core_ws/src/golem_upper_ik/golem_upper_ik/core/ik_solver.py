@@ -118,6 +118,8 @@ class IKSolver:
         self.d_min = d_min
 
         self.frame_tasks = {}  # task name -> pink FrameTask
+        # optional secondary tasks (e.g. OMPL's elbows-out null-space bias)
+        self.extra_tasks = []
         # a light regulariser holding the current posture, and the joint-space goal task
         self.posture_task = pink.tasks.PostureTask(cost=1e-3)
         self.config_task = pink.tasks.PostureTask(cost=30.0)
@@ -347,7 +349,7 @@ class IKSolver:
             self.posture_task.set_target_from_configuration(
                 self.configuration_reduced,
             )
-            tasks = list(self.frame_tasks.values()) + [self.posture_task]
+            tasks = list(self.frame_tasks.values()) + self.extra_tasks + [self.posture_task]
             vel = self._ik_reduced(tasks, alpha)
             self.configuration_reduced.update(
                 self._clamp_reduced(self.configuration_reduced.integrate(vel, alpha)))

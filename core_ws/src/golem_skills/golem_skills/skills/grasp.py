@@ -1,25 +1,18 @@
 """
-Execute /skill/grasp: perception, a pluggable synthesis method, one executor.
+Shared execution primitives for the five grasp skills.
 
-The flow (_exec_grasp):
+Each grasp strategy lives in its own short skill module under skills/:
 
-    prep -> detect_object (Gemini box) -> segment_object (SAM mask -> cloud)
-         -> get_grasp_candidates (the selected grasp_synthesis method)
-         -> per candidate, in the method's order: for a reach-checked method,
-            skip it when the IK or the scene says the approach fails
-            (grasp_reach.py); take off in Z, transit to the pre-grasp, then
-            in along the grasp axis (or the visual servo); a candidate whose
-            pre-grasp or contact is not reached is dropped and the next one
-            tried
-         -> close -> check the hand holds something
-         -> lift LIFT_HEIGHT straight up -> check the hand still holds it
+  heuristic_grasp.py  /skill/heuristic_grasp  level-wrist centroid grasps
+  top_down_grasp.py   /skill/top_down_grasp   staged steep top-down grasp
+  centroid_grasp.py   /skill/centroid_grasp   surface-tilted centroid grasps
+  antipodal_grasp.py  /skill/antipodal_grasp  top-slab PCA minor-axis grasps
+  graspgenx_grasp.py  /skill/graspgenx_grasp  GraspGenX 6-DOF grasps + reach check
 
-Perception and execution are the same for every synthesis method; only the
-candidate list differs (grasp_synthesis/__init__.py has the methods and how a
-goal selects one). The same path runs in the sim and on the robot, with no
-switches: head-camera detection is grasp_detection.py, the visual servo
-grasp_servo.py, the reach check grasp_reach.py, the RViz markers
-grasp_markers.py.
+Each skill handles its own prep, YOLO detection (grasp_detection.py), SAM
+segmentation, and candidate synthesis, then calls GraspSkill._execute_grasp()
+to approach the first reachable candidate, close, check the grip, and lift
+LIFT_HEIGHT straight up.
 
 SAFETY: every arm move is refused once golem_safety's heartbeat halts the arms
 or the arm controller aborts a move for a fault (SkillsBase.arm_halt_reason);
@@ -42,7 +35,7 @@ from tf2_ros import TransformException
 from custom_ros_messages.action import SkillGrasp
 
 from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS
-from ..grasp_synthesis import METHODS, SynthesisInput, method_name
+from ..grasp_synthesis import SynthesisInput
 from ..grasp_synthesis.common import pose_at
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
@@ -50,7 +43,7 @@ from ..perception_utils import (approach_pose, matrix_to_pose, pose_quat,
                                 pose_to_matrix, pose_xyz, quat_geodesic, quat_slerp,
                                 transform_to_matrix)
 from .grasp_detection import GraspDetection, perception_name
-from .grasp_markers import TARGET_FRAME, GraspMarkers
+from .grasp_markers import GraspMarkers
 from .grasp_reach import GraspReach, scene_obstacles
 from .grasp_servo import GraspServo
 
@@ -322,118 +315,64 @@ class _Contact:
 
 
 class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
-    """Provide /skill/grasp's execute callback and its pipeline to SkillsNode."""
+    """Provide the shared grasp execution pipeline to the five grasp skill mixins."""
 
-    def _exec_grasp(self, gh):
+    def _start_grasp_run(self, gh, skill_name, needs_graspgen=False):
         """
-        Grasp goal.target_object and leave it held, lifted LIFT_HEIGHT; return the result.
+        Validate a SkillGrasp goal and prepare its _Run context.
 
-        prep -> detect_object -> segment_object -> get_grasp_candidates ->
-        _reach_candidate -> close -> grip check (grip_failure) -> lift
-        (_lift_grasped) -> grip check. A lift that stops short leaves the
-        grasp a success, its message saying why; an object lost in the lift
-        fails it. The method is
-        the `grasp_method` parameter, or `top_down` when the goal sets it
-        (_resolve_grasp_method).
-
-        Optional goal fields (SkillGrasp.action; zero / false = off):
-          top_down: use the top_down synthesis method for this goal;
-          min_downward_pitch_deg: keep only grasps approaching at least this
-            far below horizontal;
-          visual_servo: replace the contact move with servo().
-
-        `self._last_grasp_outcome` is cleared at the start and set only by a
-        successful grasp, so a failed grasp never leaks a stale outcome to
-        pick_place; one grasp goal runs at a time. TARGET_FRAME is broadcast
-        while the goal runs and dropped when it ends, however it ends.
+        Returns (run, arm, obj, None) on success, or (run, None, None, reason)
+        when the arm or robot capabilities refuse the goal before moving.
         """
-        try:
-            return self._grasp(gh)
-        finally:
-            self.drop_tf(TARGET_FRAME)
-
-    def _grasp(self, gh):
-        """Run the grasp goal's body (see _exec_grasp)."""
         goal = gh.request
-        run = _Run(self, gh, SkillGrasp, 'grasp')
+        run = _Run(self, gh, SkillGrasp, skill_name)
         self._last_grasp_outcome = None
         arm = self._validated_arm(goal)
         if arm is None and goal.arm.strip().lower() not in ('', 'none'):
-            return run.abort(f'invalid arm {goal.arm!r}')
-        method, err = self._resolve_grasp_method(goal)
+            return run, None, None, f'invalid arm {goal.arm!r}'
+        err = self._robot_refusal(skill_name, goal, needs_graspgen=needs_graspgen)
         if err:
-            return run.abort(err)
-        err = self._robot_refusal(method, goal)
-        if err:
-            return run.abort(err)
+            return run, None, None, err
         obj = perception_name(goal.target_object)
         self.get_logger().info(
-            f'grasp: {obj!r} with synthesis method {method.name!r}'
+            f'{skill_name}: {obj!r}'
             f'{" + visual servo" if goal.visual_servo else ""}')
-        if method.reach_check:
-            # built in the background while perception runs
-            self._reach_model_start()
+        return run, arm, obj, None
 
-        if not run.phase('detect_object', 0.0):
-            return run.result
-        # Arms to the robot's prep posture first, out of the head camera's
-        # view (an arm across the object corrupts the box, mask and cloud);
-        # planned, because the arms start wherever the last skill left them.
-        # The only failure without a retreat: the skill has not moved the arm
-        # yet.
-        if not self.goto_posture('prep', self.postures.prep, outer_gh=gh):
-            return run.abort("move to 'prep' before detection failed")
+    def _build_synthesis_input(self, goal, obj, arm, obj_cloud, scene):
+        """Pack perception output and goal options into a SynthesisInput."""
+        return SynthesisInput(
+            obj=obj, arm=arm, cloud=obj_cloud, scene=scene,
+            min_pitch_deg=float(goal.min_downward_pitch_deg or 0.0),
+            plan_grasp=self.plan_grasp, log=self.get_logger(),
+            gripper_name=self.robot.graspgen_gripper)
 
+    def _execute_grasp(self, run, gh, goal, skill_name, obj, arm, cands,
+                       obj_cloud, scene, reset, reach_check=False):
+        """
+        Execute `cands` from approach through close, grip check, and post-grasp lift.
+
+        Snapshots targets into self.world_frame, approaches candidates in order
+        (with optional pre-flight reach checks), closes the gripper, checks the
+        grip, lifts LIFT_HEIGHT straight up, and re-checks the grip. Retreats on
+        non-halt failures after the arm has moved.
+        """
         def fail(message):
             """Lift the hand clear of the workspace, then abort with `message`."""
             self._retreat_after_failure(arm, gh)
             return run.abort(message)
 
-        box = self.detect_object(obj, run, gh, arm)
-        if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return fail('detection canceled or timed out')
-        obj_cloud, scene, err = self.segment_object(obj, box, gh)
-        if err:
-            return fail(err)
         centroid_p = obj_cloud.mean(axis=0)
-        # no arm requested: the arm whose gripper is closest to the object
-        if arm is None:
-            arm = self._closest_arm(centroid_p)
-        self._note_run_arm(arm)
-
-        # Opened after 'prep' and before staging, so the arm travels to the
-        # staging pose and everything after it with the gripper open.
-        if not self.open_gripper(arm, OPEN_PERCENT):
-            return fail('gripper pre-open failed')
-
-        # A staged method starts from the arm's staging posture: a repeatable
-        # posture above the workspace for a steep top-down approach, with the
-        # other arm at prep. Other methods start from prep.
-        if method.staged:
-            if not self.goto_posture(f'staging {arm}', self.postures.staging[arm],
-                                     outer_gh=gh):
-                return fail(f'move to the {arm} staging posture failed')
-
-        if not run.phase('approach_grasp', 0.4):
-            return run.result
-        cands, err = self.get_grasp_candidates(method, goal, obj, arm,
-                                               obj_cloud, scene)
-        if err:
-            return fail(err)
-
         targets = self._snapshot_targets(cands, centroid_p)
-        # the run_telemetry target is the object centroid in the world frame
         if targets.centroid_w is not None:
             self._note_run_target(targets.centroid_w)
-        reset = ((f'staging {arm}', self.postures.staging[arm]) if method.staged
-                 else ('prep', self.postures.prep))
-        obstacles = scene_obstacles(scene, obj_cloud) if method.reach_check else None
+        obstacles = scene_obstacles(scene, obj_cloud) if reach_check else None
         contact, err = self._reach_candidate(run, gh, goal, obj, arm, cands,
                                              targets, reset,
-                                             method.reach_check, obstacles)
+                                             reach_check, obstacles)
         if err:
-            # A failed walk ends with the arms reset and a halted
-            # arm must not move, so only a servo cut short retreats.
+            # A failed walk ends with the arms reset and a halted arm must not
+            # move, so only a servo cut short retreats.
             if contact is not None:
                 return fail(err)
             return run.abort(err)
@@ -447,7 +386,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         self.get_clock().sleep_for(RclpyDuration(seconds=POST_CLOSE_SETTLE_SEC))
         reason, held = self._grip_check(arm, closed_at)
         if reason is not None:
-            return fail(f'grasp of {obj!r} with {method.name} candidate '
+            return fail(f'{skill_name} of {obj!r} with candidate '
                         f'{cands.labels[contact.idx]} failed: {reason}')
 
         # the CONTACT pose, where the hand actually is, in the world snapshot's
@@ -470,12 +409,12 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         reason, held = self._grip_check(arm, self.robot_now())
         if reason is not None:
             self._last_grasp_outcome = None
-            return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
+            return fail(f'{obj!r} was lost in the lift after {skill_name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
                   else f'NOT lifted: {outcome.lift_error}')
         return run.succeed(
-            f'grasped {obj!r} with {method.name} candidate '
+            f'grasped {obj!r} with {skill_name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted})')
 
@@ -498,43 +437,21 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         reason = grip_failure(aperture)
         return reason, (f'gripper at {aperture:.1f} mm' if aperture is not None else '')
 
-    def _resolve_grasp_method(self, goal):
-        """Return (GraspMethod, None) for the goal, or (None, reason) for an unknown name."""
-        name = method_name(goal.top_down,
-                           self.get_parameter('grasp_method').value)
-        method = METHODS.get(name)
-        if method is None:
-            return None, (f'unknown grasp_method {name!r}; expected one of '
-                          f'{sorted(METHODS)}')
-        return method, None
-
-    def _robot_refusal(self, method, goal):
+    def _robot_refusal(self, skill_name, goal, needs_graspgen=False):
         """
-        Return why this robot cannot run `method` or the goal's options, or None.
+        Return why this robot cannot run `skill_name` or the goal's options, or None.
 
-        Checked before the arm moves: a GraspGenX method needs a gripper
-        GraspGenX has a model of, and goal.visual_servo needs hand cameras.
+        Checked before the arm moves: GraspGenX needs a gripper model in
+        GraspGenX, and goal.visual_servo needs hand cameras.
         """
         name = self.robot.name
-        if method.graspgen and self.robot.graspgen_gripper is None:
-            return (f'grasp_method {method.name!r} plans with GraspGenX, which has '
-                    f'no model of the {name} hand; use one of '
-                    f'{sorted(m for m, v in METHODS.items() if not v.graspgen)}')
+        if needs_graspgen and self.robot.graspgen_gripper is None:
+            return (f'{skill_name} plans with GraspGenX, which has no model of '
+                    f'the {name} hand; use heuristic_grasp, top_down_grasp, '
+                    f'centroid_grasp, or antipodal_grasp instead')
         if goal.visual_servo and not self.robot.hand_cameras:
             return f'visual_servo needs hand cameras, and the {name} has none'
         return None
-
-    def get_grasp_candidates(self, method, goal, obj, arm, obj_cloud, scene):
-        """Run `method` on the segmented object; return (Candidates, None) or (None, reason)."""
-        inp = SynthesisInput(
-            obj=obj, arm=arm, cloud=obj_cloud, scene=scene,
-            min_pitch_deg=float(goal.min_downward_pitch_deg or 0.0),
-            plan_grasp=self.plan_grasp, log=self.get_logger(),
-            gripper_name=self.robot.graspgen_gripper)
-        cands, err = method.synthesize(inp)
-        if err is None and not cands.grasps:
-            err = f'{method.name} produced no grasp for {obj!r}'
-        return (None, err) if err else (cands, None)
 
     def _snapshot_targets(self, cands, centroid_p):
         """
@@ -734,33 +651,20 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
 
     def _approach_pregrasp(self, frame, pregrasp, run, gh, pregrasp_w=None):
         """
-        Run approach stages 1-2: take off straight up, then transit to the pre-grasp.
+        Plan and move `frame` to the pre-grasp through the controller's OMPL planner.
 
-        The take-off holds the orientation and rises (pelvis +Z) to
-        APPROACH_CLEARANCE_M above the higher of the hand and the pre-grasp.
-        With `pregrasp_w` (world-anchored targets) both legs track the pelvis.
-        Returns whether the pre-grasp was reached.
+        Uses /grasp_frame_target with do_plan=True (with world-frame drift
+        compensation when `pregrasp_w` is available) so OMPL plans a
+        collision-free, elbows-out path to the standoff.
         """
-        cur = self._frame_pose_in_pelvis(frame)
-        if cur is None:
+        if gh.is_cancel_requested or run.remaining() <= 0.0:
             return False
-        lift_z = max(cur.position.z, pregrasp.position.z) + APPROACH_CLEARANCE_M
-        if lift_z - cur.position.z > 1e-3:
-            up = copy.deepcopy(cur)
-            up.position.z = lift_z
-            up_w = (self._transform_pose(up, 'pelvis', self.world_frame)
-                    if pregrasp_w is not None else None)
-            if not self._straight_line_move(
-                    frame, up, run, gh, LINEAR_APPROACH_SEG_M,
-                    LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
-                    APPROACH_LIN_TOL, APPROACH_ANG_TOL, 'take-off (pelvis +Z)',
-                    target_w=up_w):
-                return False
-        return self._straight_line_move(
-            frame, pregrasp, run, gh, LINEAR_APPROACH_SEG_M,
-            LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
-            APPROACH_LIN_TOL, APPROACH_ANG_TOL, 'transit to pre-grasp',
-            target_w=pregrasp_w)
+        return self.servo_frame_to_world(
+            frame, pregrasp_w, pregrasp, outer_gh=gh,
+            duration_sec=APPROACH_DURATION_SEC, max_iter=SERVO_MAX_ITER,
+            lin_tol=APPROACH_LIN_TOL, ang_tol=APPROACH_ANG_TOL,
+            do_plan=True, stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+            label='OMPL approach to pre-grasp')
 
     def _live_pelvis_pose(self, pose_w):
         """Return a self.world_frame pose re-resolved into the live pelvis frame, or None."""
@@ -771,15 +675,14 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
         Run approach stage 3 from candidate `idx`'s pre-grasp; return (_Contact or None, why).
 
         The contact target is the grasp backed off by the node's
-        `contact_offset` parameter, reached in AXIS_APPROACH_STEP_M straight
-        steps with the grasp orientation held, unplanned (planning would fight
-        the approach into the object). The move stops at the first
-        step that misses its tolerance; the gripper closes there when
-        axis_approach_closes allows it, else the candidate is missed. With
-        world anchoring each step is laid out along the world-frame grasp axis
-        and re-resolved into the live pelvis frame, and a final world-frame
-        correction removes the remaining pelvis drift. A cancel or an arm halt
-        misses the candidate.
+        `contact_offset` parameter, reached in AXIS_APPROACH_STEP_M steps
+        along the grasp axis through the controller's OMPL planner
+        (do_plan=True). The move stops at the first step that misses its
+        tolerance; the gripper closes there when axis_approach_closes allows
+        it, else the candidate is missed. With world anchoring each step is
+        laid out along the world-frame grasp axis and re-resolved into the
+        live pelvis frame, and a final world-frame correction removes the
+        remaining pelvis drift. A cancel or an arm halt misses the candidate.
         """
         frame = self.robot.grasp_frames[arm]
         stop_short = float(self.get_parameter('contact_offset').value)
@@ -803,7 +706,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
                     targets.approaches_w[idx], depth * k / n)) or step
             if self.move_frame_to(
                     frame, step, outer_gh=gh, duration_sec=AXIS_APPROACH_STEP_SEC,
-                    do_plan=False, lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL,
+                    do_plan=True, lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL,
                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                     label=f'in along the grasp axis {k}/{n}'):
                 continue
@@ -821,7 +724,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
             self.servo_frame_to_world(
                 frame, contact_w, contact_p, outer_gh=gh,
                 duration_sec=SERVO_DURATION_SEC, max_iter=SERVO_MAX_ITER,
-                lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL, do_plan=False,
+                lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL, do_plan=True,
                 stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                 label='world-frame contact correction',
                 progress_min=CONTACT_PROGRESS_M, max_shift=CONTACT_MAX_SHIFT_M)
@@ -871,7 +774,7 @@ class GraspSkill(GraspDetection, GraspServo, GraspMarkers, GraspReach):
             rung = copy.deepcopy(outcome.pose)
             rung.position.z += dz
             if not self._servo_pose(
-                    lift_frame, to_pinch(rung), world_ok, gh, do_plan=False,
+                    lift_frame, to_pinch(rung), world_ok, gh, do_plan=True,
                     duration_sec=LIFT_STEP_DURATION_SEC,
                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                     label=f'lift rung {k}/{n_rungs} (+{dz * 100:.0f}cm Z)'):

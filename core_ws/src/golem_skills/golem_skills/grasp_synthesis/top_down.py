@@ -1,12 +1,9 @@
 """
-Synthesize ONE steep grasp at the object-cloud mean (the `top_down` method).
+Synthesize ONE straight top-down grasp at the object-cloud mean.
 
-The approach lies in the pelvis XZ plane, pitched TOP_DOWN_PITCH_DEG below
-horizontal; the fingers close along pelvis +Y with the wrist as level as the
-pitch allows, and the finger contact point is on the centroid. goal.top_down
-selects it; it is the small-part (battery screw) grasp, usually paired with
-goal.visual_servo. 80 deg is steeper than the H1-2 wrist's practical ~45 deg
-approach, so the servo converges best-effort there.
+The approach points straight down along pelvis -Z (TOP_DOWN_PITCH_DEG = 90),
+the fingers close along pelvis +Y, and the finger contact point sits on the
+object centroid.
 """
 
 import math
@@ -16,8 +13,8 @@ import numpy as np
 from .common import grasp_pose, make_candidates
 from .ranking import gate_min_pitch
 
-# deg below horizontal; the approach points down and forward (pelvis +X), 90 = straight down
-TOP_DOWN_PITCH_DEG = 80.0
+# deg below horizontal; 90 = straight down along pelvis -Z
+TOP_DOWN_PITCH_DEG = 90.0
 
 
 def top_down_pose(contact):
@@ -28,7 +25,7 @@ def top_down_pose(contact):
 
 
 def synthesize(inp):
-    """Return (Candidates, None) with the one grasp, or (None, reason) if the gate drops it."""
+    """Return (Candidates, None) with the top-down grasp, or (None, reason) if gated out."""
     c = inp.centroid
     pose = top_down_pose(c)
     if not gate_min_pitch([pose], [0], inp.min_pitch_deg):

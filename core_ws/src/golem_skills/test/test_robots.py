@@ -73,29 +73,30 @@ def test_arm_of_names_the_arm_of_a_grasp_or_pinch_frame():
     assert arm_of(h12, 'pelvis') is None
 
 
-def _refusal(profile, method, visual_servo=False):
-    """Return GraspSkill._robot_refusal for `profile` on `method` and a goal's visual_servo."""
-    from golem_skills.grasp_synthesis import METHODS
+def _refusal(profile, skill_name, needs_graspgen=False, visual_servo=False):
+    """Return GraspSkill._robot_refusal for `profile` on `skill_name` and visual_servo."""
     from golem_skills.skills.grasp import GraspSkill
     node = SimpleNamespace(robot=profile)
     goal = SimpleNamespace(visual_servo=visual_servo)
-    return GraspSkill._robot_refusal(node, METHODS[method], goal)
+    return GraspSkill._robot_refusal(
+        node, skill_name, goal, needs_graspgen=needs_graspgen)
 
 
 def test_the_h12_refuses_nothing():
     """The H1-2 runs GraspGenX and the visual servo."""
     h12 = robot_profile('h12')
-    assert _refusal(h12, 'graspgenx_filtered', visual_servo=True) is None
+    assert _refusal(h12, 'graspgenx_grasp', needs_graspgen=True,
+                    visual_servo=True) is None
 
 
 def test_a_robot_without_graspgen_or_hand_cameras_is_refused_before_moving():
-    """No GraspGenX gripper model refuses its methods; no hand cameras refuse visual_servo."""
+    """No GraspGenX gripper model refuses graspgenx_grasp; no hand cameras refuse visual_servo."""
     bare = replace(robot_profile('h12'), name='bare', graspgen_gripper=None,
                    hand_cameras=False)
-    assert 'GraspGenX' in _refusal(bare, 'graspgenx')
-    assert 'antipodal' in _refusal(bare, 'graspgenx_filtered')
-    assert _refusal(bare, 'antipodal') is None
-    assert 'hand cameras' in _refusal(bare, 'top_down', visual_servo=True)
+    assert 'GraspGenX' in _refusal(bare, 'graspgenx_grasp', needs_graspgen=True)
+    assert 'antipodal_grasp' in _refusal(bare, 'graspgenx_grasp', needs_graspgen=True)
+    assert _refusal(bare, 'antipodal_grasp') is None
+    assert 'hand cameras' in _refusal(bare, 'top_down_grasp', visual_servo=True)
 
 
 def test_the_convention_contact_distance_is_grasp_synthesis_own():
@@ -144,8 +145,8 @@ def test_g1_profile():
     g1 = robot_profile('g1')
     assert (g1.hand, g1.graspgen_gripper, g1.hand_cameras) == ('dex3', None, False)
     assert all(posture == g1.prep_posture for posture in g1.staging_postures.values())
-    assert 'graspgenx' in _refusal(g1, 'graspgenx')
-    assert _refusal(g1, 'heuristic') is None
+    assert 'graspgenx_grasp' in _refusal(g1, 'graspgenx_grasp', needs_graspgen=True)
+    assert _refusal(g1, 'heuristic_grasp') is None
 
 
 @pytest.mark.parametrize('name', sorted(ROBOTS))

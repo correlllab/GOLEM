@@ -12,6 +12,11 @@ from .open_lid import OpenLidSkill
 from .close_lid import CloseLidSkill
 from .navigate import NavigateSkill
 from .grasp import GraspSkill
+from .heuristic_grasp import HeuristicGraspSkill
+from .top_down_grasp import TopDownGraspSkill
+from .centroid_grasp import CentroidGraspSkill
+from .antipodal_grasp import AntipodalGraspSkill
+from .graspgenx_grasp import GraspGenXGraspSkill
 from .pick_place import PickPlaceSkill
 from .place import PlaceSkill
 from .press import PressSkill
@@ -21,6 +26,8 @@ from .frontier_explore import FrontierExploreSkill
 
 __all__ = [
     'OpenDoorSkill', 'CloseDoorSkill', 'OpenLidSkill', 'CloseLidSkill',
-    'NavigateSkill', 'GraspSkill', 'PickPlaceSkill', 'PlaceSkill', 'PressSkill',
-    'SlideRackSkill', 'TurnSkill', 'FrontierExploreSkill',
+    'NavigateSkill', 'GraspSkill', 'HeuristicGraspSkill', 'TopDownGraspSkill',
+    'CentroidGraspSkill', 'AntipodalGraspSkill', 'GraspGenXGraspSkill',
+    'PickPlaceSkill', 'PlaceSkill', 'PressSkill', 'SlideRackSkill',
+    'TurnSkill', 'FrontierExploreSkill',
 ]

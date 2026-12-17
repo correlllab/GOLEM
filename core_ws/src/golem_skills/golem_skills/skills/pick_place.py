@@ -1,9 +1,10 @@
 """
 Execute /skill/pick_place: grasp an object, carry it above a place target and drop it.
 
-prep -> detect the place target -> grasp the object (in-process /skill/grasp,
-which lifts it clear) -> park the graspgenx frame top-down above the place target
--> open the gripper.
+prep -> detect the place target -> grasp the object (in-process
+/skill/top_down_grasp when goal.top_down is set, else /skill/heuristic_grasp,
+which lifts it clear) -> park the graspgenx frame top-down above the place
+target -> open the gripper.
 
 The place has no orientation search and no descent to a rest height: the place
 pose is the top_down grasp orientation (grasp_synthesis.top_down.top_down_pose:
@@ -60,8 +61,8 @@ class PickPlaceSkill:
         Optional goal fields (SkillPickPlace.action; zero / empty = off):
           arm: '' or 'none' lets the grasp skill pick the nearest arm, which
             the GraspOutcome reports back;
-          top_down, visual_servo: forwarded to /skill/grasp, which also reads
-            this node's `grasp_method` parameter.
+          top_down: True calls /skill/top_down_grasp, False /skill/heuristic_grasp;
+          visual_servo: forwarded to the inner grasp skill.
 
         PLACE_TARGET_FRAME is broadcast while the goal runs and dropped when
         it ends, however it ends.
@@ -172,13 +173,13 @@ class PickPlaceSkill:
 
     def _grasp_via_skill(self, goal, obj, arm, run, gh):
         """
-        Grasp `obj` through this node's own /skill/grasp: (GraspOutcome, None) or (None, reason).
+        Grasp `obj` through this node's grasp skill: (GraspOutcome, None) or (None, reason).
 
-        top_down and visual_servo are copied explicitly from the pick_place
-        goal (an unset field defaults to false). `arm` None lets the grasp
-        skill choose and report it on the outcome. The inner feedback is
-        proxied into the 'grasp_object' phase, and canceling this goal cancels
-        the inner one (_send_action's outer_gh).
+        Calls /skill/top_down_grasp when goal.top_down is set, else
+        /skill/heuristic_grasp. `arm` None lets the grasp skill choose and
+        report it on the outcome. The inner feedback is proxied into the
+        'grasp_object' phase, and canceling this goal cancels the inner one
+        (_send_action's outer_gh).
         """
         inner_timeout = max(10.0, run.remaining() - PLACE_RESERVE_SEC)
         inner = SkillGrasp.Goal()
@@ -202,7 +203,9 @@ class PickPlaceSkill:
                 0.2 + 0.5 * float(feedback_msg.feedback.progress))
             gh.publish_feedback(run.feedback)
 
-        resp = self._send_action(self.grasp_skill_cli, inner, feedback_cb=_proxy,
+        cli = (self.top_down_grasp_cli if goal.top_down
+               else self.heuristic_grasp_cli)
+        resp = self._send_action(cli, inner, feedback_cb=_proxy,
                                  result_timeout=inner_timeout + 15.0, outer_gh=gh)
         if (resp is None or resp.status != GoalStatus.STATUS_SUCCEEDED
                 or not resp.result.success):

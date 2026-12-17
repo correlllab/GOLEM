@@ -50,7 +50,7 @@ from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
                      TransformListener, TransformException)
 
 from custom_ros_messages.msg import DetectionBundle
-from custom_ros_messages.srv import GeminiQuery, SamSegment, GraspGen
+from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillCloseDoor, SkillOpenDoor, SkillCloseLid, SkillOpenLid,
@@ -155,6 +155,11 @@ DEPTH_MAX_M = 3.0
 # graspgen_server.MIN_OBJECT_POINTS so a cloud the server would refuse is
 # dropped here with an accurate message.
 MIN_GRASP_POINTS = 30
+# px: half-size of the square depth patch sampled around a /gemini_point pixel
+# (9x9 pixels: smooths depth speckle while staying tight on a surface spot)
+POINT_PATCH_RADIUS_PX = 4
+# Fewest valid depth pixels required in that patch to accept a 3-D place point
+MIN_POINT_PATCH_SAMPLES = 5
 
 # s; debug TF frames are re-broadcast at this period so they stay visible in RViz
 TF_REPUBLISH_PERIOD_SEC = 0.1
@@ -441,10 +446,13 @@ class SkillsBase(Node):
             JointState, '/joint_states', self._on_joint_state, 10,
             callback_group=self._cb_group)
 
-        # gemini_query: image (+ text) -> text; sam_segment: image + text/boxes ->
-        # mono8 mask; graspgen: object cloud -> ranked 6-DOF grasps
+        # gemini_query: image (+ text) -> text; gemini_point: image + prompt ->
+        # pixel points; sam_segment: image + text/boxes -> mono8 mask;
+        # graspgen: object cloud -> ranked 6-DOF grasps
         self.gemini_cli = self.create_client(
             GeminiQuery, 'gemini_query', callback_group=self._cb_group)
+        self.gemini_point_cli = self.create_client(
+            GeminiPoint, 'gemini_point', callback_group=self._cb_group)
         self.sam_cli = self.create_client(
             SamSegment, 'sam_segment', callback_group=self._cb_group)
         self.graspgen_cli = self.create_client(
@@ -570,7 +578,8 @@ class SkillsBase(Node):
             self.get_logger().info(
                 'Waiting for gemini/sam/graspgen, grippers, grasp_frame_target...')
             deadline = time.monotonic() + 10.0
-            for cli in (self.gemini_cli, self.sam_cli, self.graspgen_cli,
+            for cli in (self.gemini_cli, self.gemini_point_cli, self.sam_cli,
+                        self.graspgen_cli,
                         *self.gripper_clis.values(), *self.gripper_open_clis.values(),
                         *self.gripper_close_clis.values(),
                         *self.gripper_force_clis.values(),
@@ -840,6 +849,35 @@ class SkillsBase(Node):
             return None
         return resp.response
 
+    def point_gemini(self, prompt, image=None, timeout_sec=GEMINI_TIMEOUT_SEC,
+                     outer_gh=None):
+        """
+        Ask the gemini_point service for pixel locations matching `prompt`.
+
+        `image` defaults to the latest head-camera frame. Returns
+        `(points_xy, labels)` where `points_xy` is a list of `(x_px, y_px)`
+        tuples and `labels` is a matching list of strings, or `(None, None)`
+        when the call fails.
+        """
+        img = image if image is not None else self.latest_image()
+        if img is None:
+            self.get_logger().error('point_gemini: no head-camera image yet')
+            return None, None
+        req = GeminiPoint.Request()
+        req.image = img
+        req.prompt = prompt
+        resp = self._call_service(self.gemini_point_cli, req, 'GeminiPoint',
+                                  timeout_sec=timeout_sec, outer_gh=outer_gh)
+        if resp is None or not resp.success:
+            if resp is not None and resp.message:
+                self.get_logger().error(f'point_gemini: {resp.message}')
+            return None, None
+        points_xy = [(float(p.x), float(p.y)) for p in resp.points]
+        labels = list(resp.labels)
+        if len(labels) < len(points_xy):
+            labels.extend([''] * (len(points_xy) - len(labels)))
+        return points_xy, labels[:len(points_xy)]
+
     def segment(self, text='', positive_boxes=None, negative_boxes=None,
                 image=None, outer_gh=None):
         """
@@ -994,6 +1032,67 @@ class SkillsBase(Node):
     def scene_to_cloud(self, target_frame='pelvis'):
         """Back-project the whole latest head depth frame into an (N, 3) scene cloud, or None."""
         return self._depth_to_cloud(None, target_frame)
+
+    def pixel_to_point(self, x_px, y_px, target_frame='pelvis',
+                       radius_px=POINT_PATCH_RADIUS_PX):
+        """
+        Back-project a small depth patch around `(x_px, y_px)` into one 3-D point, or None.
+
+        Samples a `(2 * radius_px + 1)` square around `(x_px, y_px)` in the
+        latest head depth image, transforms valid points into `target_frame`,
+        and returns their component-wise median `(x, y, z)` when at least
+        MIN_POINT_PATCH_SAMPLES are valid.
+        """
+        info = self.latest_caminfo()
+        if info is None or not info.width or not info.height:
+            self.get_logger().error('pixel_to_point: missing caminfo')
+            return None
+        w, h = int(info.width), int(info.height)
+        u = int(round(float(x_px)))
+        v = int(round(float(y_px)))
+        if not (0 <= u < w and 0 <= v < h):
+            self.get_logger().warn(
+                f'pixel_to_point: ({x_px:.1f}, {y_px:.1f}) outside {w}x{h}')
+            return None
+        r = max(0, int(radius_px))
+        u0, u1 = max(0, u - r), min(w, u + r + 1)
+        v0, v1 = max(0, v - r), min(h, v + r + 1)
+        mask = np.zeros((h, w), dtype=bool)
+        mask[v0:v1, u0:u1] = True
+        pts = self._depth_to_cloud(mask, target_frame)
+        if pts is None or len(pts) < MIN_POINT_PATCH_SAMPLES:
+            n = 0 if pts is None else len(pts)
+            self.get_logger().warn(
+                f'pixel_to_point: only {n} valid depth point(s) near ({u}, {v})')
+            return None
+        return np.median(pts, axis=0)
+
+    def detect_place_points(self, prompt, run, gh, target_frame='pelvis'):
+        """
+        Point to place locations for `prompt` via /gemini_point and back-project them to 3-D.
+
+        Returns `(points_3d, labels, None)` where each point is a `(3,)` array
+        in `target_frame` (in Gemini's order, dropping pixels with invalid
+        depth), or `(None, None, reason)` on failure.
+        """
+        timeout = min(GEMINI_TIMEOUT_SEC, run.remaining())
+        points_xy, labels = self.point_gemini(
+            prompt, timeout_sec=timeout, outer_gh=gh)
+        if gh.is_cancel_requested or run.remaining() <= 0.0:
+            return None, None, 'pointing canceled or timed out'
+        if points_xy is None:
+            return None, None, f'gemini_point failed for {prompt!r}'
+        if not points_xy:
+            return None, None, f'no point found for {prompt!r}'
+        points_3d, kept_labels = [], []
+        for (x_px, y_px), label in zip(points_xy, labels):
+            pt = self.pixel_to_point(x_px, y_px, target_frame=target_frame)
+            if pt is not None:
+                points_3d.append(pt)
+                kept_labels.append(label)
+        if not points_3d:
+            return None, None, f'{prompt!r} pointed pixels produced no usable depth'
+        return points_3d, kept_labels, None
 
     @staticmethod
     def bundle_camera_frame(bundle):

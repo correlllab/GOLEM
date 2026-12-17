@@ -69,16 +69,16 @@ def _limp_upper_body_poses(model, motor_qpos, spawn):
     return poses
 
 
-# The arm postures (rad, left arm then right, each shoulder pitch/roll/yaw, elbow, wrist
-# roll/pitch/yaw) golem_upper_ik's frame_task_server moves through at start, while the band
-# still holds the robot at its spawn: golem_upper_ik/config/h12/robot.yaml's
+# The upper-body postures (rad, torso then left arm then right, each shoulder pitch/roll/yaw,
+# elbow, wrist roll/pitch/yaw) golem_upper_ik's frame_task_server moves through at start, while
+# the band still holds the robot at its spawn: golem_upper_ik/config/h12/robot.yaml's
 # startup_sequence and named_configs, copied because the sim reads no controller config
 # (tests/docker/test_sim_startup_poses.py keeps them equal).
 STARTUP_ARM_STAGES = (
-    ("init_1", (0.0, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.0, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
-    ("init_2", (0.7, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
-    ("init_3", (0.7, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0)),
-    ("home", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("init_1", (0.0, 0.0, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.0, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
+    ("init_2", (0.0, 0.7, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
+    ("init_3", (0.0, 0.7, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("home", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
 )
 
 def spawn(env, resolver, backoff=0.0, margin=None, offset=(0.0, 0.0)):
@@ -108,7 +108,7 @@ def spawn(env, resolver, backoff=0.0, margin=None, offset=(0.0, 0.0)):
         margin=getattr(env, "spawn_margin", 0.20) if margin is None else margin,
         poses=(_limp_upper_body_poses(env.sim.model._model, resolver.motor_qpos, init_qpos)
                + robosuite_common.startup_arm_poses(resolver.motor_qpos, init_qpos, STARTUP_ARM_STAGES,
-                                                  _ARMS[0])),
+                                                  _TORSO)),
     )
 
 

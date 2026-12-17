@@ -49,8 +49,7 @@ controller:
   follow_tolerance: 0.05
   # {held joint: rad}: the angles every command holds the held joints at, and the start-up
   # moves them to; a held joint left out is 0, a joint that is not held is refused
-  hold_targets:
-    torso_joint: 0.0
+  hold_targets: {}
   # the URDF frame of /lowstate's IMU, from which the pelvis orientation is recovered for
   # gravity compensation and the end-effector speed limits; default the robot's imu_frame
   # (robot.yaml)

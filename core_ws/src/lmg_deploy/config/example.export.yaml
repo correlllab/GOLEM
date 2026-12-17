@@ -105,7 +105,7 @@ command_sampler:            # mdp.ModalVelocityCommand's draw in training, for L
 arm_goals: true             # the run trained arm goals; false (arm_goal_prob 0) is refused at start
 arm_goal_sampler:           # mdp.ArmTargetsCommand's goals
   pair_retries: 8           # training's redraws of a colliding pair; not read
-  world_frame_prob: 0.0     # training's share of goals held in the world while standing; not read (every deploy goal
+  world_frame_prob: 0.8     # training's share of goals held in the world while standing; not read (every deploy goal
                             # rides on the stance frame)
   curriculum_levels: 10     # training's goal curriculum; not read
   curriculum_drop: 0.3      # m, the lowest pelvis drop the curriculum opens; not read
@@ -128,5 +128,5 @@ arms_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, ee_targets,
 source:                     # what was exported, for the record; not read
   checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/checkpoints/agent_<step>.pt
   goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/arm_goal_pool.pt
-  task: LocoManip-Marl-Paper-v0
-  exported: '2026-12-04T10:38:31'
+  task: LocoManip-Marl-Tabletop-v0
+  exported: '2026-12-09T11:37:00'

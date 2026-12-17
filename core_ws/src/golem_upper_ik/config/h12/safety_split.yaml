@@ -13,8 +13,7 @@ controller:
   dq_lim: 0.83
   d_min: 0.02
   timeout: 5.0
-  hold_targets:
-    torso_joint: 0.0
+  hold_targets: {}
   threshold_ik: 0.0001
   # m, rad: in the RoboCasa sim the hold settles each grasp frame within 0.6 mm and 2.1 mrad
   # of its target, 1.0 mm and 4.1 mrad while it settles (40 goals); a planned goal holds the
@@ -103,6 +102,6 @@ limits:
   # Battery carried up to 6.3), and holds pressed on the Battery wound it to the clip (24 N*m):
   # twice the most a free or fridge hold needed. The torso keeps its clip. Unmeasured on the real
   # H1-2
-  integral: [120.0,
+  integral: [20.0,
              5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0,
              5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0]

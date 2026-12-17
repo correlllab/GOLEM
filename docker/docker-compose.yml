@@ -136,6 +136,10 @@ services:
       # hip rolls' 20 Hz series elasticity, the command delay, the drivers' velocity
       # low-pass) unless 0, which gives the ideal motors of before.
       - GOLEM_H12_DRIVE_MODEL=${GOLEM_H12_DRIVE_MODEL:-}
+      # H1-2: each driven motor's kd is MuJoCo's joint damping, integrated implicitly
+      # (unitree_interface.py: stable at any joint inertia) unless 0, which keeps every
+      # kd explicit in the motor torque.
+      - GOLEM_H12_IMPLICIT_KD=${GOLEM_H12_IMPLICIT_KD:-}
       # 1 publishes ground-truth /odom and the odom -> pelvis TF. Ground truth
       # stays opt-in: no bringup uses it (CLAUDE.md §8).
       - GOLEM_SIM_ODOM=${GOLEM_SIM_ODOM:-0}

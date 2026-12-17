@@ -141,6 +141,15 @@ TURN_MIN_EDGE = 0.30  # m: no yaw goal from nearer the table's edge; a turn ther
 TURN_EDGE = 0.40  # m: where the robot backs off to before turning
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
 APPROACH_MAX = 0.8  # m, the longest forward approach goal
+# A stance retry starts only on steady legs: the least leg margin (golem_safety's limits, read
+# on /joint_states) at least RETRY_MIN_MARGIN for RETRY_STEADY_S of sim time, waited for up to
+# RETRY_WAIT_S; else the step skill's marginal-stance recovery walk (a straight step back of
+# RETRY_RECOVER_DX) once, and the wait again; legs still marginal skip the retry. Two falls
+# came from a retry sent right after a BLOCKED approach on marginal legs.
+RETRY_MIN_MARGIN = 0.16  # rad: balance_guard's trend margin, the step skill's steady test
+RETRY_STEADY_S = 1.0
+RETRY_WAIT_S = 6.0
+RETRY_RECOVER_DX = -0.12  # m: the step skill's recovery walk for a marginal stance
 STANCE_MARGINAL_MSG = "the stance is marginal"  # a skill's failure when the legs' margin is too small
 EDGE_SEEN_BACK = 0.60  # m from the edge: where the "step back first" back-off goes, so the map sees the edge
 STEP_BACK_FIRST = "step back"  # /skill/step's message when the map has not seen the edge ahead
@@ -481,9 +490,16 @@ def scale_reach(vec, minimum=REACH_STEP_MIN):
 
 
 MAX_EDGE_MOVES = 2  # forward or back moves per phase: a second only when the first ended outside the band
+COARSE_Y_TOL = 0.08  # m: --coarse-stance's least lateral tolerance
+COARSE_YAW_TOL = 0.15  # rad: --coarse-stance's least yaw tolerance
 
 
-def stance_action(stance, band, done=None, edge_only=False):
+def coarse_band(band):
+    """Return band with --coarse-stance's tolerances: y_tol and yaw_tol at least COARSE_Y_TOL and COARSE_YAW_TOL."""
+    return {**band, "y_tol": max(band["y_tol"], COARSE_Y_TOL), "yaw_tol": max(band["yaw_tol"], COARSE_YAW_TOL)}
+
+
+def stance_action(stance, band, done=None, edge_only=False, coarse=False):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame).
 
     kind: "ok" (inside every tolerance: no step), "back_to_turn", "yaw", "edge", "y", or
@@ -499,7 +515,8 @@ def stance_action(stance, band, done=None, edge_only=False):
     `done`: what the phase has sent so far ({"yaw", "back"}: bool, "edge", "y": counts,
     "y_blocked": bool). With `edge_only` (the restance before a grasp or place) only the
     edge distance is corrected. A move shorter than STEP_MIN_MOVE, which the step skill would not
-    make, aims at the band's far side in its direction instead.
+    make, aims at the band's far side in its direction instead. With `coarse` (--coarse-stance) the
+    yaw is squared beyond the band's yaw_tol, there is one forward or back move and no side-step.
     """
     done = done or {}
     err = stance_error(stance, band)
@@ -514,23 +531,49 @@ def stance_action(stance, band, done=None, edge_only=False):
     # Yaw is squared only beyond MARGINAL_YAW: the step skill's small turns near the table make
     # it worse (−7° became −16°); between yaw_tol and MARGINAL_YAW the stance runs flagged.
     exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
-    if not edge_only and abs(exact_yaw) > MARGINAL_YAW and not done.get("yaw"):
+    if not edge_only and abs(exact_yaw) > (band["yaw_tol"] if coarse else MARGINAL_YAW) and not done.get("yaw"):
         if e < TURN_MIN_EDGE and not done.get("back"):
             back = e - TURN_EDGE  # world +x: negative, away from the table
             return "back_to_turn", (c * back, -s * back, 0.0)
         return "yaw", (0.0, 0.0, math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
-    if err["edge_distance"] and done.get("edge", 0) < MAX_EDGE_MOVES:
+    if err["edge_distance"] and done.get("edge", 0) < (1 if coarse else MAX_EDGE_MOVES):
         aim = band.get("aim", (band["edge_min"] + band["edge_max"]) / 2)
         far = band["edge_min"] if e > band["edge_max"] else band["edge_max"]
         dX = executable(e - aim) or executable(e - far)  # world +x: forward toward the table
         if dX is not None:
             dX = min(dX, APPROACH_MAX)
             return "edge", (c * dX, -s * dX, 0.0)
-    if err["y"] and done.get("y", 0) < MAX_SIDE_STEPS and not done.get("y_blocked"):
+    if err["y"] and not coarse and done.get("y", 0) < MAX_SIDE_STEPS and not done.get("y_blocked"):
         dY = band["y"] - stance["y"]
         dY = executable(dY) or math.copysign(STEP_MIN_MOVE, dY)
         return "y", (s * dY, c * dY, 0.0)
     return "stop", (0.0, 0.0, 0.0)
+
+
+RETRY_OUTCOMES = ("BLOCKED", "STALLED")  # a forward approach ending so out of the band is retried
+
+
+def retry_due(kind, dx, outcome, wandered, runaway, in_band):
+    """Return whether a stance step's result starts a stance retry.
+
+    Only a forward edge move (`kind` "edge", `dx` > 0 m) that ended out of the band, either
+    BLOCKED or STALLED or with the base marked wandered, and did not walk over twice its
+    request (`runaway`) qualifies; the caller still gates it on steady legs.
+    """
+    if kind != "edge" or dx <= 0 or runaway or in_band:
+        return False
+    return outcome in RETRY_OUTCOMES or wandered
+
+
+def legs_steady(samples, now, min_margin=RETRY_MIN_MARGIN, steady_s=RETRY_STEADY_S):
+    """Return whether the least leg margin held at least `min_margin` over the last `steady_s` s.
+
+    `samples`: (sim t, least leg margin rad), oldest first; `now`: sim t. False when the
+    samples do not reach back `steady_s` (too few to say).
+    """
+    window = [m for t, m in samples if t >= now - steady_s]
+    covered = any(t <= now - steady_s + 0.1 for t, _ in samples)
+    return bool(window) and covered and min(window) >= min_margin
 
 
 def step_residual(T0, T1, dx, dy, dyaw):
@@ -700,6 +743,8 @@ class Harness:
         self.turned = 0.0  # rad (+ CCW): the arm-side turns asked for this run
         self.edge_backoff_done = False  # the once-per-run "step back first" back-off
         self.opening_backoff = True  # back off once at the first stance, hands empty
+        self.coarse_stance = False  # --coarse-stance: coarse_band, one move and one turn, no restance or reach steps
+        self.stance_retries = 0  # --stance-retries: re-approaches after an edge move that ends BLOCKED, STALLED or wandered
         self.yaw_cap = 0.0  # rad: arm-side turns keep the yaw within this of the band's; 0 no cap
         self.far_row_place_aim = None  # m: a far-row place target's edge aim; None FAR_ROW_AIM
         self.holding = False  # whether a hand holds a block before the current sequence step
@@ -715,6 +760,15 @@ class Harness:
         self.gt = []  # (t, pelvis 4x4, {body: 4x4}), every GT_SAMPLE_S, since the run's start
         self.grip = {"left": [], "right": []}  # (sim t, aperture mm)
         self.node.create_subscription(String, "/sim/ground_truth", self._on_gt, 50)
+        # the legs' least margin, for the stance retry's steadiness gate
+        from sensor_msgs.msg import JointState
+        try:
+            from golem_skills.balance_guard import load_leg_limits
+            self.leg_limits = load_leg_limits("h12")
+        except ImportError:
+            self.leg_limits = {}
+        self.leg_margins = []  # (sim t, least leg margin rad), the last few seconds
+        self.node.create_subscription(JointState, "/joint_states", self._on_joints, 10)
         for arm in ("left", "right"):
             self.node.create_subscription(GripperState, f"/{arm}/gripper/state",
                                           lambda m, a=arm: self._on_grip(a, m), qos_profile_sensor_data)
@@ -760,6 +814,51 @@ class Harness:
             return
         cubes = {n: P.pose_to_matrix(p) for n, p in d["objects"].items() if n in BLOCK_START_XY}
         self.gt.append((t, P.pose_to_matrix(d["pelvis"]), cubes))
+
+    def _on_joints(self, msg):
+        """Keep the least leg margin (rad) with its sim time, for RETRY_WAIT_S and a bit."""
+        if self.t is None or not self.leg_limits:
+            return
+        left = [min(q - lo, hi - q) for n, q in zip(msg.name, msg.position)
+                if n in self.leg_limits for lo, hi in [self.leg_limits[n]]]
+        if not left:
+            return
+        self.leg_margins.append((self.t, min(left)))
+        while self.leg_margins and self.leg_margins[0][0] < self.t - 2 * RETRY_WAIT_S:
+            self.leg_margins.pop(0)
+
+    def wait_steady_legs(self):
+        """Wait up to RETRY_WAIT_S of sim time for legs_steady; return whether they are."""
+        end = (self.t or 0.0) + RETRY_WAIT_S
+        while self.t is not None and self.t < end:
+            if legs_steady(self.leg_margins, self.t):
+                return True
+            if not self.wait_sim(0.1):
+                return False
+        return self.t is not None and legs_steady(self.leg_margins, self.t)
+
+    def retry_legs_ok(self, send):
+        """Return (True, None) when a stance retry may start, else (False, why).
+
+        Steady legs first (wait_steady_legs); else one recovery walk, `send`("recover",
+        RETRY_RECOVER_DX, 0, 0), and the wait again. Without leg limits (golem_safety not
+        installed) the retry is not gated.
+        """
+        if not self.leg_limits:
+            return True, None
+        if self.wait_steady_legs():
+            return True, None
+        least = min((m for _, m in self.leg_margins), default=float("nan"))
+        print(f"[stack_harness] stance retry: legs not steady within {RETRY_WAIT_S:.0f} s (least "
+              f"margin {least:.3f} rad); one recovery walk back first", flush=True)
+        s = send("recover", RETRY_RECOVER_DX, 0.0, 0.0)
+        if s.get("outcome") in (None, "HALTED") and "estop" in (s.get("message") or ""):
+            return False, f"the recovery walk ended {s.get('outcome')}: {s.get('message')}"
+        if self.wait_steady_legs():
+            return True, None
+        least = min((m for _, m in self.leg_margins), default=float("nan"))
+        return False, (f"legs still not steady after the recovery walk (least margin "
+                       f"{least:.3f} rad)")
 
     def _on_grip(self, arm, msg):
         """Keep a gripper aperture (mm) with its sim time."""
@@ -1143,6 +1242,13 @@ class Harness:
         HALTED or refused on stale odometry is retried after 1 s of sim time; any other
         refusal spends its correction; an UNSTEADY one waits 2 s, counted in "unsteady".
         Reached means inside the band by ground truth at the end.
+
+        With self.stance_retries (--stance-retries N), a forward edge move that ends BLOCKED or
+        STALLED out of the band, or out of the band yawed past MARGINAL_YAW (which would mark the
+        base wandered), without having walked over twice its request (retry_due), starts the
+        corrections over, up to N times, once the legs are steady (retry_legs_ok; legs that stay marginal skip it):
+        from near the edge stance_action backs off to TURN_EDGE, squares the yaw and
+        re-approaches. Each retry allows 3 more goals.
         """
         t0, w0 = self.latest()[0], time.time()
         before = stance_of(self.latest()[1])
@@ -1161,9 +1267,12 @@ class Harness:
                   f"{s['stance_after']['y']:+.3f} yaw {s['stance_after']['yaw']:+.3f}", flush=True)
             return s
 
-        done = {"yaw": False, "back": False, "edge": 0, "y": 0, "y_blocked": False}
+        fresh = {"yaw": False, "back": False, "edge": 0, "y": 0, "y_blocked": False}
+        done = dict(fresh)
+        retries = 0 if edge_only else self.stance_retries
+        max_steps += 3 * retries
         while len(rec["steps"]) < max_steps and not self.base_wandered:
-            kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only)
+            kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only, self.coarse_stance)
             if kind in ("ok", "stop"):
                 break
             # The step back that lets the map see the edge: only before a forward edge move (a
@@ -1182,6 +1291,22 @@ class Harness:
                     done[{"back_to_turn": "back"}.get(kind, kind)] = True
                 if STEP_BACK_FIRST in (s["message"] or ""):
                     self.backed_off = False
+                runaway = s["pelvis_disp"] is not None and s["pelvis_disp"] > 2 * math.hypot(dx, dy)
+                if retries > 0 and retry_due(kind, dx, s.get("outcome"), self.base_wandered, runaway,
+                                             stance_ok(s["stance_after"], band)):
+                    ok, why = self.retry_legs_ok(send)
+                    if not ok:
+                        rec["retry_skipped"] = why
+                        rec["message"] = f"stance retry skipped: {why}"
+                        print(f"[stack_harness] stance retry skipped: {why}", flush=True)
+                        break
+                    retries -= 1
+                    rec["retries"] = rec.get("retries", 0) + 1
+                    self.base_wandered = False
+                    done = dict(fresh)
+                    print(f"[stack_harness] stance retry {rec['retries']}: the approach ended "
+                          f"{s.get('outcome')} out of the band; backing off, squaring and re-approaching",
+                          flush=True)
             if s.get("outcome") is None:
                 rec["message"] = f"step failed: {s['message']}"
                 break
@@ -1217,7 +1342,7 @@ class Harness:
         intended = band.get("yaw", 0.0) + getattr(self, "turned", 0.0)
         yaw = abs(math.remainder(intended - stance["yaw"], 2 * math.pi))
         out = stance_error(stance, band)["edge_distance"] or abs(band["y"] - stance["y"]) > band["y_tol"]
-        if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn", "arm-side-turn", "far-row", "arm-side back") and out and yaw > MARGINAL_YAW):
+        if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn", "recover", "arm-side-turn", "far-row", "arm-side back") and out and yaw > MARGINAL_YAW):
             if not self.base_wandered:
                 print(f"[stack_harness] base_wandered after a {kind} move: requested {request:.3f} m, moved "
                       f"{moved:.3f} m, yaw {yaw:.3f} rad; no further base move this run", flush=True)
@@ -1510,6 +1635,8 @@ class Harness:
         band = seq["stance"]  # the stance the robot holds to now (a step may move it)
         for k, step in enumerate(seq["steps"]):
             want = seq["stance"] if k == 0 else step.get("stance")
+            if want is not None and self.coarse_stance:
+                want = coarse_band(want)
             if want is not None:
                 band = want
             if step["skill"] == "grasp" and not step.get("arm"):
@@ -1531,7 +1658,7 @@ class Harness:
                                                             "drift": stance_drift(now, band)})
                 if rec["skill_stances"][-1]["drift"]:
                     rec["stance_drift"] = rec.get("stance_drift", 0) + 1
-            if (use_stance and want is None and not self.base_wandered
+            if (use_stance and want is None and not self.base_wandered and not self.coarse_stance
                     and needs_restance(stance_of(self.latest()[1]), band, step["skill"])):
                 # Only the edge distance is restored before a grasp or place, by one move (two when
                 # the first ends outside the band); no turn or side-step (a turn's back-off strands
@@ -1593,7 +1720,7 @@ class Harness:
                                  for x in seq["steps"][k + 1:]]
                 break
             vec = reach_step(s.get("message")) if step["skill"] in ("grasp", "place") else None
-            while retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
+            while not self.coarse_stance and retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
                 s = self.step_and_retry(step, s, vec, before, state, ref)
                 rec["reach_steps"] = rec.get("reach_steps", 0) + 1
                 vec = reach_step(s.get("message"))
@@ -1945,6 +2072,8 @@ def run(args):
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     h.arm_side = args.arm_side_stance == "on"
     h.opening_backoff = args.opening_backoff == "on"
+    h.coarse_stance = args.coarse_stance == "on"
+    h.stance_retries = args.stance_retries
     h.yaw_cap = args.yaw_cap
     h.far_row_place_aim = args.far_row_place_aim
     h.side_step_max = args.side_step_max
@@ -2036,6 +2165,12 @@ def main():
     parser.add_argument("--base-row", choices=["any", "near"], default="any",
                         help="near: a shuffled tower's base is a near-row block (a diagnostic; changes the task)")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
+    parser.add_argument("--coarse-stance", choices=["on", "off"], default="off",
+                        help="stance bands at least 8 cm / 0.15 rad wide, one turn and one forward or back move, "
+                             "no side-step, restance or reach step (default off)")
+    parser.add_argument("--stance-retries", type=int, default=0,
+                        help="re-approaches per stance phase after a forward move that ends BLOCKED, STALLED "
+                             "or yawed out of the band (default 0)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0,
                         help="s of robot time per skill goal but a grasp's (locate, place, step)")

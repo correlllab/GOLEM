@@ -163,6 +163,13 @@ ms late, and the hip, knee and torso velocities are low-passed at 21 Hz as the m
 drivers report them, so a policy that rings at 20 Hz on the robot rings in the sim too.
 `GOLEM_H12_DRIVE_MODEL=0` gives the ideal motors of before (rigid joints, PD on the true
 state).
+Each driven H1-2 motor's kd is MuJoCo's joint damping for the step, integrated implicitly
+(`golem_robocasa/unitree_interface.py`), as a motor servo much faster than the 2 ms step would
+be: an explicit kd is stable only while kd·dt/I < 2, which the wrists under `golem_upper_ik`'s
+kd 12 break at their measured armature. A motor at its torque limit keeps the explicit, clamped
+PD for that step, the hip rolls' rotor PD stays explicit (`h12_drive.py`), and `tau_est` reports
+the PD's whole torque. `GOLEM_H12_IMPLICIT_KD=0` keeps every kd explicit. The G1's motors are
+unchanged.
 `GOLEM_SPAWN_MARGIN=<m>` sets the minimum spawn clearance from non-floor geoms
 (the H1-2's default 0.20, which a task env can set via `spawn_margin`, as
 `battery_env.py` does; the G1's 0.05). Both robots' spawn searches
@@ -203,7 +210,7 @@ does not check `rt/lowstate`'s `mode_machine`.
 
 ## 4. `core_ws/src` packages
 
-23 ROS packages in 20 top-level directories: 22 (the H1-2's, the shared ones
+24 ROS packages in 21 top-level directories: 23 (the H1-2's, the shared ones
 and the nine shared `golem_*` packages) and the G1's own package, `dex_3`
 (below). Note two name mismatches: dir
 `FAST_LIO` → package `fast_lio`; dir `unitree_ros2` is not itself a package (it
@@ -220,6 +227,7 @@ nests `unitree_api`, `unitree_go`, `unitree_hg`, `unitree_ros2_example`).
 | `lmg_deploy` | controller (whole body, MARL) | The loco-manipulation game's two-agent (legs + IK arms) MARL policy, run by the `lmg_*` bringups. It reads the torso IMU as `/lowstate` reports it, with the robot's calibration removed (`config/imu_calibration.yaml`). It serves `/grasp_frame_target` and publishes `/{left,right}_grasp_frame_pose`, the arm interface `golem_upper_ik` serves too (never both at once), and broadcasts its stance frame on TF (`pelvis` → `stance`: the pelvis at its standing height over the ground, upright, where it keeps arm goals; a target given in `stance` does not sink with a lowered pelvis). It walks on `/cmd_vel` as a stream: a command older than `cmd_vel_timeout` (0.5 s) or under `cmd_vel_deadband` (0.05, norm of m/s, m/s, rad/s) is zero velocity, on which alone the legs stand at their full height. Policies live one per robot, `policies/h12/` and `policies/g1/` (empty), **one iteration at a time: a new export replaces the folder and old ones are deleted** (`policies/README.md`) | `marl_deploy_node` |
 | `golem_slam` | SLAM + navigation (both robots) | One navigation graph for both robots (FAST-LIO deskewed cloud → self filter → floor alignment (`level_odom`)/OctoMap and `level_cloud` → scan → slam_toolbox → Nav2 MPPI, every Nav2 command through the velocity smoother; the local costmap's footprint widened by the arms, `dynamic_footprint`, the body alone during an arm goal), with the dynamic `body → pelvis` transform (`body_to_pelvis`, following the torso or waist joints) and a static `<lidar link> → livox_frame`. `navigation.launch.py robot:=h12\|g1` picks the robot's config directory, `config/<robot>/`: FAST-LIO (`fastlio.yaml`, the G1 sim's `fastlio_sim.yaml`), the MID360 driver config (`MID360_config.json`, real robot, read by the real-driver launches), Nav2 (`nav2.yaml`), OctoMap (`octomap.yaml`) and the pipeline profile (`pipeline.yaml`: lidar link, scan band, `level_odom` values, the arm links of `dynamic_footprint`); slam_toolbox's `config/slam_toolbox.yaml` is shared; `config/example.<kind>.yaml` annotate every key and are not installed | `launch/navigation.launch.py`, `body_to_pelvis`, `config/` |
 | `golem_skills` | **skills (both robots)** | Action servers for the 15 `/skill/*` atomic skills an LLM can call (frontier exploration lives here); the `robot` parameter picks the H1-2's or the G1's profile (`robots.py`). See §7. | `skills` (SkillsNode) |
+| `golem_sys_id` | system identification (H1-2) | Zero-torque runs for comparing the robot with its model: `set_zero_torque` publishes mode 0 (or 1) and zero q, dq, tau, kp and kd on every body slot of `/safety/lowcmd_in`, through `golem_safety` on its own config (`config/h12/zero_torque_full.yaml`: gains and torque clipped to 0, the estop position range widened by 0.5 rad), while the operator moves each joint by hand to its stops and a bag records `/lowstate` (robot on its gantry: every motor off) | `set_zero_torque`; `launch/h12_zero_motors.launch.py` (real robot: bag, `estop_node`, `safety_node`, `set_zero_torque`) and `launch/h12_zero_motors_sim.launch.py` (the same in the H1-2 sim) |
 | `golem_object_memory` | memory (robot-agnostic) | The spatial-memory branch's visual memory, its store, FAISS index and retrieval ported from EmbodiedAgent: timestamped head-camera frames with the pose each was taken from, indexed with SigLIP embeddings from `model_server`'s `/embed`, recalled by text; a hit is the observation pose, not the object's position. Its node captures a frame every 2 s with `map -> pelvis` and serves `/skill/retrieve_memory`; no bringup starts it yet, and the Gemini rerank is not ported | `object_memory` (`/skill/retrieve_memory`); `launch/object_memory.launch.py` |
 | `model_server` | model server | ROS service servers wrapping ML models: Gemini VLM, SAM3 segmentation, GraspGenX grasp generation, YOLO detection, SigLIP image and text embeddings (`/embed`) | `gemini_server`, `sam_server`, `graspgen_server`, `yolo_server`, `embedding_server` |
 | `custom_ros_messages` | interfaces (both robots) | 23 actions (16 `Skill*`, `FrameTask`, `NamedConfig`, `GraspFrameTarget`, `DualArm`, …), msgs, srvs (`GeminiQuery`, `SamSegment`, `GraspGen`, `SetHandPose`, …) | rosidl only |
@@ -610,7 +618,16 @@ the pelvis 4 cm back, 6.5 cm out to the reaching arm's side and turned 6.5 deg t
 it, measured in the sim): the pre-grasp, contact and lift are checked where the
 world-anchored target lies once the pelvis has moved so. With the support under the object
 seen, each grasp is backed off along its approach so the Magpie's closing pads, which swing
-about 2 cm deeper as they close, end 5 mm above the support instead of pressing it. The H1-2's `visual_servo`
+about 2 cm deeper as they close, end 5 mm above the support instead of pressing it. With the node's `visual_servoing` (default false, on a robot with hand cameras) every
+grasp runs that servo, as if the goal asked for it, and the servo also turns the jaws about the
+pelvis vertical to square them with the target's top-face footprint (within 0.10 rad, at most
+0.26 rad a step), and every set-down place servoes its descent (`skills/place_servo.py`): at the
+pre-release pose the free hand takes an aimed look at the target, then the holding hand steps
+down 2 cm at a time, each step aimed at the target's top-face centre measured again in the free
+hand's camera, until it is 3 cm above the release; the release moves by that measurement (at
+most 8 cm from the aim), and the place's own descent and drift fixes finish there. A lost
+target lifts the hand 2 cm and looks once more; hands nearer than 10 cm, 8 measurements or 45 s
+hand over with the last estimate. The H1-2's `visual_servo`
 reads each hand camera's colour, aligned depth (paired by stamp) and intrinsics
 from its own `/realsense/<arm>_hand/` topics; the node's `servo_box_source`
 parameter picks what boxes the target there (`gemini`, the default, through
@@ -703,7 +720,13 @@ its centre over the face's centre (moved up to 1 cm, half the way, toward the ce
 arm joint-limit margin along the carry first; those the IK reaches only within 0.005 rad
 of a joint limit are tried last (those at the limit only on the descent first), and a carry
 of one that stops short backs out along its route, the object held, before the next; the
-result says whether the released one had margin or was at a joint limit. None of
+result says whether the released one had margin or was at a joint limit. With the node's `place_reoriented_releases` (default false) the set-down poses also
+include the held cube turned with the hand by 90 or 180 deg about each of its horizontal axes
+(another face down, still flat), each then turned 0 or 45 deg either way about the vertical;
+every candidate is checked on the reach model, and those passing with at least 0.1 rad of joint
+margin go first, nearest lmg_deploy's arm goal pool (its installed `policies/<robot>/`, pinch
+poses in the `stance` frame, m + 0.5 x rad, `goal_pool.py`) first, then by margin; without the
+pool or the `stance` frame, by margin alone. It assumes a cube. None of
 them reached fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from the same steps, 6-24 cm forward, 6-18 cm back, 8-20 cm sideways, the forward diagonals and turns; `step dx=.. dy=..`), or saying no step is known to help.
 Only without that bottom (or without this hand's grasp) do the grasp's orientation,
 top-down and the hand's current one put the finger contact point 10 cm above the
@@ -747,7 +770,9 @@ at once if the base drifts (ALMI keeps stepping after a zero command). Tolerance
 4 cm and 0.08 rad: in the RoboCasa Blocks task about four moves in five end
 `REACHED`, a 0.2 m side-step in 7-20 s. It drives `/cmd_vel` only while Nav2 is
 idle: it waits for 1.2 s with no other publisher and aborts `BLOCKED` on one
-during the move. It also stops on a false or silent heartbeat, odometry older
+during the move; with `step_nav_cmd_vel_topic` set (Nav2 on its own topic, as
+`lmg_sim`'s `/nav_cmd_vel`; default '', `/cmd_vel` alone) a non-zero message
+there counts too, and after its own Nav2 leg it also waits out Nav2's zeros. Under `step_profile: lmg` with `step_lmg_hold_max` set (default 0, off), a translation longer than it is walked in holds of at most that length, each followed by a turn back to the target's yaw (the game's legs turn on a straight walk). With `step_lmg_heading_gain` set (default 0, off), each translation hold is re-aimed every 0.5 s on the averaged odometry yaw: a yaw command toward the target's yaw (the gain plus an integral term, at most 0.3 rad/s) and its linear command turned to keep its direction in `odom`. With `step_lmg_pose_gain` also set (default 0, off), the linear command instead steers toward the target's position in `odom` (the gain times the offset in the base's frame, `vx` and `vy` each capped at the lmg limits, at least 0.08 m/s). With `step_lmg_creep_tol` set (default 0: `step_lin_tol`), an approach's creep hold uses that translation tolerance (at most `step_creep_band`), so a coarse `step_lin_tol` does not leave the creep unwalked. With `step_settle_before_prep` (default false), a goal whose arms start away from `prep` first publishes zeros until the legs stand steady (at most `step_steady_wait`), then moves them either way. It also stops on a false or silent heartbeat, odometry older
 than 0.5 s, a stall (4 s without progress), a cancel or its deadline, and
 publishes zero on every exit. The move is bounded by `golem_slam`'s OctoMap
 (`/octomap_point_cloud_centers`): a step asked past the room is shortened (the

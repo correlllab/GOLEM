@@ -38,6 +38,11 @@ ALMI's smoothed command). The policy's closed loop (its last action, its history
 LSTM's memory) carries both through 120 steps to up to 3.3e-6 in the network's input
 and output, so those are compared within LOOP_ATOL; the leg targets, gains and
 processed commands stay within ATOL.
+
+The recorded ``targets`` are clipped to the clip_targets the policies had then. Each
+spec's clip_targets now lie inside those (the H1-2's are kept 2 deg inside the measured
+stops), so the runner's targets are compared with the recorded ones clipped again to the
+spec's: clipping to a range inside another gives the same result from either input.
 """
 
 import os
@@ -75,6 +80,15 @@ def _runner(name: str) -> PolicyRunner:
 def _golden(name: str):
     """Return policy name's golden trace."""
     return np.load(os.path.join(GOLDEN_DIR, f'{name}.npz'))
+
+
+def _recorded_targets(name: str, golden) -> np.ndarray:
+    """Return the golden targets clipped to policy name's clip_targets (module docstring)."""
+    limits = load_policy_spec(ROBOT[name], name).action.clip_targets
+    if limits is None:
+        return golden['targets']
+    lower, upper = (np.asarray(side, dtype=golden['targets'].dtype) for side in limits)
+    return np.clip(golden['targets'], lower, upper)
 
 
 def _input(golden, i: int) -> PolicyInput:
@@ -120,7 +134,7 @@ def test_runner_matches_golden(name: str, torch_threads) -> None:
 
     _close(np.stack(net_input), golden['net_input'], 'net_input', LOOP_ATOL)
     _close(np.stack(net_output), golden['net_output'], 'net_output', LOOP_ATOL)
-    _close(np.stack(targets), golden['targets'], 'targets')
+    _close(np.stack(targets), _recorded_targets(name, golden), 'targets')
     if name == 'almi':
         np.testing.assert_array_equal(np.array(onsets), golden['onset'])
         _close(np.stack(commands), golden['cmd_policy'], 'cmd_policy')

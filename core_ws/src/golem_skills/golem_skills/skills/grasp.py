@@ -654,9 +654,10 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if err:
             return run.abort(err)
         obj = perception_name(goal.target_object)
+        self._servo_on = bool(goal.visual_servo) or self.visual_servoing_on()
         self.get_logger().info(
             f'grasp: {obj!r} with synthesis method {method.name!r}'
-            f'{" + visual servo" if goal.visual_servo else ""}')
+            f'{" + visual servo" if self._servo_on else ""}')
         if method.reach_check or method.rank_by_margin:
             # built in the background while perception runs
             self._reach_model_start()
@@ -1111,7 +1112,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         cands.attempts of them. With `check_reach`, a candidate whose approach
         fails the reach check (grasp_reach.py; `obstacles` the scene points
         near the object) is skipped without moving the arm. Then the pre-grasp
-        (_approach_pregrasp), then the visual servo with goal.visual_servo,
+        (_approach_pregrasp), then the visual servo with goal.visual_servo or the
+        node's visual_servoing,
         else the move in along the grasp axis (_move_in_along_axis). A
         candidate is dropped when its pre-grasp is not reached or its axis
         move stops too early; the arms then return to the posture `reset`
@@ -1180,7 +1182,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         why = (f'the arm stopped {gap * 100:.0f} cm from the pre-grasp on the '
                                'way to it')
             if reached:
-                if goal.visual_servo:
+                if getattr(self, '_servo_on', goal.visual_servo):
                     contact, err = self._servo_contact(run, gh, arm, obj, targets, i)
                     if err:
                         mark(i, 'failed')
@@ -1470,7 +1472,10 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         which becomes the contact (best-effort). A cancel or timeout returns
         the reason with that contact, so the caller retreats.
         """
+        t0 = self.robot_now()
         pose_p, err = self.servo(run, gh, arm, obj, targets, idx)
+        self.get_logger().info(f'grasp: visual servo took {self.robot_now() - t0:.1f} s '
+                               f'({"not converged: " + err if err else "converged"})')
         if err:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return _Contact(idx, None, None), err

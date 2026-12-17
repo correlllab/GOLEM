@@ -12,11 +12,13 @@ straight from the hand camera's own topics (SkillsBase.hand_frame), paired by
 stamp.
 """
 
+import math
+
 import cv2
 import numpy as np
 
 from builtin_interfaces.msg import Time
-from geometry_msgs.msg import Pose, Vector3Stamped
+from geometry_msgs.msg import Pose, Quaternion, Vector3Stamped
 from rclpy.duration import Duration as RclpyDuration
 from sensor_msgs.msg import Image
 
@@ -142,6 +144,15 @@ VISUAL_SERVO_POST_MOVE_SLEEP_SEC = 0.25
 # right in the image, i.e. the hand further back along the approach's horizontal
 # heading (pelvis +X at a top_down yaw of 0).
 VISUAL_SERVO_TARGET_XY_M = (0.012, 0.0)
+# rad: with the node's visual_servoing, the jaws' yaw about the pelvis vertical must be
+# within this of squaring the target's footprint for the servo to converge, and one
+# iteration turns them at most VISUAL_SERVO_MAX_YAW_STEP_RAD (gain VISUAL_SERVO_GAIN)
+VISUAL_SERVO_YAW_TOL_RAD = 0.10
+VISUAL_SERVO_MAX_YAW_STEP_RAD = 0.26
+# m below the mask's highest point (pelvis z) that count as the target's top face
+FOOTPRINT_TOP_BAND_M = 0.01
+# fewest top-face points for a footprint yaw
+FOOTPRINT_MIN_POINTS = 20
 # m, depth floor of the servo's back-projection: base.DEPTH_MIN_M (0.1) is
 # above the target depth and would reject the measurements the servo needs
 VISUAL_SERVO_MIN_DEPTH_M = 0.04
@@ -166,6 +177,13 @@ class GraspServo:
         steps the gripper by GAIN x error, rotated into the pelvis frame and
         capped at MAX_STEP.
 
+        With the node's visual_servoing, each measurement also reads the jaw yaw
+        error (_servo_yaw: the target's top-face footprint against the closing
+        axis, both about the pelvis vertical), and each iteration turns the
+        orientation by GAIN x that error (capped at VISUAL_SERVO_MAX_YAW_STEP_RAD);
+        converged then also needs it within VISUAL_SERVO_YAW_TOL_RAD (an
+        unmeasured yaw does not hold it back).
+
         Lost sight and too-close are recoverable: back straight up (pelvis +Z)
         by VISUAL_SERVO_LOST_RETRACT_M and carry on, at most
         VISUAL_SERVO_MAX_RETRACTS times.
@@ -175,6 +193,7 @@ class GraspServo:
         """
         frame = self.robot.grasp_frames[arm]
         planned_q = targets.grasps_p[idx].orientation
+        use_yaw = self.visual_servoing_on()
         servo_depth = float(self.get_parameter('servo_depth').value)
         target = np.array([VISUAL_SERVO_TARGET_XY_M[0],
                            VISUAL_SERVO_TARGET_XY_M[1], servo_depth])
@@ -338,8 +357,15 @@ class GraspServo:
                 f'err X {err[0] * 1000:+.1f}mm (tol {VISUAL_SERVO_X_TOL_M * 1000:.2f}) '
                 f'Y {err[1] * 1000:+.1f}mm (tol {VISUAL_SERVO_Y_TOL_M * 1000:.0f}) '
                 f'range {err[2] * 1000:+.1f}mm (tol {VISUAL_SERVO_RANGE_TOL_M * 1000:.0f})')
+            yaw_err = getattr(self, '_servo_yaw_err', None) if use_yaw else None
+            if yaw_err is not None:
+                self.get_logger().info(
+                    f'grasp: visual servo iter {it}: jaw yaw error '
+                    f'{math.degrees(yaw_err):+.1f} deg '
+                    f'(tol {math.degrees(VISUAL_SERVO_YAW_TOL_RAD):.1f})')
             if (ex <= VISUAL_SERVO_X_TOL_M and ey <= VISUAL_SERVO_Y_TOL_M
-                    and rng <= VISUAL_SERVO_RANGE_TOL_M):
+                    and rng <= VISUAL_SERVO_RANGE_TOL_M
+                    and (yaw_err is None or abs(yaw_err) <= VISUAL_SERVO_YAW_TOL_RAD)):
                 pose = self._frame_pose_in_pelvis(frame)
                 if pose is None:
                     return None, (f'visual servo converged but TF {frame!r} -> pelvis '
@@ -366,6 +392,14 @@ class GraspServo:
                         f'visual servo stalled on {obj!r}: no improvement over '
                         f'{stalled} iterations, still out of tolerance on {out} — '
                         'the arm does not reach the setpoint, or the setpoint is off')
+            if yaw_err is not None and abs(yaw_err) > VISUAL_SERVO_YAW_TOL_RAD:
+                turn = float(np.clip(VISUAL_SERVO_GAIN * yaw_err, -VISUAL_SERVO_MAX_YAW_STEP_RAD,
+                                     VISUAL_SERVO_MAX_YAW_STEP_RAD))
+                planned_q = turned_about_z(planned_q, turn)
+                self.get_logger().info(
+                    f'grasp: visual servo iter {it}: turning the jaws '
+                    f'{math.degrees(turn):+.1f} deg '
+                    'about the pelvis vertical')
             delta = self._rotate_into_pelvis(step, cam_frame)
             cur = self._frame_pose_in_pelvis(frame)
             if delta is None or cur is None:
@@ -420,6 +454,7 @@ class GraspServo:
         a frame's correction is never applied twice.
         """
         nothing = None, None, None, None, None
+        self._servo_yaw_err = None
         frame = self.hand_frame(arm, after=after)
         if frame is None:
             return nothing
@@ -439,6 +474,8 @@ class GraspServo:
         mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         p = mask_point(frame, mask, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         floor = None if p is None else self._servo_floor(frame, mask, p)
+        if p is not None and self.visual_servoing_on():
+            self._servo_yaw_err = self._servo_yaw(frame, mask)
         if p is None:
             self.get_logger().warn(
                 f'grasp: visual servo SAM mask for {obj!r} gave no point; '
@@ -447,6 +484,34 @@ class GraspServo:
         if p is None:
             return nothing
         return p, frame.frame_id, frame.stamp, frame, floor
+
+    def _servo_yaw(self, frame, mask_msg):
+        """
+        Return the turn (rad, about the pelvis vertical) squaring the jaws on the target, or None.
+
+        The mask's points, lifted with the frame's depth and put in the pelvis frame;
+        those within FOOTPRINT_TOP_BAND_M of the highest are the top face, whose
+        footprint_yaw_error against the closing axis (the optical Y) is returned.
+        None when the mask is off the depth grid, the top face has too few points or
+        a TF lookup fails.
+        """
+        mask = mask_array(mask_msg)
+        if mask.shape != frame.depth.shape:
+            return None
+        k = frame.info.k
+        pts = deproject_mask(mask, frame.depth, k[0], k[4], k[2], k[5],
+                             VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
+        if len(pts) < FOOTPRINT_MIN_POINTS:
+            return None
+        axes = [self._rotate_into_pelvis(v, frame.frame_id)
+                for v in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))]
+        if any(a is None for a in axes):
+            return None
+        pts_p = np.asarray(pts, dtype=float) @ np.column_stack(axes).T
+        top = pts_p[pts_p[:, 2] >= pts_p[:, 2].max() - FOOTPRINT_TOP_BAND_M]
+        if len(top) < FOOTPRINT_MIN_POINTS:
+            return None
+        return footprint_yaw_error(top[:, :2], math.atan2(axes[1][1], axes[1][0]))
 
     def _servo_floor(self, frame, mask_msg, p_obj):
         """
@@ -590,6 +655,33 @@ class GraspServo:
         except Exception as e:                       # noqa: BLE001 - viz only
             self.get_logger().warn(f'servo image publish failed: {e}',
                                    throttle_duration_sec=5.0)
+
+
+def footprint_yaw_error(points_xy, jaw_yaw):
+    """
+    Return the turn (rad) that squares the closing axis `jaw_yaw` with a box footprint, or None.
+
+    `points_xy`: the top face's points (m) in a horizontal frame; `jaw_yaw` (rad) the
+    closing axis's direction in it. The footprint's sides are its minimum-area
+    rectangle's; a square's four sides are alike, so the turn is the nearest,
+    in [-pi/4, pi/4). None for fewer than FOOTPRINT_MIN_POINTS points or a
+    degenerate rectangle.
+    """
+    pts = np.asarray(points_xy, dtype=np.float32)
+    if len(pts) < FOOTPRINT_MIN_POINTS:
+        return None
+    _, (w, h), angle = cv2.minAreaRect(pts)
+    if min(w, h) <= 1e-4:
+        return None
+    err = math.radians(angle) - jaw_yaw
+    return (err + math.pi / 4.0) % (math.pi / 2.0) - math.pi / 4.0
+
+
+def turned_about_z(q, angle):
+    """Return orientation `q` (a Quaternion) turned by `angle` rad about its frame's z."""
+    s, c = math.sin(angle / 2.0), math.cos(angle / 2.0)
+    return Quaternion(x=c * q.x - s * q.y, y=c * q.y + s * q.x,
+                      z=c * q.z + s * q.w, w=c * q.w - s * q.z)
 
 
 def close_reach(width_m):

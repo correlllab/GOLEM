@@ -20,48 +20,58 @@ _pre_physics_step):
      torque_headroom x effort_limits (mdp.actions.torque_bounds).
 
 The arm command (mdp.ArmTargetsCommand, one robot): per arm a wrist pose in the
-pelvis frame (believed) and its joint solution (seed_q). An arm without a goal
-holds its rest pose on the pelvis, its solution the default angles. An arm goal
+pelvis frame (believed), and one joint solution of the upper body for both
+(seed_q: 15 angles, torso_joint then each arm's 7; both arms hang from the
+torso). An arm without a goal holds its rest pose on the pelvis; with no goal on
+either arm the solution is the default angles. An arm goal
 holds its height over the ground: it is kept in the stance frame (goal_v), the
 pelvis's position with its height set to arm_goal_sampler.stance_height over
 the ground, upright, its x axis along the pelvis's heading, so the legs
 lowering the pelvis bring a low goal within reach and the pelvis's roll and
 pitch do not move it. The ground is the lower sole (SOLE_Z in each foot link's
 frame) along the IMU's up, and upright is that up (stance_frame). Every step
-the goal is re-expressed in the pelvis frame. Its joint solution is damped least squares on
-the URDF's kinematics (kinematics.solve_arms, arm_ik.solve): draw_iters
-iterations from the goal pool's (arm_goal_pool.npz) row nearest the goal when
-it is set, then step_iters every step from the last step's; seed_error is the
-solution's wrist position error (m, the worse goal arm). Training's world-fixed
-goals (held in the world while the velocity command is still) are not run here:
-every goal rides on the stance frame.
+the goal is re-expressed in the pelvis frame. The joint solution is training's
+coupled damped least squares for both wrists on the URDF's kinematics
+(kinematics.solve_upper, arm_ik.solve): draw_iters iterations when a goal is
+set, each targeted arm and the torso started at the goal pool's
+(arm_goal_pool.npz) rows nearest it (with arm_ik.solve.draw_from_last also
+from the last solution and from the default angles, the best of the three
+kept: request_arm_goal), then
+step_iters every step from the last step's; seed_error is the solution's wrist position error (m, the worse goal
+arm). Training's world-fixed goals (held in the world while the velocity
+command is still) are not run here: every goal rides on the stance frame.
 
-The arms (export.yaml's arm_ik: mdp.IKPostureArmAction; Locomanipulation_game's
-evals/mujoco/sim.py MarlMujoco is the numpy twin). Per step, from the arms'
-14-wide action a:
+The arms (export.yaml's arm_ik: mdp.IKPostureArmAction with the torso unlocked,
+arm_ik.solve.use_torso; Locomanipulation_game's evals/mujoco/sim.py MarlMujoco
+is the numpy twin). The arms' action drives the upper body, policy joints 12-26
+(torso, left 7, right 7). Per step, from the 15-wide action a:
   - residual: integrated (residual_integrate: leak exp(-dt / leak_s), plus
     gain x a, clamped to +-clamp); held while frozen; the arms observe it as
     their last action;
   - posture: seed_q, inside the target bounds narrowed by limit_margin;
   - trajectory: the target ik_q moves from its own last value (not the
-    measured angles) to the posture, each arm's joints together at
+    measured angles) to the posture, all 15 joints together at
     trajectory_max_vel / trajectory_max_acc;
   - arrived: ik_q within arrived_tol (rad) of the posture and seed_error under
     arrived_reach_tol (m);
-  - target: ik_q + gravity offset (minus each arm joint's gravity torque at
-    ik_q over its kp, gravity in the pelvis frame from the IMU attitude carried
-    through imu.frame's pose) + integral + residual scale (arm_residual_scales)
-    x residual, then the bounds above;
-  - integral: leaks (integral.leak_s); once arrived, integral.gain x each arm's
-    integral.rot_weight-weighted DLS step (integral.damping) on the measured
-    wrist's error is added; clamped to +-integral.clamp;
+  - target: ik_q + gravity offset (minus each joint's gravity torque at ik_q
+    over its kp, the torso's carrying the torso and both arms, gravity in the
+    pelvis frame from the IMU attitude carried through imu.frame's pose) +
+    integral + residual scale (arm_residual_scales) x residual, then the bounds
+    above;
+  - integral: leaks (integral.leak_s); once arrived, integral.gain x the
+    coupled DLS step (integral.damping) on both measured wrists' errors, rows
+    weighted by integral.rot_weight and the torso's column by
+    integral.torso_weight (TORSO_DEFAULTS without it), is added; clamped to
+    +-integral.clamp;
   - freeze: the residual is latched once arrived with both wrists within
     freeze.pos_tol / rot_tol of the arm command for settle_s; released when the
     trajectory leaves the posture or the arm goal ends.
-reset() starts ik_q at the measured arm angles with everything else zero.
+reset() starts ik_q at the measured upper body with everything else zero.
 
-The export format is LocoManip-Marl-Paper-v0's (_check_format): an older export
-(the arm seed table's posture, world-frame arm goals, no term lists, an IMU
+The export format is LocoManip-Marl-Paper-v0's with the torso unlocked
+(_check_format): an older export (arms of 14 joints with the torso held, the
+arm seed table's posture, world-frame arm goals, no term lists, an IMU
 other than the calibrated torso IMU) is refused, not run as if it were this
 one.
 
@@ -113,6 +123,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from lmg_deploy.imu_calibration import FEET, correct_imu, resolve_calibration
 from lmg_deploy.kinematics import ArmKinematics
@@ -121,8 +132,12 @@ from lmg_deploy.rotations import (compute_pose_error, projected_gravity, quat_ap
 
 NUM_JOINTS = 27
 NUM_LEGS = 12
+UPPER_START = 12           # the upper body the arms' action drives: torso_joint, then both arms (policy order)
+NUM_UPPER = 15
+# The torso's settings in arm_ik when the export has none: training's ArmKinematics.solve defaults (its torso column
+# weight and pull toward 0) and IKPostureArmAction's torso_integral_weight. Exports that set them carry their own.
+TORSO_DEFAULTS = {"solve_torso_weight": 0.1, "solve_torso_center_gain": 0.3, "integral_torso_weight": 0.1}
 ARM_START = 13
-NUM_ARM_JOINTS = 14
 # The observation terms step() can build, in order. An export's legs_obs_terms / arms_obs_terms name the ones its
 # actors saw, in this order, any left out.
 COMMON_OBS_TERMS = ["base_ang_vel", "projected_gravity", "velocity_commands", "ee_targets", "joint_pos", "joint_vel",
@@ -167,6 +182,11 @@ def _apply(frame: tuple[np.ndarray, np.ndarray], pose: np.ndarray) -> np.ndarray
     return np.concatenate([pos + quat_apply(quat, pose[:3]), quat_unique(quat_mul(quat, pose[3:]))])
 
 
+def _or_default(value, key: str) -> float:
+    """Return value as a float, or TORSO_DEFAULTS[key] when the export has none (absent or null)."""
+    return float(TORSO_DEFAULTS[key] if value is None else value)
+
+
 def _relative(frame: tuple[np.ndarray, np.ndarray], pose: np.ndarray) -> np.ndarray:
     """Return frame^-1 o pose: pose (7,; x y z qw qx qy qz) in frame's parent expressed in frame (position, wxyz),
     qw >= 0."""
@@ -178,13 +198,14 @@ def _relative(frame: tuple[np.ndarray, np.ndarray], pose: np.ndarray) -> np.ndar
 def _check_format(cfg: dict) -> None:
     """Raise ValueError, saying what and why, on a config of an export format this controller does not run.
 
-    It runs LocoManip-Marl-Paper-v0's format (module doc); each refused key or value selects behaviour older exports
+    It runs LocoManip-Marl-Paper-v0's format with the torso unlocked (module doc); each refused key or value selects behaviour older exports
     trained with and this controller no longer has.
     """
     def refuse(what: str) -> None:
         """Raise the refusal for what."""
         raise ValueError(f"export.yaml {what}: an older export format, no longer supported by this lmg_deploy (it "
-                         "runs LocoManip-Marl-Paper-v0 exports from 2026-12-01 on: README 'Exporting a checkpoint')")
+                         "runs LocoManip-Marl-Paper-v0 exports with the torso unlocked, from 2026-12-09 on: README "
+                         "'Exporting a checkpoint')")
 
     for key in ("settle_to_arm_s", "settle_to_nav_s"):
         if float(cfg.get(key) or 0.0) != 0.0:
@@ -212,6 +233,9 @@ def _check_format(cfg: dict) -> None:
     for key in ("draw_iters", "step_iters", "damping", "rot_weight", "low", "high"):
         if ik["solve"].get(key) is None:
             refuse(f"arm_ik.solve without {key} (the arm command's joint solve)")
+    if ik["solve"].get("use_torso") is not True:
+        refuse(f"arm_ik.solve.use_torso {ik['solve'].get('use_torso')!r} (arms of 14 joints with the torso held; "
+               "needs true: the torso and both arms, 15 joints)")
     sampler = cfg.get("arm_goal_sampler") or {}
     for key in ("stance_height", "pool"):
         if sampler.get(key) is None:
@@ -247,7 +271,7 @@ class MarlController:
         self.lower, self.upper = self._position_bounds(kinematics.joint_limits, float(cfg["target_margin"]),
                                                        cfg.get("target_limits"))
         self.legs_scale = self._scales(cfg["leg_action_scales"], NUM_LEGS)
-        self.arms_scale = self._scales(cfg["arm_residual_scales"], NUM_ARM_JOINTS)
+        self.arms_scale = self._scales(cfg["arm_residual_scales"], NUM_UPPER)
         tau = float(cfg.get("command_filter_tau") or 0.0)
         self.cmd_alpha = 1.0 - np.exp(-self.dt / tau) if tau > 0.0 else None
         self.gait_period = float(cfg["gait_period"])
@@ -302,15 +326,15 @@ class MarlController:
         # rad, the leg target low-pass's state: from the held target at the engage, else the measured legs
         self.legs_lowpass = (np.asarray(held_target, dtype=np.float64)[:NUM_LEGS].copy() if held_target is not None
                              else np.asarray(q_legs, dtype=np.float64).copy())
-        self.arms_last = np.zeros(NUM_ARM_JOINTS)
-        self.residual = np.zeros(NUM_ARM_JOINTS)   # the arms' action after the integration
-        # arm_ik's state, as IKPostureArmAction.reset leaves it: the target from the measured arm angles, at rest
-        self.ik_q = (state.q if state is not None else self.default)[ARM_START:].copy()
-        self.traj_v = np.zeros(NUM_ARM_JOINTS)      # the trajectory's velocity (rad/s)
-        self.integral = np.zeros(NUM_ARM_JOINTS)    # the pose-error integral (rad)
+        self.arms_last = np.zeros(NUM_UPPER)
+        self.residual = np.zeros(NUM_UPPER)   # the arms' action after the integration
+        # arm_ik's state, as IKPostureArmAction.reset leaves it: the target from the measured upper body, at rest
+        self.ik_q = (state.q if state is not None else self.default)[UPPER_START:].copy()
+        self.traj_v = np.zeros(NUM_UPPER)      # the trajectory's velocity (rad/s)
+        self.integral = np.zeros(NUM_UPPER)    # the pose-error integral (rad)
         self.frozen, self.settled_steps = False, 0  # the residual latched (arm_ik.freeze)
-        self.posture = self.default[ARM_START:].copy()
-        self.seed_q = self.default[ARM_START:].copy()   # (14,) the arm command's joint solution: the default angles
+        self.posture = self.default[UPPER_START:].copy()
+        self.seed_q = self.default[UPPER_START:].copy()   # (15,) the arm command's joint solution: the default angles
         self.last_obs: dict[str, np.ndarray] = {}
         for network in (self.legs, self.arms):
             if hasattr(network, "reset"):
@@ -328,10 +352,15 @@ class MarlController:
     def request_arm_goal(self, poses: np.ndarray, arms=None) -> None:
         """Start an arm goal: (arms, 7) wrist targets (x, y, z, qw, qx, qy, qz) in the pelvis frame now.
 
-        arms: the arms (indices) the goal targets, None: all. Each other arm keeps its arm command and joint solution,
-        and its row of poses is not read. It starts at once, from navigation or replacing the goal in arm mode. Each
-        targeted pose is kept in the stance frame from now on (module doc), and its joint solution is solved for it
-        from the goal pool's nearest row.
+        arms: the arms (indices) the goal targets, None: all. Each other arm keeps its arm command, and its row of poses
+        is not read; its joints may still move in the joint solution, to hold its wrist on that command while the
+        torso they share turns. It starts at once, from navigation or replacing the goal in arm mode. Each targeted
+        pose is kept in the stance frame from now on (module doc). The upper body's joint solution is solved for both
+        wrists' commands from the last one, each targeted arm's joints and the torso started at the goal pool's rows
+        nearest its goal (the torso at their mean, as training combines a pair of rows). With arm_ik.solve.draw_from_last
+        it is also solved from the last solution unchanged and from the default joint angles, each for draw_iters, and
+        the solution of least kinematics.upper_cost is kept, the earlier start (pool, last, default) on a tie
+        (training's ArmKinematics.solve_best).
         """
         arms = list(range(self.num_arms)) if arms is None else list(arms)
         poses = np.asarray(poses, dtype=np.float64).reshape(self.num_arms, 7)
@@ -343,16 +372,41 @@ class MarlController:
             self.goal_arm[arm] = True
         self.mode = Mode.ARM
         start = self.default.copy()
-        start[ARM_START:] = self.seed_q
-        for arm in arms:
-            start[self.kin.arm_cols[arm]] = self._nearest_pool_row(arm)
-        self.seed_q = self._solve(start, int(self.arm_ik["solve"]["draw_iters"]), arms)
+        start[UPPER_START:] = self.seed_q
+        rows = [self._nearest_pool_row(arm) for arm in arms]   # each [torso, the arm's 7]
+        for arm, row in zip(arms, rows):
+            start[self.kin.arm_cols[arm]] = row[1:]
+        start[UPPER_START] = float(np.mean([row[0] for row in rows]))
+        solve = self.arm_ik["solve"]
+        iters = int(solve["draw_iters"])
+        starts = [start]
+        if solve.get("draw_from_last"):
+            last = self.default.copy()
+            last[UPPER_START:] = self.seed_q
+            starts += [last, self.default.copy()]
+        seed = self._solve(starts[0], iters)
+        if len(starts) > 1:
+            rot_weight = float(solve["rot_weight"])
+            best = self._upper_cost(seed, rot_weight)
+            for other in starts[1:]:
+                candidate = self._solve(other, iters)
+                cost = self._upper_cost(candidate, rot_weight)
+                if cost < best:   # strictly lower: a tie keeps the earlier start
+                    seed, best = candidate, cost
+        self.seed_q = seed
+
+    def _upper_cost(self, upper: np.ndarray, rot_weight: float) -> float:
+        """Return kinematics.upper_cost of the upper body's joint solution upper (15,) for both wrists' commands."""
+        q = self.default.copy()
+        q[UPPER_START:] = upper
+        return self.kin.upper_cost(self.believed, q, rot_weight)
 
     def hold_arms(self, q: np.ndarray, arms) -> None:
         """Stop the arms (indices) where they are: each one's command to its measured wrist pose (kept in the stance
         frame from now on), its joint solution to its measured joint angles (q: rad, policy order), and its trajectory
         stopped there (ik_q at q, at rest), so its target holds the measured pose instead of running on ahead of the
-        lagging arm. The other arm keeps its command and trajectory."""
+        lagging arm. The torso, which both arms hang from, stops at its measured angle too. The other arm keeps its
+        command and trajectory."""
         self.kin.update(q)
         stance = self.stance_frame(self.last_state)
         for arm in arms:
@@ -360,11 +414,11 @@ class MarlController:
             self.believed[arm] = np.concatenate([pos, quat])
             self.goal_v[arm] = _relative(stance, self.believed[arm])
             self.goal_arm[arm] = True
-            cols = self.kin.arm_cols[arm]
+        for cols in [np.array([UPPER_START])] + [self.kin.arm_cols[arm] for arm in arms]:
             # SAFETY: the target steps back onto the measured angles, which only lowers the PD torque it asks for
-            self.seed_q[cols - ARM_START] = q[cols]
-            self.ik_q[cols - ARM_START] = q[cols]
-            self.traj_v[cols - ARM_START] = 0.0
+            self.seed_q[cols - UPPER_START] = q[cols]
+            self.ik_q[cols - UPPER_START] = q[cols]
+            self.traj_v[cols - UPPER_START] = 0.0
         self.mode = Mode.ARM
 
     def step(self, state: RobotState) -> JointCommand:
@@ -382,7 +436,7 @@ class MarlController:
 
         target = self.default.copy()
         target[:NUM_LEGS] = self.legs_targets(legs_action, state)
-        target[ARM_START:] = self._posture_arms(state, arms_action)
+        target[UPPER_START:] = self._posture_arms(state, arms_action)
 
         # What each agent observes of its action next step (mdp.applied_action).
         self.legs_last = (target[:NUM_LEGS] - self.default[:NUM_LEGS]) / self.legs_scale
@@ -408,28 +462,41 @@ class MarlController:
         """Read export.yaml's arm_ik block and the arm command's goal pool and stance height (arm_goal_sampler)."""
         self.arm_ik = c = cfg["arm_ik"]
         num_actions = cfg["arms"].get("num_actions")
-        if num_actions is not None and int(num_actions) != NUM_ARM_JOINTS:
-            raise ValueError(f"arms.num_actions {num_actions}, but arm_ik's action is {NUM_ARM_JOINTS} wide")
+        if num_actions is not None and int(num_actions) != NUM_UPPER:
+            raise ValueError(f"arms.num_actions {num_actions}, but arm_ik's action is {NUM_UPPER} wide")
         if self.num_arms != 2:
             raise ValueError("arm_ik needs two arms")
-        arms = slice(ARM_START, NUM_JOINTS)
-        self.ik_lower = self.lower[arms] + float(c["limit_margin"])
-        self.ik_upper = self.upper[arms] - float(c["limit_margin"])
+        if list(self.kin.upper_cols) != list(range(UPPER_START, NUM_JOINTS)):
+            raise ValueError("the kinematics' upper body is not the policy's joints 12-26 [torso, left 7, right 7]")
+        upper = slice(UPPER_START, NUM_JOINTS)
+        self.ik_lower = self.lower[upper] + float(c["limit_margin"])
+        self.ik_upper = self.upper[upper] - float(c["limit_margin"])
+        # the integral's weights: both wrists' rows [position, rot_weight x rotation], the torso's column
+        # torso_weight (training's torso_integral_weight; TORSO_DEFAULTS when the export has none), the arms' 1
         rot_weight = float(c["integral"]["rot_weight"])
-        self.row_weight = np.array([1.0, 1.0, 1.0, rot_weight, rot_weight, rot_weight])
+        self.row_weight = np.tile([1.0, 1.0, 1.0, rot_weight, rot_weight, rot_weight], self.num_arms)
+        self.joint_weight = np.ones(NUM_UPPER)
+        self.joint_weight[0] = _or_default(c["integral"].get("torso_weight"), "integral_torso_weight")
+        # the joint solve's torso column weight and pull toward 0 (training's ArmKinematics.solve arguments)
+        self.solve_torso_weight = _or_default(c["solve"].get("torso_weight"), "solve_torso_weight")
+        self.solve_torso_center_gain = _or_default(c["solve"].get("torso_center_gain"), "solve_torso_center_gain")
         self.settle_steps = max(1, int(round(float(c["freeze"]["settle_s"]) / self.dt)))
-        # the joint solve's range per policy joint (rad): the arms' from the export (the soft limits less
+        # the joint solve's range per policy joint (rad): the upper body's from the export (the soft limits less
         # joint_range_margin, as the goal pool was built), the other joints unbounded (the solve holds them)
         solve = c["solve"]
         self.solve_low, self.solve_high = np.full(NUM_JOINTS, -np.inf), np.full(NUM_JOINTS, np.inf)
-        self.solve_low[arms] = np.asarray(solve["low"], dtype=np.float64).reshape(-1)
-        self.solve_high[arms] = np.asarray(solve["high"], dtype=np.float64).reshape(-1)
-        # the goal pool's wrist poses (stance frame) and joint solutions per arm (export.yaml arm_goal_sampler.pool;
-        # marl_deploy_node makes the path absolute)
+        self.solve_low[upper] = np.asarray(solve["low"], dtype=np.float64).reshape(-1)
+        self.solve_high[upper] = np.asarray(solve["high"], dtype=np.float64).reshape(-1)
+        # the goal pool's wrist poses (stance frame) and joint solutions per arm, each [torso, the arm's 7]
+        # (export.yaml arm_goal_sampler.pool; marl_deploy_node makes the path absolute)
         sampler = cfg["arm_goal_sampler"]
         pool = np.load(sampler["pool"])
         self.pool = [(pool[f"poses_{arm}"].astype(np.float64), pool[f"joints_{arm}"].astype(np.float64))
                      for arm in range(self.num_arms)]
+        # each arm's pool poses as points [position, 2 x rot_weight x quaternion]: their squared distance is
+        # _nearest_pool_row's metric for the quaternion's nearer sign, so a tree finds its row
+        self._pool_scale = 2.0 * float(c["solve"]["rot_weight"])
+        self._pool_trees = [cKDTree(np.hstack([poses[:, :3], self._pool_scale * poses[:, 3:]])) for poses, _ in self.pool]
         self.stance_height = float(sampler["stance_height"])   # m, the pelvis over the ground in the stance
         # the IMU frame the state's attitude is in (the gravity offset's pelvis-frame gravity) and the feet (the
         # stance frame's ground)
@@ -439,25 +506,27 @@ class MarlController:
             raise ValueError(f"arm_ik needs the frames {missing} among the kinematics' extra frames")
 
     def _nearest_pool_row(self, arm: int) -> np.ndarray:
-        """Return the joint angles of the goal pool's row nearest the arm's goal (stance frame): squared position
-        distance plus (solve.rot_weight x rotation angle)^2, the angle squared from 8 (1 - |q . q_row|)."""
-        poses, joints = self.pool[arm]
-        goal = self.goal_v[arm]
-        w2 = float(self.arm_ik["solve"]["rot_weight"]) ** 2
-        d = ((poses[:, :3] - goal[:3]) ** 2).sum(axis=1) + w2 * 8.0 * (1.0 - np.abs(poses[:, 3:] @ goal[3:]))
-        return joints[int(np.argmin(d))]
+        """Return the joint angles [torso, the arm's 7] of the goal pool's row nearest the arm's goal (stance frame): squared position
+        distance plus (solve.rot_weight x rotation angle)^2, the angle squared from 8 (1 - |q . q_row|).
 
-    def _solve(self, start: np.ndarray, iters: int, arms) -> np.ndarray:
-        """Return seed_q (14,) with the arms' (indices) joints iters solve iterations from start's (27, policy order)
-        toward believed; the other arms keep theirs."""
+        For unit quaternions 8 (1 - |q . q_row|) is 4 |q -+ q_row|^2 at the nearer sign, so the metric is the squared
+        distance between [p, 2 rot_weight q] points: the pool's tree is queried with the goal's quaternion and its
+        negative, and the nearer hit kept (the first on a tie)."""
+        goal = self.goal_v[arm]
+        tree = self._pool_trees[arm]
+        hits = [tree.query(np.concatenate([goal[:3], sign * self._pool_scale * goal[3:]])) for sign in (1.0, -1.0)]
+        (d_pos, row_pos), (d_neg, row_neg) = hits
+        return self.pool[arm][1][int(row_pos if d_pos <= d_neg else row_neg)]
+
+    def _solve(self, start: np.ndarray, iters: int) -> np.ndarray:
+        """Return the upper body's joint solution (15,): iters coupled solve iterations from start's (27, policy order)
+        toward both wrists' commands (believed)."""
         c = self.arm_ik["solve"]
-        solved = self.kin.solve_arms(self.believed, start, self.solve_low, self.solve_high, iters=iters,
-                                     damping=float(c["damping"]), rot_weight=float(c["rot_weight"]))
-        seed = self.seed_q.copy()
-        for arm in arms:
-            cols = self.kin.arm_cols[arm]
-            seed[cols - ARM_START] = solved[cols]
-        return seed
+        solved = self.kin.solve_upper(self.believed, start, self.solve_low, self.solve_high, iters=iters,
+                                      damping=float(c["damping"]), rot_weight=float(c["rot_weight"]),
+                                      torso_weight=self.solve_torso_weight,
+                                      torso_center_gain=self.solve_torso_center_gain)
+        return solved[UPPER_START:].copy()
 
     def stance_frame(self, state: RobotState | None) -> tuple[np.ndarray, np.ndarray]:
         """Return the stance frame's pose in the pelvis frame at state: its origin (3,; m), the IMU's up (calibrated)
@@ -477,8 +546,9 @@ class MarlController:
         return (self.stance_height + min(soles)) * up, quat_conjugate(tilt)
 
     def _update_arm_command(self, state: RobotState) -> None:
-        """Re-express each goal arm's goal in the pelvis frame at state, then step its joint solution solve.step_iters
-        iterations on and measure its wrist error (ArmTargetsCommand._update_command)."""
+        """Re-express each goal arm's goal in the pelvis frame at state, then step the upper body's joint solution
+        solve.step_iters coupled iterations on, toward both wrists' commands, and measure the goal arms' wrist error
+        (ArmTargetsCommand._update_command)."""
         self.seed_error = 0.0
         arms = np.flatnonzero(self.goal_arm).tolist()
         if not arms:
@@ -487,50 +557,47 @@ class MarlController:
         for arm in arms:
             self.believed[arm] = _apply(stance, self.goal_v[arm])
         start = self.default.copy()
-        start[ARM_START:] = self.seed_q
-        self.seed_q = self._solve(start, int(self.arm_ik["solve"]["step_iters"]), arms)
+        start[UPPER_START:] = self.seed_q
+        self.seed_q = self._solve(start, int(self.arm_ik["solve"]["step_iters"]))
         q = self.default.copy()
-        q[ARM_START:] = self.seed_q
+        q[UPPER_START:] = self.seed_q
         wrists = self.kin.wrist_positions(q)
         self.seed_error = float(max(np.linalg.norm(wrists[arm] - self.believed[arm, :3]) for arm in arms))
 
     def _posture_arms(self, state: RobotState, action: np.ndarray) -> np.ndarray:
-        """Return the arms' 14 targets from their action, IKPostureArmAction.process_actions (module doc)."""
+        """Return the upper body's 15 targets (torso, both arms) from the arms' action,
+        IKPostureArmAction.process_actions (module doc)."""
         c = self.arm_ik
-        if action.shape != (NUM_ARM_JOINTS,):
-            raise ValueError(f"arms action of {action.shape}, arm_ik expects ({NUM_ARM_JOINTS},)")
+        if action.shape != (NUM_UPPER,):
+            raise ValueError(f"arms action of {action.shape}, arm_ik expects ({NUM_UPPER},)")
         if not self.frozen:
             ri = c["residual_integrate"]
             leak = np.exp(-self.dt / float(ri["leak_s"]))
             self.residual = np.clip(leak * self.residual + float(ri["gain"]) * action,
                                     -float(ri["clamp"]), float(ri["clamp"]))
         self.posture = np.clip(self.seed_q, self.ik_lower, self.ik_upper)
-        arms = slice(ARM_START, NUM_JOINTS)
-        self.ik_q = self._bound(self._synchronized_step(), arms)
+        upper = slice(UPPER_START, NUM_JOINTS)
+        self.ik_q = self._bound(self._synchronized_step(), upper)
         arrived = self._arrived()
         self._update_integral(arrived)
         target = self.ik_q + self._gravity_offset(state, self.ik_q) + self.integral + self.arms_scale * self.residual
-        target = self._torque_bound(self._bound(target, arms), state, arms)
+        target = self._torque_bound(self._bound(target, upper), state, upper)
         self._update_freeze(arrived)
         return target
 
     def _synchronized_step(self) -> np.ndarray:
-        """Return the trajectory's next target: per arm, all joints along the straight line to the posture, the fastest
-        at trajectory_max_vel, slowed to stop there, its velocity changed by at most trajectory_max_acc x dt."""
+        """Return the trajectory's next target: all 15 upper-body joints together (the torso and both arms, one group as
+        training's with the torso unlocked) along the straight line to the posture, the fastest at
+        trajectory_max_vel, slowed to stop there, its velocity changed by at most trajectory_max_acc x dt."""
         c, dt = self.arm_ik, self.dt
         vmax, amax = float(c["trajectory_max_vel"]), float(c["trajectory_max_acc"])
-        ik = self.ik_q.copy()
-        for arm in range(self.num_arms):
-            cols = self.kin.arm_cols[arm] - ARM_START
-            delta = self.posture[cols] - self.ik_q[cols]
-            dist = max(float(np.abs(delta).max()), 1e-9)
-            cap = min(vmax, np.sqrt(2.0 * amax * dist))
-            v = delta / dt * min(1.0, cap * dt / dist)
-            dv = v - self.traj_v[cols]
-            v = self.traj_v[cols] + dv * min(1.0, amax * dt / max(float(np.abs(dv).max()), 1e-12))
-            self.traj_v[cols] = v
-            ik[cols] = self.ik_q[cols] + v * dt
-        return ik
+        delta = self.posture - self.ik_q
+        dist = max(float(np.abs(delta).max()), 1e-9)
+        cap = min(vmax, np.sqrt(2.0 * amax * dist))
+        v = delta / dt * min(1.0, cap * dt / dist)
+        dv = v - self.traj_v
+        self.traj_v = self.traj_v + dv * min(1.0, amax * dt / max(float(np.abs(dv).max()), 1e-12))
+        return self.ik_q + self.traj_v * dt
 
     def _arrived(self) -> bool:
         """Return whether the trajectory's target is within arrived_tol of the posture and the joint solution's wrists
@@ -545,16 +612,16 @@ class MarlController:
         return np.concatenate(compute_pose_error(pos, quat, self.believed[arm, :3], self.believed[arm, 3:]))
 
     def _update_integral(self, arrived: bool) -> None:
-        """Leak the pose-error integral; once arrived, add gain x each arm's weighted DLS step on its wrist's error."""
+        """Leak the pose-error integral; once arrived, add gain x the coupled weighted DLS step on both wrists' errors
+        over the 15 upper-body joints, the torso's column weighted by torso_weight."""
         c = self.arm_ik["integral"]
         self.integral *= np.exp(-self.dt / float(c["leak_s"]))
         if arrived:
-            damp = float(c["damping"]) ** 2 * np.eye(6)
-            for arm in range(self.num_arms):
-                jac = self.kin.jacobian(arm) * self.row_weight[:, None]
-                err = self._wrist_error(arm) * self.row_weight
-                cols = self.kin.arm_cols[arm] - ARM_START
-                self.integral[cols] += float(c["gain"]) * (jac.T @ np.linalg.solve(jac @ jac.T + damp, err))
+            jac = np.vstack([self.kin.upper_jacobian(arm) for arm in range(self.num_arms)]) * self.row_weight[:, None]
+            jac_q = jac * self.joint_weight[None, :]
+            err = np.concatenate([self._wrist_error(arm) for arm in range(self.num_arms)]) * self.row_weight
+            damp = float(c["damping"]) ** 2 * np.eye(len(err))
+            self.integral += float(c["gain"]) * (jac_q.T @ np.linalg.solve(jac_q @ jac.T + damp, err))
         self.integral = np.clip(self.integral, -float(c["clamp"]), float(c["clamp"]))
 
     def _update_freeze(self, arrived: bool) -> None:
@@ -581,12 +648,13 @@ class MarlController:
         _, q_pelvis_imu = self.kin.frame_pose(self.imu_frame)
         return GRAVITY * quat_apply(q_pelvis_imu, projected_gravity(self.corrected_state(state).quat))
 
-    def _gravity_offset(self, state: RobotState, arm_q: np.ndarray) -> np.ndarray:
-        """Return minus each arm joint's gravity torque at arm_q over its kp."""
-        q = self.default.copy()        # training's ArmKinematics holds the torso at its default angle
-        q[ARM_START:] = arm_q
-        tau = self.kin.gravity_torques(q, self.gravity_b(state))[ARM_START:]
-        return -tau / self.kp[ARM_START:]
+    def _gravity_offset(self, state: RobotState, upper_q: np.ndarray) -> np.ndarray:
+        """Return minus each upper-body joint's gravity torque at upper_q (15,: torso, both arms) over its kp; the
+        torso's carries the torso and both arms."""
+        q = self.default.copy()        # the legs do not move the pelvis-frame torques
+        q[UPPER_START:] = upper_q
+        tau = self.kin.gravity_torques(q, self.gravity_b(state))[UPPER_START:]
+        return -tau / self.kp[UPPER_START:]
 
     # -- observations and bounds -----------------------------------------------
 

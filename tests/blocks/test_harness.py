@@ -114,6 +114,29 @@ class TestStance(unittest.TestCase):
         self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band,
                                          {**done, "y": 1, "y_blocked": True})[0], "stop")
 
+    def test_coarse_band(self):
+        """--coarse-stance widens y_tol to 0.08 m and yaw_tol to 0.15 rad, never narrows them."""
+        band = H.coarse_band(BAND)
+        self.assertEqual((band["y_tol"], band["yaw_tol"]), (0.08, 0.15))
+        self.assertEqual(band["edge_min"], BAND["edge_min"])
+        wide = H.coarse_band({**BAND, "y_tol": 0.12, "yaw_tol": 0.2})
+        self.assertEqual((wide["y_tol"], wide["yaw_tol"]), (0.12, 0.2))
+
+    def test_coarse_order(self):
+        """--coarse-stance: a turn beyond yaw_tol, one edge move, never a side-step; then stop."""
+        band = H.coarse_band(H.load_sequences(task="Blocks")[0]["stance"])
+        far = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.16))
+        kind, (_, _, dyaw) = H.stance_action(far, band, {}, coarse=True)
+        self.assertEqual(kind, "yaw")
+        self.assertAlmostEqual(dyaw, -0.16)
+        self.assertEqual(H.stance_action(far, band, {})[0], "edge")  # 0.16 rad is inside MARGINAL_YAW
+        square = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0))
+        self.assertEqual(H.stance_action(square, band, {"yaw": True}, coarse=True)[0], "edge")
+        self.assertEqual(H.stance_action(square, band, {"yaw": True, "edge": 1}, coarse=True)[0], "stop")
+        side = H.stance_of(pelvis(0.20 - 0.28, 0.15, 0.0))
+        self.assertEqual(H.stance_action(side, band, {}, coarse=True)[0], "stop")
+        self.assertEqual(H.stance_action(side, band, {})[0], "y")
+
     def test_inside_tolerances(self):
         """Inside the 0.23-0.34 m band, y within 0.08 m and yaw within 0.10 rad: no step."""
         band = H.load_sequences(task="Blocks")[0]["stance"]
@@ -630,3 +653,80 @@ class TestNextBatchArms(unittest.TestCase):
         order = ["block_orange", "block_purple", "block_green", "block_red"]
         self.assertEqual(H.near_row_base(order), ["block_green", "block_purple", "block_orange", "block_red"])
         self.assertEqual(H.near_row_base(["block_red", "block_orange"]), ["block_red", "block_orange"])
+
+
+class StanceRetryGateTest(unittest.TestCase):
+    """The stance retry starts only on steady legs."""
+
+    def test_legs_steady_needs_the_whole_window_above_the_margin(self):
+        """Steady means every sample of the last RETRY_STEADY_S at least RETRY_MIN_MARGIN."""
+        ok = [(t / 10, 0.20) for t in range(0, 21)]
+        self.assertTrue(H.legs_steady(ok, 2.0))
+        dip = ok[:15] + [(1.5, 0.12)] + ok[16:]
+        self.assertFalse(H.legs_steady(dip, 2.0))
+        self.assertFalse(H.legs_steady([(1.8, 0.2), (2.0, 0.2)], 2.0))  # too short to say
+
+    def _harness(self, margins_after):
+        """Return a Harness stub whose legs read `margins_after(t, recovered)` rad at sim t."""
+        h = object.__new__(H.Harness)
+        h.leg_limits = {"left_ankle_roll_joint": (-0.262, 0.262)}
+        h.leg_margins, h.t, h.sent, h.recovered = [], 10.0, [], False
+
+        def wait_sim(seconds):
+            """Advance sim time, sampling the legs."""
+            h.t += seconds
+            h.leg_margins.append((h.t, margins_after(h.t, h.recovered)))
+            return True
+
+        def send(kind, dx, dy, dyaw):
+            """Record the step; the recovery walk restores the legs."""
+            h.sent.append((kind, dx))
+            h.recovered = True
+            return {"outcome": "REACHED", "message": "reached"}
+
+        h.wait_sim = wait_sim
+        return h, send
+
+    def test_steady_legs_retry_at_once(self):
+        """Legs already steady: the retry goes ahead with no recovery walk."""
+        h, send = self._harness(lambda t, r: 0.2)
+        self.assertEqual(h.retry_legs_ok(send), (True, None))
+        self.assertEqual(h.sent, [])
+
+    def test_marginal_legs_walk_back_once_then_retry(self):
+        """Legs marginal until the recovery walk: one walk back, then the retry."""
+        h, send = self._harness(lambda t, r: 0.2 if r else 0.13)
+        self.assertEqual(h.retry_legs_ok(send), (True, None))
+        self.assertEqual(h.sent, [("recover", H.RETRY_RECOVER_DX)])
+
+    def test_legs_that_stay_marginal_skip_the_retry(self):
+        """Legs still marginal after the recovery walk: no retry, and the reason says why."""
+        h, send = self._harness(lambda t, r: 0.13)
+        ok, why = h.retry_legs_ok(send)
+        self.assertFalse(ok)
+        self.assertIn("not steady", why)
+        self.assertEqual(len(h.sent), 1)
+
+    def test_a_stalled_or_blocked_approach_out_of_the_band_is_retried(self):
+        """A forward approach ending STALLED or BLOCKED out of the band starts a retry."""
+        for outcome in ("STALLED", "BLOCKED"):
+            self.assertTrue(H.retry_due("edge", 0.68, outcome, False, False, False), outcome)
+
+    def test_a_wandered_approach_is_retried_whatever_its_outcome(self):
+        """A forward approach that marked the base wandered starts a retry even when REACHED."""
+        self.assertTrue(H.retry_due("edge", 0.68, "REACHED", True, False, False))
+
+    def test_no_retry_in_the_band_on_a_runaway_or_off_a_forward_approach(self):
+        """In the band, a walk over twice its request, a back move or a turn starts no retry."""
+        self.assertFalse(H.retry_due("edge", 0.68, "STALLED", False, False, True))
+        self.assertFalse(H.retry_due("edge", 0.68, "STALLED", False, True, False))
+        self.assertFalse(H.retry_due("edge", -0.2, "STALLED", False, False, False))
+        self.assertFalse(H.retry_due("yaw", 0.0, "STALLED", True, False, False))
+        for outcome in ("REACHED", "OVERSHOT", "UNSTEADY", "TIMEOUT"):
+            self.assertFalse(H.retry_due("edge", 0.68, outcome, False, False, False), outcome)
+
+    def test_without_leg_limits_the_retry_is_not_gated(self):
+        """No golem_safety profile: the gate lets the retry through untouched."""
+        h, send = self._harness(lambda t, r: 0.0)
+        h.leg_limits = {}
+        self.assertEqual(h.retry_legs_ok(send), (True, None))

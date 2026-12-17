@@ -17,8 +17,10 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       corridor_room,
                                       cell_key, edge_cells, edge_known, edge_line_cells,
                                       error_growing,
-                                      legs_steady,
-                                      default_config,
+                                      legs_steady, lmg_heading_command, lmg_hold_done,
+                                      lmg_hold_left, lmg_holds, lmg_pose_command,
+                                      lmg_stop_lag,
+                                      default_config, profile_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, velocity_command)
@@ -293,6 +295,7 @@ class StubNode(StepSkill):
         self._step_own = __import__('collections').deque(maxlen=40)
         self._step_own_lock = __import__('threading').Lock()
         self._step_foreign_t = None
+        self._step_nav_any_t = None
         self.params = {k: v[0] for k, v in STEP_PARAMS.items()}
         # the timed drive; test_a_small_move_walks_in_pulses turns pulses on
         self.params['step_pulse_below'] = 0.0
@@ -427,6 +430,81 @@ def test_a_cmd_vel_that_never_goes_quiet_blocks_the_start():
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.BLOCKED
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def _nav(vx):
+    """Return an action that delivers a message of linear x `vx` on Nav2's own topic."""
+    def deliver(node):
+        """Deliver the message."""
+        msg = Twist()
+        msg.linear.x = vx
+        node._step_on_nav_cmd_vel(msg)
+    return deliver
+
+
+def test_a_nonzero_nav_cmd_vel_during_the_step_blocks_it():
+    """A non-zero message on Nav2's own topic mid-step aborts with BLOCKED and zeros."""
+    node = StubNode()
+    node.hooks.append(_after(2.0, _nav(0.2)))
+    result, gh = _run(node, dy=0.3)
+    assert result.outcome == R.BLOCKED and not result.success and gh.ended == 'aborted'
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_zeros_on_nav_cmd_vel_do_not_block_the_step():
+    """The smoother's zeros on Nav2's own topic, before and during the step, do not block it."""
+    node = StubNode()
+    node.hooks.append(_nav(0.0))
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_nav_cmd_vel_that_never_goes_quiet_blocks_the_start():
+    """Non-zero messages on Nav2's own topic that never stop block the step before it moves."""
+    node = StubNode()
+    node.hooks.append(_nav(0.2))
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.BLOCKED
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+class NavLegNode(StubNode):
+    """Stand in for the Nav2 leg: it ends at the target, then the smoother's zeros go on."""
+
+    def __init__(self, tail_sec):
+        """Publish zeros on Nav2's own topic for `tail_sec` after the leg."""
+        super().__init__()
+        self.tail_sec = tail_sec
+        self.nav_end = None
+
+    def _step_navigate(self, run, cfg, dx, dy, dyaw):
+        """Put the base at the target and start the zero tail."""
+        x, y, yaw = self.pose
+        self.pose = [x + math.cos(yaw) * dx - math.sin(yaw) * dy,
+                     y + math.sin(yaw) * dx + math.cos(yaw) * dy, yaw + dyaw]
+        self.nav_end = self.t
+
+        def tail(node):
+            """Deliver a zero while the tail lasts."""
+            if node.t - node.nav_end <= node.tail_sec:
+                _nav(0.0)(node)
+        self.hooks.append(tail)
+
+
+def test_after_its_own_nav2_leg_the_step_waits_out_the_zero_tail():
+    """
+    After its own Nav2 leg the step waits out Nav2's zeros before it publishes.
+
+    No /cmd_vel goes out until they have stopped for step_quiet_sec, so the leg node never
+    alternates between the two inputs.
+    """
+    node = NavLegNode(tail_sec=1.0)
+    result, _ = _run(node, dy=0.7)
+    assert node.nav_end is not None, 'the move did not go through the Nav2 leg'
+    assert result.outcome == R.REACHED, result.message
+    quiet = node.params['step_quiet_sec']
+    after = [t for t in node.sent_t if t > node.nav_end]
+    assert after and min(after) >= node.nav_end + 1.0 + quiet - 1e-6
 
 
 def test_its_own_cmd_vel_is_not_foreign():
@@ -894,3 +972,459 @@ def test_a_dip_under_the_warn_line_during_a_pulse_stops_it():
     _swinging_legs(node, (0.12, 0.0), (0.25, 0.0))
     result, _ = _run(node, dy=0.10)
     assert result.outcome == R.UNSTEADY and 'unsteady' in result.message
+
+
+def _lmg(**changes):
+    """Return the default config under step_profile lmg, with `changes`."""
+    from dataclasses import replace
+    return profile_config(replace(CFG, profile='lmg', **changes))
+
+
+def test_the_almi_profile_keeps_every_value_and_an_unknown_profile_is_refused():
+    """The almi profile is the defaults unchanged; a name outside PROFILES raises."""
+    from dataclasses import replace
+    assert CFG.profile == 'almi' and profile_config(CFG) == CFG
+    with pytest.raises(ValueError):
+        profile_config(replace(CFG, profile='homie'))
+
+
+def test_the_lmg_profile_stalls_later_and_walks_no_pulses_or_coast():
+    """The lmg profile stalls after lmg_stall_sec, with no pulses, coast or yaw springback."""
+    cfg = _lmg()
+    assert cfg.stall_sec == CFG.lmg_stall_sec == 6.0
+    assert (cfg.pulse_below, cfg.pulse_below_yaw, cfg.forward_coast, cfg.yaw_springback) == (
+        0.0, 0.0, 0.0, 0.0)
+
+
+def test_the_lmg_profile_drives_translations_up_to_lmg_max_lin_directly():
+    """Under lmg the direct cap on a translation is lmg_max_lin (0.7 m); almi keeps max_lin."""
+    assert _lmg().max_lin == CFG.lmg_max_lin == 0.7
+    assert profile_config(CFG).max_lin == CFG.max_lin == 0.5
+
+
+class _NoServer:
+    """Stand in for an ActionClient whose server never appears."""
+
+    def wait_for_server(self, timeout_sec):
+        """Report no server."""
+        return False
+
+
+def _lmg_node():
+    """Return a StubNode under step_profile lmg whose stop lags match the stub's coast."""
+    node = StubNode()
+    node.params['step_profile'] = 'lmg'
+    for name in ('step_lmg_stop_lag', 'step_lmg_stop_lag_lateral', 'step_lmg_stop_lag_turn'):
+        node.params[name] = COAST_SEC
+    node._step_nav = _NoServer()
+    return node
+
+
+def test_under_lmg_a_06_m_approach_is_one_direct_walk_not_a_nav2_leg():
+    """A 0.6 m move goes through Nav2 under almi but is driven directly under lmg."""
+    almi = StubNode()
+    almi._step_nav = _NoServer()
+    result, _ = _run(almi, dx=-0.6)
+    assert result.outcome == R.HALTED and 'Nav2' in result.message
+    node = _lmg_node()
+    result, _ = _run(node, dx=-0.6)
+    assert result.outcome == R.REACHED, result.message
+    assert result.moved_dx == pytest.approx(-0.6, abs=CFG.lin_tol)
+
+
+def test_under_lmg_a_move_over_lmg_max_lin_still_needs_nav2():
+    """A move longer than lmg_max_lin still goes to Nav2 under lmg (refused with none)."""
+    node = _lmg_node()
+    result, _ = _run(node, dx=-0.8)
+    assert result.outcome == R.HALTED and 'Nav2' in result.message
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def _holds(sent):
+    """Return the runs of one non-zero command in `sent`, as (kind, command), in order."""
+    out, last = [], None
+    for c in sent:
+        if c == (0.0, 0.0, 0.0):
+            last = None
+            continue
+        if c != last:
+            out.append(('turn' if c[2] else 'translate', c))
+        last = c
+    return out
+
+
+def test_lmg_creep_tol_walks_a_creep_a_coarse_lin_tol_would_skip():
+    """With step_lin_tol 0.08 a creep of about 0.06 m is walked only under step_lmg_creep_tol."""
+    gap = {}
+    for tol in (0.0, 0.04):
+        node = _lmg_node()
+        node.table_x = 0.8
+        node.params['step_lin_tol'] = 0.08
+        node.params['step_lmg_creep_tol'] = tol
+        # carried 0.12 m on after the first stop, the approach is left a creep under 0.08 m
+        node.hooks.append(_after_first_stop(dx=0.12))
+        result, _ = _run(node, dx=0.65)
+        assert 'from the obstacle ahead' in result.message, result.message
+        gap[tol] = node.table_x - node.pose[0]
+    assert gap[0.04] < gap[0.0] - 0.02, gap
+
+
+def test_without_lmg_hold_max_a_06_m_walk_is_one_translation_hold():
+    """By default (step_lmg_hold_max 0) a 0.6 m move is a single translation hold."""
+    node = _lmg_node()
+    result, _ = _run(node, dx=-0.6)
+    assert result.outcome == R.REACHED, result.message
+    assert [k for k, _ in _holds(node.sent)] == ['translate']
+
+
+def test_lmg_hold_max_splits_a_long_walk_into_holds_of_at_most_that_length():
+    """With step_lmg_hold_max 0.3 a 0.6 m step back is walked as two holds and still reached."""
+    node = _lmg_node()
+    node.params['step_lmg_hold_max'] = 0.3
+    result, _ = _run(node, dx=-0.6)
+    assert result.outcome == R.REACHED, result.message
+    assert result.moved_dx == pytest.approx(-0.6, abs=CFG.lin_tol)
+    assert [k for k, _ in _holds(node.sent)] == ['translate', 'translate']
+
+
+def test_lmg_hold_max_turns_back_to_the_target_yaw_between_holds():
+    """A base that turns while it walks straight gets a turn hold back before the next hold."""
+    node = _lmg_node()
+    node.params['step_lmg_hold_max'] = 0.3
+
+    last = {'t': node.t}
+
+    def veer(n):
+        """Turn the base 0.6 rad per s while a translation is commanded, as the legs did."""
+        if n.cmd[0] and not n.cmd[2]:
+            n.pose[2] -= 0.6 * (n.t - last['t'])
+        last['t'] = n.t
+
+    node.hooks.append(veer)
+    result, _ = _run(node, dx=-0.6)
+    kinds = [k for k, _ in _holds(node.sent)]
+    assert kinds[:3] == ['translate', 'turn', 'translate'], kinds
+    assert _holds(node.sent)[1][1][2] > 0.0
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_without_a_heading_gain_a_translation_hold_is_left_as_is():
+    """With step_lmg_heading_gain 0 (the default) the held command is never re-aimed."""
+    assert lmg_heading_command((0.22, 0.0, 0.0), 0.0, 0.3, 0.0, _lmg()) == (0.22, 0.0, 0.0)
+
+
+def test_the_heading_hold_turns_toward_the_target_yaw_within_its_limit():
+    """The yaw command is the gain times the yaw left, plus the integral, within its limit."""
+    cfg = _lmg(lmg_heading_gain=1.5)
+    assert lmg_heading_command((0.22, 0.0, 0.0), 0.0, 0.0, 0.1, cfg)[2] == pytest.approx(0.15)
+    assert lmg_heading_command((0.22, 0.0, 0.0), 0.0, 0.0, -0.5, cfg)[2] == pytest.approx(
+        -cfg.lmg_heading_max_wz)
+    assert lmg_heading_command((0.22, 0.0, 0.0), 0.0, 0.0, 0.0, cfg)[2] == 0.0
+    assert lmg_heading_command((0.22, 0.0, 0.0), 0.0, 0.0, 0.1, cfg, 0.05)[2] == pytest.approx(
+        0.2)
+
+
+def test_the_heading_hold_keeps_the_translation_direction_in_odom():
+    """A base turned 0.2 rad left gets its forward command turned 0.2 rad right, speed kept."""
+    cfg = _lmg(lmg_heading_gain=1.5)
+    vx, vy, _ = lmg_heading_command((0.22, 0.0, 0.0), 0.0, 0.2, 0.0, cfg)
+    assert math.hypot(vx, vy) == pytest.approx(0.22)
+    assert math.atan2(vy, vx) == pytest.approx(-0.2)
+
+
+def test_the_heading_hold_keeps_a_turned_side_step_within_lmg_max_vy():
+    """A turned command whose |vy| would pass lmg_max_vy is scaled down, its direction kept."""
+    cfg = _lmg(lmg_heading_gain=1.5)
+    vx, vy, _ = lmg_heading_command((0.1, -cfg.lmg_max_vy, 0.0), 0.0, 0.3, 0.0, cfg)
+    assert abs(vy) == pytest.approx(cfg.lmg_max_vy)
+    assert math.atan2(vy, vx) == pytest.approx(math.atan2(-cfg.lmg_max_vy, 0.1) - 0.3)
+
+
+def _veer(rate):
+    """Return a stub hook that turns the base `rate` rad/s while a translation is commanded."""
+    last = {}
+
+    def veer(n):
+        """Turn the base on top of its command, as the game's legs did on a straight walk."""
+        if n.cmd[0] or n.cmd[1]:
+            n.pose[2] += rate * (n.t - last.get('t', n.t))
+        last['t'] = n.t
+    return veer
+
+
+def test_the_heading_hold_keeps_a_veering_walk_on_its_yaw():
+    """On a walk veering 0.12 rad/s the hold halves the worst yaw and ends in tolerance."""
+    worst, end = {}, {}
+    for gain in (0.0, 1.5):
+        node = _lmg_node()
+        node.params['step_lmg_heading_gain'] = gain
+        node.hooks.append(_veer(-0.12))
+        # the yaw through the first translation hold, until its first zero command
+        yaws, done = [], []
+
+        def first_hold(n):
+            """Record the yaw while the first translation hold runs."""
+            if n.cmd[0] and not done:
+                yaws.append(n.pose[2])
+            elif yaws:
+                done.append(True)
+        node.hooks.append(first_hold)
+        result, _ = _run(node, dx=-0.6)
+        assert result.outcome == R.REACHED, result.message
+        worst[gain], end[gain] = max(abs(y) for y in yaws), abs(yaws[-1])
+        turned = [c for c in node.sent if c[2] and not (c[0] or c[1])]
+        if gain:
+            assert not turned, 'a heading-held walk needs no separate turn hold'
+            assert any(c[0] and c[2] > 0.0 for c in node.sent)
+    assert end[0.0] > CFG.ang_tol and end[1.5] < CFG.ang_tol, end
+    assert worst[1.5] < worst[0.0] / 2.0, worst
+
+
+def test_the_heading_hold_re_aims_only_every_period():
+    """Between re-aims the published command is held unchanged."""
+    node = _lmg_node()
+    node.params['step_lmg_heading_gain'] = 1.5
+    node.hooks.append(_veer(-0.12))
+    _run(node, dx=-0.6)
+    moving = [(t, c) for t, c in zip(node.sent_t, node.sent) if c[0]]
+    changes = [t for (t, c), (_, p) in zip(moving[1:], moving) if c != p]
+    assert changes and all(b - a >= CFG.lmg_heading_period - 1e-6
+                           for a, b in zip(changes, changes[1:]))
+
+
+def test_the_pose_hold_points_at_the_target_in_the_base_frame():
+    """A target 0.3 m ahead and 0.1 m left of a base turned 0.2 rad is aimed at in its frame."""
+    cfg = _lmg(lmg_heading_gain=1.5, lmg_pose_gain=0.5)
+    vx, vy, wz = lmg_pose_command((0.0, 0.0, 0.2), (0.3, 0.1, 0.0), cfg)
+    assert math.atan2(vy, vx) == pytest.approx(math.atan2(0.1, 0.3) - 0.2)
+    assert math.hypot(vx, vy) == pytest.approx(0.5 * math.hypot(0.3, 0.1))
+    assert wz == pytest.approx(-0.3)
+
+
+def test_the_pose_hold_speed_is_bounded_by_lmg_speed_and_its_minimum():
+    """Far, the speed is lmg_speed; near, lmg_pose_min_speed, above lmg_deploy's deadband."""
+    cfg = _lmg(lmg_heading_gain=1.5, lmg_pose_gain=2.0)
+    far = lmg_pose_command((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), cfg)
+    near = lmg_pose_command((0.0, 0.0, 0.0), (0.01, 0.0, 0.0), cfg)
+    assert far[0] == pytest.approx(cfg.lmg_speed)
+    assert near[0] == pytest.approx(cfg.lmg_pose_min_speed)
+
+
+def test_the_pose_hold_caps_each_axis_on_its_own():
+    """A far sideways target gets |vy| lmg_max_vy, while vx stays the gain times its offset."""
+    cfg = _lmg(lmg_heading_gain=1.5, lmg_pose_gain=2.0, lmg_speed=0.4)
+    vx, vy, _ = lmg_pose_command((0.0, 0.0, 0.0), (0.1, -0.5, 0.0), cfg)
+    assert vy == pytest.approx(-cfg.lmg_max_vy) and vx == pytest.approx(0.2)
+
+
+def _slip(rate):
+    """Return a stub hook that slides the base `rate` m/s along odom y while it translates."""
+    last = {}
+
+    def slip(n):
+        """Slide the base sideways on top of its command, as the game's legs did."""
+        if n.cmd[0] or n.cmd[1]:
+            n.pose[1] += rate * (n.t - last.get('t', n.t))
+        last['t'] = n.t
+    return slip
+
+
+def test_the_pose_hold_cuts_the_sideways_slide_of_a_walk():
+    """On a walk sliding 0.06 m/s sideways the pose hold at least halves the lateral error."""
+    end = {}
+    for gain in (0.0, 2.0):
+        node = _lmg_node()
+        node.params['step_lmg_heading_gain'] = 1.5
+        node.params['step_lmg_pose_gain'] = gain
+        node.hooks.append(_slip(-0.06))
+        ys, done = [], []
+
+        def first_hold(n):
+            """Record the odom y while the first translation hold runs."""
+            if n.cmd[0] and not done:
+                ys.append(n.pose[1])
+            elif ys:
+                done.append(True)
+        node.hooks.append(first_hold)
+        _run(node, dx=-0.6)
+        end[gain] = abs(ys[-1])
+    assert end[0.0] > 0.08 and end[2.0] < end[0.0] / 2.0, end
+
+
+def test_a_mixed_error_is_a_translation_hold_then_a_turn_hold():
+    """The translation goes first at lmg_speed toward the target with no turn, then the turn."""
+    cfg = _lmg()
+    holds = lmg_holds((0.3, -0.4, -0.5), cfg)
+    assert [k for k, _ in holds] == ['translate', 'turn']
+    (vx, vy, wz), (tx, ty, tw) = holds[0][1], holds[1][1]
+    assert wz == 0.0 and math.hypot(vx, vy) == pytest.approx(cfg.lmg_speed)
+    assert (vx / vy) == pytest.approx(0.3 / -0.4)
+    assert (tx, ty) == (0.0, 0.0) and tw == -cfg.lmg_turn
+
+
+def test_a_sideways_hold_is_capped_at_lmg_max_vy_its_direction_kept():
+    """Raised past it, lmg_speed is cut so |vy| is lmg_max_vy; a forward hold keeps its speed."""
+    cfg = _lmg(lmg_speed=0.4)
+    (_, (vx, vy, wz)), = lmg_holds((0.1, -0.3, 0.0), cfg)
+    assert vy == pytest.approx(-cfg.lmg_max_vy) and vx / vy == pytest.approx(0.1 / -0.3)
+    (_, (fx, fy, _)), = lmg_holds((0.3, 0.0, 0.0), cfg)
+    assert (fx, fy) == (pytest.approx(0.4), 0.0)
+
+
+@pytest.mark.parametrize('err, kinds', [((0.0, 0.2, 0.0), ['translate']),
+                                        ((0.0, 0.0, 0.3), ['turn']),
+                                        ((0.02, 0.0, 0.3), ['turn']),
+                                        ((0.2, 0.0, 0.05), ['translate']),
+                                        ((0.01, 0.01, 0.05), [])])
+def test_an_axis_inside_its_tolerance_gets_no_hold(err, kinds):
+    """Only the parts outside tolerance get a hold; inside tolerance there is none."""
+    assert [k for k, _ in lmg_holds(err, _lmg())] == kinds
+
+
+def test_a_hold_stops_on_what_is_left():
+    """A translation or a turn stops under half its tolerance left, or past the target."""
+    cfg = _lmg()
+    assert not lmg_hold_done('translate', 0.05, cfg)
+    assert lmg_hold_done('translate', 0.01, cfg) and lmg_hold_done('translate', -0.05, cfg)
+    assert not lmg_hold_done('turn', 0.2, cfg)
+    assert lmg_hold_done('turn', 0.03, cfg) and lmg_hold_done('turn', -0.1, cfg)
+
+
+def test_a_turn_just_outside_its_tolerance_is_not_done():
+    """
+    A turn with a little more than half its tolerance left goes on.
+
+    So it does not stop at the tolerance's edge and settle outside it.
+    """
+    cfg = _lmg()
+    assert not lmg_hold_done('turn', cfg.ang_tol * 0.9, cfg)
+    assert not lmg_hold_done('turn', cfg.ang_tol / 2.0 + 0.005, cfg)
+    assert lmg_hold_done('turn', cfg.ang_tol / 2.0 - 0.005, cfg)
+
+
+def test_each_hold_uses_its_axis_stop_lag():
+    """A turn, a sideways and a forward or back hold each predict with their own stop lag."""
+    cfg = _lmg(lmg_stop_lag=0.6, lmg_stop_lag_lateral=0.1, lmg_stop_lag_turn=0.2)
+    assert lmg_stop_lag('turn', (0.0, 0.0, 0.3), cfg) == 0.2
+    assert lmg_stop_lag('translate', (0.05, 0.2, 0.0), cfg) == 0.1
+    assert lmg_stop_lag('translate', (0.2, 0.05, 0.0), cfg) == 0.6
+    assert lmg_stop_lag('translate', (-0.2, 0.0, 0.0), cfg) == 0.6
+
+
+def _window(v=(0.0, 0.0, 0.0), sway_yaw=0.0, sway_y=0.0, x0=(0.0, 0.0, 0.0), n=13, dt=0.05):
+    """Return a (t, x, y, yaw) window moving at odom velocity v, with a sway ramp added."""
+    out = []
+    for k in range(n):
+        t = k * dt
+        out.append((t, x0[0] + v[0] * t, x0[1] + v[1] * t + sway_y * t,
+                    x0[2] + v[2] * t + sway_yaw * t))
+    return out
+
+
+def test_what_is_left_counts_only_motion_along_the_hold_toward_the_target():
+    """Along the hold: travelled plus velocity x lead; sway across or in yaw changes nothing."""
+    start, target = (0.0, 0.0, 0.0), (0.0, 0.30, 0.0)
+    cmd = (0.0, 0.22, 0.0)
+    still = lmg_hold_left('translate', cmd, start, target, _window(), 0.95)
+    assert still == pytest.approx(0.30)
+    # a yaw sway of 0.6 rad/s and a sideways sway of 0.2 m/s do not read as progress
+    swaying = lmg_hold_left('translate', cmd, start, target,
+                            _window(sway_yaw=0.6, v=(0.2, 0.0, 0.0)), 0.95)
+    assert swaying == pytest.approx(0.30)
+    # walking toward the target at 0.2 m/s: the window's mean (0.3 s in) is 0.06 m on, 0.19 more
+    walking = lmg_hold_left('translate', cmd, start, target, _window(v=(0.0, 0.2, 0.0)), 0.95)
+    assert walking == pytest.approx(0.30 - 0.06 - 0.19, abs=1e-6)
+    # walking away is no progress, and its velocity is not carried ahead
+    away = lmg_hold_left('translate', cmd, start, target, _window(v=(0.0, -0.2, 0.0)), 0.95)
+    assert away == pytest.approx(0.30 + 0.06, abs=1e-6)
+
+
+def test_what_is_left_of_a_turn_counts_its_yaw_rate_toward_the_target():
+    """A turn's left is the yaw still to go less its rate toward the target x lead."""
+    start, target = (0.0, 0.0, 0.0), (0.0, 0.0, -0.4)
+    cmd = (0.0, 0.0, -0.3)
+    left = lmg_hold_left('turn', cmd, start, target, _window(v=(0.0, 0.0, -0.2)), 0.5)
+    assert left == pytest.approx(0.4 - 0.06 - 0.1, abs=1e-6)
+    wrong_way = lmg_hold_left('turn', cmd, start, target, _window(v=(0.0, 0.0, 0.2)), 0.5)
+    assert wrong_way == pytest.approx(0.4 + 0.06, abs=1e-6)
+
+
+def _runs(sent):
+    """Return the runs of consecutive equal nonzero commands in `sent`, as [command, length]."""
+    out = []
+    prev_zero = True
+    for cmd in sent:
+        if cmd == (0.0, 0.0, 0.0):
+            prev_zero = True
+            continue
+        if not prev_zero and out and out[-1][0] == cmd:
+            out[-1][1] += 1
+        else:
+            out.append([cmd, 1])
+        prev_zero = False
+    return out
+
+
+def test_under_lmg_the_loop_sends_held_commands_never_mixed_nor_re_aimed():
+    """A side-step with a turn is reached by fixed holds: translation, zeros, turn."""
+    node = StubNode()
+    node.params['step_profile'] = 'lmg'
+    # the stub base coasts COAST_SEC after a stop: every hold's stop lag
+    for name in ('step_lmg_stop_lag', 'step_lmg_stop_lag_lateral', 'step_lmg_stop_lag_turn'):
+        node.params[name] = COAST_SEC
+    result, _ = _run(node, dy=0.3, dyaw=0.3)
+    assert result.success and result.outcome == R.REACHED, result.message
+    runs = _runs(node.sent)
+    assert runs, 'no motion was commanded'
+    for cmd, _n in runs:
+        assert cmd[2] == 0.0 or (cmd[0], cmd[1]) == (0.0, 0.0), f'mixed command {cmd}'
+    first, second = runs[0][0], runs[1][0]
+    assert first[2] == 0.0 and math.hypot(first[0], first[1]) == pytest.approx(
+        node.params['step_lmg_speed'])
+    assert second[:2] == (0.0, 0.0) and second[2] == pytest.approx(node.params['step_lmg_turn'])
+    # each hold is one command held across ticks, separated from the next by zeros
+    assert runs[0][1] > 10 and runs[1][1] > 10
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def _prep_node(settle, margin_of_t):
+    """Return a StubNode whose arms start away from prep, recording when the prep move starts."""
+    node = StubNode()
+    node.params['step_settle_before_prep'] = settle
+    node.prep_at = []
+    node._step_arms_at_prep = lambda: bool(node.prep_at)
+
+    def goto_posture(name, posture, outer_gh=None):
+        """Record the move's start and put the arms at prep."""
+        node.prep_at.append(node.t)
+        return True
+    node.goto_posture = goto_posture
+    node.robot = type('Robot', (), {'prep_posture': None})()
+    _legs(node, margin_of_t)
+    return node
+
+
+def test_without_settle_before_prep_the_arms_move_at_once():
+    """By default (step_settle_before_prep false) the prep move starts with the goal."""
+    node = _prep_node(False, lambda t: 0.12)
+    t0 = node.t
+    _run(node, dy=0.2)
+    assert node.prep_at and node.prep_at[0] - t0 < 0.1
+
+
+def test_settle_before_prep_waits_for_steady_legs_on_zero_commands():
+    """With the flag the prep move waits until the legs stood steady for step_steady_sec."""
+    t0 = 100.0
+    node = _prep_node(True, lambda t: 0.12 if t - t0 < 1.5 else 0.25)
+    _run(node, dy=0.2)
+    assert node.prep_at[0] - t0 >= 1.5 + CFG.steady_sec - 0.1
+    before = [c for c, t in zip(node.sent, node.sent_t) if t < node.prep_at[0]]
+    assert before and all(c == (0.0, 0.0, 0.0) for c in before)
+
+
+def test_settle_before_prep_moves_the_arms_anyway_after_its_wait():
+    """Legs that never steady hold the prep move for step_steady_wait, then it goes ahead."""
+    t0 = 100.0
+    node = _prep_node(True, lambda t: 0.12)
+    _run(node, dy=0.2)
+    assert node.prep_at[0] - t0 == pytest.approx(CFG.steady_wait, abs=0.2)

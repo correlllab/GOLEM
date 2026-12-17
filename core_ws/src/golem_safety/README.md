@@ -78,7 +78,7 @@ defined once.
 | Body joints | 27, slots 0-26 | 29, slots 0-28 |
 | Lower / upper slots | 0-11 / 12-26 (torso 12, arms 13-26) | 0-11 / 12-28 (waist 12-14, arms 15-28) |
 | Modes | `full_body_mode`, `split_mode` | `split_mode`, `full_body_mode` |
-| Joint limits | `tools/h12_joint_limits.py`, the H1-2's joint-limit table (shoulder roll ±0.38 rad, not the URDF's ±0.19) | `tools/g1_joint_limits.py`, Unitree's URDF values (ankles and waist roll/pitch 35 N·m there, 50 N·m in the MJCF) |
+| Joint limits | `tools/h12_joint_limits.py`: positions are the hard stops measured on the robot, read from `CL_Assets/robots/h1_2/joint_limits.yaml` (the URDFs carry the same stops); velocity and effort are Unitree's | `tools/g1_joint_limits.py`, Unitree's URDF values (ankles and waist roll/pitch 35 N·m there, 50 N·m in the MJCF) |
 
 Both robots' `LowCmd`/`LowState` motor arrays hold 35 slots.
 
@@ -100,6 +100,11 @@ torso (the ankle pitch at 85 N·m), 0.95 on the shoulders and wrist roll, 20 N·
 and the effort on wrist pitch and yaw; `sim_split` at the G1 sim's motor limits (50 N·m on
 the ankles and waist roll and pitch); `split` at 0.81; the others at 0.9 of their estop torque
 limits on the legs and torso and 0.95 on the arms, at most the effort.
+
+Every H1-2 config takes its position offsets from `CL_Assets/robots/h1_2/joint_limits.yaml`:
+the estop latches 1° (0.017453 rad) inside each measured stop, 1° + 0.02 rad on the ankles;
+the clip is 2° (0.034907 rad) inside, 2° + 0.02 rad on the ankles, so every clip lies 1°
+inside its estop. `tight_*` clip the other joints at 0.05 rad.
 
 Each safety config runs with one `golem_upper_ik` controller config; the bringups refuse
 another pair (`golem_upper_ik.pairing`, checked by its `upper_ik.launch.py`).

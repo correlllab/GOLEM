@@ -105,6 +105,8 @@ from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M,
                         LOOK_SETTLE_SEC,
                         posture_pose)
+from .place_servo import PlaceServo
+from ..goal_pool import GoalPool, load_pool_files
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
@@ -128,7 +130,15 @@ SET_DOWN_FALLBACK_M = PLACE_HEIGHT
 # same every 90 deg), and the grasp's own heading pins the right wrist's yaw at
 # its limit over the middle column (Blocks sim: the carry stopped 26-46 mm short).
 # Unmeasured beyond that.
+# lmg_deploy's stance frame on TF (the pelvis at its standing height, upright), where the
+# arm policy's training goals are
+STANCE_FRAME = 'stance'
 SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
+# With the node's place_reoriented_releases: the set-down poses the hand and the held cube
+# turned together about one of the cube's horizontal axes by these (deg; the cube still
+# lands flat, another face down), each then turned about the vertical by FLIP_YAWS_DEG
+FLIP_ANGLES_DEG = (90.0, -90.0, 180.0)
+FLIP_YAWS_DEG = (0.0, 45.0, -45.0)
 # px: a place target's box this near its hand image's edge may be cut there,
 # its top face out of view; the top-face estimate from such a cloud read 6 cm
 # low in the Blocks sim (a 67 px sliver of the orange block at the image's
@@ -328,7 +338,7 @@ def release_pose(target, quat, point_in_hand):
 
 
 def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp=None,
-                       bottom_in_grasp=None):
+                       bottom_in_grasp=None, flip_height=None):
     """
     Return the release poses above `top`, in the order they are tried.
 
@@ -346,7 +356,8 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
     `grasp_quat`; `bottom_in_grasp`: GraspOutcome.bottom_in_hand, or None. Each
     entry is (PINCH or GRASP, the Pose of that frame, a label): per height, the
     GraspGenX frame as grasped, then top-down, then the pinch frame with
-    `hand_quat`.
+    `hand_quat`. With `flip_height` (m, the held cube's side) the set-down poses
+    also include flipped_releases' after the turned ones.
     """
     top = np.asarray(top, dtype=float)
     out = []
@@ -359,6 +370,8 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
                                                 yawed(grasp_quat, yaw), bottom_in_grasp),
                             f'set down as grasped{f" turned {yaw:+.0f}deg" if yaw else ""}, '
                             f'{SET_DOWN_GAP_M * 100:.0f}cm under the object'))
+            if flip_height:
+                out.extend(flipped_releases(top, grasp_quat, bottom_in_grasp, flip_height))
             # a 10 cm drop cannot stack a 5 cm cube: with the set-down poses known,
             # the fallback heights are not tried, and none reached fails the place
             # still holding the object
@@ -376,6 +389,68 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
             out.append((PINCH, release_pose(contact, hand_quat, (0.0, 0.0, 0.0)),
                         f'hand orientation kept, {where}'))
     return out
+
+
+def flipped_releases(top, grasp_quat, bottom_in_grasp, side):
+    """
+    Return the set-down poses with the held cube turned onto another face, as release entries.
+
+    The hand and the cube turn together (the grip is rigid) about one of the cube's two
+    horizontal axes through its centre by each of FLIP_ANGLES_DEG, then about the vertical
+    by each of FLIP_YAWS_DEG; the cube still lands flat, its centre over `top` with its
+    bottom SET_DOWN_GAP_M above it. The horizontal axes are the grasp frame's axis nearest
+    the horizontal, levelled (the jaws close along a face of the cube in a top-down grasp),
+    and the horizontal one across it. `top`: (x, y, z) m, pelvis frame; `grasp_quat`: the
+    grasp frame's orientation (x, y, z, w) as grasped, pelvis frame; `bottom_in_grasp`: the
+    cube's bottom point in the grasp frame (m); `side`: the cube's side (m). Assumes a cube:
+    each face is `side` from the opposite one.
+    """
+    R = pose_to_matrix(Pose(orientation=Quaternion(
+        x=float(grasp_quat[0]), y=float(grasp_quat[1]), z=float(grasp_quat[2]),
+        w=float(grasp_quat[3]))))[:3, :3]
+    up = np.array([0.0, 0.0, 1.0])
+    # the cube's centre in the grasp frame: half a side above its bottom (pelvis up)
+    centre = np.asarray(bottom_in_grasp, dtype=float) + R.T @ up * (side / 2.0)
+    k = int(np.argmin(np.abs(R[2, :])))
+    jaw = R[:, k] - up * R[2, k]
+    jaw /= np.linalg.norm(jaw)
+    across = np.cross(up, jaw)
+    target = np.asarray(top, dtype=float) + [0.0, 0.0, SET_DOWN_GAP_M + side / 2.0]
+    out = []
+    for name, axis in (('its grasp axis', jaw), ('across it', across)):
+        for angle in FLIP_ANGLES_DEG:
+            Rf = _axis_rotation(axis, math.radians(angle)) @ R
+            for yaw in FLIP_YAWS_DEG:
+                Ry = _axis_rotation(up, math.radians(yaw)) @ Rf
+                T = np.eye(4)
+                T[:3, :3] = Ry
+                q = pose_quat(matrix_to_pose(T))
+                out.append((GRASP, release_pose(target, q, centre),
+                            f'set down flipped {angle:+.0f}deg about {name}'
+                            f'{f" turned {yaw:+.0f}deg" if yaw else ""}, '
+                            f'{SET_DOWN_GAP_M * 100:.0f}cm under the object'))
+    return out
+
+
+def release_rank(margin, pool_distance):
+    """
+    Return a reachable release candidate's sort key under place_reoriented_releases.
+
+    Those with at least MARGIN_ENOUGH_RAD of joint margin first; among them the nearest
+    the arm policy's training goals (`pool_distance`, None when unknown counts as 0);
+    then the most margin.
+    """
+    m = margin or 0.0
+    return (m < MARGIN_ENOUGH_RAD, pool_distance if pool_distance is not None else 0.0, -m)
+
+
+def _axis_rotation(axis, angle):
+    """Return the 3x3 rotation by `angle` rad about the unit vector `axis`."""
+    x, y, z = axis
+    c, s, C = math.cos(angle), math.sin(angle), 1.0 - math.cos(angle)
+    return np.array([[c + x * x * C, x * y * C - z * s, x * z * C + y * s],
+                     [y * x * C + z * s, c + y * y * C, y * z * C - x * s],
+                     [z * x * C - y * s, z * y * C + x * s, c + z * z * C]])
 
 
 def yawed(quat, deg):
@@ -705,7 +780,7 @@ def holding_arm(requested, apertures, last_grasp_arm, closest):
     return closest, 'it is the closest to the place target'
 
 
-class PlaceSkill:
+class PlaceSkill(PlaceServo):
     """Provide /skill/place's execute callback to SkillsNode."""
 
     def _exec_place(self, gh):
@@ -784,6 +859,9 @@ class PlaceSkill:
         if not run.phase('place', 0.4):
             return run.result
         mine = outcome if outcome is not None and outcome.arm == arm else None
+        # the target's own top, which the visual servo measures against (the aim may be
+        # biased onto a support under it)
+        self._servo_top_w = top_w
         aim_p, aim_w = self._tower_aim(place, top_p, top_w)
         frame, label, err = self._carry_to_release(
             run, gh, arm, place, aim_p, aim_w, height, mine)
@@ -1338,8 +1416,11 @@ class PlaceSkill:
             self.get_logger().warn(
                 f"place: the held object's bottom is unknown; releasing the contact point "
                 f'{SET_DOWN_FALLBACK_M * 100:.0f}cm above {place!r}, the object drops from there')
+        # the held cube's side, for the flipped set-down poses (place_reoriented_releases)
+        flip = (getattr(outcome, 'height', None)
+                if getattr(self, 'reoriented_releases_on', lambda: False)() else None)
         n = len(release_candidates(top_p, height, hand_quat, (0.0, 0.0, 0.0, 1.0),
-                                   contact_in_grasp, bottom))
+                                   contact_in_grasp, bottom, flip))
 
         def poses(i, shift=(0.0, 0.0)):
             """
@@ -1372,7 +1453,7 @@ class PlaceSkill:
                     return f'{outcome.frame} -> pelvis TF lost before the place'
                 grasp_quat = pose_quat(g)
             kind, pose_p, label = release_candidates(
-                top_now, height, hand_quat, grasp_quat, contact_in_grasp, bottom)[i]
+                top_now, height, hand_quat, grasp_quat, contact_in_grasp, bottom, flip)[i]
             pose_w = (self._transform_pose(pose_p, 'pelvis', self.world_frame)
                       if top_w is not None else None)
             pre_p, pre_w = self._above(pose_p, PRE_RELEASE_CLEARANCE_M, pose_w is not None)
@@ -1427,7 +1508,22 @@ class PlaceSkill:
             r, orders[i] = assess(i)
             return r
 
-        ranked, results = pick_by_margin(assess_i, n)
+        if flip:
+            # every candidate is checked; those with MARGIN_ENOUGH_RAD go first, nearest the
+            # arm policy's training goals first (by margin without the pool)
+            dist = {}
+
+            def key(i, r):
+                """Rank a passing candidate: enough margin, then pool distance, then margin."""
+                if i not in dist:
+                    dist[i] = self._pool_distance(arm, poses(i))
+                return release_rank(r.margin, dist[i])
+
+            ranked, results = pick_by_margin(assess_i, n, enough=float('inf'), want=n, key=key)
+            self._log_flips(poses, results, dist, n)
+            self._release_dist = dist
+        else:
+            ranked, results = pick_by_margin(assess_i, n)
         if ranked is None:
             # the check cannot run: the candidates go unchecked, in their order
             ranked = list(range(n))
@@ -1444,6 +1540,12 @@ class PlaceSkill:
                 f'{results[i].margin:.3f} rad from it, {where[i]}; kept as a last resort')
         at_limit = last_resort_order(at_limit, where, {i: results[i].margin for i in at_limit})
         kinds = {i: 'at a joint limit' if i in at_limit else 'with margin' for i in ranked}
+        servo = None
+        if getattr(self, 'visual_servoing_on', lambda: False)() and height <= 0.0:
+            def servo(frame_, release_):
+                """Return the release corrected on the free hand's camera, or None."""
+                return self._place_servo(run, gh, arm, place, frame_, release_,
+                                         getattr(self, '_servo_top_w', None))
         pair = None
         if bool(self.get_parameter('place_pair_correction').value) and height <= 0.0:
             def pair():
@@ -1496,13 +1598,19 @@ class PlaceSkill:
                 self.world_frame if pose_w is not None else 'pelvis',
                 pose_w if pose_w is not None else pose_p,
                 self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
+            r_i = results.get(i)
+            d_i = getattr(self, '_release_dist', {}).get(i) if flip else None
             self.get_logger().info(
                 f'place: the IK reaches the release pose ({label}, the carry turning the '
-                f'hand {order.replace("turn ", "")}); moving {frame} there')
+                f'hand {order.replace("turn ", "")}); moving {frame} there'
+                + (f'; chosen with {r_i.margin:.3f} rad of margin ({r_i.joint})'
+                   if flip and r_i is not None and r_i.margin is not None else '')
+                + (f', {d_i:.3f} from the nearest training goal' if d_i is not None else ''))
             tried += 1
             reached = self._reach_release(
                 run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order,
                 **({'correct': pair} if pair else {}),
+                **({'servo': servo} if servo else {}),
                 **({'planned_carry': True} if planned_fallback else {}))
             if reached:
                 return frame, f'{label}, {kinds.get(i, "unchecked")}', None
@@ -1603,6 +1711,74 @@ class PlaceSkill:
             self.get_logger().info(f'place: carry start ({arm}) joints: ' + ', '.join(
                 f'{n} {q:+.4f}' for n, q in joints))
 
+    def _pool_distance(self, arm, got):
+        """
+        Return a candidate's distance from the arm policy's training goals, or None.
+
+        `got`: poses()'s entry (kind, pose_p, ...). The candidate's pinch pose in the
+        stance frame against goal_pool.GoalPool.distance; None without the pool, the
+        stance frame on TF or the hand's grasp -> pinch offset.
+        """
+        if isinstance(got, str):
+            return None
+        pool = self._goal_pool()
+        if pool is None:
+            return None
+        kind, pose_p = got[0], got[1]
+        T = pose_to_matrix(pose_p)
+        if kind == GRASP:
+            T_off = self._pinch_frame_offset(arm)
+            if T_off is None:
+                return None
+            T = T @ T_off
+        stance = self._transform_pose(matrix_to_pose(T), 'pelvis', STANCE_FRAME)
+        if stance is None:
+            return None
+        return pool.distance(arm, pose_xyz(stance), pose_quat(stance))
+
+    def _goal_pool(self):
+        """
+        Return lmg_deploy's GoalPool for this robot, read once; None when it is unavailable.
+
+        Read from lmg_deploy's installed policy folder (goal_pool.load_pool_files) with the
+        wrist -> pinch transforms from TF; a failure is logged once and gives None.
+        """
+        if getattr(self, '_goal_pool_cache', None) is None:
+            try:
+                from ament_index_python.packages import get_package_share_directory
+                wrists, rows, standing = load_pool_files(
+                    get_package_share_directory('lmg_deploy'), self.robot.name)
+                offsets = {}
+                for a in ARMS:
+                    o = self._transform_pose(Pose(orientation=Quaternion(w=1.0)),
+                                             self.robot.pinch_frames[a], wrists[a])
+                    if o is None:
+                        raise LookupError(f'TF {self.robot.pinch_frames[a]} -> {wrists[a]}')
+                    offsets[a] = pose_to_matrix(o)
+                self._goal_pool_cache = GoalPool(rows, standing, offsets)
+            except Exception as e:  # noqa: BLE001 - without the pool the margin ranks alone
+                self.get_logger().warn(
+                    f"place: the arm policy's goal pool is unavailable ({type(e).__name__}: "
+                    f'{e}); ranking the release poses by margin alone')
+                self._goal_pool_cache = False
+        return self._goal_pool_cache or None
+
+    def _log_flips(self, poses, results, dist, n):
+        """
+        Log how many flipped set-down poses passed the reach check.
+
+        Also every passing pose's margin (rad, its joint) and distance from the training goals.
+        """
+        got = {i: poses(i) for i in range(n)}
+        flips = [i for i, g in got.items() if not isinstance(g, str) and 'flipped' in g[2]]
+        passing = [i for i in range(n) if results.get(i) is not None and results[i].why is None]
+        self.get_logger().info(
+            f'place: {sum(i in passing for i in flips)} of {len(flips)} flipped set-down poses '
+            f'pass the reach check; {len(passing)} of {n} in all'
+            + ''.join(f'; {got[i][2]}: {results[i].margin or 0.0:.3f} rad ({results[i].joint})'
+                      + (f', pool {dist[i]:.3f}' if dist.get(i) is not None else '')
+                      for i in passing))
+
     def _limit_where(self, i, poses, frames, orders, arm):
         """
         Return where candidate i meets its joint limit: at the release only, or on the way.
@@ -1695,7 +1871,7 @@ class PlaceSkill:
             'transit to the pre-release pose', target_w=pre_w)
 
     def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0],
-                       correct=None, planned_carry=False):
+                       correct=None, planned_carry=False, servo=None):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1713,7 +1889,10 @@ class PlaceSkill:
         (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A descent
         or drift fix that fails backs up to `pre` (_back_up). `correct`: called at
         `pre` before the descent, returns (dx, dy) m (pelvis) to move the release
-        pose by, or None to keep it (the pair correction).
+        pose by, or None to keep it (the pair correction). `servo`: called at `pre`
+        with (frame, release), returns the release corrected on the free hand's camera
+        after descending part of the way (place_servo.py), or None when the arms halted
+        or the goal ended.
         """
         pre_p, pre_w = pre
         pose_p, pose_w = release
@@ -1727,6 +1906,12 @@ class PlaceSkill:
         elif not self._carry(frame, pre_p, run, gh, pre_w, order):
             self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
             return None
+        if servo is not None:
+            got = servo(frame, (pose_p, pose_w))
+            if got is None:
+                self._back_up(frame, pre_p, pre_w, label)
+                return False
+            pose_p, pose_w = got
         shift = correct() if correct is not None else None
         if shift is not None:
             pose_p = copy.deepcopy(pose_p)

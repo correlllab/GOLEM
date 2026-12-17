@@ -190,8 +190,20 @@ within RAD of the band's, and drops one left under 0.18 rad (default 0: no cap).
 `--base-row near` swaps a shuffled tower's base for a near-row block; it changes the task
 (the tower stands nearer), so it is a diagnostic only. `--look-guard on` starts golem_skills with
 `place_look_guard` (place's verification looks no wider than the hand and stopped between
-looks once the legs' margin falls under 0.21 rad; default off). `--bag` also records
-`/lowstate`, so a fall shows the legs and the IMU. Each move is an `arm_side_step` in the run record (target y or edge distance
+looks once the legs' margin falls under 0.21 rad; default off). `--step-profile lmg` starts
+golem_skills with `step_profile: lmg` (`/skill/step` drives held commands, a translation then a
+turn, for lmg_deploy's Skills policy; default almi). Under `--arm-stack lmg` golem_skills runs
+with `step_nav_cmd_vel_topic: /nav_cmd_vel`, so the step skill sees lmg_sim's Nav2 output. `--coarse-stance on` widens the stance band
+to at least 8 cm / 0.15 rad (the step skill's tolerance too) and walks one turn and one forward or
+back move, with no side-step, restance or reach step, so the grasp's reach check decides from
+there (default off). `--extra-time on` gives golem_skills more time: every arm goal at least
+15 s (`arm_goal_min_timeout`), the step skill's still wait 12 s, its stall windows doubled
+(`step_stall_sec` 8 s, `step_lmg_stall_sec` 12 s) and up to 6 corrections (default off). `--stance-retries N` lets a stance
+phase start its corrections over, up to N times, after a forward move that ends `BLOCKED` or `STALLED`
+out of the band, or out of the band yawed past `MARGINAL_YAW`, so marking the base wandered (not after one that walked
+over twice its request): it backs off, squares the yaw and walks in again (default 0). A retry waits up to 6 s of sim time for steady legs (the least leg margin on `/joint_states`, against golem_safety's limits, at least 0.16 rad for 1 s), else walks 0.12 m straight back once (the step skill's recovery walk for a marginal stance) and waits again; legs still marginal end the stance phase there (`retry_skipped` in the record). `--lmg-hold-max M` sets golem_skills' `step_lmg_hold_max` (default 0, off). `--lmg-heading-gain K` sets golem_skills' `step_lmg_heading_gain`: under `--step-profile lmg` a translation hold turns toward the target's yaw on the odometry yaw and keeps its direction in odom (default 0, off). `--lmg-pose-gain K` sets golem_skills' `step_lmg_pose_gain`: with `--lmg-heading-gain` set, the translation hold steers toward the target's position in odom instead (default 0, off). `--lmg-creep-tol M` sets golem_skills' `step_lmg_creep_tol`: the translation tolerance of an approach's creep hold, so `--coarse-stance`'s 0.08 m tolerance does not skip the last few cm (default 0, `step_lin_tol`). `--settle-before-prep on` sets golem_skills' `step_settle_before_prep`: a step whose arms start away from `prep` first waits on zero commands for steady legs (default off). `--visual-servoing on` sets golem_skills' `visual_servoing`: every grasp servoes on its hand camera, with a jaw-yaw term, and every place servoes its descent on the free hand's camera (default off). `--reoriented-releases on` sets golem_skills' `place_reoriented_releases` (default off). `--bag` also records
+`/lowstate`, so a fall shows the legs and the IMU, and `/cmd_vel` and `/nav_cmd_vel`, the walk
+commands. Each move is an `arm_side_step` in the run record (target y or edge distance
 before and after, the step's outcome and true displacement), counted per run.
 
 ## "Step back that far first"

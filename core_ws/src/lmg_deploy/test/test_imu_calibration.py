@@ -141,7 +141,7 @@ def _ctrl(imu=None, imu_calibration=None):
     names = cfg["joint_names"]
     kin = ArmKinematics(URDF, names, cfg["arms"]["ee_frames"], [names[13:20], names[20:]],
                         extra_frames=["imu_link", *C.FEET])
-    return MarlController(cfg, kin, _Echo(12), _Echo(14), imu_calibration=imu_calibration)
+    return MarlController(cfg, kin, _Echo(12), _Echo(15), imu_calibration=imu_calibration)
 
 
 class _Echo:

@@ -434,7 +434,7 @@ def test_start_up_postures_and_seeds_are_in_every_ik_range(robot):
 
 
 def test_h12_staging_postures_are_in_the_split_ik_range():
-    """The H1-2's staging postures, the wrist yaw 6.8 mrad inside the table, fit safety_split."""
+    """The H1-2's staging postures, the wrist yaw 6.8 mrad inside the clip, fit safety_split."""
     from golem_upper_ik.profile import load_profile
     profile = load_profile('h12')
     ik = [profile.body_joints.index(joint) for joint in profile.enabled_joints]

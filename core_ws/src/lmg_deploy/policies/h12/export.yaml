@@ -54,47 +54,187 @@ target_limits:
   - -2.328093
   - 2.328493
   left_shoulder_pitch_joint:
-  - -3.109493
-  - 1.547493
+  - -3.0434
+  - 1.4814
   left_shoulder_roll_joint:
-  - -0.168793
-  - 3.372493
+  - -0.1027
+  - 3.3064
   left_shoulder_yaw_joint:
-  - -2.622593
-  - 3.008993
+  - -2.5565
+  - 2.9429
   left_elbow_joint:
-  - -0.930093
-  - 3.112193
+  - -0.864
+  - 3.0461
   left_wrist_roll_joint:
-  - -2.998493
-  - 2.745993
+  - -2.9324
+  - 2.6799
   left_wrist_pitch_joint:
-  - -0.455893
-  - 0.453293
+  - -0.3898
+  - 0.3872
   left_wrist_yaw_joint:
-  - -1.193093
-  - 1.194993
+  - -1.127
+  - 1.1289
   right_shoulder_pitch_joint:
-  - -3.124793
-  - 1.528893
+  - -3.0587
+  - 1.4628
   right_shoulder_roll_joint:
-  - -3.370693
-  - 0.182793
+  - -3.3046
+  - 0.1167
   right_shoulder_yaw_joint:
-  - -3.004593
-  - 2.623193
+  - -2.9385
+  - 2.5571
   right_elbow_joint:
-  - -0.950693
-  - 3.102293
+  - -0.8846
+  - 3.0362
   right_wrist_roll_joint:
-  - -2.749293
-  - 2.980093
+  - -2.6832
+  - 2.914
   right_wrist_pitch_joint:
-  - -0.425593
-  - 0.462093
+  - -0.3595
+  - 0.396
   right_wrist_yaw_joint:
-  - -1.180293
-  - 1.242393
+  - -1.1142
+  - 1.1763
+joint_limits:
+  stops:
+    left_hip_yaw_joint:
+    - -0.4811
+    - 0.5321
+    left_hip_pitch_joint:
+    - -3.1498
+    - 2.5401
+    left_hip_roll_joint:
+    - -0.4193
+    - 3.1744
+    left_knee_joint:
+    - -0.1374
+    - 2.0852
+    left_ankle_pitch_joint:
+    - -0.8954
+    - 0.5483
+    left_ankle_roll_joint:
+    - -0.3113
+    - 0.296
+    right_hip_yaw_joint:
+    - -0.5295
+    - 0.4792
+    right_hip_pitch_joint:
+    - -3.1465
+    - 2.5464
+    right_hip_roll_joint:
+    - -3.1564
+    - 0.4468
+    right_knee_joint:
+    - -0.1377
+    - 2.1026
+    right_ankle_pitch_joint:
+    - -0.8843
+    - 0.5956
+    right_ankle_roll_joint:
+    - -0.2882
+    - 0.3249
+    torso_joint:
+    - -2.363
+    - 2.3634
+    left_shoulder_pitch_joint:
+    - -3.1444
+    - 1.5824
+    left_shoulder_roll_joint:
+    - -0.2037
+    - 3.4074
+    left_shoulder_yaw_joint:
+    - -2.6575
+    - 3.0439
+    left_elbow_joint:
+    - -0.965
+    - 3.1471
+    left_wrist_roll_joint:
+    - -3.0334
+    - 2.7809
+    left_wrist_pitch_joint:
+    - -0.4908
+    - 0.4882
+    left_wrist_yaw_joint:
+    - -1.228
+    - 1.2299
+    right_shoulder_pitch_joint:
+    - -3.1597
+    - 1.5638
+    right_shoulder_roll_joint:
+    - -3.4056
+    - 0.2177
+    right_shoulder_yaw_joint:
+    - -3.0395
+    - 2.6581
+    right_elbow_joint:
+    - -0.9856
+    - 3.1372
+    right_wrist_roll_joint:
+    - -2.7842
+    - 3.015
+    right_wrist_pitch_joint:
+    - -0.4605
+    - 0.497
+    right_wrist_yaw_joint:
+    - -1.2152
+    - 1.2773
+  table: joint_limits.yaml
+  estop_inset:
+    left_hip_yaw_joint: 0.017453
+    left_hip_pitch_joint: 0.017453
+    left_hip_roll_joint: 0.017453
+    left_knee_joint: 0.017453
+    left_ankle_pitch_joint: 0.037453
+    left_ankle_roll_joint: 0.037453
+    right_hip_yaw_joint: 0.017453
+    right_hip_pitch_joint: 0.017453
+    right_hip_roll_joint: 0.017453
+    right_knee_joint: 0.017453
+    right_ankle_pitch_joint: 0.037453
+    right_ankle_roll_joint: 0.037453
+    torso_joint: 0.017453
+    left_shoulder_pitch_joint: 0.017453
+    left_shoulder_roll_joint: 0.017453
+    left_shoulder_yaw_joint: 0.017453
+    left_elbow_joint: 0.017453
+    left_wrist_roll_joint: 0.017453
+    left_wrist_pitch_joint: 0.017453
+    left_wrist_yaw_joint: 0.017453
+    right_shoulder_pitch_joint: 0.017453
+    right_shoulder_roll_joint: 0.017453
+    right_shoulder_yaw_joint: 0.017453
+    right_elbow_joint: 0.017453
+    right_wrist_roll_joint: 0.017453
+    right_wrist_pitch_joint: 0.017453
+    right_wrist_yaw_joint: 0.017453
+  target_inset:
+    left_hip_yaw_joint: 0.034907
+    left_hip_pitch_joint: 0.034907
+    left_hip_roll_joint: 0.034907
+    left_knee_joint: 0.034907
+    left_ankle_pitch_joint: 0.054907
+    left_ankle_roll_joint: 0.054907
+    right_hip_yaw_joint: 0.034907
+    right_hip_pitch_joint: 0.034907
+    right_hip_roll_joint: 0.034907
+    right_knee_joint: 0.034907
+    right_ankle_pitch_joint: 0.054907
+    right_ankle_roll_joint: 0.054907
+    torso_joint: 0.034907
+    left_shoulder_pitch_joint: 0.101
+    left_shoulder_roll_joint: 0.101
+    left_shoulder_yaw_joint: 0.101
+    left_elbow_joint: 0.101
+    left_wrist_roll_joint: 0.101
+    left_wrist_pitch_joint: 0.101
+    left_wrist_yaw_joint: 0.101
+    right_shoulder_pitch_joint: 0.101
+    right_shoulder_roll_joint: 0.101
+    right_shoulder_yaw_joint: 0.101
+    right_elbow_joint: 0.101
+    right_wrist_roll_joint: 0.101
+    right_wrist_pitch_joint: 0.101
+    right_wrist_yaw_joint: 0.101
 imu:
   source: lowstate
   frame: imu_link
@@ -230,10 +370,10 @@ arm_residual_scales:
 - 0.2
 - 0.2
 clip_actions: 10.0
-target_margin: -0.001
+target_margin: -0.03490658503988659
 torque_headroom: 0.85
 joint_vel_lowpass:
-  cutoff_hz: 21.0
+  cutoff_hz: 20.0
   joints:
   - .*_hip_(yaw|pitch|roll)_joint
   - .*_knee_joint
@@ -264,41 +404,44 @@ arm_ik:
     step_iters: 3
     damping: 0.05
     rot_weight: 0.5
-    joint_range_margin: 0.1
-    random_starts: 3
+    joint_range_margin: 0.03
+    random_starts: 12
     use_torso: true
+    draw_from_last: true
+    torso_weight: 0.1
+    torso_center_gain: 0.3
     low:
-    - -2.015
-    - -2.8045
-    - 0.0895
-    - -2.2765
-    - -0.6435
-    - -2.622
-    - -0.31625
-    - -1.043
-    - -2.8045
-    - -3.1205
-    - -2.6265
-    - -0.6435
-    - -2.362
-    - -0.31625
-    - -1.043
+    - -2.09668
+    - -2.87806
+    - -0.05
+    - -2.34243
+    - -0.75
+    - -2.712685
+    - -0.3898
+    - -1.127
+    - -2.893525
+    - -3.191
+    - -2.72462
+    - -0.75
+    - -2.46424
+    - -0.3595
+    - -1.1142
     high:
-    - 2.015
-    - 1.2345
-    - 3.1205
-    - 2.6265
-    - 2.8735
-    - 2.362
-    - 0.31625
-    - 1.043
-    - 1.2345
-    - -0.0895
-    - 2.2765
-    - 2.8735
-    - 2.622
-    - 0.31625
-    - 1.043
+    - 2.09708
+    - 1.31606
+    - 3.191
+    - 2.72883
+    - 2.944
+    - 2.460185
+    - 0.3872
+    - 1.1289
+    - 1.297625
+    - 0.05
+    - 2.34322
+    - 2.944
+    - 2.69504
+    - 0.396
+    - 1.139
 gait_period: 0.7
 zero_cmd_eps: 0.03
 command_ranges:
@@ -352,6 +495,7 @@ arm_goal_sampler:
   z_on_pinch: true
   stance_height: 0.9798
   pair_retries: 8
+  pair_torso_tol: 0.2
   wrist_up_cone_deg: 180.0
   pool: arm_goal_pool.npz
 reward_share:
@@ -384,7 +528,7 @@ arms_obs_terms:
 - wrist_errors
 - reward_share
 source:
-  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/checkpoints/agent_1000032.pt
-  goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-10_10-08-54_Paper15DoF_Expanded1M_s42/arm_goal_pool.pt
+  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-16_21-36-50_PaperV2_SysID/checkpoints/agent_153600.pt
+  goal_pool: /home/max/Locomanipulation_game/logs/sysid_2026-12-16/arm_goal_pool_h12_sysid.pt
   task: LocoManip-Marl-Paper-v0
-  exported: '2026-12-12T21:28:28'
+  exported: '2026-12-17T10:23:39'

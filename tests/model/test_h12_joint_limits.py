@@ -122,18 +122,23 @@ class UpperIkTests(unittest.TestCase):
 class LmgDeployTests(unittest.TestCase):
     """lmg_deploy's H1-2 policy bounds its targets at the table's target clip."""
 
-    def test_target_limits_are_the_target_clip(self):
-        """export.yaml's target_limits are each stop less its target_clip_offset."""
+    def test_target_limits_lie_inside_the_target_clip(self):
+        """export.yaml's target_limits lie at or inside each stop less its target_clip_offset.
+
+        A policy may bound its targets tighter than the clip (LMG keeps the arms' targets
+        ARM_TARGET_MIN_INSET = 0.101 rad inside the stops, as it trained), never looser.
+        """
         table = load_table()
         export = yaml.safe_load(
             (SRC / 'lmg_deploy' / 'policies' / 'h12' / 'export.yaml').read_text())
         self.assertEqual(list(export['target_limits']), list(table))
         for name, (low, high) in export['target_limits'].items():
             joint = table[name]
-            self.assertAlmostEqual(low, joint['lower']['stop'] + joint['target_clip_offset'],
-                                   delta=TOL, msg=name)
-            self.assertAlmostEqual(high, joint['upper']['stop'] - joint['target_clip_offset'],
-                                   delta=TOL, msg=name)
+            self.assertGreaterEqual(low, joint['lower']['stop'] + joint['target_clip_offset'] - TOL,
+                                    msg=name)
+            self.assertLessEqual(high, joint['upper']['stop'] - joint['target_clip_offset'] + TOL,
+                                 msg=name)
+            self.assertLess(low, high, msg=name)
 
 
 class LegPolicyTests(unittest.TestCase):

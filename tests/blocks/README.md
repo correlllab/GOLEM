@@ -190,7 +190,12 @@ within RAD of the band's, and drops one left under 0.18 rad (default 0: no cap).
 `--base-row near` swaps a shuffled tower's base for a near-row block; it changes the task
 (the tower stands nearer), so it is a diagnostic only. `--look-guard on` starts golem_skills with
 `place_look_guard` (place's verification looks no wider than the hand and stopped between
-looks once the legs' margin falls under 0.21 rad; default off). `--bag` also records
+looks once the legs' margin falls under 0.21 rad; default off). `--walk-retry on` retries a grasp once
+that stopped because the robot walked since it saw its object (the pelvis moved more than the
+grasp's 10 cm or 15 deg), after the edge-only restance when the walk left the edge distance
+outside the band; the retried grasp detects its object anew from there (default off).
+`--turn-stop on` starts golem_skills with `step_yaw_stop_lead` 0, so `/skill/step` stops a turn
+on the measured yaw instead of a prediction 0.3 s ahead (default off). `--bag` also records
 `/lowstate`, so a fall shows the legs and the IMU. Each move is an `arm_side_step` in the run record (target y or edge distance
 before and after, the step's outcome and true displacement), counted per run.
 

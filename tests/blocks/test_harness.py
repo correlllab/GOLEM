@@ -325,6 +325,18 @@ class TestReachStep(unittest.TestCase):
         self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))
         self.assertFalse(H.retry_for_reach({"skill": "locate", "success": False}, (0.0, 0.02), True))
 
+    def test_walk_retry_rule(self):
+        """Retry a grasp once that stopped because the robot walked; never a success, another failure, a place, or twice."""
+        walked = {"skill": "grasp", "success": False,
+                  "message": "the pelvis moved 14 cm and turned 3 deg since the object was seen (the robot walked): "
+                             "every plan is void, stopped"}
+        self.assertTrue(H.retry_after_walk(walked, 0))
+        self.assertFalse(H.retry_after_walk(walked, H.WALK_RETRIES))
+        self.assertFalse(H.retry_after_walk({**walked, "success": True}, 0))
+        self.assertFalse(H.retry_after_walk({**walked, "message": "no reachable grasp for 'green block'"}, 0))
+        self.assertFalse(H.retry_after_walk({**walked, "skill": "place"}, 0))
+        self.assertFalse(H.retry_after_walk({**walked, "message": None}, 0))
+
     def test_unsteady_outcome(self):
         """SkillStep's UNSTEADY outcome (7) has its name."""
         self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")

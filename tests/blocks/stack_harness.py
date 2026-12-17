@@ -239,6 +239,18 @@ def retry_for_reach(rec, vec, holding):
             and rec.get("skill") in ("grasp", "place") and bool(holding))
 
 
+WALK_RETRIES = 1  # grasps retried per sequence step after the grasp stopped because the robot walked
+WALKED_MSG = "(the robot walked)"  # grasp's stop when the pelvis moved past its tolerance since it saw the object
+
+
+def retry_after_walk(rec, retried):
+    """Return whether to retry a grasp that stopped because the robot walked: it failed with grasp's
+    walked stop and has had fewer than WALK_RETRIES such retries. The retry detects the object anew
+    from where the robot stands now."""
+    return (rec.get("skill") == "grasp" and not rec.get("success")
+            and WALKED_MSG in (rec.get("message") or "") and retried < WALK_RETRIES)
+
+
 OPEN_START_MM = 0.5  # mm: an aperture this close to its narrowest has not started to open
 
 
@@ -702,6 +714,7 @@ class Harness:
         self.opening_backoff = True  # back off once at the first stance, hands empty
         self.yaw_cap = 0.0  # rad: arm-side turns keep the yaw within this of the band's; 0 no cap
         self.far_row_place_aim = None  # m: a far-row place target's edge aim; None FAR_ROW_AIM
+        self.walk_retry = False  # --walk-retry: retry a grasp that stopped because the robot walked
         self.holding = False  # whether a hand holds a block before the current sequence step
         self.run_rec = {}  # the running run's record
         self.backed_off = False  # whether this bringup's stance phase has stepped back once
@@ -1400,6 +1413,29 @@ class Harness:
         s["reach_retries"] = first.get("reach_retries", []) + [entry]
         return s
 
+    def retry_walked_grasp(self, step, first, before, state, ref, rec, band, k, use_stance):
+        """Retry a grasp that stopped because the robot walked, from where it stands now.
+
+        The grasp detects its object anew, so the retry sees it from the new stance. When the walk
+        left the edge distance outside the band, the edge-only restance runs first, as before any
+        grasp. Returns the retry's record with "walk_retries": the earlier attempts plus this one.
+        """
+        print(f"[stack_harness] {step['skill']} stopped because the robot walked; retrying it from here",
+              flush=True)
+        entry = {"after": {"success": first["success"], "message": first["message"]},
+                 "stance": stance_of(self.latest()[1])}
+        if use_stance and not self.base_wandered and needs_restance(entry["stance"], band, step["skill"]):
+            st = self.reach_stance(band, RESTANCE_MOVES, backoff=False, edge_only=True)
+            st.update(at_step=k, skill=step["skill"], held=state.get("held"), after_walk=True)
+            rec["restances"].append(st)
+            entry["restance"] = stance_line(st)
+            print(f"[stack_harness] restance before the retried {step['skill']}: {stance_line(st)}", flush=True)
+        state.clear()
+        state.update({**before, "placed": list(before["placed"])})
+        s = self.run_step(step, state, ref)
+        s["walk_retries"] = first.get("walk_retries", []) + [entry]
+        return s
+
     def reset(self, log, place_robot=False):
         """Reset between runs; return None when ready, else the reason. Each step goes into `log`.
 
@@ -1592,11 +1628,17 @@ class Harness:
                 rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
                                  for x in seq["steps"][k + 1:]]
                 break
-            vec = reach_step(s.get("message")) if step["skill"] in ("grasp", "place") else None
-            while retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
-                s = self.step_and_retry(step, s, vec, before, state, ref)
-                rec["reach_steps"] = rec.get("reach_steps", 0) + 1
-                vec = reach_step(s.get("message"))
+            walk_retries = 0
+            while True:
+                vec = reach_step(s.get("message")) if step["skill"] in ("grasp", "place") else None
+                while retry_for_reach(s, vec, self.still_holding(before) if step["skill"] == "place" else True):
+                    s = self.step_and_retry(step, s, vec, before, state, ref)
+                    rec["reach_steps"] = rec.get("reach_steps", 0) + 1
+                    vec = reach_step(s.get("message"))
+                if not (self.walk_retry and retry_after_walk(s, walk_retries)):
+                    break
+                walk_retries += 1
+                s = self.retry_walked_grasp(step, s, before, state, ref, rec, band, k, use_stance)
             rec["steps"].append(s)
             print(f"[stack_harness] {seq['name']}#{index} {step['skill']} "
                   f"{step.get('target_object') or step.get('place_target') or ''}: "
@@ -1947,6 +1989,7 @@ def run(args):
     h.opening_backoff = args.opening_backoff == "on"
     h.yaw_cap = args.yaw_cap
     h.far_row_place_aim = args.far_row_place_aim
+    h.walk_retry = args.walk_retry == "on"
     h.side_step_max = args.side_step_max
     records = []
     try:
@@ -2035,6 +2078,9 @@ def main():
                         help="m from the edge a far-row place target's stance aims at (default: FAR_ROW_AIM)")
     parser.add_argument("--base-row", choices=["any", "near"], default="any",
                         help="near: a shuffled tower's base is a near-row block (a diagnostic; changes the task)")
+    parser.add_argument("--walk-retry", choices=["on", "off"], default="off",
+                        help="retry a grasp once that stopped because the robot walked since it saw the object, "
+                             "detecting it anew from the new stance (default off)")
     parser.add_argument("--no-stance", action="store_true", help="skip the stance phase (no /skill/step)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--step-timeout", type=float, default=120.0,

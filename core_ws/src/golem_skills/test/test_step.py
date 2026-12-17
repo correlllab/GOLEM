@@ -601,6 +601,15 @@ def test_the_predicted_pose_moves_on_at_the_measured_velocity():
     assert predicted_pose(samples[:1], 0.5) == pytest.approx((0.0, 0.0, 0.0))
 
 
+def test_a_yaw_lead_of_zero_judges_the_turn_on_the_measured_yaw():
+    """With yaw_lead 0 the yaw is the window's mean, x still leads; the default keeps the lead."""
+    samples = [(t / 10.0, 0.01 * t, 0.0, 0.02 * t) for t in range(7)]
+    x, _, yaw = predicted_pose(samples, 0.5, yaw_lead=0.0)
+    assert x == pytest.approx(0.03 + 0.05)
+    assert yaw == pytest.approx(0.06)
+    assert CFG.yaw_stop_lead == CFG.stop_lead
+
+
 def test_a_prediction_past_the_target_stops_the_motion():
     """A predicted error of the opposite sign is past the target; a smaller one is not."""
     assert passes_target((0.05, 0.0, 0.0), (-0.07, 0.0, 0.0))

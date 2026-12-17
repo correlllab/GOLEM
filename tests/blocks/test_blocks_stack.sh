@@ -28,6 +28,10 @@
 #   --look-guard on|off  golem_skills' place_look_guard: place's verification looks go no
 #                     wider than the hand after the climb, and stop once the legs' margin
 #                     falls under its look gate (default off)
+#   --walk-retry on|off  retry a grasp once that stopped because the robot walked since it
+#                     saw the object, detecting it anew from there (stack_harness.py; default off)
+#   --turn-stop on|off  golem_skills' step_yaw_stop_lead: on stops /skill/step's turns on the
+#                     measured yaw (0 s lead), off keeps the skill's default lead (default off)
 #   --yaw-cap RAD     arm-side turns keep the yaw within RAD of the band's (default 0: no cap)
 #   --far-row-place-aim M  a far-row place target's stance aims M from the edge (default: the
 #                     harness's FAR_ROW_AIM, 0.28 m)
@@ -91,8 +95,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= ARM_STACK=upper_ik SEED= BAG=0
-IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off WALK_RETRY=off TURN_STOP=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--walk-retry on|off] [--turn-stop on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -103,6 +107,8 @@ while [ $# -gt 0 ]; do
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
         --opening-backoff) OPENING=${2:?}; shift 2 ;;
         --look-guard) LOOK_GUARD=${2:?}; shift 2 ;;
+        --walk-retry) WALK_RETRY=${2:?}; shift 2 ;;
+        --turn-stop) TURN_STOP=${2:?}; shift 2 ;;
         --yaw-cap) YAW_CAP=${2:?}; shift 2 ;;
         --far-row-place-aim) FAR_AIM=${2:?}; shift 2 ;;
         --base-row) BASE_ROW=${2:?}; shift 2 ;;
@@ -126,6 +132,8 @@ done
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
 [[ "$OPENING" =~ ^(on|off)$ ]] || usage
 [[ "$LOOK_GUARD" =~ ^(on|off)$ ]] || usage
+[[ "$WALK_RETRY" =~ ^(on|off)$ ]] || usage
+[[ "$TURN_STOP" =~ ^(on|off)$ ]] || usage
 [[ "$YAW_CAP" =~ ^[0-9]*\.?[0-9]+$ ]] || usage
 [ -z "$FAR_AIM" ] || [[ "$FAR_AIM" =~ ^0?\.[0-9]+$ ]] || usage
 [[ "$BASE_ROW" =~ ^(any|near)$ ]] || usage
@@ -151,7 +159,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --walk-retry "$WALK_RETRY" --turn-stop "$TURN_STOP" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" $([ "$BAG" = 1 ] && echo --bag) > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
@@ -230,7 +238,7 @@ esac
 HARNESS_CMD=true
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --walk-retry $WALK_RETRY --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"
@@ -273,7 +281,8 @@ fp = yaml.safe_load(open(nav2))['global_costmap']['global_costmap']['ros__parame
 print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
     'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp,
-    'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False)}}}))
+    'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False),
+    **({'step_yaw_stop_lead': 0.0} if '$TURN_STOP' == 'on' else {})}}}))
 PY
     ros2 run golem_skills skills --ros-args -r __node:=golem_skills --params-file /out/skills_params.yaml \
         > /out/skills.log 2>&1 &

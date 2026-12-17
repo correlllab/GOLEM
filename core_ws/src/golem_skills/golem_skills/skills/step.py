@@ -156,6 +156,12 @@ STEP_PARAMS = {
              'step_filter_sec is where the base is now, since a correction does not walk an '
              'overshoot back. A lead of 0.6 s stopped the motion early in the sim, the '
              'velocity over the window being partly the pelvis sway'),
+    'step_yaw_stop_lead': (
+        0.3, 's: step_stop_lead for the yaw alone. ALMI does not turn on after a turn '
+             'command stops (it springs back), and the pelvis yaws with each step: in the '
+             'Blocks sim 233 of 287 turn passes stopped on a prediction inside step_ang_tol '
+             'while the measured yaw was outside it, and turned a median 15 % of the '
+             'error. 0 stops a turn on the measured (window mean) yaw'),
     'step_yaw_springback': (
         0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
              'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
@@ -304,6 +310,7 @@ class StepConfig:
     stall_ang: float
     filter_sec: float
     stop_lead: float
+    yaw_stop_lead: float
     yaw_springback: float
     forward_coast: float
     camera_edge_offset: float
@@ -434,13 +441,15 @@ def mean_pose(samples):
     return (sum(xs) / len(xs), sum(ys) / len(ys), yaw)
 
 
-def predicted_pose(samples, lead):
+def predicted_pose(samples, lead, yaw_lead=None):
     """
     Return where the base will be `lead` s after the middle of `samples` ((t, x, y, yaw)).
 
-    The mean pose moved on by the samples' least-squares velocity; the mean alone, with
-    fewer than two samples or no time between them.
+    The mean pose moved on by the samples' least-squares velocity, the yaw by `yaw_lead` s
+    (None: `lead`); the mean alone, with fewer than two samples or no time between them.
     """
+    if yaw_lead is None:
+        yaw_lead = lead
     x, y, yaw = mean_pose(samples)
     ts = [p[0] for p in samples]
     t_mean = sum(ts) / len(ts)
@@ -455,7 +464,7 @@ def predicted_pose(samples, lead):
     yaws = np.unwrap([p[3] for p in samples])
     return (x + slope([p[1] for p in samples]) * lead,
             y + slope([p[2] for p in samples]) * lead,
-            wrap_angle(yaw + slope(list(yaws)) * lead))
+            wrap_angle(yaw + slope(list(yaws)) * yaw_lead))
 
 
 def passes_target(err, ahead):
@@ -1344,7 +1353,7 @@ class StepSkill:
                 samples.popleft()
             err = base_error(mean_pose(samples), self._step_target)
             err = (err[0] - undershoot, err[1], err[2] + overturn)
-            ahead = base_error(predicted_pose(samples, cfg.stop_lead),
+            ahead = base_error(predicted_pose(samples, cfg.stop_lead, cfg.yaw_stop_lead),
                                self._step_target)
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):
                 self.get_logger().info(f'step: {phase} stops after {now - t0:.1f} s at '

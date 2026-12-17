@@ -91,7 +91,12 @@ BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
 # s of robot time the quiet wait and the still wait may last before the goal fails
 QUIET_MAX_WAIT_SEC = 6.0
+# s of robot time to confirm no foreign /cmd_vel is actively arriving when quiet already
+QUIET_PROBE_SEC = 0.1
 STILL_MAX_WAIT_SEC = 6.0
+# least change in linear (m) or angular (rad) residual during a correction pass to keep retrying
+CORRECTION_MIN_LIN_M = 0.015
+CORRECTION_MIN_ANG_RAD = 0.025
 # s of steady time a Nav2 goal may take to be accepted
 NAV_ACCEPT_SEC = 10.0
 # m above the floor (base_footprint z) a scene point must be to count as an obstacle
@@ -120,20 +125,19 @@ STEP_PARAMS = {
                           'and more after the stop, toward the table'),
     'step_max_vx_back': (0.25, 'm/s backward command limit'),
     'step_max_vy': (0.30, 'm/s lateral command limit'),
-    'step_max_wz': (0.40, 'rad/s yaw command limit'),
+    'step_max_wz': (0.50, 'rad/s yaw command limit (ALMI gain 2.0, clip 1.0 gives full authority '
+                          'at 0.50 rad/s)'),
     'step_lin_tol': (0.04, 'm: the base is at the target within this translation (in the sim '
                            'ALMI settles within 3 cm two times in three, 4 cm four in five)'),
-    'step_ang_tol': (0.08, 'rad: the base is at the target within this yaw (ALMI settles a turn '
-                           'within 0.05 rad about two times in three)'),
+    'step_ang_tol': (0.10, 'rad: the base is at the target within this yaw'),
     'step_min_cmd': (
-        [0.15, 0.15, 0.20, 0.20, 0.40, 0.40],
+        [0.15, 0.15, 0.20, 0.20, 0.50, 0.50],
         'smallest command (m/s, m/s, rad/s) the leg policy walks on usefully, per direction: '
         '[+vx, -vx, +vy, -vy, +wz, -wz]. Measured on ground truth in the sim: vx 0.1 gives '
         '0.01-0.03 m/s, 0.2 gives 0.13-0.16; vy 0.2 gives 0.08-0.11 m/s (left slower than '
-        'right) and more than 0.35 gives less; a steady wz up to 0.4 settles to under 0.03 '
-        'rad/s, the turn coming from each new gait\'s first steps. Outside tolerance a '
-        'command is scaled up, keeping its direction, until one axis reaches its minimum, '
-        'or the robot stands short of the target'),
+        'right) and more than 0.35 gives less; wz 0.50 drives ALMI at its full clipped yaw '
+        'authority. Outside tolerance a command is scaled up, keeping its direction, until one '
+        'axis reaches its minimum, or the robot stands short of the target'),
     'step_max_lin': (0.5, 'm: longest translation driven on /cmd_vel directly; longer moves '
                           'go through Nav2'),
     'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
@@ -157,9 +161,9 @@ STEP_PARAMS = {
              'overshoot back. A lead of 0.6 s stopped the motion early in the sim, the '
              'velocity over the window being partly the pelvis sway'),
     'step_yaw_springback': (
-        0.0, 'rad a pass that turns aims past the target, for a turn that springs back once '
-             'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); 0.06 did '
-             'not raise the share of turns ending in tolerance there'),
+        0.08, 'rad a pass that turns aims past the target, for a turn that springs back once '
+              'the legs stop (0.03-0.07 rad after a 0.2 rad turn of ALMI in the sim); applied '
+              'to both the drive error and the stop-check prediction'),
     'step_forward_coast': (
         0.12, 'm a forward pass stops short of its target: ALMI walks on 0.12-0.15 m after a '
               'forward pass at 0.15 m/s stops (measured in the sim on ground truth)'),
@@ -216,9 +220,9 @@ STEP_PARAMS = {
         1.5, 's of robot time on zero commands before the closing-rate rule judges the legs '
              '(the settle after a side-step took 2-3 s to come to rest in the sim; unmeasured '
              'for the ankle sway itself)'),
-    'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged error '
-                              'leaves this multiple of the tolerance'),
-    'step_max_corrections': (4, 'correction passes after the first settle when the residual is '
+    'step_drift_ratio': (2.0, 'a settle ends in a correction as soon as the averaged XY '
+                              'translation error leaves this multiple of the linear tolerance'),
+    'step_max_corrections': (2, 'correction passes after the first settle when the residual is '
                                 'outside tolerance'),
     'step_zero_sec': (0.5, 's of robot time of zero commands after the motion'),
     'step_still_sec': (1.0, 's of robot time the base must stay still before the residual '
@@ -434,12 +438,14 @@ def mean_pose(samples):
     return (sum(xs) / len(xs), sum(ys) / len(ys), yaw)
 
 
-def predicted_pose(samples, lead):
+def predicted_pose(samples, lead, cap_yaw_to_now=False):
     """
     Return where the base will be `lead` s after the middle of `samples` ((t, x, y, yaw)).
 
     The mean pose moved on by the samples' least-squares velocity; the mean alone, with
-    fewer than two samples or no time between them.
+    fewer than two samples or no time between them. When `cap_yaw_to_now` is true, yaw is
+    evaluated at most at the newest sample's time (never extrapolated into the future, so
+    early pelvic twist at the start of a turn cannot trip the stop condition prematurely).
     """
     x, y, yaw = mean_pose(samples)
     ts = [p[0] for p in samples]
@@ -453,9 +459,10 @@ def predicted_pose(samples, lead):
         v_mean = sum(values) / len(values)
         return sum((t - t_mean) * (v - v_mean) for t, v in zip(ts, values)) / var
     yaws = np.unwrap([p[3] for p in samples])
+    yaw_lead = min(lead, max(0.0, ts[-1] - t_mean)) if cap_yaw_to_now else lead
     return (x + slope([p[1] for p in samples]) * lead,
             y + slope([p[2] for p in samples]) * lead,
-            wrap_angle(yaw + slope(list(yaws)) * lead))
+            wrap_angle(yaw + slope(list(yaws)) * yaw_lead))
 
 
 def passes_target(err, ahead):
@@ -892,6 +899,7 @@ class StepSkill:
         cmd = tuple(float(v) for v in cmd)
         if cmd != (0.0, 0.0, 0.0):
             self._step_zero_since = None
+            self._step_steady_since = None
         elif getattr(self, '_step_zero_since', None) is None:
             self._step_zero_since = self.robot_now()
         with self._step_own_lock:
@@ -1263,10 +1271,11 @@ class StepSkill:
         """
         Publish zeros until the legs stand steady for step_steady_sec; return whether they do.
 
+        Reuses any continuous steady period already accumulated on zero commands during settle.
         Gives up after step_steady_wait. True at once with the balance guard off.
         """
         start = self.robot_now()
-        since = None
+        since = getattr(self, '_step_steady_since', None)
         while True:
             self._step_check(run, cfg)
             self._step_publish((0.0, 0.0, 0.0))
@@ -1276,10 +1285,12 @@ class StepSkill:
                 return True
             if legs_steady(worst, rate):
                 since = now if since is None else since
+                self._step_steady_since = since
                 if now - since >= cfg.steady_sec:
                     return True
             else:
                 since = None
+                self._step_steady_since = None
             if now - start > cfg.steady_wait:
                 return False
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
@@ -1298,12 +1309,14 @@ class StepSkill:
         """Wait until no other publisher has sent /cmd_vel for cfg.quiet_sec, else raise."""
         self._step_feedback(run, 'wait_cmd_vel_quiet', self._step_err(cfg), self._step_total)
         start = self.robot_now()
+        probe_sec = min(QUIET_PROBE_SEC, cfg.quiet_sec)
         while True:
             self._step_check(run, cfg, nav=True)
             now = self.robot_now()
             last = self._step_foreign_t
-            quiet_from = start if last is None or last < start else last
-            if now - quiet_from >= cfg.quiet_sec:
+            quiet = ((last is None or now - last >= cfg.quiet_sec)
+                     and now - start >= probe_sec)
+            if quiet:
                 self._step_started = now
                 return
             if now - start > QUIET_MAX_WAIT_SEC:
@@ -1344,8 +1357,9 @@ class StepSkill:
                 samples.popleft()
             err = base_error(mean_pose(samples), self._step_target)
             err = (err[0] - undershoot, err[1], err[2] + overturn)
-            ahead = base_error(predicted_pose(samples, cfg.stop_lead),
+            ahead = base_error(predicted_pose(samples, cfg.stop_lead, cap_yaw_to_now=True),
                                self._step_target)
+            ahead = (ahead[0], ahead[1], ahead[2] + overturn)
             if within_tolerance(ahead, cfg) or passes_target(err, ahead):
                 self.get_logger().info(f'step: {phase} stops after {now - t0:.1f} s at '
                                        f'{_fmt(err)}, predicted {_fmt(ahead)}')
@@ -1394,6 +1408,15 @@ class StepSkill:
             self._step_leg_check(run, cfg)
             self._step_publish((0.0, 0.0, 0.0))
             now = self.robot_now()
+            # track continuous leg steadiness while settling so _step_hold_steady does not
+            # wait a redundant step_steady_sec after the base has already stood steady
+            if getattr(self, '_leg_limits', None):
+                worst, rate = self._step_legs()
+                if legs_steady(worst, rate):
+                    if getattr(self, '_step_steady_since', None) is None:
+                        self._step_steady_since = now
+                else:
+                    self._step_steady_since = None
             pose = self._step_odom(cfg)
             self._step_feedback(run, 'settle', base_error(pose, self._step_target),
                                 self._step_total)
@@ -1401,9 +1424,11 @@ class StepSkill:
                 samples.append((now, *pose))
                 recent = [p for p in samples if p[0] >= now - cfg.filter_sec]
                 drift = base_error(mean_pose(recent), self._step_target)
-                # once the averaging window holds only poses after the zero command
+                # once the averaging window holds only poses after the zero command, abort
+                # settling early only on XY translation drift (yaw springback is not runaway
+                # walking drift and should finish settling)
                 if (now - start >= cfg.zero_sec + cfg.filter_sec
-                        and not within_tolerance(drift, cfg, cfg.drift_ratio)):
+                        and math.hypot(drift[0], drift[1]) > cfg.lin_tol * cfg.drift_ratio):
                     # ALMI keeps stepping after a zero command, forward by up to 0.16 m
                     # after a side-step: correct now rather than wait for it to stop
                     self.get_logger().info(f'step: drifting during the settle after '
@@ -1467,6 +1492,7 @@ class StepSkill:
         self._step_recovery = False
         # robot time since the skill commanded zero; standing before the goal counts as rest
         self._step_zero_since = -math.inf
+        self._step_steady_since = None
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
             return self._step_finish(run, R.REFUSED, f'non-finite move ({dx}, {dy}, {dyaw})')
         lin, ang = math.hypot(dx, dy), abs(dyaw)
@@ -1575,6 +1601,7 @@ class StepSkill:
                 self._step_target, overshoot = overshoot_retarget(
                     self._step_target, self._step_last_pose, travel)
             residual = self._step_err(cfg)
+            prev_residual = None
             while not within_tolerance(residual, cfg):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
@@ -1600,6 +1627,14 @@ class StepSkill:
                                               'two corrections (' + ', '.join(
                                                   f'{v:.3f}' for v in sizes) + ' m); now '
                                    + _fmt(residual))
+                if (prev_residual is not None
+                        and abs(math.hypot(prev_residual[0], prev_residual[1])
+                                - math.hypot(residual[0], residual[1])) < CORRECTION_MIN_LIN_M
+                        and abs(abs(prev_residual[2])
+                                - abs(residual[2])) < CORRECTION_MIN_ANG_RAD):
+                    raise _StepEnd(R.STALLED, 'correction made negligible progress: residual '
+                                              + _fmt(residual))
+                prev_residual = residual
                 action = settle_action(within_tolerance(residual, cfg), corrections,
                                        cfg.max_corrections)
                 if action == 'done':

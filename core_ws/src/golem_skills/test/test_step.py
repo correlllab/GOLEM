@@ -62,8 +62,8 @@ def test_the_command_is_clamped_to_the_limits():
 
 
 @pytest.mark.parametrize('err', [(0.06, 0.0, 0.0), (-0.06, 0.0, 0.0), (0.0, 0.06, 0.0),
-                                 (0.0, -0.06, 0.0), (0.0, 0.0, 0.1), (0.0, 0.0, -0.1),
-                                 (0.04, 0.04, 0.09)])
+                                 (0.0, -0.06, 0.0), (0.0, 0.0, 0.12), (0.0, 0.0, -0.12),
+                                 (0.04, 0.04, 0.11)])
 def test_a_small_error_is_raised_to_the_walking_minimum(err):
     """Outside tolerance one axis reaches its direction's minimum; the direction is kept."""
     cmd = velocity_command(err, CFG)
@@ -809,8 +809,8 @@ def test_a_long_move_drives_short_of_its_target_then_pulses():
 def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals():
     """Residuals that grew but end at rest inside tolerance end REACHED, not STALLED."""
     node = StubNode()
-    # sizes 0.026, 0.056, 0.063 m grow, but the last is inside 0.04 m and 0.08 rad
-    residuals = iter([(0.0, 0.0, 0.085), (0.0, 0.03, 0.085), (0.0, 0.039, 0.079)])
+    # sizes 0.032, 0.062, 0.069 m grow, but the last is inside 0.04 m and 0.10 rad
+    residuals = iter([(0.0, 0.0, 0.105), (0.0, 0.03, 0.105), (0.0, 0.039, 0.099)])
     node._step_drive = lambda run, cfg, phase: None
     node._step_settle = lambda run, cfg: next(residuals)
     result, _ = _run(node, dy=0.2)
@@ -894,3 +894,77 @@ def test_a_dip_under_the_warn_line_during_a_pulse_stops_it():
     _swinging_legs(node, (0.12, 0.0), (0.25, 0.0))
     result, _ = _run(node, dy=0.10)
     assert result.outcome == R.UNSTEADY and 'unsteady' in result.message
+
+
+def test_predicted_pose_caps_yaw_lead_to_now():
+    """With cap_yaw_to_now, yaw is evaluated at the newest sample, never extrapolated ahead."""
+    # t in [0.0, 0.3], t_mean=0.15
+    samples = [(t / 10.0, 0.01 * t, 0.0, 0.02 * t) for t in range(4)]
+    x, y, yaw = predicted_pose(samples, 0.5, cap_yaw_to_now=True)
+    # x still extrapolates by full lead=0.5 (0.015 + 0.1 * 0.5 = 0.065)
+    assert x == pytest.approx(0.015 + 0.05)
+    # yaw caps lead to ts[-1] - t_mean = 0.15 -> evaluates at t=0.3 (0.06), not 0.03 + 0.1 = 0.13
+    assert yaw == pytest.approx(0.06)
+
+
+def test_a_turn_with_springback_still_settles_within_tolerance():
+    """A turn that springs back 0.05 rad on stop aims past the target and reaches tolerance."""
+    node = StubNode()
+    state = {'moved': False, 'sprung': False}
+
+    def springback(n):
+        """Spring back 0.05 rad when the first turn stops."""
+        if n.cmd != (0.0, 0.0, 0.0):
+            state['moved'] = True
+        elif state['moved'] and not state['sprung']:
+            state['sprung'] = True
+            n.pose[2] -= 0.05
+    node.hooks.append(springback)
+    result, _ = _run(node, dyaw=0.25)
+    assert result.outcome == R.REACHED, result.message
+    assert abs(result.moved_dyaw - 0.25) <= CFG.ang_tol
+
+
+def test_yaw_springback_during_settle_does_not_abort_settling_early():
+    """A yaw residual over 2*ang_tol during settle waits until still instead of aborting early."""
+    node = StubNode()
+    # start with a large yaw error that decays into tolerance while standing on zero commands
+    state = {'ticks': 0}
+
+    def decay(n):
+        """Decay yaw smoothly toward target during settle."""
+        if n.cmd == (0.0, 0.0, 0.0) and state['ticks'] < 30:
+            state['ticks'] += 1
+            n.pose[2] += 0.008
+    node.hooks.append(decay)
+    node._step_drive = lambda run, cfg, phase: None
+    result, _ = _run(node, dyaw=0.25)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_futile_correction_exits_early_instead_of_looping():
+    """A correction pass that changes the residual by less than the minimum aborts immediately."""
+    node = StubNode()
+    calls = [0]
+
+    def settle(run, cfg):
+        """Return nearly identical out-of-tolerance residuals."""
+        calls[0] += 1
+        return (0.0, 0.0, 0.14 - 0.005 * calls[0])
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = settle
+    result, _ = _run(node, dyaw=0.25)
+    assert result.outcome == R.STALLED and 'negligible progress' in result.message
+    assert calls[0] == 2
+
+
+def test_quiet_wait_and_steady_hold_do_not_add_dead_waits():
+    """With quiet /cmd_vel and steady legs, quiet wait is ~0.1 s and steady overlaps settle."""
+    node = StubNode()
+    _legs(node, lambda t: 0.25)
+    t0 = node.t
+    result, _ = _run(node, dy=0.20)
+    assert result.outcome == R.REACHED, result.message
+    # quiet ~0.1 s + drive ~1.0 s + settle ~1.5 s (overlaps 1.0 s steady) < 3.2 s
+    # (was ~4.7 s with 1.2 s quiet wait + separate 1.0 s steady hold)
+    assert node.t - t0 < 3.2

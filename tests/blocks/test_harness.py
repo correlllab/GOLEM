@@ -1,0 +1,732 @@
+"""Test stack_harness.py's pure parts on the host (numpy only): stance maths, classification, records, sequences.
+
+    python3 -m unittest discover -s tests/blocks
+"""
+import json
+import math
+import os
+import unittest
+
+import numpy as np
+
+import projection as P
+import stack_harness as H
+
+
+def pelvis(x, y, yaw):
+    """Return a world <- pelvis transform at (x, y) m, yawed yaw rad, 1 m up."""
+    return P.pose_to_matrix([x, y, 1.0, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)])
+
+
+BAND = {"edge_min": 0.15, "edge_max": 0.25, "y": 0.0, "y_tol": 0.05, "yaw": 0.0, "yaw_tol": 0.10}
+
+
+class TestStance(unittest.TestCase):
+    """The stance from a pelvis pose, the band and the next correction."""
+
+    def test_stance_of(self):
+        """A pelvis at x = -0.02 facing +x stands 0.22 m back from the edge at x = 0.20."""
+        st = H.stance_of(pelvis(-0.02, 0.05, 0.1))
+        self.assertAlmostEqual(st["edge_distance"], 0.22)
+        self.assertAlmostEqual(st["y"], 0.05)
+        self.assertAlmostEqual(st["yaw"], 0.1)
+
+    def test_band(self):
+        """Inside the band is ok; past either edge limit, the y or the yaw tolerance is not."""
+        self.assertTrue(H.stance_ok(H.stance_of(pelvis(0.0, 0.04, 0.09)), BAND))
+        for x, y, yaw in ((-0.10, 0, 0), (0.10, 0, 0), (0, 0.08, 0), (0, 0, 0.2)):
+            self.assertFalse(H.stance_ok(H.stance_of(pelvis(x, y, yaw)), BAND))
+
+    def test_ok(self):
+        """A stance inside the band needs no step."""
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.0, 0.0, 0.0)), BAND)[0], "ok")
+
+    def test_marginal(self):
+        """Just beyond the far limit (or y) is marginal; nearer than the near limit, or far off, is not."""
+        band = {**BAND, "edge_min": 0.17, "edge_max": 0.27}
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.085, 0.0, 0.0)), band))  # edge 0.285
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.035, 0.0, 0.0)), band))  # edge 0.165
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.06, 0.0)), band))  # y 0.06
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.045, 0.0, 0.0)), band))  # edge 0.155
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.10, 0.0, 0.0)), band))  # edge 0.30
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(-0.02, 0.0, 0.3)), band))  # yaw
+
+    def test_marginal_yaw(self):
+        """Edge and y in band with a yaw up to 0.17 rad is marginal (runs, flagged); beyond it is not."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.30, 0.02, 0.13)), band))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.30, 0.02, 0.18)), band))
+        self.assertFalse(H.stance_ok(H.stance_of(pelvis(0.20 - 0.30, 0.02, 0.13)), band))  # still squared once
+
+    def test_restance_rule(self):
+        """A grasp or place gets a restance only for the edge distance out of band; yaw and y are only recorded."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        yawed = H.stance_of(pelvis(0.20 - 0.30, 0.0, -0.2))
+        self.assertFalse(H.needs_restance(yawed, band, "grasp"))
+        self.assertTrue(H.stance_drift(yawed, band))
+        far = H.stance_of(pelvis(0.20 - 0.40, 0.0, 0.0))
+        self.assertTrue(H.needs_restance(far, band, "place"))
+        self.assertFalse(H.needs_restance(far, band, "locate"))
+        self.assertFalse(H.stance_drift(H.stance_of(pelvis(0.20 - 0.30, 0.11, 0.16)), band))
+        self.assertTrue(H.stance_drift(H.stance_of(pelvis(0.20 - 0.30, 0.13, 0.0)), band))
+
+    def test_restance_edge_only(self):
+        """The restance planner moves only along the edge distance, at most twice; never turns or side-steps."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.40, 0.2, 0.3))
+        kind, (dx, dy, dyaw) = H.stance_action(st, band, {}, edge_only=True)
+        self.assertEqual(kind, "edge")
+        self.assertEqual(dyaw, 0.0)
+        self.assertEqual(H.stance_action(st, band, {"edge": 2}, edge_only=True)[0], "stop")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.30, 0.2, 0.3)), band, {}, edge_only=True)[0], "ok")
+
+    def test_second_edge_move(self):
+        """A first edge move that ended outside the band earns one more; a third is not sent."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.17, 0.0, 0.0))  # 11 cm past the aim, below the band
+        self.assertEqual(H.stance_action(st, band, {"edge": 1})[0], "edge")
+        self.assertEqual(H.stance_action(st, band, {"edge": 2})[0], "stop")
+
+    def test_lost_in_restance(self):
+        """A block lost during a restance step is lost_in_carry."""
+        self.assertEqual(H.classify_run({"lost_in_step": "block_red", "steps": []}), "lost_in_carry")
+
+    def test_step_outcomes(self):
+        """OVERSHOT (8) has its name; an unknown code is kept as the code, not an error."""
+        self.assertEqual(H.STEP_OUTCOMES[8], "OVERSHOT")
+        self.assertEqual(H.STEP_OUTCOMES.get(9, str(9)), "9")
+
+    def test_order(self):
+        """Fewest corrections, cheapest order: one turn, one move to the aim point, then side-steps; then stop."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.2))
+        kind, (_, _, dyaw) = H.stance_action(st, band)
+        self.assertEqual(kind, "yaw")
+        self.assertAlmostEqual(dyaw, -0.2)
+        done = {"yaw": True}
+        kind, (dx, _, _) = H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, done)
+        self.assertEqual(kind, "edge")
+        self.assertAlmostEqual(dx, 0.50 - 0.28)
+        done["edge"] = 2
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, done)[0], "y")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band, {**done, "y": 2})[0],
+                         "stop")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0)), band,
+                                         {**done, "y": 1, "y_blocked": True})[0], "stop")
+
+    def test_coarse_band(self):
+        """--coarse-stance widens y_tol to 0.08 m and yaw_tol to 0.15 rad, never narrows them."""
+        band = H.coarse_band(BAND)
+        self.assertEqual((band["y_tol"], band["yaw_tol"]), (0.08, 0.15))
+        self.assertEqual(band["edge_min"], BAND["edge_min"])
+        wide = H.coarse_band({**BAND, "y_tol": 0.12, "yaw_tol": 0.2})
+        self.assertEqual((wide["y_tol"], wide["yaw_tol"]), (0.12, 0.2))
+
+    def test_coarse_order(self):
+        """--coarse-stance: a turn beyond yaw_tol, one edge move, never a side-step; then stop."""
+        band = H.coarse_band(H.load_sequences(task="Blocks")[0]["stance"])
+        far = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.16))
+        kind, (_, _, dyaw) = H.stance_action(far, band, {}, coarse=True)
+        self.assertEqual(kind, "yaw")
+        self.assertAlmostEqual(dyaw, -0.16)
+        self.assertEqual(H.stance_action(far, band, {})[0], "edge")  # 0.16 rad is inside MARGINAL_YAW
+        square = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0))
+        self.assertEqual(H.stance_action(square, band, {"yaw": True}, coarse=True)[0], "edge")
+        self.assertEqual(H.stance_action(square, band, {"yaw": True, "edge": 1}, coarse=True)[0], "stop")
+        side = H.stance_of(pelvis(0.20 - 0.28, 0.15, 0.0))
+        self.assertEqual(H.stance_action(side, band, {}, coarse=True)[0], "stop")
+        self.assertEqual(H.stance_action(side, band, {})[0], "y")
+
+    def test_inside_tolerances(self):
+        """Inside the 0.23-0.34 m band, y within 0.08 m and yaw within 0.10 rad: no step."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.25, 0.07, 0.09)), band)[0], "ok")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.25, 0.09, 0.0)), band)[0], "y")
+
+    def test_back_to_turn(self):
+        """A turn due nearer the edge than 0.30 m backs straight off to 0.40 m first, then turns."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.25, 0.0, 0.2))
+        kind, (dx, dy, _) = H.stance_action(st, band)
+        self.assertEqual(kind, "back_to_turn")
+        self.assertAlmostEqual(math.hypot(dx, dy), H.TURN_EDGE - 0.25)
+        self.assertEqual(H.stance_action(st, band, {"back": True})[0], "yaw")
+
+    def test_edge_to_aim(self):
+        """A move forward or back aims at 0.28 m; one too short to make aims at the far side or is skipped."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertAlmostEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.40, 0.0, 0.0)), band)[1][0], 0.12)
+        self.assertAlmostEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.20, 0.0, 0.0)), band)[1][0], -0.08)
+        narrow = {**band, "edge_min": 0.28, "edge_max": 0.30, "aim": 0.29}
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.31, 0.0, 0.0)), narrow)[0], "stop")
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(-2.0, 0.0, 0.0)), band)[1][0], H.APPROACH_MAX)
+
+    def test_side_step_yawed(self):
+        """A side-step toward the band's y, for a robot yawed within tolerance, is rotated into its base frame."""
+        yaw = 0.08
+        kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(0.0, -0.10, yaw)), {**BAND, "y": 0.10})
+        self.assertEqual(kind, "y")
+        self.assertAlmostEqual(dx, math.sin(yaw) * 0.20)
+        self.assertAlmostEqual(dy, math.cos(yaw) * 0.20)
+        # applied from that pose the step lands at world y = 0.10
+        T0 = pelvis(0.0, -0.10, yaw)
+        c, s = math.cos(yaw), math.sin(yaw)
+        self.assertAlmostEqual(-0.10 + s * dx + c * dy, 0.10)
+        self.assertAlmostEqual(c * dx - s * dy, 0.0)
+        self.assertEqual(H.step_residual(T0, pelvis(c * dx - s * dy, -0.10 + s * dx + c * dy, yaw), dx, dy, dyaw)[1], 0.0)
+
+    def test_yaw_wraps(self):
+        """A yaw near +-pi gives the short turn."""
+        _, (_, _, dyaw) = H.stance_action(H.stance_of(pelvis(-0.15, 0, math.pi - 0.1)), {**BAND, "yaw": -math.pi + 0.1})
+        self.assertAlmostEqual(dyaw, 0.2)
+
+
+def cube_at(x, y, z):
+    """Return a world <- cube transform, axis-aligned, centre at (x, y, z)."""
+    return P.pose_to_matrix([x, y, z, 1.0, 0.0, 0.0, 0.0])
+
+
+class TestTableHeight(unittest.TestCase):
+    """Scoring that holds at any table height (0.75 and 0.85 m)."""
+
+    def scene(self, top):
+        """Return the six blocks resting at their start spots on a table whose top is at `top` (m)."""
+        return {b: cube_at(*H.start_xy(b), top + H.BLOCK_SIDE / 2) for b in H.BLOCK_START_XY}
+
+    def test_table_top(self):
+        """The measured top is the blocks' resting height less half a side, at either height."""
+        for top in (0.75, 0.85):
+            self.assertAlmostEqual(H.table_top(self.scene(top)), top)
+
+    def test_not_resting(self):
+        """A block lifted off the table makes the top unmeasurable."""
+        cubes = self.scene(0.85)
+        cubes["block_red"] = cube_at(*H.start_xy("block_red"), 0.95)
+        self.assertIsNone(H.table_top(cubes))
+
+    def test_wrong_table_for_task(self):
+        """A 75 cm table is a valid Blocks75 run and an invalid Blocks comparison."""
+        H.check_table_height("Blocks75", H.table_top(self.scene(0.75)))
+        H.check_table_height("Blocks", H.table_top(self.scene(0.849)))
+        with self.assertRaisesRegex(ValueError, "measured 0.750 m"):
+            H.check_table_height("Blocks", H.table_top(self.scene(0.75)))
+
+    def test_left_table_and_tower(self):
+        """'Left the table' and a 3-block tower check follow the measured top at 0.75 and 0.85 m."""
+        for top in (0.75, 0.85):
+            rest = H.table_top(self.scene(top)) + H.BLOCK_SIDE / 2
+            self.assertFalse(H.left_table(rest + 0.01, rest))
+            self.assertTrue(H.left_table(rest + 0.05, rest))
+            x, y = H.start_xy("block_blue")
+            final = {"block_blue": cube_at(x, y, rest), "block_purple": cube_at(x + 0.005, y, rest + 0.05),
+                     "block_orange": cube_at(x, y - 0.004, rest + 0.10)}
+            tail = [(0.0, final), (1.0, final)]
+            ok, notes = H.tower_check(final, tail, ["block_blue", "block_purple", "block_orange"])
+            self.assertTrue(ok, notes)
+            final["block_orange"] = cube_at(x, y, rest + 0.13)
+            self.assertFalse(H.tower_check(final, tail, ["block_blue", "block_purple", "block_orange"])[0])
+
+    def test_soft_upper_edge(self):
+        """At 0.85 m a stance up to 0.40 m from the edge (y and yaw fine) runs flagged; beyond, it fails."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.39, 0.0, 0.0)), band))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.41, 0.0, 0.0)), band))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.225, 0.0, 0.0)), band))
+
+    def test_band_per_task(self):
+        """Each task gets its own edge band; y and yaw stay the sequence's; an unknown task is refused."""
+        b85 = H.load_sequences(task="Blocks")[0]["stance"]
+        b75 = H.load_sequences(task="Blocks75")[0]["stance"]
+        self.assertEqual((b85["edge_min"], b85["edge_max"], b85["aim"]), (0.23, 0.34, 0.28))
+        self.assertEqual((b85["y_tol"], b85["yaw_tol"]), (0.08, 0.10))
+        self.assertEqual((b75["edge_min"], b75["edge_max"]), (0.17, 0.27))
+        self.assertEqual(b85["y"], b75["y"])
+        self.assertTrue(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.35, 0.0, 0.0)), b85))
+        self.assertFalse(H.stance_marginal(H.stance_of(pelvis(0.20 - 0.225, 0.0, 0.0)), b85))
+        with self.assertRaises(KeyError):
+            H.load_sequences(task="Blocks99")
+        self.assertEqual(H.load_sequences(task="Blocks99", band=(0.2, 0.3))[0]["stance"]["edge_max"], 0.3)
+        for task in ("Blocks80", "Blocks90"):
+            self.assertEqual(H.load_sequences(task=task)[0]["stance"]["edge_min"], b85["edge_min"])
+        over = H.load_sequences(task="Blocks", band=(0.37, 0.40))[0]["stance"]
+        self.assertEqual((over["edge_min"], over["edge_max"], over["marginal_max"]), (0.37, 0.40, 0.40))
+
+class TestClassify(unittest.TestCase):
+    """Failure classes."""
+
+    def test_stance_class(self):
+        """A stance not reached is 'stance', ahead of every step class but a fall."""
+        rec = {"stance_failed": True, "steps": [{"skill": "grasp", "not_run": True, "success": False}]}
+        self.assertEqual(H.classify_run(rec), "stance")
+        self.assertEqual(H.classify_run({**rec, "robot_fell": True}), "robot_fell")
+
+    def test_step_not_done(self):
+        """A step skill short of its target by ground truth is 'stance', even when it reported success."""
+        rec = {"steps": [{"skill": "step", "success": True, "done": False}]}
+        self.assertEqual(H.classify_run(rec), "stance")
+
+    def test_step_done_despite_stalled(self):
+        """A STALLED step within tolerance by ground truth lets classification go on to the next step."""
+        rec = {"steps": [{"skill": "step", "success": False, "done": True, "outcome": "STALLED"},
+                         {"skill": "grasp", "success": False, "message": "no mask for 'red block'"}]}
+        self.assertEqual(H.classify_run(rec), "detect")
+
+    def test_place_abort_is_not_lost_in_carry(self):
+        """A place that aborts on detection before the arm moves is 'detect', not 'lost_in_carry'."""
+        rec = {"steps": [{"skill": "grasp", "success": True, "lifted": True},
+                         {"skill": "place", "success": False, "dropped_before": False, "carried_at_start": True,
+                          "message": "place target: the left and right hand camera(s) did not find 'red block' "
+                                     "from look left: no box"}]}
+        self.assertEqual(H.classify_run(rec), "detect")
+
+    def test_reach_out_of_reach(self):
+        """A release pose out of reach is 'out_of_reach', its direction kept."""
+        msg = ("no release pose above 'red block' is reachable for the left hand (2 the IK does not reach, 0 the "
+               "arm stopped short of); target top at pelvis (0.52, 0.20, -0.20) m: likely too far ahead (x > 0.45 m), "
+               "step closer")
+        rec = {"steps": [{"skill": "grasp", "success": True, "lifted": True},
+                         {"skill": "place", "success": False, "message": msg}]}
+        self.assertEqual(H.classify_run(rec), "out_of_reach")
+        self.assertEqual(H.reach_direction(msg), "too far ahead")
+        self.assertIsNone(H.reach_direction("released the left hand"))
+
+    def test_grasp_staging_failure(self):
+        """A grasp that failed on a staging move is skill_error, not empty_grip."""
+        rec = {"steps": [{"skill": "grasp", "success": False, "lifted": False,
+                          "message": "move to the right staging posture failed"}]}
+        self.assertEqual(H.classify_run(rec), "skill_error")
+        rec["steps"][0]["message"] = "grasp of 'x' with top_down candidate c failed: the gripper closed on nothing (0.0 mm)"
+        self.assertEqual(H.classify_run(rec), "empty_grip")
+
+    def test_locates_skipped(self):
+        """A failed locate does not classify the run; the grasp after it does."""
+        rec = {"steps": [{"skill": "locate", "success": False, "message": "x"},
+                         {"skill": "grasp", "success": True, "lifted": False}]}
+        self.assertEqual(H.classify_run(rec), "empty_grip")
+
+    def test_released_arm(self):
+        """The place's message names the hand it opened."""
+        self.assertEqual(H.released_arm("released the right hand on 'blue block' (found by the fresh memory)"), "right")
+        self.assertIsNone(H.released_arm("place target: no box"))
+
+    def test_found_by(self):
+        """found_by reads the camera or the memory from grasp and place messages."""
+        self.assertEqual(H.found_by("grasped 'red block' (found by the left hand camera) with top_down"),
+                         "left hand camera")
+        self.assertEqual(H.found_by("released the right hand on 'blue block' (found by the fresh memory; set down)"),
+                         "fresh memory")
+        self.assertIsNone(H.found_by("no mask"))
+
+    def test_messages(self):
+        """golem_skills' messages map to their classes."""
+        self.assertEqual(H.message_class("no mask for 'red block'"), "detect")
+        self.assertEqual(H.message_class("the gripper closed on nothing (2.0 mm)"), "empty_grip")
+        self.assertEqual(H.message_class("arm halted during the place: x"), "halt")
+
+
+class TestReachStep(unittest.TestCase):
+    """The skills' reach step request and the one retry it earns."""
+
+    def test_parse(self):
+        """'step dx=+0.03 dy=+0.00' parses to metres; anything else is None."""
+        msg = "no reachable grasp for 'orange block' ...; step dx=+0.03 dy=-0.02 and retry"
+        self.assertEqual(H.reach_step(msg), (0.03, -0.02))
+        self.assertIsNone(H.reach_step("no reachable grasp for 'orange block'"))
+        self.assertIsNone(H.reach_step(None))
+
+    def test_retry_rule(self):
+        """Retry a failed grasp or place that asked for a step, at most MAX_REACH_RETRIES times, and not after a step that did
+        not move; never a success or an empty hand."""
+        fail = {"skill": "grasp", "success": False}
+        self.assertTrue(H.retry_for_reach(fail, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach({**fail, "success": True}, (0.03, 0.0), True))
+        self.assertTrue(H.retry_for_reach({**fail, "reach_retries": [{}]}, (0.03, 0.0), True))
+        self.assertTrue(H.retry_for_reach({**fail, "reach_retries": [{}] * (H.MAX_REACH_RETRIES - 1)}, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach({**fail, "reach_retries": [{}] * H.MAX_REACH_RETRIES}, (0.03, 0.0), True))
+        self.assertFalse(H.retry_for_reach(fail, None, True))
+        self.assertFalse(H.retry_for_reach({**fail, "reach_stopped": True}, (0.06, 0.0), True))
+        self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))
+        self.assertFalse(H.retry_for_reach({"skill": "locate", "success": False}, (0.0, 0.02), True))
+
+    def test_unsteady_outcome(self):
+        """SkillStep's UNSTEADY outcome (7) has its name."""
+        self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")
+
+    def test_scale_reach(self):
+        """A reach step shorter than REACH_STEP_MIN is scaled up along its direction; a longer one is kept."""
+        dx, dy = H.scale_reach((0.04, 0.0))
+        self.assertAlmostEqual(dx, H.REACH_STEP_MIN)
+        self.assertEqual(dy, 0.0)
+        dx, dy = H.scale_reach((0.03, -0.03))
+        self.assertAlmostEqual(math.hypot(dx, dy), H.REACH_STEP_MIN)
+        self.assertAlmostEqual(dx, -dy)
+        self.assertEqual(H.scale_reach((0.08, 0.02)), (0.08, 0.02))
+
+    def test_counted(self):
+        """Runs are counted by the reach steps they needed, their passes too."""
+        recs = [{"sequence": "s", "run": 0, "passed": True, "steps": [], "reach_steps": 2},
+                {"sequence": "s", "run": 1, "passed": False, "failure": "detect", "steps": []}]
+        self.assertEqual(H.summarise(recs)["reach_steps"], {"0": {"runs": 1, "passed": 0}, "2": {"runs": 1, "passed": 1}})
+
+
+class TestReleaseSampling(unittest.TestCase):
+    """The release is measured at the open, not mid-fall."""
+
+    def test_three_samples(self):
+        """The gripper starts to open at 117.3 s: the release is the 117.3 sample (gap +24.4 mm),
+        not the later 12.7 mm (mid-fall) or -0.2 mm (landed)."""
+        grip = [(117.1, 47.0), (117.2, 47.0), (117.3, 47.1), (117.4, 52.0), (117.5, 70.0)]
+        t = H.open_start(grip)
+        self.assertEqual(t, 117.3)
+        gaps = [(117.3, 0.0244), (117.5, 0.0127), (117.7, -0.0002)]
+        self.assertEqual(H.sample_at_or_before(gaps, t)[1], 0.0244)
+        self.assertIsNone(H.open_start([(1.0, 47.0), (1.1, 47.2)]))
+
+
+class TestSupported(unittest.TestCase):
+    """A block is supported only at a resting height."""
+
+    def test_supported(self):
+        """On the table or one or two blocks up is supported; hanging 21 cm up in the hand is not."""
+        rest = 0.875
+        self.assertTrue(H.supported(0.875, rest))
+        self.assertTrue(H.supported(0.9755, rest))  # on two blocks
+        self.assertFalse(H.supported(1.081, rest))  # back_row b0: still in the hand
+        self.assertFalse(H.supported(0.9, rest))
+
+
+class TestGather(unittest.TestCase):
+    """One-run bringups are summarised together."""
+
+    def test_gather(self):
+        """gather reads <out>/*/blocks/runs/*.json, names each run by its bringup, and writes the report."""
+        import argparse
+        import tempfile
+        with tempfile.TemporaryDirectory() as out:
+            for name, passed in (("left_only-1", True), ("left_only-2", False)):
+                d = os.path.join(out, name, "blocks", "runs")
+                os.makedirs(d)
+                with open(os.path.join(d, "left_only-0.json"), "w") as f:
+                    json.dump({"sequence": "left_only", "run": 0, "passed": passed, "failure": None if passed else
+                               "stance", "steps": []}, f)
+            args = argparse.Namespace(out=out, task="Blocks", visual_servo=False, no_stance=False)
+            with open(os.devnull, "w") as null:
+                import contextlib
+                with contextlib.redirect_stdout(null):
+                    rc = H.gather(args)
+            self.assertEqual(rc, 1)  # 1 of 2 is under the 80% gate
+            with open(os.path.join(out, "blocks", "summary.json")) as f:
+                summary = json.load(f)
+            self.assertEqual((summary["runs"], summary["passed"]), (2, 1))
+            self.assertEqual({r["run"] for r in summary["run_list"]}, {"left_only#left_only-1", "left_only#left_only-2"})
+
+
+def simulate_arms(seq):
+    """Return {(step index, block): arm} the arm rule picks over a sequence, blocks moved as placed."""
+    y = {b: H.BLOCK_START_XY[b][1] for b in H.BLOCK_START_XY}
+    out, held = {}, None
+    for k, x in enumerate(seq["steps"]):
+        if x["skill"] == "grasp":
+            held = H.target_body(x["target_object"])
+            arm = x.get("arm")
+            if not arm:
+                place = next((p for p in seq["steps"][k + 1:] if p["skill"] == "place"), None)
+                arm = H.grasp_arm(y[held], y[H.target_body(place["place_target"])])
+            out[(k, held)] = arm
+        elif x["skill"] == "place" and held:
+            y[held] = y[H.target_body(x["place_target"])]
+    return out
+
+
+class TestArmSide(unittest.TestCase):
+    """The arm-side side-step: which way, how far, when not."""
+
+    def test_middle_target_right_arm(self):
+        """A middle target for the right arm: the robot moves left so it ends 0.14 m to the right."""
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right"), 0.14)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "left"), -0.14)
+        self.assertAlmostEqual(H.arm_side_shift(0.0, "right", max_step=0.10), 0.10)  # --side-step-max
+
+    def test_already_on_side(self):
+        """A target 0.10 m or more to the arm's side needs no step."""
+        self.assertIsNone(H.arm_side_shift(-0.12, "right"))
+        self.assertIsNone(H.arm_side_shift(0.20, "left"))
+
+    def test_other_side_capped(self):
+        """A target on the other side is moved at most 0.15 m per step by default."""
+        self.assertAlmostEqual(H.arm_side_shift(0.10, "right"), 0.15)
+        self.assertEqual(H.ARM_SIDE_STEPS, 2)
+
+    def test_back_after_side_step(self):
+        """A side-step that left the edge under 0.26 m earns a step back to 0.33 m; at 0.26 m or more, none."""
+        self.assertAlmostEqual(H.arm_side_back(0.24), 0.24 - 0.33)
+        self.assertIsNone(H.arm_side_back(0.27))
+
+    def test_split_goal(self):
+        """A goal that turns and translates becomes a turn, then the translation in the turned frame."""
+        self.assertEqual(H.split_goal(0.1, 0.0, 0.0), [(0.1, 0.0, 0.0)])
+        self.assertEqual(H.split_goal(0.0, 0.0, 0.2), [(0.0, 0.0, 0.2)])
+        parts = H.split_goal(-0.188, 0.121, 0.235)
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(parts[0], (0.0, 0.0, 0.235))
+        self.assertEqual(parts[1][2], 0.0)
+        self.assertAlmostEqual(math.hypot(*parts[1][:2]), math.hypot(-0.188, 0.121))
+
+    def test_stance_goals_single_kind(self):
+        """Every goal the stance planner builds turns or translates, never both."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        for x, y, yaw in ((0.20 - 0.50, 0.15, 0.3), (0.20 - 0.25, 0.0, 0.3), (0.20 - 0.40, 0.2, 0.0)):
+            kind, (dx, dy, dyaw) = H.stance_action(H.stance_of(pelvis(x, y, yaw)), band)
+            self.assertFalse(dyaw != 0.0 and (dx != 0.0 or dy != 0.0), kind)
+
+    def test_too_short(self):
+        """A step shorter than the step skill makes is not sent."""
+        self.assertIsNone(H.arm_side_shift(-0.095, "right"))  # would be 0.045 m
+
+    def test_far_row(self):
+        """A far-row target from 0.34 m gets a forward move to 0.28 m; from 0.30 m or nearer, none."""
+        self.assertAlmostEqual(H.far_row_move(0.34), 0.06)
+        self.assertIsNone(H.far_row_move(0.30))
+        self.assertAlmostEqual(H.far_row_move(0.31), 0.08)  # 0.03 is too short: aims 5 cm nearer
+
+
+class TestWanderAndYaw(unittest.TestCase):
+    """Yaw squaring only beyond 0.17 rad; a base move that went astray stops further base moves."""
+
+    def test_no_small_turn(self):
+        """A yaw of 0.13 rad with edge and y in band gets no turn: the phase stops and the run proceeds flagged."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        st = H.stance_of(pelvis(0.20 - 0.30, 0.0, -0.13))
+        self.assertEqual(H.stance_action(st, band)[0], "stop")
+        self.assertTrue(H.stance_marginal(st, band))
+        self.assertEqual(H.stance_action(H.stance_of(pelvis(0.20 - 0.35, 0.0, -0.2)), band)[0], "yaw")
+
+    def test_wandered(self):
+        """More than twice the request, or out of band with yaw beyond 0.17 rad, marks the base wandered."""
+        import types
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        ok = H.stance_of(pelvis(0.20 - 0.30, 0.0, 0.0))
+        h = types.SimpleNamespace(base_wandered=False)
+        with open(os.devnull, "w") as null:
+            import contextlib
+            with contextlib.redirect_stdout(null):
+                H.Harness.check_wandered(h, 0.10, 0.15, ok, band)
+                self.assertFalse(h.base_wandered)
+                H.Harness.check_wandered(h, 0.10, 0.21, ok, band)
+                self.assertTrue(h.base_wandered)
+                h.base_wandered = False
+                H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.21)), band)
+                self.assertTrue(h.base_wandered)
+
+    def test_wander_yaw_is_from_the_intended_heading(self):
+        """A yaw the harness's own arm-side turns asked for is not wander; drift off that heading is."""
+        import types
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        h = types.SimpleNamespace(base_wandered=False, turned=-0.55)
+        with open(os.devnull, "w") as null:
+            import contextlib
+            with contextlib.redirect_stdout(null):
+                H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.56)), band)
+                self.assertFalse(h.base_wandered)
+                h.turned = 0.0
+                H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.56)), band)
+                self.assertTrue(h.base_wandered)
+
+
+class TestOffsets(unittest.TestCase):
+    """Release and tower offsets keep their direction."""
+
+    def test_offset_vectors(self):
+        """The offset is given in the world and in the target block's own frame (here turned 90 deg)."""
+        target = P.pose_to_matrix([0.3, 0.0, 0.875, math.cos(math.pi / 4), 0, 0, math.sin(math.pi / 4)])
+        block = P.pose_to_matrix([0.32, 0.0, 0.925, 1, 0, 0, 0])
+        v = H.offset_vectors(block, target)
+        self.assertTrue(np.allclose(v["offset_world"], [0.02, 0.0, 0.05]))
+        self.assertTrue(np.allclose(v["offset_target"], [0.0, -0.02, 0.05]))
+
+    def test_tower_notes(self):
+        """Each tower level records its offset from the block below and from the base."""
+        base = P.pose_to_matrix([0.3, 0.0, 0.875, 1, 0, 0, 0])
+        mid = P.pose_to_matrix([0.31, 0.0, 0.925, 1, 0, 0, 0])
+        top = P.pose_to_matrix([0.31, 0.01, 0.975, 1, 0, 0, 0])
+        final = {"a": base, "b": mid, "c": top}
+        _, notes = H.tower_check(final, [(0, final)], ["a", "b", "c"])
+        self.assertTrue(np.allclose(notes[1]["from_below"]["offset_world"], [0.0, 0.01, 0.05]))
+        self.assertTrue(np.allclose(notes[1]["from_base"]["offset_world"], [0.01, 0.01, 0.10]))
+
+
+class TestEdgeSeenBackoff(unittest.TestCase):
+    """A forward step refused until the map has seen the table's edge is answered by stepping back first."""
+
+    def test_rule(self):
+        """The step skill's refusal text on a forward move triggers it; other refusals and backward moves do not."""
+        msg = ("no room: forward 0.07 m cut to 0.00 m (the head camera sees a support 0.42 m ahead, inside its "
+               "blind range, and the map has not seen its edge from 0.55 m or more: step back that far first)")
+        self.assertTrue(H.needs_edge_backoff("REFUSED", msg, 0.07))
+        self.assertFalse(H.needs_edge_backoff("REFUSED", msg, -0.07))
+        self.assertFalse(H.needs_edge_backoff("REFUSED", "no room: forward 0.07 m cut to 0.00 m (an obstacle 0.20 m "
+                                              "ahead of the pelvis, clearance 0.17 m)", 0.07))
+        self.assertFalse(H.needs_edge_backoff("REACHED", msg, 0.07))
+        self.assertGreaterEqual(H.EDGE_SEEN_BACK, 0.55)
+
+
+class TestArmRule(unittest.TestCase):
+    """The grasping arm for a middle-column block follows where its place target stands then."""
+
+    def test_rule(self):
+        """Middle block onto a side column: that side; anything else: the skill chooses."""
+        self.assertEqual(H.grasp_arm(0.0, -0.2), "right")
+        self.assertEqual(H.grasp_arm(0.0, 0.2), "left")
+        self.assertEqual(H.grasp_arm(0.0, 0.0), "")
+        self.assertEqual(H.grasp_arm(0.2, 0.0), "")
+
+    def test_side_tower(self):
+        """side_tower's orange goes onto green, which stands on blue in the right column by then: right."""
+        seq = next(q for q in H.load_sequences() if q["name"] == "side_tower")
+        arms = simulate_arms(seq)
+        self.assertEqual(arms[(3, "block_green")], "right")
+        self.assertEqual(arms[(5, "block_orange")], "right")
+
+
+class TestRecords(unittest.TestCase):
+    """Records and sequences."""
+
+    def test_json_safe(self):
+        """A record with numpy scalars and arrays serialises through to_json."""
+        rec = {"a": np.bool_(True), "b": np.float64(1.5), "c": np.arange(3), "d": [np.int64(2)]}
+        self.assertEqual(json.loads(json.dumps(rec, default=H.to_json)), {"a": True, "b": 1.5, "c": [0, 1, 2], "d": [2]})
+
+    def test_report_with_stances(self):
+        """A summary with a stance phase reports its line and statistics."""
+        st = {"band": BAND, "before": H.stance_of(pelvis(-0.2, 0.05, 0.1)),
+              "after": H.stance_of(pelvis(-0.02, 0.0, 0.0)), "steps": [{"outcome": "STALLED"}],
+              "reached": True, "message": "", "sim_s": 12.0}
+        rec = {"sequence": "s", "run": 0, "passed": False, "failure": "detect", "steps": [], "stances": [st],
+               "head_view": None}
+        text = H.report_text({**H.summarise([rec]), "visual_servo": False, "stance_phase": True})
+        self.assertIn("edge 0.400->0.220 m", text)
+        self.assertIn("1 stance phases, 100% reached", text)
+        json.dumps(H.summarise([rec]), default=H.to_json)
+
+    def test_sequences(self):
+        """The default group is the five no-step sequences; every sequence has a stance and a tower."""
+        seqs = H.load_sequences()
+        default = H.select(seqs, "all", "default")
+        self.assertEqual(len(default), 5)
+        self.assertEqual(len(H.select(seqs, "all", "all")), len(seqs))
+        self.assertTrue(all({"edge_min", "edge_max", "y", "y_tol", "yaw_tol"} <= set(s["stance"]) and s["tower"]
+                            for s in seqs))
+        self.assertTrue(any(s["group"] == "handover" for s in seqs))
+        for q in default:
+            self.assertEqual((q["stance"]["edge_min"], q["stance"]["edge_max"]), (0.23, 0.34))
+            self.assertTrue(all(x["arm"] == "" for x in q["steps"] if x["skill"] == "place"))
+        self.assertTrue(all(x["arm"] == "" for q in default for x in q["steps"] if x["skill"] == "grasp"))
+        left = next(s for s in seqs if s["name"] == "left_only")
+        self.assertEqual([x["skill"] for x in left["steps"][:3]], ["locate"] * 3)
+        self.assertEqual({x["target_object"] for x in left["steps"][:3]}, {"red block", "yellow block", "green block"})
+        with self.assertRaises(KeyError):
+            H.select(seqs, "nope", "default")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestNextBatchArms(unittest.TestCase):
+    """The yaw cap, the far-row place aim and the near-row base keep today's behaviour by default."""
+
+    def test_capped_turn(self):
+        """A turn is cut to end within the cap of the band's yaw, dropped when too small, untouched with no cap."""
+        self.assertEqual(H.capped_turn(-0.30, -0.25, 0.0, 0.0), -0.30)
+        self.assertAlmostEqual(H.capped_turn(-0.30, 0.0, 0.0, 0.30), -0.30)
+        self.assertIsNone(H.capped_turn(-0.30, -0.25, 0.0, 0.30))
+        self.assertAlmostEqual(H.capped_turn(0.30, -0.25, 0.0, 0.30), 0.30)
+
+    def test_far_row_move_default_and_aim(self):
+        """With its defaults far_row_move aims at FAR_ROW_AIM; a 0.23 m aim moves the stance nearer."""
+        self.assertIsNone(H.far_row_move(H.FAR_ROW_EDGE))
+        self.assertAlmostEqual(H.far_row_move(0.38), 0.38 - H.FAR_ROW_AIM)
+        self.assertAlmostEqual(H.far_row_move(0.30, 0.23, 0.23 + H.STEP_MIN_MOVE), 0.30 - 0.23)
+
+    def test_near_row_base(self):
+        """A far-row base is swapped for the first near-row block; a near-row base stays."""
+        order = ["block_orange", "block_purple", "block_green", "block_red"]
+        self.assertEqual(H.near_row_base(order), ["block_green", "block_purple", "block_orange", "block_red"])
+        self.assertEqual(H.near_row_base(["block_red", "block_orange"]), ["block_red", "block_orange"])
+
+
+class StanceRetryGateTest(unittest.TestCase):
+    """The stance retry starts only on steady legs."""
+
+    def test_legs_steady_needs_the_whole_window_above_the_margin(self):
+        """Steady means every sample of the last RETRY_STEADY_S at least RETRY_MIN_MARGIN."""
+        ok = [(t / 10, 0.20) for t in range(0, 21)]
+        self.assertTrue(H.legs_steady(ok, 2.0))
+        dip = ok[:15] + [(1.5, 0.12)] + ok[16:]
+        self.assertFalse(H.legs_steady(dip, 2.0))
+        self.assertFalse(H.legs_steady([(1.8, 0.2), (2.0, 0.2)], 2.0))  # too short to say
+
+    def _harness(self, margins_after):
+        """Return a Harness stub whose legs read `margins_after(t, recovered)` rad at sim t."""
+        h = object.__new__(H.Harness)
+        h.leg_limits = {"left_ankle_roll_joint": (-0.262, 0.262)}
+        h.leg_margins, h.t, h.sent, h.recovered = [], 10.0, [], False
+
+        def wait_sim(seconds):
+            """Advance sim time, sampling the legs."""
+            h.t += seconds
+            h.leg_margins.append((h.t, margins_after(h.t, h.recovered)))
+            return True
+
+        def send(kind, dx, dy, dyaw):
+            """Record the step; the recovery walk restores the legs."""
+            h.sent.append((kind, dx))
+            h.recovered = True
+            return {"outcome": "REACHED", "message": "reached"}
+
+        h.wait_sim = wait_sim
+        return h, send
+
+    def test_steady_legs_retry_at_once(self):
+        """Legs already steady: the retry goes ahead with no recovery walk."""
+        h, send = self._harness(lambda t, r: 0.2)
+        self.assertEqual(h.retry_legs_ok(send), (True, None))
+        self.assertEqual(h.sent, [])
+
+    def test_marginal_legs_walk_back_once_then_retry(self):
+        """Legs marginal until the recovery walk: one walk back, then the retry."""
+        h, send = self._harness(lambda t, r: 0.2 if r else 0.13)
+        self.assertEqual(h.retry_legs_ok(send), (True, None))
+        self.assertEqual(h.sent, [("recover", H.RETRY_RECOVER_DX)])
+
+    def test_legs_that_stay_marginal_skip_the_retry(self):
+        """Legs still marginal after the recovery walk: no retry, and the reason says why."""
+        h, send = self._harness(lambda t, r: 0.13)
+        ok, why = h.retry_legs_ok(send)
+        self.assertFalse(ok)
+        self.assertIn("not steady", why)
+        self.assertEqual(len(h.sent), 1)
+
+    def test_a_stalled_or_blocked_approach_out_of_the_band_is_retried(self):
+        """A forward approach ending STALLED or BLOCKED out of the band starts a retry."""
+        for outcome in ("STALLED", "BLOCKED"):
+            self.assertTrue(H.retry_due("edge", 0.68, outcome, False, False, False), outcome)
+
+    def test_a_wandered_approach_is_retried_whatever_its_outcome(self):
+        """A forward approach that marked the base wandered starts a retry even when REACHED."""
+        self.assertTrue(H.retry_due("edge", 0.68, "REACHED", True, False, False))
+
+    def test_no_retry_in_the_band_on_a_runaway_or_off_a_forward_approach(self):
+        """In the band, a walk over twice its request, a back move or a turn starts no retry."""
+        self.assertFalse(H.retry_due("edge", 0.68, "STALLED", False, False, True))
+        self.assertFalse(H.retry_due("edge", 0.68, "STALLED", False, True, False))
+        self.assertFalse(H.retry_due("edge", -0.2, "STALLED", False, False, False))
+        self.assertFalse(H.retry_due("yaw", 0.0, "STALLED", True, False, False))
+        for outcome in ("REACHED", "OVERSHOT", "UNSTEADY", "TIMEOUT"):
+            self.assertFalse(H.retry_due("edge", 0.68, outcome, False, False, False), outcome)
+
+    def test_without_leg_limits_the_retry_is_not_gated(self):
+        """No golem_safety profile: the gate lets the retry through untouched."""
+        h, send = self._harness(lambda t, r: 0.0)
+        h.leg_limits = {}
+        self.assertEqual(h.retry_legs_ok(send), (True, None))

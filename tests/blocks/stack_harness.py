@@ -1999,11 +1999,12 @@ def report_text(summary):
     return "\n".join(lines) + "\n"
 
 
-def load_sequences(path=SEQUENCES, task="Blocks", band=None):
+def load_sequences(path=SEQUENCES, task="Blocks", band=None, tol=None):
     """Return the sequences in `path` for `task`, with the file's defaults ("group", "stance") filled in.
 
     The stance bands' edge limits come from "stance_by_task" for the task (its table height),
     over every stance in the file (the sequence's and its steps'); y and yaw stay each stance's.
+    `tol` (y_tol m, yaw_tol rad), when given, replaces every stance's tolerances.
     """
     with open(path) as f:
         data = json.load(f)
@@ -2020,6 +2021,8 @@ def load_sequences(path=SEQUENCES, task="Blocks", band=None):
         for st in [seq.get("stance")] + [x.get("stance") for x in seq["steps"]]:
             if st is not None:
                 st.update(edge)
+                if tol is not None:
+                    st.update({"y_tol": tol[0], "yaw_tol": tol[1]})
         # "locate": the blocks to find, hands free, before the first grasp (/skill/locate each)
         seq["steps"] = ([{"skill": "locate", "target_object": o, "arm": ""} for o in seq.get("locate", [])]
                         + seq["steps"])
@@ -2061,7 +2064,8 @@ def run(args):
     """Run the chosen sequences args.runs times each; return the exit code."""
     try:
         band = tuple(float(v) for v in args.stance_band.split(",")) if args.stance_band else None
-        seqs = select(load_sequences(task=args.task, band=band), args.sequences, args.group)
+        tol = tuple(float(v) for v in args.stance_tol.split(",")) if args.stance_tol else None
+        seqs = select(load_sequences(task=args.task, band=band, tol=tol), args.sequences, args.group)
     except KeyError as e:
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
@@ -2151,6 +2155,8 @@ def main():
     parser.add_argument("--group", default="default", help="the sequences' group to run without --sequences, or all")
     parser.add_argument("--stance-band", default="", metavar="MIN,MAX",
                         help="override the task's stance band (m from the table's edge), e.g. 0.37,0.40")
+    parser.add_argument("--stance-tol", default="", metavar="Y,YAW",
+                        help="override every stance's y_tol (m) and yaw_tol (rad), e.g. 0.20,0.35")
     parser.add_argument("--arm-side-stance", choices=["on", "off"], default="on",
                         help="before a grasp or place, side-step so the target stands on the working arm's side "
                              "and bring a far-row target within 0.30 m of the edge (default on)")

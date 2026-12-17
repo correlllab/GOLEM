@@ -8,8 +8,10 @@ the Blocks task takes neither --layout nor --style, so they are dropped and the 
 golem_robocasa/blocks_env.py's TASKS name the table heights). The sim must run
 with GOLEM_SIM_EXPERIMENT=1 (the opt-in ground-truth surface the test-side stand-in
 perception and harness read) and GOLEM_SIM_ODOM=0; anything else exits 2 before the sim
-starts. The sim stops (as on Ctrl-C) once <out>/stop appears. A run without --headless (a
-video run) opens the viewer on VIDEO_VIEW_CAM's three-quarter view of the robot and table.
+starts. The sim stops (as on Ctrl-C) once <out>/stop appears. BLOCKS_DRIVE_LAG=0 (an
+ablation) empties h12_drive's LAG_SLOTS before the sim starts: the drive model without its
+reported-velocity low-pass. A run
+without --headless (a video run) opens the viewer on VIDEO_VIEW_CAM's three-quarter view of the robot and table.
 """
 import argparse
 import os
@@ -85,6 +87,11 @@ def main():
         import sim_common
         for name, value in VIDEO_VIEW_CAM.items():
             setattr(sim_common, name, value)
+    if os.environ.get("BLOCKS_DRIVE_LAG", "") == "0":
+        # An ablation: the drive model without the drivers' reported-velocity low-pass.
+        import h12_drive
+        h12_drive.LAG_SLOTS = ()
+        print("[blocks_sim] BLOCKS_DRIVE_LAG=0: no reported-velocity low-pass", flush=True)
     script = os.path.join(SIM, "golem_sim.py")
     sys.argv = [script] + sim_args(rest, os.environ.get("BLOCKS_TASK", "").strip() or "Blocks")
     print(f"[blocks_sim] {' '.join(sys.argv)}", flush=True)

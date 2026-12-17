@@ -846,6 +846,22 @@ others go straight in short unplanned goals when each ends no farther from its s
 and a posture that would take a hand outward is refused with that reason. `leg_balance()`
 returns the least margin, its joint and whether the stance is marginal (under 0.16 rad),
 for a skill deciding whether to make a move that leans.
+With the node's `contact_guard` (default `off`; `observe`, `on`), during servo, descent,
+release and climb arm moves each moving arm is watched (`contact_guard.py`): an arm joint
+measured past its target clip (`contact_guard_clip_inset`, 0.1015 rad inside its golem_safety
+profile limit: the e-stop 1 deg inside it, the arm policy's clip 0.084 rad inside that) for
+`contact_guard_proximity_sec` (0.05 s), deeper than `contact_guard_depth` (0 rad), means contact or load is pushing it toward its e-stop:
+`observe` logs it, `on` also stops the move, backs the hand off `contact_guard_backoff_m`
+(0.02 m) along the reverse of the move, orientation kept, and fails the move (the skill's own
+failure handling follows). The arm's elbow and wrist tracking error (`/joint_states` against
+golem_safety's relayed `/lowcmd` targets) over `contact_guard_rad` (0.15) for
+`contact_guard_sec` (0.1 s) is only logged: in the Blocks sim 1 in 18 such moves crossed it far
+from any e-stop.
+With the node's `reach_margin_from_clip` (default false), the reach model measures each grasp
+and place candidate's joint margin from `lmg_deploy`'s installed target clip (its policy's
+`export.yaml` `target_limits`) wherever that is nearer than the joint's limit, so candidates
+rank by how far they keep from where the arm policy stops commanding (a wrist pinned at its clip
+rests up to 0.07 rad past it under the hand's weight, 0.084 rad from its e-stop).
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —

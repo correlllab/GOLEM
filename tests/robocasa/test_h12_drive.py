@@ -86,20 +86,27 @@ class DriveInterfaceTests(unittest.TestCase):
             self.iface.after_step()
 
     def test_command_reaches_the_motors_delay_steps_late(self):
-        """A first command drives the motors only after DELAY_STEPS physics steps."""
+        """Legs/torso act DELAY_STEPS late; arms act ARM_EXTRA_DELAY_STEPS later when GOLEM_H12_ARM_BUS is on."""
         with contextlib.redirect_stdout(io.StringIO()):
             self.deliver(lowcmd(q=0.3, dq=0.0, kp=40.0, kd=2.0, tau=0.0))
+        arm_delay = h12_drive.DELAY_STEPS + h12_drive.ARM_EXTRA_DELAY_STEPS
         ctrl = []
-        for _ in range(h12_drive.DELAY_STEPS + 1):
+        for _ in range(arm_delay + 1):
             self.iface.write_ctrl()
             ctrl.append(self.data.ctrl[self.r.motor_ctrl].copy())
-        others = [s for s in range(N) if s not in h12_drive.DRIVE_SLOTS]
-        for c in ctrl[:-1]:
-            self.assertTrue(np.all(c[others] == 0.0))
-        self.assertTrue(np.all(ctrl[-1][others] != 0.0))
+        arms = set(h12_drive.ARM_SLOTS)
+        legs_rigid = [s for s in range(N) if s not in h12_drive.DRIVE_SLOTS and s not in arms]
+        arm_slots = list(h12_drive.ARM_SLOTS)
+        for c in ctrl[:h12_drive.DELAY_STEPS]:
+            self.assertTrue(np.all(c[legs_rigid] == 0.0))
+        self.assertTrue(np.all(ctrl[h12_drive.DELAY_STEPS][legs_rigid] != 0.0))
+        for c in ctrl[:arm_delay]:
+            self.assertTrue(np.all(c[arm_slots] == 0.0))
+        self.assertTrue(np.all(ctrl[arm_delay][arm_slots] != 0.0))
 
     def test_lowstate_reports_rotors_lagged_dq_and_pd_torque(self):
-        """rt/lowstate carries the hip rolls' rotor angles and PD torque, and LAG_SLOTS' low-passed velocity."""
+        """rt/lowstate carries the hip rolls' rotor angles and PD torque, LAG_SLOTS' low-passed velocity,
+        and fresh unlagged ankle velocities."""
         with contextlib.redirect_stdout(io.StringIO()):
             self.deliver(lowcmd(q=0.3, dq=0.0, kp=40.0, kd=2.0, tau=0.0))
         self.step(60)
@@ -113,10 +120,34 @@ class DriveInterfaceTests(unittest.TestCase):
         link = self.data.qpos[self.r.motor_qpos][slots]
         self.assertTrue(np.all(np.abs(q[slots] - link) > 0.0))   # the rotor is not the link
         lagged = [s for s in h12_drive.LAG_SLOTS if s not in slots]
-        unlagged = [s for s in range(N) if s not in h12_drive.LAG_SLOTS]
+        arms = set(h12_drive.ARM_SLOTS)
+        unlagged_fast = [s for s in range(N) if s not in h12_drive.LAG_SLOTS and s not in arms]
         true = self.data.qvel[self.r.motor_qvel]
-        np.testing.assert_allclose(dq[unlagged], true[unlagged], atol=1e-5)
+        np.testing.assert_allclose(dq[unlagged_fast], true[unlagged_fast], atol=1e-5)
         self.assertGreater(np.max(np.abs(dq[lagged] - true[lagged])), 1e-3)   # still accelerating: lagged
+
+    def test_arm_bus_holds_state_and_disables_with_env_knob(self):
+        """ARM_SLOTS refresh every ARM_HOLD_STEPS steps (~250 Hz); GOLEM_H12_ARM_BUS=0 disables hold & extra delay."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.deliver(lowcmd(q=0.3, dq=0.0, kp=40.0, kd=2.0, tau=0.0))
+        self.step(20)
+        arm_slots = list(h12_drive.ARM_SLOTS)
+        # Step 20 refreshed (0-indexed 0,2,...,20 -> next is 21 which holds step 20? Let's inspect two consecutive)
+        self.step(1)   # _arm_step 20 -> refresh
+        m_refresh = self.iface._low_state_pub.last()
+        q_refresh = np.array([m.q for m in m_refresh.motor_state[:N]])[arm_slots]
+        self.step(1)   # _arm_step 21 -> held
+        m_held = self.iface._low_state_pub.last()
+        q_held = np.array([m.q for m in m_held.motor_state[:N]])[arm_slots]
+        np.testing.assert_allclose(q_held, q_refresh, atol=1e-7)
+        true_q = self.data.qpos[self.r.motor_qpos][arm_slots]
+        self.assertGreater(np.max(np.abs(true_q - q_held)), 1e-6)
+
+        with mock.patch.dict(os.environ, {'GOLEM_H12_ARM_BUS': '0'}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                iface_off = h12_drive.make_interface(self.model, self.data, self.r)
+            self.assertFalse(iface_off.arm_bus)
+            self.assertEqual(iface_off.arm_cmds.maxlen, h12_drive.DELAY_STEPS + 1)
 
     def test_sim_tests_recorder_sees_every_step(self):
         """The drive publishes through SimInterface.after_step, which the sim tests' recorder wraps."""
@@ -133,6 +164,8 @@ class DriveInterfaceTests(unittest.TestCase):
         mujoco.mj_resetData(self.model, self.data)
         self.iface.physics_reset()
         self.assertTrue(all(c is None for c in self.iface.cmds))   # the delay line holds no command
+        self.assertTrue(all(c is None for c in self.iface.arm_cmds))
+        self.assertIsNone(self.iface._arm_held)
         self.iface.write_ctrl()
         np.testing.assert_allclose(self.iface.drive.th, self.data.qpos[self.r.motor_qpos][list(h12_drive.DRIVE_SLOTS)])
 

@@ -136,6 +136,9 @@ services:
       # hip rolls' 20 Hz series elasticity, the command delay, the drivers' velocity
       # low-pass) unless 0, which gives the ideal motors of before.
       - GOLEM_H12_DRIVE_MODEL=${GOLEM_H12_DRIVE_MODEL:-}
+      # H1-2: arm/wrist bus (slots 13-26) 250 Hz sample-and-hold + 4 ms extra lag
+      # (h12_drive.py, measured 2026-12-16) unless 0.
+      - GOLEM_H12_ARM_BUS=${GOLEM_H12_ARM_BUS:-}
       # H1-2: each driven motor's kd is MuJoCo's joint damping, integrated implicitly
       # (unitree_interface.py: stable at any joint inertia) unless 0, which keeps every
       # kd explicit in the motor torque.

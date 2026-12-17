@@ -384,6 +384,18 @@ def test_g1_waist_gains_are_damped_from_the_urdf_inertia(models, name):
     assert np.all(gains['kd'][arms] == 1.5)
 
 
+@pytest.mark.parametrize('name', CONFIGS['h12'])
+def test_h12_wrist_gains_are_damped_from_measured_inertia(name):
+    """H1-2 wrist gains are damped (zeta 0.9 to 2.0) for 2026-12-16 measured wrist inertias."""
+    gains = load('h12', name)['gains']
+    # Measured total reflected inertia (kg*m^2) from 2026-12-16 wrist step SysID:
+    # roll 0.0109, pitch 0.0061, yaw 0.0175 (slots 17-19 left, 24-26 right)
+    measured = {17: 0.0109, 18: 0.0061, 19: 0.0175, 24: 0.0109, 25: 0.0061, 26: 0.0175}
+    for slot, inertia in measured.items():
+        zeta = gains['kd'][slot] / (2.0 * np.sqrt(gains['kp'][slot] * inertia))
+        assert 0.9 <= zeta <= 2.0, (name, slot, zeta)
+
+
 SOURCE_CONFIG = Path(__file__).resolve().parents[1] / 'config'
 
 

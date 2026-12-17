@@ -61,12 +61,37 @@ class RobotProfile:
     graspgen_gripper: Optional[str]
     # the hand the grasp closes, one of hands.HANDS
     hand: str
-    # whether each hand carries a camera (yolo_server's hand-camera bundles),
-    # which goal.visual_servo needs
+    # whether each hand carries a camera, which goal.visual_servo needs
     hand_cameras: bool
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
+    # arm -> its hand camera's RealSense namespace, under which the driver (and
+    # the sim) publish color/image_raw/compressed,
+    # aligned_depth_to_color/image_raw/compressedDepth and color/camera_info;
+    # empty without hand cameras
+    hand_camera_ns: dict = field(default_factory=dict)
+    # arm -> pinch-frame pose (as prep_posture) pointing the hand straight down, whose
+    # orientation place's verification look keeps; its keys are the arms whose hand
+    # camera looks (skills/hand_look.py); empty without hand cameras
+    look_postures: dict = field(default_factory=dict)
+    # the aimed look's rungs, tried in order (look_aim.aimed_poses): (pitch deg below
+    # horizontal, yaw deg toward the midline, depth m from the camera to the point)
+    look_aim_ladder: tuple = ()
+    # the sweep's designs (look_aim.sweep_design): (support z m pelvis frame, aim xs m,
+    # aim y m out to the arm's side, pitch deg, yaw deg toward the midline, depth m)
+    look_sweep_designs: tuple = ()
+    # the sweep's steps at the table's near edge, before the design's
+    # (look_aim.sweep_targets): (aim x m, aim y m out to the arm's side, negative
+    # across the midline, pitch deg, inward yaw deg, depth m, roll deg of the left arm)
+    look_near_steps: tuple = ()
+    # m, pelvis frame: the support heights the sweep tries in turn when no memory
+    # entry and no scene tells the support's height
+    look_support_z: tuple = ()
+    # (m back, m out to the reaching arm's side, deg turned toward that side): how far the
+    # standing pelvis moves when one arm reaches out over a table, which the grasp's reach
+    # check allows for (skills/grasp.py, leaned); () for none
+    reach_lean: tuple = ()
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -78,6 +103,39 @@ H12_PREP = {
     'left': (0.2498, 0.2810, 0.1802, 0.1638, 0.0037, -0.0282, 0.9861),
     'right': (0.2498, -0.2810, 0.1802, -0.1638, 0.0037, 0.0282, 0.9861),
 }
+
+# The H1-2's hand-camera looks (look_aim.py), designed offline on golem_upper_ik's IK
+# model from 'prep' (reach_model.ReachModel) and the RoboCasa hand camera's model
+# (the 5 cm Blocks cubes in two rows 0.10 m apart, columns at 0 and +/-0.20 m, the
+# robot 0.17-0.27 m from a 0.75 m table's edge and 0.28-0.40 m from a 0.85 m one's,
+# up to 0.06 m sideways and 10 deg of yaw off). Unmeasured on the real H1-2.
+# Aimed: every block at every one of those stances (702) is framed whole by a rung
+# whose pose the IK reaches from 'prep' with the arm's joints 0.05 rad or more inside
+# their limits; the rungs go by how many they serve at 0.85 m. The last, turned 60 deg,
+# reaches across the body: the free hand's view of the near row's far column while the
+# other hand holds.
+H12_LOOK_AIM_LADDER = ((45, 45, 0.32), (30, 30, 0.36), (75, 20, 0.26), (60, 45, 0.26),
+                       (60, 45, 0.32), (45, 20, 0.26), (30, 60, 0.40))
+# Sweep: three steps, both hands at once, pitched and turned toward the midline to see
+# both rows past the fingers; at 0.85 m (support 0.13 m below the pelvis) it frames
+# 373 of the 378 block-stances above whole (look_aim.cube_box), at 0.75 m (0.23 m
+# below) 319 of 324, the misses at the band's edges; every pose reached from 'prep'
+# 0.10 rad or more inside the joint limits.
+# Near steps, before the sweep's design: the hand pitched 30 deg below horizontal from
+# 0.34 m behind the aim point, so the table's near edge falls in the image half the
+# fingers leave. Designed offline as the sweep (0.85 m table, the pelvis 0.21-0.28 m
+# from the edge, yaw +/-8 deg, 0.04 m sideways): the first two frame every near-row
+# block whole with both hands looking from 'prep'; with the third and fourth (across
+# the midline, one hand only) the free hand frames every near-row block while the
+# other holds (from its staging pose): the fourth, turned 60 deg, the far column.
+# Every pose at least 0.05 rad inside the joint limits, no joint moving more than
+# 1.5 rad. Unmeasured on the real H1-2.
+H12_LOOK_NEAR_STEPS = ((0.34, 0.10, 30.0, 30.0, 0.34, 0.0),
+                       (0.34, 0.20, 30.0, 0.0, 0.34, 0.0),
+                       (0.34, -0.10, 30.0, 45.0, 0.34, 0.0),
+                       (0.32, -0.15, 30.0, 60.0, 0.40, 0.0))
+H12_LOOK_SWEEP = ((-0.232, (0.26, 0.38, 0.50), 0.15, 45.0, 30.0, 0.48),
+                  (-0.132, (0.38, 0.50, 0.62), 0.20, 35.0, 30.0, 0.48))
 
 H12 = RobotProfile(
     name='h12',
@@ -98,6 +156,23 @@ H12 = RobotProfile(
     graspgen_gripper='magpie',
     hand='magpie',
     hand_cameras=True,
+    hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},
+    # The hand straight down, 0.22 m ahead of the pelvis and 0.10 m above it, over its
+    # own column: the orientation place's verification look keeps (place.verify_pose);
+    # its keys are the arms that look. Reached in the RoboCasa Blocks sim.
+    look_postures={
+        'left': (0.2200, 0.2000, 0.1000, -0.0020, 0.7072, -0.0030, 0.7070),
+        'right': (0.2200, -0.2000, 0.1000, 0.0020, 0.7072, 0.0030, 0.7070)},
+    look_aim_ladder=H12_LOOK_AIM_LADDER,
+    look_sweep_designs=H12_LOOK_SWEEP,
+    look_near_steps=H12_LOOK_NEAR_STEPS,
+    # the Blocks tables' tops, 0.85 m and 0.75 m, under the standing pelvis (0.98 m)
+    look_support_z=(-0.132, -0.232),
+    # Measured in the RoboCasa Blocks sim with ALMI standing (ground truth, from the
+    # staging posture to the contact): the right arm reaching the far middle block moved
+    # the pelvis 3.6 cm back, 6.2 cm to the right and turned it 7.6 deg clockwise; the
+    # near middle 4.7 / 6.5 cm and 5.6 deg. Unmeasured on the real H1-2.
+    reach_lean=(0.04, 0.065, 6.5),
 )
 
 # m from a grasp frame's origin to its finger contact point along its +Z: the
@@ -159,83 +234,10 @@ def robot_profile(name):
     return ROBOTS[key]
 
 
-# The arm controllers that serve /grasp_frame_target, and the one the node assumes unless its
-# `arm_controller` parameter names another.
-ARM_CONTROLLERS = ('golem_upper_ik', 'lmg_deploy')
-DEFAULT_ARM_CONTROLLER = 'golem_upper_ik'
-
-
-# FAST-LIO's odometry origin (camera_init -> body -> pelvis): the anchor under
-# golem_upper_ik, which cancels the pelvis's drift over the floor. 'map'
+# FAST-LIO's odometry origin (camera_init -> body -> pelvis): the skills'
+# anchor frame, which cancels the pelvis's drift over the floor. 'map'
 # (slam_toolbox) would be globally consistent but jumps on loop closure.
 SLAM_FRAME = 'camera_init'
-# lmg_deploy's stance frame, which it broadcasts on TF as a child of the
-# pelvis: the pelvis at its standing height over the ground, upright on its
-# heading, where the policy keeps every arm goal. A pelvis-frame target sent
-# while the legs have lowered the pelvis lands that much lower over the ground,
-# and a posture sent again in the pelvis frame holds the pelvis down; anchored
-# here, targets keep their height and 'prep' brings the pelvis back up.
-STANCE_FRAME = 'stance'
-
-
-@dataclass(frozen=True)
-class Postures:
-    """Name the postures the grasp and pick_place skills move the arms to, on one controller."""
-
-    # arm -> pinch-frame pose (as RobotProfile.prep_posture)
-    prep: dict
-    # arm a staged synthesis method grasps with -> its posture (as
-    # RobotProfile.staging_postures)
-    staging: dict
-    # m, rad: a posture move the controller ends short of its own tolerance
-    # still counts as reached within these (goto_posture)
-    lin_tol: float
-    ang_tol: float
-    # TF frame the postures' poses are given in: 'pelvis', or STANCE_FRAME
-    frame: str
-    # TF frame the skills anchor a detected target in and re-resolve it from
-    # before each arm move (SLAM_FRAME or STANCE_FRAME)
-    world_frame: str
-
-
-# H1-2 'prep' under lmg_deploy's MARL arm policy, which cannot reach the
-# profile's 'prep' or staging postures: no goal of its training pool lies
-# within 50 mm of 'prep', nor within 0.95 rad of the staging postures' steep
-# wrists. This pose, in STANCE_FRAME, lies inside the pool, the pinch frames
-# 3 cm below the standing pelvis and 0.27 m out to each side, below the head
-# camera's view of a counter in front. In the RoboCasa sim the policy reached it
-# from its rest pose 3 of 3 times, the worse arm within 13-15 mm; unmeasured on
-# the real H1-2.
-H12_LMG_PREP = {
-    'left': (0.4000, 0.2700, -0.0300, -0.1359, 0.2319, -0.0340, 0.9626),
-    'right': (0.4000, -0.2700, -0.0300, 0.1359, 0.2319, 0.0340, 0.9626),
-}
-
-
-def postures(profile, arm_controller):
-    """
-    Return the Postures the skills use on `profile` under `arm_controller`.
-
-    golem_upper_ik reaches each profile's own postures, the staging ones with
-    the wrist yaw pinned at its limit 1-3 mm short (so 10 mm, 0.05 rad).
-    lmg_deploy runs only the H1-2: its 'prep' is H12_LMG_PREP, a staged
-    method starts from it too, and a move within 30 mm, 0.15 rad counts, since
-    'prep' only has to clear the head camera's view; the postures are in
-    STANCE_FRAME, which is the skills' anchor frame there too (SLAM_FRAME
-    under golem_upper_ik). ValueError for an unknown
-    controller or a robot lmg_deploy does not run.
-    """
-    key = str(arm_controller).strip().lower()
-    if key == 'golem_upper_ik':
-        return Postures(profile.prep_posture, profile.staging_postures, 0.01, 0.05,
-                        'pelvis', SLAM_FRAME)
-    if key == 'lmg_deploy' and profile.name == 'h12':
-        return Postures(H12_LMG_PREP, {arm: H12_LMG_PREP for arm in ARMS}, 0.03, 0.15,
-                        STANCE_FRAME, STANCE_FRAME)
-    if key == 'lmg_deploy':
-        raise ValueError(f'lmg_deploy runs no policy on the {profile.name}')
-    raise ValueError(f'unknown arm controller {arm_controller!r}; golem_skills knows '
-                     f'{list(ARM_CONTROLLERS)}')
 
 
 def arm_of(profile, frame):

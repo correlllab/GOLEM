@@ -44,6 +44,10 @@ class GraspMethod:
     # True: the executor runs its reach check (skills/grasp_reach.py) on each
     # candidate before moving the arm, and skips the ones that fail it
     reach_check: bool = False
+    # True: before the arm moves, the executor checks the candidates in their order on
+    # the reach model, the 10 cm lift included, keeps those that pass and ranks them
+    # by their arms' joint-limit margin (skills/grasp.py, GraspSkill._rank_by_margin)
+    rank_by_margin: bool = False
     # True: the method plans with the graspgen service, so it runs only on a
     # robot whose gripper GraspGenX has a model of (RobotProfile.graspgen_gripper)
     graspgen: bool = False
@@ -51,7 +55,7 @@ class GraspMethod:
 
 METHODS = {m.name: m for m in (
     GraspMethod('heuristic', heuristic.synthesize),
-    GraspMethod('top_down', top_down.synthesize, staged=True),
+    GraspMethod('top_down', top_down.synthesize, staged=True, rank_by_margin=True),
     GraspMethod('centroid', centroid.synthesize),
     GraspMethod('antipodal', antipodal.synthesize),
     GraspMethod('graspgenx', graspgenx.synthesize_raw, reach_check=True,

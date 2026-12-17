@@ -4,22 +4,28 @@ Align the gripper on /skill/grasp's target with the hand camera (goal.visual_ser
 GraspServo is a mixin of GraspSkill. At the pre-grasp, servo() drives the
 gripper in pure translation until the target sits at a setpoint in the hand
 camera's optical frame, then the caller closes there. Each measurement is a
-Gemini box on the hand-camera frame, segmented by SAM and lifted with that
-frame's aligned depth; yolo_server's hand-camera bundle supplies the frame,
-its depth and intrinsics, so yolo_server must run for the servo.
+box of the target on a hand-camera frame from the node's box source
+(box_sources.py: Gemini by default, or any detector's boxes), segmented by SAM
+and lifted with that frame's aligned depth (or, with `servo_box_only`, the
+box's central quarter lifted alone). The frame, its depth and intrinsics come
+straight from the hand camera's own topics (SkillsBase.hand_frame), paired by
+stamp.
 """
+
+import math
 
 import cv2
 import numpy as np
 
 from builtin_interfaces.msg import Time
-from geometry_msgs.msg import Pose, Vector3Stamped
+from geometry_msgs.msg import Pose, Quaternion, Vector3Stamped
 from rclpy.duration import Duration as RclpyDuration
 from sensor_msgs.msg import Image
 
 from ..base import DEPTH_MAX_M, ARM_MOVE_STABLE_STOP_MSGS
-from ..perception_utils import deproject_mask, gemini_boxes
-from .grasp_detection import box_detection
+from ..box_sources import SERVO_GEMINI_TIMEOUT_SEC
+from ..hand_camera import box_point, mask_array, mask_point, stamp_tuple
+from ..perception_utils import deproject_mask
 from .grasp_markers import approach_target_tf
 
 
@@ -70,6 +76,10 @@ PAD_OPEN_Y_M = 0.054
 # m: how far above the surface the part stands on the pads' far edges stop
 # once closed on the part
 VISUAL_SERVO_SURFACE_CLEARANCE_M = 0.005
+# m: the box-only measurement's floor without a surface reading
+# (box_floor): the deepest close of the pads ends this clearance short of the
+# part's measured face, so it never reaches past the part to the surface under it
+BOX_ONLY_FLOOR_M = max(r for _, r in FINGERTIP_REACH_M) + VISUAL_SERVO_SURFACE_CLEARANCE_M
 # m: the support surface is read in a band this wide beyond the part's edge
 # along the jaw span, where the pads end their close, and this far beyond
 # the pads' X span: the deepest the fingertips reach in a close
@@ -91,10 +101,8 @@ BLOCKED_STRIKES = 2
 BLOCKED_BACKOFF_M = 0.005
 # s of robot time for the whole loop; the goal's own timeout still wins
 VISUAL_SERVO_TIMEOUT_SEC = 90.0
-# s per hand-camera Gemini query. A query takes seconds to minutes, far longer
-# than an arm move, so the servo is slow but works on any object
-# Gemini can name; sight counts as lost after 1.5 queries without a usable box.
-SERVO_GEMINI_TIMEOUT_SEC = 60.0
+# s: sight counts as lost after 1.5 hand-camera Gemini queries
+# (box_sources.SERVO_GEMINI_TIMEOUT_SEC) without a usable box
 VISUAL_SERVO_DETECT_WAIT_SEC = 1.5 * SERVO_GEMINI_TIMEOUT_SEC
 # m: lost sight is usually geometry (out of frame, occluded by the fingers,
 # inside the hand camera's minimum range), so the hand backs straight up
@@ -133,20 +141,21 @@ VISUAL_SERVO_POST_MOVE_SLEEP_SEC = 0.25
 # `servo_depth`. Fixed values, not derived from TF (the hand-camera mount
 # transform is not trusted for this): correct a camera-to-finger offset by
 # measuring the mount, not with a trim here. Positive X puts the object further
-# right in the image, i.e. the hand further back along pelvis +X.
+# right in the image, i.e. the hand further back along the approach's horizontal
+# heading (pelvis +X at a top_down yaw of 0).
 VISUAL_SERVO_TARGET_XY_M = (0.012, 0.0)
+# rad: with the node's visual_servoing, the jaws' yaw about the pelvis vertical must be
+# within this of squaring the target's footprint for the servo to converge, and one
+# iteration turns them at most VISUAL_SERVO_MAX_YAW_STEP_RAD (gain VISUAL_SERVO_GAIN)
+VISUAL_SERVO_YAW_TOL_RAD = 0.10
+VISUAL_SERVO_MAX_YAW_STEP_RAD = 0.26
+# m below the mask's highest point (pelvis z) that count as the target's top face
+FOOTPRINT_TOP_BAND_M = 0.01
+# fewest top-face points for a footprint yaw
+FOOTPRINT_MIN_POINTS = 20
 # m, depth floor of the servo's back-projection: base.DEPTH_MIN_M (0.1) is
 # above the target depth and would reject the measurements the servo needs
 VISUAL_SERVO_MIN_DEPTH_M = 0.04
-
-# The hand-camera box. The servo only translates (it keeps the planned grasp's
-# orientation), so no grasp axis is asked for.
-GEMINI_SERVO_PROMPT = (
-    'A robot gripper is about to pick up the {obj} in this hand-camera image. '
-    'Return ONE JSON object and no prose: {{"box_2d": [y1, x1, y2, x2]}} where '
-    'box_2d FULLY ENCOMPASSES the {obj}. Coordinates are integers normalized to '
-    '0-1000 with y first. If the {obj} is not visible, return {{}}.'
-)
 
 
 class GraspServo:
@@ -168,6 +177,13 @@ class GraspServo:
         steps the gripper by GAIN x error, rotated into the pelvis frame and
         capped at MAX_STEP.
 
+        With the node's visual_servoing, each measurement also reads the jaw yaw
+        error (_servo_yaw: the target's top-face footprint against the closing
+        axis, both about the pelvis vertical), and each iteration turns the
+        orientation by GAIN x that error (capped at VISUAL_SERVO_MAX_YAW_STEP_RAD);
+        converged then also needs it within VISUAL_SERVO_YAW_TOL_RAD (an
+        unmeasured yaw does not hold it back).
+
         Lost sight and too-close are recoverable: back straight up (pelvis +Z)
         by VISUAL_SERVO_LOST_RETRACT_M and carry on, at most
         VISUAL_SERVO_MAX_RETRACTS times.
@@ -177,6 +193,7 @@ class GraspServo:
         """
         frame = self.robot.grasp_frames[arm]
         planned_q = targets.grasps_p[idx].orientation
+        use_yaw = self.visual_servoing_on()
         servo_depth = float(self.get_parameter('servo_depth').value)
         target = np.array([VISUAL_SERVO_TARGET_XY_M[0],
                            VISUAL_SERVO_TARGET_XY_M[1], servo_depth])
@@ -194,7 +211,8 @@ class GraspServo:
         last_z = pred_z = None
         # only frames captured after now count, so the first measurement
         # describes the arm where it is
-        after = _stamp_tuple(self.get_clock().now().to_msg())
+        after = stamp_tuple(self.get_clock().now().to_msg())
+        self.servo_box_source.reset(arm)
         self.get_logger().info(
             f'grasp: visual servo for {obj!r} on the {arm} hand camera — setpoint '
             f'({target[0] * 1000:+.0f}, {target[1] * 1000:+.0f}, '
@@ -212,7 +230,7 @@ class GraspServo:
                     f'{VISUAL_SERVO_TIMEOUT_SEC:.0f}s ({it} iteration(s), tol '
                     f'{VISUAL_SERVO_X_TOL_M * 1000:.2f}/'
                     f'{VISUAL_SERVO_Y_TOL_M * 1000:.0f}mm X/Y)')
-            p_cam, cam_frame, stamp, bundle, floor = self._servo_measure(
+            p_cam, cam_frame, stamp, hframe, floor = self._servo_measure(
                 arm, obj, after, gh)
             # A depth outside the band around the last and the predicted depth
             # is not this object (finger, shadow, background): drop the frame.
@@ -272,7 +290,7 @@ class GraspServo:
                 # The hand is somewhere new: `after` becomes a clock instant
                 # (frames from before the move show the old vantage point) and
                 # the lost-sight wait, stall counters and depth prediction reset.
-                after = _stamp_tuple(self.get_clock().now().to_msg())
+                after = stamp_tuple(self.get_clock().now().to_msg())
                 last_seen = self.robot_now()
                 best_err, stalled = None, 0
                 last_z = pred_z = None
@@ -332,15 +350,22 @@ class GraspServo:
                     f'grasp: visual servo step capped at '
                     f'{VISUAL_SERVO_MAX_STEP_M * 100:.0f}cm (wanted {norm * 100:.1f}cm)')
             self._publish_servo_error(stamp, cam_frame, err)
-            self._publish_servo_image(bundle, p_cam, target, step)
+            self._publish_servo_image(hframe, p_cam, target, step)
             self.get_logger().info(
                 f'grasp: visual servo iter {it}: object at ({p_cam[0] * 1000:+.0f}, '
                 f'{p_cam[1] * 1000:+.0f}, {p_cam[2] * 1000:.0f})mm in {cam_frame} — '
                 f'err X {err[0] * 1000:+.1f}mm (tol {VISUAL_SERVO_X_TOL_M * 1000:.2f}) '
                 f'Y {err[1] * 1000:+.1f}mm (tol {VISUAL_SERVO_Y_TOL_M * 1000:.0f}) '
                 f'range {err[2] * 1000:+.1f}mm (tol {VISUAL_SERVO_RANGE_TOL_M * 1000:.0f})')
+            yaw_err = getattr(self, '_servo_yaw_err', None) if use_yaw else None
+            if yaw_err is not None:
+                self.get_logger().info(
+                    f'grasp: visual servo iter {it}: jaw yaw error '
+                    f'{math.degrees(yaw_err):+.1f} deg '
+                    f'(tol {math.degrees(VISUAL_SERVO_YAW_TOL_RAD):.1f})')
             if (ex <= VISUAL_SERVO_X_TOL_M and ey <= VISUAL_SERVO_Y_TOL_M
-                    and rng <= VISUAL_SERVO_RANGE_TOL_M):
+                    and rng <= VISUAL_SERVO_RANGE_TOL_M
+                    and (yaw_err is None or abs(yaw_err) <= VISUAL_SERVO_YAW_TOL_RAD)):
                 pose = self._frame_pose_in_pelvis(frame)
                 if pose is None:
                     return None, (f'visual servo converged but TF {frame!r} -> pelvis '
@@ -367,6 +392,14 @@ class GraspServo:
                         f'visual servo stalled on {obj!r}: no improvement over '
                         f'{stalled} iterations, still out of tolerance on {out} — '
                         'the arm does not reach the setpoint, or the setpoint is off')
+            if yaw_err is not None and abs(yaw_err) > VISUAL_SERVO_YAW_TOL_RAD:
+                turn = float(np.clip(VISUAL_SERVO_GAIN * yaw_err, -VISUAL_SERVO_MAX_YAW_STEP_RAD,
+                                     VISUAL_SERVO_MAX_YAW_STEP_RAD))
+                planned_q = turned_about_z(planned_q, turn)
+                self.get_logger().info(
+                    f'grasp: visual servo iter {it}: turning the jaws '
+                    f'{math.degrees(turn):+.1f} deg '
+                    'about the pelvis vertical')
             delta = self._rotate_into_pelvis(step, cam_frame)
             cur = self._frame_pose_in_pelvis(frame)
             if delta is None or cur is None:
@@ -396,84 +429,117 @@ class GraspServo:
 
     def _servo_measure(self, arm, obj, after, gh):
         """
-        Measure `obj` in `arm`'s hand camera: (optical point, frame_id, stamp, bundle, floor).
+        Measure `obj` in `arm`'s hand camera: (optical point, frame_id, stamp, HandFrame, floor).
 
-        Gemini boxes the latest bundle's rgb frame, SAM segments the box and
-        bundle_mask_point lifts the mask to an on-object point with the
-        bundle's aligned depth; when SAM gives no point, the box's central
-        quarter is used (bundle_detection_point). `floor` is _servo_floor's
-        reading of the SAM mask, None without one. A tuple of Nones when
-        nothing is usable. Only a bundle stamped strictly after `after` counts:
-        `after` is the stamp of the frame last USED, so a frame's correction
-        is never applied twice.
+        The box source (self.servo_box_source) boxes `obj` on the newest
+        hand-camera frame, or names another frame of the camera by stamp,
+        which is then taken from the camera's recent frames. By default SAM
+        segments the box and mask_point lifts the mask to an on-object point
+        with the frame's aligned depth; when SAM gives no point, the box's
+        central quarter is used (box_point). `floor` is _servo_floor's reading
+        of the SAM mask, None without one.
+
+        With `servo_box_only`, SAM is not called: the point is box_point's
+        median of the box's central quarter, and the floor box_floor's.
+        That loses what the mask gives: the part's own width across the jaws
+        (part_width), so the floor assumes the narrowest part, whose close
+        reaches deepest; and the part's edge, so the surface band starts at
+        the box's edge. Without a surface reading the floor keeps the closing
+        pads short of the part's measured face (BOX_ONLY_FLOOR_M), so the
+        fingertips cannot reach the support surface, and the grasp may close
+        above a short part instead.
+
+        A tuple of Nones when nothing is usable. Only a frame stamped strictly
+        after `after` counts: `after` is the stamp of the frame last USED, so
+        a frame's correction is never applied twice.
         """
-        bundle = self.latest_arm_detections(arm)
-        if bundle is None or not bundle.rgb_image.data:
-            return None, None, None, None, None
-        stamp = _stamp_tuple(bundle.rgb_image.header.stamp)
-        if stamp <= after:
-            return None, None, None, None, None
-        box = self._gemini_box_on_image(obj, bundle.rgb_image, bundle.camera_info, gh)
-        if box is None:
-            return None, None, None, None, None
-        mask = self.segment(text=obj, positive_boxes=box,
-                            image=bundle.rgb_image, outer_gh=gh)
-        p = self.bundle_mask_point(bundle, mask, min_depth=VISUAL_SERVO_MIN_DEPTH_M)
-        floor = None if p is None else self._servo_floor(bundle, mask, p)
+        nothing = None, None, None, None, None
+        self._servo_yaw_err = None
+        frame = self.hand_frame(arm, after=after)
+        if frame is None:
+            return nothing
+        reading = self.servo_box_source.box(arm, obj, frame.color, frame.info, after, gh)
+        if reading is None:
+            return nothing
+        if reading.stamp != frame.stamp:
+            frame = self.hand_frame(arm, stamp=reading.stamp)
+            if frame is None:
+                return nothing
+        box = reading.box
+        if bool(self.get_parameter('servo_box_only').value):
+            p = box_point(frame, box, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
+            if p is None:
+                return nothing
+            return p, frame.frame_id, frame.stamp, frame, box_floor(frame, box, p)
+        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
+        p = mask_point(frame, mask, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
+        floor = None if p is None else self._servo_floor(frame, mask, p)
+        if p is not None and self.visual_servoing_on():
+            self._servo_yaw_err = self._servo_yaw(frame, mask)
         if p is None:
             self.get_logger().warn(
                 f'grasp: visual servo SAM mask for {obj!r} gave no point; '
                 'using the box centre')
-            p = self.bundle_detection_point(bundle, box_detection(obj, box),
-                                            min_depth=VISUAL_SERVO_MIN_DEPTH_M)
+            p = box_point(frame, box, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         if p is None:
-            return None, None, None, None, None
-        return p, self.bundle_camera_frame(bundle), stamp, bundle, floor
+            return nothing
+        return p, frame.frame_id, frame.stamp, frame, floor
 
-    def _servo_floor(self, bundle, mask_msg, p_obj):
+    def _servo_yaw(self, frame, mask_msg):
         """
-        Read the depth floor from one hand-camera frame: (floor, height, width) [m], or None.
+        Return the turn (rad, about the pelvis vertical) squaring the jaws on the target, or None.
+
+        The mask's points, lifted with the frame's depth and put in the pelvis frame;
+        those within FOOTPRINT_TOP_BAND_M of the highest are the top face, whose
+        footprint_yaw_error against the closing axis (the optical Y) is returned.
+        None when the mask is off the depth grid, the top face has too few points or
+        a TF lookup fails.
+        """
+        mask = mask_array(mask_msg)
+        if mask.shape != frame.depth.shape:
+            return None
+        k = frame.info.k
+        pts = deproject_mask(mask, frame.depth, k[0], k[4], k[2], k[5],
+                             VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
+        if len(pts) < FOOTPRINT_MIN_POINTS:
+            return None
+        axes = [self._rotate_into_pelvis(v, frame.frame_id)
+                for v in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))]
+        if any(a is None for a in axes):
+            return None
+        pts_p = np.asarray(pts, dtype=float) @ np.column_stack(axes).T
+        top = pts_p[pts_p[:, 2] >= pts_p[:, 2].max() - FOOTPRINT_TOP_BAND_M]
+        if len(top) < FOOTPRINT_MIN_POINTS:
+            return None
+        return footprint_yaw_error(top[:, :2], math.atan2(axes[1][1], axes[1][0]))
+
+    def _servo_floor(self, frame, mask_msg, p_obj):
+        """
+        Read the depth floor from one HandFrame: (floor, height, width) [m], or None.
 
         The part's width across the jaws comes from the SAM mask's points,
         its height above the surface from the frame's other pixels
         (surface_height), and the floor from both (servo_depth_floor). None
-        when the frame has no depth or the surface band has too few pixels.
+        when the mask is off the depth grid or the surface band has too few
+        pixels.
         """
-        depth, info = self._bundle_depth(bundle, 'visual servo floor')
-        if depth is None:
+        mask = mask_array(mask_msg)
+        if mask.shape != frame.depth.shape:
             return None
-        mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
-                .reshape(mask_msg.height, mask_msg.width) > 127)
-        if mask.shape != depth.shape:
-            return None
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        obj_pts = deproject_mask(mask, depth, fx, fy, cx, cy,
+        k = frame.info.k
+        fx, fy, cx, cy = k[0], k[4], k[2], k[5]
+        obj_pts = deproject_mask(mask, frame.depth, fx, fy, cx, cy,
                                  VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         if len(obj_pts) == 0:
             return None
         width = part_width(obj_pts)
         height = surface_height(
-            deproject_mask(~mask, depth, fx, fy, cx, cy,
+            deproject_mask(~mask, frame.depth, fx, fy, cx, cy,
                            VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M),
             p_obj, width, VISUAL_SERVO_TARGET_XY_M)
         if height is None:
             return None
         return servo_depth_floor(height, width), height, width
-
-    def _gemini_box_on_image(self, obj, image, info, gh):
-        """
-        Return Gemini's box (pixel xyxy) of `obj` in the CompressedImage `image`, or None.
-
-        Scaled by `info`'s width and height: the hand-camera counterpart of
-        base._gemini_box, which reads the head caches. A cancel of `gh` ends
-        the call.
-        """
-        if info is None or not info.width or not info.height:
-            return None
-        txt = self.query_gemini(GEMINI_SERVO_PROMPT.format(obj=obj), image=image,
-                                timeout_sec=SERVO_GEMINI_TIMEOUT_SEC, outer_gh=gh)
-        boxes = gemini_boxes(txt, info.width, info.height)
-        return boxes[0] if boxes else None
 
     def _publish_servo_error(self, stamp, cam_frame, err):
         """Publish the servo residual stamped with its frame's capture time, to align plots."""
@@ -505,7 +571,7 @@ class GraspServo:
         self.servo_move_pub.publish(_vec3_stamped(now, 'pelvis', executed))
         self.servo_move_residual_pub.publish(_vec3_stamped(now, 'pelvis', residual))
 
-    def _publish_servo_image(self, bundle, p_cam, target, step=None):
+    def _publish_servo_image(self, frame, p_cam, target, step=None):
         """
         Publish one annotated visual-servo frame on /skill/grasp/servo_image.
 
@@ -516,11 +582,11 @@ class GraspServo:
         never breaks a grasp.
         """
         try:
-            info = bundle.camera_info
-            if not bundle.rgb_image.data or not info.width:
+            info = frame.info
+            if not frame.color.data or not info.width:
                 return
             img = cv2.imdecode(
-                np.frombuffer(bytes(bundle.rgb_image.data), dtype=np.uint8),
+                np.frombuffer(bytes(frame.color.data), dtype=np.uint8),
                 cv2.IMREAD_COLOR)
             if img is None:
                 return
@@ -579,7 +645,7 @@ class GraspServo:
 
             img = np.ascontiguousarray(img)
             msg = Image()
-            msg.header = bundle.rgb_image.header
+            msg.header = frame.color.header
             msg.height, msg.width = int(img.shape[0]), int(img.shape[1])
             msg.encoding = 'bgr8'
             msg.is_bigendian = 0
@@ -589,6 +655,33 @@ class GraspServo:
         except Exception as e:                       # noqa: BLE001 - viz only
             self.get_logger().warn(f'servo image publish failed: {e}',
                                    throttle_duration_sec=5.0)
+
+
+def footprint_yaw_error(points_xy, jaw_yaw):
+    """
+    Return the turn (rad) that squares the closing axis `jaw_yaw` with a box footprint, or None.
+
+    `points_xy`: the top face's points (m) in a horizontal frame; `jaw_yaw` (rad) the
+    closing axis's direction in it. The footprint's sides are its minimum-area
+    rectangle's; a square's four sides are alike, so the turn is the nearest,
+    in [-pi/4, pi/4). None for fewer than FOOTPRINT_MIN_POINTS points or a
+    degenerate rectangle.
+    """
+    pts = np.asarray(points_xy, dtype=np.float32)
+    if len(pts) < FOOTPRINT_MIN_POINTS:
+        return None
+    _, (w, h), angle = cv2.minAreaRect(pts)
+    if min(w, h) <= 1e-4:
+        return None
+    err = math.radians(angle) - jaw_yaw
+    return (err + math.pi / 4.0) % (math.pi / 2.0) - math.pi / 4.0
+
+
+def turned_about_z(q, angle):
+    """Return orientation `q` (a Quaternion) turned by `angle` rad about its frame's z."""
+    s, c = math.sin(angle / 2.0), math.cos(angle / 2.0)
+    return Quaternion(x=c * q.x - s * q.y, y=c * q.y + s * q.x,
+                      z=c * q.z + s * q.w, w=c * q.w - s * q.z)
 
 
 def close_reach(width_m):
@@ -651,15 +744,39 @@ def servo_depth_floor(height_m, width_m):
     return close_reach(width_m) + VISUAL_SERVO_SURFACE_CLEARANCE_M - height_m
 
 
+def box_floor(frame, box, p_obj):
+    """
+    Return the box-only depth floor (floor, height, width) [m] for a part boxed on a HandFrame.
+
+    The surface is read (surface_height) from the frame's pixels outside the
+    pixel box [x1, y1, x2, y2], in a band starting at the box's edge: the
+    box's extent along the jaws (optical Y, image rows) at the part's depth
+    `p_obj[2]` is the width the band leaves out. The floor assumes a part of
+    zero width (the deepest close, close_reach(0)), and without a surface
+    reading it is BOX_ONLY_FLOOR_M, where the closing pads stop short of the
+    part's measured face; height and width are then reported as 0.
+    """
+    h, w = frame.depth.shape
+    u0, u1 = max(0, int(round(min(box[0], box[2])))), min(w, int(round(max(box[0], box[2]))))
+    v0, v1 = max(0, int(round(min(box[1], box[3])))), min(h, int(round(max(box[1], box[3]))))
+    inside = np.zeros((h, w), dtype=bool)
+    inside[v0:v1, u0:u1] = True
+    k = frame.info.k
+    fx, fy, cx, cy = k[0], k[4], k[2], k[5]
+    band_width = (v1 - v0) * float(p_obj[2]) / fy
+    height = surface_height(
+        deproject_mask(~inside, frame.depth, fx, fy, cx, cy,
+                       VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M),
+        p_obj, band_width, VISUAL_SERVO_TARGET_XY_M)
+    if height is None:
+        return BOX_ONLY_FLOOR_M, 0.0, 0.0
+    return servo_depth_floor(height, 0.0), height, band_width
+
+
 def approach_blocked(commanded_m, covered_m):
     """Return whether an inward range step `commanded_m` covering `covered_m` [m] hit something."""
     return (commanded_m >= BLOCKED_MIN_STEP_M
             and covered_m < BLOCKED_FRACTION * commanded_m)
-
-
-def _stamp_tuple(stamp):
-    """Return (sec, nanosec) of a builtin_interfaces/Time, for ordering stamps."""
-    return (stamp.sec, stamp.nanosec)
 
 
 def _step_color(dz):

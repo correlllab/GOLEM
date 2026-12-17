@@ -6,7 +6,8 @@ kinematics allow (golem_upper_ik's IK passes poses the policy stops short of). T
 shipped beside the policy (lmg_deploy's policies/<robot>/arm_goal_pool.npz, its README),
 holds those goals: per arm, wrist poses in the stance frame, each with the pelvis drops it
 was reached at. GoalPool restates them for the skills' pinch frames and answers which
-orientations the policy trained on at a point.
+orientations the policy trained on at a point, and how far a pose is from the
+nearest goal (place's re-oriented releases rank by it).
 
 This module imports no ROS package.
 """
@@ -18,6 +19,10 @@ from scipy.spatial.transform import Rotation
 import yaml
 
 from .robots import ARMS
+
+# m per rad: a goal's turn counts this much against its distance (lmg_deploy's arm_ik
+# solve rot_weight, the weight its nearest-row draw uses)
+POOL_ROT_WEIGHT = 0.5
 
 
 def _load_yaml(path):
@@ -46,6 +51,17 @@ def load_pool_files(share_dir, robot):
     standing = {arm: (np.asarray(data[f'masks_{i}']).astype(np.int64) & 1) > 0
                 for i, arm in enumerate(ARMS)}
     return dict(zip(ARMS, frames)), poses, standing
+
+
+def load_target_limits(share_dir, robot):
+    """
+    Return lmg_deploy's installed {joint name: (lower, upper)} target clip for `robot` [rad].
+
+    From its policy's export.yaml target_limits. Raises OSError or KeyError when the
+    policy folder lacks the file or the key.
+    """
+    export = _load_yaml(os.path.join(share_dir, 'policies', robot, 'export.yaml'))
+    return {name: (float(lo), float(hi)) for name, (lo, hi) in export['target_limits'].items()}
 
 
 class GoalPool:
@@ -85,3 +101,18 @@ class GoalPool:
         turned = (Rotation.from_quat(np.asarray(prefer, dtype=float)).inv() * rows).magnitude()
         order = np.argsort(np.atleast_1d(turned))[:count]
         return [tuple(float(v) for v in np.atleast_2d(rows.as_quat())[i]) for i in order]
+
+    def distance(self, arm, point, quat, rot_weight=POOL_ROT_WEIGHT):
+        """
+        Return the distance of a pinch pose from `arm`'s nearest standing goal, or None.
+
+        `point`: (x, y, z) m and `quat` (x, y, z, w), both in the stance frame. The
+        distance is m + `rot_weight` (m per rad) x the turn between the orientations,
+        the least over the rows; None for an arm without rows.
+        """
+        if len(self.positions[arm]) == 0:
+            return None
+        lin = np.linalg.norm(self.positions[arm] - np.asarray(point, dtype=float), axis=1)
+        ang = (Rotation.from_quat(np.asarray(quat, dtype=float)).inv()
+               * self.rotations[arm]).magnitude()
+        return float(np.min(lin + rot_weight * np.atleast_1d(ang)))

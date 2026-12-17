@@ -13,6 +13,9 @@ The model is built and the checks run in a child process (reach_model.serve): pi
 URDF parse holds the GIL for seconds at a time, and in the node's own process that stalls
 the safety heartbeat's callback until golem_skills halts the arm move in flight.
 
+reach_assess() runs the same check and also returns the arm's joint-limit margin, by
+which pick_by_margin ranks a margin-ranked method's candidates (top_down's family).
+
 The check is a filter, not a guarantee: the IK model has the self-collision spheres but
 not the scene, and the scene test covers the hand only, from one head-camera view and its
 extension of the support (reach_model.support_edges).
@@ -25,6 +28,7 @@ import time
 import numpy as np
 
 from .. import reach_model
+from ..goal_pool import load_target_limits
 from ..perception_utils import pose_to_matrix
 
 
@@ -37,6 +41,15 @@ REACH_CHECK_TIMEOUT_SEC = 20.0
 SCENE_CROP_M = 0.3
 # m: scene points this close to the object's cloud are the object itself
 OBJECT_CLEAR_M = 0.015
+# rad: the least margin a candidate needs for its alignment with the object to count
+# before its margin when the fixed yaws stand in (pick_by_margin's `key`, top_down's
+# group 2); below it the margin ranks. Unmeasured in the sim.
+MARGIN_FLOOR_RAD = 0.05
+# rad: a candidate whose arm joints all stay this far from their position limits is
+# taken without checking the candidates after it (pick_by_margin). The H1-2 reach sweep's
+# bar for a comfortable grasp at the 0.75 m table; below it the wrist pitch, wrist yaw or
+# shoulder roll is near its stop.
+MARGIN_ENOUGH_RAD = 0.1
 
 
 def scene_obstacles(scene, obj_cloud):
@@ -52,6 +65,40 @@ def scene_obstacles(scene, obj_cloud):
         return near
     dist, _ = cKDTree(np.asarray(obj_cloud, dtype=float)).query(near)
     return near[dist > OBJECT_CLEAR_M]
+
+
+def pick_by_margin(assess, n, enough=MARGIN_ENOUGH_RAD, key=None, want=1):
+    """
+    Return (candidate indices best first, {index: ReachResult}) from up to `n` assessments.
+
+    `assess(i)` returns candidate i's ReachResult, or None when the check cannot run.
+    The candidates are assessed in their order until one has passed with a margin of
+    at least `enough` (rad) and at least `want` have passed (so a candidate the arm then
+    stops short of has a reachable one after it); the passing ones are then ranked by
+    `key(i, result)`
+    (default: margin, most first), so that one comes first unless an earlier one
+    ranks higher. Returns (None, results) as soon as a check cannot run; ([],
+    results) when none passes.
+    """
+    results = {}
+    for i in range(n):
+        r = assess(i)
+        if r is None:
+            return None, results
+        results[i] = r
+        passed = sum(1 for v in results.values() if v.why is None)
+        if passed >= want and any(v.why is None and v.margin >= enough
+                                  for v in results.values()):
+            break
+    passed = [i for i, r in results.items() if r.why is None]
+    rank = key or (lambda i, r: -r.margin)
+    return sorted(passed, key=lambda i: rank(i, results[i])), results
+
+
+def closest_miss(results):
+    """Return the index of the failed ReachResult with the smallest IK residual, or None."""
+    missed = [i for i, r in results.items() if r.why is not None and r.residual is not None]
+    return min(missed, key=lambda i: results[i].residual[0]) if missed else None
 
 
 class GraspReach:
@@ -72,12 +119,36 @@ class GraspReach:
             ctx = multiprocessing.get_context('spawn')
             self._reach_conn, child = ctx.Pipe()
             self._reach_proc = ctx.Process(target=reach_model.serve,
-                                           args=(child, self.robot.name),
+                                           args=(child, self.robot.name,
+                                                 self._reach_clip_limits()),
                                            name='grasp_reach', daemon=True)
             self._reach_proc.start()
             child.close()
         except Exception as e:  # noqa: BLE001 - any failure turns the check off
             self._reach_stop(f'could not start the IK process ({type(e).__name__}: {e})')
+
+    def _reach_clip_limits(self):
+        """
+        Return the arm controller's target clip for the reach model, or None.
+
+        With the node's reach_margin_from_clip, lmg_deploy's installed export's
+        target_limits (goal_pool.load_target_limits), so a candidate's joint margin is
+        measured from where that controller stops commanding; None when it is off or the
+        export cannot be read (logged).
+        """
+        if not getattr(self, 'reach_margin_from_clip', False):
+            return None
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            limits = load_target_limits(get_package_share_directory('lmg_deploy'),
+                                        self.robot.name)
+        except (LookupError, OSError, KeyError, ImportError) as e:
+            self.get_logger().warn(f'reach margin from the clip: no target_limits ({e}); '
+                                   'margins from the model\'s limits')
+            return None
+        self.get_logger().info(f'reach margin from lmg_deploy\'s target clip ({len(limits)} '
+                               'joints)')
+        return limits
 
     def _reach_stop(self, reason):
         """Turn the check off for the node's life, stopping the child process; log why."""
@@ -118,6 +189,19 @@ class GraspReach:
         model or the joint state is unavailable (logged), so the executor tries the
         candidate as before. Blocks the calling thread only.
         """
+        return self._reach_request(frame, waypoints, obstacles, None)
+
+    def reach_assess(self, frame, waypoints, obstacles, margin_at):
+        """
+        Return reach_model.ReachResult of the approach, or None when the check cannot run.
+
+        As reach_check, plus the arm's joint-limit margin after the waypoints whose
+        indices are in `margin_at` (ReachModel.assess).
+        """
+        return self._reach_request(frame, waypoints, obstacles, tuple(margin_at))
+
+    def _reach_request(self, frame, waypoints, obstacles, margin_at):
+        """Send one check to the child process; return its answer, or None (logged) without."""
         self._reach_model_start()
         with self._reach_lock:
             js = self.latest_joint_state()
@@ -131,6 +215,8 @@ class GraspReach:
                        [(pose_to_matrix(p), label, tol, scene)
                         for p, label, tol, scene in waypoints],
                        obstacles)
+            if margin_at is not None:
+                request += (margin_at,)
             try:
                 self._reach_conn.send(request)
                 if not self._reach_conn.poll(REACH_CHECK_TIMEOUT_SEC):

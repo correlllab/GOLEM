@@ -5,13 +5,12 @@ Hold the machinery every skill shares: clients, camera caches, perception, motio
 SkillsBase is the node every skill mixin plugs into (SkillsNode in node.py
 inherits from it and from every mixin under skills/). It owns:
 
-  * the clients: /grasp_frame_target (the arm controller, golem_upper_ik or
-    lmg_deploy) and the measured grasp-frame poses it publishes, the per-arm
-    gripper services, gemini_query, sam_segment and graspgen, and the node's
-    own /skill/grasp (for pick_place);
+  * the clients: /grasp_frame_target (the arm controller) and the measured
+    grasp-frame poses it publishes, the per-arm gripper services,
+    gemini_query, sam_segment and graspgen, and the node's own /skill/grasp (for pick_place);
   * the head-camera caches (color, aligned depth, intrinsics), the hand
-    cameras' yolo_server bundles (each frame with its aligned depth and
-    intrinsics) and TF;
+    cameras' recent frames (hand_camera.HandCameraCache: color, aligned depth
+    and intrinsics, paired by stamp in hand_frame) and TF;
   * the executor-safe call plumbing (_wait_future, _call_service,
     _send_action) and the per-goal context _Run;
   * the perception pipeline (query_gemini, segment, detect_object_cloud,
@@ -25,6 +24,10 @@ otherwise. The heartbeat's silence counts the steady clock always, and so do the
 services, the action accepts and the cancels: host and link latency, not robot time.
 """
 
+import collections
+import copy
+import functools
+import math
 import threading
 import time
 
@@ -49,42 +52,46 @@ from sensor_msgs_py import point_cloud2
 from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
                      TransformListener, TransformException)
 
-from custom_ros_messages.msg import DetectionBundle
 from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillCloseDoor, SkillOpenDoor, SkillCloseLid, SkillOpenLid,
     SkillNavigate, SkillGrasp, SkillPickPlace, SkillPlace, SkillPress, SkillSlideRack,
-    SkillTurnLever, SkillTwistKnob, SkillFrontierExplore,
+    SkillStep,
+    SkillTurnLever, SkillTwistKnob, SkillFrontierExplore, SkillLocate,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
 from magpie_msgs.msg import GripperState
 from std_srvs.srv import Trigger
 
 from .perception_utils import (
-    decode_compressed_depth_image, deproject_mask, transform_points,
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
-    gemini_boxes,
+    gemini_boxes, line_waypoints, pose_quat,
 )
+from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
+from .target_memory import ObjectMemory
+from .hand_camera import HandCameraCache, HandFrame, lift, make_hand_frame
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
-from .robots import (ARM_CONTROLLERS, ARMS, DEFAULT_ARM_CONTROLLER, DEFAULT_ROBOT, ROBOTS,
-                     arm_of, postures, robot_profile)
+from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
+from .contact_guard import ContactGuard, guarded, load_arm_joints
+from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
+                            LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, PULL_IN_MAX_M,
+                            PULL_IN_STEP_M, RELIEVE_SLACK_M, LeanTrend, arm_extension,
+                            lean_warning, load_leg_limits, pull_in, relieves, worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
 CAMERA_NS = '/realsense/head'
-# color (JPEG), depth aligned to the color grid (compressedDepth, uint16 mm), intrinsics
-COLOR_IMAGE_TOPIC = f'{CAMERA_NS}/color/image_raw/compressed'
-DEPTH_IMAGE_TOPIC = f'{CAMERA_NS}/aligned_depth_to_color/image_raw/compressedDepth'
-CAMERA_INFO_TOPIC = f'{CAMERA_NS}/color/camera_info'
-# yolo_server's DetectionBundle per hand camera; the visual servo reads the
-# grasping arm's bundle, which carries that camera's aligned depth and intrinsics
-ARM_DETECTION_TOPICS = {
-    'left':  '/realsense/left_hand/color/image_raw/compressed/detections',
-    'right': '/realsense/right_hand/color/image_raw/compressed/detections',
-}
+# The RealSense streams under a camera namespace, head and hands alike: color
+# (JPEG), depth aligned to the color grid (compressedDepth, uint16 mm), intrinsics
+COLOR_STREAM = 'color/image_raw/compressed'
+DEPTH_STREAM = 'aligned_depth_to_color/image_raw/compressedDepth'
+CAMERA_INFO_STREAM = 'color/camera_info'
+COLOR_IMAGE_TOPIC = f'{CAMERA_NS}/{COLOR_STREAM}'
+DEPTH_IMAGE_TOPIC = f'{CAMERA_NS}/{DEPTH_STREAM}'
+CAMERA_INFO_TOPIC = f'{CAMERA_NS}/{CAMERA_INFO_STREAM}'
 
 # per-arm gripper namespace: the magpie driver and the sims serve <ns>/set_position,
 # <ns>/set_force, <ns>/open and <ns>/close and publish <ns>/state; the driver
@@ -122,6 +129,22 @@ GRIPPER_SETTLE_SEC = 1.0
 # mm, full-open aperture: the magpie driver clamps set_position to 0-106 mm, so
 # open_gripper maps 0..1 onto 0..106 mm
 GRIPPER_MAX_WIDTH_MM = 106.0
+# mm: an aperture at or above this after the close means the fingers did not
+# close: the jaws open to 106 mm on the real MAGPIE (108 in the sim), and
+# every part the battery sweep held read under 60 mm. Its closes that stayed
+# this open (fingertips blocked on the part's top) moved the part 0-4.9 cm on
+# a 10 cm lift, dragged rather than held; held parts rose 5-10.5 cm. A part
+# wider than this cannot be grasped.
+OPEN_GRIP_MIN_MM = 90.0
+# s of robot time to wait for the Magpie's state to read open after the open
+# command's own settle (gripper_released)
+RELEASE_OPEN_WAIT_SEC = 2.0
+# mm: the opening must exceed the released object's width (the aperture held before
+# the open) by this before the hand moves, besides OPEN_GRIP_MIN_MM
+RELEASE_OPEN_MARGIN_MM = 20.0
+# mm: a state may read this much less than the one before it and still count as
+# opening or settled; a larger drop is fingers closing again
+RELEASE_OPEN_SETTLE_TOL_MM = 2.0
 # s, the skill deadline when goal.timeout is zero, for the skills on _Run
 # (grasp, pick_place; frontier_explore has its `default_timeout` parameter).
 # Infinite: a goal with no timeout runs until it finishes, fails or is
@@ -208,23 +231,128 @@ def bounded_shift(position, anchor, max_shift):
 # settled hold is recognized, and well below real motion.
 ARM_MOVE_STABLE_EPS_LIN = 0.0005    # m
 ARM_MOVE_STABLE_EPS_ANG = 0.002     # rad
-# Unchanged feedbacks in a row (25 Hz from both arm controllers) that end a
+# Unchanged feedbacks in a row (25 Hz from the arm controller) that end a
 # move early: the arm has settled short of the controller's own tolerance
-# (golem_upper_ik's configs' threshold_linear and threshold_angular, lmg_deploy's
-# grasp_frame_target tolerance), where it would hover until the goal's
-# timeout. The grasp and pick_place skills pass it to every move they command.
+# (golem_upper_ik's configs' threshold_linear and threshold_angular), where
+# it would hover until the goal's timeout. The grasp and pick_place skills
+# pass it to every move they command.
 ARM_MOVE_STABLE_STOP_MSGS = 20
 
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
 # target without a fault (its timeout, a hold pinned at a joint limit). Every
-# other abort (outcome FAILED: a stale /lowstate, a planning or execution
-# failure, a fault, a bad target) halts the arms for the rest of the skill goal
-# (_note_arm_move_status).
+# other abort (outcome FAILED: a stale /lowstate, an execution failure, a fault,
+# a bad target) halts the arms for the rest of the skill goal
+# (_note_arm_move_status), except a planning failure (PLANNING_FAILED_PREFIX).
 NOT_REACHED = GraspFrameTarget.Result.NOT_REACHED
+FAILED = GraspFrameTarget.Result.FAILED
+# The start of golem_upper_ik's FAILED message when its planner found no path
+# (frame_task_server._grasp_path): the plan comes before any motion and a stale
+# state is reported apart, so the arms have not moved and nothing is faulted.
+PLANNING_FAILED_PREFIX = 'planning failed:'
+
+
+def is_planning_failure(outcome, message):
+    """Return whether an arm goal's result is a planning failure: FAILED before any motion."""
+    return outcome == FAILED and str(message).startswith(PLANNING_FAILED_PREFIX)
+
+
+def goal_blocked(message):
+    """
+    Return whether a planning failure names an obstacle at the goal pose itself.
+
+    golem_ompl's arm_planner_server says 'goal brings <link> within <d> m of an obstacle'
+    when the goal is too near an observed obstacle, which no start pose changes.
+    """
+    m = str(message)
+    return 'goal brings' in m and 'obstacle' in m
+
 
 # s of robot time a posture move may take, planning, the path and the hold
 # included (the controllers' default is 5 s)
 POSTURE_TIMEOUT_SEC = 60.0
+# m, rad: the largest step one UNPLANNED /grasp_frame_target goal may ask of a
+# pinch frame; a longer one is sent as a straight line of goals this size
+# (_send_grasp_move). golem_upper_ik runs a direct goal as fast as its joint
+# limits allow: 0.5-1.15 m/s for a 0.3-0.4 m move, and two such returns from a
+# stretched reach made the ALMI-standing H1-2 walk 0.72 m and fall (RoboCasa
+# Blocks sim); 0.10 m goals keep the hand near 0.2 m/s and the lean as at 0.08
+# m/s. Planned goals are timed by the planner (0.30 m/s) and never split.
+DIRECT_GOAL_MAX_M = 0.10
+DIRECT_GOAL_MAX_RAD = 0.35
+# m, rad: an intermediate goal of a split move counts as reached within these
+# (the straight-line approach's tolerances); only the last uses the caller's
+SPLIT_LIN_TOL = 0.025
+SPLIT_ANG_TOL = 0.10
+# s of robot time each goal of a retraction after a balance trip may take
+RETRACT_GOAL_SEC = 6.0
+# the tag of the contact guard's back-off move, which the guard itself does not judge
+CONTACT_BACKOFF_TAG = 'contact back-off'
+
+
+def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
+                      step_rad=DIRECT_GOAL_MAX_RAD):
+    """
+    Return the goals (arm -> Pose dicts) that move each arm from `starts` to `targets` in steps.
+
+    `starts` and `targets`: arm -> Pose in one frame. Each arm's straight line is
+    cut into waypoints at most `step_m` / `step_rad` apart (line_waypoints); the
+    goals advance every arm together, an arm with fewer waypoints holding its
+    target, and the last goal is `targets` itself. An arm with no start keeps its
+    target in every goal.
+    """
+    lines = {arm: (line_waypoints(starts[arm], pose, step_m, step_rad)
+                   if starts.get(arm) is not None else [pose])
+             for arm, pose in targets.items()}
+    n = max(len(w) for w in lines.values())
+    goals = [{arm: w[min(k, len(w) - 1)] for arm, w in lines.items()} for k in range(n)]
+    goals[-1] = dict(targets)
+    return goals
+
+
+# m: after a posture's plan fails, each hand first climbs this far straight up
+# (pelvis +Z) and the plan is tried once more from there; the climb also lifts a
+# hand left low over the table. The route fallback then runs that much above the
+# higher of the hand and the posture.
+POSTURE_RETRY_CLIMB_M = 0.05
+
+
+def raised_route(start, target, clearance=POSTURE_RETRY_CLIMB_M):
+    """
+    Return the waypoints (Poses) of a hand's route from `start` to `target` over the top.
+
+    Straight up to `clearance` above the higher of the two (start's orientation),
+    across at that height to above the target (target's orientation), then
+    straight to the target. One frame for all, the pelvis frame's +Z up.
+    """
+    z = max(start.position.z, target.position.z) + clearance
+    up = Pose(position=Point(x=start.position.x, y=start.position.y, z=z),
+              orientation=start.orientation)
+    over = Pose(position=Point(x=target.position.x, y=target.position.y, z=z),
+                orientation=target.orientation)
+    return [up, over, target]
+
+
+def pose_within(pose, target, lin_tol, ang_tol):
+    """Return whether Pose `pose` is within `lin_tol` m and `ang_tol` rad of Pose `target`."""
+    d = math.dist((pose.position.x, pose.position.y, pose.position.z),
+                  (target.position.x, target.position.y, target.position.z))
+    a = quat_geodesic(
+        (pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w),
+        (target.orientation.x, target.orientation.y, target.orientation.z,
+         target.orientation.w))
+    return d <= lin_tol and a <= ang_tol
+
+
+# m, rad: a posture counts as reached when its move ends within these, also when
+# the controller ends it short (NOT_REACHED). The H1-2's postures (prep, staging,
+# the looks) put a wrist yaw at its limit, where the hold ends pinned short: in the
+# RoboCasa Blocks batches 95 of the 98 posture moves logged as failed ended so,
+# 14-28 mm and up to 0.115 rad from the posture (two more were planning failures,
+# one ended 12 mm short). A posture only clears the hands from the head camera's
+# view or starts a move that measures where the hand is (the approaches, the
+# looks), so that is reached for its purpose (goto_posture).
+POSTURE_LIN_TOL = 0.035
+POSTURE_ANG_TOL = 0.15
 # s of robot time to wait for a measured grasp-frame pose published after the request
 GRASP_POSE_WAIT_SEC = 0.5
 
@@ -255,6 +383,8 @@ SKILL_ACTIONS = {
     'turn_lever':  (SkillTurnLever,  '/skill/turn_lever'),
     'twist_knob':  (SkillTwistKnob,  '/skill/twist_knob'),
     'frontier_explore': (SkillFrontierExplore, '/skill/frontier_explore'),
+    'step':        (SkillStep,       '/skill/step'),
+    'locate':      (SkillLocate,     '/skill/locate'),
 }
 
 
@@ -281,6 +411,8 @@ class _Run:
         self.deadline = node.robot_now() + node._timeout_sec(goal_handle.request)
         # an aborted arm move halts the arms for the goal that saw it only
         node._arm_halt_reason = None
+        # the balance guard's last marginal-stance stop in this goal (abort() appends it)
+        node._stance_halt = None
 
     def remaining(self):
         """Return the s of robot time left before the deadline (0 when past; inf without one)."""
@@ -321,6 +453,11 @@ class _Run:
         # a step that failed because the goal was canceled mid-motion ends as canceled
         if self._gh.is_cancel_requested:
             return self._finish_canceled()
+        # a goal that fails after the balance guard stopped an arm move says so, with
+        # the step that re-places the feet (the caller chains 'step dx= dy=')
+        stance = getattr(self._node, '_stance_halt', None)
+        if stance and 'step dx=' not in message:
+            message = f'{message}; {stance}'
         self.result.success = False
         self.result.message = message
         self._node.get_logger().error(f'[{self._label}] {message}')
@@ -360,24 +497,11 @@ class SkillsBase(Node):
             'robot', DEFAULT_ROBOT, ParameterDescriptor(
                 description=f'robot the skills drive, one of {sorted(ROBOTS)}',
                 read_only=True)).value)
-        # The controller serving /grasp_frame_target (robots.ARM_CONTROLLERS):
-        # the postures the skills move the arms to are ones it reaches. Read once.
-        arm_controller = self.declare_parameter(
-            'arm_controller', DEFAULT_ARM_CONTROLLER, ParameterDescriptor(
-                description='controller serving /grasp_frame_target, one of '
-                            f'{list(ARM_CONTROLLERS)}',
-                read_only=True)).value
-        self.postures = postures(self.robot, arm_controller)
         # TF frame a detected target is anchored in and re-resolved from before
         # each arm move (servo_frame_to_world), which cancels what the pelvis
         # moved in between
-        self.world_frame = self.postures.world_frame
-        self.arm_controller = str(arm_controller).strip().lower()
-        # whether that controller plans a `plan: true` goal's path (lmg_deploy
-        # moves straight to every target)
-        self.arm_plans = self.arm_controller != 'lmg_deploy'
-        self.get_logger().info(
-            f'golem_skills: robot {self.robot.name}, arm controller {arm_controller}')
+        self.world_frame = SLAM_FRAME
+        self.get_logger().info(f'golem_skills: robot {self.robot.name}')
 
         # The hand the robot grasps with (hands.py): the Magpie gripper's
         # services below, or the Dex3-1 driver's open and close.
@@ -414,6 +538,8 @@ class SkillsBase(Node):
         self._gripper_state_mm = {}
         # s of robot time each arm's last state arrived
         self._gripper_state_t = {}
+        # each arm's recent states as (robot time s, mm): 20 s at the driver's 10 Hz
+        self._gripper_trace = {arm: collections.deque(maxlen=200) for arm in magpie_ns}
         self.gripper_state_subs = {
             arm: self.create_subscription(
                 GripperState, f'{ns}/state',
@@ -458,8 +584,7 @@ class SkillsBase(Node):
         self.graspgen_cli = self.create_client(
             GraspGen, 'graspgen', callback_group=self._cb_group)
 
-        # the arm controller's grasp-frame action (golem_upper_ik's
-        # frame_task_server or lmg_deploy's marl_deploy_node)
+        # the arm controller's grasp-frame action
         self.grasp_target_cli = ActionClient(
             self, GraspFrameTarget, '/grasp_frame_target', callback_group=self._cb_group)
         # arm -> (measured pinch-frame Pose in the pelvis frame, robot time it
@@ -482,10 +607,14 @@ class SkillsBase(Node):
         # first true beat, after a false one (for the node's life), or while no
         # beat has come for `heartbeat_timeout`, and a goal in flight is
         # canceled on the server; a /grasp_frame_target goal the controller
-        # ABORTS with any outcome but NOT_REACHED (a stale robot state, a
-        # planning or execution failure, a fault) halts the arms for the rest
-        # of the skill goal. See arm_halt_reason().
+        # ABORTS with any outcome but NOT_REACHED (a stale robot state, an
+        # execution failure, a fault) halts the arms for the rest of the skill
+        # goal; a planning failure fails only that move. See arm_halt_reason().
         self.declare_parameter('heartbeat_timeout', HEARTBEAT_TIMEOUT_SEC)
+        self.arm_goal_min_timeout = float(self.declare_parameter(
+            'arm_goal_min_timeout', 0.0, ParameterDescriptor(
+                description='s of robot time: the least timeout of every /grasp_frame_target '
+                            'goal; 0 keeps each goal\'s own')).value)
         # SAFETY: the steady clock, whatever use_sim_time says, so a golem_safety that has
         # stopped halts the arms while a sim's /clock stands still; a fake in the tests
         self._monotonic = time.monotonic
@@ -495,6 +624,21 @@ class SkillsBase(Node):
         self._last_beat = None
         self._safety_latched = False
         self._arm_halt_reason = None
+        # whether the last arm goal ended in a planning failure (goto_posture's fallback),
+        # and whether that failure was an obstacle at the goal itself
+        self._last_planning_failed = False
+        self._last_goal_blocked = False
+        # posture names a plan was refused for an obstacle at the posture itself, during
+        # the current skill goal (goto_posture takes the raised route for them at once);
+        # a skill clears it when its goal starts
+        self.blocked_postures = set()
+        # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
+        self._leg_limits = load_leg_limits(self.robot.name)
+        # the least leg margin over the last seconds (the guard's trend term), and the
+        # reason the guard stopped the arm move in flight (None while it has not)
+        self._lean_trend = LeanTrend()
+        self._balance_trip = None
+        self._stance_halt = None
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
@@ -554,7 +698,6 @@ class SkillsBase(Node):
         self._latest_depth = None
         # color CameraInfo (intrinsics and optical frame)
         self._latest_caminfo = None
-        self._latest_arm_detections = {arm: None for arm in ARM_DETECTION_TOPICS}
         self.create_subscription(
             CompressedImage, COLOR_IMAGE_TOPIC, self._on_color_image,
             qos_profile_sensor_data, callback_group=self._cb_group)
@@ -564,11 +707,73 @@ class SkillsBase(Node):
         self.create_subscription(
             CameraInfo, CAMERA_INFO_TOPIC, self._on_caminfo,
             qos_profile_sensor_data, callback_group=self._cb_group)
-        for arm, topic in ARM_DETECTION_TOPICS.items():
-            self.create_subscription(
-                DetectionBundle, topic,
-                lambda msg, a=arm: self._on_arm_detections(a, msg),
-                qos_profile_sensor_data, callback_group=self._cb_group)
+        # arm -> its hand camera's recent frames, for the visual servo (none
+        # on a robot without hand cameras)
+        self._hand_cams = {}
+        for arm, ns in self.robot.hand_camera_ns.items():
+            cam = self._hand_cams[arm] = HandCameraCache()
+            for typ, stream, cb in ((CompressedImage, COLOR_STREAM, cam.add_color),
+                                    (CompressedImage, DEPTH_STREAM, cam.add_depth),
+                                    (CameraInfo, CAMERA_INFO_STREAM, cam.set_info)):
+                self.create_subscription(typ, f'{ns}/{stream}', cb,
+                                         qos_profile_sensor_data,
+                                         callback_group=self._cb_group)
+        # What locates the servo's target in a hand-camera frame
+        # (box_sources.py); read once, since a source subscribes at start-up
+        box_source = self.declare_parameter(
+            'servo_box_source', 'gemini', ParameterDescriptor(
+                description=('what boxes the visual servo\'s target in the hand-camera '
+                             f'frame, one of {sorted(BOX_SOURCES)}: gemini asks the '
+                             'gemini_query service, detections reads a detector\'s '
+                             'DetectionBundle topic per hand camera '
+                             '(servo_detection_topic_<arm>)'),
+                read_only=True)).value
+        detection_topics = {
+            arm: self.declare_parameter(
+                f'servo_detection_topic_{arm}', f'{ns}/{COLOR_STREAM}/{DETECTIONS_SUFFIX}',
+                ParameterDescriptor(
+                    description=(f'DetectionBundle topic of the {arm} hand camera, read '
+                                 'with servo_box_source detections; the default is '
+                                 'yolo_server\'s'),
+                    read_only=True)).value
+            for arm, ns in self.robot.hand_camera_ns.items()}
+        # where each named object was last seen (target_memory.py): a hint for
+        # aiming a hand camera, written by grasp, place and locate
+        self.object_memory = ObjectMemory()
+        self.declare_parameter('memory_refresh', True, ParameterDescriptor(
+            description=('true: every hand-camera look frame also refreshes the object '
+                         'memory for the other objects it knows (hand_look.py, one box '
+                         'query and one mask each); read per look')))
+        self.declare_parameter('place_pair_correction', False, ParameterDescriptor(
+            description=('true: place measures the held block against its target in one '
+                         'head-camera frame at the pre-release pose and moves the release '
+                         'by the difference (pair_measure.py), when the target stands far '
+                         'enough ahead for the head to see it; read per place')))
+        self.declare_parameter('visual_servoing', False, ParameterDescriptor(
+            description=('true: every grasp on a robot with hand cameras runs the hand-camera '
+                         'visual servo (as SkillGrasp.visual_servo) with its jaw-yaw term, '
+                         'and place servoes its descent on the free hand\'s camera '
+                         '(place_servo.py); read per goal')))
+        self.reach_margin_from_clip = bool(self.declare_parameter(
+            'reach_margin_from_clip', False, ParameterDescriptor(
+                description=('true: the reach model measures each candidate\'s joint margin '
+                             "from lmg_deploy's installed target clip (its export's "
+                             'target_limits) where that is nearer than the joint limit, so '
+                             'grasp and place rank candidates by how far they stay from where '
+                             'the arm policy stops commanding; read at start'))).value)
+        self.declare_parameter('place_reoriented_releases', False, ParameterDescriptor(
+            description=('true: place also tries set-down poses with the held cube turned '
+                         'onto another face (90 and 180 deg about its horizontal axes), and '
+                         'ranks every reachable pose by joint margin then by distance from '
+                         "lmg_deploy's arm goal pool (when installed); read per place")))
+        self.declare_parameter('place_look_guard', False, ParameterDescriptor(
+            description=('true: place\'s verification looks go no wider (|y|, pelvis) '
+                         'than the hand after the climb, and stop once the legs\' least '
+                         'margin falls under the look gate between looks (skills/place.py '
+                         '_verify_place); read per place')))
+        self._init_contact_guard()
+        self.servo_box_source = make_box_source(
+            box_source, self, detection_topics, self._cb_group)
 
         # With `wait_for_services`, wait for the perception and hand services
         # and the arm actions, 10 s in total; a missing one is not fatal.
@@ -615,6 +820,21 @@ class SkillsBase(Node):
         self.declare_parameter('contact_offset', CONTACT_OFFSET, ParameterDescriptor(
             description=('metres the open-loop contact move stops short of the '
                          'grasp pose along its approach axis (0 = full pose)')))
+        self.declare_parameter('grasp_prefer_pitch_deg', 0.0, ParameterDescriptor(
+            description=('deg below horizontal: top_down takes a candidate at this approach '
+                         'pitch first whenever one passes the reach check with '
+                         'MARGIN_ENOUGH_RAD (grasp_reach), over one at another pitch with more '
+                         'margin; 0 = no preference (the margin ranking)')))
+        self.declare_parameter('held_look', False, ParameterDescriptor(
+            description=('true: after the lift the grasp moves the arms to prep and measures '
+                         'the held object in the head camera, logging its bottom in the hand '
+                         'beside the one from the close (GraspOutcome.bottom_in_hand_look); '
+                         'it costs a planned move and one detection')))
+        self.declare_parameter('servo_box_only', False, ParameterDescriptor(
+            description=('true: the visual servo lifts the central quarter of the '
+                         'box instead of a SAM mask of it, for a box source without '
+                         'a segmenter (grasp_servo.GraspServo._servo_measure says '
+                         'what that loses); read per goal')))
         self.declare_parameter('servo_depth', VISUAL_SERVO_DEPTH_M, ParameterDescriptor(
             description=('deepest visual-servo camera->object depth [m]; the servo '
                          'stops shallower when the closing fingertips would reach '
@@ -632,10 +852,6 @@ class SkillsBase(Node):
         """Cache the latest head-camera color CameraInfo."""
         self._latest_caminfo = msg
 
-    def _on_arm_detections(self, arm, msg: DetectionBundle):
-        """Cache the latest hand-camera YOLO DetectionBundle for `arm`."""
-        self._latest_arm_detections[arm] = msg
-
     def latest_image(self):
         """Return the latest head-camera color frame (CompressedImage), or None."""
         return self._latest_image
@@ -644,9 +860,23 @@ class SkillsBase(Node):
         """Return the latest head-camera color CameraInfo, or None."""
         return self._latest_caminfo
 
-    def latest_arm_detections(self, arm):
-        """Return the latest hand-camera YOLO DetectionBundle for `arm`, or None."""
-        return self._latest_arm_detections.get(arm)
+    def hand_frame(self, arm, after=None, stamp=None):
+        """
+        Return `arm`'s hand-camera HandFrame (color, aligned depth, intrinsics), or None.
+
+        With `stamp` ((sec, nanosec)), the frame captured then; otherwise the
+        newest one stamped strictly after `after`. Its depth is the one stamped
+        nearest the color frame, within hand_camera.HAND_PAIR_MAX_SKEW_SEC; a
+        frame without one is not returned (warned, throttled).
+        """
+        cam = self._hand_cams.get(arm)
+        if cam is None:
+            return None
+        frame, why = cam.frame(after=after, stamp=stamp)
+        if why is not None:
+            self.get_logger().warn(f'{arm} hand camera: {why}',
+                                   throttle_duration_sec=2.0)
+        return frame
 
     def publish_tf(self, transform):
         """
@@ -944,6 +1174,50 @@ class SkillsBase(Node):
         scene = self.scene_to_cloud(target_frame='pelvis')
         return obj_cloud, scene, None
 
+    def head_frame(self):
+        """Return the latest head-camera HandFrame (color, aligned depth, intrinsics), or None."""
+        color, depth_msg, info = self._latest_image, self._latest_depth, self._latest_caminfo
+        if color is None or depth_msg is None or info is None:
+            self.get_logger().error('head_frame: missing color, depth or caminfo')
+            return None
+        frame, why = make_hand_frame(color, depth_msg, info)
+        if frame is None:
+            self.get_logger().error(f'head_frame: {why}')
+            return None
+        # the depth's header names the optical frame the aligned depth is in
+        return HandFrame(color, frame.depth, info, depth_msg.header.frame_id or None)
+
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True):
+        """
+        Back-project `mask` of a HandFrame into (N, 3) points in `target_frame`, or None.
+
+        `mask` is bool HxW on the color grid, or None for every pixel with
+        depth in (`min_depth`, DEPTH_MAX_M) [m]. The camera's pose is TF's at
+        the frame's color stamp, so a camera that moved since is placed where
+        it took the frame; with `latest_ok`, TF's latest when the stamp is not
+        (yet) in the buffer. None when TF has neither or the mask is off the
+        depth grid.
+        """
+        cam_frame = frame.frame_id
+        tf = None
+        stamps = (Time.from_msg(frame.color.header.stamp),) + ((Time(),) if latest_ok else ())
+        for when in stamps:
+            try:
+                tf = self.tf_buffer.lookup_transform(
+                    target_frame, cam_frame, when, timeout=RclpyDuration(seconds=0.5))
+                break
+            except TransformException as e:
+                self.get_logger().warn(
+                    f'frame_to_cloud: TF {cam_frame!r} -> {target_frame!r} at '
+                    f'{"the frame stamp" if when.nanoseconds else "latest"} failed: {e}')
+        if tf is None:
+            return None
+        pts = lift(frame, mask, transform_to_matrix(tf.transform), min_depth, DEPTH_MAX_M)
+        if pts is None:
+            self.get_logger().error(
+                f'frame_to_cloud: mask {mask.shape} != depth {frame.depth.shape}')
+        return pts
+
     def _depth_to_cloud(self, mask, target_frame):
         """
         Back-project `mask` with the latest head depth into (N, 3) points in `target_frame`.
@@ -951,32 +1225,8 @@ class SkillsBase(Node):
         `mask` is bool HxW on the color grid, or None for every valid pixel.
         Returns None when depth, intrinsics or TF are unavailable.
         """
-        depth_msg, info = self._latest_depth, self._latest_caminfo
-        if depth_msg is None or info is None:
-            self.get_logger().error('_depth_to_cloud: missing depth or caminfo')
-            return None
-        try:
-            depth = decode_compressed_depth_image(depth_msg).astype(np.float32) / 1000.0
-        except (ValueError, TypeError) as e:
-            self.get_logger().error(f'_depth_to_cloud: depth decode failed: {e}')
-            return None
-        if mask is None:
-            mask = np.ones(depth.shape, dtype=bool)
-        elif depth.shape != mask.shape:
-            self.get_logger().error(
-                f'_depth_to_cloud: mask {mask.shape} != depth {depth.shape}')
-            return None
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        pts_cam = deproject_mask(mask, depth, fx, fy, cx, cy, DEPTH_MIN_M, DEPTH_MAX_M)
-        cam_frame = depth_msg.header.frame_id or info.header.frame_id
-        try:
-            tf = self.tf_buffer.lookup_transform(
-                target_frame, cam_frame, Time(), timeout=RclpyDuration(seconds=1.0))
-        except TransformException as e:
-            self.get_logger().error(
-                f'_depth_to_cloud: TF {cam_frame!r} -> {target_frame!r} failed: {e}')
-            return None
-        return transform_points(pts_cam, transform_to_matrix(tf.transform)).astype(np.float32)
+        frame = self.head_frame()
+        return None if frame is None else self.frame_to_cloud(frame, mask, target_frame)
 
     def mask_to_cloud(self, mask_msg, target_frame='pelvis'):
         """
@@ -1094,110 +1344,6 @@ class SkillsBase(Node):
             return None, None, f'{prompt!r} pointed pixels produced no usable depth'
         return points_3d, kept_labels, None
 
-    @staticmethod
-    def bundle_camera_frame(bundle):
-        """Return the optical frame of `bundle`'s depth (camera_info's as fallback), or None."""
-        if bundle is None:
-            return None
-        return (bundle.depth_image.header.frame_id
-                or bundle.camera_info.header.frame_id or None)
-
-    def bundle_detection_point(self, bundle, det, min_depth=DEPTH_MIN_M):
-        """
-        Back-project detection `det` of `bundle` to one (x, y, z) point, or None.
-
-        The point is in the bundle camera's own optical frame
-        (bundle_camera_frame). It uses only what the bundle carries
-        (yolo_server attaches each camera's aligned depth and intrinsics), so
-        it works for any camera the detector runs on; that is what the
-        hand-camera visual servo relies on. The depth must be aligned to the
-        color grid the boxes were measured in.
-
-        Takes the median over the CENTRAL QUARTER of the box, as the grasp
-        skill's _box_point_pelvis does: box edges pick up background depth,
-        which on a small part is the support surface and would bias the range.
-
-        `min_depth` [m] replaces DEPTH_MIN_M, which suits the head camera and
-        would clip a hand camera that is deliberately closer to its target.
-        """
-        if bundle is None or det is None:
-            return None
-        depth, info = self._bundle_depth(bundle, 'bundle_detection_point')
-        if depth is None:
-            return None
-        h, w = depth.shape
-        cx_box = (det.bbox_min.x + det.bbox_max.x) / 2.0
-        cy_box = (det.bbox_min.y + det.bbox_max.y) / 2.0
-        half_w = max(1.0, abs(det.bbox_max.x - det.bbox_min.x) * 0.25)
-        half_h = max(1.0, abs(det.bbox_max.y - det.bbox_min.y) * 0.25)
-        u0, u1 = max(0, int(round(cx_box - half_w))), min(w, int(round(cx_box + half_w)))
-        v0, v1 = max(0, int(round(cy_box - half_h))), min(h, int(round(cy_box + half_h)))
-        if u1 <= u0 or v1 <= v0:
-            return None
-        mask = np.zeros((h, w), dtype=bool)
-        mask[v0:v1, u0:u1] = True
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        pts = deproject_mask(mask, depth, fx, fy, cx, cy, min_depth, DEPTH_MAX_M)
-        if pts is None or len(pts) == 0:
-            return None
-        return np.median(pts, axis=0)
-
-    def _bundle_depth(self, bundle, caller):
-        """
-        Return (depth [m] HxW, camera_info) of DetectionBundle `bundle`.
-
-        Returns (None, None), with a warning naming `caller`, when the bundle
-        carries no depth, it does not decode, or it is not on the color grid.
-        """
-        depth_msg, info = bundle.depth_image, bundle.camera_info
-        if not depth_msg.data or not info.width or not info.height:
-            self.get_logger().warn(
-                f'{caller}: bundle carries no depth/caminfo — is yolo_server new '
-                'enough to attach them?')
-            return None, None
-        try:
-            depth = decode_compressed_depth_image(depth_msg).astype(np.float32) / 1000.0
-        except (ValueError, TypeError) as e:
-            self.get_logger().warn(f'{caller}: depth decode failed: {e}')
-            return None, None
-        if (int(info.height), int(info.width)) != depth.shape:
-            self.get_logger().warn(
-                f'{caller}: depth {depth.shape[0]}x{depth.shape[1]} != caminfo '
-                f'{info.height}x{info.width} — depth is not aligned to the color '
-                'grid the boxes were measured in')
-            return None, None
-        return depth, info
-
-    def bundle_mask_point(self, bundle, mask_msg, min_depth=DEPTH_MIN_M,
-                          support_m=0.01):
-        """
-        Return one on-object (x, y, z) point of a mono8 mask on `bundle`'s color grid, or None.
-
-        Back-projects the mask with the bundle's aligned depth (bundle camera
-        optical frame) and takes the masked point nearest the mask's 3-D
-        centroid, median-averaged with its neighbours within `support_m` [m].
-        Unlike the centroid, that point lies on the part even when the part is
-        bent or hollow.
-        """
-        if bundle is None or mask_msg is None:
-            return None
-        depth, info = self._bundle_depth(bundle, 'bundle_mask_point')
-        if depth is None:
-            return None
-        mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
-                .reshape(mask_msg.height, mask_msg.width) > 127)
-        if mask.shape != depth.shape:
-            self.get_logger().warn(
-                f'bundle_mask_point: mask {mask.shape} != depth {depth.shape}')
-            return None
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
-        pts = deproject_mask(mask, depth, fx, fy, cx, cy, min_depth, DEPTH_MAX_M)
-        if pts is None or len(pts) == 0:
-            return None
-        nearest = pts[np.argmin(np.linalg.norm(pts - pts.mean(axis=0), axis=1))]
-        near = pts[np.linalg.norm(pts - nearest, axis=1) <= support_m]
-        return np.median(near, axis=0)
-
     def plan_grasp(self, cloud, frame, gripper_name, scene_cloud=None, arm=''):
         """
         Send an (N, 3) object cloud to the graspgen service; return its response or None.
@@ -1243,8 +1389,7 @@ class SkillsBase(Node):
         goal too.
 
         `duration_sec` is the goal's timeout, s of robot time (planning and
-        the path included). `do_plan` asks golem_upper_ik for a planned path
-        (lmg_deploy ignores it).
+        the path included). `do_plan` asks the controller for a planned path.
 
         `label` names what the move is for (e.g. 'contact descent') and is in
         every log line of the move.
@@ -1355,15 +1500,173 @@ class SkillsBase(Node):
             return f'safety heartbeat silent for {silent:.1f} s'
         return self._arm_halt_reason
 
+    def _worst_leg_margin(self):
+        """Return balance_guard.worst_margin of the fresh leg readings, or None without any."""
+        if not self._leg_limits:
+            return None
+        now = self.robot_now()
+        with self._joints_lock:
+            positions = {name: v[0] for name, v in self._joints.items()
+                         if name in self._leg_limits
+                         and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
+        return worst_margin(positions, self._leg_limits)
+
+    def leg_balance(self):
+        """
+        Return (least leg margin [rad] or None, joint name or None, marginal) now.
+
+        For a skill deciding whether to make a move that may lean the robot (e.g.
+        place's verification look): `marginal` is True when the least margin is inside
+        LEG_TREND_MARGIN_RAD, where the guard watches the trend and a far reach may
+        trip it, or when no fresh leg reading is there to judge (None margin).
+        Cheap: reads the latest /joint_states, sends nothing.
+        """
+        worst = self._worst_leg_margin()
+        if worst is None:
+            return None, None, True
+        return worst[1], worst[0], worst[1] < LEG_TREND_MARGIN_RAD
+
+    def balance_halt_reason(self):
+        """
+        Return why the legs are too close to a limit for the arms to keep moving, or None.
+
+        SAFETY: a move in flight is stopped while this returns a reason
+        (_arm_move_halt_reason) and its arms then retract (_retract_after_trip), so a
+        reach that leans the robot toward a leg joint's estop limit is undone before
+        golem_safety latches. It stops inside LEG_WARN_MARGIN_RAD, or inside
+        LEG_TREND_MARGIN_RAD while the margin shrinks fast (balance_guard.lean_warning).
+        It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
+        """
+        worst = self._worst_leg_margin()
+        if worst is None:
+            return None
+        self._lean_trend.add(self.robot_now(), worst[1])
+        return lean_warning(worst, self._lean_trend.shrink_rate())
+
+    def _arm_move_halt_reason(self, targets=None, do_plan=True, starts=None):
+        """
+        Return why the arm goal in flight must stop: an arm halt, or the balance guard.
+
+        `targets`, `starts`: arm -> Pose of the goal's targets and of the hands when it
+        was sent (pelvis frame); `do_plan`: whether it is planned.
+
+        SAFETY: while the guard warns, it stops a goal unless that goal relieves the
+        lean: unplanned, and every targeted hand ends no farther from its shoulder
+        than it starts and turns little (balance_guard.relieves). Stopping a move that
+        brings the arm in keeps the arm out, which is what kept the lean in the
+        pd/pb falls. A planned goal never counts as relieving: its path is the
+        planner's and may swing out (g#2). Inside LEG_FLOOR_MARGIN_RAD every goal stops.
+        """
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return halt
+        balance = self.balance_halt_reason()
+        if balance is None:
+            return None
+        worst = self._worst_leg_margin()
+        floor = worst is not None and worst[1] < LEG_FLOOR_MARGIN_RAD
+        if not floor and not do_plan and targets and starts and all(
+                starts.get(arm) is not None and relieves(
+                    arm, starts[arm], targets[arm],
+                    quat_geodesic(pose_quat(starts[arm]), pose_quat(targets[arm])))
+                for arm in targets):
+            return None
+        if self._balance_trip is None:
+            self.get_logger().error(f'arm move canceled: {balance}')
+        self._balance_trip = balance
+        self._stance_halt = balance
+        return balance
+
+    def _move_halt_check(self, targets, do_plan, starts, tag):
+        """Return the halt check of one arm goal: the arm halts and balance guard, then contact."""
+        base = functools.partial(self._arm_move_halt_reason, targets, do_plan, starts)
+        if (getattr(self, '_contact_guard', None) is None or not guarded(tag)
+                or CONTACT_BACKOFF_TAG in tag):
+            return base
+        with self._contact_lock:
+            self._contact_guard.reset()
+        self._contact_seen = set()
+
+        def check():
+            """Return the first reason to stop: arm halt or balance, then contact."""
+            return base() or self._contact_halt_reason(list(targets), tag)
+        return check
+
+    def _retract_after_trip(self, starts, outer_gh, tag):
+        """
+        Bring the arms the balance guard stopped in, never out; return whether the lean eased.
+
+        `starts`: arm -> the pinch pose (pelvis frame) the move started from. An arm
+        whose start is nearer its shoulder (balance_guard.arm_extension) than where it
+        stopped goes back there; every other arm is pulled in: straight toward its
+        shoulder at its height and orientation, PULL_IN_STEP_M at a time and at most
+        PULL_IN_MAX_M, until the margin is back at LEG_RECOVERED_MARGIN_RAD.
+
+        SAFETY: no goal here moves a hand farther from its shoulder than it is, so the
+        guard lets these goals run (they relieve) except inside LEG_FLOOR_MARGIN_RAD;
+        they are direct and split to DIRECT_GOAL_MAX_M, so the arm moves slowly.
+        """
+        now = {arm: self._latest_pinch_pose(arm) for arm in starts}
+        back = {arm: starts[arm] for arm in starts
+                if starts[arm] is not None and now[arm] is not None
+                and arm_extension(arm, starts[arm]) < arm_extension(arm, now[arm])}
+        ok = True
+        if back:
+            self.get_logger().warn(
+                f'arm move [{tag}]: retracting {", ".join(back)} to where the move started '
+                '(nearer the body)')
+            ok = self._send_relieving(back, outer_gh, f'{tag} retract')
+        pull = [arm for arm in starts if arm not in back and now[arm] is not None]
+        pulled = 0.0
+        while ok and pull and pulled < PULL_IN_MAX_M - 1e-6:
+            worst = self._worst_leg_margin()
+            if worst is None or worst[1] >= LEG_RECOVERED_MARGIN_RAD:
+                break
+            goal = {}
+            for arm in pull:
+                cur = self._latest_pinch_pose(arm)
+                xy = None if cur is None else pull_in(arm, cur, PULL_IN_STEP_M)
+                if xy is not None:
+                    goal[arm] = Pose(position=Point(x=xy[0], y=xy[1], z=cur.position.z),
+                                     orientation=cur.orientation)
+            if not goal:
+                break
+            self.get_logger().warn(
+                f'arm move [{tag}]: pulling {", ".join(goal)} in '
+                f'{PULL_IN_STEP_M * 100:.0f}cm (least leg margin {worst[1]:.3f} rad)')
+            ok = self._send_relieving(goal, outer_gh, f'{tag} pull-in')
+            pulled += PULL_IN_STEP_M
+        worst = self._worst_leg_margin()
+        return worst is not None and worst[1] >= LEG_RECOVERED_MARGIN_RAD
+
+    def _send_relieving(self, targets, outer_gh, tag):
+        """Send the hands to `targets` in split direct goals the guard judges as relieving."""
+        now = {arm: self._latest_pinch_pose(arm) for arm in targets}
+        goals = split_direct_goal(now, targets)
+        for k, goal in enumerate(goals, 1):
+            if not self._send_one_grasp_goal(
+                    goal, RETRACT_GOAL_SEC, outer_gh, False, f'{tag} {k}/{len(goals)}',
+                    ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL):
+                return False
+        return True
+
     def _note_arm_move_status(self, response, what):
         """
         Latch an arm halt for the rest of the goal after a failed arm move `what`.
 
         Latched when the controller aborted the move for anything but not
-        reaching its target (outcome NOT_REACHED), or when the move has no
-        result because a halt canceled it.
+        reaching its target (outcome NOT_REACHED) or a planning failure, or when
+        the move has no result because a halt canceled it.
+
+        SAFETY: a planning failure (is_planning_failure) does not latch: the
+        controller plans before it moves and reports a stale state apart, so the
+        arms are where the move found them and the next move may still run. Every
+        other FAILED abort (a stale state, an execution failure, a fault) latches.
         """
         if (response is not None and response.status == GoalStatus.STATUS_ABORTED
+                and is_planning_failure(response.result.outcome, response.result.message)):
+            self.get_logger().warn(f'{what}: {response.result.message}; the arms did not move')
+        elif (response is not None and response.status == GoalStatus.STATUS_ABORTED
                 and response.result.outcome != NOT_REACHED):
             self._arm_halt_reason = (
                 f'{what} was aborted by the arm controller: {response.result.message}')
@@ -1377,11 +1680,81 @@ class SkillsBase(Node):
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,
                          stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
         """
+        Move the pinch frames to `targets` (pelvis frame); return reached.
+
+        SAFETY: every arm goal of the skills passes here, and an unplanned one
+        that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
+        DIRECT_GOAL_MAX_RAD from its measured pose is sent as a straight line of
+        goals that size (split_direct_goal), each reached before the next, so
+        the arm controller never runs a long direct move at full speed. The
+        intermediate goals count as reached within SPLIT_LIN_TOL / SPLIT_ANG_TOL;
+        the last is `_send_one_grasp_goal` with the caller's arguments, sharing
+        the `duration_sec` budget. A planned goal goes as one. An arm whose
+        pose is not measured within GRASP_POSE_WAIT_SEC is not split.
+
+        SAFETY: when the balance guard stops the move (balance_halt_reason), the
+        arms go back to the poses the move started from (_retract_after_trip) and
+        the move returns False.
+        """
+        # an unplanned move waits for a fresh pose to split from; a planned one takes the
+        # latest, only for a retraction
+        starts = {arm: (self._latest_pinch_pose(arm) if do_plan
+                        else self.measured_frame_pose(self.robot.pinch_frames[arm]))
+                  for arm in targets}
+        self._balance_trip = None
+        self._contact_trip = None
+        ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
+                                         stable_stop_msgs, lin_tol, ang_tol)
+        if self._balance_trip is not None:
+            self._retract_after_trip(starts, outer_gh, tag)
+            self._balance_trip = None
+            return False
+        if getattr(self, '_contact_trip', None) is not None:
+            self._contact_back_off(targets, starts, tag)
+            self.last_contact_trip = self._contact_trip
+            self._contact_trip = None
+            return False
+        return ok
+
+    def _latest_pinch_pose(self, arm):
+        """Return `arm`'s latest measured pinch pose (pelvis frame) without waiting, or None."""
+        got = self._grasp_poses.get(arm)
+        return None if got is None else got[0]
+
+    def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
+                               stable_stop_msgs, lin_tol, ang_tol):
+        """Send a planned move as one goal, an unplanned one split from `starts`; return ok."""
+        if do_plan:
+            return self._send_one_grasp_goal(targets, duration_sec, outer_gh, True, tag,
+                                             stable_stop_msgs, lin_tol, ang_tol)
+        goals = split_direct_goal(starts, targets)
+        if len(goals) > 1:
+            self.get_logger().info(
+                f'arm move [{tag}]: unplanned, sent as {len(goals)} goals of at most '
+                f'{DIRECT_GOAL_MAX_M * 100:.0f}cm / {DIRECT_GOAL_MAX_RAD:.2f}rad')
+        deadline = self.robot_now() + float(duration_sec)
+        for k, goal in enumerate(goals[:-1], 1):
+            left = deadline - self.robot_now()
+            if left <= 0.0 or not self._send_one_grasp_goal(
+                    goal, left, outer_gh, False, f'{tag} {k}/{len(goals)}',
+                    ARM_MOVE_STABLE_STOP_MSGS, max(lin_tol, SPLIT_LIN_TOL),
+                    max(ang_tol, SPLIT_ANG_TOL)):
+                return False
+        left = deadline - self.robot_now()
+        if left <= 0.0:
+            return False
+        return self._send_one_grasp_goal(goals[-1], left, outer_gh, False, tag,
+                                         stable_stop_msgs, lin_tol, ang_tol)
+
+    def _send_one_grasp_goal(self, targets, duration_sec, outer_gh, do_plan, tag,
+                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
+        """
         Send ONE /grasp_frame_target goal moving the pinch frames to `targets`; return reached.
 
         `targets`: arm -> Pose of its pinch frame in the pelvis frame; an arm
         without one stays where it is. `duration_sec` is the goal's timeout
-        (s of robot time). Reached means the controller reported the goal
+        (s of robot time), at least the arm_goal_min_timeout parameter.
+        Reached means the controller reported the goal
         reached, or the move ended without reaching it (an early stop, its
         timeout, a hold pinned at a joint limit) with the last streamed errors
         (the largest over the targeted arms) within (`lin_tol`, `ang_tol`).
@@ -1404,6 +1777,9 @@ class SkillsBase(Node):
             target.pose = pose
             setattr(goal, arm, target)
         goal.plan = bool(do_plan)
+        # where the hands are as the goal goes out: the balance guard's relieving test
+        goal_starts = {arm: self._latest_pinch_pose(arm) for arm in targets}
+        duration_sec = max(float(duration_sec), getattr(self, 'arm_goal_min_timeout', 0.0))
         # keeps the fractional seconds of the budget
         whole = int(duration_sec)
         goal.timeout = Duration(
@@ -1458,8 +1834,14 @@ class SkillsBase(Node):
         response = self._send_action(
             self.grasp_target_cli, goal, feedback_cb=_log_feedback,
             result_timeout=float(duration_sec) + 10.0, outer_gh=outer_gh,
-            stop_event=stable_event, halt_check=self.arm_halt_reason)
+            stop_event=stable_event,
+            halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
         self._note_arm_move_status(response, f'arm move {tag!r}')
+        self._last_planning_failed = (
+            response is not None and response.status == GoalStatus.STATUS_ABORTED
+            and is_planning_failure(response.result.outcome, response.result.message))
+        self._last_goal_blocked = (self._last_planning_failed
+                                   and goal_blocked(response.result.message))
         stable_stopped = stable_event is not None and stable_event.is_set()
         succeeded = (response is not None
                      and response.status == GoalStatus.STATUS_SUCCEEDED
@@ -1512,42 +1894,179 @@ class SkillsBase(Node):
         ang = quat_geodesic((q.x, q.y, q.z, q.w), target_quat)
         return lin, ang
 
+    def reoriented_releases_on(self):
+        """Return whether the place_reoriented_releases parameter is on."""
+        return bool(self.get_parameter('place_reoriented_releases').value)
+
+    def visual_servoing_on(self):
+        """Return whether the visual_servoing parameter is on and the hands have cameras."""
+        return (bool(self.get_parameter('visual_servoing').value)
+                and bool(self.robot.hand_cameras))
+
     def goto_posture(self, name, posture, outer_gh=None, plan=True,
                      timeout_sec=POSTURE_TIMEOUT_SEC):
         """
-        Move both pinch frames to `posture` with one /grasp_frame_target goal; return reached.
+        Move both pinch frames to `posture`; return reached.
 
-        `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in
-        self.postures.frame (robots.Postures: self.postures.prep, staging),
-        resolved into the pelvis frame as the pelvis is now; `name` names it in
-        the log. Planned by default, since the arms start wherever
-        the last move left them (lmg_deploy ignores `plan`). Reached within
-        self.postures.lin_tol / ang_tol. Pass the skill goal handle as
+        `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
+        pelvis frame (the profile's prep_posture or staging_postures); `name`
+        names it in the log. Planned by default, since the arms start wherever
+        the last move left them. Reached within POSTURE_LIN_TOL /
+        POSTURE_ANG_TOL. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
+
+        When the planned move ends in a planning failure (the arms have not
+        moved), each hand climbs POSTURE_RETRY_CLIMB_M straight up and the plan
+        is tried once more; when that fails too, the hands take raised_route,
+        unplanned (so in short goals, _send_grasp_move). All within `timeout_sec`.
         """
         targets = {}
         for arm, (x, y, z, qx, qy, qz, qw) in posture.items():
             targets[arm] = Pose(
                 position=Point(x=float(x), y=float(y), z=float(z)),
                 orientation=Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw)))
-        frame = self.postures.frame
-        if frame != 'pelvis':
-            # where the posture is in the pelvis frame now
-            resolved = {arm: self._transform_pose(pose, frame, 'pelvis')
-                        for arm, pose in targets.items()}
-            if None in resolved.values():
-                self.get_logger().warn(
-                    f'posture {name!r}: no TF {frame!r} -> pelvis; sending its poses as '
-                    'pelvis-frame poses')
-            else:
-                targets = resolved
-        ok = self._send_grasp_move(targets, timeout_sec, outer_gh, plan,
-                                   tag=f'posture {name!r}',
-                                   stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                                   lin_tol=self.postures.lin_tol,
-                                   ang_tol=self.postures.ang_tol)
+        if self.balance_halt_reason() is not None:
+            return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
+        deadline = self.robot_now() + float(timeout_sec)
+        blocked_set = getattr(self, 'blocked_postures', set())
+        if plan and name in blocked_set:
+            self.get_logger().info(
+                f'posture {name!r}: blocked at the goal earlier in this goal; the raised '
+                'straight route at once')
+            ok = self._posture_fallback(name, targets, deadline, outer_gh, replan=False)
+        else:
+            ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
+            if not ok and plan and self._last_planning_failed:
+                blocked = getattr(self, '_last_goal_blocked', False)
+                if blocked:
+                    self.blocked_postures = blocked_set | {name}
+                ok = self._posture_fallback(name, targets, deadline, outer_gh,
+                                            replan=not blocked)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
+
+    def _posture_under_warning(self, name, targets, timeout_sec, outer_gh):
+        """
+        Reach a posture while the balance guard warns: unplanned and inward only; return reached.
+
+        A hand already within POSTURE_LIN_TOL / POSTURE_ANG_TOL of its posture stays.
+        The others go straight, unplanned (split to DIRECT_GOAL_MAX_M and
+        DIRECT_GOAL_MAX_RAD, so each goal relieves) when each ends no farther from its
+        shoulder than it is now; otherwise nothing moves and the posture is refused
+        with the guard's reason.
+
+        SAFETY: no planned path runs while the guard warns (it may swing out) and no
+        hand is sent outward.
+        """
+        reason = self.balance_halt_reason()
+        now = {arm: self._latest_pinch_pose(arm) for arm in targets}
+        moving = {arm: t for arm, t in targets.items() if now[arm] is None or not pose_within(
+            now[arm], t, POSTURE_LIN_TOL, POSTURE_ANG_TOL)}
+        if not moving:
+            self.get_logger().info(f'posture {name!r}: already there')
+            return True
+        outward = [arm for arm in moving if now[arm] is None or arm_extension(
+            arm, moving[arm]) > arm_extension(arm, now[arm]) + RELIEVE_SLACK_M]
+        if outward or reason is None:
+            if reason is not None:
+                self._stance_halt = reason
+                self.get_logger().error(
+                    f'posture {name!r} refused: it takes the {", ".join(outward)} hand '
+                    f'outward while {reason}')
+            return False if reason is not None else self._posture_move(
+                targets, timeout_sec, outer_gh, True, f'posture {name!r}')
+        self.get_logger().warn(
+            f'posture {name!r}: the stance is marginal; moving {", ".join(moving)} in '
+            'straight, unplanned')
+        ok = self._posture_move(moving, timeout_sec, outer_gh, False,
+                                f'posture {name!r} (unplanned, inward)')
+        self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
+        return ok
+
+    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag):
+        """Send one posture move (planned or not) at the posture tolerances; return reached."""
+        return self._send_grasp_move(targets, timeout_sec, outer_gh, plan, tag=tag,
+                                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                                     lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL)
+
+    def _posture_fallback(self, name, targets, deadline, outer_gh, replan=True):
+        """
+        Reach `targets` after a planning failure: climb, re-plan once, then a raised route.
+
+        Without `replan` (the plan was refused for an obstacle at the posture itself,
+        which a climb does not change: Blocks sim, a tower under the staging posture,
+        about 12 s a refused plan) the raised route is taken at once.
+
+        Only the hands not yet within POSTURE_LIN_TOL / POSTURE_ANG_TOL of their
+        posture climb and take the route; the others hold their posture. A route
+        waypoint the hand stops short of (outside reach, not halted) is passed
+        over: only the last leg decides. Returns reached; stops at a halt or the
+        deadline.
+
+        SAFETY: every move here starts with the hands going up, so a posture that
+        cannot be planned leaves no hand lower over the table than it found it.
+        """
+        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
+                  for arm in targets}
+        if any(p is None for p in starts.values()):
+            return False
+        away = [arm for arm in targets if not pose_within(
+            starts[arm], targets[arm], POSTURE_LIN_TOL, POSTURE_ANG_TOL)]
+        if not away:
+            return True
+        if not replan:
+            return self._raised_route(name, targets, away, deadline, outer_gh)
+        self.get_logger().warn(
+            f'posture {name!r}: no plan from here; climbing {", ".join(away)} '
+            f'{POSTURE_RETRY_CLIMB_M * 100:.0f}cm and planning once more')
+        climb = {}
+        for arm in away:
+            climb[arm] = copy.deepcopy(starts[arm])
+            climb[arm].position.z += POSTURE_RETRY_CLIMB_M
+        left = deadline - self.robot_now()
+        if left <= 0.0 or not self._send_grasp_move(
+                climb, left, outer_gh, False, tag=f'posture {name!r} climb',
+                stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                lin_tol=SPLIT_LIN_TOL, ang_tol=SPLIT_ANG_TOL):
+            return False
+        left = deadline - self.robot_now()
+        if left <= 0.0:
+            return False
+        if self._posture_move(targets, left, outer_gh, True, f'posture {name!r} re-plan'):
+            return True
+        if not self._last_planning_failed:
+            return False
+        self.get_logger().warn(
+            f'posture {name!r}: still no plan; taking the raised straight route')
+        return self._raised_route(name, targets, away, deadline, outer_gh)
+
+    def _raised_route(self, name, targets, away, deadline, outer_gh):
+        """
+        Take the hands in `away` to `targets` by raised_route, unplanned; return reached.
+
+        A route waypoint the hand stops short of (outside reach, not halted) is passed
+        over: only the last leg decides. Stops at a halt, a cancel or the deadline.
+        """
+        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm]) for arm in away}
+        if any(p is None for p in starts.values()):
+            return False
+        routes = {arm: raised_route(starts[arm], targets[arm]) for arm in away}
+        for k in range(3):
+            left = deadline - self.robot_now()
+            if left <= 0.0:
+                return False
+            leg = {arm: routes[arm][k] for arm in away}
+            last = k == 2
+            ok = self._send_grasp_move(
+                leg, left, outer_gh, False, tag=f'posture {name!r} route {k + 1}/3',
+                stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                lin_tol=POSTURE_LIN_TOL if last else SPLIT_LIN_TOL,
+                ang_tol=POSTURE_ANG_TOL if last else SPLIT_ANG_TOL)
+            if last or (not ok and (self.arm_halt_reason() is not None
+                                    or (outer_gh is not None
+                                        and outer_gh.is_cancel_requested))):
+                return ok
+        return False
 
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, outer_gh=None,
                              duration_sec=10.0, *, max_iter, lin_tol, ang_tol,
@@ -1662,6 +2181,7 @@ class SkillsBase(Node):
         """Cache the driver's published gripper aperture [mm] for `arm`, and when it came."""
         self._gripper_state_mm[arm] = float(msg.position)
         self._gripper_state_t[arm] = self.robot_now()
+        self._gripper_trace[arm].append((self._gripper_state_t[arm], float(msg.position)))
 
     def _on_joint_state(self, msg):
         """Keep each joint's latest /joint_states position and when it arrived."""
@@ -1669,6 +2189,142 @@ class SkillsBase(Node):
         with self._joints_lock:
             for name, position in zip(msg.name, msg.position):
                 self._joints[name] = (float(position), t)
+        if getattr(self, '_contact_guard', None) is not None:
+            with self._contact_lock:
+                self._contact_guard.update(t, dict(zip(msg.name, msg.position)))
+
+    def _init_contact_guard(self):
+        """
+        Declare the contact guard's parameters and, unless it is off, start it.
+
+        Proximity reads /joint_states against golem_safety's profile; the logged tracking
+        error also reads golem_safety's relayed targets on /lowcmd (unitree_hg, imported
+        only here, and without it only that error is not logged). Without golem_safety's
+        profile the guard stays off, with a warning.
+        """
+        mode = str(self.declare_parameter('contact_guard', 'off', ParameterDescriptor(
+            description=('off | observe | on: during servo, descent, release and climb arm '
+                         'moves, watch each moving arm: a joint past its target clip '
+                         '(contact_guard_clip_inset inside its profile limit) for '
+                         'contact_guard_proximity_sec, and its elbow and wrist tracking error '
+                         'over contact_guard_rad for contact_guard_sec; observe logs both, on '
+                         'also stops the move on the first and backs the hand off '
+                         'contact_guard_backoff_m along the reverse of the move '
+                         '(contact_guard.py); read at start'))).value)
+        self.contact_guard_clip_inset = float(self.declare_parameter(
+            'contact_guard_clip_inset', 0.0175 + 0.084, ParameterDescriptor(
+                description=('rad inside each arm joint\'s profile limit where the arm '
+                             'policy\'s targets are clipped: golem_safety\'s e-stop 1 deg '
+                             'inside it, the clip 0.084 rad inside that'))).value)
+        self.contact_guard_proximity_sec = float(self.declare_parameter(
+            'contact_guard_proximity_sec', 0.05, ParameterDescriptor(
+                description='s of robot time a joint past its clip stops the move')).value)
+        self.contact_guard_depth = float(self.declare_parameter(
+            'contact_guard_depth', 0.0, ParameterDescriptor(
+                description=('rad past the clip a joint must be to count: under lmg_deploy a '
+                             'wrist pinned at its clip rests up to 0.07 rad past it without '
+                             'contact'))).value)
+        self.contact_guard_rad = float(self.declare_parameter(
+            'contact_guard_rad', 0.15, ParameterDescriptor(
+                description='rad: the logged tracking-error threshold')).value)
+        self.contact_guard_sec = float(self.declare_parameter(
+            'contact_guard_sec', 0.1, ParameterDescriptor(
+                description='s of robot time the error must stay over it to be logged')).value)
+        self.contact_guard_backoff_m = float(self.declare_parameter(
+            'contact_guard_backoff_m', 0.02, ParameterDescriptor(
+                description='m the hand backs off after a contact stop')).value)
+        if mode not in ('off', 'observe', 'on'):
+            raise ValueError(f"contact_guard must be off, observe or on, not {mode!r}")
+        self.contact_guard_mode = mode
+        self._contact_guard = None
+        self._contact_lock = threading.Lock()
+        # (arm, joint, rad past the clip, move tag) of the stop in the move in flight
+        self._contact_trip = None
+        # the move tags whose proximity and tracking crossings were logged
+        self._contact_seen = set()
+        # the last stop's (arm, joint, rad past the clip, tag), for a skill to read
+        self.last_contact_trip = None
+        if mode == 'off':
+            return
+        joints = load_arm_joints(self.robot.name)
+        if not joints:
+            self.get_logger().warn('contact guard: no golem_safety profile; off')
+            self.contact_guard_mode = 'off'
+            return
+        self._contact_guard = ContactGuard(
+            joints, self.contact_guard_clip_inset, self.contact_guard_proximity_sec,
+            self.contact_guard_rad, self.contact_guard_sec, self.contact_guard_depth)
+        try:
+            from unitree_hg.msg import LowCmd
+            self.create_subscription(LowCmd, '/lowcmd', self._on_lowcmd, 1,
+                                     callback_group=self._cb_group)
+        except ImportError:
+            self.get_logger().warn('contact guard: no unitree_hg; tracking error not logged')
+        self.get_logger().info(
+            f'contact guard {mode}: a joint {self.contact_guard_depth:.3f} rad past its clip '
+            f'({self.contact_guard_clip_inset:.4f} rad inside its limit) for '
+            f'{self.contact_guard_proximity_sec:.2f} s; tracking error '
+            f'{self.contact_guard_rad:.3f} rad for {self.contact_guard_sec:.2f} s logged')
+
+    def _on_lowcmd(self, msg):
+        """Keep golem_safety's latest relayed targets for the contact guard."""
+        with self._contact_lock:
+            self._contact_guard.set_targets([m.q for m in msg.motor_cmd])
+
+    def _contact_halt_reason(self, arms, tag):
+        """
+        Return why the contact guard stops the guarded move `tag` in flight, or None.
+
+        Each crossing is logged once per move; only 'on' stops, and only past the clip.
+        """
+        now = self.robot_now()
+        with self._contact_lock:
+            past = self._contact_guard.past_clip(arms, now)
+            track = self._contact_guard.tracking(arms, now)
+        if track is not None and ('track', tag) not in self._contact_seen:
+            self._contact_seen.add(('track', tag))
+            self.get_logger().warn(
+                f'contact guard: arm move [{tag}]: {track[0]} tracking error {track[1]:.3f} rad '
+                f'for {self.contact_guard_sec:.2f} s')
+        if past is None:
+            return None
+        arm, joint, rad = past
+        if self.contact_guard_mode == 'observe':
+            if ('past', tag) not in self._contact_seen:
+                self._contact_seen.add(('past', tag))
+                self.get_logger().warn(
+                    f'contact guard (observe): arm move [{tag}]: {joint} {rad:.3f} rad past its '
+                    f'clip for {self.contact_guard_proximity_sec:.2f} s')
+            return None
+        if self._contact_trip is None:
+            self._contact_trip = (arm, joint, rad, tag)
+            self.get_logger().error(
+                f'contact guard: arm move [{tag}] stopped: {joint} {rad:.3f} rad past its clip '
+                f'for {self.contact_guard_proximity_sec:.2f} s (pushed toward its e-stop)')
+        return f'contact: {joint} past its clip'
+
+    def _contact_back_off(self, targets, starts, tag):
+        """Back the tripped arm's hand off along the reverse of its move (starts -> targets)."""
+        arm = self._contact_trip[0]
+        cur = self._latest_pinch_pose(arm)
+        if cur is None or arm not in targets:
+            return
+        c = np.array([cur.position.x, cur.position.y, cur.position.z])
+        start = starts.get(arm)
+        d = np.array([targets[arm].position.x, targets[arm].position.y, targets[arm].position.z])
+        d = d - (c if start is None else np.array(
+            [start.position.x, start.position.y, start.position.z]))
+        n = float(np.linalg.norm(d))
+        # no direction to reverse: straight up, away from a support under the hand
+        back = c + (np.array([0.0, 0.0, 1.0]) * self.contact_guard_backoff_m if n < 1e-4
+                    else -d / n * self.contact_guard_backoff_m)
+        goal = {arm: Pose(position=Point(x=float(back[0]), y=float(back[1]), z=float(back[2])),
+                          orientation=cur.orientation)}
+        self.get_logger().warn(
+            f'contact guard: backing {arm} off {self.contact_guard_backoff_m * 100:.0f}cm')
+        self._send_one_grasp_goal(goal, RETRACT_GOAL_SEC, None, False,
+                                  f'{CONTACT_BACKOFF_TAG} after [{tag}]',
+                                  ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL)
 
     def latest_joint_state(self):
         """
@@ -1715,6 +2371,41 @@ class SkillsBase(Node):
                 return None
             self._sleep_robot(ROBOT_WAIT_POLL_SEC, threading.Event())
         return self._gripper_state_mm[arm]
+
+    def gripper_released(self, arm, since, held_mm):
+        """
+        Wait until `arm`'s Magpie reads open past the released object; return (open, last mm).
+
+        `since`: robot time (s) the open was commanded; only states arriving after
+        it count. Open means two successive such states both read at least
+        OPEN_GRIP_MIN_MM and `held_mm` (the object's width, mm, or None) plus
+        RELEASE_OPEN_MARGIN_MM, the second no more than RELEASE_OPEN_SETTLE_TOL_MM
+        below the first (still opening or settled). Gives up after
+        RELEASE_OPEN_WAIT_SEC of robot time; last mm is None when no state came.
+        """
+        need = OPEN_GRIP_MIN_MM
+        if held_mm is not None:
+            need = max(need, held_mm + RELEASE_OPEN_MARGIN_MM)
+        deadline = self.robot_now() + RELEASE_OPEN_WAIT_SEC
+        prev = last = None
+        while True:
+            left = deadline - self.robot_now()
+            if left <= 0.0:
+                return False, last
+            width = self.gripper_aperture_since(arm, since, left)
+            if width is None:
+                return False, last
+            # the next reading must be a state that arrives after this one
+            since = self.robot_now()
+            if (prev is not None and prev >= need and width >= need
+                    and width >= prev - RELEASE_OPEN_SETTLE_TOL_MM):
+                return True, width
+            prev = last = width
+
+    def gripper_trace(self, arm, t0, t1):
+        """Return `arm`'s gripper states [(robot time s, mm)] that arrived from `t0` to `t1`."""
+        return [(t, mm) for t, mm in list(self._gripper_trace.get(arm, ()))
+                if t0 <= t <= t1]
 
     def gripper_aperture(self, arm):
         """

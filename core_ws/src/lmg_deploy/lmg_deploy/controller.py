@@ -23,6 +23,10 @@ order (locomanip_marl_env.py _get_observations, then _pre_physics_step):
      within torque_headroom x effort_limits (mdp.actions.torque_bounds).
      With export.yaml's arm_ik block the arms are mdp.IKPostureArmAction's
      instead (below).
+     With export.yaml's torso_action_scale the arms' actor drives the torso
+     joint too: its action is one wider, the torso's first (the joint order),
+     and the torso's target is default + torso_action_scale * that action,
+     bounded as every target is. Without it the torso holds its default angle.
 
 arm_ik (mdp.IKPostureArmAction, LocoManip-ArmsOnly-v0 / LocoManip-Marl-Direct-v0
 runs; Locomanipulation_game's mujoco_evals/mujoco_sim.py MarlMujoco is the
@@ -110,6 +114,7 @@ from lmg_deploy.rotations import (
 
 NUM_JOINTS = 27
 NUM_LEGS = 12
+TORSO = 12
 ARM_START = 13
 NUM_ARM_JOINTS = 14
 # The observation terms step() can build, in order (gait_phase_cos only with cfg["gait_phase_cos"]). An export's
@@ -182,6 +187,9 @@ class MarlController:
                                                        cfg.get("target_limits"))
         self.legs_scale = self._scales(cfg.get("leg_action_scales"), cfg["legs"]["action_scale"], NUM_LEGS)
         self.arms_scale = self._scales(cfg.get("arm_residual_scales"), cfg["arms"]["residual_scale"], NUM_ARM_JOINTS)
+        # the arms' actor drives the torso joint with its first action (module doc, step 4); None: the torso is held
+        scale = cfg.get("torso_action_scale")
+        self.torso_scale = None if scale is None else float(scale)
         self.ik_damping = float(cfg["arms"]["ik_damping"])
         # export.yaml's max_ik_step (the run's, per its control step) over the template's
         self.max_ik_step = float(cfg.get("max_ik_step", cfg["arms"]["max_ik_step"]))
@@ -248,7 +256,8 @@ class MarlController:
         # rad, the engage blend's start (None: no blend)
         self.blend_from = (None if held_target is None or not self.engage_blend_steps
                            else np.asarray(held_target, dtype=np.float64)[:NUM_LEGS].copy())
-        self.arms_last = np.zeros(self.n_arm_actions)
+        self.torso_last = np.zeros(1)   # the torso's action (torso_action_scale), the first of the arms'
+        self.arms_last = np.zeros(self.n_arm_actions + (self.torso_scale is not None))
         self.residual = np.zeros(self.n_arm_actions)   # the arms' action after the low-pass (or integration)
         # arm_ik's state, as IKPostureArmAction.reset leaves it: the target from the measured arm angles, at rest
         self.ik_q = (state.q if state is not None else self.default)[ARM_START:].copy()
@@ -354,6 +363,11 @@ class MarlController:
 
         target = self.default.copy()
         target[:NUM_LEGS] = self.legs_targets(legs_action, state)
+        if self.torso_scale is not None:
+            torso = slice(TORSO, TORSO + 1)
+            self.torso_last, arms_action = arms_action[:1], arms_action[1:]
+            target[torso] = self._torque_bound(
+                self._bound(self.default[torso] + self.torso_scale * self.torso_last, torso), state, torso)
         arms = slice(ARM_START, NUM_JOINTS)
         if self.arm_ik is not None:
             target[arms] = self._posture_arms(state, arms_action)
@@ -368,7 +382,8 @@ class MarlController:
 
         # What each agent observes of its action next step (mdp.applied_action).
         self.legs_last = (target[:NUM_LEGS] - self.default[:NUM_LEGS]) / self.legs_scale
-        self.arms_last = self.residual.copy()
+        self.arms_last = (self.residual.copy() if self.torso_scale is None
+                          else np.concatenate([self.torso_last, self.residual]))
         self.steps += 1
         return JointCommand(q=target, kp=self.kp.copy(), kd=self.kd.copy())
 
@@ -389,8 +404,10 @@ class MarlController:
         c = self.arm_ik or {}
         self.n_arm_actions = 2 * NUM_ARM_JOINTS if self.arm_ik and c.get("posture_actions", True) else NUM_ARM_JOINTS
         num_actions = cfg["arms"].get("num_actions")
-        if num_actions is not None and int(num_actions) != self.n_arm_actions:
-            raise ValueError(f"arms.num_actions {num_actions}, but arm_ik's action is {self.n_arm_actions} wide")
+        expected = self.n_arm_actions + (self.torso_scale is not None)
+        if num_actions is not None and int(num_actions) != expected:
+            raise ValueError(f"arms.num_actions {num_actions}, but the arms' action is {expected} wide "
+                             "(arm_ik, torso_action_scale)")
         if self.arm_ik is None:
             return
         if self.num_arms != 2:

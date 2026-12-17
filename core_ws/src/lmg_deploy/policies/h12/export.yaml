@@ -1,266 +1,277 @@
-rest_pose:
-- - 0.234006
-  - 0.209505
-  - 0.094968
-  - 1.0
-  - 3.0e-06
-  - 2.0e-06
-  - 9.0e-06
-- - 0.234012
-  - -0.209478
-  - 0.094963
-  - 1.0
-  - 3.0e-06
-  - 9.0e-06
-  - 9.0e-06
-target_limits:
-  left_hip_yaw_joint:
-  - -0.409
-  - 0.409
-  left_hip_pitch_joint:
-  - -3.119
-  - 2.479
-  left_hip_roll_joint:
-  - -0.409
-  - 3.119
-  left_knee_joint:
-  - -0.099
-  - 2.169
-  left_ankle_pitch_joint:
-  - -0.876334
-  - 0.502598
-  left_ankle_roll_joint:
-  - -0.220799
-  - 0.220799
-  right_hip_yaw_joint:
-  - -0.409
-  - 0.409
-  right_hip_pitch_joint:
-  - -3.119
-  - 2.479
-  right_hip_roll_joint:
-  - -3.119
-  - 0.409
-  right_knee_joint:
-  - -0.099
-  - 2.169
-  right_ankle_pitch_joint:
-  - -0.876334
-  - 0.502598
-  right_ankle_roll_joint:
-  - -0.220799
-  - 0.220799
-  torso_joint:
-  - -2.329
-  - 2.329
-  left_shoulder_pitch_joint:
-  - -3.119
-  - 1.549
-  left_shoulder_roll_joint:
-  - -0.359
-  - 3.379
-  left_shoulder_yaw_joint:
-  - -2.639
-  - 2.989
-  left_elbow_joint:
-  - -0.929
-  - 3.159
-  left_wrist_roll_joint:
-  - -2.989
-  - 2.729
-  left_wrist_pitch_joint:
-  - -0.4415
-  - 0.4415
-  left_wrist_yaw_joint:
-  - -1.249
-  - 1.249
-  right_shoulder_pitch_joint:
-  - -3.119
-  - 1.549
-  right_shoulder_roll_joint:
-  - -3.379
-  - 0.359
-  right_shoulder_yaw_joint:
-  - -2.989
-  - 2.639
-  right_elbow_joint:
-  - -0.929
-  - 3.159
-  right_wrist_roll_joint:
-  - -2.729
-  - 2.989
-  right_wrist_pitch_joint:
-  - -0.4415
-  - 0.4415
-  right_wrist_yaw_joint:
-  - -1.249
-  - 1.249
-gait_phase_cos: true
-imu:
-  frame: livox_imu_link
-  offset:
-  - 0.0
-  - 0.0
-  - 0.0
-  gyro_lowpass_hz: 8.0
-control_dt: 0.01
+control_dt: 0.02
 kp:
-- 250.0
-- 250.0
-- 250.0
-- 400.0
-- 80.0
+- 200.0
+- 200.0
+- 200.0
+- 300.0
 - 40.0
-- 250.0
-- 250.0
-- 250.0
-- 400.0
-- 80.0
 - 40.0
-- 600.0
-- 250.0
-- 400.0
-- 80.0
-- 80.0
-- 20.0
-- 20.0
-- 20.0
-- 250.0
-- 400.0
-- 80.0
-- 80.0
-- 20.0
-- 20.0
-- 20.0
+- 200.0
+- 200.0
+- 200.0
+- 300.0
+- 40.0
+- 40.0
+- 160.0
+- 240.0
+- 200.0
+- 150.0
+- 150.0
+- 120.0
+- 120.0
+- 120.0
+- 240.0
+- 200.0
+- 150.0
+- 150.0
+- 120.0
+- 120.0
+- 120.0
 kd:
-- 6.5
-- 6.5
-- 6.5
-- 10.0
-- 1.5
-- 0.4
-- 6.5
-- 6.5
-- 6.5
-- 10.0
-- 1.5
-- 0.4
-- 6.0
-- 6.0
-- 10.0
+- 2.5
+- 2.5
+- 2.5
+- 4.0
 - 2.0
 - 2.0
-- 0.5
-- 0.5
-- 0.5
-- 6.0
+- 2.5
+- 2.5
+- 2.5
+- 4.0
+- 2.0
+- 2.0
 - 10.0
-- 2.0
-- 2.0
-- 0.5
-- 0.5
-- 0.5
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
+- 12.0
 default_joint_pos:
 - 0.0
-- -0.375
+- -0.3
 - 0.0
-- 0.697
-- -0.322
-- 0.0
-- 0.0
-- -0.375
-- 0.0
-- 0.697
-- -0.322
+- 0.6
+- -0.3
 - 0.0
 - 0.0
+- -0.3
+- 0.0
+- 0.6
+- -0.3
 - 0.0
 - 0.0
+- 0.3
+- 0.2
 - 0.0
-- 0.0
-- 0.0
-- 0.0
+- 0.3
 - 0.0
 - 0.0
 - 0.0
+- 0.3
+- -0.2
+- 0.0
+- 0.3
 - 0.0
 - 0.0
 - 0.0
-- 0.0
-- 0.0
+legs:
+  policy: legs.pt
+  num_obs: 77
+  num_actions: 12
+  action_scale: 0.25
+arms:
+  policy: arms.pt
+  num_obs: 77
+  num_actions: 15
+  residual_scale: 0.05
+  residual_cutoff_hz: 1000.0
+  ee_frames:
+  - left_wrist_yaw_link
+  - right_wrist_yaw_link
+  ik_damping: 0.05
+  max_ik_step: 100.0
 leg_action_scales:
-- 0.2
-- 0.2
-- 0.2
-- 0.1875
-- 0.125
 - 0.25
-- 0.2
-- 0.2
-- 0.2
-- 0.1875
-- 0.125
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.25
+- 0.25
 - 0.25
 arm_residual_scales:
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-- 0.0
-max_ik_step: 0.05
-residual_cutoff_hz: 3.0
-ik_damping: 0.05
-clip_actions: 10.0
-gait_period: 0.7
-zero_cmd_eps: 0.03
-command_ranges:
-  lin_vel_x:
-  - -0.55
-  - 0.55
-  lin_vel_y:
-  - -0.54
-  - 0.54
-  ang_vel_z:
-  - -0.97
-  - 0.97
-command_filter_tau: 0.5
-arm_goals: false
-legs_obs_terms:
-- base_lin_acc
+- 0.041667
+- 0.05
+- 0.03
+- 0.03
+- 0.039583
+- 0.039583
+- 0.039583
+- 0.041667
+- 0.05
+- 0.03
+- 0.03
+- 0.039583
+- 0.039583
+- 0.039583
+max_ik_step: 100.0
+residual_cutoff_hz: 1000.0
+arm_ik:
+  trajectory: true
+  trajectory_max_vel: null
+  posture_actions: false
+  posture_from_command: false
+  posture_scale: 0.0
+  posture_gain: 0.0
+  limit_margin: 0.0
+  gravity_offset: false
+  rot_weight: 0.3
+clip_actions: 100.0
+command_filter_tau: 0.0
+zero_cmd_eps: 0.1
+gait_phase_cos: false
+imu:
+  frame: imu_link
+legs_obs_terms: &id001
 - base_ang_vel
 - projected_gravity
 - velocity_commands
-- arm_goal
-- joint_pos
-- joint_vel
-- gait_phase
-- gait_phase_cos
-- actions
-arms_obs_terms:
-- base_lin_acc
-- base_ang_vel
-- projected_gravity
-- velocity_commands
-- arm_goal
 - ee_targets
 - joint_pos
 - joint_vel
-- gait_phase
-- gait_phase_cos
-- actions
-- wrist_poses
-- wrist_errors
+arms_obs_terms: *id001
+target_limits:
+  left_hip_yaw_joint:
+  - -0.429
+  - 0.429
+  left_hip_pitch_joint:
+  - -3.139
+  - 2.499
+  left_hip_roll_joint:
+  - -0.429
+  - 3.139
+  left_knee_joint:
+  - -0.119
+  - 2.189
+  left_ankle_pitch_joint:
+  - -0.896334
+  - 0.522598
+  left_ankle_roll_joint:
+  - -0.260799
+  - 0.260799
+  right_hip_yaw_joint:
+  - -0.429
+  - 0.429
+  right_hip_pitch_joint:
+  - -3.139
+  - 2.499
+  right_hip_roll_joint:
+  - -3.139
+  - 0.429
+  right_knee_joint:
+  - -0.119
+  - 2.189
+  right_ankle_pitch_joint:
+  - -0.896334
+  - 0.522598
+  right_ankle_roll_joint:
+  - -0.260799
+  - 0.260799
+  torso_joint:
+  - -2.349
+  - 2.349
+  left_shoulder_pitch_joint:
+  - -3.139
+  - 1.569
+  left_shoulder_roll_joint:
+  - -0.379
+  - 3.399
+  left_shoulder_yaw_joint:
+  - -2.659
+  - 3.009
+  left_elbow_joint:
+  - -0.949
+  - 3.179
+  left_wrist_roll_joint:
+  - -3.009
+  - 2.749
+  left_wrist_pitch_joint:
+  - -0.4615
+  - 0.4615
+  left_wrist_yaw_joint:
+  - -1.269
+  - 1.269
+  right_shoulder_pitch_joint:
+  - -3.139
+  - 1.569
+  right_shoulder_roll_joint:
+  - -3.399
+  - 0.379
+  right_shoulder_yaw_joint:
+  - -3.009
+  - 2.659
+  right_elbow_joint:
+  - -0.949
+  - 3.179
+  right_wrist_roll_joint:
+  - -2.749
+  - 3.009
+  right_wrist_pitch_joint:
+  - -0.4615
+  - 0.4615
+  right_wrist_yaw_joint:
+  - -1.269
+  - 1.269
+rest_pose:
+- - 0.08934035465159147
+  - 0.3021800172693867
+  - -0.00906649096075518
+  - 0.9507438934942767
+  - 0.09400645071846536
+  - 0.2928521383194572
+  - 0.038554653264967265
+- - 0.08934035465159147
+  - -0.3021800172693867
+  - -0.00906649096075518
+  - 0.9507438934942767
+  - -0.09400645071846536
+  - 0.2928521383194572
+  - -0.038554653264967265
+arm_goals: true
+arm_goal_frame: pelvis
+arm_goal_keeps_walking: true
+command_ranges:
+  lin_vel_x:
+  - -0.5
+  - 1.5
+  lin_vel_y:
+  - -0.5
+  - 0.5
+  ang_vel_z:
+  - -1.0
+  - 1.0
+torso_action_scale: 0.25
+torque_headroom: null
 source:
-  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-11-19_10-32-00_LegsEnergyDefault200k_s43/checkpoints/agent_200160.pt
-  target_tables: /home/max/Locomanipulation_game/source/locomanipulation_game/locomanipulation_game/data/arm_target_tables_v3.pt
-  task: LocoManip-LegsOnly-v0
-  exported: '2026-11-19T21:49:51'
+  run: amass_s2_golem
+  stage1: amass_s1_golem_aware
+  exported: '2026-11-22T17:50:53'
+  trainer: h12_train
+  history_length: 10
+  tool_frame_offset_m:
+  - 0.231991
+  - 0.0
+  - 0.000625

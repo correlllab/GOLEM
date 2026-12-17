@@ -91,8 +91,13 @@ def report(name: str, a: dict, groups: list, rng) -> None:
 
 
 def full_gain_rows(a: dict) -> np.ndarray:
-    """Return the indices where the gains are at full scale."""
-    return np.flatnonzero(a['kp'] > 0.99 * a['kp'].max())
+    """Return the indices where the joint's gain is at its most common positive kp."""
+    pos = a['kp'] > 0.0
+    if not pos.any():
+        return np.zeros(0, dtype=np.int64)
+    vals, counts = np.unique(np.round(a['kp'][pos], 2), return_counts=True)
+    kp_mode = float(vals[int(np.argmax(counts))])
+    return np.flatnonzero(np.abs(a['kp'] - kp_mode) <= max(1e-2, 1e-2 * kp_mode))
 
 
 def step(npz: str, joint: str) -> None:

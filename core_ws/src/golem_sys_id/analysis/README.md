@@ -49,3 +49,30 @@ docker/scripts/docker_run.sh ros bash -lc '
 
 `sysid_common.py` holds the paths, the joint table (golem_safety's `robots/h12.yaml`, with the
 URDF's shoulder roll) and the odometry frame correction.
+
+## 3. Full 2026-12-16 SysID pipeline (single entry point)
+
+`analysis.sysid_0216` runs the complete, deterministic 2026-12-16 audit across all 82 `0216_*`
+bags with a pure-Python sqlite3/CDR extractor (no ROS runtime required, verified bit-for-bit
+against `extract.py`), pose-exact URDF CRBA inertia and forward kinematics, fixed `hold_arms`
+modal-gain phase selection, explicit models (rigid step, gravity-canceling sweep, 2-DOF
+hip-roll SEA, ankle linkage, `tau_est` ratio, static IMU, feet-based IMU calibration, mode-1
+stops), 5-95% bootstrap intervals, pinned Git LFS SHA-256 hashes, and diagnostic PNG figures:
+
+```bash
+cd core_ws/src/golem_sys_id
+nice -n 19 python3 -m analysis.sysid_0216 \
+  --bags bags --out /tmp/sysid_0216_out --workers 4
+```
+
+Outputs in `--out`:
+- `results_0216.yaml` and `results_0216.json`: deterministic machine-readable measurements;
+- `figures/`: step fits, sweep fits, hip-roll SEA Bode + onset plots, ankle stop envelope, and
+  the 27-joint summary bar chart.
+
+### Validation
+
+- Synthetic unit tests (CI-fast, inside `golem_ros` or host Python):
+  `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH=.:$PYTHONPATH python3 -m pytest test/test_sysid_0216.py`
+- Blind MuJoCo dry-run validation (requires `mujoco`):
+  `nice -n 19 python3 -m analysis.validate_sim_dry_run --bags bags --out /tmp/sysid_0216_dry_run.json`

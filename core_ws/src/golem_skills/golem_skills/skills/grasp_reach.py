@@ -28,6 +28,7 @@ import time
 import numpy as np
 
 from .. import reach_model
+from ..goal_pool import load_target_limits
 from ..perception_utils import pose_to_matrix
 
 
@@ -118,12 +119,36 @@ class GraspReach:
             ctx = multiprocessing.get_context('spawn')
             self._reach_conn, child = ctx.Pipe()
             self._reach_proc = ctx.Process(target=reach_model.serve,
-                                           args=(child, self.robot.name),
+                                           args=(child, self.robot.name,
+                                                 self._reach_clip_limits()),
                                            name='grasp_reach', daemon=True)
             self._reach_proc.start()
             child.close()
         except Exception as e:  # noqa: BLE001 - any failure turns the check off
             self._reach_stop(f'could not start the IK process ({type(e).__name__}: {e})')
+
+    def _reach_clip_limits(self):
+        """
+        Return the arm controller's target clip for the reach model, or None.
+
+        With the node's reach_margin_from_clip, lmg_deploy's installed export's
+        target_limits (goal_pool.load_target_limits), so a candidate's joint margin is
+        measured from where that controller stops commanding; None when it is off or the
+        export cannot be read (logged).
+        """
+        if not getattr(self, 'reach_margin_from_clip', False):
+            return None
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            limits = load_target_limits(get_package_share_directory('lmg_deploy'),
+                                        self.robot.name)
+        except (LookupError, OSError, KeyError, ImportError) as e:
+            self.get_logger().warn(f'reach margin from the clip: no target_limits ({e}); '
+                                   'margins from the model\'s limits')
+            return None
+        self.get_logger().info(f'reach margin from lmg_deploy\'s target clip ({len(limits)} '
+                               'joints)')
+        return limits
 
     def _reach_stop(self, reason):
         """Turn the check off for the node's life, stopping the child process; log why."""

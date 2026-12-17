@@ -184,8 +184,15 @@ class ReachResult:
 class ReachModel:
     """Follow pelvis-frame waypoints with golem_upper_ik's IK from a measured pose."""
 
-    def __init__(self, robot):
-        """Build `robot`'s IK model (~15 s: the URDF and self-collision model)."""
+    def __init__(self, robot, clip_limits=None):
+        """
+        Build `robot`'s IK model (~15 s: the URDF and self-collision model).
+
+        `clip_limits`: {joint name: (lower, upper)} [rad], the arm controller's target
+        clip (an lmg_deploy export's target_limits); joint_margin then measures from the
+        nearer of it and the model's limit, since the controller never commands past it.
+        """
+        self.clip_limits = dict(clip_limits or {})
         # the skills' profile (robots.py): its hand and tool frames
         self.robot = robot_profile(robot)
         self.profile = load_profile(self.robot.name)
@@ -263,7 +270,8 @@ class ReachModel:
         """
         Return (rad, joint name): `arm`'s IK joint nearest a position limit, and how near.
 
-        At the IK's current configuration; the arm's joints are the reduced model's
+        A limit is the model's, or the nearer clip_limits bound. At the IK's current
+        configuration; the arm's joints are the reduced model's
         joints named `<arm>_...` (both robots' profiles name them so).
         """
         model = self.model.model_body_reduced
@@ -273,8 +281,11 @@ class ReachModel:
             if not name.startswith(f'{arm}_'):
                 continue
             i = model.joints[j].idx_q
-            d = float(min(q[i] - model.lowerPositionLimit[i],
-                          model.upperPositionLimit[i] - q[i]))
+            lo, hi = model.lowerPositionLimit[i], model.upperPositionLimit[i]
+            if name in self.clip_limits:
+                lo = max(lo, self.clip_limits[name][0])
+                hi = min(hi, self.clip_limits[name][1])
+            d = float(min(q[i] - lo, hi - q[i]))
             if d < best[0]:
                 best = (d, name)
         return best
@@ -347,9 +358,11 @@ class ReachModel:
         return best
 
 
-def serve(conn, robot):
+def serve(conn, robot, clip_limits=None):
     """
     Build `robot`'s ReachModel and answer check requests on `conn` until the other end closes.
+
+    `clip_limits` goes to ReachModel.
 
     Sends ('ready', build s) or ('error', reason) once, then for each request
     (joint names, positions, frame, waypoints, obstacles) one ('ok', ReachModel.check's
@@ -358,7 +371,7 @@ def serve(conn, robot):
     """
     try:
         t0 = time.monotonic()
-        model = ReachModel(robot)
+        model = ReachModel(robot, clip_limits)
         conn.send(('ready', time.monotonic() - t0))
     except Exception as e:  # noqa: BLE001 - any failure is reported to the node
         conn.send(('error', f'{type(e).__name__}: {e}'))

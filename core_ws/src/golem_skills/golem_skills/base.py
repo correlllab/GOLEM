@@ -75,6 +75,7 @@ from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
 from .robots import ARMS, DEFAULT_ROBOT, ROBOTS, SLAM_FRAME, arm_of, robot_profile
+from .contact_guard import ContactGuard, guarded, load_arm_joints
 from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                             LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, PULL_IN_MAX_M,
                             PULL_IN_STEP_M, RELIEVE_SLACK_M, LeanTrend, arm_extension,
@@ -279,6 +280,8 @@ SPLIT_LIN_TOL = 0.025
 SPLIT_ANG_TOL = 0.10
 # s of robot time each goal of a retraction after a balance trip may take
 RETRACT_GOAL_SEC = 6.0
+# the tag of the contact guard's back-off move, which the guard itself does not judge
+CONTACT_BACKOFF_TAG = 'contact back-off'
 
 
 def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
@@ -743,6 +746,13 @@ class SkillsBase(Node):
                          'visual servo (as SkillGrasp.visual_servo) with its jaw-yaw term, '
                          'and place servoes its descent on the free hand\'s camera '
                          '(place_servo.py); read per goal')))
+        self.reach_margin_from_clip = bool(self.declare_parameter(
+            'reach_margin_from_clip', False, ParameterDescriptor(
+                description=('true: the reach model measures each candidate\'s joint margin '
+                             "from lmg_deploy's installed target clip (its export's "
+                             'target_limits) where that is nearer than the joint limit, so '
+                             'grasp and place rank candidates by how far they stay from where '
+                             'the arm policy stops commanding; read at start'))).value)
         self.declare_parameter('place_reoriented_releases', False, ParameterDescriptor(
             description=('true: place also tries set-down poses with the held cube turned '
                          'onto another face (90 and 180 deg about its horizontal axes), and '
@@ -753,6 +763,7 @@ class SkillsBase(Node):
                          'than the hand after the climb, and stop once the legs\' least '
                          'margin falls under the look gate between looks (skills/place.py '
                          '_verify_place); read per place')))
+        self._init_contact_guard()
         self.servo_box_source = make_box_source(
             box_source, self, detection_topics, self._cb_group)
 
@@ -1467,6 +1478,21 @@ class SkillsBase(Node):
         self._stance_halt = balance
         return balance
 
+    def _move_halt_check(self, targets, do_plan, starts, tag):
+        """Return the halt check of one arm goal: the arm halts and balance guard, then contact."""
+        base = functools.partial(self._arm_move_halt_reason, targets, do_plan, starts)
+        if (getattr(self, '_contact_guard', None) is None or not guarded(tag)
+                or CONTACT_BACKOFF_TAG in tag):
+            return base
+        with self._contact_lock:
+            self._contact_guard.reset()
+        self._contact_seen = set()
+
+        def check():
+            """Return the first reason to stop: arm halt or balance, then contact."""
+            return base() or self._contact_halt_reason(list(targets), tag)
+        return check
+
     def _retract_after_trip(self, starts, outer_gh, tag):
         """
         Bring the arms the balance guard stopped in, never out; return whether the lean eased.
@@ -1577,11 +1603,17 @@ class SkillsBase(Node):
                         else self.measured_frame_pose(self.robot.pinch_frames[arm]))
                   for arm in targets}
         self._balance_trip = None
+        self._contact_trip = None
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
                                          stable_stop_msgs, lin_tol, ang_tol)
         if self._balance_trip is not None:
             self._retract_after_trip(starts, outer_gh, tag)
             self._balance_trip = None
+            return False
+        if getattr(self, '_contact_trip', None) is not None:
+            self._contact_back_off(targets, starts, tag)
+            self.last_contact_trip = self._contact_trip
+            self._contact_trip = None
             return False
         return ok
 
@@ -1704,8 +1736,7 @@ class SkillsBase(Node):
             self.grasp_target_cli, goal, feedback_cb=_log_feedback,
             result_timeout=float(duration_sec) + 10.0, outer_gh=outer_gh,
             stop_event=stable_event,
-            halt_check=functools.partial(self._arm_move_halt_reason, targets, do_plan,
-                                         goal_starts))
+            halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
         self._note_arm_move_status(response, f'arm move {tag!r}')
         self._last_planning_failed = (
             response is not None and response.status == GoalStatus.STATUS_ABORTED
@@ -2059,6 +2090,142 @@ class SkillsBase(Node):
         with self._joints_lock:
             for name, position in zip(msg.name, msg.position):
                 self._joints[name] = (float(position), t)
+        if getattr(self, '_contact_guard', None) is not None:
+            with self._contact_lock:
+                self._contact_guard.update(t, dict(zip(msg.name, msg.position)))
+
+    def _init_contact_guard(self):
+        """
+        Declare the contact guard's parameters and, unless it is off, start it.
+
+        Proximity reads /joint_states against golem_safety's profile; the logged tracking
+        error also reads golem_safety's relayed targets on /lowcmd (unitree_hg, imported
+        only here, and without it only that error is not logged). Without golem_safety's
+        profile the guard stays off, with a warning.
+        """
+        mode = str(self.declare_parameter('contact_guard', 'off', ParameterDescriptor(
+            description=('off | observe | on: during servo, descent, release and climb arm '
+                         'moves, watch each moving arm: a joint past its target clip '
+                         '(contact_guard_clip_inset inside its profile limit) for '
+                         'contact_guard_proximity_sec, and its elbow and wrist tracking error '
+                         'over contact_guard_rad for contact_guard_sec; observe logs both, on '
+                         'also stops the move on the first and backs the hand off '
+                         'contact_guard_backoff_m along the reverse of the move '
+                         '(contact_guard.py); read at start'))).value)
+        self.contact_guard_clip_inset = float(self.declare_parameter(
+            'contact_guard_clip_inset', 0.0175 + 0.084, ParameterDescriptor(
+                description=('rad inside each arm joint\'s profile limit where the arm '
+                             'policy\'s targets are clipped: golem_safety\'s e-stop 1 deg '
+                             'inside it, the clip 0.084 rad inside that'))).value)
+        self.contact_guard_proximity_sec = float(self.declare_parameter(
+            'contact_guard_proximity_sec', 0.05, ParameterDescriptor(
+                description='s of robot time a joint past its clip stops the move')).value)
+        self.contact_guard_depth = float(self.declare_parameter(
+            'contact_guard_depth', 0.0, ParameterDescriptor(
+                description=('rad past the clip a joint must be to count: under lmg_deploy a '
+                             'wrist pinned at its clip rests up to 0.07 rad past it without '
+                             'contact'))).value)
+        self.contact_guard_rad = float(self.declare_parameter(
+            'contact_guard_rad', 0.15, ParameterDescriptor(
+                description='rad: the logged tracking-error threshold')).value)
+        self.contact_guard_sec = float(self.declare_parameter(
+            'contact_guard_sec', 0.1, ParameterDescriptor(
+                description='s of robot time the error must stay over it to be logged')).value)
+        self.contact_guard_backoff_m = float(self.declare_parameter(
+            'contact_guard_backoff_m', 0.02, ParameterDescriptor(
+                description='m the hand backs off after a contact stop')).value)
+        if mode not in ('off', 'observe', 'on'):
+            raise ValueError(f"contact_guard must be off, observe or on, not {mode!r}")
+        self.contact_guard_mode = mode
+        self._contact_guard = None
+        self._contact_lock = threading.Lock()
+        # (arm, joint, rad past the clip, move tag) of the stop in the move in flight
+        self._contact_trip = None
+        # the move tags whose proximity and tracking crossings were logged
+        self._contact_seen = set()
+        # the last stop's (arm, joint, rad past the clip, tag), for a skill to read
+        self.last_contact_trip = None
+        if mode == 'off':
+            return
+        joints = load_arm_joints(self.robot.name)
+        if not joints:
+            self.get_logger().warn('contact guard: no golem_safety profile; off')
+            self.contact_guard_mode = 'off'
+            return
+        self._contact_guard = ContactGuard(
+            joints, self.contact_guard_clip_inset, self.contact_guard_proximity_sec,
+            self.contact_guard_rad, self.contact_guard_sec, self.contact_guard_depth)
+        try:
+            from unitree_hg.msg import LowCmd
+            self.create_subscription(LowCmd, '/lowcmd', self._on_lowcmd, 1,
+                                     callback_group=self._cb_group)
+        except ImportError:
+            self.get_logger().warn('contact guard: no unitree_hg; tracking error not logged')
+        self.get_logger().info(
+            f'contact guard {mode}: a joint {self.contact_guard_depth:.3f} rad past its clip '
+            f'({self.contact_guard_clip_inset:.4f} rad inside its limit) for '
+            f'{self.contact_guard_proximity_sec:.2f} s; tracking error '
+            f'{self.contact_guard_rad:.3f} rad for {self.contact_guard_sec:.2f} s logged')
+
+    def _on_lowcmd(self, msg):
+        """Keep golem_safety's latest relayed targets for the contact guard."""
+        with self._contact_lock:
+            self._contact_guard.set_targets([m.q for m in msg.motor_cmd])
+
+    def _contact_halt_reason(self, arms, tag):
+        """
+        Return why the contact guard stops the guarded move `tag` in flight, or None.
+
+        Each crossing is logged once per move; only 'on' stops, and only past the clip.
+        """
+        now = self.robot_now()
+        with self._contact_lock:
+            past = self._contact_guard.past_clip(arms, now)
+            track = self._contact_guard.tracking(arms, now)
+        if track is not None and ('track', tag) not in self._contact_seen:
+            self._contact_seen.add(('track', tag))
+            self.get_logger().warn(
+                f'contact guard: arm move [{tag}]: {track[0]} tracking error {track[1]:.3f} rad '
+                f'for {self.contact_guard_sec:.2f} s')
+        if past is None:
+            return None
+        arm, joint, rad = past
+        if self.contact_guard_mode == 'observe':
+            if ('past', tag) not in self._contact_seen:
+                self._contact_seen.add(('past', tag))
+                self.get_logger().warn(
+                    f'contact guard (observe): arm move [{tag}]: {joint} {rad:.3f} rad past its '
+                    f'clip for {self.contact_guard_proximity_sec:.2f} s')
+            return None
+        if self._contact_trip is None:
+            self._contact_trip = (arm, joint, rad, tag)
+            self.get_logger().error(
+                f'contact guard: arm move [{tag}] stopped: {joint} {rad:.3f} rad past its clip '
+                f'for {self.contact_guard_proximity_sec:.2f} s (pushed toward its e-stop)')
+        return f'contact: {joint} past its clip'
+
+    def _contact_back_off(self, targets, starts, tag):
+        """Back the tripped arm's hand off along the reverse of its move (starts -> targets)."""
+        arm = self._contact_trip[0]
+        cur = self._latest_pinch_pose(arm)
+        if cur is None or arm not in targets:
+            return
+        c = np.array([cur.position.x, cur.position.y, cur.position.z])
+        start = starts.get(arm)
+        d = np.array([targets[arm].position.x, targets[arm].position.y, targets[arm].position.z])
+        d = d - (c if start is None else np.array(
+            [start.position.x, start.position.y, start.position.z]))
+        n = float(np.linalg.norm(d))
+        # no direction to reverse: straight up, away from a support under the hand
+        back = c + (np.array([0.0, 0.0, 1.0]) * self.contact_guard_backoff_m if n < 1e-4
+                    else -d / n * self.contact_guard_backoff_m)
+        goal = {arm: Pose(position=Point(x=float(back[0]), y=float(back[1]), z=float(back[2])),
+                          orientation=cur.orientation)}
+        self.get_logger().warn(
+            f'contact guard: backing {arm} off {self.contact_guard_backoff_m * 100:.0f}cm')
+        self._send_one_grasp_goal(goal, RETRACT_GOAL_SEC, None, False,
+                                  f'{CONTACT_BACKOFF_TAG} after [{tag}]',
+                                  ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL)
 
     def latest_joint_state(self):
         """

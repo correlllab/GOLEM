@@ -3,6 +3,23 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV2_SysID` engage, 2026-12-17
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `0217_paperv2_engage` | 2026-12-17 12:49 | 15 s | the first real engage of `PaperV2_SysID` agent_153600 (GOLEM PR #126): `lmg_real.launch.py start_position_verified:=true` on the onboard PC, the pre-pose on its feet with the hoist taut, then `/marl_deploy_node/confirm_engage` at 8.2 s; ended on the operator's estop at 12.5 s. Recorded on the operator desktop: `/lowstate`, `/lowcmd`, `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in`, `/rosout`, `/marl_deploy_node/state`, `/cmd_vel`, `/nav_cmd_vel` (empty), `/Odometry`. `npz/0217_paperv2_engage.npz` is the bag through `analysis/extract.py` with `/rosout`, `/marl_deploy_node/state` and `/Odometry` |
+
+What it showed:
+
+- The pre-pose settled (max error 0.106 rad) and held still (gyro RMS 0.01 rad/s).
+- After the confirm the torso stayed within -2.8 to +1.1 deg of pitch and -2.1 to +2.1 deg of roll,
+  and the load stayed even (knees -33 / -34 N m `tau_est`), unlike `0216_paper15dof_engage{2,3}`.
+- The leg targets moved in large single steps the whole time, not only at the engage: up to
+  0.75 rad in one 10 ms step in the first 0.5 s (left ankle pitch) and up to 1.06 rad later
+  (left ankle pitch; hip pitch and roll 0.4-0.6), a mean step of 0.05-0.08 rad over the legs. The
+  torso shook at 0.10-0.16 rad/s gyro RMS, and the hips yawed apart (left -0.14, right +0.12 rad).
+- Item 8's walk was not run.
+
 ## System identification, 2026-12-16
 
 The checklist was `reports/2026-12-16_sysid_plan.md` (GOLEM PR #111); item numbers below are its

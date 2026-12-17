@@ -1,0 +1,948 @@
+status: PROPOSED (not applied to CL_Assets)
+robot: h1_2
+date: '2026-12-17'
+dataset: 2026-12-16 SysID (82 bags, core_ws/src/golem_sys_id/bags/0216_*)
+report: core_ws/src/golem_sys_id/reports/2026-12-17_sim_to_real.md
+supersedes: 2026-12-15 h1_2_joint_dynamics.yaml (invalid mode-0 brake coast-downs)
+sensors:
+  imu_feet_calibration_deg:
+    roll_deg: 1.285
+    roll_ci:
+    - 1.221
+    - 1.298
+    pitch_deg: -1.535
+    pitch_ci:
+    - -1.559
+    - -1.465
+    source: 0216_imucal_{A1,B1,A2,B2} (matches lmg_deploy calibrate_imu to 0.0005 deg)
+  right_ankle_pitch_residual_rad: 0.0272
+  right_ankle_roll_mirrored_residual_rad: 0.0163
+  ls_dq_lowpass_butter2_hz:
+    hip_knee_torso_slots_0_1_2_3_6_7_8_9_12: 19.7
+    range_hz:
+    - 19.0
+    - 20.6
+    group_delay_ms: 11.5
+    note: Confirms h12_drive.py 21 Hz 2nd-order Butterworth within 1.3 Hz
+  bus_update_rates_hz:
+    legs_and_torso_slots_0_to_12: 475.0
+    arms_and_wrists_slots_13_to_26: 235.0
+    cmd_to_tau_est_delay_ms:
+      legs_and_torso:
+      - 4.0
+      - 6.0
+      arms_and_wrists:
+      - 8.0
+      - 10.0
+hip_roll_sea:
+  slots:
+  - 2
+  - 8
+  proposed_J_kg_m2: 0.1314
+  proposed_k_nm_rad: 525.9
+  proposed_c_nms_rad: 8.49
+  proposed_b_link_nms_rad: 15.23
+  proposed_delay_ms: 8.45
+  left:
+    J_kg_m2: 0.134022
+    J_ci:
+    - 0.097958
+    - 0.141708
+    k_nm_rad: 536.629842
+    k_ci:
+    - 417.52176
+    - 644.171465
+    c_nms_rad: 7.867484
+    c_ci:
+    - 7.252519
+    - 9.589854
+    b_link_nms_rad: 14.545841
+    b_link_ci:
+    - 13.015252
+    - 15.928134
+    delay_ms: 7.969644
+    delay_ci:
+    - 7.601385
+    - 9.456064
+    f_resonance_hz: 10.389465
+    robot_20Hz:
+      gain: 0.089876
+      phase_deg: 161.361703
+  right:
+    J_kg_m2: 0.128725
+    J_ci:
+    - 0.106966
+    - 0.143706
+    k_nm_rad: 515.215738
+    k_ci:
+    - 422.976709
+    - 711.638662
+    c_nms_rad: 9.111372
+    c_ci:
+    - 8.326419
+    - 10.991359
+    b_link_nms_rad: 15.90896
+    b_link_ci:
+    - 14.438163
+    - 16.763828
+    delay_ms: 8.939212
+    delay_ci:
+    - 8.464996
+    - 10.027913
+    f_resonance_hz: 10.374121
+    robot_20Hz:
+      gain: 0.089856
+      phase_deg: 161.831168
+joints:
+  left_hip_yaw_joint:
+    slot: 0
+    I_measured_step_kg_m2: 0.1173
+    I_measured_ci:
+    - 0.1097
+    - 0.1267
+    I_link_urdf_fixed_qtest_kg_m2: 0.1105
+    I_link_urdf_free_qtest_kg_m2: 0.0603
+    armature:
+      proposed_kg_m2: 0.0319
+      bracket_fixed_to_free:
+      - 0.0068
+      - 0.057
+      confidence: medium (gantry recoil bracket)
+      note: bracketed between fixed-base and free-base URDF CRBA due to measured gantry recoil (see torso_gyro_recoil_slope)
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.076
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.726
+      ci_5_95:
+      - 1.597
+      - 1.822
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 4.0
+    q_update_hz: 457.0
+    tau_est_over_pd_ratio: 0.849
+    step_r2: 0.999
+  left_hip_pitch_joint:
+    slot: 1
+    I_measured_step_kg_m2: 0.9745
+    I_measured_ci:
+    - 0.4403
+    - 1.0209
+    I_link_urdf_fixed_qtest_kg_m2: 2.106
+    I_link_urdf_free_qtest_kg_m2: 1.0228
+    armature:
+      proposed_kg_m2: 0.04
+      bracket_fixed_to_free:
+      - -1.1315
+      - -0.0483
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 10.627
+      ci_5_95:
+      - 10.564
+      - 12.825
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.576
+      ci_5_95:
+      - 1.427
+      - 1.716
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 463.5
+    tau_est_over_pd_ratio: 0.98
+    step_r2: 0.9937
+  left_hip_roll_joint:
+    slot: 2
+    I_measured_step_kg_m2: 0.429
+    I_measured_ci:
+    - 0.3009
+    - 0.5413
+    I_link_urdf_fixed_qtest_kg_m2: 2.0858
+    I_link_urdf_free_qtest_kg_m2: 1.3367
+    armature:
+      proposed_kg_m2: 0.01
+      bracket_fixed_to_free:
+      - -1.6568
+      - -0.9077
+      confidence: high (via SEA)
+      note: link-side armature under SEA (rotor J=0.131 kg*m^2 modeled in hip_roll_sea)
+    damping:
+      proposed_nms_rad: 14.546
+      ci_5_95:
+      - 13.015
+      - 15.928
+      source: measured (2026-12-16 SEA joint chirp+step fit link damping)
+    frictionloss:
+      proposed_nm: 1.396
+      ci_5_95:
+      - 1.311
+      - 1.473
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 464.3
+    tau_est_over_pd_ratio: 0.966
+    step_r2: 0.9884
+  left_knee_joint:
+    slot: 3
+    I_measured_step_kg_m2: 0.3174
+    I_measured_ci:
+    - 0.3073
+    - 0.3244
+    I_link_urdf_fixed_qtest_kg_m2: 0.3124
+    I_link_urdf_free_qtest_kg_m2: 0.2155
+    armature:
+      proposed_kg_m2: 0.0534
+      bracket_fixed_to_free:
+      - 0.005
+      - 0.1019
+      confidence: medium (gantry recoil bracket)
+      note: bracketed between fixed-base and free-base URDF CRBA due to measured gantry recoil (see torso_gyro_recoil_slope)
+    damping:
+      proposed_nms_rad: 1.483
+      ci_5_95:
+      - 0.775
+      - 2.093
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 2.063
+      ci_5_95:
+      - 1.887
+      - 2.201
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 464.9
+    tau_est_over_pd_ratio: 0.98
+    step_r2: 0.9998
+  left_ankle_pitch_joint:
+    slot: 4
+    I_measured_step_kg_m2: 0.0632
+    I_measured_ci:
+    - 0.0602
+    - 0.0671
+    I_link_urdf_fixed_qtest_kg_m2: 0.0051
+    I_link_urdf_free_qtest_kg_m2: 0.0051
+    armature:
+      proposed_kg_m2: 0.0581
+      bracket_fixed_to_free:
+      - 0.0581
+      - 0.0581
+      confidence: high
+      note: measured linkage-reflected motor+pushrod inertia (URDF holds foot only)
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.0
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.909
+      ci_5_95:
+      - 0.883
+      - 0.94
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 483.0
+    tau_est_over_pd_ratio: 0.763
+    step_r2: 0.9981
+  left_ankle_roll_joint:
+    slot: 5
+    I_measured_step_kg_m2: 0.0639
+    I_measured_ci:
+    - 0.0522
+    - 0.0699
+    I_link_urdf_fixed_qtest_kg_m2: 0.0008
+    I_link_urdf_free_qtest_kg_m2: 0.0008
+    armature:
+      proposed_kg_m2: 0.063
+      bracket_fixed_to_free:
+      - 0.063
+      - 0.063
+      confidence: high
+      note: measured linkage-reflected motor+pushrod inertia (URDF holds foot only)
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.0
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.042
+      ci_5_95:
+      - 0.901
+      - 1.132
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 4.0
+    q_update_hz: 489.9
+    tau_est_over_pd_ratio: 0.329
+    step_r2: 0.9909
+  right_hip_yaw_joint:
+    slot: 6
+    I_measured_step_kg_m2: 0.1129
+    I_measured_ci:
+    - 0.1057
+    - 0.1177
+    I_link_urdf_fixed_qtest_kg_m2: 0.1137
+    I_link_urdf_free_qtest_kg_m2: 0.0612
+    armature:
+      proposed_kg_m2: 0.0259
+      bracket_fixed_to_free:
+      - -0.0008
+      - 0.0517
+      confidence: medium (gantry recoil bracket)
+      note: bracketed between fixed-base and free-base URDF CRBA due to measured gantry recoil (see torso_gyro_recoil_slope)
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.088
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.44
+      ci_5_95:
+      - 1.266
+      - 1.586
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 4.0
+    q_update_hz: 475.3
+    tau_est_over_pd_ratio: 0.855
+    step_r2: 0.9993
+  right_hip_pitch_joint:
+    slot: 7
+    I_measured_step_kg_m2: 0.5375
+    I_measured_ci:
+    - 0.4157
+    - 0.641
+    I_link_urdf_fixed_qtest_kg_m2: 2.1033
+    I_link_urdf_free_qtest_kg_m2: 1.0262
+    armature:
+      proposed_kg_m2: 0.04
+      bracket_fixed_to_free:
+      - -1.5659
+      - -0.4888
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 11.624
+      ci_5_95:
+      - 11.061
+      - 13.499
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.498
+      ci_5_95:
+      - 1.35
+      - 1.625
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 462.8
+    tau_est_over_pd_ratio: 0.981
+    step_r2: 0.9902
+  right_hip_roll_joint:
+    slot: 8
+    I_measured_step_kg_m2: 0.4322
+    I_measured_ci:
+    - 0.327
+    - 0.5317
+    I_link_urdf_fixed_qtest_kg_m2: 2.0916
+    I_link_urdf_free_qtest_kg_m2: 1.3387
+    armature:
+      proposed_kg_m2: 0.01
+      bracket_fixed_to_free:
+      - -1.6594
+      - -0.9065
+      confidence: high (via SEA)
+      note: link-side armature under SEA (rotor J=0.131 kg*m^2 modeled in hip_roll_sea)
+    damping:
+      proposed_nms_rad: 15.909
+      ci_5_95:
+      - 14.438
+      - 16.764
+      source: measured (2026-12-16 SEA joint chirp+step fit link damping)
+    frictionloss:
+      proposed_nm: 1.672
+      ci_5_95:
+      - 1.601
+      - 1.745
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 4.0
+    q_update_hz: 471.3
+    tau_est_over_pd_ratio: 0.952
+    step_r2: 0.9905
+  right_knee_joint:
+    slot: 9
+    I_measured_step_kg_m2: 0.3115
+    I_measured_ci:
+    - 0.2932
+    - 0.328
+    I_link_urdf_fixed_qtest_kg_m2: 0.3098
+    I_link_urdf_free_qtest_kg_m2: 0.2134
+    armature:
+      proposed_kg_m2: 0.0499
+      bracket_fixed_to_free:
+      - 0.0016
+      - 0.0981
+      confidence: medium (gantry recoil bracket)
+      note: bracketed between fixed-base and free-base URDF CRBA due to measured gantry recoil (see torso_gyro_recoil_slope)
+    damping:
+      proposed_nms_rad: 1.232
+      ci_5_95:
+      - 0.761
+      - 1.906
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 2.194
+      ci_5_95:
+      - 1.926
+      - 2.453
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 469.2
+    tau_est_over_pd_ratio: 0.986
+    step_r2: 0.9995
+  right_ankle_pitch_joint:
+    slot: 10
+    I_measured_step_kg_m2: 0.069
+    I_measured_ci:
+    - 0.0663
+    - 0.0745
+    I_link_urdf_fixed_qtest_kg_m2: 0.0051
+    I_link_urdf_free_qtest_kg_m2: 0.0051
+    armature:
+      proposed_kg_m2: 0.0639
+      bracket_fixed_to_free:
+      - 0.0639
+      - 0.0639
+      confidence: high
+      note: measured linkage-reflected motor+pushrod inertia (URDF holds foot only)
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.322
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.763
+      ci_5_95:
+      - 0.562
+      - 0.78
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 4.0
+    q_update_hz: 487.7
+    tau_est_over_pd_ratio: 0.436
+    step_r2: 0.9991
+  right_ankle_roll_joint:
+    slot: 11
+    I_measured_step_kg_m2: 0.0547
+    I_measured_ci:
+    - 0.0525
+    - 0.057
+    I_link_urdf_fixed_qtest_kg_m2: 0.0008
+    I_link_urdf_free_qtest_kg_m2: 0.0008
+    armature:
+      proposed_kg_m2: 0.0539
+      bracket_fixed_to_free:
+      - 0.0539
+      - 0.0539
+      confidence: high
+      note: measured linkage-reflected motor+pushrod inertia (URDF holds foot only)
+    damping:
+      proposed_nms_rad: 0.017
+      ci_5_95:
+      - 0.0
+      - 0.097
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.864
+      ci_5_95:
+      - 0.815
+      - 0.889
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 480.0
+    tau_est_over_pd_ratio: 0.782
+    step_r2: 0.9994
+  torso_joint:
+    slot: 12
+    I_measured_step_kg_m2: 0.3522
+    I_measured_ci:
+    - 0.3404
+    - 0.3662
+    I_link_urdf_fixed_qtest_kg_m2: 0.9137
+    I_link_urdf_free_qtest_kg_m2: 0.4333
+    armature:
+      proposed_kg_m2: 0.04
+      bracket_fixed_to_free:
+      - -0.5615
+      - -0.081
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 3.541
+      ci_5_95:
+      - 3.419
+      - 3.869
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.501
+      ci_5_95:
+      - 0.393
+      - 0.575
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 6.0
+    q_update_hz: 459.6
+    tau_est_over_pd_ratio: 0.928
+    step_r2: 0.9998
+  left_shoulder_pitch_joint:
+    slot: 13
+    I_measured_step_kg_m2: 0.6895
+    I_measured_ci:
+    - 0.6468
+    - 0.7277
+    I_link_urdf_fixed_qtest_kg_m2: 0.4977
+    I_link_urdf_free_qtest_kg_m2: 0.4094
+    armature:
+      proposed_kg_m2: 0.03
+      bracket_fixed_to_free:
+      - 0.1918
+      - 0.28
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 2.798
+      ci_5_95:
+      - 2.696
+      - 2.892
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.855
+      ci_5_95:
+      - 0.78
+      - 0.92
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 236.1
+    tau_est_over_pd_ratio: 1.104
+    step_r2: 0.9988
+  left_shoulder_roll_joint:
+    slot: 14
+    I_measured_step_kg_m2: 0.7149
+    I_measured_ci:
+    - 0.619
+    - 0.8172
+    I_link_urdf_fixed_qtest_kg_m2: 0.4037
+    I_link_urdf_free_qtest_kg_m2: 0.3658
+    armature:
+      proposed_kg_m2: 0.03
+      bracket_fixed_to_free:
+      - 0.3112
+      - 0.3491
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 1.434
+      ci_5_95:
+      - 0.0
+      - 2.639
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.186
+      ci_5_95:
+      - 0.947
+      - 1.442
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 10.0
+    q_update_hz: 236.5
+    tau_est_over_pd_ratio: 0.902
+    step_r2: 0.997
+  left_shoulder_yaw_joint:
+    slot: 15
+    I_measured_step_kg_m2: 0.0699
+    I_measured_ci:
+    - 0.0624
+    - 0.0746
+    I_link_urdf_fixed_qtest_kg_m2: 0.103
+    I_link_urdf_free_qtest_kg_m2: 0.0945
+    armature:
+      proposed_kg_m2: 0.01
+      bracket_fixed_to_free:
+      - -0.0331
+      - -0.0247
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 1.281
+      ci_5_95:
+      - 1.188
+      - 1.594
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.063
+      ci_5_95:
+      - 0.0
+      - 0.1
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 236.0
+    tau_est_over_pd_ratio: 0.834
+    step_r2: 0.9982
+  left_elbow_joint:
+    slot: 16
+    I_measured_step_kg_m2: 0.1251
+    I_measured_ci:
+    - 0.1215
+    - 0.1306
+    I_link_urdf_fixed_qtest_kg_m2: 0.1094
+    I_link_urdf_free_qtest_kg_m2: 0.1042
+    armature:
+      proposed_kg_m2: 0.0183
+      bracket_fixed_to_free:
+      - 0.0157
+      - 0.0209
+      confidence: high
+      note: measured step fit bracketed by fixed/free-base URDF CRBA (recoil <5%)
+    damping:
+      proposed_nms_rad: 0.495
+      ci_5_95:
+      - 0.333
+      - 0.703
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.471
+      ci_5_95:
+      - 1.396
+      - 1.537
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 10.0
+    q_update_hz: 230.0
+    tau_est_over_pd_ratio: 1.058
+    step_r2: 0.9997
+  left_wrist_roll_joint:
+    slot: 17
+    I_measured_step_kg_m2: 0.0105
+    I_measured_ci:
+    - 0.0097
+    - 0.0112
+    I_link_urdf_fixed_qtest_kg_m2: 0.006
+    I_link_urdf_free_qtest_kg_m2: 0.0059
+    armature:
+      proposed_kg_m2: 0.0045
+      bracket_fixed_to_free:
+      - 0.0045
+      - 0.0046
+      confidence: medium-high
+      note: measured at q_test; wrist_pitch total I (0.0060-0.0066) < URDF(q_test) (0.0075-0.0079), indicating URDF/MJCF
+        gripper inertia is ~20-40% too high
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.0
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.209
+      ci_5_95:
+      - 0.186
+      - 0.235
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 227.6
+    tau_est_over_pd_ratio: 0.436
+    step_r2: 0.9985
+  left_wrist_pitch_joint:
+    slot: 18
+    I_measured_step_kg_m2: 0.0062
+    I_measured_ci:
+    - 0.0053
+    - 0.0073
+    I_link_urdf_fixed_qtest_kg_m2: 0.0075
+    I_link_urdf_free_qtest_kg_m2: 0.0072
+    armature:
+      proposed_kg_m2: 0.003
+      bracket_fixed_to_free:
+      - -0.0013
+      - -0.0011
+      confidence: medium-high
+      note: measured at q_test; wrist_pitch total I (0.0060-0.0066) < URDF(q_test) (0.0075-0.0079), indicating URDF/MJCF
+        gripper inertia is ~20-40% too high
+    damping:
+      proposed_nms_rad: 0.262
+      ci_5_95:
+      - 0.229
+      - 0.273
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.003
+      ci_5_95:
+      - 0.0
+      - 0.049
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 234.3
+    tau_est_over_pd_ratio: 1.057
+    step_r2: 0.9983
+  left_wrist_yaw_joint:
+    slot: 19
+    I_measured_step_kg_m2: 0.0182
+    I_measured_ci:
+    - 0.0176
+    - 0.0192
+    I_link_urdf_fixed_qtest_kg_m2: 0.0107
+    I_link_urdf_free_qtest_kg_m2: 0.0105
+    armature:
+      proposed_kg_m2: 0.0075
+      bracket_fixed_to_free:
+      - 0.0075
+      - 0.0077
+      confidence: medium-high
+      note: measured at q_test; wrist_pitch total I (0.0060-0.0066) < URDF(q_test) (0.0075-0.0079), indicating URDF/MJCF
+        gripper inertia is ~20-40% too high
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.133
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.281
+      ci_5_95:
+      - 0.132
+      - 0.289
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 10.0
+    q_update_hz: 238.3
+    tau_est_over_pd_ratio: 1.242
+    step_r2: 0.9997
+  right_shoulder_pitch_joint:
+    slot: 20
+    I_measured_step_kg_m2: 0.677
+    I_measured_ci:
+    - 0.6534
+    - 0.7414
+    I_link_urdf_fixed_qtest_kg_m2: 0.4979
+    I_link_urdf_free_qtest_kg_m2: 0.4068
+    armature:
+      proposed_kg_m2: 0.03
+      bracket_fixed_to_free:
+      - 0.179
+      - 0.2701
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 2.998
+      ci_5_95:
+      - 2.76
+      - 3.092
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.81
+      ci_5_95:
+      - 0.726
+      - 0.891
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 230.5
+    tau_est_over_pd_ratio: 0.863
+    step_r2: 0.9991
+  right_shoulder_roll_joint:
+    slot: 21
+    I_measured_step_kg_m2: 0.6738
+    I_measured_ci:
+    - 0.5921
+    - 0.6969
+    I_link_urdf_fixed_qtest_kg_m2: 0.4064
+    I_link_urdf_free_qtest_kg_m2: 0.3694
+    armature:
+      proposed_kg_m2: 0.03
+      bracket_fixed_to_free:
+      - 0.2674
+      - 0.3044
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 2.692
+      ci_5_95:
+      - 1.102
+      - 3.006
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.16
+      ci_5_95:
+      - 0.97
+      - 1.348
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 10.0
+    q_update_hz: 230.3
+    tau_est_over_pd_ratio: 1.061
+    step_r2: 0.999
+  right_shoulder_yaw_joint:
+    slot: 22
+    I_measured_step_kg_m2: 0.0907
+    I_measured_ci:
+    - 0.0818
+    - 0.0976
+    I_link_urdf_fixed_qtest_kg_m2: 0.1038
+    I_link_urdf_free_qtest_kg_m2: 0.0956
+    armature:
+      proposed_kg_m2: 0.01
+      bracket_fixed_to_free:
+      - -0.0131
+      - -0.0048
+      confidence: low
+      note: not cleanly separable from gantry recoil / base compliance (torso, hip_pitch) or shoulder coupling;
+        proposed conservative value pending welded-base test
+    damping:
+      proposed_nms_rad: 1.202
+      ci_5_95:
+      - 1.043
+      - 1.571
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.136
+      ci_5_95:
+      - 0.0
+      - 0.214
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 236.6
+    tau_est_over_pd_ratio: 0.988
+    step_r2: 0.9989
+  right_elbow_joint:
+    slot: 23
+    I_measured_step_kg_m2: 0.1307
+    I_measured_ci:
+    - 0.1243
+    - 0.1365
+    I_link_urdf_fixed_qtest_kg_m2: 0.1088
+    I_link_urdf_free_qtest_kg_m2: 0.1033
+    armature:
+      proposed_kg_m2: 0.0247
+      bracket_fixed_to_free:
+      - 0.022
+      - 0.0274
+      confidence: high
+      note: measured step fit bracketed by fixed/free-base URDF CRBA (recoil <5%)
+    damping:
+      proposed_nms_rad: 0.696
+      ci_5_95:
+      - 0.467
+      - 1.086
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 1.043
+      ci_5_95:
+      - 0.942
+      - 1.113
+      source: measured (2026-12-16 gravity-canceling sweeps)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 234.7
+    tau_est_over_pd_ratio: 0.917
+    step_r2: 0.9997
+  right_wrist_roll_joint:
+    slot: 24
+    I_measured_step_kg_m2: 0.0113
+    I_measured_ci:
+    - 0.0104
+    - 0.0122
+    I_link_urdf_fixed_qtest_kg_m2: 0.0059
+    I_link_urdf_free_qtest_kg_m2: 0.0058
+    armature:
+      proposed_kg_m2: 0.0054
+      bracket_fixed_to_free:
+      - 0.0054
+      - 0.0055
+      confidence: medium-high
+      note: measured at q_test; wrist_pitch total I (0.0060-0.0066) < URDF(q_test) (0.0075-0.0079), indicating URDF/MJCF
+        gripper inertia is ~20-40% too high
+    damping:
+      proposed_nms_rad: 0.0
+      ci_5_95:
+      - 0.0
+      - 0.0
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.238
+      ci_5_95:
+      - 0.18
+      - 0.271
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 237.9
+    tau_est_over_pd_ratio: 1.221
+    step_r2: 0.9979
+  right_wrist_pitch_joint:
+    slot: 25
+    I_measured_step_kg_m2: 0.006
+    I_measured_ci:
+    - 0.0049
+    - 0.0071
+    I_link_urdf_fixed_qtest_kg_m2: 0.0079
+    I_link_urdf_free_qtest_kg_m2: 0.0078
+    armature:
+      proposed_kg_m2: 0.003
+      bracket_fixed_to_free:
+      - -0.002
+      - -0.0018
+      confidence: medium-high
+      note: measured at q_test; wrist_pitch total I (0.0060-0.0066) < URDF(q_test) (0.0075-0.0079), indicating URDF/MJCF
+        gripper inertia is ~20-40% too high
+    damping:
+      proposed_nms_rad: 0.184
+      ci_5_95:
+      - 0.135
+      - 0.244
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.151
+      ci_5_95:
+      - 0.053
+      - 0.218
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 235.5
+    tau_est_over_pd_ratio: 0.676
+    step_r2: 0.9979
+  right_wrist_yaw_joint:
+    slot: 26
+    I_measured_step_kg_m2: 0.0168
+    I_measured_ci:
+    - 0.0157
+    - 0.0179
+    I_link_urdf_fixed_qtest_kg_m2: 0.0107
+    I_link_urdf_free_qtest_kg_m2: 0.0104
+    armature:
+      proposed_kg_m2: 0.0061
+      bracket_fixed_to_free:
+      - 0.0061
+      - 0.0064
+      confidence: medium-high
+      note: measured at q_test; wrist_pitch total I (0.0060-0.0066) < URDF(q_test) (0.0075-0.0079), indicating URDF/MJCF
+        gripper inertia is ~20-40% too high
+    damping:
+      proposed_nms_rad: 0.155
+      ci_5_95:
+      - 0.0
+      - 0.2
+      source: measured (2026-12-16 step output-error fit)
+    frictionloss:
+      proposed_nm: 0.118
+      ci_5_95:
+      - 0.08
+      - 0.306
+      source: measured (2026-12-16 step fit)
+    delay_tau_est_ms: 8.0
+    q_update_hz: 227.2
+    tau_est_over_pd_ratio: 0.691
+    step_r2: 0.9985

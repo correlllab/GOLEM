@@ -1,6 +1,9 @@
 # Running the stack
 
-Setup first: [`SETUP.md`](SETUP.md).
+Complete [setup](SETUP.md) first. **Domain 0 controls hardware.** Use a
+dedicated nonzero `ROS_DOMAIN_ID` for simulation and run one stack per domain.
+Shell exports override `docker/.env`. Verify the wrapper’s `robot:` line.
+Choose paired startup or the manual flow below.
 
 Always start containers through the provided scripts — they wire up
 `docker/.env`, the DDS domain check, bind-mount pre-creation, and stable
@@ -9,13 +12,18 @@ container names.
 ## Paired startup
 
 ```bash
-docker/scripts/docker_stack.sh up robocasa --headless
-docker/scripts/docker_stack.sh logs robocasa
-docker/scripts/docker_stack.sh restart robocasa --headless
+docker/scripts/docker_stack.sh up robocasa --h12 --headless
+docker/scripts/docker_stack.sh logs robocasa   # Ctrl-C stops following logs
+```
+
+For restart or shutdown, choose the corresponding host command.
+
+```bash
+docker/scripts/docker_stack.sh restart robocasa --h12 --headless
 docker/scripts/docker_stack.sh stop robocasa
 ```
 
-Use `isaac` instead of `robocasa` for Isaac. Add `--g1` to run the G1 instead
+Use `isaac` instead of `robocasa` for Isaac. For RoboCasa, replace `--h12` with `--g1` to run the G1 instead
 of the H1-2 ([The G1](#the-g1)). `--gui` selects desktop mounts;
 RViz follows GUI mode unless `GOLEM_USE_RVIZ` overrides it. The stack wrapper
 prepares workspaces, starts both containers, and gates bringup on a fresh DDS
@@ -26,7 +34,7 @@ while ROS is using its clock. See [Docker testing](DOCKER_TESTING.md).
 
 ```bash
 # Terminal 1 — simulator. Start FIRST so /clock is publishing before ROS nodes latch on.
-docker/scripts/docker_run.sh robocasa            # or: isaac
+docker/scripts/docker_run.sh robocasa --h12      # or: isaac --h12
 
 # Terminal 2 — ROS workspace. Colcon-builds core_ws if stale, then drops to a shell.
 docker/scripts/docker_run.sh ros
@@ -64,17 +72,13 @@ service name; otherwise attach with `docker exec`.
 
 ### RoboCasa
 
-It publishes and consumes what the real robot does: `CLAUDE.md` §8 ("Simulators
-mimic the real robot's topic surface") describes each robot's surface and its
-knobs, and `tests/robocasa/surface/{h12,g1}.json` is the measured surface the
-surface probe checks.
-
-The sim needs an NVIDIA GPU: without one it stops at start, before any ROS or
-DDS traffic. `GOLEM_SIM_RATE` sets its target real-time factor (default 1, real
-time; `max` never sleeps); `CLAUDE.md` §8 has both.
+The [surface tests](https://github.com/correlllab/GOLEM/tree/main/tests/robocasa/surface)
+check each robot’s ROS topics against its recorded reference. On Linux the sim
+requires an NVIDIA GPU. See [Mac](MAC.md) for CPU rendering.
+`GOLEM_SIM_RATE` sets the target real-time factor (default 1, `max` runs unpaced).
 
 Scene flags are passed straight through, e.g.
-`docker_run.sh robocasa --task OpenFridge --layout 1 --style 1 --seed 42`.
+`docker_run.sh robocasa --h12 --task OpenFridge --layout 1 --style 1 --seed 42`.
 `--task Battery` loads the battery workcell instead of a kitchen
 (`golem_robocasa/battery_env.py`; scene and objects in
 `CL_Assets/mujoco_assets/battery/`); `--layout`/`--style` don't apply to it.
@@ -111,15 +115,15 @@ enables it again. Logs go to container stdout.
 The Magpie ROS gripper process starts inside the Isaac container using an
 isolated Humble runtime. Its message interfaces are built into the image.
 
-Isaac's sensor/topic surface still differs from RoboCasa (see `CLAUDE.md`);
-starting both containers does not imply full navigation/skills parity.
+Isaac’s lidar frame differs from the H1-2 navigation configuration. Its
+`/lowstate` tick counts publishes, so the leg readiness check holds the
+pre-pose. Use RoboCasa for closed-loop walking and navigation.
 
 ## Bringup
 
-`golem_bringup` is launch-only (the H1-2's files are in its `launch/h12/`), and
-sim versus real are separate launch files. `CLAUDE.md` §6 lists the top-level
-files and the building blocks they include; each launch file's docstring is its
-reference.
+Inspect the launch arguments in a sourced ROS shell with
+`ros2 launch golem_bringup h12_sim.launch.py --show-args`.
+The launch files live under `core_ws/src/golem_bringup/launch/{h12,g1}/`.
 
 For sensors + SLAM/nav on the real robot with no joint commanded (no estop,
 safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`; record those runs with `ros2 run golem_slam record_slam_bag --name <name>`.
@@ -134,17 +138,19 @@ ros2 launch golem_bringup h12_sim.launch.py \
   use_rviz:=false use_skills:=false policy:=fame
 ```
 
-## Worked example — open the fridge
+## Worked example — grasp a fridge handle
 
 ```bash
 # Terminal 1
-./docker/scripts/docker_run.sh robocasa --task OpenFridge --layout 1 --style 1 --seed 42
+./docker/scripts/docker_run.sh robocasa --h12 --task OpenFridge --layout 1 --style 1 --seed 42
 
 # Terminal 2
 docker/scripts/docker_run.sh ros
 ros2 launch golem_bringup h12_sim.launch.py
 
 # Terminal 3 (inside golem_ros, workspace sourced)
+ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+# Wait for the robot to stand unsupported before sending arm goals.
 # optional: both grasp frames to their poses at golem_upper_ik's 'home', planned
 # (the grasp skill moves the arms to its own 'prep' posture first anyway)
 ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
@@ -159,14 +165,15 @@ ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
   --feedback
 ```
 
-`/skill/grasp`, `/skill/pick_place`, and `/skill/frontier_explore` are
-implemented; the other nine `/skill/*` action servers accept a goal and then
-abort with "not implemented". `core_ws/src/golem_bringup/common_cmds.md` has a
-ready-made `send_goal` snippet and field reference for each one.
+The implemented skills are `grasp`, `pick_place`, `place`, `step`, `locate` and
+`frontier_explore`. Other actions registered by `golem_skills` abort as
+unimplemented. Inspect endpoints with `ros2 action list -t` and check the
+result of each goal before continuing.
 
 ## Real robot
 
-Coordinate before touching. This is the H1-2; the G1 is under
+**Coordinate with the operator and physically verify the starting pose before
+setting `start_position_verified:=true`.** This section covers the H1-2. See
 [The G1](#the-g1). The onboard PC runs natively, without Docker:
 
 ```bash
@@ -211,67 +218,44 @@ robots use the same container names and DDS topics: run one at a time.
 
 ```bash
 docker/scripts/docker_stack.sh up robocasa --g1 --headless   # sim + g1_sim.launch.py
+```
 
+Alternatively, use separate terminals for the simulator and ROS.
+
+```bash
 docker/scripts/docker_run.sh robocasa --g1 --layout 9 --style 9 --seed 42
 docker/scripts/docker_run.sh ros                             # builds both robots' packages
 ros2 launch golem_bringup g1_sim.launch.py                   # use_nav:=true use_skills:=true ...
 ```
 
-The G1 bringup always starts the leg node (`golem_lowerbody_rl`, running
-HOMIE) in the sim. The robot hangs from the sim's elastic band, its feet clear
-of the floor, with every motor off until the arm controller's first command;
-from then on the controller drives the waist and arms, and the leg motors stay
-off until the leg node moves the legs to HOMIE's default pose, when the sim
-lowers the band onto the feet. The leg node then starts its
-policy, once `frame_task_server` has finished its start-up moves, and
-releases the band.
+The G1 simulator starts HOMIE automatically. The band lowers the robot as
+the legs and waist engage. Once startup is ready, the leg node releases the
+band before starting its policy.
 
 The paired startup refuses a simulator of the other robot on the domain; the
-single-service flow does not check. On the real G1 the `ros` container runs on
-the laptop wired to the robot, on domain 0, with the robot in Unitree's debug
-mode, on a gantry. Start at [`g1/index.md`](g1/index.md); the first real
-session follows [`g1/first-session.md`](g1/first-session.md).
+single-service flow does not check. **Do not start a real G1 session** until the
+[debug-mode procedure](g1/first-session.md) is complete.
 
 ## Troubleshooting
 
 - **Start RoboCasa before bringup.** If you restart the sim container, restart
   `golem_ros` too: sim time resets to 0, giving TF extrapolation errors and a
   frozen SLAM map.
-- **Restart the sim containers after pulling.** The sims run the checkout's
-  `golem_robocasa` and `CL_isaaclab_sim` from bind mounts, so a sim container keeps
-  running the code it started with. An H1-2 sim started before the H1-2 sims
-  reported `mode_machine` 6 (the real robot's value) is refused: the paired
-  startup stops at `the simulator is not a h12 (mode_machine 0)`, and in the
-  three-terminal flow `golem_safety` never engages (`engage_refused`:
-  `/lowstate mode_machine is 0, expected 6`), so `frame_task_server` exits
-  after 30 s. Restart the sim (`docker_stack.sh restart`, or `docker_run.sh
-  <sim> --restart`); for Isaac run `git submodule update` first, since the
-  change is in the `CL_isaaclab_sim` pin.
-- **Stale installs of removed packages.** colcon never removes a package that
-  is gone from `core_ws/src`. A workspace built before a package was renamed,
-  merged or deleted keeps its build and install directories, and
-  `launch_ros.sh` then stops with `stale installed package '<pkg>' has no
-  discovered source`. Stop the processes that use them, then delete them once,
-  from the repo root, on every host that built the workspace (`sudo` for files
-  a container left root-owned), with the `rm -rf` command under "Delete the
-  stale installs of removed packages" in [`CLAUDE.md`](https://github.com/correlllab/GOLEM/blob/main/CLAUDE.md) §10, which
-  lists every removed package.
-
-  A native workspace (the H1-2's onboard PC) has no such check and keeps
-  answering to the old names until they are deleted. A `--symlink-install`
-  workspace also keeps links to four deleted G1 config files, which fail the
-  next `golem_upper_ik` build (`can't copy ... doesn't exist or not a regular
-  file`); the change report,
-  `docs/superpowers/specs/2026-10-28-golem-bringup-and-g1-debug-mode/change-report.md`,
-  has their cleanup.
+- **Wrong robot or stale simulator.** Check the domain and robot selection.
+  Expect `mode_machine` 6 for H1-2 and 5 for G1. After updating the checkout,
+  synchronize the submodules and restart the pair. Never bypass identity checks.
+- **Stale installed package.** If `launch_ros.sh` reports no discovered source,
+  check that the submodules and mounts are complete first. Stop the affected
+  stack. For a confirmed removal or rename, move only that package’s generated
+  `build/<package>` and `install/<package>` directories outside the affected
+  workspace, then rebuild. Use the same targeted cleanup for stale interfaces
+  or launch files. Inspect symlinks inside the container where their paths
+  resolve. Keep source files, bags and unrelated caches intact.
 - **X11 / GUI:** set `XAUTHORITY` to your session's existing authorization file.
   Use `GOLEM_DISPLAY=headless` or `--headless` when no X server is available.
-- **Talking to the sim from the host** bypasses the run scripts and so misses
-  `docker/.env` — run `set -a; source docker/.env; set +a` first, or topics stay
-  invisible.
-- **Rebuilds are incremental** across container restarts (build/install are
-  host-mounted). Force one with `colcon build --symlink-install` inside the
-  container; for a clean message rebuild, wipe `container_cache/msgs_ws/` on the
-  host.
+- **Missing topics.** Check the effective `ROS_DOMAIN_ID` in the ROS container
+  and in the client shell. Host clients must use the same simulation domain.
+- **Incremental builds.** Run `colcon build --symlink-install` in the workspace
+  inside the ROS container, then source `install/setup.bash` in a fresh shell.
 - **Laggy point clouds or images** are usually kernel UDP buffer drops — see
   [`DDS_TUNING.md`](DDS_TUNING.md).

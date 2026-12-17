@@ -1,22 +1,26 @@
 # golem_sys_id
 
-System identification of the H1-2. Its one run puts every body motor at zero torque through
-`golem_safety` and can record a bag, so the operator can move each joint by hand to its limits
-and the measured joint ranges (and the rest of `/lowstate`) can be compared with the robot's
-model. `ankle_limits` reports the ankles' stops from such a bag, left against right.
+Use this package to record H1-2 joint stops, wrist steps and single-joint
+responses. For existing bags, start with [offline analysis](analysis/README.md).
 
-## Running it
+**Before any hardware launch, follow the [preflight and stop rules](reports/2026-12-16_sysid_plan.md).**
+Each launch starts its own safety writer. Stop other controllers and support
+the robot on the gantry with its feet clear. Use separate shells for simulation
+and hardware. Domain 0 controls the real robot.
 
-The robot hangs from its gantry first: every motor, the legs' included, gives zero
-torque for the whole run.
+## Zero torque
+
+Rehearse in the H1-2 simulator from a sourced ROS container on its nonzero domain.
 
 ```bash
-# real robot, onboard PC
+ros2 launch golem_sys_id h12_zero_motors_sim.launch.py
+```
+
+For an authorized hardware run on the onboard PC, use the hardware shell.
+
+```bash
 export ROS_DOMAIN_ID=0
 ros2 launch golem_sys_id h12_zero_motors.launch.py
-
-# dry run in the RoboCasa (or Isaac) H1-2 sim, on a sim domain, in golem_ros
-ros2 launch golem_sys_id h12_zero_motors_sim.launch.py
 ```
 
 Move each joint slowly to both of its stops, then Ctrl-C. The launch commands `motor_mode` 1
@@ -46,8 +50,9 @@ Mode 1 keeps the drivers on with every gain and torque 0, and the joints move fr
 ## Bags
 
 `bags/` holds recordings of the real H1-2 (`.db3` in Git LFS): this package's zero-torque runs and
-the `lmg_deploy` runs of the 2026-11-24 ankle zero check and torso-IMU calibration. `bags/README.md`
-describes each run, the robot's state on the day and what it showed.
+the wrist, excitation, IMU and policy recordings. The [bag index](bags/README.md)
+lists recording conditions and incomplete runs.
+
 ## Wrist step test
 
 `launch/h12_wrist_step.launch.py` (real robot) and `h12_wrist_step_sim.launch.py` (the H1-2
@@ -58,9 +63,15 @@ inertia, damping and friction. The robot hangs from its gantry; every other moto
 # real robot, onboard PC (about 30 s per joint)
 export ROS_DOMAIN_ID=0
 ros2 launch golem_sys_id h12_wrist_step.launch.py joint:=right_wrist_pitch_joint
-# then, on the bag (analysis/README.md):
-python3 analysis/extract.py <npz dir> '' core_ws/bags/<bag>
-python3 analysis/wrists.py step --bag <npz dir>/<bag>.npz --joint right_wrist_pitch_joint
+```
+
+For analysis from the package directory, set `bag` to the recorded bag’s
+absolute path. Use a sourced ROS shell for extraction.
+
+```bash
+python3 analysis/extract.py /tmp/wrist_npz '' "${bag:?Set the bag path first}"
+python3 analysis/wrists.py step --bag "/tmp/wrist_npz/$(basename "$bag").npz" \
+  --joint right_wrist_pitch_joint
 ```
 
 The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
@@ -91,14 +102,19 @@ bound at 0.05 of the effort on every joint but the wrists (0.30 there).
 H1-2 sim) excite one joint of the hanging robot and record a bag: `mode:=step` (inertia,
 damping, friction), `chirp` (frequency response, actuation delay, the hip roll's series drive)
 or `sweep` (friction and damping with gravity separated). The robot hangs from its gantry with
-its feet clear; every other motor is off. `reports/2026-12-16_sysid_plan.md` gives every
-joint's arguments.
+its feet clear; every other motor is off. Check the group caps in
+`golem_sys_id/joint_excite.py` and the installed launch arguments with `--show-args`.
 
 ```bash
 export ROS_DOMAIN_ID=0
 ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=right_elbow_joint mode:=step \
   kp:=40.0 kd:=1.0 amplitude:=0.1
-python3 analysis/excite.py step --bag <npz> --joint right_elbow_joint
+```
+
+After extraction, use the matching joint and mode in the analysis shell.
+
+```bash
+python3 analysis/excite.py step --bag "${npz:?Set the extracted file path first}" --joint right_elbow_joint
 ```
 
 The launch starts what `h12_wrist_step` does, with `config/h12/joint_excite_full.yaml` (kp up to
@@ -115,12 +131,12 @@ launch argument's description gives units and meaning).
 
 ## Analysis and reports
 
-`analysis/` holds the offline scripts that read the bags (`analysis/README.md`: convert them
-in the `ros` container, then analyse with numpy), and the wrist step test's fit; they are not
-installed. `reports/` holds
-what they found: `reports/2026-12-15_joint_limits_and_walking.md` (the measured joint stops
-against every model in the stack, and why the robot does not walk straight). The joint-limit
-table derived from it is written by `analysis/make_limits_yaml.py`.
+Run scripts from the package directory unless the [analysis guide](analysis/README.md)
+specifies another directory. Use absolute paths for recordings outside the package.
+
+- [Interpret stops and walking data](reports/2026-12-15_joint_limits_and_walking.md)
+- [Compare installed models](reports/2026-12-17_robot_model_inventory.md)
+- [Validate simulation against the recorded data](reports/2026-12-17_sim_to_real.md)
 
 ## Ankle limits
 
@@ -174,10 +190,10 @@ each commented in the file:
 
 ## Tests
 
-In the `ros` container:
+From the repository root with no other ROS container running, use the wrapper.
 
 ```bash
-docker/scripts/docker_run.sh ros --restart bash -lc \
+docker/scripts/docker_run.sh ros bash -lc \
   'export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 && source /opt/ros/humble/setup.bash && cd /home/code/core_ws && colcon build --packages-up-to golem_sys_id && source install/setup.bash && colcon test --packages-select golem_sys_id --event-handlers console_direct+; colcon test-result --verbose --test-result-base build/golem_sys_id'
 ```
 

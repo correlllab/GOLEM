@@ -1,6 +1,6 @@
 # Setup
 
-One-time setup for the stack's one platform, x86 Linux with an NVIDIA GPU.
+Use this guide for x86 Linux with an NVIDIA GPU. For Apple Silicon, see [Mac setup](MAC.md).
 
 ## Prerequisites
 
@@ -23,9 +23,9 @@ your API key. Copy the template once and edit it — nothing needs to be exporte
 in your shell:
 
 ```bash
-cp docker/.env.example docker/.env
+cp -n docker/.env.example docker/.env
 # GEMINI_API_KEY=...   # https://aistudio.google.com/apikey
-# ROS_DOMAIN_ID=1      # any non-zero value; 0 is reserved for the real robot
+# ROS_DOMAIN_ID=1      # choose an unused domain from 1 to 232; 0 is reserved for the real robot
 ```
 
 Both `docker compose` and `docker/scripts/docker_run.sh` load the file, so every
@@ -46,9 +46,10 @@ gated [`facebook/sam3`](https://huggingface.co/facebook/sam3) repo:
 
 ```bash
 huggingface-cli login                          # one-time; accept the license
-cd core_ws/src/model_server/weights
+pushd core_ws/src/model_server/weights
 huggingface-cli download facebook/sam3 --local-dir .cache
 mv .cache/sam3.pt sam3.pt                      # the name must be exactly sam3.pt
+popd
 ```
 
 `core_ws/src/model_server/weights/README.md` covers the auto-download fallback.

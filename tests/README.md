@@ -10,19 +10,18 @@ its `cpu` job as a required branch-protection check to gate merges.
 | Path | What it tests | README |
 |---|---|---|
 | `tests/isaaclab/` | the Isaac simulator (H1-2) | this page |
-| `tests/robocasa/` | the RoboCasa sim: loop, sensors, robot selection and task handling (H1-2) | `tests/robocasa/README.md` |
+| `tests/robocasa/` | the RoboCasa sim: loop, sensors, robot selection and task handling (H1-2) | [Suite guide](robocasa/README.md) |
 | `tests/robocasa/g1/` | the G1 sim's unit tests | [The G1](#the-g1) |
-| `tests/robocasa/surface/` | the topic surface of the RoboCasa sim, per robot, against a golden | `tests/robocasa/surface/README.md` |
-| `tests/stack/` | H1-2 sim + ROS stack integration (arms, locomotion) | `tests/stack/README.md` |
-| `tests/g1/` | the G1 acceptance tests: sim + whole G1 bringup | `tests/g1/README.md` |
-| `tests/sim/` | one closed-loop test of either robot: sim + whole bringup with navigation (standing, walking to a goal, arm moves, SLAM); and the H1-2's frontier exploration on `lmg_deploy`'s policy | `tests/sim/README.md` |
+| `tests/robocasa/surface/` | the topic surface of the RoboCasa sim, per robot, against a golden | [Suite guide](robocasa/surface/README.md) |
+| `tests/stack/` | H1-2 sim + ROS stack integration (arms, locomotion) | [Suite guide](stack/README.md) |
+| `tests/g1/` | the G1 acceptance tests: sim + whole G1 bringup | [Suite guide](g1/README.md) |
+| `tests/sim/` | one closed-loop test of either robot: sim + whole bringup with navigation (standing, walking to a goal, arm moves, SLAM); and the H1-2's frontier exploration on `lmg_deploy`'s policy | [Suite guide](sim/README.md) |
+| `tests/blocks/` | H1-2 stacking with simulated perception | [Suite guide](blocks/README.md) |
 | `tests/docker/` | the wrappers, compose files, launchers and pins (CPU) | this page |
 | `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_upper_ik`, `lmg_deploy`, `golem_lowerbody_rl`) against `CL_Assets/robots/h1_2/joint_limits.yaml` (CPU, PyYAML only) | this page |
 
-No test runs on DDS domain 0. The H1-2 tests use the domains shown on this
-page and in `tests/stack/README.md`; the G1 tests, the closed-loop test of
-both robots and the surface probe use
-their own (below).
+Keep tests off domain 0. Check each suite’s guide for its DDS domain
+and isolation requirements.
 
 ## CPU tests
 
@@ -118,8 +117,10 @@ always uses DDS domain 194, one probe at a time.
 ```bash
 tests/robocasa/surface/run.sh h12            # compare against h12.json
 tests/robocasa/surface/run.sh g1             # compare against g1.json
-tests/robocasa/surface/run.sh g1 --record    # rewrite g1.json, only for an intended change
 ```
+
+Use [the recording procedure](robocasa/surface/README.md) only for an intended
+interface change. Review the reference diff before accepting it.
 
 ## The G1
 
@@ -138,36 +139,14 @@ channel too, e.g. `tests/robocasa/run_in_container.sh -s /home/code/tests/roboca
 test_g1_sensor_msgs.py`; `test_g1_band.py`, `test_g1_sim_rate.py` and
 `test_g1_unitree_interface.py` open them and belong in the G1 runner's container.
 
-The acceptance tests start the G1 sim headless with the whole G1 bringup and
-check the sim's own recording of the run. They need the `golem_sim_robocasa`
-and `golem_ros` images and Docker's NVIDIA runtime, run with no network of their
-own, and use domains 195 (arm), 196 (walk), 197 (nav) and 198 (explore) unless
-`ROS_DOMAIN_ID` is set:
-
-```bash
-tests/g1/test_sim_bringup.sh                 # arms
-tests/g1/test_sim_bringup.sh --walk          # walking
-tests/g1/test_sim_nav.sh                     # Nav2 to one goal, FAST_LIO odometry
-tests/g1/test_sim_explore.sh                 # frontier exploration
-```
-
-A passing test ends with `PASSED: <n>/<n> checks` and exits 0. The G1
-packages' own tests run in the `ros` container (it serves both robots); `docs/g1/packages.md` says
-how.
-
-The G1 nav/explore tests use `golem_slam` and require FAST-LIO; `GOLEM_SIM_ODOM=1`
-is refused.
+For full-stack checks, see [G1 acceptance tests](g1/README.md).
+Run ROS package tests inside the ROS container as described in the
+[G1 package guide](../docs/g1/packages.md).
 
 ## Both robots: the closed-loop test
 
-`tests/sim/test_sim_stack.sh` runs either robot's whole sim bringup with
-navigation and requires, in one run, the robot standing unsupported after the
-elastic band's release, a Nav2 goal 1.5 m ahead reached by walking,
-its arms reaching two `/grasp_frame_target` postures while it walks, SLAM healthy
-throughout (FAST-LIO's `/Odometry`, `level_odom`'s `odom -> base_footprint`, a
-growing `/map`, `/converted_scan` at rate) and `safety_node` the only
-publisher of `/lowcmd`. It uses domain 199 unless `ROS_DOMAIN_ID` is set and
-shares its containers (`tests/sim/common.sh`) with the G1 tests:
+Run both commands for shared behavior changes. See [closed-loop tests](sim/README.md)
+for prerequisites, acceptance criteria and recordings.
 
 ```bash
 tests/sim/test_sim_stack.sh --h12

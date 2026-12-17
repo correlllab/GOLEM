@@ -1,26 +1,12 @@
 # First real G1 session
 
-The first session on the real G1 runs the G1 bringup (`g1_real_robot.launch.py`)
-in Unitree's debug mode, with the robot hanging in a gantry. In debug mode
-Unitree's own controller is released, and the laptop's stack drives every motor
-on `rt/lowcmd` through the [safety layer](safety.md) (`golem_safety`), as on
-the H1-2. The session has two launches: the arms alone (the arm controller,
-`golem_upper_ik`), then the arms with HOMIE's walking node
-(`start_position_verified:=true`), which moves the legs to its default pose and
-holds them there until the operator's confirm. No hand driver runs.
+> **Blocked. Do not run this session.** The [debug-mode procedure](#entering-debug-mode-not-yet-written)
+> is missing. Gains, speed limits and estop limits are unverified on this robot.
 
-> **Do not run this session yet.** The procedure for entering debug mode on our
-> G1 has not been written ([Entering debug mode (not yet
-> written)](#entering-debug-mode-not-yet-written)).
-
-> **Status.** Nothing has run on the real robot yet. Gains, speed limits and
-> estop limits are conservative starting values, not tuned on our G1.
-
-Every command runs on the laptop wired to the robot. Nothing runs on, or
-changes, the robot's own computers. Practise the same bringup in the sim first
-([Arms by hand](index.md#arms-by-hand), sending only `arms_front_45` and `home`):
-the sim starts the robot as debug mode does, every motor off, with an elastic
-band in place of the gantry.
+This checklist covers an arms-only launch followed by a separate leg pre-pose
+and possible confirmation. Work from the wired laptop with the G1 supported
+on a gantry. Rehearse [in simulation](index.md#arms-by-hand) first, using
+only `arms_front_45` and `home`.
 
 ## Entering debug mode (not yet written)
 
@@ -38,47 +24,9 @@ The procedure for our G1 has not been provided:
 **Nobody runs the first session until it is written here.** Steps 4, 9 and 10
 below depend on it.
 
-## The steps in short
-
-| Step | What happens |
-|---|---|
-| 1. Freeze the code | Clean `git status`, note `git rev-parse HEAD`. |
-| 2. Network | `docker/.env`: `ROS_DOMAIN_ID=0`. See [DDS and networking](dds.md). |
-| 3. Power | Laptop on AC, lid open, container run under `systemd-inhibit`. |
-| 4. Robot and people | Robot in debug mode, hanging in the gantry, which carries its whole weight. Nobody within reach of the arms or the legs. |
-| 5. Start the container | `docker/scripts/docker_run.sh ros`; it asks you to confirm domain 0. |
-| 6. Read-only checks | Gate: the container is on domain 0, or exit and fix `docker/.env` and the shell's exports. Then nothing else writes the command topics, `rt/lowstate` arrives, and every joint is inside the safety layer's estop limits. |
-| 7. First launch: the arms | `ros2 launch golem_bringup g1_real_robot.launch.py use_hands:=false use_rviz:=false`: the zero-gain stream, the heartbeat, the arms' start-up. The legs stay limp. |
-| 8. Two postures | Send only the grasp-frame poses of `arms_front_45` and `home` on `/grasp_frame_target`, one at a time, `home` last. |
-| 9. Stop the bringup | Stop the controller alone (the arms go limp, the waist holds), then Ctrl+C the launch, with the gantry carrying the robot. |
-| 10. Second launch: the legs | Step 6's last checks again (no other writer, the joints inside the estop limits), then the same launch with `start_position_verified:=true`: the walking node's pre-pose and hold, then the confirm. Stop with step 9. While the legs hold, the leg node's `timing over the last ...` lines (step spacing and tick lag on the laptop's ROS path) are the measurement that sets `golem_lowerbody_rl`'s `config/g1/real.yaml` `faults.max_state_gap` and `faults.max_latency` before any walking. |
-| 11. End the session | Copy the safety layer's logs out, exit the container, set `docker/.env` back to the sim. |
-
-## What you should see
-
-- **The zero-gain stream.** The safety layer prints `relay_started` and from
-  then on writes `rt/lowcmd` at 500 Hz with zero gains on every motor (mode 0,
-  every value 0): every motor is off.
-- **The heartbeat.** Once `rt/lowstate` reports `mode_machine` 5,
-  `/safety/heartbeat` is true at 10 Hz.
-- **The arms' start-up.** The arm controller starts 2 s after the safety layer.
-  Its first command holds the arms and the waist where they are; the safety
-  layer relays it (`input_engaged`, `split_mode_upper`), and the controller then
-  moves the arms to `home` (forearms forward at waist height) and the waist to
-  its hold angles, at up to 0.3 rad/s per joint. The leg motors stay off.
-- **The pre-pose** (second launch only). The walking node waits for the
-  heartbeat and an upright `rt/lowstate`, then moves the legs from where they
-  hang to HOMIE's default pose over 2 s (`input_engaged`, `split_mode_lower`)
-  and holds them there. It accepts the confirm only once `rt/lowstate` has been
-  steady for 1 s and the arm controller commands.
-- **The confirm** (second launch only). `/lowerbody/confirm_engage` starts
-  HOMIE's policy at zero velocity. When the robot bears its own weight on its
-  legs is part of the procedure that is not written yet ([Entering debug mode
-  (not yet written)](#entering-debug-mode-not-yet-written)).
-
-Any `estop_command_written` from the safety layer, a `fault:` line from the
-walking node, or a controller that exits with an error: go to step 9. After any
-estop, restart the whole bringup.
+**Stop conditions.** On `estop_command_written`, a walking-node `fault:` or
+a controller error, follow step 9. Restart the whole bringup after an estop.
+Steps 7 and 10 describe the expected state before each action.
 
 ## Not in this session
 

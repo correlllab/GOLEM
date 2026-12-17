@@ -11,37 +11,36 @@ navigation, perception model servers, and an LLM-callable skills layer. Sim and
 real robot speak the same Unitree `rt/lowcmd` / `rt/lowstate` wire format, so
 code moves between them unchanged.
 
-## Quick start
+## Run the H1-2 in RoboCasa
 
-The stack runs on x86 Linux with an NVIDIA GPU. Full detail in
-[`docs/SETUP.md`](docs/SETUP.md) and [`docs/RUNNING.md`](docs/RUNNING.md).
+On x86 Linux with an NVIDIA GPU, complete [setup](docs/SETUP.md) first.
+For Apple Silicon use the [Mac instructions](docs/MAC.md).
 
-```bash
-git lfs install && git submodule update --init --recursive
-cp docker/.env.example docker/.env        # set GEMINI_API_KEY and ROS_DOMAIN_ID (never 0)
-docker/scripts/docker_build.sh robocasa ros
-```
-
-Then, in two terminals:
+**Use one stack per DDS domain. Domain 0 controls hardware.** Choose an unused
+simulation domain in `docker/.env` (default 1). Check for shell overrides.
+From the repository root, start the simulator and ROS together.
 
 ```bash
-docker/scripts/docker_run.sh robocasa                # 1. simulator (start first)
-
-docker/scripts/docker_run.sh ros                     # 2. workspace shell
-ros2 launch golem_bringup h12_sim.launch.py          #    bringup is a manual step
+docker/scripts/docker_stack.sh up robocasa --h12 --headless
+docker/scripts/docker_stack.sh logs robocasa
 ```
 
-The sim runs the real robot's operator gates. The legs hold their pre-pose until
-you confirm them, and ENTER in terminal 1 (or in the sim's viewer) presses the
-estop; after an estop, restart the whole bringup. In a third terminal, confirm
-the legs and ask the robot to do something:
+Check for `robot: h12` and a fresh simulator sample. The legs hold their
+pre-pose until confirmed. In another terminal, enter the ROS container and
+confirm only when the simulated robot is ready.
 
 ```bash
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
 ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
-ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
-  "{target_object: 'vertical fridge handle', arm: 'right', timeout: {sec: 60, nanosec: 0}}" --feedback
+```
+
+See [Running the stack](docs/RUNNING.md) for the interactive estop, a grasp
+example and troubleshooting. Stop both containers from the host before
+switching robots.
+
+```bash
+docker/scripts/docker_stack.sh stop robocasa
 ```
 
 ## Packages
@@ -62,9 +61,9 @@ each configured per robot.
 | `lmg_deploy` | The loco-manipulation game's whole-body MARL policy |
 | `dex_3` | The G1's Dex3-1 hands |
 
-Each package's `README.md` documents it; [`CLAUDE.md`](CLAUDE.md) §4 lists the
-vendored and submodule packages beside them. The RoboCasa sim for both robots is
-`golem_robocasa/`, the Isaac Lab sim (H1-2) `CL_isaaclab_sim/`.
+See the [developer guide](CLAUDE.md) for package boundaries, test requirements
+and shared interfaces. The RoboCasa simulator lives in `golem_robocasa/` and
+the H1-2 Isaac Lab simulator in `CL_isaaclab_sim/`.
 
 ## The G1
 
@@ -77,13 +76,17 @@ robots' packages.
 
 ```bash
 docker/scripts/docker_stack.sh up robocasa --g1       # the G1 sim and its bringup (the arms and HOMIE)
-tests/g1/test_sim_bringup.sh                          # the G1 acceptance test (arms); see tests/g1/README.md
+docker/scripts/docker_stack.sh logs robocasa
 ```
 
-On the real G1 the whole stack runs in Docker on a laptop wired to the robot,
-with the robot in Unitree's debug mode. Nothing has run on it yet; the first
-session follows [`docs/g1/first-session.md`](docs/g1/first-session.md). Start
-at [`docs/g1/index.md`](docs/g1/index.md).
+Stop the pair with `docker/scripts/docker_stack.sh stop robocasa` before
+running the [G1 acceptance tests](tests/g1/README.md).
+```
+```
+
+**Real G1 sessions are blocked** until the debug-mode procedure in the
+[first-session checklist](docs/g1/first-session.md) is complete. Start with
+[the G1 guide](docs/g1/index.md).
 
 **Licence note.** HOMIE's walking policy in
 `core_ws/src/golem_lowerbody_rl/policies/homie/` (from

@@ -13,22 +13,21 @@ the real robot, which speaks the same Unitree DDS interface.
 On the real G1 every node runs in Docker on a laptop wired to the robot.
 Nothing is installed on, or run from, the robot's own computers.
 
-## What works today
+## Operating limits
 
-| Feature | In the sim | On the real robot |
+**Do not run a real G1 session until the [debug-mode procedure](first-session.md)
+is complete.** Gains and limits still need hardware validation.
+
+| Feature | Simulation | Hardware launch |
 |---|---|---|
-| Arms (`golem_upper_ik` and `golem_safety`, shared with the H1-2) | Works | Written up for a first session, which waits for the debug-mode procedure; nothing has run yet |
-| Dex3-1 hands | Works | In the real bringup (`use_hands`), off for the first session |
-| Walking with HOMIE | Works | The pre-pose and the confirm are in the first session; walking is not covered by these docs |
-| Navigation (Nav2) | Works | Refused: the real MID-360 lidar is not connected to the bringup |
-| Frontier exploration | Works | Needs navigation |
+| Arms | Use planned grasp-frame goals. Collision spheres omit the fingers. | Requires debug mode and physical support. |
+| Dex3-1 hands | Enabled by default. | Disable for the first session with `use_hands:=false`. |
+| HOMIE | Starts automatically after the band releases. | Requires a verified start pose and separate confirmation. |
+| Navigation | Uses the simulated MID-360. | `use_nav` defaults to true and starts the driver and navigation. This path remains unverified. |
+| Frontier exploration | Opt in with `use_skills:=true`. See [known limitations](navigation.md#validation-status). | The real launch does not start the skills node. |
 
-Not done yet: the procedure for entering Unitree's debug mode on our G1,
-navigation on the real robot, self-collision spheres on the Dex3-1 fingers,
-a perception-driven grasp and `pick_place` (the manipulation skills run on the
-G1's profile, but only their execution has run, in the sim, from a synthetic
-object), sensors and skills in the real bringup, and tuning of gains and
-limits on our G1.
+Perception-driven grasping and pick-and-place remain unverified on G1.
+The manipulation tests use a synthetic object.
 
 ## Selecting the G1
 
@@ -50,19 +49,9 @@ and uses `core_ws/cyclonedds.xml` directly, so `docker_run.sh ros` takes no
 
 ## Try it in the sim
 
-The acceptance tests need only the images; each builds `core_ws` on
-its own and runs with no network, so nothing reaches a robot:
-
-```bash
-tests/g1/test_sim_bringup.sh            # arms
-tests/g1/test_sim_bringup.sh --walk     # walking
-tests/g1/test_sim_nav.sh                # Nav2 walks the G1 to a goal
-tests/g1/test_sim_explore.sh            # frontier exploration of the kitchen
-tests/sim/test_sim_stack.sh --g1        # stand, walk to a goal, arm moves and SLAM in one run
-```
-
-A passing test ends with `PASSED: <n>/<n> checks` and exits 0.
-`tests/g1/README.md` says what each one checks and where its output goes.
+Run the [G1 acceptance tests](https://github.com/correlllab/GOLEM/tree/main/tests/g1)
+for arms, walking, navigation or exploration. For interactive use, choose
+paired startup or the manual procedure below. Stop the pair before switching.
 
 The sim and the bringup together, gated on a fresh `rt/lowstate` from a G1
 sim:
@@ -114,7 +103,7 @@ between thumb and fingers.
   bringup starts; `docker_stack.sh` does (`docker/scripts/wait_for_sim.py`).
   `golem_safety` then engages on no `rt/lowstate` but a G1's (`mode_machine`
   5).
-- These containers use host networking on domain 1, so their DDS traffic can
+- These containers use host networking on the selected domain (default 1), so their DDS traffic can
   reach other machines on your network. The test scripts keep it on the host.
 - The arm controller keeps the arms out of self-collision and plans with
   OMPL (`plan: true`), as on the H1-2. Its spheres cover the Dex3-1 palms but

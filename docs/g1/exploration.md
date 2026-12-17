@@ -4,7 +4,8 @@ The frontier explorer walks the G1 to the edges of the known map, one after
 another, until nothing reachable is left unexplored. It needs navigation, and
 has only run in the sim; the real bringup does not start `golem_skills` yet.
 
-The G1 bringup starts `golem_skills` (`use_skills:=true`), which serves
+Enable `golem_skills` with `use_skills:=true` in the simulator. Review the
+[known limitations](navigation.md#validation-status) first. The node serves
 `/skill/frontier_explore` (`custom_ros_messages/action/SkillFrontierExplore`)
 on both robots.
 

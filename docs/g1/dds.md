@@ -1,98 +1,29 @@
 # DDS and networking
 
-The stack talks to the robot (or the sim) over **Unitree DDS** (CycloneDDS).
-`golem_safety` and `golem_upper_ik` read and write those topics as ROS 2
-topics, which run on CycloneDDS too (ROS `/lowcmd` is DDS `rt/lowcmd`, the
-same wire type), as does `golem_lowerbody_rl`'s leg node; `dex_3` uses the
-Unitree SDK in `unitree_sdk2_python/`. ROS 2 also carries the user-facing topics.
-
 ## Domains
 
-| Domain | Used for |
-|---|---|
-| `1` | the sim (the default) |
-| `0` | the real robots. This is their **command bus**. |
+**Domain 0 controls real hardware. Use one robot stack per domain.**
+The H1-2 and G1 share command topics and wire types. ROS `/lowcmd` and
+Unitree DDS `rt/lowcmd` reach the same motors.
 
-The tests' own domains are in their READMEs: `tests/README.md` for the H1-2's
-and the shared ones, `tests/g1/README.md` for the G1 acceptance tests, and
-`core_ws/src/dex_3/README.md` for the Dex3 driver's.
-
-Set the domain in `docker/.env` (copy it from `docker/.env.example`):
-
-```bash
-ROS_DOMAIN_ID=1        # 0 only for a real-robot session
-GOLEM_ROBOT=h12        # g1 selects the G1 for simulator/stack wrappers (or pass --g1)
-```
-
-Keep `ROS_DOMAIN_ID=1` unless you are running a real-robot session, and set it
-back to `1` afterwards. A variable exported in the shell wins over
-`docker/.env`, so also check the shell
-(`env | grep -E '^(ROS_DOMAIN_ID|GOLEM_ROBOT)='`, then `unset` what should come
-from the file).
-
-**One robot per domain.** The H1-2 and G1 stacks share node, action and DDS
-topic names, with identical `unitree_hg` types, so two of them on one domain
-command each other's robots. `docker/scripts/wait_for_sim.py` refuses to start
-a bringup against a simulator of the other robot (it reads `mode_machine` from
-`rt/lowstate`: 5 for the G1, 6 for the H1-2, each sim reporting its real
-robot's value), but only in `docker_stack.sh` (`GOLEM_WAIT_FOR_SIM=1`) and in
-`tests/stack`. `docker_run.sh ros` followed by
-a manual `ros2 launch` is not checked by the wrappers. `golem_safety` checks
-the value as well: it engages no input on another robot's `rt/lowstate` and
-latches its estop on one once engaged. That does not replace one robot per
-domain: the two stacks share the `rt/safety/*` input topics and the node and
-action names, `golem_safety` does not check which robot an input command was
-written for, and `golem_upper_ik` does not check `rt/lowstate`'s
-`mode_machine`.
-
-## Guards against the wrong domain
-
-`docker/scripts/docker_common.sh` holds the wrappers' checks:
-
-- It rejects a `ROS_DOMAIN_ID` that is not an integer from 0 to 232 (a
-  `docker/.env` with Windows line endings fails here), and defaults an empty
-  one to `1`.
-- It refuses domain 0 for every simulator. For the `ros` container on Linux it
-  accepts 0 only after you answer `y` to a confirmation prompt.
-- `docker_stack.sh` refuses domain 0 altogether.
-
-Behind the wrappers:
-
-- `launch_robocasa.sh` and the G1 sim (`golem_robocasa/g1/unitree_interface.py`)
-  refuse domain 0 even when started some other way.
-- `golem_safety`'s `safety_node` refuses domain 0 when started with
-  `sim:=true`, as the sim bringups start it, an unset `ROS_DOMAIN_ID`
-  included.
-- The G1 tests run their containers with no network of their own, so no DDS
-  leaves the laptop. `tests/g1/test_sim_*.sh` refuse domain 0, and
-  `tests/robocasa/g1/run_in_container.sh` always uses 97.
-- The by-hand sim flow (`docker_run.sh robocasa --g1` and `docker_run.sh ros`)
-  uses host networking on domain 1, so its traffic can reach other machines on
-  your network.
+- Choose an unused simulation domain from 1 to 232 in `docker/.env`.
+  The default is 1. Check shell overrides with
+  `env | grep -E '^(ROS_DOMAIN_ID|GOLEM_ROBOT)='`.
+- Simulator wrappers reject domain 0. The Linux ROS wrapper requires explicit
+  confirmation on 0. Manual simulator containers use host networking and
+  can reach other hosts. G1 acceptance tests isolate their network.
+- Prefer [paired startup](../RUNNING.md#paired-startup). It checks
+  `rt/lowstate.mode_machine` before launching (G1 5, H1-2 6). Manual
+  bringup skips this check. The [safety layer](safety.md) checks state
+  identity but cannot identify which robot a controller intended to command.
 
 ## The robot's network
 
-What worked on 2026-09-28 from an Ubuntu 24.04 laptop (our unit's details are
-in [Our G1](hardware.md)):
-
-```
-laptop ─┬─ enp130s0   192.168.123.222 ── cable ── robot switch ─┬─ 192.168.123.161  motion computer (Unitree's)
-        │                                                        └─ 192.168.123.164  dev computer (ours)
-        └─ WiFi ── internet
-```
-
-- The robot's network is a private wired subnet, `192.168.123.0/24`, with fixed
-  addresses and no DHCP. Give the laptop's wired port a manual address,
-  `192.168.123.222/24`, with no gateway, so internet traffic stays on WiFi.
-- Use the cable. The SDK finds the robot by DDS multicast on the wired subnet,
-  which does not reach across from WiFi.
-- If pings come and go, check `ip -br link show enp130s0`; it should say UP.
-  Ours flapped at 100 Mb/s until the cable connection was fixed, then linked at
-  1 Gb/s.
-
-The robot talks DDS (CycloneDDS 0.10.2) on domain 0. `unitree_sdk2_python`
-speaks DDS directly. ROS 2, through Unitree's `unitree_ros2` (in GOLEM,
-`core_ws/src/unitree_ros2`), sees the same topics with `/` in place of `rt/`.
+Use the wired interface for DDS multicast. Configure the laptop with
+`192.168.123.222/24` and no gateway. The motion computer is
+`192.168.123.161` and the development computer is `192.168.123.164`.
+Check the interface name and link with `ip -br link`. See [hardware](hardware.md)
+for the lab unit.
 
 ## The robot's topics
 
@@ -108,42 +39,21 @@ The ones that matter first:
 
 ## Reading the robot without the stack
 
-The first session reads the robot from the `ros` container
-([First real session](first-session.md), step 6), which has the SDK and the
-`cyclonedds` tool. Outside the containers, on the laptop itself:
+**`tools/read_lowstate.py` always subscribes on domain 0**, regardless of
+`ROS_DOMAIN_ID`. It never publishes. Use it only for coordinated hardware
+inspection. For the container procedure see [step 6](first-session.md).
 
-cyclonedds 0.10.2 ships wheels only up to Python 3.10, so make an environment
-for it:
+For a laptop environment, run these commands from the GOLEM root after
+initializing submodules. Set `G1_DDS_INTERFACE` to the wired port.
 
 ```bash
 conda create -n g1 python=3.10
 conda activate g1
-git clone https://github.com/unitreerobotics/unitree_sdk2_python.git
-cd unitree_sdk2_python && pip install -e .
-```
-
-List every topic on the robot (the export points `cyclonedds`, which comes
-with the cyclonedds package, at the robot's port):
-
-```bash
-export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="enp130s0"/></Interfaces></General></Domain></CycloneDDS>'
-cyclonedds ls -r 5s --suppress-progress-bar --color none | grep -o 'rt/[A-Za-z0-9_/]*' | sort -u
-```
-
-Print `rt/lowstate`, from the repo root:
-
-```bash
+python -m pip install -e ./unitree_sdk2_python
+export G1_DDS_INTERFACE=enp130s0
 python tools/read_lowstate.py
 ```
 
-Read-only: it subscribes and never publishes. Once a second it prints
-`mode_machine`, `mode_pr` and `tick`, the IMU roll, pitch and yaw, and each of
-the 29 joints by name with its angle. Stop it with Ctrl+C.
-
-## Dropped samples and host shells
-
-Camera images and point clouds that arrive in bursts can overflow the kernel's
-UDP receive buffer, and DDS then drops samples silently:
-[`DDS_TUNING.md`](../DDS_TUNING.md) has the sysctls and the check. A host shell
-does not read `docker/.env`, so topics from the sim stay invisible until it is
-loaded (`CLAUDE.md` §10, [Running](../RUNNING.md)).
+Check `mode_machine`, `mode_pr`, tick, IMU and joint angles. Stop with Ctrl+C.
+For burst losses, see [DDS tuning](../DDS_TUNING.md). For missing simulator
+topics, compare the domain in the client shell and the ROS container.

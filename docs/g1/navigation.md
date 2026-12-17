@@ -65,13 +65,11 @@ report rather than treating launch success as a navigation pass.
 
 ### Validation status
 
-In the sim, the shared pipeline passes the point-to-point navigation acceptance
-test (13/13 checks). Extended G1 frontier exploration does **not** pass yet: a
-120-second run reached 55.3% coverage versus the 95% requirement and exceeded
-the stability limits (22.3° maximum tilt, 0.693 m minimum pelvis height). Scans remained continuous,
-localization error stayed below 1.4 cm, and there were no obstacle contacts.
-The explorer remains opt-in (`use_skills:=true`); its integration is present, but these results do
-not establish reliable autonomous exploration or real-G1 navigation.
+Evaluate navigation and exploration separately. For point-to-point goals,
+inspect the map for phantom cells and check localization. For exploration,
+check coverage, tilt and pelvis height. Extended exploration has failed
+coverage and stability checks. Keep it opt-in and use the simulator only.
+The real G1 procedure is [blocked pending debug-mode instructions](first-session.md).
 
 For old install directories after upgrading, see the stale-install item in
 [Troubleshooting](../RUNNING.md#troubleshooting).

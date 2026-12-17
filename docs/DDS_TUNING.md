@@ -1,105 +1,74 @@
-# Network / DDS tuning
+# Diagnose dropped DDS samples on Linux
 
-The stack moves bursty, high-bandwidth sensor data (camera images, Livox point
-clouds) over CycloneDDS. On a gigabit link the wire has headroom, but the default
-208 KB kernel UDP receive buffer overflows on bursts and the kernel silently
-drops datagrams. Lost DDS fragments stall or drop whole point-cloud/image
-samples, so topics go laggy even though the network is not full. The tell is
-`RcvbufErrors` climbing in `/proc/net/snmp`.
+Start on the receiving host. GOLEM uses host networking on Linux, so kernel
+settings affect other applications too. Record current settings and compare
+the same workload before and after each change. Schedule network changes
+with the operator while hardware control is stopped.
 
-Steps 1–3 fix that and **all three are required**. Step 4 covers a second loss
-point, IP fragment reassembly, that the UDP counters never show.
+## Check the receiver
 
-## 1. Host kernel buffers
-
-The containers run `network_mode: host`, so these are the host's `net.core`
-sysctls. CycloneDDS can only *request* a large socket buffer — the kernel clamps
-it to `net.core.rmem_max` — so without this, step 2 has no effect.
+Run these commands twice during a representative sensor workload. Match
+each counter to the label in the line above it and compare the two readings.
 
 ```bash
-sudo sysctl -w net.core.rmem_max=2147483647
-sudo sysctl -w net.core.rmem_default=16777216
-sudo sysctl -w net.core.netdev_max_backlog=10000
+grep -E '^(Udp|Ip):' /proc/net/snmp
+sysctl net.core.rmem_max net.core.rmem_default net.core.netdev_max_backlog
+sysctl net.ipv4.ipfrag_high_thresh net.ipv4.ipfrag_max_dist net.ipv4.ipfrag_time
+ip -s link
 ```
 
-To persist, put the same three lines in `/etc/sysctl.d/10-cyclonedds.conf` and
-run `sudo sysctl --system`.
+| Observation | Next check |
+|---|---|
+| UDP `RcvbufErrors` increases | Check the receive buffer requested by CycloneDDS and the host limit. |
+| IP `ReasmFails` or `ReasmTimeout` increases | Check fragment loss, reassembly limits and the sender’s message size. |
+| Interface drops increase or a CPU saturates | Inspect the active interface, receive queues and IRQ distribution. |
+| No counter increases | Check the selected domain, publisher rate, QoS and subscriber load before tuning the kernel. |
 
-## 2. CycloneDDS config
+## Receive buffers
 
-`core_ws/cyclonedds.xml` requests a 16 MB receive buffer. The `ros` profile wires
-it in automatically: `docker-compose.yml` bind-mounts it to
-`/home/code/cyclonedds.xml` and sets `CYCLONEDDS_URI` to point at it. Edit the
-file and restart the container to change the tuning (for example to pin the DDS
-network interface).
+The ROS container mounts `core_ws/cyclonedds.xml` at
+`/home/code/cyclonedds.xml`. Check `CYCLONEDDS_URI` inside the container.
+Keep multicast limited to discovery to avoid flooding the robot network
+with sensor data. The Linux config requests a 16 MB receive buffer.
 
-## 3. Pin the NIC IRQ off the busy cores
-
-`eno1` has a single RX queue, so *all* inbound DDS traffic is processed in one
-`NET_RX` softirq on whichever core holds its IRQ. When `irqbalance` parks that
-IRQ on a core a busy process also runs on, the contention drops the
-robot's 500 Hz `/lowstate` stream to ~400 Hz with multi-second stalls (TF fades
-in RViz, the lower-body controller trips its state-stale safe-hold). The wire and
-the robot are fine; the loss is single-core contention.
-
-Move the IRQ to a core nothing busy runs on (13 below; pick one that stays idle
-under load in `htop`) and stop `irqbalance` putting it back:
+If the host limit is below the request, record the current value and raise
+the ceiling for a test. Skip this command if the ceiling is already higher.
 
 ```bash
-sudo systemctl stop irqbalance
-echo 13 | sudo tee /proc/irq/$(awk -F: '/eno1/{gsub(/ /,"",$1);print $1}' /proc/interrupts)/smp_affinity_list
+previous_rmem_max=$(sysctl -n net.core.rmem_max)
+sudo sysctl -w net.core.rmem_max=16777216
 ```
 
-Persist with `sudo systemctl disable --now irqbalance` plus a boot-time unit that
-re-applies the affinity. The bringups pin no process to a core, so the scheduler
-can still place a ROS node on the network core.
+Restart the affected processes to recreate their sockets. Repeat the checks.
+To restore the recorded value in the same shell, run
+`sudo sysctl -w net.core.rmem_max="$previous_rmem_max"`.
+For a persistent change, use a reviewed `key=value` entry in
+`/etc/sysctl.d/10-cyclonedds.conf`.
 
-Confirm the softirq moved (counts should grow on core 13 only):
+## Receive queues and CPU load
+
+Identify the actual network interface with `ip -s link`. Compare its queue
+interrupts in `/proc/interrupts` and the per-CPU counts below under load.
 
 ```bash
 grep NET_RX /proc/softirqs
+systemctl is-active irqbalance
 ```
 
-## 4. IP fragment reassembly
+If one receive queue shares a busy core, review the IRQ affinity and the
+stack’s printed CPU sets together. IRQ numbers and idle cores vary by host.
+Record the existing affinity and service state before testing a change.
 
-Cyclone sends DDS data in UDP datagrams of up to `MaxMessageSize` (64 KB on the
-robot PCs), so the sender's kernel splits each one into ~45 IP fragments and the
-receiver's kernel reassembles them before UDP sees anything. Two kernel
-defaults on the receiving host throw that data away under a multi-MB/s stream:
+## Fragment reassembly
 
-- `ipfrag_max_dist` (64) discards a half-built datagram once 64 other
-  fragments from the same host arrive in between — constant when a sender
-  interleaves many large samples;
-- `ipfrag_high_thresh` (4 MB) caps the memory for in-flight reassembly.
-
-One lost fragment loses the whole 64 KB datagram, and reliable topics resend it,
-adding load. Large topics (point clouds, octomap markers) arrive at a fraction of
-their rate with multi-second gaps, while small ones (`/tf`) look fine. `Udp:
-RcvbufErrors` and the NIC counters stay clean; the losses only show in
-`Ip: ReasmFails`:
-
-```bash
-grep '^Ip:' /proc/net/snmp      # ReasmFails / ReasmTimeout climbing = losses
-```
-
-```bash
-sudo sysctl -w net.ipv4.ipfrag_high_thresh=134217728
-sudo sysctl -w net.ipv4.ipfrag_low_thresh=100663296
-sudo sysctl -w net.ipv4.ipfrag_max_dist=0
-sudo sysctl -w net.ipv4.ipfrag_time=5
-```
-
-Persist them in `/etc/sysctl.d/10-cyclonedds.conf` with the step-1 lines. The
-privileged, host-network `golem_ros` container can apply them too
-(`docker exec golem_ros sysctl -w ...`), but that does not survive a reboot.
-`ReasmTimeout` that keeps climbing afterwards means fragments never arrived
-(loss upstream of this host); a sender `MaxMessageSize` of ~1400 B avoids IP
-fragmentation altogether, so a lost packet costs one DDS fragment instead.
+A large UDP datagram can span many IP fragments. Losing one fragment loses
+the datagram before UDP sees it. If reassembly errors rise while UDP counters
+stay flat, check link drops, path MTU and the sender’s `MaxMessageSize`.
+Test smaller datagrams before increasing host-wide reassembly memory or
+changing discard limits.
 
 ## Verify
 
-Under load, `RcvbufErrors` and `ReasmFails` should stop climbing:
-
-```bash
-docker exec golem_ros grep -E '^(Udp|Ip):' /proc/net/snmp
-```
+Under the same load, compare counter deltas and the affected topic’s rate
+and gaps. In a sourced ROS shell, use `ros2 topic hz /lowstate` and repeat
+with the affected sensor topic. Check that both streams remain stable.

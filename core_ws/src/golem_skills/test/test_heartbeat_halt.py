@@ -249,14 +249,41 @@ def test_an_arm_goal_that_ends_short_of_its_target_halts_nothing(skills, message
 
 
 @pytest.mark.parametrize('message', [
-    'planning failed: Planning failed: goal moves left_grasp_frame above y=0.4500',
     "the robot's state is stale: no /lowstate for 1.0 s",
     'marl_deploy_node is shutting down',
     'timed out after 5.0 s',
 ])
 def test_an_arm_goal_aborted_for_anything_else_halts_the_arms(skills, message):
-    """An abort with outcome FAILED halts the arms for the goal, whatever its message says."""
+    """SAFETY: an abort with outcome FAILED that is not a planning failure halts the arms."""
     _beat(skills, True)
     skills._note_arm_move_status(FakeResponse(
         GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED, message), 'move')
     assert skills.arm_halt_reason().endswith(message)
+
+
+def test_a_planning_failure_does_not_halt_the_arms(skills):
+    """A FAILED abort that is a planning failure fails only that move."""
+    _beat(skills, True)
+    skills._note_arm_move_status(FakeResponse(
+        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
+        'planning failed: Planning failed: goal moves left_grasp_frame above y=0.4500'),
+        'posture')
+    assert skills.arm_halt_reason() is None
+
+
+def test_another_failed_abort_halts_the_arms(skills):
+    """SAFETY: a FAILED abort that is not a planning failure halts the arms for the goal."""
+    _beat(skills, True)
+    skills._note_arm_move_status(FakeResponse(
+        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
+        'stale robot state: /lowstate 0.6 s old'), 'posture')
+    assert 'stale robot state' in skills.arm_halt_reason()
+
+
+def test_a_planning_word_later_in_the_message_still_halts(skills):
+    """SAFETY: only a message that starts with the planner's prefix is a planning failure."""
+    _beat(skills, True)
+    skills._note_arm_move_status(FakeResponse(
+        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
+        'execution failed after planning failed: x'), 'posture')
+    assert skills.arm_halt_reason() is not None

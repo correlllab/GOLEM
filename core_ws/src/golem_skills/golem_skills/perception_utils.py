@@ -16,7 +16,7 @@ import math
 import numpy as np
 import cv2
 
-from geometry_msgs.msg import Pose
+from geometry_msgs.msg import Point, Pose, Quaternion
 from model_server.rotations import mat_to_quat
 
 
@@ -206,6 +206,31 @@ def quat_slerp(q0, q1, t):
         return q / np.linalg.norm(q)
     theta = math.acos(dot)
     return (math.sin((1.0 - t) * theta) * q0 + math.sin(t * theta) * q1) / math.sin(theta)
+
+
+def line_waypoints(start, target, step_m, step_rad):
+    """
+    Return the waypoints of a straight line from Pose `start` to Pose `target`, `target` last.
+
+    At most `step_m` [m] and `step_rad` apart, position interpolated and
+    orientation slerped, in whatever frame the two poses share.
+    """
+    p0, p1 = pose_xyz(start), pose_xyz(target)
+    q0, q1 = pose_quat(start), pose_quat(target)
+    dist = float(np.linalg.norm(p1 - p0))
+    angle = quat_geodesic(q0, q1)
+    n = max(1, int(math.ceil(max(dist / step_m, angle / step_rad))))
+    out = []
+    for k in range(1, n + 1):
+        t = float(k) / n
+        pk = p0 + t * (p1 - p0)
+        qk = quat_slerp(q0, q1, t)
+        wp = Pose()
+        wp.position = Point(x=float(pk[0]), y=float(pk[1]), z=float(pk[2]))
+        wp.orientation = Quaternion(x=float(qk[0]), y=float(qk[1]),
+                                    z=float(qk[2]), w=float(qk[3]))
+        out.append(wp)
+    return out
 
 
 def approach_pose(pose, dist):

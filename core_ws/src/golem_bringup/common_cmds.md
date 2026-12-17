@@ -121,8 +121,9 @@ Wait for `golem_skills` to report ready; it looks for `/grasp_frame_target`, the
 grippers and the model servers on startup.
 
 **4. Grasp.** Lay the screwdriver flat in reach of the arm, shaft pointing
-straight away from the robot. `top_down` closes the fingers along pelvis ±Y
-whatever the object's orientation, so this puts them across the handle. Name
+straight away from the robot. `top_down` closes the fingers along a horizontal axis
+(pelvis ±Y, or turned up to 45° about the vertical) whatever the object's
+orientation, so this puts them across the handle. Name
 the **handle**, not the tool: the grasp lands on the centroid of what Gemini +
 SAM segment, and for the whole screwdriver that sits near the handle–shaft
 joint. Pick an arm whose gripper node is running (`ros2 node list | grep
@@ -172,6 +173,75 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
 Ctrl-C on a `send_goal` cancels that arm motion; the e-stop stops everything.
 
 ---
+
+## Step (`/skill/step`)
+
+Walk the base a short way in its own frame at the goal's start (x forward, y left,
+yaw counter-clockwise), arms at `prep`. Nav2 must be idle: the skill drives
+`/cmd_vel` itself and aborts if another publisher sends on it. The move is shortened
+to the room golem_slam's OctoMap leaves around the body (the message then starts
+`shortened:`). To walk up to a table: step back 0.4 m once so the map sees its edge,
+then ask more than the room; the robot stops 0.14-0.27 m from the edge (median 0.17 m).
+
+```bash
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dy: 0.2}" --feedback                                    # 0.2 m to the left
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dx: -0.15}" --feedback                                  # 0.15 m back
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dyaw: 0.2}" --feedback                                  # turn 0.2 rad left
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
+  "{dx: 0.6}" --feedback                                    # up to the table, about 0.17 m from its edge
+```
+
+In the RoboCasa Blocks task a 0.2 m side-step takes 7-20 s of sim time and ends within
+4 cm / 0.08 rad about four times in five; at the spawn every forward step is refused until
+the robot has stepped back far enough for the map to see the table's edge. The result's `outcome` is REACHED (0), BLOCKED, STALLED, TIMEOUT, CANCELED, HALTED or
+REFUSED (6), and `moved_dx`, `moved_dy`, `moved_dyaw` are what the base moved.
+
+---
+
+## Locate (`/skill/locate`)
+
+Find a named object and remember where it is, without moving toward it: arms to
+`prep`, the head camera, then a hand camera aimed where the skills' object memory last
+saw it (a pose solved for that point, the reachable one with the most joint-limit
+margin first), then a sweep of both hand cameras (three steps from near to far, the
+hands pitched and turned toward the midline, solved for the table's height and
+stopping at the first step that finds the object; at most 60 s). The memory feeds the next grasp or
+place of that object an aimed look when the head camera cannot see it. At a table the
+head camera sees the whole top only from about 0.5 m back, so locate from there, then
+step in:
+
+```bash
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep "{dx: -0.4}"
+ros2 action send_goal /skill/locate custom_ros_messages/action/SkillLocate \
+  "{target_object: 'red block'}" --feedback                 # repeat per object
+ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep "{dx: 0.6}"
+ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
+  "{target_object: 'red block', arm: 'left', top_down: true}" --feedback
+```
+
+At the table, with both hands free and open, `arm: ''` sweeps both hand cameras when
+the head does not see the object, and `arm: 'left'` sweeps with that hand only; every
+hand frame also refreshes the other objects the node already knows, so locating each
+block once fills the memory, and a place right after a grasp can take its target from
+it. The result has `position` (pelvis frame), `anchored` (`camera_init`) and `camera`
+(`head`, `left_hand` or `right_hand`). The memory lives in the skills node: restarting
+it empties it.
+
+---
+
+## Reset the skills' memory (`/golem_skills/reset_memory`)
+
+Forget every object the skills node remembers, every hold ("held in the right
+hand") and the last grasp's outcome, at the start of an episode or after moving
+objects by hand. Refused (success false) while a skill goal runs; the reply says
+what it cleared. The grippers are not touched.
+
+```bash
+ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger
+```
 
 ## Frontier exploration (`/skill/frontier_explore`)
 
@@ -228,9 +298,9 @@ Optional goal fields (omit / `false` / `0` = off):
 
 | Field | Meaning |
 |---|---|
-| `top_down` | use the `top_down` synthesis method for this goal, overriding `grasp_method` (below): ONE synthetic grasp above the object — the tier-1 orientation (forward azimuth, fingers across pelvis ±Y, level wrist) pitched `TOP_DOWN_PITCH_DEG` = 80° below horizontal, base backed 0.1146 m off along that approach so the fingers close on the cloud centroid. Still steeper than the arm's ~45° practical reach, and there is no second candidate to fall back to, so an unreachable pose aborts the skill. |
+| `top_down` | use the `top_down` synthesis method for this goal, overriding `grasp_method` (below): grasps from above with the finger contact point on the object's centre (the midpoint of its cloud's robust horizontal extents, not the mean, which the visible side face pulls toward the camera; midway between its top and the support seen under it, else the cloud's mean height) and the fingers closing along a horizontal axis (pelvis ±Y at yaw 0), pitched 80, 70, 60 or 50° below horizontal (`TOP_DOWN_PITCHES_DEG`) and turned about the vertical. The yaws come from the top face's footprint (its minimum-area rectangle, `common.top_footprint`): first those within ±45° that close the jaws along one of its sides, across the narrowest side first and never along a side wider than 90 mm (`TOP_DOWN_MAX_SPAN_M`); 0, ±15, ±30, ±45° (`TOP_DOWN_YAWS_DEG`) only when none of those is reachable, least misaligned first unless the margin is under 0.05 rad (`MARGIN_FLOOR_RAD`). A top with too few points, no preferred axis (round), a side under 1.5 cm (a strip of a top, `FOOTPRINT_MIN_SIDE_M`) or a top band covering under 60 % of the cloud's extent gets the fixed yaws alone. A hand-camera box reaching either finger link's edge is no sighting. The grip check then expects the footprint's span along the closing axis. The reach check allows for the robot leaning as the arm reaches (`RobotProfile.reach_lean`), and keeps walking until two candidates pass; with the support seen, each grasp backs off so the closed pads end 5 mm above it (`support_clear_shift`). Before the arm moves, the grasp checks them on the reach model (approach, contact and the 10 cm lift, the hand against the scene near the object), starting from the pitch a rule of thumb names for the object's distance, and stops at the first whose arm joints stay 0.1 rad (`MARGIN_ENOUGH_RAD`) from their limits; the reachable ones are tried most margin first, at most two. The log names the chosen pitch, yaw, margin and limiting joint, and so does the result's message when it is not 80°, yaw 0. With none reachable the skill aborts before moving, saying which way the object is out of reach and how far the closest approach fell short. |
 | `min_downward_pitch_deg` | every synthesis method keeps only grasps approaching at least this far below horizontal (a *minimum* pitch, not proximity to vertical) |
-| `visual_servo` | at the pre-grasp, close the loop on the arm's hand camera: translate (orientation frozen) until the object sits at a fixed setpoint in the camera optical frame — `VISUAL_SERVO_TARGET_XY_M` = (+12, 0) mm laterally, `VISUAL_SERVO_DEPTH_M` = 0.10 m in range — then close **there** instead of running the contact descent. Tolerances are **per axis**, because the camera axes mean different things to a parallel gripper: 1 mm across the jaws (optical X — what a grasp depends on), 2 mm in range (optical Z — whether the jaws close around the part or above it), 5 mm along the jaws (optical Y — the jaws span 106 mm, so this is the forgiving one). 90 s budget (~50 corrections), and it gives up early if the error stops improving. If it loses sight of the object for 5 s, **or** reads it closer than 5.5 cm on two consecutive frames, it backs straight up 5 cm (pelvis +Z) and keeps servoing — up to twice between the two cases. If it still can't converge the skill **aborts** — there is no open-loop fallback, so the result tells you the grasp was never aligned. The 7 YOLO battery classes are boxed by the hand YOLO detector; any other object is boxed by Gemini on the hand frame (seconds per correction). Both need `yolo_server` running, which supplies the hand depth. |
+| `visual_servo` | at the pre-grasp, close the loop on the arm's hand camera: translate (orientation frozen) until the object sits at a fixed setpoint in the camera optical frame — `VISUAL_SERVO_TARGET_XY_M` = (+12, 0) mm laterally, `VISUAL_SERVO_DEPTH_M` = 0.10 m in range — then close **there** instead of running the contact descent. Tolerances are **per axis**, because the camera axes mean different things to a parallel gripper: 1 mm across the jaws (optical X — what a grasp depends on), 2 mm in range (optical Z — whether the jaws close around the part or above it), 5 mm along the jaws (optical Y — the jaws span 106 mm, so this is the forgiving one). 90 s budget (~50 corrections), and it gives up early if the error stops improving. If it loses sight of the object for 5 s, **or** reads it closer than 5.5 cm on two consecutive frames, it backs straight up 5 cm (pelvis +Z) and keeps servoing — up to twice between the two cases. If it still can't converge the skill **aborts** — there is no open-loop fallback, so the result tells you the grasp was never aligned. Each measurement is a box on the hand camera's colour frame, segmented by SAM and lifted with the aligned depth of the same stamp, read straight from the hand camera's topics (`/realsense/<arm>_hand/...`). The box comes from the node's `servo_box_source`: `gemini` (default, seconds per correction) or `detections` (any detector's `DetectionBundle` per hand camera, `servo_detection_topic_<arm>`, yolo_server's by default; the class must name the target). `servo_box_only:=true` skips SAM and lifts the box's centre, with a conservative depth floor. |
 
 **Synthesis method.** Without `top_down`, the grasp candidates come from the
 skills node's `grasp_method` parameter (default `heuristic`). Every method
@@ -252,15 +322,17 @@ servo, in the sim and on the robot alike: the pipeline the sim grasp tables
 measure. A battery-workcell YOLO class label as `target_object` (e.g.
 `OrageCover`) is sent to Gemini as a readable phrase (`GEMINI_NAMES` in
 `skills/grasp_detection.py`); a descriptive name such as
-`'orange cover with a pink dot'` is used as given. The hand YOLO stream
-(`use_yolo:=true`) is still needed for the servo's aligned depth and intrinsics.
+`'orange cover with a pink dot'` is used as given. The servo reads the hand
+cameras' colour, aligned depth and intrinsics from their own topics, so it needs
+the hand cameras (`use_hand_cameras:=true` on the real robot), not `yolo_server`.
 
 The full sequence runs: pre-grasp standoff → contact move (`APPROACH_DIST −` the
 `contact_offset` parameter, default 2.5 cm, = 7.5 cm along the approach) → force close at
 `base.GRIP_FORCE_N` → grip check. A contact move that stops before covering a
 quarter of its path drops that candidate and tries the next, and a close that
-leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`) fails the
-goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
+leaves the pads together (`EMPTY_GRIP_MAX_MM`, `skills/grasp.py`), or closer than
+half the object's width across the jaws as its cloud measures it
+(`GRIP_MIN_WIDTH_FRACTION`), fails the goal. It then lifts the hand 10 cm straight up (`LIFT_HEIGHT`, in 5 cm steps) and checks
 the grip again: an object lost in the lift fails the goal, and a lift that stops short
 leaves the grasp a success whose message says why.
 
@@ -295,7 +367,7 @@ Optional goal fields (omit / `false` = off):
 | Field | Meaning |
 |---|---|
 | `arm` | `""` / `"none"` / omitted = auto: the grasp skill takes the arm whose gripper is currently closest to the object. Anything other than `left`/`right`/empty aborts the goal. |
-| `top_down` | forwarded verbatim to the inner `/skill/grasp` — same 80°-below-horizontal synthetic grasp, same reachability caveat as the grasp table above. Off by default. |
+| `top_down` | forwarded verbatim to the inner `/skill/grasp` — same family of approaches from above, checked and ranked on the reach model as in the grasp table above. Off by default. |
 | `visual_servo` | forwarded verbatim to the inner `/skill/grasp` — same hand-camera alignment and the same abort-on-failure behavior. Off by default. ⚠️ Budget: the servo alone can take 90 s, and pick_place spends its Gemini place-target detect *before* the grasp, so prefer omitting `timeout` (run to completion) when using this. |
 
 The `place_target` is located with Gemini + SAM (not YOLO, whatever
@@ -325,38 +397,60 @@ aborts, which reads as a servo failure when it is really budget starvation.
 
 ## Place (`/skill/place`)
 
-Release what a hand already holds above a named target: the arms go to `prep`, the
-target is found in the head camera (Gemini + SAM), the holding hand moves to a reachable
-pose above the target's top face, and the gripper opens. It does not grasp first, lower
-the object onto the target or retreat afterwards.
+Set down what a hand already holds on a named target: the arms go to `prep`, the
+target is found in the head camera (Gemini + SAM), the holding hand is carried
+to 8 cm above the release pose (a straight climb and a straight transit, unplanned, as
+the grasp approaches; a carry that stops short gives that pose up for the next), descends straight
+down to it, is servoed onto it within 5 mm, and the gripper opens. Then the hand climbs
+straight up until the open fingers clear the block's top (at least 8 cm) and, unless the legs are near their limits, moves to where its camera sees the
+placed object from 0.30 m
+(then, if needed, at most two more looks within 0.15 m of the hand), looks,
+and the arms go to `prep`, out of the head camera's view (a retreat that fails is named
+in the result's message; the release still succeeded). The look verifies the place: the
+result says `verified on '<target>': top .. mm above the target's; centre .. mm from
+the target's as the look measures it ...` (that offset is the look's, which errs by a few
+cm), or the goal fails with `... is not on '<target>': ...` when the object's top is not
+within half its height of one object height above the target's (beside the tower, or
+not resting on it), or says `placed, not verified: ...` when the
+camera did not see it. A seen object is remembered from the hand camera, so the next
+place onto it needs no look. It does not grasp first.
 
 ```bash
-# release whatever a hand holds above the purple block; the skill finds the holding hand
+# set what a hand holds down on the purple block; the skill finds the holding hand
 ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
   "{place_target: 'purple block', timeout: {sec: 120, nanosec: 0}}" --feedback
 ```
 
 ```bash
-# the left hand, released 15 cm above the bowl's rim
+# the left hand, released with its finger contact point 15 cm above the bowl's rim
 ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
   "{place_target: 'blue bowl', arm: 'left', height: 0.15}" --feedback
 ```
 
 | Field | Meaning |
 |---|---|
-| `place_target` | what to release above; located with Gemini + SAM, its **top face** is the place point |
+| `place_target` | what to place on; located with Gemini + SAM, its **top face** is the place point |
 | `arm` | `left` / `right`: the hand that holds the object. `""` / `"none"` / omitted = auto: the one hand whose gripper holds something, else the hand of the node's last grasp, else the hand closest to the target |
-| `height` | metres from the top face up to the finger contact point at release; `0` / omitted = 0.10 |
+| `height` | `0` / omitted = set the object down; > 0 = metres from the top face up to the finger contact point at release (a drop) |
 | `timeout` | `0` / omitted = no deadline |
 
-The skill tries release poses in order until the arm reaches one: `height` above the
-top face, then 5 cm higher twice. Under the game (`arm_controller: lmg_deploy`) it first
-tries orientations the arm policy trained on near that point; then, and under
-`golem_upper_ik` from the start, the hand's orientation kept and top-down. It solves the
-IK for each pose before moving and skips one the IK does not reach, so a target out of
-the holding hand's reach aborts without moving the arm (`no release pose above ... is
-reachable for the left hand`): walk closer, or hold the object in the other hand. The
-result's message names the pose it released from.
+Set down (`height` 0) needs the object grasped by this node's `/skill/grasp` with the
+same hand: the grasp records where the object's bottom is in the hand (the support
+seen around it), and the first release pose, in the grasp's orientation, leaves that
+bottom 2 cm above the target's top face with the object's centre over the face's
+centre, then the same turned up to 45 deg about the vertical where the wrist cannot hold
+the grasp's heading; when none of these is reachable the place fails with the object
+still held and says which way to step (a 10 cm drop cannot stack a cube). Only without
+that bottom (another node grasped, or the support was hidden) do the grasp's, the
+top-down and the hand's current orientation put the finger contact point 10 cm above
+the face, and the object drops. With `height` > 0 the poses are
+`height` above the face, then 5 cm higher twice, in the same three orientations. The
+skill solves the IK for each pose before moving and skips one the IK does not reach,
+so a target out of the holding hand's reach aborts without moving the arm, with the
+target's pelvis position and the likely direction (`... too far ahead ..., step
+closer`): walk, or hold the object in the other hand. A descent that stops short
+backs up to the pre-release pose before the next pose is tried. The result's message
+names the pose it released from.
 
 ---
 

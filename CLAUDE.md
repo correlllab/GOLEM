@@ -226,11 +226,11 @@ nests `unitree_api`, `unitree_go`, `unitree_hg`, `unitree_ros2_example`).
 | `golem_lowerbody_rl` | **controller (lower body, both robots)** | One leg node for both robots, run from config, with no robot or policy name in its code: a robot's `config/<robot>/` (`robot.yaml`: leg joints and the policies it may run; `sim.yaml` and `real.yaml`: start-up, band, command and fault limits of the run) and each policy's spec in `config/<robot>/policies/<name>.yaml` (runtime, TorchScript or ONNX; observation terms; command processing; action mapping); joint slots and `mode_machine` come from `golem_safety`'s robot profile. The H1-2 runs the TorchScript walking, FAME RMA stand/squat and ALMI stand/walk policies, one per run (`policy:=`, `almi` by default in every bringup); the G1 runs HOMIE's ONNX walking policy (its weights under their own licence in `policies/homie/`, §8). ROS only (no Unitree SDK): consumes `/lowstate`, `/cmd_vel` and `/lowerbody/height`, publishes the 12 leg joints' PD setpoints on `golem_safety`'s `/safety/lowcmd_lower_in` | `lowerbody_controller_node` (`/lowerbody/confirm_engage`, `/lowerbody/active_policy`); `launch/lowerbody.launch.py` (`robot`, `config`, `policy`, `sim`; refuses a run config for the other platform, a real-robot run config without the operator's confirm, or an unlisted policy before any node starts: `lowerbody: not starting: ...`), which `h12_lowerbody.launch.py` and `g1_core.launch.py` include; the H1-2's top-level files, which include the leg block last, run the same check first (`golem_bringup.h12_legs.leg_check`) |
 | `lmg_deploy` | controller (whole body, MARL) | The loco-manipulation game's two-agent (legs + IK arms) MARL policy, run by the `lmg_*` bringups. It reads the torso IMU as `/lowstate` reports it, with the robot's calibration removed (`config/imu_calibration.yaml`). It serves `/grasp_frame_target` and publishes `/{left,right}_grasp_frame_pose`, the arm interface `golem_upper_ik` serves too (never both at once), and broadcasts its stance frame on TF (`pelvis` → `stance`: the pelvis at its standing height over the ground, upright, where it keeps arm goals; a target given in `stance` does not sink with a lowered pelvis). It walks on `/cmd_vel` as a stream: a command older than `cmd_vel_timeout` (0.5 s) or under `cmd_vel_deadband` (0.05, norm of m/s, m/s, rad/s) is zero velocity, on which alone the legs stand at their full height. Under the `lmg_*` bringups Nav2's velocity smoother publishes on `/nav_cmd_vel` instead (`nav_cmd_vel_topic`), a second stream it walks on only while no operator `/cmd_vel` is live. Policies live one per robot, `policies/h12/` and `policies/g1/` (empty), **one iteration at a time: a new export replaces the folder and old ones are deleted** (`policies/README.md`) | `marl_deploy_node` |
 | `golem_slam` | SLAM + navigation (both robots) | One navigation graph for both robots (FAST-LIO deskewed cloud → self filter → floor alignment (`level_odom`)/OctoMap and `level_cloud` → scan → slam_toolbox → Nav2 MPPI, every Nav2 command through the velocity smoother; the local costmap's footprint widened by the arms, `dynamic_footprint`, the body alone during an arm goal), with the dynamic `body → pelvis` transform (`body_to_pelvis`, following the torso or waist joints) and a static `<lidar link> → livox_frame`. `navigation.launch.py robot:=h12\|g1` picks the robot's config directory, `config/<robot>/`: FAST-LIO (`fastlio.yaml`, the G1 sim's `fastlio_sim.yaml`), the MID360 driver config (`MID360_config.json`, real robot, read by the real-driver launches), Nav2 (`nav2.yaml`), OctoMap (`octomap.yaml`) and the pipeline profile (`pipeline.yaml`: lidar link, scan band, `level_odom` values, the arm links of `dynamic_footprint`); slam_toolbox's `config/slam_toolbox.yaml` is shared; `config/example.<kind>.yaml` annotate every key and are not installed | `launch/navigation.launch.py`, `body_to_pelvis`, `config/` |
-| `golem_skills` | **skills (both robots)** | Action servers for the 13 `/skill/*` atomic skills an LLM can call (frontier exploration lives here); the `robot` parameter picks the H1-2's or the G1's profile (`robots.py`). See §7. | `skills` (SkillsNode) |
+| `golem_skills` | **skills (both robots)** | Action servers for the 15 `/skill/*` atomic skills an LLM can call (frontier exploration lives here); the `robot` parameter picks the H1-2's or the G1's profile (`robots.py`). See §7. | `skills` (SkillsNode) |
 | `golem_sys_id` | system identification (H1-2) | Zero-torque runs for comparing the robot with its model: `set_zero_torque` publishes mode 1 (the launch default; always use it: in mode 0 the drivers brake the motors and the joints resist being moved by hand) and zero q, dq, tau, kp and kd on every body slot of `/safety/lowcmd_in`, through `golem_safety` on its own config (`config/h12/zero_torque_full.yaml`: gains and torque clipped to 0, the estop position range widened by 0.5 rad), while the operator moves each joint by hand to its stops and, with `record_bag:=true`, a bag records `/lowstate` (robot on its gantry: every motor at zero torque) | `set_zero_torque`; `launch/h12_zero_motors.launch.py` (real robot: [bag], `estop_node`, `safety_node`, `set_zero_torque`) and `launch/h12_zero_motors_sim.launch.py` (the same in the H1-2 sim) |
 | `golem_object_memory` | memory (robot-agnostic) | The spatial-memory branch's visual memory, its store, FAISS index and retrieval ported from EmbodiedAgent: timestamped head-camera frames with the pose each was taken from, indexed with SigLIP embeddings from `model_server`'s `/embed`, recalled by text; a hit is the observation pose, not the object's position. Its node captures a frame every 2 s with `map -> pelvis` and serves `/skill/retrieve_memory`; no bringup starts it yet, and the Gemini rerank is not ported | `object_memory` (`/skill/retrieve_memory`); `launch/object_memory.launch.py` |
 | `model_server` | model server | ROS service servers wrapping ML models: Gemini VLM, SAM3 segmentation, GraspGenX grasp generation, YOLO detection, SigLIP image and text embeddings (`/embed`) | `gemini_server`, `sam_server`, `graspgen_server`, `yolo_server`, `embedding_server` |
-| `custom_ros_messages` | interfaces (both robots) | 21 actions (14 `Skill*`, `FrameTask`, `NamedConfig`, `GraspFrameTarget`, `DualArm`, …), msgs, srvs (`GeminiQuery`, `SamSegment`, `GraspGen`, `SetHandPose`, …) | rosidl only |
+| `custom_ros_messages` | interfaces (both robots) | 23 actions (16 `Skill*`, `FrameTask`, `NamedConfig`, `GraspFrameTarget`, `DualArm`, …), msgs, srvs (`GeminiQuery`, `SamSegment`, `GraspGen`, `SetHandPose`, …) | rosidl only |
 | `magpie_control` | driver (gripper/sensors) | Dynamixel gripper node (`/left|right/gripper/*` services, DeliGrasp action), F/T + tactile sensor nodes | `gripper_node`, `ft_sensor_node` |
 | `magpie_msgs` | interfaces | Gripper/manipulation interfaces (`GripperState`, `SetGripperPosition/Force`, `DeliGrasp`, …) | rosidl only |
 | `estop` | safety (hardware) | Serial e-stop bridge → ROS Bool (real robot only; launched by real bringup, not sim) | `estop_node` |
@@ -568,12 +568,12 @@ Each skill is a mixin class in `golem_skills/skills/` with one
 the `SKILL_ACTIONS` table (`base.py`). All types are
 `custom_ros_messages/action/Skill*`; every goal has a `timeout` Duration
 (0 = no deadline for `grasp`, `pick_place` and `place`; `frontier_explore` uses its
-`default_timeout` parameter, 300 s); every result is `success` + `message`; feedback is
-`phase` + `progress`.
+`default_timeout` parameter, 300 s; `step` derives one from the distance); every result is
+`success` + `message`; feedback is `phase` + `progress`.
 
 | Action server | Status |
 |---|---|
-| `/skill/grasp`, `/skill/pick_place`, `/skill/place`, `/skill/frontier_explore` | **implemented** |
+| `/skill/grasp`, `/skill/pick_place`, `/skill/place`, `/skill/step`, `/skill/locate`, `/skill/frontier_explore` | **implemented** |
 | `/skill/open_door`, `/skill/close_door`, `/skill/open_lid`, `/skill/close_lid`, `/skill/navigate`, `/skill/press`, `/skill/slide_rack`, `/skill/turn_lever`, `/skill/twist_knob` | stubs — goal accepted, then aborted with "not implemented" |
 
 `custom_ros_messages` also defines `SkillRetrieveMemory`, which
@@ -588,60 +588,280 @@ skills plan for (the GraspGenX-convention frame) and drive (each arm's
 pinch frame, `golem_upper_ik`'s grasp frame), the hand, the postures (the
 pinch frames' poses in the pelvis frame, by forward kinematics of
 `golem_upper_ik`'s named configs: the H1-2's `prep` and staging postures) and
-the GraspGenX gripper. Its read-only `arm_controller` parameter
-(`golem_upper_ik` by default, `lmg_deploy`) names the controller serving
-`/grasp_frame_target`, and with it the postures (`robots.postures`): under
-`lmg_deploy`, whose MARL arm policy reaches neither the H1-2's `prep` nor its
-staging postures, every grasp starts from `robots.H12_LMG_PREP`, a pose inside
-the policy's training goals with the hands low and out to the sides, and a
-posture counts as reached within 30 mm and 0.15 rad. Under `lmg_deploy` the
-postures are poses in its `stance` TF frame (the pelvis at its standing height
-over the ground), and detected targets are anchored in `stance` too, where
-`golem_upper_ik`'s are anchored in FAST-LIO's `camera_init`: a pelvis-frame
-target sent while the legs have lowered the pelvis would land that much lower,
-and `prep` sent in the pelvis frame would hold the pelvis down. Without the
-frame on TF (an `lmg_deploy` that does not broadcast it) the skills fall back to
-pelvis-frame poses, with a warning. On the G1 the grasp closes the Dex3-1 through
+the GraspGenX gripper. The skills know no
+arm controller by name: they use only the shared arm interface
+(`/grasp_frame_target`, `/{left,right}_grasp_frame_pose`). Postures are
+pelvis-frame poses, reached within 35 mm and 0.15 rad (the H1-2's postures end pinned at a wrist yaw limit about 2-3 cm short), and detected targets are
+anchored in FAST-LIO's `camera_init`. On the G1 the grasp closes the Dex3-1 through
 `dex_3`'s `/<arm>/hand/{open,close}` (the grip check reads the finger joints
 on `/joint_states`), starts from its `home` posture, and plans for
 `<arm>_dex3_grasp_frame` on `golem_upper_ik`'s `<arm>_grasp_frame` (the node
 broadcasts both on `/tf_static`, the grasp frame from `golem_upper_ik`'s
 profile; their offsets are from the URDF, unmeasured). The G1 refuses `graspgenx*` (GraspGenX has no Dex3-1 model) and
 `visual_servo` (no hand cameras) before the arm moves, so it runs
-`heuristic`, `antipodal`, `centroid` and `top_down`. Its execution was run
+`heuristic`, `antipodal`, `centroid` and `top_down`. `top_down` (both robots) is a
+family of approaches from above at the object's centre (its cloud's robust extents'
+midpoint, which a visible side face does not pull toward the camera as it does the
+mean; in height midway between its top and the support under it when that is seen), pitched 80-50 deg and turned up to 45 deg about the
+vertical with the closing axis horizontal (first the yaws that square the jaws with the
+top face's footprint, its narrowest side spanned first and never a side wider than the
+jaws open; the fixed yaws 0, ±15, ±30, ±45 only when none of those is reachable, least
+misaligned first; the fixed yaws alone when the footprint has no axis); the grasp checks them on the reach model
+(approach, contact, 10 cm lift, the hand against the scene) before the arm moves and
+takes the one whose arm stays furthest from its joint limits, stopping at the first
+0.1 rad clear once two have passed, and aborts before moving when none is reachable. The node's
+`grasp_prefer_pitch_deg` (default 0, none) puts a candidate at that pitch first whenever
+one passes with 0.1 rad of margin, over another pitch with more; the result names the
+executed candidate's pitch, yaw and margin. The
+check allows for the standing H1-2 leaning as the arm reaches (the profile's `reach_lean`:
+the pelvis 4 cm back, 6.5 cm out to the reaching arm's side and turned 6.5 deg toward
+it, measured in the sim): the pre-grasp, contact and lift are checked where the
+world-anchored target lies once the pelvis has moved so. With the support under the object
+seen, each grasp is backed off along its approach so the Magpie's closing pads, which swing
+about 2 cm deeper as they close, end 5 mm above the support instead of pressing it. With the node's `visual_servoing` (default false, on a robot with hand cameras) every
+grasp runs that servo, as if the goal asked for it, and the servo also turns the jaws about the
+pelvis vertical to square them with the target's top-face footprint (within 0.10 rad, at most
+0.26 rad a step), and every set-down place servoes its descent (`skills/place_servo.py`): at the
+pre-release pose the free hand takes an aimed look at the target, then the holding hand steps
+down 2 cm at a time, each step aimed at the target's top-face centre measured again in the free
+hand's camera, until it is 3 cm above the release; the release moves by that measurement (at
+most 8 cm from the aim), and the place's own descent and drift fixes finish there. A lost
+target lifts the hand 2 cm and looks once more; hands nearer than 10 cm, 8 measurements or 45 s
+hand over with the last estimate. The H1-2's `visual_servo`
+reads each hand camera's colour, aligned depth (paired by stamp) and intrinsics
+from its own `/realsense/<arm>_hand/` topics; the node's `servo_box_source`
+parameter picks what boxes the target there (`gemini`, the default, through
+`gemini_query`; `detections`, any detector's `DetectionBundle` per hand camera,
+`servo_detection_topic_<arm>`, yolo_server's by default), and `servo_box_only`
+(default false) lifts the box without SAM (`skills/grasp_servo.py`,
+`box_sources.py`). When the head camera gives no box, mask or cloud
+for the target, the H1-2's grasp looks with a hand camera (`skills/hand_look.py`):
+the requested arm, or both without one, goes to a look pose (aimed at a remembered
+point, or a sweep step; below), a planned move, the other arm at `prep`, and the same pipeline
+(the box source's boxes, SAM, the aligned depth at the frame's stamp) runs on the
+hand image; place looks with the free hand. The result names the camera that
+found the target.
+
+The skills node keeps an object memory (`target_memory.py`): the last point where
+each named object was seen and its top-face centre, anchored in `camera_init`, with
+its age and source. Every detection writes it, every hand-camera look frame also
+refreshes the other objects the node knows by name (`memory_refresh`, default true:
+one box query and one mask each, at most 8), a grasp marks the object held by its arm
+(a later grasp or place of it is refused, saying so, until that gripper reads empty
+or a grasp is asked of that hand), and a place moves it to the release point. A box
+cut by a hand image's edge is no sighting. An entry aims a look for 15 min or until
+the pelvis has moved 2.5 m (the world frame drifts about 2 % of the path walked); it
+stands in for a detection as a place target only while FRESH: seen by a hand camera,
+or set down by `/skill/place` with its top known from the release (the hand at the
+opening, the grasp's bottom point and the object's height), at most 180 s ago, the
+pelvis within 0.15 m of where it was then, not held since. `ros2 service call /golem_skills/reset_memory std_srvs/srv/Trigger`
+forgets every remembered object, every hold and the last grasp's outcome (for a new
+episode, or after objects were moved by hand); it is refused while a skill goal
+runs, and its reply says what it cleared. Before it, grasp, place and `/skill/locate` move the arms to `prep` (out of the head
+camera's view) only when the head may see the target: not when the memory has a usable
+entry for it that projects outside the head image (`hand_look.head_may_see`; at a
+table the head sees over the blocks), and then the hand look starts from where the
+arms are. The detection order of grasp, place and `/skill/locate` is: the head
+camera; for place, a fresh entry; when the memory has the object, a hand camera
+aimed at it (`look_aim.py`: a pose solved per rung of the profile's aim ladder, the
+hand pitched 30-75 deg below horizontal and turned toward the midline, that puts the
+point in the image band the Magpie fingers leave visible with the whole object framed,
+the arm on its side first, each rung at four rolls about the optical axis, plus the
+hand's pose now shifted without turning; the reach model, stepping golem_upper_ik's IK
+from the measured joints, ranks them by the joint that moves most, nearest first: a
+look that moves no arm joint over 1.5 rad, keeps 0.05 rad inside the limits and stays
+8 cm above the support goes as a direct, split move, unplanned; a farther one, planned,
+only when no near one sees it and no hand holds anything; at most three moves); then a
+sweep (both hands at once, three steps from near to far, solved for the support's
+height: the lowest bottom the memory knows, else the head camera's scene, else the
+0.85 m and 0.75 m Blocks tables in turn; each arm's roll chosen the same way, the
+design's roll 0 first while near; it stops at the first step that finds the object,
+and takes no step after 60 s; the looking hand opens first, since closed fingers hide
+the image; an arm that does not look keeps its pose); for a grasp, a fresh entry
+then stands in as its coarse target (its point, which top_down grasps as the centroid,
+and the bottom seen under it, so the height is known); else an abort saying where the
+memory places it. Place looks only with the free hand, and with neither when it
+cannot tell which hand holds. `/skill/locate` (`SkillLocate`: `target_object`, an
+optional `arm`; the result's `position` in the pelvis frame, `anchored` in the
+memory's frame and the `camera`) runs that order without moving toward the object:
+from a step back, where the head sees a table's whole top, or at the table with
+both hands free, it fills the memory before a grasp or place. A grasp that sees its
+object but reaches no candidate ends saying where it is and what to do, and the memory
+keeps it: refused before moving, the base step after which an approach passes on the
+reach model however the step lands (`step_search.search_step`: 6-24 cm forward, 6-18 cm
+back, 8-20 cm sideways, the forward diagonals, turns of 0.3 rad, each also 5 cm shorter and longer and 3 cm to
+either side; the widest-passing first), as `step dx=+0.06 dy=+0.00`, or that no step
+helps and why (a step that passes only if it lands exactly is named, without a phrase) (a
+joint, or the scene beside the object: try the other arm); stopped short while
+executing, a step toward the object of the shortfall plus 1 cm, at least 6 cm. A grasp
+goal that ends (its timeout, a cancel) with the hand at the object opens it and, once `SkillsBase.gripper_released` reads it open, climbs
+straight up before returning. A staging (or reset) posture the arms do not reach is tried once more from
+`prep`; still not reached, without a halt or a cancel, the grasp goes on from where the
+hand is, the candidates checked on the reach model from there with every transit step
+required. A pre-grasp the arm stops within 5 cm of is a reach shortfall (a step hint);
+one it stops farther from is a route failure, which gives no step. The pelvis moving
+more than 10 cm or turning more than 15 deg from where the grasp saw its object stops
+the grasp (the robot walked; the hand opens and climbs at the object). The post-grasp lift goes along the pelvis's up stated in
+`camera_init`, whose own +Z points down (the raw, upside-down MID-360 frame). Its execution was run
 in the sim from a synthetic object cloud; a perception-driven grasp has not
 run on it (the head camera does not see the RoboCasa counter tops), nor has
 `pick_place`.
 
-`/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) releases what a
-hand holds above a named target, without grasping first: arms to `prep`, the
-target found in the head camera (Gemini box, SAM mask), the holding hand to the
-first release pose it reaches above the target's top face (10 cm up by default,
-then 5 cm higher twice), and the hand opened. Under `lmg_deploy` the first poses
-tried are ones its arm policy trained on: the orientations of the training goals
-within 3 cm of the release point, read from the goal pool `lmg_deploy` ships
-(`goal_pool.py`), since the policy reaches less than the arm's kinematics allow.
-Then, and under `golem_upper_ik` from the start, the hand's orientation kept and
-top-down. Every pose is solved on `golem_upper_ik`'s IK model first, and one the
-IK does not reach is skipped without moving the arm; with none reachable the
-goal aborts where the arm is, saying so. The object drops from there: the skill neither lowers it onto the
-target nor retreats. With no `arm`, the hand is the one whose gripper holds
-something, else the hand of the node's last grasp, else the closest to the
-target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not on the G1
-or under `golem_upper_ik`.
+`/skill/place` (`SkillPlace`: `place_target`, `arm`, `height`) sets down what a
+hand holds on a named target, without grasping first: arms to `prep`, the target
+found in the head camera (Gemini box, SAM mask), a carry to 8 cm above the release
+pose (a straight take-off to that height when the hand is lower, then a straight transit, unplanned;
+a carry that stops short gives the pose up for the next), a straight unplanned world-anchored descent, unplanned world-frame
+drift fixes to within 5 mm, and the hand opened. With the node's `place_pair_correction` (default false), at the pre-release pose, when the aim stands at least 0.43 m ahead of the pelvis (nearer, the head does not see the target's top whole past the hand), one head frame stamped after the rest is boxed and masked for both objects: the target's centre from its whole top face, the held block's from its camera-facing sides and its size (`pair_measure.py`; the palm hides its top), and the release moves by their difference from the aim, at most 3 cm; anything missing, cut or implausible keeps the planned release, and every outcome is logged (`place: pair: ...`). With `height` 0 (the default) the
+release pose leaves the held object's bottom (from the grasp: the support seen
+around the object, `GraspOutcome.bottom_in_hand`) 2 cm above the target's top face,
+its centre over the face's centre (moved up to 1 cm, half the way, toward the centre of a remembered block under the target, so a tower's upper blocks keep their centre of mass over it: `tower_aim_shift`), in the orientation of the grasp, then turned up to
+45 deg about the vertical (the object level in each), and nothing else, tried most
+arm joint-limit margin along the carry first; those the IK reaches only within 0.005 rad
+of a joint limit are tried last (those at the limit only on the descent first), and a carry
+of one that stops short backs out along its route, the object held, before the next; the
+result says whether the released one had margin or was at a joint limit. With the node's `place_reoriented_releases` (default false) the set-down poses also
+include the held cube turned with the hand by 90 or 180 deg about each of its horizontal axes
+(another face down, still flat), each then turned 0 or 45 deg either way about the vertical;
+every candidate is checked on the reach model, and those passing with at least 0.1 rad of joint
+margin go first, nearest lmg_deploy's arm goal pool (its installed `policies/<robot>/`, pinch
+poses in the `stance` frame, m + 0.5 x rad, `goal_pool.py`) first, then by margin; without the
+pool or the `stance` frame, by margin alone. It assumes a cube. None of
+them reached fails the place, the object still held, with the base step after which one would be reachable (`step_search`: the two candidates nearest to passing re-checked from the same steps, 6-24 cm forward, 6-18 cm back, 8-20 cm sideways, the forward diagonals and turns; `step dx=.. dy=..`), or saying no step is known to help.
+Only without that bottom (or without this hand's grasp) do the grasp's orientation,
+top-down and the hand's current one put the finger contact point 10 cm above the
+face, and the object drops. With
+`height` > 0 the contact point goes `height` above the face, then 5 cm higher twice.
+Every pre-release and release pose is solved on `golem_upper_ik`'s IK model first,
+and one the IK does not reach is skipped without moving the arm; a descent that
+fails backs up to the pre-release pose; with none reached the goal aborts saying
+where the target is in the pelvis frame and which way it is likely out of reach.
+After the release the hand waits until two successive gripper states that arrived after the open command read at least 90 mm and the held width plus 2 cm, the second not falling (`SkillsBase.gripper_released`, up to 2 s; else it does not move and the place says the gripper did not read open), logs the gripper states from the open to 1 s into the climb, climbs straight
+up, orientation kept, until the open pads' lowest point is 5 cm above the released object's top (at least 8 cm; about 9 cm for
+the 5 cm blocks; 10 cm when the object's height or bottom is unknown), and only then turns or moves sideways
+(no verification look goes lower than that), looks at what it placed (only when the legs are not within 0.16 rad of a limit, `SkillsBase.leg_balance`; else "placed, not verified", and the hand goes in toward `prep` in 3 cm goals) and goes to its `prep` pose straight (unplanned, position and orientation interpolated), then the
+arms to `prep`; a retreat that fails is named in the
+result, not a failure. The look (H1-2: hand cameras) first moves the open hand straight up from the release,
+its orientation kept, to where its camera sees the expected top 0.30 m away, and runs
+the looks' pipeline on one frame; when that sees nothing, the look posture's pose and
+the aimed look's poses within 0.15 m of the hand (the straight look within 0.22 m), no farther from the body than it and turned at most 0.5 rad from the release orientation (a look that turns the hand more swings the arm), nearest the body first (3 looks at
+most, each in short unplanned goals: planned, such a short move was routed through a
+wide swing that tipped the robot over; a move that stops short ends the looks; with the node's `place_look_guard` (default false) no look goes more than 1 cm wider, |y| in the pelvis frame, than the hand after the climb, and before each look after the first the legs' least margin is read: under 0.21 rad, or no fresh reading, ends the looks, "placed, not verified"): seen, the object is written to the object memory as a hand-camera sighting (a
+following place onto it finds it fresh) and judged on the target when its top stands
+within half the object's height of one object height above the target's top; the look's horizontal offset is
+reported, not judged (it read 26-46 mm where the blocks stood 4-21 mm off). A sighting more than 7 cm from the target the release was aimed at and higher than the object would stand on it is the look's error: not judged, not remembered, "placed, not verified". A verified
+object is remembered where the hand released it, at the height the look saw; an
+object seen beside the tower (too low) or not resting on it (too high) fails the goal. Not seen, or on the G1, the goal succeeds as "placed, not
+verified" and the memory keeps the release point. With no `arm`, the hand is the one
+whose gripper holds something, else the hand of the node's last grasp, else the
+closest to the target. Run in the RoboCasa sim on the H1-2 under `lmg_deploy`, not
+on the G1 or under `golem_upper_ik`.
 
-Every arm move is one goal on `/grasp_frame_target` (`GraspFrameTarget`, the
+`/skill/step` (`SkillStep`: `dx`, `dy` m, `dyaw` rad in `base_footprint` at
+acceptance; the result adds an `outcome` and the `moved_*` the base did) walks the
+base a short way, a side-step, a step back or a small turn, so grasp and place
+stay atomic. The target is anchored in `odom` (`level_odom`'s `odom ->
+base_footprint`), the arms go to `prep` first, and the skill drives `/cmd_vel`
+itself at 20 Hz on the odometry averaged over 0.6 s (the pelvis sways with every
+step), scaled up to the smallest command the leg policy walks on per direction
+(`step_min_cmd`, measured on ALMI), re-arming a gait that fades. It then
+publishes zeros, waits for the base to be still, and corrects up to four times,
+at once if the base drifts (ALMI keeps stepping after a zero command). Tolerance
+4 cm and 0.08 rad: in the RoboCasa Blocks task about four moves in five end
+`REACHED`, a 0.2 m side-step in 7-20 s. It drives `/cmd_vel` only while Nav2 is
+idle: it waits for 1.2 s with no other publisher and aborts `BLOCKED` on one
+during the move; with `step_nav_cmd_vel_topic` set (Nav2 on its own topic, as
+`lmg_sim`'s `/nav_cmd_vel`; default '', `/cmd_vel` alone) a non-zero message
+there counts too, and after its own Nav2 leg it also waits out Nav2's zeros. Under `step_profile: lmg` with `step_lmg_hold_max` set (default 0, off), a translation longer than it is walked in holds of at most that length, each followed by a turn back to the target's yaw (the game's legs turn on a straight walk). With `step_lmg_heading_gain` set (default 0, off), each translation hold is re-aimed every 0.5 s on the averaged odometry yaw: a yaw command toward the target's yaw (the gain plus an integral term, at most 0.3 rad/s) and its linear command turned to keep its direction in `odom`. With `step_lmg_pose_gain` also set (default 0, off), the linear command instead steers toward the target's position in `odom` (the gain times the offset in the base's frame, `vx` and `vy` each capped at the lmg limits, at least 0.08 m/s). With `step_lmg_creep_tol` set (default 0: `step_lin_tol`), an approach's creep hold uses that translation tolerance (at most `step_creep_band`), so a coarse `step_lin_tol` does not leave the creep unwalked. With `step_settle_before_prep` (default false), a goal whose arms start away from `prep` first publishes zeros until the legs stand steady (at most `step_steady_wait`), then moves them either way. It also stops on a false or silent heartbeat, odometry older
+than 0.5 s, a stall (4 s without progress), a cancel or its deadline, and
+publishes zero on every exit. The move is bounded by `golem_slam`'s OctoMap
+(`/octomap_point_cloud_centers`): a step asked past the room is shortened (the
+result's message starts `shortened:`; `REFUSED` when nothing is left) so the
+pelvis keeps 0.17 m from the nearest mapped obstacle ahead, 0.30 m behind and
+0.40 m beside. The map holds a table's near edge (0.03-0.10 m nearer than the
+truth, nearer the more the robot has moved) only once the robot stood 0.55 m or
+more from it: until then a forward step is capped at 0.10 m, and none is allowed
+while the head camera sees a support in its blind range (nearer than 0.5 m). A
+forward move ending within 0.30 m of the obstacle walks there, then creeps in
+0.3 s pulses, measured on odometry from the camera's edge seen at the start
+(beyond 0.5 m) or else the map. So, at a table: step back 0.4 m once, then ask a
+forward step longer than the room (e.g. `dx: 0.6`): in the sim it ended 0.14-0.27 m
+from the edge (median 0.17 m; 3 of 11 within 0.16-0.21 m), never nearer than 0.10 m on
+the way. SAFETY: while it drives, a mapped obstacle nearer than 0.08 m ahead
+makes it step back and end `BLOCKED` (ALMI can walk on 0.15 m after a stop). The legs are read with
+the balance guard's rule (`balance_guard.lean_warning`) in each settle, before each
+correction and before a gait re-arm: on a trip the step commands zero and ends
+`UNSTEADY` without correcting; it ends `REACHED` only after the legs stood steady
+(least margin at least 0.16 rad, not closing faster than 0.05 rad/s) for 1 s, else
+`UNSTEADY`. Two corrections that each grew the error end it `STALLED`. A correction never walks back against
+the goal's direction of travel (ALMI lurched 0.16-0.19 m forward after forward corrections
+from rest): a step that ends past its target beyond tolerance ends `OVERSHOT` (success
+false, `moved_*` filled), after the same steady-legs test. On a marginal stance (legs not steady) every
+goal is stopped except a straight step back of at least 0.12 m: it runs as one continuous
+walk at 0.15 m/s, from a least leg margin of 0.14 rad up (refused below), and ends
+`REACHED` only on steady legs (from 0.149-0.184 rad it restored 0.211-0.217 rad in the sim).
+Moves over
+0.5 m or 1 rad go through one Nav2 goal in `map` first (refused when Nav2 is
+not up). Not run on the real robot.
+
+Every arm move is a goal on `/grasp_frame_target` (`GraspFrameTarget`, the
 interface `golem_upper_ik` and `lmg_deploy` both serve), and a relative move
-starts from the measured pose on `/{left,right}_grasp_frame_pose`. A goal the
+starts from the measured pose on `/{left,right}_grasp_frame_pose`. SAFETY: an
+unplanned move that asks a hand for more than 0.10 m or 0.35 rad from its measured
+pose is sent as a straight line of goals that size, each reached before the next
+(`base.py` `_send_grasp_move`, which every arm move goes through): the controller
+runs a direct goal as fast as its joint limits allow (0.5-1.15 m/s for 0.3-0.4 m),
+which made the standing H1-2 stumble; planned moves go as one goal. A goal the
 controller aborts for anything but its timeout or a hold pinned at a joint
 limit (the result's `outcome`: `FAILED`, not `NOT_REACHED`) halts the arms for
-the rest of the skill goal. Arm moves need a live
+the rest of the skill goal, except a planning failure (a `FAILED` message that
+starts `planning failed:`: `golem_upper_ik` plans before it moves, so the arms
+have not moved), which fails only that move. A posture whose plan fails is tried again: the hands climb
+5 cm straight up and the plan is asked once more, then the hands take an unplanned
+route over the top (up, across 5 cm above the higher end, down onto the posture). A plan refused for an obstacle at the posture itself (`goal brings ... of an
+obstacle`, e.g. a tower under the staging posture) goes to that route at once, and the
+posture keeps going there for the rest of the grasp goal (`blocked_postures`). Arm moves need a live
 `/safety/heartbeat`:
 `golem_skills` refuses to send one before the first true beat, after a false
 beat (until the node restarts) and when the last beat is older than
 `heartbeat_timeout` (0.5 s), and it cancels the move in flight on the server,
 so the skill fails with the halt reason. Grippers, navigation and
 `frontier_explore` do not depend on it.
+SAFETY: a balance guard (`balance_guard.py`) watches the leg joints on `/joint_states`
+against `golem_safety`'s robot profile during every arm goal. It warns within 0.13 rad of
+a limit, or within 0.16 rad while that margin shrinks faster than 0.05 rad/s (clean
+reaches in the Blocks sim stay 0.155 rad inside). While it warns, an unplanned goal that
+brings each hand no farther from its shoulder (within 1 cm) and turns it at most 0.35 rad
+runs on (it relieves the lean); every other goal, planned ones included, is stopped, and
+within 0.04 rad of a limit every goal stops. A stopped move never sends a hand outward: a
+hand whose start is nearer its shoulder goes back there, any other is pulled straight in
+toward its shoulder, 5 cm at a time and at most 15 cm, at its height and orientation,
+until the margin is back at 0.15 rad. Nothing latches: the move fails, and a skill goal
+that then fails ends its message with the guard's reason, "the stance is marginal (<joint>
+<margin> rad from its limit; ...): step to re-place the feet (step dx=-0.12 dy=+0.00)",
+the step its caller can chain before retrying (a 12 cm walk back, the step skill's
+recovery goal for a marginal stance). While the guard warns, a posture move
+(`goto_posture`, e.g. to `prep`) is not planned: a hand already at its posture stays, the
+others go straight in short unplanned goals when each ends no farther from its shoulder,
+and a posture that would take a hand outward is refused with that reason. `leg_balance()`
+returns the least margin, its joint and whether the stance is marginal (under 0.16 rad),
+for a skill deciding whether to make a move that leans.
+With the node's `contact_guard` (default `off`; `observe`, `on`), during servo, descent,
+release and climb arm moves each moving arm is watched (`contact_guard.py`): an arm joint
+measured past its target clip (`contact_guard_clip_inset`, 0.1015 rad inside its golem_safety
+profile limit: the e-stop 1 deg inside it, the arm policy's clip 0.084 rad inside that) for
+`contact_guard_proximity_sec` (0.05 s), deeper than `contact_guard_depth` (0 rad), means contact or load is pushing it toward its e-stop:
+`observe` logs it, `on` also stops the move, backs the hand off `contact_guard_backoff_m`
+(0.02 m) along the reverse of the move, orientation kept, and fails the move (the skill's own
+failure handling follows). The arm's elbow and wrist tracking error (`/joint_states` against
+golem_safety's relayed `/lowcmd` targets) over `contact_guard_rad` (0.15) for
+`contact_guard_sec` (0.1 s) is only logged: in the Blocks sim 1 in 18 such moves crossed it far
+from any e-stop.
+With the node's `reach_margin_from_clip` (default false), the reach model measures each grasp
+and place candidate's joint margin from `lmg_deploy`'s installed target clip (its policy's
+`export.yaml` `target_limits`) wherever that is nearer than the joint's limit, so candidates
+rank by how far they keep from where the arm policy stops commanding (a wrist pinned at its clip
+rests up to 0.07 rad past it under the hand's weight, 0.084 rad from its e-stop).
 
 Skills consume the `/grasp_frame_target` arm action, the gripper services, and the
 `model_server` perception services (`gemini_query`, `sam_segment`, `graspgen` —
@@ -1341,7 +1561,7 @@ on the real G1 yet; follow `docs/g1/first-session.md` step by step.
 - Rebuild is incremental across container restarts (build/install are
   host-mounted); `colcon build --symlink-install` inside the container forces
   it; wipe `container_cache/msgs_ws/` for a clean message rebuild.
-- 9 of the 13 `/skill/*` actions are stubs (§7) — a goal that immediately
+- 9 of the 15 `/skill/*` actions are stubs (§7) — a goal that immediately
   aborts with "not implemented" is expected, not a regression.
 - Talking to the sim from the host bypasses `docker/.env`; run
   `set -a; source docker/.env; set +a` first or topics will be invisible.

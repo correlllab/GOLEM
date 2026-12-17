@@ -18,9 +18,11 @@ from .press import PressSkill
 from .slide_rack import SlideRackSkill
 from .turn import TurnSkill
 from .frontier_explore import FrontierExploreSkill
+from .step import StepSkill
+from .locate import LocateSkill
 
 __all__ = [
     'OpenDoorSkill', 'CloseDoorSkill', 'OpenLidSkill', 'CloseLidSkill',
     'NavigateSkill', 'GraspSkill', 'PickPlaceSkill', 'PlaceSkill', 'PressSkill',
-    'SlideRackSkill', 'TurnSkill', 'FrontierExploreSkill',
+    'SlideRackSkill', 'TurnSkill', 'FrontierExploreSkill', 'StepSkill', 'LocateSkill',
 ]

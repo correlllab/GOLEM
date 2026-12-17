@@ -52,7 +52,7 @@ from sensor_msgs_py import point_cloud2
 from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
                      TransformListener, TransformException)
 
-from custom_ros_messages.srv import GeminiQuery, SamSegment, GraspGen
+from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillCloseDoor, SkillOpenDoor, SkillCloseLid, SkillOpenLid,
@@ -120,6 +120,9 @@ GRIP_HOLD_WARN_EVERY = 25
 # arm moves: the /close Trigger returns before the fingers have finished
 # travelling, so without it the arm moves while the gripper is still moving
 GRIPPER_SETTLE_SEC = 1.0
+# s of robot time to wait after commanding an open from a different aperture
+# before accepting two settled gripper-state readings at the target
+GRIPPER_OPEN_MIN_SETTLE_SEC = 0.25
 # mm, full-open aperture: the magpie driver clamps set_position to 0-106 mm, so
 # open_gripper maps 0..1 onto 0..106 mm
 GRIPPER_MAX_WIDTH_MM = 106.0
@@ -172,6 +175,11 @@ DEPTH_MAX_M = 3.0
 # graspgen_server.MIN_OBJECT_POINTS so a cloud the server would refuse is
 # dropped here with an accurate message.
 MIN_GRASP_POINTS = 30
+# px: half-size of the square depth patch sampled around a /gemini_point pixel
+# (7x7 pixels: smooths depth speckle while staying inside a 5 cm block's top face)
+POINT_PATCH_RADIUS_PX = 3
+# Fewest valid depth pixels required in that patch to accept a 3-D place point
+MIN_POINT_PATCH_SAMPLES = 5
 
 # s; debug TF frames are re-broadcast at this period so they stay visible in RViz
 TF_REPUBLISH_PERIOD_SEC = 0.1
@@ -342,6 +350,8 @@ POSTURE_LIN_TOL = 0.035
 POSTURE_ANG_TOL = 0.15
 # s of robot time to wait for a measured grasp-frame pose published after the request
 GRASP_POSE_WAIT_SEC = 0.5
+# s of robot time: max age of a cached grasp-frame pose or gripper state treated as current
+POSTURE_FRESH_POSE_SEC = 0.5
 
 # s of steady time: the longest a robot-time wait goes without checking its stop event
 ROBOT_WAIT_POLL_SEC = 0.01
@@ -559,10 +569,13 @@ class SkillsBase(Node):
             JointState, '/joint_states', self._on_joint_state, 10,
             callback_group=self._cb_group)
 
-        # gemini_query: image (+ text) -> text; sam_segment: image + text/boxes ->
-        # mono8 mask; graspgen: object cloud -> ranked 6-DOF grasps
+        # gemini_query: image (+ text) -> text; gemini_point: image + prompt ->
+        # pixel points; sam_segment: image + text/boxes -> mono8 mask;
+        # graspgen: object cloud -> ranked 6-DOF grasps
         self.gemini_cli = self.create_client(
             GeminiQuery, 'gemini_query', callback_group=self._cb_group)
+        self.gemini_point_cli = self.create_client(
+            GeminiPoint, 'gemini_point', callback_group=self._cb_group)
         self.sam_cli = self.create_client(
             SamSegment, 'sam_segment', callback_group=self._cb_group)
         self.graspgen_cli = self.create_client(
@@ -740,7 +753,8 @@ class SkillsBase(Node):
             self.get_logger().info(
                 'Waiting for gemini/sam/graspgen, grippers, grasp_frame_target...')
             deadline = time.monotonic() + 10.0
-            for cli in (self.gemini_cli, self.sam_cli, self.graspgen_cli,
+            for cli in (self.gemini_cli, self.gemini_point_cli, self.sam_cli,
+                        self.graspgen_cli,
                         *self.gripper_clis.values(), *self.gripper_open_clis.values(),
                         *self.gripper_close_clis.values(),
                         *self.gripper_force_clis.values(),
@@ -962,7 +976,8 @@ class SkillsBase(Node):
             remaining = deadline - now()
             if remaining <= 0.0:
                 return None
-            event.wait(timeout=min(0.1, remaining))
+            poll = 0.02 if stop_event is not None else 0.1
+            event.wait(timeout=min(poll, remaining))
         return future.result()
 
     def _call_service(self, client, request, name, timeout_sec=30.0, outer_gh=None):
@@ -1034,6 +1049,35 @@ class SkillsBase(Node):
         if resp is None or not resp.success:
             return None
         return resp.response
+
+    def point_gemini(self, prompt, image=None, timeout_sec=GEMINI_TIMEOUT_SEC,
+                     outer_gh=None):
+        """
+        Ask the gemini_point service for pixel locations matching `prompt`.
+
+        `image` defaults to the latest head-camera frame. Returns
+        `(points_xy, labels)` where `points_xy` is a list of `(x_px, y_px)`
+        tuples and `labels` is a matching list of strings, or `(None, None)`
+        when the call fails.
+        """
+        img = image if image is not None else self.latest_image()
+        if img is None:
+            self.get_logger().error('point_gemini: no head-camera image yet')
+            return None, None
+        req = GeminiPoint.Request()
+        req.image = img
+        req.prompt = prompt
+        resp = self._call_service(self.gemini_point_cli, req, 'GeminiPoint',
+                                  timeout_sec=timeout_sec, outer_gh=outer_gh)
+        if resp is None or not resp.success:
+            if resp is not None and resp.message:
+                self.get_logger().error(f'point_gemini: {resp.message}')
+            return None, None
+        points_xy = [(float(p.x), float(p.y)) for p in resp.points]
+        labels = list(resp.labels)
+        if len(labels) < len(points_xy):
+            labels.extend([''] * (len(points_xy) - len(labels)))
+        return points_xy, labels[:len(points_xy)]
 
     def segment(self, text='', positive_boxes=None, negative_boxes=None,
                 image=None, outer_gh=None):
@@ -1210,6 +1254,91 @@ class SkillsBase(Node):
         """Back-project the whole latest head depth frame into an (N, 3) scene cloud, or None."""
         return self._depth_to_cloud(None, target_frame)
 
+    def frame_to_point(self, frame, x_px, y_px, target_frame='pelvis',
+                       radius_px=POINT_PATCH_RADIUS_PX, min_depth=DEPTH_MIN_M,
+                       latest_ok=True):
+        """
+        Back-project a depth patch around `(x_px, y_px)` in `frame` into one 3-D point, or None.
+
+        Samples a `(2 * radius_px + 1)` square around `(x_px, y_px)` in `frame`'s
+        aligned depth image, transforms valid points into `target_frame` at the
+        frame's stamp (via `frame_to_cloud`), and returns their component-wise
+        median `(x, y, z)` when at least MIN_POINT_PATCH_SAMPLES are valid.
+        """
+        if frame is None or not frame.info.width or not frame.info.height:
+            self.get_logger().error('frame_to_point: missing frame or caminfo')
+            return None
+        w, h = int(frame.info.width), int(frame.info.height)
+        u = int(round(float(x_px)))
+        v = int(round(float(y_px)))
+        if not (0 <= u < w and 0 <= v < h):
+            self.get_logger().warn(
+                f'frame_to_point: ({x_px:.1f}, {y_px:.1f}) outside {w}x{h}')
+            return None
+        r = max(0, int(radius_px))
+        u0, u1 = max(0, u - r), min(w, u + r + 1)
+        v0, v1 = max(0, v - r), min(h, v + r + 1)
+        mask = np.zeros((h, w), dtype=bool)
+        mask[v0:v1, u0:u1] = True
+        pts = self.frame_to_cloud(
+            frame, mask, target_frame, min_depth=min_depth, latest_ok=latest_ok)
+        if pts is None or len(pts) < MIN_POINT_PATCH_SAMPLES:
+            n = 0 if pts is None else len(pts)
+            self.get_logger().warn(
+                f'frame_to_point: only {n} valid depth point(s) near ({u}, {v})')
+            return None
+        return np.median(pts, axis=0)
+
+    def pixel_to_point(self, x_px, y_px, target_frame='pelvis',
+                       radius_px=POINT_PATCH_RADIUS_PX):
+        """Back-project a depth patch around `(x_px, y_px)` in the latest head frame."""
+        frame = self.head_frame()
+        return None if frame is None else self.frame_to_point(
+            frame, x_px, y_px, target_frame=target_frame, radius_px=radius_px)
+
+    def detect_place_points(self, prompt, run, gh, target_frame='pelvis',
+                            frame=None, min_depth=DEPTH_MIN_M, pixel_bounds=None):
+        """
+        Point to place locations for `prompt` via /gemini_point and back-project them to 3-D.
+
+        Uses `frame` (a HandFrame, head or hand camera) when given, else the latest
+        head-camera frame (`self.head_frame()`). With `pixel_bounds`
+        `(u_min, u_max, v_min, v_max)`, drops pointed pixels outside that clear
+        window (e.g. hand-camera gripper fingers). Returns `(points_3d, labels, None)`
+        where each point is a `(3,)` array in `target_frame` (in Gemini's order,
+        dropping pixels with invalid depth), or `(None, None, reason)` on failure.
+        """
+        use_frame = frame if frame is not None else self.head_frame()
+        if use_frame is None:
+            return None, None, 'no camera frame yet'
+        timeout = min(GEMINI_TIMEOUT_SEC, run.remaining())
+        points_xy, labels = self.point_gemini(
+            prompt, image=use_frame.color, timeout_sec=timeout, outer_gh=gh)
+        if gh.is_cancel_requested or run.remaining() <= 0.0:
+            return None, None, 'pointing canceled or timed out'
+        if points_xy is None:
+            return None, None, f'gemini_point failed for {prompt!r}'
+        if not points_xy:
+            return None, None, f'no point found for {prompt!r}'
+        points_3d, kept_labels = [], []
+        for (x_px, y_px), label in zip(points_xy, labels):
+            if pixel_bounds is not None:
+                u0, u1, v0, v1 = pixel_bounds
+                if not (u0 <= x_px <= u1 and v0 <= y_px <= v1):
+                    self.get_logger().info(
+                        f'detect_place_points: skipping ({x_px:.1f}, {y_px:.1f}) '
+                        f'outside clear bounds ({u0:.0f}..{u1:.0f}, {v0:.0f}..{v1:.0f})')
+                    continue
+            pt = self.frame_to_point(
+                use_frame, x_px, y_px, target_frame=target_frame,
+                min_depth=min_depth)
+            if pt is not None:
+                points_3d.append(pt)
+                kept_labels.append(label)
+        if not points_3d:
+            return None, None, f'{prompt!r} pointed pixels produced no usable depth'
+        return points_3d, kept_labels, None
+
     def plan_grasp(self, cloud, frame, gripper_name, scene_cloud=None, arm=''):
         """
         Send an (N, 3) object cloud to the graspgen service; return its response or None.
@@ -1244,7 +1373,7 @@ class SkillsBase(Node):
     def move_frame_to(self, frame, pose,
                       outer_gh=None, duration_sec=3, do_plan=True,
                       label='', stable_stop_msgs=None,
-                      lin_tol=0.01, ang_tol=0.05):
+                      lin_tol=0.01, ang_tol=0.05, pass_through=False):
         """
         Drive `frame` to `pose` (pelvis frame) with one /grasp_frame_target goal; return reached.
 
@@ -1281,7 +1410,8 @@ class SkillsBase(Node):
             tag = f'{tag} via {self.robot.pinch_frames[arm]}'
         return self._send_grasp_move({arm: target}, duration_sec, outer_gh, do_plan,
                                      tag=tag, stable_stop_msgs=stable_stop_msgs,
-                                     lin_tol=lin_tol, ang_tol=ang_tol)
+                                     lin_tol=lin_tol, ang_tol=ang_tol,
+                                     pass_through=pass_through)
 
     def _pinch_offset(self, frame):
         """
@@ -1497,7 +1627,8 @@ class SkillsBase(Node):
         for k, goal in enumerate(goals, 1):
             if not self._send_one_grasp_goal(
                     goal, RETRACT_GOAL_SEC, outer_gh, False, f'{tag} {k}/{len(goals)}',
-                    ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL):
+                    ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL,
+                    pass_through=k < len(goals)):
                 return False
         return True
 
@@ -1529,7 +1660,8 @@ class SkillsBase(Node):
                 self.get_logger().error(f'{what} canceled: {halt}')
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,
-                         stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
+                         stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05,
+                         pass_through=False):
         """
         Move the pinch frames to `targets` (pelvis frame); return reached.
 
@@ -1554,7 +1686,8 @@ class SkillsBase(Node):
                   for arm in targets}
         self._balance_trip = None
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
-                                         stable_stop_msgs, lin_tol, ang_tol)
+                                         stable_stop_msgs, lin_tol, ang_tol,
+                                         pass_through=pass_through)
         if self._balance_trip is not None:
             self._retract_after_trip(starts, outer_gh, tag)
             self._balance_trip = None
@@ -1567,11 +1700,12 @@ class SkillsBase(Node):
         return None if got is None else got[0]
 
     def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
-                               stable_stop_msgs, lin_tol, ang_tol):
+                               stable_stop_msgs, lin_tol, ang_tol, pass_through=False):
         """Send a planned move as one goal, an unplanned one split from `starts`; return ok."""
         if do_plan:
             return self._send_one_grasp_goal(targets, duration_sec, outer_gh, True, tag,
-                                             stable_stop_msgs, lin_tol, ang_tol)
+                                             stable_stop_msgs, lin_tol, ang_tol,
+                                             pass_through=pass_through)
         goals = split_direct_goal(starts, targets)
         if len(goals) > 1:
             self.get_logger().info(
@@ -1583,16 +1717,18 @@ class SkillsBase(Node):
             if left <= 0.0 or not self._send_one_grasp_goal(
                     goal, left, outer_gh, False, f'{tag} {k}/{len(goals)}',
                     ARM_MOVE_STABLE_STOP_MSGS, max(lin_tol, SPLIT_LIN_TOL),
-                    max(ang_tol, SPLIT_ANG_TOL)):
+                    max(ang_tol, SPLIT_ANG_TOL), pass_through=True):
                 return False
         left = deadline - self.robot_now()
         if left <= 0.0:
             return False
         return self._send_one_grasp_goal(goals[-1], left, outer_gh, False, tag,
-                                         stable_stop_msgs, lin_tol, ang_tol)
+                                         stable_stop_msgs, lin_tol, ang_tol,
+                                         pass_through=pass_through)
 
     def _send_one_grasp_goal(self, targets, duration_sec, outer_gh, do_plan, tag,
-                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
+                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05,
+                             pass_through=False):
         """
         Send ONE /grasp_frame_target goal moving the pinch frames to `targets`; return reached.
 
@@ -1638,7 +1774,7 @@ class SkillsBase(Node):
         # the latest streamed errors (max over the targeted arms), for the
         # throttled convergence log and the final reached test
         last = {}
-        stable_event = threading.Event() if stable_stop_msgs else None
+        stable_event = threading.Event() if (stable_stop_msgs or pass_through) else None
         stable = {'ref': None, 'n': 0}
 
         def _log_feedback(feedback_msg):
@@ -1653,6 +1789,16 @@ class SkillsBase(Node):
                 f'lin={last["lin"] * 1000:.1f}mm ang={last["ang"]:.3f}rad',
                 throttle_duration_sec=0.5)
             if stable_event is not None and not stable_event.is_set():
+                within = last['lin'] < lin_tol and last['ang'] < ang_tol
+                if pass_through and within:
+                    self.get_logger().info(
+                        f'arm move [{tag}] reached pass-through waypoint '
+                        f'(lin={last["lin"] * 1000:.1f}mm '
+                        f'ang={last["ang"]:.3f}rad) — advancing')
+                    stable_event.set()
+                    return
+                if not stable_stop_msgs:
+                    return
                 # Within a band of the running reference, not exact equality:
                 # steady-state feedback jitters ~0.1 mm. The reference moves only
                 # when a reading leaves the band, so real motion keeps resetting
@@ -1664,7 +1810,6 @@ class SkillsBase(Node):
                     stable['n'] += 1
                 else:
                     stable['ref'], stable['n'] = (last['lin'], last['ang']), 1
-                within = last['lin'] < lin_tol and last['ang'] < ang_tol
                 if stable['n'] >= stable_stop_msgs and (within or not do_plan):
                     self.get_logger().info(
                         f'arm move [{tag}] feedback stable (within '
@@ -1762,6 +1907,16 @@ class SkillsBase(Node):
                 orientation=Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw)))
         if self.balance_halt_reason() is not None:
             return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
+        halt = self.arm_halt_reason() if hasattr(self, 'arm_halt_reason') else None
+        grasp_poses = getattr(self, '_grasp_poses', None)
+        if halt is None and grasp_poses is not None and targets:
+            now_t = self.robot_now()
+            if all((got := grasp_poses.get(arm)) is not None
+                   and now_t - got[1] <= POSTURE_FRESH_POSE_SEC
+                   and pose_within(got[0], targets[arm], POSTURE_LIN_TOL, POSTURE_ANG_TOL)
+                   for arm in targets):
+                self.get_logger().info(f'posture {name!r}: already there')
+                return True
         deadline = self.robot_now() + float(timeout_sec)
         blocked_set = getattr(self, 'blocked_postures', set())
         if plan and name in blocked_set:
@@ -1896,7 +2051,8 @@ class SkillsBase(Node):
                 leg, left, outer_gh, False, tag=f'posture {name!r} route {k + 1}/3',
                 stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                 lin_tol=POSTURE_LIN_TOL if last else SPLIT_LIN_TOL,
-                ang_tol=POSTURE_ANG_TOL if last else SPLIT_ANG_TOL)
+                ang_tol=POSTURE_ANG_TOL if last else SPLIT_ANG_TOL,
+                pass_through=not last)
             if last or (not ok and (self.arm_halt_reason() is not None
                                     or (outer_gh is not None
                                         and outer_gh.is_cancel_requested))):
@@ -2160,14 +2316,45 @@ class SkillsBase(Node):
         self.get_logger().info(f'{name}: success={result.success} — {result.message}')
         return result.success
 
+    @staticmethod
+    def _gripper_at_open_target(width_mm, amount, target_mm):
+        """Return whether `width_mm` is at the requested open aperture `target_mm`."""
+        if amount >= 1.0:
+            return width_mm >= target_mm - RELEASE_OPEN_SETTLE_TOL_MM
+        return abs(width_mm - target_mm) <= RELEASE_OPEN_SETTLE_TOL_MM
+
+    def _wait_gripper_open_settle(self, arm, amount, target_mm, since):
+        """Wait for `arm`'s Magpie to reach `target_mm` and settle, up to GRIPPER_SETTLE_SEC."""
+        deadline = since + GRIPPER_SETTLE_SEC
+        min_end = since + GRIPPER_OPEN_MIN_SETTLE_SEC
+        prev = None
+        poll_since = since
+        while True:
+            left = deadline - self.robot_now()
+            if left <= 0.0:
+                return
+            width = self.gripper_aperture_since(arm, poll_since, left)
+            if width is None:
+                return
+            now = self.robot_now()
+            poll_since = now
+            if (now >= min_end and prev is not None
+                    and self._gripper_at_open_target(width, amount, target_mm)
+                    and abs(width - prev) <= RELEASE_OPEN_SETTLE_TOL_MM):
+                return
+            prev = width
+
     def open_gripper(self, arm, amount=1.0):
         """
         Open `arm`'s gripper to `amount` of its range (0 closed, 1 fully open); return success.
 
-        A position command, so partial openings hold, followed by
-        GRIPPER_SETTLE_SEC so the fingers stop before the arm moves. Opening
-        ends the arm's grip-hold loop (through set_gripper). A Dex3-1 opens
-        fully whatever `amount` (its driver's `open` pose).
+        A position command, so partial openings hold, followed by a settle
+        (up to GRIPPER_SETTLE_SEC) so the fingers stop before the arm moves.
+        Skips the settle when the gripper is already freshly measured at the
+        target with no active grip-hold; otherwise returns once two readings
+        past GRIPPER_OPEN_MIN_SETTLE_SEC settle at the target. Opening ends
+        the arm's grip-hold loop (through set_gripper). A Dex3-1 opens fully
+        whatever `amount` (its driver's `open` pose).
         """
         if self.robot.hand == 'dex3':
             if not self._trigger_gripper(self.hand_open_clis[arm], f'hand open({arm})'):
@@ -2175,9 +2362,26 @@ class SkillsBase(Node):
             self.get_clock().sleep_for(RclpyDuration(seconds=GRIPPER_SETTLE_SEC))
             return True
         amount = min(max(float(amount), 0.0), 1.0)
-        if not self.set_gripper(arm, amount * GRIPPER_MAX_WIDTH_MM):
+        target_mm = amount * GRIPPER_MAX_WIDTH_MM
+        had_hold = arm in getattr(self, '_grip_hold', {})
+        state_mm = getattr(self, '_gripper_state_mm', {}).get(arm)
+        state_t = getattr(self, '_gripper_state_t', {}).get(arm, -float('inf'))
+        now = self.robot_now() if hasattr(self, 'robot_now') else -float('inf')
+        already_open = (
+            not had_hold
+            and state_mm is not None
+            and now - state_t <= POSTURE_FRESH_POSE_SEC
+            and self._gripper_at_open_target(state_mm, amount, target_mm))
+        if not self.set_gripper(arm, target_mm):
             return False
-        self.get_clock().sleep_for(RclpyDuration(seconds=GRIPPER_SETTLE_SEC))
+        if already_open:
+            self.get_logger().info(
+                f'gripper {arm}: already open at {state_mm:.1f} mm; skipping settle')
+            return True
+        if arm not in getattr(self, '_gripper_state_t', {}):
+            self.get_clock().sleep_for(RclpyDuration(seconds=GRIPPER_SETTLE_SEC))
+            return True
+        self._wait_gripper_open_settle(arm, amount, target_mm, now)
         return True
 
     def close_gripper(self, arm, force_n=GRIP_FORCE_N):

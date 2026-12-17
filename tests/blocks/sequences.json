@@ -240,7 +240,7 @@
       "name": "handover_left_to_right",
       "group": "handover",
       "stance": {
-        "y": 0.1,
+        "y": 0.0,
         "y_tol": 0.08,
         "yaw": 0.0,
         "yaw_tol": 0.1
@@ -252,7 +252,6 @@
       ],
       "locate": [
         "red block",
-        "green block",
         "blue block",
         "orange block"
       ],
@@ -265,7 +264,7 @@
         },
         {
           "skill": "place",
-          "place_target": "green block",
+          "place_target": "an empty spot in the middle of the table",
           "arm": "left",
           "height": 0.0
         },
@@ -273,13 +272,7 @@
           "skill": "grasp",
           "target_object": "red block",
           "arm": "right",
-          "top_down": true,
-          "stance": {
-            "y": -0.1,
-            "y_tol": 0.08,
-            "yaw": 0.0,
-            "yaw_tol": 0.1
-          }
+          "top_down": true
         },
         {
           "skill": "place",
@@ -365,6 +358,89 @@
           "height": 0.0
         }
       ]
+    },
+    {
+      "name": "tall6",
+      "group": "tall",
+      "tower": [
+        "block_red",
+        "block_yellow",
+        "block_green",
+        "block_orange",
+        "block_blue",
+        "block_purple"
+      ],
+      "locate": [
+        "red block",
+        "yellow block",
+        "green block",
+        "orange block",
+        "blue block",
+        "purple block"
+      ],
+      "steps": [
+        {
+          "skill": "grasp",
+          "target_object": "yellow block",
+          "arm": "",
+          "top_down": true
+        },
+        {
+          "skill": "place",
+          "place_target": "red block",
+          "arm": "",
+          "height": 0.0
+        },
+        {
+          "skill": "grasp",
+          "target_object": "green block",
+          "arm": "",
+          "top_down": true
+        },
+        {
+          "skill": "place",
+          "place_target": "yellow block",
+          "arm": "",
+          "height": 0.0
+        },
+        {
+          "skill": "grasp",
+          "target_object": "orange block",
+          "arm": "",
+          "top_down": true
+        },
+        {
+          "skill": "place",
+          "place_target": "green block",
+          "arm": "",
+          "height": 0.0
+        },
+        {
+          "skill": "grasp",
+          "target_object": "blue block",
+          "arm": "",
+          "top_down": true
+        },
+        {
+          "skill": "place",
+          "place_target": "orange block",
+          "arm": "",
+          "height": 0.0
+        },
+        {
+          "skill": "grasp",
+          "target_object": "purple block",
+          "arm": "",
+          "top_down": true
+        },
+        {
+          "skill": "place",
+          "place_target": "blue block",
+          "arm": "",
+          "height": 0.0
+        }
+      ],
+      "shuffle": true
     }
   ]
 }

@@ -75,10 +75,10 @@ def _limp_upper_body_poses(model, motor_qpos, spawn):
 # startup_sequence and named_configs, copied because the sim reads no controller config
 # (tests/docker/test_sim_startup_poses.py keeps them equal).
 STARTUP_ARM_STAGES = (
-    ("init_1", (0.0, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.0, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
-    ("init_2", (0.7, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
-    ("init_3", (0.7, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0)),
-    ("home", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("init_1", (0.0, 0.0, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.0, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
+    ("init_2", (0.0, 0.7, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
+    ("init_3", (0.0, 0.7, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("home", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
 )
 
 def spawn(env, resolver, backoff=0.0, margin=None, offset=(0.0, 0.0)):
@@ -108,7 +108,7 @@ def spawn(env, resolver, backoff=0.0, margin=None, offset=(0.0, 0.0)):
         margin=getattr(env, "spawn_margin", 0.20) if margin is None else margin,
         poses=(_limp_upper_body_poses(env.sim.model._model, resolver.motor_qpos, init_qpos)
                + robosuite_common.startup_arm_poses(resolver.motor_qpos, init_qpos, STARTUP_ARM_STAGES,
-                                                  _ARMS[0])),
+                                                  _TORSO)),
     )
 
 

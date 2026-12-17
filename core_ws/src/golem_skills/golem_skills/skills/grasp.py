@@ -1522,7 +1522,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                     frame, wp, outer_gh=gh, duration_sec=seg_sec,
                     do_plan=False, lin_tol=lin_tol, ang_tol=ang_tol,
                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                    label=f'{label} {k}/{n}'):
+                    label=f'{label} {k}/{n}', pass_through=k < n):
                 return False
         return True
 

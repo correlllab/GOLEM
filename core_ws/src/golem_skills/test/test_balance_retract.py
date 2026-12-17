@@ -70,7 +70,8 @@ class FakeSkills:
         return self._grasp_poses['right'][0]
 
     def _send_one_grasp_goal(self, targets, duration_sec, outer_gh, do_plan, tag,
-                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
+                             stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05,
+                             pass_through=False):
         """Record the goal; consult the guard as the real halt check does; move the hand."""
         starts = {'right': self._grasp_poses['right'][0]}
         self.sent.append((tag, pose_xyz(targets['right'])))

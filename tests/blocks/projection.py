@@ -262,6 +262,85 @@ def centre_pixel(cam, T_cam_world, T_world_cube):
     return float(cam.fx * c[0] / c[2] + cam.cx), float(cam.fy * c[1] / c[2] + cam.cy)
 
 
+def world_pixel(cam, T_cam_world, point_world):
+    """Return a world 3-D point's pixel (u, v), or None when it is behind the camera."""
+    p = np.asarray(point_world, dtype=float)
+    c = T_cam_world[:3, :3] @ p + T_cam_world[:3, 3]
+    if c[2] <= NEAR:
+        return None
+    return float(cam.fx * c[0] / c[2] + cam.cx), float(cam.fy * c[1] / c[2] + cam.cy)
+
+
+def top_face_pixel(cam, T_cam_world, T_world_cube, side):
+    """Return a cube's top-face centre pixel (u, v), or None when outside the image."""
+    top = T_world_cube[:3, 3] + np.array([0.0, 0.0, side / 2.0])
+    px = world_pixel(cam, T_cam_world, top)
+    if px is None:
+        return None
+    u, v = px
+    if not (0.0 <= u < cam.width and 0.0 <= v < cam.height):
+        return None
+    return u, v
+
+
+TABLE_SPOT_WORDS = ("table", "empty", "spot", "surface", "space", "area", "middle", "center", "centre")
+
+
+def is_table_spot_prompt(prompt):
+    """Return whether a pointing prompt asks for an open table spot rather than a block."""
+    words = set(re.findall(r"[a-z]+", (prompt or "").lower()))
+    return bool(words & set(TABLE_SPOT_WORDS))
+
+
+def empty_table_spots(cam, T_cam_world, cubes, table_near_x, table_z, side, prompt="",
+                      clearance=0.085, max_spots=3, edge_margin_px=4):
+    """Return up to `max_spots` clear table-top spots [(u, v, label)] visible in `cam`.
+
+    Samples a grid over the reachable front/middle table top, drops any spot within
+    `clearance` m (horizontal) of any resting block or outside `cam` (with
+    `edge_margin_px` border), and ranks by closeness to the region implied by `prompt`.
+    """
+    words = set(re.findall(r"[a-z]+", (prompt or "").lower()))
+    if "left" in words and "right" not in words and not (words & {"middle", "center", "centre"}):
+        goal_xy = np.array([table_near_x + 0.10, 0.14])
+    elif "right" in words and "left" not in words and not (words & {"middle", "center", "centre"}):
+        goal_xy = np.array([table_near_x + 0.10, -0.14])
+    else:
+        goal_xy = np.array([table_near_x + 0.10, 0.0])
+
+    # Blocks resting on or near the table obstruct spots; a block held high does not.
+    obstacles = [T[:2, 3] for T in cubes.values() if T[2, 3] < table_z + 0.15]
+    xs = np.arange(table_near_x + 0.06, table_near_x + 0.145, 0.01)
+    ys = np.arange(-0.22, 0.225, 0.01)
+    cands = []
+    for x in xs:
+        for y in ys:
+            xy = np.array([x, y])
+            if any(np.linalg.norm(xy - obs) < clearance for obs in obstacles):
+                continue
+            px = world_pixel(cam, T_cam_world, (x, y, table_z))
+            if px is None:
+                continue
+            u, v = px
+            if not (edge_margin_px <= u <= cam.width - 1 - edge_margin_px
+                    and edge_margin_px <= v <= cam.height - 1 - edge_margin_px):
+                continue
+            dist = float(np.linalg.norm(xy - goal_xy))
+            cands.append((dist, x, y, u, v))
+    cands.sort(key=lambda item: item[0])
+    chosen = []
+    chosen_xy = []
+    for _, x, y, u, v in cands:
+        xy = np.array([x, y])
+        if any(np.linalg.norm(xy - prev) < 0.06 for prev in chosen_xy):
+            continue
+        chosen_xy.append(xy)
+        chosen.append((u, v, f"table spot ({x:.2f}, {y:+.2f})"))
+        if len(chosen) >= max_spots:
+            break
+    return chosen
+
+
 def self_check_verdict(fractions, own_min=0.5, other_max=0.3, need=2):
     """Judge a frame-convention check: return (passed, matched, occluded, misplaced) block lists.
 

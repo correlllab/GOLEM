@@ -238,7 +238,7 @@ def startup_arm_poses(motor_qpos, spawn, stages, first_arm_slot, steps=STARTUP_S
     prev = np.asarray(spawn, dtype=float)
     for _, arms in stages:
         target = prev.copy()
-        target[first_arm_slot:first_arm_slot + 14] = arms
+        target[first_arm_slot:first_arm_slot + len(arms)] = arms
         for a in np.linspace(0.0, 1.0, steps + 1)[1:]:
             poses.append((motor_qpos, (1.0 - a) * prev + a * target))
         prev = target

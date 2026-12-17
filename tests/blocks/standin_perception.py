@@ -73,8 +73,9 @@ from tf2_ros import Buffer, TransformException, TransformListener
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import projection as P  # noqa: E402
 
-# The Blocks task's cubes, copied from golem_robocasa/blocks_env.py (BLOCK_SIDE, BLOCKS'
-# names and RGBA), which the ros container does not mount; keep them in step.
+# The Blocks task's cubes, copied from golem_robocasa/blocks_env.py (TABLE_NEAR_X, BLOCK_SIDE,
+# BLOCKS' names and RGBA), which the ros container does not mount; keep them in step.
+TABLE_NEAR_X = 0.20  # m, world
 BLOCK_SIDE = 0.05  # m
 BLOCK_RGB = {
     "block_red": (0.85, 0.10, 0.10),
@@ -138,8 +139,9 @@ class StandinPerception(Node):
             self.create_subscription(CompressedImage, COLOR_TOPIC.format(cam),
                                      lambda m, c=cam: self.last_image.__setitem__(c, m),
                                      qos_profile_sensor_data, callback_group=group)
-        from custom_ros_messages.srv import GeminiQuery, SamSegment
+        from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment
         self.create_service(GeminiQuery, "gemini_query", self._on_gemini, callback_group=group)
+        self.create_service(GeminiPoint, "gemini_point", self._on_gemini_point, callback_group=group)
         self.create_service(SamSegment, "sam_segment", self._on_sam, callback_group=group)
         self.create_timer(2.0, self._self_check, callback_group=group)
         self.get_logger().info("stand-in perception up; serving once the self-check passes")
@@ -373,6 +375,91 @@ class StandinPerception(Node):
         self.get_logger().info(
             f"gemini_query {kind} {obj!r} ({scene[4]}, {self._age()}): " + (", ".join(
                 f"{b} {n} px box {[round(v) for v in box]}" for n, b, box in found) or "none visible -> []"))
+        return resp
+
+    def _overlay_points(self, rgb, camera, obj, points):
+        """Save rgb with each pointed (u, v, label) marked with a crosshair into overlay_dir."""
+        d = self._param("overlay_dir")
+        if not d:
+            return
+        os.makedirs(d, exist_ok=True)
+        img = rgb.copy()
+        for idx, (u, v, _lbl) in enumerate(points):
+            cx, cy = int(round(u)), int(round(v))
+            colour = (0, 255, 0) if idx == 0 else (255, 255, 0)
+            cv2.drawMarker(img, (cx, cy), colour, cv2.MARKER_CROSS, 14, 2)
+        with self.lock:
+            self.answers += 1
+            n = self.answers
+        name = f"{n:03d}_{camera}_point_{obj.replace(' ', '_')[:40]}.png"
+        cv2.imwrite(os.path.join(d, name), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+
+    def _on_gemini_point(self, req, resp):
+        """Answer a pointing prompt from ground truth: empty table spots or block top centres."""
+        from geometry_msgs.msg import Point
+        self._delay()
+        resp.success = False
+        if not self.ready:
+            resp.message = "stand-in self-check has not passed"
+            self.get_logger().error("gemini_point refused: the self-check has not passed")
+            return resp
+        prompt = (req.prompt or "").strip()
+        if not prompt:
+            resp.message = "empty pointing prompt"
+            return resp
+        scene, why = self._scene(req.image)
+        if scene is None:
+            resp.message = why
+            self.get_logger().warn(f"gemini_point {prompt!r}: {why}")
+            return resp
+        cam, T_cam_world, cubes, rgb, cam_name = scene
+        pts = []
+        if P.is_table_spot_prompt(prompt):
+            if cubes:
+                table_z = min(float(T[2, 3]) for T in cubes.values()) - BLOCK_SIDE / 2.0
+                pts = P.empty_table_spots(
+                    cam, T_cam_world, cubes, TABLE_NEAR_X, table_z, BLOCK_SIDE, prompt)
+        else:
+            bodies = P.bodies_for(prompt) or []
+            found = []
+            for b, (gated, _) in self._masks(scene, bodies).items():
+                n = int(gated.sum())
+                if n < self._param("min_pixels"):
+                    continue
+                px = P.top_face_pixel(cam, T_cam_world, cubes[b], BLOCK_SIDE)
+                if px is None:
+                    continue
+                u, v = px
+                if not (4.0 <= u <= cam.width - 5.0 and 4.0 <= v <= cam.height - 5.0):
+                    continue
+                iu, iv = int(round(u)), int(round(v))
+                patch = gated[max(0, iv - 3):min(cam.height, iv + 4),
+                              max(0, iu - 3):min(cam.width, iu + 4)]
+                if not patch.any():
+                    continue
+                found.append((n, u, v, b))
+            found.sort(key=lambda item: -item[0])
+            pts = [(u, v, b) for _, u, v, b in found[:1]]
+        j = float(self._param("jitter_px"))
+        out_pts = []
+        for u, v, lbl in pts:
+            if j > 0:
+                u = float(np.clip(u + self.rng.uniform(-j, j), 0.0, cam.width - 1.0))
+                v = float(np.clip(v + self.rng.uniform(-j, j), 0.0, cam.height - 1.0))
+            out_pts.append((u, v, lbl))
+            resp.points.append(Point(x=float(u), y=float(v), z=0.0))
+            resp.labels.append(lbl)
+        self._overlay_points(rgb, cam_name, prompt, out_pts)
+        resp.success = True
+        resp.raw_response = json.dumps([
+            {"point": [round(v / cam.height * 1000.0, 1), round(u / cam.width * 1000.0, 1)],
+             "label": lbl}
+            for u, v, lbl in out_pts
+        ])
+        resp.message = "stand-in"
+        self.get_logger().info(
+            f"gemini_point {prompt!r} ({cam_name}, {self._age()}): "
+            + (", ".join(f"{lbl} ({u:.1f}, {v:.1f})" for u, v, lbl in out_pts) or "none visible -> []"))
         return resp
 
     def _on_sam(self, req, resp):

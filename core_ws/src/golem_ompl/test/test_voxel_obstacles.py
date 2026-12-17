@@ -85,7 +85,10 @@ def test_only_the_arm_spheres_move_with_the_arms(planners, robot):
     planner = planners(robot)
     spheres = ArmSpheres(planner.profile)
     assert spheres.arm.any() and not spheres.arm.all()
-    moved = np.linalg.norm(spheres.centers(body_q(planner, 't_pose'))
+    q_tpose = body_q(planner, 't_pose')
+    for idx in planner.ik_model.shared_ik_index:
+        q_tpose[idx] = 0.5
+    moved = np.linalg.norm(spheres.centers(q_tpose)
                            - spheres.centers(body_q(planner, 'home')), axis=1) > 1e-6
     assert not np.any(moved & ~spheres.arm)
     # a sphere on a joint's own axis stays put

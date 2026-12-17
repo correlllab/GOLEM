@@ -71,7 +71,6 @@ TF the detect-time pelvis point is used, with one direct move and no drift fixes
 """
 
 import copy
-from dataclasses import replace
 import math
 import threading
 from types import SimpleNamespace
@@ -84,7 +83,7 @@ from rclpy.duration import Duration as RclpyDuration
 from custom_ros_messages.action import SkillPlace
 
 from ..base import (_Run, ARM_MOVE_STABLE_STOP_MSGS, GEMINI_GRASP_PROMPT,
-                    GEMINI_TIMEOUT_SEC)
+                    GEMINI_TIMEOUT_SEC, POINT_PATCH_RADIUS_PX)
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import mask_array, stamp_tuple
@@ -101,10 +100,10 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
 from .grasp_markers import approach_target_tf
 from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
 from ..step_search import search_step
-from ..look_aim import aimed_poses
-from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M,
-                        LOOK_SETTLE_SEC,
-                        posture_pose)
+from ..look_aim import VISIBLE_U, aim_pose, aimed_poses, look_rotation, sweep_targets
+from .hand_look import (AIM_MAX_MOVES, AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC,
+                        LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M, LOOK_ROLLS_DEG,
+                        LOOK_SETTLE_SEC, LOOK_SWEEP_MAX_SEC, posture_pose)
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
@@ -736,46 +735,38 @@ class PlaceSkill:
         # yet, so a failure here leaves everything where it was.
         if not self.clear_head_view(place, gh):
             return run.abort("move to 'prep' before detection failed")
-        # the head camera, then the FREE hand's camera (aimed where the memory last
-        # saw the target, else from its fixed look posture): the holding hand is not
-        # re-aimed, which would swing the held object
-        found, err = self.find_target(
-            place, run, gh, self._free_arms(requested),
-            lambda: self.detect_object_cloud(place, run, gh), fresh_ok=True)
+        # Always use Gemini pointing (/gemini_point): head camera first, then a
+        # hand camera via /gemini_point when the target lies outside the head FOV.
+        target_points, target_labels, seen_by, err = self._point_place_target(
+            place, requested, run, gh)
         if err:
             return run.abort(f'place target: {err}')
-        seen_by = {'head': 'head camera', 'memory': 'fresh memory'}.get(
-            found.camera, f'{found.arm} hand camera')
-        # (x, y, z_top), pelvis frame: from the cloud, or the fresh entry's top
-        if found.obj_cloud is not None:
-            top_p = top_face_centre(found.obj_cloud)
-        else:
-            top_p = self.memory_point_in_pelvis(replace(found.entry, point=found.entry.top))
-            if top_p is None:
-                return run.abort(f'place target: TF {found.entry.frame} -> pelvis unavailable')
-        top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
+        anchored = [
+            (pt, self._transform_pose(pose_at(pt), 'pelvis', self.world_frame), lbl)
+            for pt, lbl in zip(target_points, target_labels)
+        ]
+        first_p, first_w, _ = anchored[0]
         self.publish_tf(approach_target_tf(
-            self.world_frame if top_w is not None else 'pelvis',
-            top_w if top_w is not None else pose_at(top_p),
+            self.world_frame if first_w is not None else 'pelvis',
+            first_w if first_w is not None else pose_at(first_p),
             self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
         outcome = getattr(self, '_last_grasp_outcome', None)
         arm, why = holding_arm(
             requested, {a: self.gripper_aperture(a) for a in ARMS}
             if self.robot.hand == 'magpie' else {},
-            outcome.arm if outcome is not None else None, self._closest_arm(top_p))
+            outcome.arm if outcome is not None else None, self._closest_arm(first_p))
         self.get_logger().info(
-            f'place: {place!r} (found by the {seen_by}) top face at pelvis '
-            f'({top_p[0]:.3f}, {top_p[1]:.3f}, '
-            f'{top_p[2]:.3f}), world anchor {"ok" if top_w is not None else "UNAVAILABLE"}; '
+            f'place: {place!r} (found by the {seen_by}, {len(anchored)} pointed spot(s)) '
+            f'at pelvis ({first_p[0]:.3f}, {first_p[1]:.3f}, '
+            f'{first_p[2]:.3f}), world anchor {"ok" if first_w is not None else "UNAVAILABLE"}; '
             f'releasing the {arm} hand ({why})')
-        self._log_level_height(f'target top ({seen_by})', top_p)
+        self._log_level_height(f'target top ({seen_by})', first_p)
 
         if not run.phase('place', 0.4):
             return run.result
         mine = outcome if outcome is not None and outcome.arm == arm else None
-        aim_p, aim_w = self._tower_aim(place, top_p, top_w)
-        frame, label, err = self._carry_to_release(
-            run, gh, arm, place, aim_p, aim_w, height, mine)
+        frame, label, top_p, top_w, err = self._carry_to_any_target(
+            run, gh, arm, place, anchored, height, mine)
         if err:
             return run.abort(err)
 
@@ -1271,6 +1262,206 @@ class PlaceSkill:
             f'off {name!r}; the aim moves ({shift[0] * 100:+.1f}, {shift[1] * 100:+.1f}) cm '
             'toward its centre (pelvis)')
         return aim_p, aim_w
+
+    def _point_place_target(self, place, requested, run, gh):
+        """
+        Locate `place` via /gemini_point; return (points_3d, labels, seen_by, None) or error.
+
+        Always uses Gemini pointing (/gemini_point): first on the head camera, then
+        on a free hand camera (aimed at the remembered hint or swept across the table),
+        and finally on a holding hand camera with its gripper kept closed.
+        """
+        entry = self.object_memory.recall(place)
+        if entry is not None and entry.held_by is not None:
+            if not self._hand_empty(entry.held_by):
+                return None, None, None, (
+                    f'{place!r} is held in the {entry.held_by} hand; release it '
+                    'first (the memory says so)')
+            self.object_memory.let_go(place)
+        pts, labels, head_err = self.detect_place_points(place, run, gh)
+        if head_err is None:
+            return pts, labels, 'head camera', None
+        why = [f'head camera: {head_err}']
+        if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.robot.look_postures:
+            return None, None, None, why[0]
+        free_arms = self._free_arms(requested)
+        holders = [a for a in ARMS if a in self.robot.look_postures
+                   and a not in free_arms and self.object_memory.held_by(a) is not None]
+        hint, _ = self.object_memory.hint(place, self.robot_now(), self.pelvis_in_world())
+        point_p = self.memory_point_in_pelvis(hint) if hint is not None else None
+        # When memory has a hint, try aimed looks on free arms first (fast, unobstructed),
+        # then holding arms aimed at the hint, before falling back to any blind sweep.
+        if point_p is not None:
+            for cand_arms, keep_closed, label in (
+                    (free_arms, False, ''),
+                    (holders, True, 'holding hand: ')):
+                if not cand_arms or gh.is_cancel_requested or run.remaining() <= 0.0:
+                    continue
+                pts, labels, seen_by, err = self._point_with_hand_look(
+                    place, cand_arms, point_p, run, gh,
+                    keep_closed=keep_closed, allow_sweep=False)
+                if err is None:
+                    return pts, labels, seen_by, None
+                if err:
+                    why.append(f'{label}{err}')
+        for cand_arms, keep_closed, label in (
+                (free_arms, False, ''),
+                (holders, True, 'holding hand: ')):
+            if not cand_arms or gh.is_cancel_requested or run.remaining() <= 0.0:
+                continue
+            pts, labels, seen_by, err = self._point_with_hand_look(
+                place, cand_arms, None, run, gh,
+                keep_closed=keep_closed, allow_sweep=True)
+            if err is None:
+                return pts, labels, seen_by, None
+            if err:
+                why.append(f'{label}{err}')
+        return None, None, None, '; '.join(why)
+
+    def _point_from_pose(self, place, arms, name, posture, run, gh, plan=True,
+                         keep_closed=False):
+        """Move `arms` to `posture` and run /gemini_point on their hand camera frame(s)."""
+        for arm in ([] if keep_closed else arms):
+            if not self.open_gripper(arm):
+                return None, None, None, f'the {arm} gripper did not open for the look'
+        if not self.goto_posture(name, posture, outer_gh=gh, plan=plan):
+            halt = self.arm_halt_reason()
+            if halt is not None or gh.is_cancel_requested:
+                return None, None, None, f'the move to {name!r} failed: {halt or "canceled"}'
+            self.get_logger().warn(
+                f'place point look: {name!r} was not reached; looking from where the hand stopped')
+        self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))
+        after = stamp_tuple(self.get_clock().now().to_msg())
+        why = []
+        for arm in arms:
+            if gh.is_cancel_requested or run.remaining() <= 0.0:
+                return None, None, None, 'canceled or timed out during the hand-camera pointing'
+            frame = self._wait_frame(arm, after)
+            if frame is None:
+                why.append(f'{arm}: no hand-camera frame within {LOOK_FRAME_WAIT_SEC:.0f} s')
+                continue
+            margin = EDGE_MARGIN_PX + POINT_PATCH_RADIUS_PX + 1
+            w, h = float(frame.info.width), float(frame.info.height)
+            bounds = (VISIBLE_U[0] * w + margin, VISIBLE_U[1] * w - margin,
+                      margin, h - 1.0 - margin)
+            pts, labels, err = self.detect_place_points(
+                place, run, gh, frame=frame, min_depth=LOOK_MIN_DEPTH_M,
+                pixel_bounds=bounds)
+            if err is None:
+                return pts, labels, f'{arm} hand camera', None
+            why.append(f'{arm}: {err}')
+        return None, None, None, '; '.join(why)
+
+    def _point_with_hand_look(self, place, arms, point_p, run, gh, keep_closed=False,
+                              allow_sweep=True):
+        """Aim or sweep `arms`' hand camera(s) and locate `place` via /gemini_point."""
+        arms = [a for a in arms if a in self.robot.look_postures]
+        if not arms:
+            return None, None, None, 'no hand camera to look with'
+        cams = {a: self._camera_model(a) for a in arms}
+        why = [f'{a}: {cams[a][1]}' for a in arms if cams[a][0] is None]
+        cams = {a: c[0] for a, c in cams.items() if c[0] is not None}
+        if not cams:
+            return None, None, None, '; '.join(why)
+        far_ok = self.far_looks_allowed()
+        if point_p is not None and self.robot.look_aim_ladder:
+            tries = aimed_poses(point_p, LOOK_HALF_SIZE_M, self.robot.look_aim_ladder, cams,
+                                LOOK_MIN_DEPTH_M, LOOK_ROLLS_DEG, self.hand_poses())
+            if tries:
+                support_z = float(point_p[2]) - LOOK_HALF_SIZE_M
+                near, far = self.rank_looks(tries, support_z)
+                if not near and any(self.recenter(a, gh)
+                                    for a in dict.fromkeys(t[0] for t in tries)):
+                    near, far = self.rank_looks(tries, support_z)
+                order = [(c, True) for c in near] + ([(c, False) for c in far] if far_ok else [])
+                for (arm, pose, rung, _r), is_near in order[:AIM_MAX_MOVES]:
+                    if gh.is_cancel_requested or run.remaining() <= 0.0:
+                        return None, None, None, 'canceled or timed out during aimed pointing'
+                    label = (f'aimed point look {arm} {rung} '
+                             f'({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f})')
+                    pts, labels, seen_by, err = self._point_from_pose(
+                        place, [arm], label, self.others_posture({arm: pose}),
+                        run, gh, plan=not is_near, keep_closed=keep_closed)
+                    if err is None:
+                        return pts, labels, seen_by, None
+                    why.append(err)
+                    if self.arm_halt_reason() is not None:
+                        return None, None, None, '; '.join(why)
+        if not allow_sweep:
+            return None, None, None, '; '.join(why) or 'aimed pointing did not find target'
+        if not self.robot.look_sweep_designs:
+            return None, None, None, '; '.join(why) or 'no look sweep design'
+        deadline = self.robot_now() + LOOK_SWEEP_MAX_SEC
+        for support_z, _source in self.support_heights():
+            targets = sweep_targets(self.robot.look_sweep_designs, support_z,
+                                    LOOK_HALF_SIZE_M, list(cams), self.robot.look_near_steps)
+            for i, step in enumerate(targets, 1):
+                if gh.is_cancel_requested or run.remaining() <= 0.0:
+                    return None, None, None, 'canceled or timed out during pointing sweep'
+                if self.robot_now() > deadline:
+                    why.append(f'the pointing sweep stopped after {LOOK_SWEEP_MAX_SEC:.0f} s')
+                    return None, None, None, '; '.join(why)
+                chosen, plan = {}, False
+                for arm, (point, (pitch, yaw), depth, roll) in step.items():
+                    T, k, size = cams[arm]
+                    rolls = [roll] + [roll + math.radians(r) for r in LOOK_ROLLS_DEG if r]
+                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, r), depth, T, k,
+                                            size), ('sweep', i, round(math.degrees(r), 1)))
+                             for r in rolls]
+                    near, far = self.rank_looks(cands, support_z, in_order=True)
+                    if not near and self.recenter(arm, gh):
+                        near, far = self.rank_looks(cands, support_z, in_order=True)
+                    near.sort(key=lambda c: (c[2][2] != cands[0][2][2], c[3].travel))
+                    pick = near[0] if near else (far[0] if far and far_ok else None)
+                    if pick is None:
+                        continue
+                    chosen[arm] = pick[1]
+                    plan = plan or not near
+                if not chosen:
+                    continue
+                pts, labels, seen_by, err = self._point_from_pose(
+                    place, list(chosen), f'point sweep {i}/{len(targets)}',
+                    self.others_posture(chosen), run, gh, plan=plan, keep_closed=keep_closed)
+                if err is None:
+                    return pts, labels, seen_by, None
+                why.append(err)
+                if self.arm_halt_reason() is not None:
+                    return None, None, None, '; '.join(why)
+        return None, None, None, '; '.join(why) or 'no hand camera found a point'
+
+    def _carry_to_any_target(self, run, gh, arm, place, anchored, height, mine):
+        """
+        Try `_carry_to_release` across candidate `(top_p, top_w, spot_label)` targets in order.
+
+        Stops on the first reachable target, or immediately on cancel, timeout
+        or an arm halt. Returns `(frame, label, top_p, top_w, None)` on success
+        or `(None, None, top_p, top_w, err)` on failure.
+        """
+        last_err = None
+        last_p, last_w = anchored[0][0], anchored[0][1]
+        for idx, (top_p, top_w, spot_label) in enumerate(anchored):
+            last_p, last_w = top_p, top_w
+            if idx > 0:
+                self.get_logger().info(
+                    f'place: trying next pointed spot {idx + 1}/{len(anchored)}'
+                    + (f' ({spot_label})' if spot_label else '')
+                    + f' at pelvis ({top_p[0]:.3f}, {top_p[1]:.3f}, {top_p[2]:.3f})')
+                self.publish_tf(approach_target_tf(
+                    self.world_frame if top_w is not None else 'pelvis',
+                    top_w if top_w is not None else pose_at(top_p),
+                    self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
+            aim_p, aim_w = self._tower_aim(place, top_p, top_w)
+            frame, label, err = self._carry_to_release(
+                run, gh, arm, place, aim_p, aim_w, height, mine)
+            if err is None:
+                if spot_label:
+                    label = f'{spot_label}: {label}'
+                return frame, label, top_p, top_w, None
+            last_err = err
+            if (gh.is_cancel_requested or run.remaining() <= 0.0
+                    or self.arm_halt_reason() is not None):
+                return None, None, top_p, top_w, err
+        return None, None, last_p, last_w, last_err
 
     def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome):
         """

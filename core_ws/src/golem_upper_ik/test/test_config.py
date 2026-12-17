@@ -14,7 +14,7 @@ CONFIGS = {
 }
 CASES = [f'{robot}/{name}' for robot, names in CONFIGS.items() for name in names]
 HELD = {
-    'h12': ('torso_joint',),
+    'h12': (),
     'g1': ('waist_yaw_joint', 'waist_roll_joint', 'waist_pitch_joint'),
 }
 
@@ -208,7 +208,7 @@ def test_hold_targets_name_held_joints(tmp_path):
     """hold_targets maps held joints only; one left out is 0; a number is refused."""
     raw = minimal('h12')
     raw['controller'] = {'hold_targets': {'waist_yaw_joint': 0.0}}
-    with pytest.raises(ValueError, match='waist_yaw_joint.*torso_joint'):
+    with pytest.raises(ValueError, match='waist_yaw_joint.*not a held joint'):
         load('h12', write_config(tmp_path, 'h12', raw))
 
     raw = minimal('g1')

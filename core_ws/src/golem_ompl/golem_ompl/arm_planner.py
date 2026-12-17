@@ -47,6 +47,8 @@ PLANNER_UNAVAILABLE = (
 )
 # a pose goal's reason when no IK seed converged
 NO_IK_SOLUTION = 'IK failed to resolve current targets'
+# rad (L_inf on active joints): treat two converged IK solutions within this as the same goal
+DUPLICATE_GOAL_TOL_RAD = 0.05
 
 
 class PlanRefused(ValueError):
@@ -243,16 +245,32 @@ class ArmPlanner:
                                   target=pin.SE3(np.asarray(target, dtype=float)))
         active_mask = self._arm_mask(targets)
         planned = {}
+        failed_goals = []
 
         def plannable(ik_result):
-            """Plan to a converged seed's solution; return whether a path was found."""
-            result = self.planner.plan(start, ik_result.q[ik_model.reduced_mask],
-                                       active_mask=active_mask)
+            """Plan to a converged seed's solution; return whether to stop searching seeds."""
+            q_goal = ik_result.q[ik_model.reduced_mask]
+            if any(np.max(np.abs((q_goal - prev)[active_mask])) < DUPLICATE_GOAL_TOL_RAD
+                   for prev in failed_goals):
+                if log is not None:
+                    log(f"The IK converged from seed '{ik_result.seed_name}' to an already-"
+                        'failed configuration; trying the next seed')
+                return False
+            result = self.planner.plan(start, q_goal, active_mask=active_mask)
             planned['result'], planned['seed'] = result, ik_result.seed_name
-            if not result.success and log is not None:
+            if result.success:
+                return True
+            if result.reason.startswith('start '):
+                if log is not None:
+                    log(f"Planning failed from seed '{ik_result.seed_name}' because start is "
+                        f'invalid: {result.reason}; stopping seed search')
+                return True
+            if result.reason.startswith(('goal ', 'OMPL ')):
+                failed_goals.append(np.array(q_goal, dtype=float))
+            if log is not None:
                 log(f"The IK converged from seed '{ik_result.seed_name}', but planning to it "
                     f'failed: {result.reason}; trying the next seed')
-            return result.success
+            return False
 
         timeout = self.default_ik_timeout if ik_timeout is None else float(ik_timeout)
         solver.solve_ik_reduced(timeout=timeout, accept=plannable)

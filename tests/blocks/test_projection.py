@@ -282,5 +282,54 @@ class TestGeminiReply(unittest.TestCase):
         self.assertIsNotNone(load_gemini_boxes())
 
 
+class TestPointing(unittest.TestCase):
+    """Ground-truth pointing helpers for standin_perception's /gemini_point."""
+
+    def test_is_table_spot_prompt(self):
+        """Table-spot prompts are separated from block targets."""
+        self.assertTrue(P.is_table_spot_prompt("an empty spot in the middle of the table"))
+        self.assertTrue(P.is_table_spot_prompt("center of the table"))
+        self.assertFalse(P.is_table_spot_prompt("blue block"))
+        self.assertFalse(P.is_table_spot_prompt("red cube"))
+
+    def test_top_face_pixel_projects_above_centre(self):
+        """top_face_pixel projects the cube's +z/2 face, not its centre."""
+        # Camera at world (0, 0, 1.5) looking straight down (-z world = +z cam, +x world = +x cam, -y world = +y cam)
+        T_cam_world = np.array([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 1.5],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+        cube = P.pose_to_matrix([0.2, 0.0, 0.875, 1, 0, 0, 0])
+        c = P.centre_pixel(CAM, T_cam_world, cube)
+        top = P.top_face_pixel(CAM, T_cam_world, cube, SIDE)
+        self.assertIsNotNone(top)
+        # Top face is closer to the camera so its x offset from cx is slightly larger
+        self.assertGreater(top[0], c[0])
+
+    def test_empty_table_spots_avoids_blocks(self):
+        """empty_table_spots returns visible table points clear of every resting block."""
+        T_cam_world = np.array([
+            [0.0, -1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.35],
+            [0.0, 0.0, -1.0, 1.5],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+        cubes = {
+            "block_green": P.pose_to_matrix([0.27, 0.0, 0.875, 1, 0, 0, 0]),
+            "block_orange": P.pose_to_matrix([0.37, 0.0, 0.875, 1, 0, 0, 0]),
+        }
+        spots = P.empty_table_spots(
+            CAM, T_cam_world, cubes, 0.20, 0.85, SIDE, "an empty spot in the middle of the table")
+        self.assertGreaterEqual(len(spots), 1)
+        for u, v, lbl in spots:
+            self.assertIn("table spot", lbl)
+            self.assertGreaterEqual(u, 6.0)
+            self.assertLessEqual(u, CAM.width - 7.0)
+            self.assertGreaterEqual(v, 6.0)
+            self.assertLessEqual(v, CAM.height - 7.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -521,7 +521,8 @@ class RelayedRobot:
         self.node = ros.node('relayed_robot')
         self.q0 = np.array(q0, dtype=np.float64)
         self.upper = list(profile.upper_slots)
-        self.sway_slots = slots_of(profile, (profile.held_joints[0], 'left_shoulder_roll_joint'))
+        first_sway = profile.held_joints[0] if profile.held_joints else profile.enabled_joints[0]
+        self.sway_slots = slots_of(profile, (first_sway, 'left_shoulder_roll_joint'))
         self._sway = sway
         self._lock = threading.Lock()
         self._q = self.q0.copy()

@@ -277,3 +277,50 @@ def test_an_invalid_goal_ends_without_a_path(planners, robot):
     plan = planner.plan_joint_goal(measured_q, start, goal, ['left'], timing(planner))
     assert plan.outcome == 'no_path' and len(plan.path) == 0
     assert plan.message.startswith('goal is outside reduced joint limits'), plan.message
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_an_invalid_start_aborts_remaining_seeds_immediately(planners, robot, monkeypatch):
+    """When start itself is invalid, plan_pose_goal stops after the first seed."""
+    from golem_ompl.reduced_joint_planner import PlanResult
+    planner = planners(robot)
+    q = body_q(planner, 'arms_front_45')
+    targets = frame_targets(planner, q)
+    calls = []
+
+    def plan(start, goal, active_mask=None):
+        """Report an invalid start."""
+        calls.append(np.array(goal))
+        return PlanResult(success=False, path=np.empty((0, len(goal))),
+                          reason='start is in obstacle collision')
+
+    monkeypatch.setattr(planner.planner, 'plan', plan)
+    result = planner.plan_pose_goal(q, q[planner.ik_model.reduced_mask], targets,
+                                    timing(planner), ik_timeout=0.0)
+    assert result.outcome == 'no_path'
+    assert result.message == 'start is in obstacle collision'
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_duplicate_failed_goal_skips_redundant_ompl_plan(planners, robot, monkeypatch):
+    """A later seed converging to an already-failed OMPL goal skips re-planning."""
+    from golem_ompl.reduced_joint_planner import PlanResult
+    planner = planners(robot)
+    q = body_q(planner, 'arms_front_45')
+    targets = frame_targets(planner, q)
+    calls = []
+
+    def plan(start, goal, active_mask=None):
+        """Simulate an OMPL timeout on the first call."""
+        calls.append(np.array(goal))
+        return PlanResult(success=False, path=np.empty((0, len(goal))),
+                          reason='OMPL failed to find a solution before timeout')
+
+    monkeypatch.setattr(planner.planner, 'plan', plan)
+    logged = []
+    result = planner.plan_pose_goal(q, q[planner.ik_model.reduced_mask], targets,
+                                    timing(planner), ik_timeout=0.0, log=logged.append)
+    assert result.outcome == 'no_path'
+    assert len(calls) == 1
+    assert any('already-failed configuration' in line for line in logged)

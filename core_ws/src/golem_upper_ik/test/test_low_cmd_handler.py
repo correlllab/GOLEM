@@ -84,7 +84,7 @@ def command(rig, handler, q):
     handler.set_joint_commands(q=q, dq=np.zeros(count), tau=np.zeros(count))
 
 
-@pytest.mark.parametrize('robot', ROBOTS)
+@pytest.mark.parametrize('robot', ['g1'])
 def test_held_joints_carry_hold_target(ros, models, robot):
     """Every command carries the hold, which only set_hold moves; dq and tau set as any joint's."""
     rig = Rig(ros, models, robot, follow_tolerance=0.0)
@@ -309,7 +309,7 @@ def test_shutdown_command_then_silence(ros, models, robot, config, keeps_held):
     handler.shutdown()  # again: nothing more
 
 
-@pytest.mark.parametrize('robot', ROBOTS)
+@pytest.mark.parametrize('robot', ['g1'])
 def test_set_hold_while_the_gate_is_shut(ros, models, robot):
     """While the gate is shut a hold stays within the tolerance of the measured angle."""
     rig = Rig(ros, models, robot)

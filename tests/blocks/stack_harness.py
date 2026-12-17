@@ -63,6 +63,7 @@ camera_init -> pelvis) minus ground truth, each relative to its pose at the run'
 """
 import argparse
 import json
+import random
 import math
 import os
 import re
@@ -1048,7 +1049,7 @@ class Harness:
                     if target and target not in placed:
                         placed.append(target)
                     placed.append(held)
-            if rec["release"] is not None or not success:
+            if rec["release"] is not None or target is None or not success:
                 state["held"] = None
         return rec
 
@@ -1412,7 +1413,13 @@ class Harness:
         With use_stance, the stance phase (reach_stance) runs first, to the sequence's
         stance, and again before each step that carries its own "stance".
         """
-        rec = {"sequence": seq["name"], "run": index, "tower": seq["tower"], "steps": [], "passed": False,
+        seed = None
+        if seq.get("shuffle"):
+            seed = int.from_bytes(os.urandom(4), "little")
+            seq = shuffled_tower(seq, seed)
+            print(f"[stack_harness] {seq['name']}#{index} random order (seed {seed}): {' <- '.join(seq['tower'])}",
+                  flush=True)
+        rec = {"sequence": seq["name"], "run": index, "shuffle_seed": seed, "tower": seq["tower"], "steps": [], "passed": False,
                "stances": []}
         self.runs_started += 1
         self.base_wandered = False  # set by a base move that went astray: no further base move this run
@@ -1436,6 +1443,22 @@ class Harness:
             want = seq["stance"] if k == 0 else step.get("stance")
             if want is not None:
                 band = want
+            if use_stance and want is not None:
+                st = self.reach_stance(want)
+                rec["stances"].append(st)
+                st["marginal"] = not st["reached"] and stance_marginal(st["after"], want)
+                if st["marginal"]:
+                    # Run anyway, flagged, to learn what a marginal stance costs.
+                    rec["stance_marginal"] = True
+                    yaw = math.remainder(want.get("yaw", 0.0) - st["after"]["yaw"], 2 * math.pi)
+                    if abs(yaw) > want["yaw_tol"]:
+                        rec["stance_marginal_yaw"] = yaw  # rad, how far the yaw stayed off
+                elif not st["reached"]:
+                    rec["stance_failed"] = True
+                    rec["error"] = st["message"]
+                    rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
+                                     for x in seq["steps"][k:]]
+                    break
             if step["skill"] == "grasp" and not step.get("arm"):
                 # The caller picks the hand for the later place: from where the blocks stand now.
                 place = next((x for x in seq["steps"][k + 1:] if x["skill"] == "place"), None)
@@ -1461,28 +1484,16 @@ class Harness:
                 # the robot where the step skill will not approach); the skill may still refuse
                 # for reach, which the reach retry handles.
                 st = self.reach_stance(band, RESTANCE_MOVES, backoff=False, edge_only=True)
+                if (not st["reached"] and STEP_BACK_FIRST in (st.get("message") or "")
+                        and self.edge_seen_backoff(band.get("aim", 0.28), f"restance before {step['skill']}")):
+                    st["after"] = stance_of(self.latest()[1])
+                    st["reached"] = stance_ok(st["after"], band)
                 st.update(at_step=k, skill=step["skill"], held=state.get("held"))
                 rec["restances"].append(st)
                 print(f"[stack_harness] restance before {step['skill']}: {stance_line(st)}", flush=True)
                 if state.get("held") and not self.still_holding(state):
                     rec["lost_in_step"] = state["held"]
                     rec["error"] = f"{state['held']} was lost during a restance step"
-                    rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
-                                     for x in seq["steps"][k:]]
-                    break
-            if use_stance and want is not None:
-                st = self.reach_stance(want)
-                rec["stances"].append(st)
-                st["marginal"] = not st["reached"] and stance_marginal(st["after"], want)
-                if st["marginal"]:
-                    # Run anyway, flagged, to learn what a marginal stance costs.
-                    rec["stance_marginal"] = True
-                    yaw = math.remainder(want.get("yaw", 0.0) - st["after"]["yaw"], 2 * math.pi)
-                    if abs(yaw) > want["yaw_tol"]:
-                        rec["stance_marginal_yaw"] = yaw  # rad, how far the yaw stayed off
-                elif not st["reached"]:
-                    rec["stance_failed"] = True
-                    rec["error"] = st["message"]
                     rec["steps"] += [{"skill": x["skill"], "step": x, "not_run": True, "success": False}
                                      for x in seq["steps"][k:]]
                     break
@@ -1808,6 +1819,23 @@ def load_sequences(path=SEQUENCES, task="Blocks", band=None):
                         + seq["steps"])
         out.append(seq)
     return out
+
+
+def shuffled_tower(seq, seed):
+    """Return a copy of a "shuffle" sequence with its tower in a random order drawn from `seed`.
+
+    The tower's blocks are permuted, then the locates (every block) and the grasp/place
+    pairs are rebuilt for that order: each block above the base grasped top-down and
+    placed on the one below it, no arm named.
+    """
+    order = list(seq["tower"])
+    random.Random(seed).shuffle(order)
+    names = [b.replace("block_", "") + " block" for b in order]
+    steps = [{"skill": "locate", "target_object": n, "arm": ""} for n in names]
+    for below, above in zip(names, names[1:]):
+        steps += [{"skill": "grasp", "target_object": above, "arm": "", "top_down": True},
+                  {"skill": "place", "place_target": below, "arm": "", "height": 0.0}]
+    return {**seq, "tower": order, "steps": steps}
 
 
 def select(seqs, names, group):

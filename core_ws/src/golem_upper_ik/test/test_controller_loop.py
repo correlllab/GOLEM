@@ -56,8 +56,8 @@ SLACK = 0.025
 # a robot standing under its own controller: arms hanging forward, elbows bent, the first
 # held joint turned a little (one value per IK joint, then per held joint)
 STANDING = {
-    'h12': ([0.35, 0.175, 0.0, 0.65, 0.0, 0.0, 0.0, 0.35, -0.175, 0.0, 0.65, 0.0, 0.0, 0.0],
-            [0.04]),
+    'h12': ([0.04, 0.35, 0.175, 0.0, 0.65, 0.0, 0.0, 0.0, 0.35, -0.175, 0.0, 0.65, 0.0, 0.0, 0.0],
+            []),
     'g1': ([0.3, 0.25, 0.0, 0.8, 0.0, 0.0, 0.0, 0.3, -0.25, 0.0, 0.8, 0.0, 0.0, 0.0],
            [0.04, 0.0, 0.0]),
 }
@@ -541,7 +541,7 @@ def test_startup_move_stops_with_an_error_after_its_own_timeout(ros, models, rob
     assert all(s.t < stopped + 0.05 for s in recorder.samples), 'still publishing'
 
 
-@pytest.mark.parametrize('robot', ROBOTS)
+@pytest.mark.parametrize('robot', ['g1'])
 def test_every_command_holds_the_hold_targets_while_the_held_joints_sag(ros, models, robot):
     """Every command holds the hold targets, goal after goal, though the held joint sags."""
     profile = profile_of(robot)

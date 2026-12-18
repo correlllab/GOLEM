@@ -15,6 +15,7 @@
 #include "golem_safety/lowcmd.hpp"
 #include "golem_safety/robot_profile.hpp"
 #include "golem_safety/safety_core.hpp"
+#include "safety_fixtures.hpp"
 #include "unitree_hg/msg/low_cmd.hpp"
 #include "unitree_hg/msg/low_state.hpp"
 
@@ -35,61 +36,12 @@ constexpr int kDomain = 91;
 constexpr int kRealRobotDomain = 0;
 constexpr double kStep = 0.01;  // s; the tests feed and step every 10 ms
 
-// Return the installed H1-2 profile.
-const RobotProfile & h12()
-{
-  static const RobotProfile profile = golem_safety::load_robot_profile("h12");
-  return profile;
-}
-
-// Return the installed G1 profile.
-const RobotProfile & g1()
-{
-  static const RobotProfile profile = golem_safety::load_robot_profile("g1");
-  return profile;
-}
-
-// Load the installed config `name` for `profile`.
-SafetyConfig config(const RobotProfile & profile, const std::string & name)
-{
-  return golem_safety::load_safety_config(name, profile);
-}
-
-// Load the installed config `name` with the total-torque bound off, for a test whose commands
-// press past it on purpose and that checks something else (test_safety_core_torque tests the
-// bound).
-SafetyConfig unbounded_config(const RobotProfile & profile, const std::string & name)
-{
-  SafetyConfig cfg = config(profile, name);
-  cfg.limits.tau_total.clear();
-  return cfg;
-}
-
-// Return a /lowstate of `profile`'s robot with every joint at rest at q.
-LowState state_of(const RobotProfile & profile, float q = 0.0F)
-{
-  LowState state;
-  state.mode_pr = profile.mode_pr;
-  state.mode_machine = profile.mode_machine;
-  for (auto & motor : state.motor_state) {
-    motor.mode = 1;
-    motor.q = q;
-  }
-  return state;
-}
-
-// Return a controller's command: every body slot enabled at q with kp and kd.
-LowCmd command(const RobotProfile & profile, float q = 0.0F, float kp = 60.0F, float kd = 2.0F)
-{
-  LowCmd cmd = golem_safety::zero_command(profile);
-  for (size_t slot = 0; slot < profile.joints.size(); ++slot) {
-    cmd.motor_cmd[slot].mode = 1;
-    cmd.motor_cmd[slot].q = q;
-    cmd.motor_cmd[slot].kp = kp;
-    cmd.motor_cmd[slot].kd = kd;
-  }
-  return cmd;
-}
+using safety_test::h12;
+using safety_test::g1;
+using safety_test::config;
+using safety_test::unbounded_config;
+using safety_test::state_of;
+using safety_test::command;
 
 // Return whether `part` occurs in `text`.
 bool contains(const std::string & text, const std::string & part)

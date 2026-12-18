@@ -43,7 +43,7 @@ import numpy as np
 from geometry_msgs.msg import Point, Pose, Quaternion
 from rclpy.duration import Duration as RclpyDuration
 
-from ..base import DEPTH_MIN_M, MIN_GRASP_POINTS
+from ..perception import DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
 from ..look_aim import (

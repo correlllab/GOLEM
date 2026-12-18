@@ -22,7 +22,8 @@ from geometry_msgs.msg import Pose, Quaternion, Vector3Stamped
 from rclpy.duration import Duration as RclpyDuration
 from sensor_msgs.msg import Image
 
-from ..base import DEPTH_MAX_M, ARM_MOVE_STABLE_STOP_MSGS
+from ..base import ARM_MOVE_STABLE_STOP_MSGS
+from ..perception import DEPTH_MAX_M
 from ..box_sources import SERVO_GEMINI_TIMEOUT_SEC
 from ..hand_camera import box_point, mask_array, mask_point, stamp_tuple
 from ..perception_utils import deproject_mask
@@ -153,7 +154,7 @@ VISUAL_SERVO_MAX_YAW_STEP_RAD = 0.26
 FOOTPRINT_TOP_BAND_M = 0.01
 # fewest top-face points for a footprint yaw
 FOOTPRINT_MIN_POINTS = 20
-# m, depth floor of the servo's back-projection: base.DEPTH_MIN_M (0.1) is
+# m, depth floor of the servo's back-projection: perception.DEPTH_MIN_M (0.1) is
 # above the target depth and would reject the measurements the servo needs
 VISUAL_SERVO_MIN_DEPTH_M = 0.04
 

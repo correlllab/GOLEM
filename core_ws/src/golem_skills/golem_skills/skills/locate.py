@@ -16,7 +16,7 @@ from geometry_msgs.msg import PointStamped
 
 from custom_ros_messages.action import SkillLocate
 
-from ..base import _Run
+from ..actions.execution import MotionRun
 from ..robots import ARMS
 
 
@@ -25,7 +25,7 @@ class LocateSkill:
 
     def _exec_locate(self, gh):
         """Find goal.target_object and remember it; the result carries where it is."""
-        run = _Run(self, gh, SkillLocate, 'locate')
+        run = MotionRun(self, gh, SkillLocate, 'locate')
         obj = gh.request.target_object.strip()
         if not obj:
             return run.abort('empty target_object')

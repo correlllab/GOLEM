@@ -22,12 +22,16 @@ def _load(*path):
         return yaml.safe_load(f)
 
 
+# the per-joint maps of an export: their joint names are values, not keys
+PER_JOINT = {"target_limits", "joint_limits.stops", "joint_limits.estop_inset", "joint_limits.target_inset"}
+
+
 def _keys(cfg, prefix=""):
-    """Return cfg's dotted key paths; target_limits' joint names are values, not keys."""
+    """Return cfg's dotted key paths; the joint names of PER_JOINT's maps are values, not keys."""
     out = set()
     for key, value in cfg.items():
         out.add(prefix + key)
-        if isinstance(value, dict) and key != "target_limits":
+        if isinstance(value, dict) and prefix + key not in PER_JOINT:
             out |= _keys(value, prefix + key + ".")
     return out
 

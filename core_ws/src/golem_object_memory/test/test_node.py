@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -247,3 +248,16 @@ def test_an_empty_data_dir_opens_a_session_per_start():
     now = datetime(2026, 11, 28, 12, 34, 56, tzinfo=timezone.utc)
     assert session_dir('', now).endswith(os.path.join('golem_object_memory', '20261128T123456Z'))
     assert session_dir('/data/mem', now) == '/data/mem'
+
+
+def test_destroy_propagates_failure_and_finishes_cleanup(monkeypatch):
+    """A failing embedder cannot hide the error or prevent memory and ROS cleanup."""
+    node = object.__new__(ObjectMemoryNode)
+    node._action, node._embedder, node._memory = Mock(), Mock(), Mock()
+    node._embedder.close.side_effect = RuntimeError('close failed')
+    destroy = Mock()
+    monkeypatch.setattr(ObjectMemoryNode.__base__, 'destroy_node', destroy)
+    with pytest.raises(RuntimeError, match='close failed'):
+        node.destroy_node()
+    node._memory.close.assert_called_once()
+    destroy.assert_called_once()

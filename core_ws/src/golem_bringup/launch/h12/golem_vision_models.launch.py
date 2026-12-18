@@ -33,7 +33,7 @@ def generate_launch_description():
         DeclareLaunchArgument('model_visualization', default_value='true',
                               description='true: every node saves annotated overlay images '
                                           '(enable_visualization)'),
-        DeclareLaunchArgument('model_clear_logs', default_value='true',
+        DeclareLaunchArgument('model_clear_logs', default_value='false',
                               description="true: each node wipes its log directory at "
                                           'start-up (clear_logs)'),
         DeclareLaunchArgument('record_runs', default_value='true',

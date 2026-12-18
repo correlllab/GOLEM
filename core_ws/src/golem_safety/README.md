@@ -81,7 +81,7 @@ on domain 0 and simulation time without sim mode. The standalone
 - **External estop.** When enabled, both box topics must arrive before
   engagement. Triggered, unplugged or silent after the first sample latches
   the estop. A failed connection at startup can latch it too.
-- **Silence.** Quiet input or state is reported while the last targets
+- **Silence.** By default, quiet input or state is reported while the last targets
   continue to be relayed. A frozen leg command cannot balance the robot.
   A new writer must wait for `single_writer.handover_seconds` of silence.
   Overlapping writers on one input latch the estop.
@@ -98,7 +98,18 @@ on domain 0 and simulation time without sim mode. The standalone
 - **Stale state.** Beyond `total_torque_state_seconds` the total-torque
   bound pauses. Field clipping still applies. Check `torque_bound_paused`
   and `torque_bound_resumed`. A quiet input is bounded again on fresh state.
-- **Latch and exit.** Support the robot. A latch makes the heartbeat false.
+- **Optional drive fade.** In a simulation config, set `stale.fade_seconds`
+  above one publish period and use positive state and active input timeouts.
+  The default is zero (disabled). While feedback is too old for the torque
+  bound, the relay holds its last output instead of passing new targets.
+  When any engaged input or state exceeds its quiet timeout, the heartbeat
+  goes false and `stale_drive_fade` starts for the whole body. Over the
+  configured robot-time interval the relay scales stiffness, velocity targets
+  and feedforward torque to zero. Existing damping stays active. Fresh
+  feedback still limits torque. Returning inputs cannot rearm the relay.
+  Support the robot and restart bringup. **Damping cannot hold a stationary
+  joint against gravity.** This can cause a fall. Hardware is unvalidated.
+- **Estop and exit.** Support the robot. An estop overrides any fade immediately.
   H1-2 sends a zero-gain burst then stops. G1 keeps writing zero commands.
   Investigate the cause and restart the entire bringup. Ordinary shutdown
   stops publication after handling any pending estop response. Hardware

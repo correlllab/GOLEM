@@ -40,6 +40,9 @@ from scipy import ndimage
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+from ..actions.clients import await_acceptance
+from ..actions.execution import GoalRun
+
 # defaults for goal fields left at 0 (SkillFrontierExplore.action)
 DEFAULT_MIN_CELLS = 6
 DEFAULT_BLACKLIST_RADIUS = 0.6   # m
@@ -223,66 +226,6 @@ def choose(frontiers, robot_xy, blacklist, blacklist_radius, min_goal_distance):
     return min(candidates, key=distance, default=None), candidates
 
 
-class _Run:
-    """One exploration goal: feedback, result, cancel and ROS-clock deadline."""
-
-    def __init__(self, node, goal_handle, timeout):
-        """Start the goal's deadline `timeout` s from now on the node clock."""
-        self.node, self.gh = node, goal_handle
-        self.feedback = SkillFrontierExplore.Feedback()
-        self.result = SkillFrontierExplore.Result()
-        self.deadline = node.now() + timeout
-
-    def remaining(self):
-        """Return the seconds left before the deadline (node clock), at least 0."""
-        return max(0.0, self.deadline - self.node.now())
-
-    def _canceled(self):
-        """End the goal as canceled and return its result."""
-        self.result.success, self.result.message = False, 'canceled'
-        self.gh.canceled()
-        self.node.get_logger().info('canceled')
-        return self.result
-
-    def check(self):
-        """Return False (with the goal ended) on cancel or past the deadline."""
-        if self.gh.is_cancel_requested:
-            self._canceled()
-            return False
-        if self.node.now() > self.deadline:
-            self.abort('skill timeout')
-            return False
-        return True
-
-    def phase(self, name, progress):
-        """Publish the phase; return False (goal ended) on cancel or past the deadline."""
-        if not self.check():
-            return False
-        self.feedback.phase, self.feedback.progress = name, float(progress)
-        self.gh.publish_feedback(self.feedback)
-        return True
-
-    def abort(self, message):
-        """Abort the goal with `message`, or end it as canceled if a cancel was requested."""
-        if self.gh.is_cancel_requested:
-            return self._canceled()
-        self.result.success, self.result.message = False, message
-        self.node.get_logger().error(message)
-        self.gh.abort()
-        return self.result
-
-    def succeed(self, message):
-        """Succeed the goal with `message`, or end it as canceled if a cancel was requested."""
-        if self.gh.is_cancel_requested:
-            return self._canceled()
-        self.feedback.phase, self.feedback.progress = 'done', 1.0
-        self.gh.publish_feedback(self.feedback)
-        self.result.success, self.result.message = True, message
-        self.node.get_logger().info(message)
-        self.gh.succeed()
-        return self.result
-
-
 class FrontierExploreSkill:
     """Provide /skill/frontier_explore to SkillsNode (a mixin on the node that serves it)."""
 
@@ -434,7 +377,9 @@ class FrontierExploreSkill:
         msg.pose.pose.position.x, msg.pose.pose.position.y = goal.x, goal.y
         msg.pose.pose.orientation.z = math.sin(goal.yaw / 2.0)
         msg.pose.pose.orientation.w = math.cos(goal.yaw / 2.0)
-        handle = self._frontier_wait(self._frontier_nav.send_goal_async(msg), 10.0)
+        handle = await_acceptance(
+            self._frontier_nav.send_goal_async(msg),
+            lambda pending: self._frontier_wait(pending, 10.0, gh), self.get_logger())
         if handle is None or not handle.accepted:
             return None, None
         result = handle.get_result_async()
@@ -461,7 +406,7 @@ class FrontierExploreSkill:
         self._frontier_init()
         request = gh.request
         timeout = request.timeout.sec + request.timeout.nanosec * 1e-9
-        run = _Run(self, gh, timeout or self.default_timeout)
+        run = GoalRun(self, gh, SkillFrontierExplore, self.now, timeout or self.default_timeout)
         try:
             return self._explore_loop(gh, run, request)
         except Exception as e:

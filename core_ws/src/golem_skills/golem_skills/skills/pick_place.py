@@ -29,7 +29,7 @@ from builtin_interfaces.msg import Duration
 
 from custom_ros_messages.action import SkillGrasp, SkillPickPlace
 
-from ..base import _Run
+from ..actions.execution import MotionRun
 from ..grasp_synthesis.common import pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from .grasp import (SERVO_MAX_ITER, SERVO_LIN_TOL, SERVO_ANG_TOL,
@@ -74,7 +74,7 @@ class PickPlaceSkill:
     def _pick_place(self, gh):
         """Run the pick_place goal's body (see _exec_pick_place)."""
         goal = gh.request
-        run = _Run(self, gh, SkillPickPlace, 'pick_place')
+        run = MotionRun(self, gh, SkillPickPlace, 'pick_place')
         arm = self._validated_arm(goal)
         if arm is None and goal.arm.strip().lower() not in ('', 'none'):
             return run.abort(f'invalid arm {goal.arm!r}')

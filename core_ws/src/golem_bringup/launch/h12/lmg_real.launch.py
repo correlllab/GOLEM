@@ -29,18 +29,12 @@ command bus; ROS uses 0 when it is unset.
 """
 
 from golem_bringup.include import include
+from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
-
-# The arguments passed through to h12_locomanipulationgame.launch.py as they are.
-GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel')
-# Nav2's velocity smoother publishes here, not on /cmd_vel, and marl_deploy_node walks on
-# it only while the operator's /cmd_vel is quiet, so a Nav2 tail cannot walk the robot
-# against the operator.
-NAV_CMD_VEL_TOPIC = '/nav_cmd_vel'
 
 
 def generate_launch_description():
@@ -49,22 +43,7 @@ def generate_launch_description():
     wall_time = {'use_sim_time': 'false'}
 
     return LaunchDescription([
-        # SAFETY: false by default, so a bare launch never commands the robot.
-        DeclareLaunchArgument('start_position_verified', default_value='false',
-                              description='true only after checking the robot is in a '
-                                          'safe start pose: starts marl_deploy_node'),
-        DeclareLaunchArgument('prepose_ramp_s', default_value='6.0',
-                              description='s, the shortest ramp into the default pose'),
-        DeclareLaunchArgument('prepose_max_vel', default_value='0.25',
-                              description='rad/s, the fastest joint target during that ramp; '
-                                          'it lengthens the ramp'),
-        DeclareLaunchArgument('safety_config', default_value='relax_safety_split.yaml',
-                              description='golem_safety config: a name under its config/h12/, '
-                                          'or a path'),
-        DeclareLaunchArgument('use_slam', default_value='true',
-                              description="true: start golem_slam's navigation, which drives "
-                                          'the policy on NAV_CMD_VEL_TOPIC (/nav_cmd_vel) while '
-                                          "the operator's /cmd_vel is quiet"),
+        *game_arguments(),
         # The MID-360 is SLAM's lidar and IMU.
         DeclareLaunchArgument('use_lidar', default_value='true',
                               description='true: start the MID-360 driver'),

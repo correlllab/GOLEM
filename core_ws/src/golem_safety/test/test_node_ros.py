@@ -631,6 +631,29 @@ def test_nothing_before_the_first_lowstate(stack, robot):
 
 
 @pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_quiet_fade_retains_damping_and_blocks_reengagement(stack, robot):
+    """Exercise the opt-in fade over ROS with a fake robot and a returning publisher."""
+    run = stack(robot, FULL[robot], stale={'fade_seconds': 0.4, 'lower_seconds': 0.25})
+    ((pub, cmd),) = input_pairs(run)
+    cmd.motor_cmd[KNEE].kp = 20.0
+    cmd.motor_cmd[KNEE].kd = 2.0
+    last = run.robot.publish_for(0.5, (pub, cmd))
+    time.sleep(1.0)
+    run.robot.publish_for(0.3, (pub, cmd))
+    fade = [msg.motor_cmd[KNEE] for _, msg in run.outputs(since=last)]
+    assert any(0.0 < m.kp < 20.0 and m.kd == 2.0 for m in fade)
+    final = run.outputs(since=last + 0.9)
+    assert final
+    for _, msg in final:
+        knee = msg.motor_cmd[KNEE]
+        assert knee.kp == knee.dq == knee.tau == 0.0 and knee.kd == 2.0
+        assert msg.crc == msg_crc(msg)
+    beats = run.robot.outputs(HEARTBEAT, since=last + 0.9)
+    assert beats and not any(beat for _, beat in beats)
+    assert len(run.node.events('stale_drive_fade')) == 1
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
 def test_full_body_mode_clips_gains_and_holds_a_quiet_input(stack, robot):
     """
     full_body_mode clips gains to the config's maxima, reports each once, and holds a quiet

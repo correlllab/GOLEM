@@ -40,7 +40,7 @@ def generate_launch_description():
         DeclareLaunchArgument('model_visualization', default_value='true',
                               description='true: the model servers and golem_skills save '
                                           'annotated overlay images (enable_visualization)'),
-        DeclareLaunchArgument('model_clear_logs', default_value='true',
+        DeclareLaunchArgument('model_clear_logs', default_value='false',
                               description="true: each model's log directory is wiped at "
                                           'start-up (clear_logs)'),
         DeclareLaunchArgument('record_runs', default_value='true',

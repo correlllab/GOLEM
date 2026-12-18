@@ -63,7 +63,8 @@ from tf2_ros import TransformException
 
 from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TREND_RATE_RAD_S,
                              LeanTrend, lean_warning, worst_margin)
-from ..base import _Run, POSTURE_ANG_TOL, POSTURE_LIN_TOL
+from ..actions.execution import MotionRun
+from ..base import POSTURE_ANG_TOL, POSTURE_LIN_TOL
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
@@ -1870,7 +1871,7 @@ class StepSkill:
         exception), so the leg node never keeps walking on the skill's last command.
         """
         goal = gh.request
-        run = _Run(self, gh, SkillStep, 'step')
+        run = MotionRun(self, gh, SkillStep, 'step')
         dx, dy, dyaw = float(goal.dx), float(goal.dy), float(goal.dyaw)
         self._step_last_pose = None
         self._step_start = None

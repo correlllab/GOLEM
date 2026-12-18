@@ -84,8 +84,9 @@ from rclpy.duration import Duration as RclpyDuration
 
 from custom_ros_messages.action import SkillPlace
 
-from ..base import (_Run, ARM_MOVE_STABLE_STOP_MSGS, GEMINI_GRASP_PROMPT,
-                    GEMINI_TIMEOUT_SEC)
+from ..actions.execution import MotionRun
+from ..base import ARM_MOVE_STABLE_STOP_MSGS
+from ..perception import GEMINI_GRASP_PROMPT, GEMINI_TIMEOUT_SEC
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import mask_array, stamp_tuple
@@ -802,7 +803,7 @@ class PlaceSkill(PlaceServo):
     def _place(self, gh):
         """Run the place goal's body (see _exec_place)."""
         goal = gh.request
-        run = _Run(self, gh, SkillPlace, 'place')
+        run = MotionRun(self, gh, SkillPlace, 'place')
         requested = self._validated_arm(goal)
         if requested is None and goal.arm.strip().lower() not in ('', 'none'):
             return run.abort(f'invalid arm {goal.arm!r}')

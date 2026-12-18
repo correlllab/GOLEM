@@ -25,19 +25,17 @@ exited; if it does not, Ctrl-C it.
 """
 
 from datetime import datetime
-import os
 from pathlib import Path
 
-from ament_index_python.packages import get_package_share_directory
-from golem_sys_id.zero_motors_launch import BAG_TOPICS, default_bag_dir, ROBOT, sim_estop_port
+from golem_sys_id.zero_motors_launch import (
+    default_bag_dir, record_bag, ROBOT, safety_actions, sim_estop_port)
 from launch import LaunchContext, LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument
 from launch.actions import EmitEvent, LogInfo, OpaqueFunction, RegisterEventHandler
 from launch.actions import TimerAction
 from launch.conditions import evaluate_condition_expression
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
-from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -57,7 +55,6 @@ def _actions(context: LaunchContext, sim: bool) -> list:
     if not joint:
         raise RuntimeError('h12_wrist_step: not starting: joint:= is required (a wrist joint)')
     use_sim_time = sim
-    share = get_package_share_directory('golem_sys_id')
     actions = []
     if flag('record_bag'):
         bag_dir = Path(text('bag_dir')) if text('bag_dir') else default_bag_dir()
@@ -66,42 +63,8 @@ def _actions(context: LaunchContext, sim: bool) -> list:
         out = bag_dir / bag_name
         if out.exists():
             raise RuntimeError(f'h12_wrist_step: not starting: the bag {out} already exists')
-        bag_dir.mkdir(parents=True, exist_ok=True)
-        # The bag, first, so it holds the wrist hanging before the step.
-        actions.append(ExecuteProcess(
-            cmd=['ros2', 'bag', 'record', '-o', str(out)] + BAG_TOPICS
-            + (['--use-sim-time'] if use_sim_time else []),
-            output='screen',
-        ))
-    actions += [
-        # The hardware estop box, published for safety_node.
-        Node(
-            package='estop',
-            executable='estop_node',
-            name='estop_node',
-            parameters=[{
-                'use_sim_time': use_sim_time,
-                'serial_port': ParameterValue(text('estop_serial_port'), value_type=str),
-            }],
-            output='screen',
-            emulate_tty=True,
-        ),
-        # The only writer of /lowcmd, on the wrist step config.
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(os.path.join(
-                get_package_share_directory('golem_safety'), 'launch', 'safety.launch.py')),
-            launch_arguments={
-                'robot': ROBOT,
-                'config': os.path.join(share, 'config', ROBOT, 'wrist_step_full.yaml'),
-                # SAFETY: safety_node refuses sim:=true on ROS domain 0, the real robot's bus.
-                'sim': str(sim).lower(),
-                # SAFETY: the H1-2 always runs with its estop.
-                'use_estop': 'true',
-                'use_sim_time': str(use_sim_time).lower(),
-                'start_delay': text('safety_delay'),
-            }.items(),
-        ),
-    ]
+        actions.append(record_bag(out, use_sim_time))
+    actions += safety_actions(text, sim, 'wrist_step_full.yaml')
     # The step schedule on golem_safety's full-body input.
     wrist_step = Node(
         package='golem_sys_id',

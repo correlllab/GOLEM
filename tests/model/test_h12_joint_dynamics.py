@@ -51,6 +51,7 @@ class DriveModelParityTests(unittest.TestCase):
         self.assertEqual(drive.DRIVE_SLOTS, (2, 8))
         self.assertEqual(drive.LAG_SLOTS, (0, 1, 2, 3, 6, 7, 8, 9, 12))
         self.assertEqual(drive.ARM_SLOTS, tuple(range(13, 27)))
+        self.assertEqual(drive.DELAY_STEPS_RANGE, (2, 8))
         self.assertEqual(drive.ARM_HOLD_STEPS, 2)
         self.assertEqual(drive.ARM_EXTRA_DELAY_STEPS, 2)
         self.assertAlmostEqual(drive.LAG_HZ, 20.0, places=3)

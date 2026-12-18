@@ -136,6 +136,9 @@ services:
       # hip rolls' 20 Hz series elasticity, the command delay, the drivers' velocity
       # low-pass) unless 0, which gives the ideal motors of before.
       - GOLEM_H12_DRIVE_MODEL=${GOLEM_H12_DRIVE_MODEL:-}
+      # H1-2: leg/torso motor command delay in ms (empty draws randomly in 4-16 ms = 2-8 steps at 500 Hz
+      # per episode/reset; + ~4 ms ROS/DDS/safety stack ≈ 8-20 ms observed lag; accepts "ms" or "lo,hi").
+      - GOLEM_H12_CMD_DELAY_MS=${GOLEM_H12_CMD_DELAY_MS:-}
       # H1-2: arm/wrist bus (slots 13-26) 250 Hz sample-and-hold + 4 ms extra lag
       # (h12_drive.py, measured 2026-12-16) unless 0.
       - GOLEM_H12_ARM_BUS=${GOLEM_H12_ARM_BUS:-}

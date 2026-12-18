@@ -329,7 +329,7 @@ sim_test_start_sim() {
         source /home/code/msgs_ws/install/setup.bash && "
         robot_env=(-e GOLEM_SPAWN_MARGIN= -e GOLEM_SPAWN_OFFSET= -e GOLEM_LIDAR_SELF_FILTER=
                    -e GOLEM_CAMERA_DEPTH= -e GOLEM_CAMERA_POINTCLOUD= -e GOLEM_HAND_CAMERA_RES=
-                   -e GOLEM_H12_DRIVE_MODEL= -e GOLEM_H12_IMPLICIT_KD=)
+                   -e GOLEM_H12_DRIVE_MODEL= -e GOLEM_H12_CMD_DELAY_MS= -e GOLEM_H12_ARM_BUS= -e GOLEM_H12_IMPLICIT_KD=)
     fi
     local headless=--headless video_env=()
     # The video: the viewer draws with Mesa's software renderer (GLX), whose frames x11grab can

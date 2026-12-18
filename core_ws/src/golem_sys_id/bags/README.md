@@ -3,6 +3,25 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV2_SysID_damped` walk and arm goals, 2026-12-18
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `0218_paperv2damped_engage` | 2026-12-18 13:43 | 663 s | `PaperV2_SysID_damped` agent_182400 (GOLEM PR #131) on the real robot, recorded from after the engage: the policy is in `nav` from the first message. Nav2 goals from 80 s to 505 s, standing, then five `/grasp_frame_target` goals from 586 s; ended on the operator's estop at 658.5 s. Recorded on the operator desktop: `/lowstate`, `/lowcmd`, `/safety/lowcmd_lower_in`, `/safety/lowcmd_upper_in`, `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in`, `/rosout`, `/marl_deploy_node/state`, `/cmd_vel` (empty), `/nav_cmd_vel`, `/Odometry`. `npz/0218_paperv2damped_engage.npz` is the bag through `analysis/extract.py` with `/rosout`, `/marl_deploy_node/state`, `/Odometry` and `/nav_cmd_vel` |
+
+What it showed:
+
+- `/lowcmd` carries the damped gains (leg kd 7.0 / 8.5 / 2.6 / 1.5, torso kp 300 kd 10).
+- Standing before the walk (5-78 s) the leg targets moved a mean 0.0016 rad per 10 ms policy step
+  (max 0.31, right ankle pitch), 10 % of their motion at 15-25 Hz, and the torso gyro RMS was
+  0.01-0.02 rad/s. `0217_paperv2_engage` stood at 0.057 rad mean, 41 % at 15-25 Hz and 0.12-0.16 rad/s.
+- Walking on `/nav_cmd_vel` (up to 0.3 m/s forward, 0.2 lateral, 0.5 rad/s yaw): mean step 0.010 rad,
+  gyro RMS 0.09-0.21 rad/s. Six Nav2 goals; one aborted (optimizer failed to compute a path) and one
+  failed to make progress, then was preempted.
+- Standing after the walk (510-585 s) mean step 0.013 rad; during the arm goals (586-657 s) 0.021 rad
+  with 28 % at 15-25 Hz and gyro RMS 0.04-0.07 rad/s. The first four arm goals reached within 10.4 mm;
+  the fifth was in flight at the estop.
+
 ## `PaperV2_SysID` engage, 2026-12-17
 
 | Bag | Start (local) | Length | What it is |

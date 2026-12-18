@@ -715,6 +715,80 @@ TEST(Estop, IgnoredWithoutUseEstop)
   EXPECT_FALSE(g1_core.estopped());
 }
 
+// A silent controller fades both halves. Neither fresh commands nor a clock rewind rearm it.
+TEST(StaleFade, QuietLowerBody)
+{
+  auto cfg = unbounded_config(h12(), "default_safety_split");
+  cfg.stale.fade_seconds = 1.0;
+  SafetyCore core(h12(), cfg, false, kDomain);
+  auto cmd = command(h12(), 0.05F);
+  cmd.motor_cmd[3].dq = 0.5F;
+  cmd.motor_cmd[3].tau = 1.0F;
+  core.on_state(state_of(h12()), 0.0);
+  core.on_command(Input::Lower, cmd, "lower", 0.0);
+  core.on_command(Input::Upper, cmd, "upper", 0.0);
+  const auto initial = core.step(0.0);
+  ASSERT_TRUE(initial);
+  ASSERT_GT(initial->motor_cmd[3].kp, 0.0F);
+  core.on_state(state_of(h12()), 0.25);
+  const auto start = core.step(0.25);
+  ASSERT_TRUE(start);
+  EXPECT_EQ(start->motor_cmd[3].kp, initial->motor_cmd[3].kp);
+  EXPECT_TRUE(core.fading());
+  EXPECT_FALSE(core.relay_ready());
+  core.on_command(Input::Lower, command(h12(), 0.2F), "lower", 0.75);
+  for (double t : {0.75, 0.50, 1.25, 1.50}) {
+    core.on_state(state_of(h12()), t);
+    const auto out = core.step(t);
+    ASSERT_TRUE(out);
+    const float scale = t < 1.25 ? 0.5F : 0.0F;
+    for (int slot : {3, 20}) {
+      const auto & before = initial->motor_cmd[slot];
+      const auto & after = out->motor_cmd[slot];
+      EXPECT_EQ(after.q, before.q);
+      EXPECT_EQ(after.kp, before.kp * scale);
+      EXPECT_EQ(after.dq, before.dq * scale);
+      EXPECT_EQ(after.tau, before.tau * scale);
+      EXPECT_EQ(after.kd, before.kd);
+    }
+    EXPECT_FALSE(core.relay_ready());
+  }
+  EXPECT_EQ(named(core.drain_events(), "stale_drive_fade").size(), 1U);
+}
+
+// Stale state must never pass a new target through the unbounded path. Estop wins mid-fade.
+TEST(StaleFade, FeedbackLoss)
+{
+  auto cfg = config(h12(), "default_safety_full");
+  cfg.stale.fade_seconds = 1.0;
+  cfg.estop.timeout_seconds = 2.0;
+  ASSERT_FALSE(cfg.limits.tau_total.empty());
+  cfg.limits.tau_total[3] = 0.2;  // N*m, below the initial 60 * 0.05 rad request
+  SafetyCore core(h12(), cfg, true, kDomain);
+  core.on_estop(false, true, 0.0);
+  core.on_state(state_of(h12()), 0.0);
+  core.on_command(Input::Full, command(h12(), 0.05F), "controller", 0.0);
+  const auto initial = core.step(0.0);
+  ASSERT_TRUE(initial);
+  EXPECT_NEAR(initial->motor_cmd[3].q * initial->motor_cmd[3].kp, 0.2, 1e-5);
+  core.on_command(Input::Full, command(h12(), 0.2F), "controller", 0.05);
+  const auto held = core.step(0.05);
+  ASSERT_TRUE(held);
+  EXPECT_FALSE(core.fading());
+  EXPECT_EQ(held->motor_cmd[3].q, initial->motor_cmd[3].q);
+  ASSERT_TRUE(core.step(0.125));
+  EXPECT_TRUE(core.fading());
+  const auto halfway = core.step(0.625);
+  ASSERT_TRUE(halfway);
+  EXPECT_FLOAT_EQ(halfway->motor_cmd[3].kp, 0.5F * initial->motor_cmd[3].kp);
+  core.on_estop(true, true, 0.63);
+  const auto stopped = core.step(0.63);
+  ASSERT_TRUE(stopped);
+  EXPECT_TRUE(core.estopped());
+  EXPECT_EQ(stopped->motor_cmd[3].kd, 0.0F);
+  EXPECT_EQ(stopped->motor_cmd[3].kp, 0.0F);
+}
+
 // SAFETY: an engaged input quiet past its stale time keeps its last command relayed and is
 // reported quiet, then resumed.
 TEST(Quiet, InputHeldAndReported)

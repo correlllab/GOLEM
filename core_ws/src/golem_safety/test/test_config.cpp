@@ -608,6 +608,19 @@ TEST(Config, TopicsAreRosNames)
   EXPECT_EQ(c.logging.base_dir, "/tmp/golem_safety");
 }
 
+// Require a gradual fade and a finite deadline for every source it monitors.
+TEST(StaleFade, ValidateDeadlines)
+{
+  EXPECT_EQ(parse("", h12()).stale.fade_seconds, 0.0);
+  EXPECT_TRUE(contains(parse_error("stale: {fade_seconds: -1}\n", h12()), "fade_seconds"));
+  EXPECT_TRUE(contains(parse_error("stale: {fade_seconds: 0.00001}\n", h12()), "fade_seconds"));
+  EXPECT_TRUE(contains(
+    parse_error("stale: {fade_seconds: 1, state_seconds: 0}\n", h12()), "fade_seconds"));
+  EXPECT_TRUE(contains(
+    parse_error("mode: split_mode\nstale: {fade_seconds: 1, upper_seconds: 0}\n", h12()),
+    "fade_seconds"));
+}
+
 // Out-of-range scalars and unknown choices are refused; a stale time <= 0 is accepted.
 TEST(Config, ScalarRangesAreChecked)
 {
@@ -704,7 +717,7 @@ TEST(Config, ExampleHasEveryKeyAndTheDefaults)
     "topics", "topics.low_cmd_in", "topics.low_cmd_lower_in", "topics.low_cmd_upper_in",
     "topics.low_cmd_out", "topics.low_state",
     "control", "control.publish_hz", "control.state_lag_ms",
-    "stale", "stale.upper_seconds", "stale.lower_seconds", "stale.state_seconds",
+    "stale", "stale.upper_seconds", "stale.lower_seconds", "stale.state_seconds", "stale.fade_seconds",
     "single_writer", "single_writer.handover_seconds",
     "estop", "estop.triggered_topic", "estop.plugged_in_topic", "estop.timeout_seconds",
     "estop_response", "estop_response.mode", "estop_response.kd", "estop_response.after",
@@ -734,6 +747,7 @@ TEST(Config, ExampleHasEveryKeyAndTheDefaults)
     EXPECT_EQ(example.stale.upper_seconds, defaults.stale.upper_seconds);
     EXPECT_EQ(example.stale.lower_seconds, defaults.stale.lower_seconds);
     EXPECT_EQ(example.stale.state_seconds, defaults.stale.state_seconds);
+    EXPECT_EQ(example.stale.fade_seconds, defaults.stale.fade_seconds);
     EXPECT_EQ(example.single_writer.handover_seconds, defaults.single_writer.handover_seconds);
     EXPECT_EQ(example.estop.triggered_topic, defaults.estop.triggered_topic);
     EXPECT_EQ(example.estop.plugged_in_topic, defaults.estop.plugged_in_topic);

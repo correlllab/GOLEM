@@ -276,8 +276,10 @@ python3 -c 'from livox_ros_driver2.msg import CustomMsg'
   `/safety/*`. Dex3 hands write directly to `rt/dex3/<side>/cmd`.
 - Require matching `mode_machine` (H1-2 6, G1 5) before engagement. Preserve
   zero gains until each input’s first valid command. Check joint limits from
-  the first state. Quiet inputs and state are reported while the relay
-  continues. A frozen leg command cannot balance the robot.
+  the first state. By default the relay reports quiet inputs and state and
+  continues. A frozen leg command cannot balance the robot. Keep the optional
+  stale drive fade separate from the immediate estop and require restart
+  after a fade. Validate on a supported robot before changing hardware defaults.
 - Keep the estop latched until full restart. Preserve non-finite, limit,
   writer-conflict, identity, configured transport-lag and external estop
   checks. H1-2 sends its zero-gain burst then falls silent. G1 keeps writing

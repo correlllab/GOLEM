@@ -442,10 +442,22 @@ SafetyConfig parse_checked(
     "state_lag_ms", "the transport-lag estop threshold in ms, or 0 to turn the check off");
 
   const Section stale = root.section("stale");
-  stale.allow_only({"upper_seconds", "lower_seconds", "state_seconds"});
+  stale.allow_only({"upper_seconds", "lower_seconds", "state_seconds", "fade_seconds"});
   config.stale.upper_seconds = stale.number("upper_seconds", config.stale.upper_seconds);
   config.stale.lower_seconds = stale.number("lower_seconds", config.stale.lower_seconds);
   config.stale.state_seconds = stale.number("state_seconds", config.stale.state_seconds);
+
+  config.stale.fade_seconds = stale.nonnegative("fade_seconds", 0.0);
+  if (config.stale.fade_seconds > 0.0) {
+    if (config.stale.lower_seconds <= 0.0 || config.stale.state_seconds <= 0.0 ||
+      (config.mode == Mode::Split && config.stale.upper_seconds <= 0.0))
+    {
+      stale.fail_at("fade_seconds", "requires positive state and active input timeouts");
+    }
+    if (config.stale.fade_seconds <= 1.0 / config.control.publish_hz) {
+      stale.fail_at("fade_seconds", "must exceed one publish period");
+    }
+  }
 
   const Section single_writer = root.section("single_writer");
   single_writer.allow_only({"handover_seconds"});

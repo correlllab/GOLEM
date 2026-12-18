@@ -40,6 +40,8 @@ from scipy import ndimage
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+from ..action_wait import await_acceptance
+
 # defaults for goal fields left at 0 (SkillFrontierExplore.action)
 DEFAULT_MIN_CELLS = 6
 DEFAULT_BLACKLIST_RADIUS = 0.6   # m
@@ -434,7 +436,9 @@ class FrontierExploreSkill:
         msg.pose.pose.position.x, msg.pose.pose.position.y = goal.x, goal.y
         msg.pose.pose.orientation.z = math.sin(goal.yaw / 2.0)
         msg.pose.pose.orientation.w = math.cos(goal.yaw / 2.0)
-        handle = self._frontier_wait(self._frontier_nav.send_goal_async(msg), 10.0)
+        handle = await_acceptance(
+            self._frontier_nav.send_goal_async(msg),
+            lambda pending: self._frontier_wait(pending, 10.0, gh), self.get_logger())
         if handle is None or not handle.accepted:
             return None, None
         result = handle.get_result_async()

@@ -64,6 +64,7 @@ from magpie_msgs.srv import SetGripperPosition, SetGripperForce
 from magpie_msgs.msg import GripperState
 from std_srvs.srv import Trigger
 
+from .action_wait import await_acceptance
 from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
     gemini_boxes, line_waypoints, pose_quat,
@@ -1040,8 +1041,11 @@ class SkillsBase(Node):
         if result_timeout <= 0.05:
             self.get_logger().error('no time left to send action goal')
             return None
-        handle = self._wait_future(
-            client.send_goal_async(goal, feedback_callback=feedback_cb), accept_timeout)
+        handle = await_acceptance(
+            client.send_goal_async(goal, feedback_callback=feedback_cb),
+            lambda pending: self._wait_future(
+                pending, accept_timeout, outer_gh, stop_event=stop_event, halt_check=halt_check),
+            self.get_logger())
         if handle is None or not handle.accepted:
             self.get_logger().error('action goal rejected or send timed out')
             return None

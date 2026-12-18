@@ -48,6 +48,11 @@ container and have no rosdep keys: `google-genai`, `pillow` (gemini); `torch`,
 (yolo); `torch`, `transformers`, `sentencepiece` (SigLIP's tokenizer), `pillow`
 (embedding).
 
+Previous logs are retained by default. Archive them before setting
+`clear_logs:=true` on a model node or `model_clear_logs:=true` in H1-2
+vision bringup. This deletes the affected model log directories at startup
+even when logging is disabled.
+
 ## Tests
 
 In the `ros` container, after building the package:

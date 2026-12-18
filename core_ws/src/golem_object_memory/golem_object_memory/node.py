@@ -17,6 +17,7 @@ ROS parameters (launch/object_memory.launch.py describes each):
   capture_enabled, default_top_k, embed_service, embed_timeout_sec
 """
 
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import math
 import os
@@ -242,12 +243,13 @@ class ObjectMemoryNode(Node):
     def destroy_node(self):
         """Stop serving, then close the memory; frames still queued stay on disk, unindexed."""
         try:
-            self._action.destroy()
-            # the executor no longer spins here, so /embed replies cannot arrive
-            self._embedder.close()
-            self._memory.close()
+            with ExitStack() as cleanup:
+                cleanup.callback(self._memory.close)
+                cleanup.callback(self._embedder.close)
+                self._action.destroy()
         finally:
-            return super().destroy_node()
+            result = super().destroy_node()
+        return result
 
 
 def main(args=None):
@@ -261,10 +263,10 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        with ExitStack() as cleanup:
+            cleanup.callback(rclpy.try_shutdown)
+            cleanup.callback(node.destroy_node)
+            executor.shutdown()
 
 
 if __name__ == '__main__':

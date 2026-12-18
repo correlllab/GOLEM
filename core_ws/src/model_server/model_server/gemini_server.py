@@ -22,10 +22,9 @@ import os
 import re
 import time
 
-import rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from model_server.lifecycle import spin_server
 
 from cv_bridge import CvBridge
 from geometry_msgs.msg import Point
@@ -560,19 +559,7 @@ class GeminiServer(Node):
 
 def RunGeminiServer(args=None):
     """Spin a GeminiServer on a MultiThreadedExecutor until interrupted."""
-    rclpy.init(args=args)
-    node = GeminiServer()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    spin_server(GeminiServer, args)
 
 
 if __name__ == "__main__":

@@ -44,7 +44,8 @@ from tf2_ros import TransformException
 
 from custom_ros_messages.action import SkillGrasp
 
-from ..base import _Run, ARM_MOVE_STABLE_STOP_MSGS, OPEN_GRIP_MIN_MM
+from ..actions.execution import MotionRun
+from ..base import ARM_MOVE_STABLE_STOP_MSGS, OPEN_GRIP_MIN_MM
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
 from ..grasp_synthesis.common import EXTENT_PERCENTILE, pose_at, robust_extents
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
@@ -639,7 +640,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
     def _grasp(self, gh):
         """Run the grasp goal's body (see _exec_grasp)."""
         goal = gh.request
-        run = _Run(self, gh, SkillGrasp, 'grasp')
+        run = MotionRun(self, gh, SkillGrasp, 'grasp')
         self._last_grasp_outcome = None
         self._seen_from = None
         # a posture found blocked holds only for this goal's scene

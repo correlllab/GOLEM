@@ -11,8 +11,7 @@ inherits from it and from every mixin under skills/). It owns:
   * the head-camera caches (color, aligned depth, intrinsics), the hand
     cameras' recent frames (hand_camera.HandCameraCache: color, aligned depth
     and intrinsics, paired by stamp in hand_frame) and TF;
-  * the executor-safe call plumbing (_wait_future, _call_service,
-    _send_action) and the per-goal context _Run;
+  * action and service calls via actions.clients (goal state lives in actions.execution);
   * the perception pipeline (query_gemini, segment, detect_object_cloud,
     mask_to_cloud, plan_grasp) and the motion primitives (move_frame_to,
     servo_frame_to_world, goto_posture, the gripper calls);
@@ -33,7 +32,7 @@ import time
 
 import numpy as np
 
-from rclpy.action import ActionClient, CancelResponse
+from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration as RclpyDuration
 from rclpy.node import Node
@@ -46,9 +45,8 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import (Point, Pose, PoseStamped, Quaternion, TransformStamped,
                                Vector3Stamped)
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
-from std_msgs.msg import Bool, Header
+from std_msgs.msg import Bool
 
-from sensor_msgs_py import point_cloud2
 from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
                      TransformListener, TransformException)
 
@@ -64,13 +62,15 @@ from magpie_msgs.srv import SetGripperPosition, SetGripperForce
 from magpie_msgs.msg import GripperState
 from std_srvs.srv import Trigger
 
+from .actions.clients import ROBOT_WAIT_POLL_SEC, SkillClients
+from .perception import Perception
 from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
-    gemini_boxes, line_waypoints, pose_quat,
+    line_waypoints, pose_quat,
 )
 from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
 from .target_memory import ObjectMemory
-from .hand_camera import HandCameraCache, HandFrame, lift, make_hand_frame
+from .hand_camera import HandCameraCache
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
@@ -145,45 +145,6 @@ RELEASE_OPEN_MARGIN_MM = 20.0
 # mm: a state may read this much less than the one before it and still count as
 # opening or settled; a larger drop is fingers closing again
 RELEASE_OPEN_SETTLE_TOL_MM = 2.0
-# s, the skill deadline when goal.timeout is zero, for the skills on _Run
-# (grasp, pick_place; frontier_explore has its `default_timeout` parameter).
-# Infinite: a goal with no timeout runs until it finishes, fails or is
-# canceled, because a long skill (a visual-servo grasp, a pick_place carrying
-# one) has no meaningful upper bound. With it, _Run.remaining() is inf, every
-# caller that spends it bounds it with min(finite, ...), and pick_place sends
-# its inner grasp a zero Duration. Send a non-zero goal.timeout for a bound.
-DEFAULT_SKILL_TIMEOUT = float('inf')
-# s, the gemini_query call timeout: the grasp-detection model can take minutes
-# to answer, far beyond _call_service's 30 s default
-GEMINI_TIMEOUT_SEC = 240.0
-
-# A box that FULLY ENCOMPASSES the object, because it prompts SAM, whose mask
-# must cover the whole object for the cloud that GraspGenX planning and the
-# place-target localization use. box_2d is [y1, x1, y2, x2] normalized to 0-1000.
-GEMINI_GRASP_PROMPT = (
-    'Locate the {obj} so a segmentation model can be prompted with a bounding box. '
-    'Return a JSON array with exactly one box that FULLY ENCOMPASSES the entire '
-    '{obj} — every visible part of it (including any handle, spout, lid, or other '
-    'protrusion) must fall inside the box, with the edges snug to the object\'s '
-    'outermost extent. Do not box just one part and do not crop the object: '
-    '[{{"box_2d": [y1, x1, y2, x2], "label": "{obj}", "score": 0.9}}], integer '
-    'coordinates normalized to 0-1000 with y first. Always return a 4-number '
-    '"box_2d" bounding box — never a single point. '
-    'If the {obj} is not visible, return [].'
-)
-# m, the depth range back-projected into clouds
-DEPTH_MIN_M = 0.1
-DEPTH_MAX_M = 3.0
-# Fewest object points worth planning on. Keep equal to
-# graspgen_server.MIN_OBJECT_POINTS so a cloud the server would refuse is
-# dropped here with an accurate message.
-MIN_GRASP_POINTS = 30
-# px: half-size of the square depth patch sampled around a /gemini_point pixel
-# (9x9 pixels: smooths depth speckle while staying tight on a surface spot)
-POINT_PATCH_RADIUS_PX = 4
-# Fewest valid depth pixels required in that patch to accept a 3-D place point
-MIN_POINT_PATCH_SAMPLES = 5
-
 # s; debug TF frames are re-broadcast at this period so they stay visible in RViz
 TF_REPUBLISH_PERIOD_SEC = 0.1
 
@@ -356,8 +317,6 @@ POSTURE_ANG_TOL = 0.15
 # s of robot time to wait for a measured grasp-frame pose published after the request
 GRASP_POSE_WAIT_SEC = 0.5
 
-# s of steady time: the longest a robot-time wait goes without checking its stop event
-ROBOT_WAIT_POLL_SEC = 0.01
 # s of steady time; default of the `heartbeat_timeout` parameter: the longest
 # /safety/heartbeat (10 Hz) may stay silent before arm motion halts
 HEARTBEAT_TIMEOUT_SEC = 0.5
@@ -388,97 +347,7 @@ SKILL_ACTIONS = {
 }
 
 
-class _Run:
-    """
-    Track one skill goal: feedback, result, cancel and its deadline in robot time.
-
-    In an execute callback:
-
-        run = _Run(self, goal_handle, SkillGrasp, 'grasp')
-        if not run.phase('detect_object', 0.0):
-            return run.result            # canceled or timed out
-        ...
-        return run.succeed('grasped')       # or run.abort('reason')
-    """
-
-    def __init__(self, node, goal_handle, action_type, label):
-        """Start the goal's deadline and clear the previous goal's arm halt."""
-        self._node = node
-        self._gh = goal_handle
-        self._label = label
-        self.feedback = action_type.Feedback()
-        self.result = action_type.Result()
-        self.deadline = node.robot_now() + node._timeout_sec(goal_handle.request)
-        # an aborted arm move halts the arms for the goal that saw it only
-        node._arm_halt_reason = None
-        # the balance guard's last marginal-stance stop in this goal (abort() appends it)
-        node._stance_halt = None
-
-    def remaining(self):
-        """Return the s of robot time left before the deadline (0 when past; inf without one)."""
-        return max(0.0, self.deadline - self._node.robot_now())
-
-    def _finish_canceled(self):
-        """End the goal as canceled and return its result."""
-        self.result.success = False
-        self.result.message = 'canceled'
-        self._gh.canceled()
-        self._node.get_logger().info(f'[{self._label}] canceled')
-        return self.result
-
-    def phase(self, name, progress):
-        """
-        Publish feedback phase `name` at `progress`; return False if the goal has ended.
-
-        A requested cancel ends the goal as canceled, a passed deadline aborts
-        it with 'skill timeout'; either way self.result is filled in.
-        """
-        if self._gh.is_cancel_requested:
-            self._finish_canceled()
-            return False
-        if self._node.robot_now() > self.deadline:
-            self.result.success = False
-            self.result.message = 'skill timeout'
-            self._gh.abort()
-            self._node.get_logger().error(f'[{self._label}] timed out')
-            return False
-        self.feedback.phase = name
-        self.feedback.progress = float(progress)
-        self._gh.publish_feedback(self.feedback)
-        self._node.get_logger().info(f'[{self._label}] phase={name}')
-        return True
-
-    def abort(self, message):
-        """Abort the goal with `message`, or end it as canceled if a cancel was requested."""
-        # a step that failed because the goal was canceled mid-motion ends as canceled
-        if self._gh.is_cancel_requested:
-            return self._finish_canceled()
-        # a goal that fails after the balance guard stopped an arm move says so, with
-        # the step that re-places the feet (the caller chains 'step dx= dy=')
-        stance = getattr(self._node, '_stance_halt', None)
-        if stance and 'step dx=' not in message:
-            message = f'{message}; {stance}'
-        self.result.success = False
-        self.result.message = message
-        self._node.get_logger().error(f'[{self._label}] {message}')
-        self._gh.abort()
-        return self.result
-
-    def succeed(self, message='ok'):
-        """Succeed the goal with `message`, or end it as canceled if a cancel was requested."""
-        if self._gh.is_cancel_requested:
-            return self._finish_canceled()
-        self.feedback.phase = 'done'
-        self.feedback.progress = 1.0
-        self._gh.publish_feedback(self.feedback)
-        self.result.success = True
-        self.result.message = message
-        self._node.get_logger().info(f'[{self._label}] done: {message}')
-        self._gh.succeed()
-        return self.result
-
-
-class SkillsBase(Node):
+class SkillsBase(SkillClients, Perception, Node):
     """Hold the clients, camera caches, call plumbing, perception and motion every skill uses."""
 
     def __init__(self, node_name='golem_skills'):
@@ -840,44 +709,6 @@ class SkillsBase(Node):
                          'stops shallower when the closing fingertips would reach '
                          'the surface under the part (grasp_servo.servo_depth_floor)')))
 
-    def _on_color_image(self, msg: CompressedImage):
-        """Cache the latest head-camera color frame."""
-        self._latest_image = msg
-
-    def _on_depth_image(self, msg: CompressedImage):
-        """Cache the latest head-camera aligned-depth frame."""
-        self._latest_depth = msg
-
-    def _on_caminfo(self, msg: CameraInfo):
-        """Cache the latest head-camera color CameraInfo."""
-        self._latest_caminfo = msg
-
-    def latest_image(self):
-        """Return the latest head-camera color frame (CompressedImage), or None."""
-        return self._latest_image
-
-    def latest_caminfo(self):
-        """Return the latest head-camera color CameraInfo, or None."""
-        return self._latest_caminfo
-
-    def hand_frame(self, arm, after=None, stamp=None):
-        """
-        Return `arm`'s hand-camera HandFrame (color, aligned depth, intrinsics), or None.
-
-        With `stamp` ((sec, nanosec)), the frame captured then; otherwise the
-        newest one stamped strictly after `after`. Its depth is the one stamped
-        nearest the color frame, within hand_camera.HAND_PAIR_MAX_SKEW_SEC; a
-        frame without one is not returned (warned, throttled).
-        """
-        cam = self._hand_cams.get(arm)
-        if cam is None:
-            return None
-        frame, why = cam.frame(after=after, stamp=stamp)
-        if why is not None:
-            self.get_logger().warn(f'{arm} hand camera: {why}',
-                                   throttle_duration_sec=2.0)
-        return frame
-
     def publish_tf(self, transform):
         """
         Broadcast a debug TransformStamped now and re-stamp it every TF_REPUBLISH_PERIOD_SEC.
@@ -943,437 +774,6 @@ class SkillsBase(Node):
                     successful=False,
                     reason=f'grasp_method must be one of {sorted(METHODS)}')
         return SetParametersResult(successful=True)
-
-    def _on_skill_cancel(self, _cancel_request):
-        """Accept every cancel request of a skill goal."""
-        return CancelResponse.ACCEPT
-
-    def robot_now(self):
-        """Return robot time, s: the node's clock under use_sim_time, else the steady clock."""
-        if self._sim_time:
-            return self.get_clock().now().nanoseconds * 1e-9
-        return time.monotonic()
-
-    def _sleep_robot(self, seconds, stop):
-        """
-        Wait `seconds` of robot time, or less once `stop` (a threading.Event) is set.
-
-        Return whether `stop` is set. Without use_sim_time it is stop.wait(seconds); under
-        it the wait ends with the deadline of sim time, so it lasts while /clock stands
-        still, and checks `stop` every ROBOT_WAIT_POLL_SEC of steady time.
-        """
-        if not self._sim_time:
-            return stop.wait(seconds)
-        end = self.robot_now() + seconds
-        while self.robot_now() < end:
-            if stop.wait(ROBOT_WAIT_POLL_SEC):
-                return True
-        return stop.is_set()
-
-    def _timeout_sec(self, goal, default=DEFAULT_SKILL_TIMEOUT):
-        """Return goal.timeout in seconds, or `default` when it is zero."""
-        t = float(goal.timeout.sec) + float(goal.timeout.nanosec) * 1e-9
-        return t if t > 0.0 else default
-
-    def _wait_future(self, future, timeout_sec, outer_gh=None, stop_event=None,
-                     halt_check=None, robot_time=False):
-        """
-        Block this executor worker thread until `future` resolves; return its result or None.
-
-        Safe under the MultiThreadedExecutor: the other threads keep spinning.
-        Polls every 0.1 s of steady time and returns None on timeout, when the
-        outer skill goal `outer_gh` is asked to cancel, when `stop_event` (a
-        threading.Event) is set, or when `halt_check` (a callable) returns a
-        reason. `timeout_sec` is s of steady time (a service's or a link's
-        latency), or of robot time with `robot_time` (a robot's motion). A
-        wait on sim time also returns None once the node's context has shut
-        down, so a stopped /clock cannot hold it at exit.
-        """
-        now = self.robot_now if robot_time else time.monotonic
-        on_sim_time = robot_time and self._sim_time
-        event = threading.Event()
-        future.add_done_callback(lambda _f: event.set())
-        deadline = now() + max(0.0, timeout_sec)
-        while not event.is_set():
-            if outer_gh is not None and outer_gh.is_cancel_requested:
-                return None
-            if stop_event is not None and stop_event.is_set():
-                return None
-            if halt_check is not None and halt_check() is not None:
-                return None
-            if on_sim_time and not self.context.ok():
-                return None
-            remaining = deadline - now()
-            if remaining <= 0.0:
-                return None
-            event.wait(timeout=min(0.1, remaining))
-        return future.result()
-
-    def _call_service(self, client, request, name, timeout_sec=30.0, outer_gh=None):
-        """
-        Call `client` and block (executor-safe) for the response; return it or None.
-
-        Returns None at once when the service is not ready. Pass the skill's
-        goal handle as `outer_gh` so a cancel of that goal ends the wait.
-        """
-        if not client.service_is_ready():
-            self.get_logger().error(f'{name} service not available')
-            return None
-        result = self._wait_future(
-            client.call_async(request), timeout_sec, outer_gh)
-        if result is None:
-            self.get_logger().error(f'{name} call failed or timed out')
-        return result
-
-    def _send_action(self, client, goal, feedback_cb=None,
-                     accept_timeout=10.0, result_timeout=120.0, outer_gh=None,
-                     stop_event=None, halt_check=None):
-        """
-        Send an action goal, wait for acceptance, then for the result; return it or None.
-
-        The result response has .status and .result. `accept_timeout` is s of
-        steady time, `result_timeout` s of robot time. When the result wait
-        ends early (timeout, outer-skill cancel, `stop_event` set or
-        `halt_check` returning a reason), the goal is canceled ON THE SERVER.
-        Arm goals pass `halt_check=self.arm_halt_reason`.
-        """
-        if result_timeout <= 0.05:
-            self.get_logger().error('no time left to send action goal')
-            return None
-        handle = self._wait_future(
-            client.send_goal_async(goal, feedback_callback=feedback_cb), accept_timeout)
-        if handle is None or not handle.accepted:
-            self.get_logger().error('action goal rejected or send timed out')
-            return None
-        # the result comes when the robot has moved: robot time
-        response = self._wait_future(handle.get_result_async(), result_timeout,
-                                     outer_gh, stop_event=stop_event,
-                                     halt_check=halt_check, robot_time=True)
-        if response is None:
-            # SAFETY: cancel on the server; dropping the local future would
-            # leave the robot executing an orphaned goal
-            self.get_logger().warn('canceling in-flight inner action goal')
-            self._wait_future(handle.cancel_goal_async(), 2.0)
-        return response
-
-    def query_gemini(self, prompt, image=None, timeout_sec=GEMINI_TIMEOUT_SEC,
-                     outer_gh=None):
-        """
-        Ask the gemini_query service `prompt` about `image`; return Gemini's text or None.
-
-        `image` defaults to the latest head-camera frame. Latency-sensitive
-        callers pass a smaller `timeout_sec` (e.g. the skill's remaining
-        budget); pass the skill goal handle as `outer_gh` so a cancel ends the
-        possibly minutes-long call.
-        """
-        img = image if image is not None else self.latest_image()
-        if img is None:
-            self.get_logger().error('query_gemini: no head-camera image yet')
-            return None
-        req = GeminiQuery.Request()
-        req.image = img
-        req.prompt = prompt
-        resp = self._call_service(self.gemini_cli, req, 'GeminiQuery',
-                                  timeout_sec=timeout_sec, outer_gh=outer_gh)
-        if resp is None or not resp.success:
-            return None
-        return resp.response
-
-    def point_gemini(self, prompt, image=None, timeout_sec=GEMINI_TIMEOUT_SEC,
-                     outer_gh=None):
-        """
-        Ask the gemini_point service for pixel locations matching `prompt`.
-
-        `image` defaults to the latest head-camera frame. Returns
-        `(points_xy, labels)` where `points_xy` is a list of `(x_px, y_px)`
-        tuples and `labels` is a matching list of strings, or `(None, None)`
-        when the call fails.
-        """
-        img = image if image is not None else self.latest_image()
-        if img is None:
-            self.get_logger().error('point_gemini: no head-camera image yet')
-            return None, None
-        req = GeminiPoint.Request()
-        req.image = img
-        req.prompt = prompt
-        resp = self._call_service(self.gemini_point_cli, req, 'GeminiPoint',
-                                  timeout_sec=timeout_sec, outer_gh=outer_gh)
-        if resp is None or not resp.success:
-            if resp is not None and resp.message:
-                self.get_logger().error(f'point_gemini: {resp.message}')
-            return None, None
-        points_xy = [(float(p.x), float(p.y)) for p in resp.points]
-        labels = list(resp.labels)
-        if len(labels) < len(points_xy):
-            labels.extend([''] * (len(points_xy) - len(labels)))
-        return points_xy, labels[:len(points_xy)]
-
-    def segment(self, text='', positive_boxes=None, negative_boxes=None,
-                image=None, outer_gh=None):
-        """
-        Run the sam_segment service on `image`; return the mono8 mask (Image) or None.
-
-        `image` defaults to the latest head-camera frame. Prompts are a text
-        and/or pixel-xyxy box exemplars. Pass the skill goal handle as
-        `outer_gh` so a cancel ends the wait.
-        """
-        img = image if image is not None else self.latest_image()
-        if img is None:
-            self.get_logger().error('segment: no head-camera image yet')
-            return None
-        req = SamSegment.Request()
-        req.image = img
-        req.text = text or ''
-        req.positive_boxes = [float(v) for v in (positive_boxes or [])]
-        req.negative_boxes = [float(v) for v in (negative_boxes or [])]
-        resp = self._call_service(self.sam_cli, req, 'SamSegment',
-                                  outer_gh=outer_gh)
-        if resp is None or not resp.success:
-            return None
-        return resp.mask
-
-    def _gemini_box(self, obj, run, gh):
-        """
-        Ask Gemini for one box around `obj` in the head camera; return pixel [x1, y1, x2, y2].
-
-        Returns None when Gemini gives no usable box (SAM then uses the text
-        prompt alone). The call is capped at the skill's remaining budget and
-        GEMINI_TIMEOUT_SEC, and a cancel of `gh` ends it.
-        """
-        timeout = min(GEMINI_TIMEOUT_SEC, run.remaining())
-        txt = self.query_gemini(GEMINI_GRASP_PROMPT.format(obj=obj),
-                                timeout_sec=timeout, outer_gh=gh)
-        info = self.latest_caminfo()
-        if info is None or not info.width or not info.height:
-            return None
-        boxes = gemini_boxes(txt, info.width, info.height)
-        return boxes[0] if boxes else None
-
-    def detect_object_cloud(self, obj, run, gh):
-        """
-        Locate `obj` in the head camera and return (obj_cloud, scene_cloud, None).
-
-        Gemini box -> SAM mask -> pelvis-frame object cloud, plus the
-        whole-frame scene cloud as obstacle context; (None, None, reason) on
-        failure. pick_place uses it for the place target (the grasp skill has
-        its own detect_object / segment_object). SAM always gets the object
-        name, and Gemini's box too when there is one, so text and box together
-        pick the right instance.
-        """
-        box = self._gemini_box(obj, run, gh)
-        # None from Gemini is also a legitimate "no box", so tell a cancel or
-        # timeout apart here before spending the SAM call
-        if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, None, 'detection canceled or timed out'
-        mask = self.segment(text=obj, positive_boxes=box, outer_gh=gh)
-        if mask is None:
-            return None, None, f'no mask for {obj!r}'
-        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis')
-        if obj_cloud is None:
-            return None, None, f'{obj!r} mask produced no usable cloud'
-        scene = self.scene_to_cloud(target_frame='pelvis')
-        return obj_cloud, scene, None
-
-    def head_frame(self):
-        """Return the latest head-camera HandFrame (color, aligned depth, intrinsics), or None."""
-        color, depth_msg, info = self._latest_image, self._latest_depth, self._latest_caminfo
-        if color is None or depth_msg is None or info is None:
-            self.get_logger().error('head_frame: missing color, depth or caminfo')
-            return None
-        frame, why = make_hand_frame(color, depth_msg, info)
-        if frame is None:
-            self.get_logger().error(f'head_frame: {why}')
-            return None
-        # the depth's header names the optical frame the aligned depth is in
-        return HandFrame(color, frame.depth, info, depth_msg.header.frame_id or None)
-
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True):
-        """
-        Back-project `mask` of a HandFrame into (N, 3) points in `target_frame`, or None.
-
-        `mask` is bool HxW on the color grid, or None for every pixel with
-        depth in (`min_depth`, DEPTH_MAX_M) [m]. The camera's pose is TF's at
-        the frame's color stamp, so a camera that moved since is placed where
-        it took the frame; with `latest_ok`, TF's latest when the stamp is not
-        (yet) in the buffer. None when TF has neither or the mask is off the
-        depth grid.
-        """
-        cam_frame = frame.frame_id
-        tf = None
-        stamps = (Time.from_msg(frame.color.header.stamp),) + ((Time(),) if latest_ok else ())
-        for when in stamps:
-            try:
-                tf = self.tf_buffer.lookup_transform(
-                    target_frame, cam_frame, when, timeout=RclpyDuration(seconds=0.5))
-                break
-            except TransformException as e:
-                self.get_logger().warn(
-                    f'frame_to_cloud: TF {cam_frame!r} -> {target_frame!r} at '
-                    f'{"the frame stamp" if when.nanoseconds else "latest"} failed: {e}')
-        if tf is None:
-            return None
-        pts = lift(frame, mask, transform_to_matrix(tf.transform), min_depth, DEPTH_MAX_M)
-        if pts is None:
-            self.get_logger().error(
-                f'frame_to_cloud: mask {mask.shape} != depth {frame.depth.shape}')
-        return pts
-
-    def _depth_to_cloud(self, mask, target_frame):
-        """
-        Back-project `mask` with the latest head depth into (N, 3) points in `target_frame`.
-
-        `mask` is bool HxW on the color grid, or None for every valid pixel.
-        Returns None when depth, intrinsics or TF are unavailable.
-        """
-        frame = self.head_frame()
-        return None if frame is None else self.frame_to_cloud(frame, mask, target_frame)
-
-    def mask_to_cloud(self, mask_msg, target_frame='pelvis'):
-        """
-        Back-project a mono8 mask with the latest head depth into an (N, 3) object cloud.
-
-        The cloud is in `target_frame`; None when fewer than MIN_GRASP_POINTS
-        are valid. The mask must be on the color grid, which the aligned depth
-        shares.
-        """
-        if mask_msg is None:
-            self.get_logger().error('mask_to_cloud: missing mask')
-            return None
-        mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
-                .reshape(mask_msg.height, mask_msg.width) > 127)
-        pts = self._depth_to_cloud(mask, target_frame)
-        if pts is None:
-            return None
-        if len(pts) < MIN_GRASP_POINTS:
-            self.get_logger().warn(f'mask_to_cloud: only {len(pts)} valid points')
-            return None
-        return pts
-
-    def box_to_cloud(self, box, target_frame='pelvis'):
-        """
-        Back-project every valid pixel inside the pixel-xyxy `box` into an (N, 3) cloud.
-
-        For small parts (screws, nuts, bolts) where SAM is unreliable, the
-        detector box and depth are the object cloud. The box is clamped to the
-        image and also picks up any surface showing around the part. Returns
-        None when fewer than MIN_GRASP_POINTS are valid.
-        """
-        info = self.latest_caminfo()
-        if box is None or info is None or not info.width or not info.height:
-            self.get_logger().error('box_to_cloud: missing box or caminfo')
-            return None
-        w, h = int(info.width), int(info.height)
-        x1, y1, x2, y2 = box
-        u0, u1 = max(0, int(round(min(x1, x2)))), min(w, int(round(max(x1, x2))))
-        v0, v1 = max(0, int(round(min(y1, y2)))), min(h, int(round(max(y1, y2))))
-        if u1 <= u0 or v1 <= v0:
-            self.get_logger().warn(f'box_to_cloud: degenerate box {box}')
-            return None
-        mask = np.zeros((h, w), dtype=bool)
-        mask[v0:v1, u0:u1] = True
-        pts = self._depth_to_cloud(mask, target_frame)
-        if pts is None:
-            return None
-        if len(pts) < MIN_GRASP_POINTS:
-            self.get_logger().warn(f'box_to_cloud: only {len(pts)} valid points')
-            return None
-        return pts
-
-    def scene_to_cloud(self, target_frame='pelvis'):
-        """Back-project the whole latest head depth frame into an (N, 3) scene cloud, or None."""
-        return self._depth_to_cloud(None, target_frame)
-
-    def pixel_to_point(self, x_px, y_px, target_frame='pelvis',
-                       radius_px=POINT_PATCH_RADIUS_PX):
-        """
-        Back-project a small depth patch around `(x_px, y_px)` into one 3-D point, or None.
-
-        Samples a `(2 * radius_px + 1)` square around `(x_px, y_px)` in the
-        latest head depth image, transforms valid points into `target_frame`,
-        and returns their component-wise median `(x, y, z)` when at least
-        MIN_POINT_PATCH_SAMPLES are valid.
-        """
-        info = self.latest_caminfo()
-        if info is None or not info.width or not info.height:
-            self.get_logger().error('pixel_to_point: missing caminfo')
-            return None
-        w, h = int(info.width), int(info.height)
-        u = int(round(float(x_px)))
-        v = int(round(float(y_px)))
-        if not (0 <= u < w and 0 <= v < h):
-            self.get_logger().warn(
-                f'pixel_to_point: ({x_px:.1f}, {y_px:.1f}) outside {w}x{h}')
-            return None
-        r = max(0, int(radius_px))
-        u0, u1 = max(0, u - r), min(w, u + r + 1)
-        v0, v1 = max(0, v - r), min(h, v + r + 1)
-        mask = np.zeros((h, w), dtype=bool)
-        mask[v0:v1, u0:u1] = True
-        pts = self._depth_to_cloud(mask, target_frame)
-        if pts is None or len(pts) < MIN_POINT_PATCH_SAMPLES:
-            n = 0 if pts is None else len(pts)
-            self.get_logger().warn(
-                f'pixel_to_point: only {n} valid depth point(s) near ({u}, {v})')
-            return None
-        return np.median(pts, axis=0)
-
-    def detect_place_points(self, prompt, run, gh, target_frame='pelvis'):
-        """
-        Point to place locations for `prompt` via /gemini_point and back-project them to 3-D.
-
-        Returns `(points_3d, labels, None)` where each point is a `(3,)` array
-        in `target_frame` (in Gemini's order, dropping pixels with invalid
-        depth), or `(None, None, reason)` on failure.
-        """
-        timeout = min(GEMINI_TIMEOUT_SEC, run.remaining())
-        points_xy, labels = self.point_gemini(
-            prompt, timeout_sec=timeout, outer_gh=gh)
-        if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, None, 'pointing canceled or timed out'
-        if points_xy is None:
-            return None, None, f'gemini_point failed for {prompt!r}'
-        if not points_xy:
-            return None, None, f'no point found for {prompt!r}'
-        points_3d, kept_labels = [], []
-        for (x_px, y_px), label in zip(points_xy, labels):
-            pt = self.pixel_to_point(x_px, y_px, target_frame=target_frame)
-            if pt is not None:
-                points_3d.append(pt)
-                kept_labels.append(label)
-        if not points_3d:
-            return None, None, f'{prompt!r} pointed pixels produced no usable depth'
-        return points_3d, kept_labels, None
-
-    def plan_grasp(self, cloud, frame, gripper_name, scene_cloud=None, arm=''):
-        """
-        Send an (N, 3) object cloud to the graspgen service; return its response or None.
-
-        The response holds ranked `grasps` (PoseStamped[] in `frame`),
-        `scores` and `gripper_width`. An optional (M, 3) `scene_cloud` in the
-        same frame lets the server collision-filter the grasps; `arm` is
-        recorded in the server's call log.
-        """
-        if cloud is None or len(cloud) < MIN_GRASP_POINTS:
-            self.get_logger().error('plan_grasp: empty/too-small cloud')
-            return None
-        header = Header()
-        header.frame_id = frame
-        header.stamp = self.get_clock().now().to_msg()
-        cloud_msg = point_cloud2.create_cloud_xyz32(
-            header, np.asarray(cloud, dtype=np.float32))
-        req = GraspGen.Request()
-        req.object_cloud = cloud_msg
-        if scene_cloud is not None and len(scene_cloud):
-            req.scene_cloud = point_cloud2.create_cloud_xyz32(
-                header, np.asarray(scene_cloud, dtype=np.float32))
-        req.gripper_name = gripper_name
-        req.arm = arm
-        resp = self._call_service(self.graspgen_cli, req, 'GraspGen', timeout_sec=60.0)
-        if resp is None or not resp.success or not resp.grasps:
-            if resp is not None and resp.message:
-                self.get_logger().error(f'plan_grasp: {resp.message}')
-            return None
-        return resp
 
     def move_frame_to(self, frame, pose,
                       outer_gh=None, duration_sec=3, do_plan=True,

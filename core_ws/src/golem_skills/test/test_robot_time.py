@@ -9,9 +9,10 @@ import os
 import threading
 import time
 
-from golem_skills import base
-from golem_skills.base import SkillsBase, _Run
-from custom_ros_messages.action import SkillGrasp
+from golem_skills.actions import clients
+from golem_skills.actions.execution import GoalRun, MotionRun
+from golem_skills.base import SkillsBase
+from custom_ros_messages.action import SkillFrontierExplore, SkillGrasp
 import pytest
 import rclpy
 from rclpy.clock import ClockType
@@ -88,7 +89,7 @@ def real(tmp_path, monkeypatch):
     """Yield (a SkillsBase without use_sim_time, the fake time.monotonic it reads)."""
     node = _node(tmp_path, False)
     steady = FakeClock()
-    monkeypatch.setattr(base.time, 'monotonic', steady)
+    monkeypatch.setattr(clients.time, 'monotonic', steady)
     yield node, steady
     node.destroy_node()
     rclpy.shutdown()
@@ -98,7 +99,7 @@ def test_a_skill_deadline_counts_sim_time(sim):
     """Under use_sim_time a skill's timeout is s of sim time."""
     node, clock, steady = sim
     goal = FakeSkillGoal(1.0)
-    run = _Run(node, goal, SkillGrasp, 'grasp')
+    run = MotionRun(node, goal, SkillGrasp, 'grasp')
     steady.advance(100.0)  # the steady clock plays no part
     clock.advance(0.9)
     assert run.phase('detect', 0.1) and run.remaining() == pytest.approx(0.1)
@@ -111,7 +112,7 @@ def test_a_skill_deadline_counts_the_steady_clock_without_sim_time(real):
     """Without use_sim_time a skill's timeout is s of the steady clock, as on the robots."""
     node, steady = real
     goal = FakeSkillGoal(1.0)
-    run = _Run(node, goal, SkillGrasp, 'grasp')
+    run = MotionRun(node, goal, SkillGrasp, 'grasp')
     steady.advance(0.9)
     assert run.phase('detect', 0.1)
     steady.advance(0.2)
@@ -188,3 +189,20 @@ def test_a_sim_time_wait_ends_at_shutdown_with_clock_stopped(sim):
     rclpy.shutdown()
     waiter.join(timeout=1.0)
     assert not waiter.is_alive() and outcome == [None]
+
+
+def test_exploration_preserves_motion_halts_and_uses_its_own_clock(real):
+    """An exploration goal must neither clear motion halts nor inherit a stance warning."""
+    node, steady = real
+    node._arm_halt_reason = 'halted'
+    node._stance_halt = 'stance warning'
+    goal = FakeSkillGoal(0)
+    now = [0.0]
+    run = GoalRun(node, goal, SkillFrontierExplore, lambda: now[0], timeout=1.0)
+    steady.advance(10.0)
+    assert run.check() and run.remaining() == 1.0
+    now[0] = 2.0
+    assert not run.check()
+    assert goal.aborted and run.result.message == 'skill timeout'
+    assert node._arm_halt_reason == 'halted'
+    assert node._stance_halt == 'stance warning'

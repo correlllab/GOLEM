@@ -15,7 +15,7 @@ one reentrant callback group: the other threads keep the futures completing.
 import threading
 
 import rclpy
-from rclpy.action import ActionServer
+from rclpy.action import ActionServer, GoalResponse
 from rclpy.executors import MultiThreadedExecutor
 from std_srvs.srv import Trigger
 
@@ -62,9 +62,11 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             'step':       self._exec_step,
             'locate':     self._exec_locate,
         }
-        # frontier_explore validates its fields and runs one goal at a time
+        # Reserve the shared step state before accepting a goal on the reentrant executor.
+        self._step_slot = threading.Lock()
         goal_callbacks = {
             'frontier_explore': self._on_frontier_goal,
+            'step': self._on_step_goal,
         }
         self.skill_servers = {
             name: ActionServer(
@@ -88,6 +90,10 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
 
         self.get_logger().info(
             f'golem_skills ready: serving {sorted(self.skill_servers)} on /skill/<name>')
+
+    def _on_step_goal(self, _request):
+        """Reject concurrent steps before they can change the active walk or publish zeros."""
+        return GoalResponse.ACCEPT if self._step_slot.acquire(False) else GoalResponse.REJECT
 
     def _safe_exec(self, label, action_type, fn):
         """
@@ -127,7 +133,17 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             finally:
                 with self._active_lock:
                     self._active_goals -= 1
-        return _cb
+        if label != 'step':
+            return _cb
+
+        def execute_step(goal_handle):
+            """Release the slot after the final stop commands, even on a telemetry error."""
+            try:
+                return _cb(goal_handle)
+            finally:
+                self._step_slot.release()
+
+        return execute_step
 
     def _on_reset_memory(self, request, response):
         """

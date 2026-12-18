@@ -3,13 +3,16 @@
 import os
 import threading
 import time
+from unittest.mock import Mock
 
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import GraspFrameTarget
 from golem_skills.base import SkillsBase
+from golem_skills.node import SkillsNode
 from golem_skills.robots import robot_profile
 import pytest
 import rclpy
+from rclpy.action import GoalResponse
 from rclpy.task import Future
 from std_msgs.msg import Bool
 
@@ -287,3 +290,62 @@ def test_a_planning_word_later_in_the_message_still_halts(skills):
         GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
         'execution failed after planning failed: x'), 'posture')
     assert skills.arm_halt_reason() is not None
+
+
+@pytest.mark.parametrize('accepted', [True, False])
+def test_late_acceptance(skills, accepted):
+    """Cancel a late acceptance once and leave a late rejection alone."""
+    pending = Future()
+    client = Mock()
+    client.send_goal_async.return_value = pending
+    handle = Mock(accepted=accepted)
+    handle.cancel_goal_async.return_value = Future()
+    assert skills._send_action(client, object(), accept_timeout=0.0) is None
+    pending.set_result(handle)
+    assert handle.cancel_goal_async.call_count == int(accepted)
+
+
+def test_outer_cancel_while_waiting_for_acceptance(skills):
+    """Observe cancellation before timeout and cancel a subsequent acceptance."""
+    pending = Future()
+    client = Mock()
+    client.send_goal_async.return_value = pending
+    outer = Mock(is_cancel_requested=True)
+    assert skills._send_action(client, object(), outer_gh=outer, accept_timeout=1.0) is None
+    handle = FakeGoalHandle(Future())
+    pending.set_result(handle)
+    assert handle.canceled.is_set()
+
+
+def test_step_reservation_survives_overlap_and_releases_on_error():
+    """Refuse overlap before execution and allow a new goal after a failed callback."""
+    node = Mock()
+    node._step_slot = threading.Lock()
+    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT
+    assert SkillsNode._on_step_goal(node, None) == GoalResponse.REJECT
+    node.logger.start.side_effect = RuntimeError('log failure')
+    execute = SkillsNode._safe_exec(node, 'step', Mock(), Mock())
+    with pytest.raises(RuntimeError, match='log failure'):
+        execute(Mock())
+    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT
+
+
+def test_step_reservation_covers_execution_and_cleanup():
+    """A competing request cannot start until callback cleanup has completed."""
+    node = Mock()
+    node._step_slot = threading.Lock()
+    node._active_lock = threading.Lock()
+    node._active_goals = 0
+    decisions = []
+
+    def check_slot(*args, **kwargs):
+        """Try to reserve a second step during motion and telemetry cleanup."""
+        decisions.append(SkillsNode._on_step_goal(node, None))
+        return Mock(success=True, message='done')
+
+    node._finish_run_telemetry.side_effect = check_slot
+    execute = SkillsNode._safe_exec(node, 'step', Mock(), check_slot)
+    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT
+    assert execute(Mock(request=None)).success
+    assert decisions == [GoalResponse.REJECT, GoalResponse.REJECT]
+    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT

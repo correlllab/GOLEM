@@ -14,10 +14,9 @@ import numpy as np
 import torch
 from PIL import Image as PILImage
 
-import rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from model_server.lifecycle import spin_server
 
 from cv_bridge import CvBridge
 
@@ -235,19 +234,7 @@ class SamServer(Node):
 
 def RunSamServer(args=None):
     """Spin a SamServer on a MultiThreadedExecutor until interrupted."""
-    rclpy.init(args=args)
-    node = SamServer()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    spin_server(SamServer, args)
 
 
 if __name__ == "__main__":

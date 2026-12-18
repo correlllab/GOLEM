@@ -36,6 +36,7 @@ ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
   "{dy: 0.2}" --feedback
 ```
 
+Wait for the active step to finish. Overlapping step requests are rejected.
 Read `outcome`, `message` and `moved_dx`, `moved_dy`, `moved_dyaw`. A step can
 be shortened. Stop arm work on `UNSTEADY`. Check actual pose after `OVERSHOT`.
 
@@ -140,7 +141,9 @@ the method. The next goal uses the new value.
 `pick_place` and `place` run until completion, cancellation or failure.
 `step` calculates a deadline from the motion. `frontier_explore` uses the
 node’s `default_timeout`. Supply a positive duration for an explicit deadline.
-Check the action result after cancellation.
+Check the action result after cancellation. If acceptance times out, the
+client requests cancellation on a late acceptance. Verify that motion has
+stopped before retrying. Cancellation can be refused or arrive too late.
 
 ## Safety and limitations
 

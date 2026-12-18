@@ -57,12 +57,14 @@ struct Event
 // engaging, a /lowstate from another robot makes it false again. A sample that latches never
 // makes it true, and once latched it keeps its value: estopped() is what counts.
 //
-// SAFETY: a quiet input is held and reported, never latched. Once an input has engaged, a gap
+// SAFETY: by default a quiet input is held and reported. Once an input has engaged, a gap
 // in its commands longer than its stale time (stale.upper_seconds for Upper,
 // stale.lower_seconds for Lower and Full) raises input_quiet (Warn) while its last command
 // keeps being relayed; its next command raises input_resumed (Info). Once any input has
 // engaged, /lowstate is reported the same way after stale.state_seconds (state_quiet,
-// state_resumed), and the relay keeps running. A stale time <= 0 turns its report off.
+// state_resumed). With stale.fade_seconds > 0, a quiet input or state instead starts a
+// whole-body fade from the last output to damping only. This persists until restart.
+// A real estop always takes priority, including during a fade.
 //
 // SAFETY: a command is valid when q, dq, tau, kp and kd are finite on every body slot, the
 // input's own or not; any other command latches the estop. A valid command is clipped on
@@ -82,8 +84,9 @@ struct Event
 // runs on each step's merged command and never changes an input's kept command, so a held
 // quiet input is bounded anew every step. When the newest such /lowstate is older than
 // limits.clip.total_torque_state_seconds, or a slot's state is not finite, the command is
-// relayed unbounded (torque_bound_paused, Warn, once per gap after an input has engaged;
-// torque_bound_resumed, Info). The estop command never passes through the bound. Each joint's
+// normally relayed without this bound. With fade enabled, hold the last output until the
+// state quiet timeout starts the fade. Report torque_bound_paused once per gap and
+// torque_bound_resumed on recovery. Estop always bypasses the bound. Each joint's
 // first bound cycle raises torque_bounded (Warn), and while it keeps binding at most one
 // every kBoundReportSeconds of robot time, with the cycles bound since the last and in all;
 // the first exit_step() raises torque_bound_summary (Info) with every joint's cycles in all
@@ -166,6 +169,8 @@ public:
 
   // Return whether the estop has latched.
   bool estopped() const {return estopped_.load(std::memory_order_acquire);}
+  // A stale fade blocks drive until restart, independently of the hardware estop.
+  bool fading() const {return fading_.load(std::memory_order_acquire);}
   // Return whether relaying can begin (see "Relay ready" above).
   bool relay_ready() const {return relay_ready_.load(std::memory_order_acquire);}
   // Return why the estop latched: empty before the latch, a fixed text when the reason
@@ -280,6 +285,8 @@ private:
   void report_refusal(const Refusal & refusal, double now);
   // Raise input_quiet and state_quiet for gaps that have just passed their stale time.
   void report_quiet(double now);
+  // Ramp down position, velocity and feed-forward drive, retaining each motor's damping.
+  unitree_hg::msg::LowCmd fade_drive(double now);
   // Return how late, ms, a /lowstate with `tick` arrived at `now`.
   double state_lag_ms(uint32_t tick, double now);
   // Latch when the hardware estop has gone silent.
@@ -372,6 +379,9 @@ private:
 
   std::optional<double> estop_sample_time_;  // s, the newest hardware estop sample's arrival
 
+  std::atomic<bool> fading_{false};
+  double fade_started_ = 0.0;
+  double drive_scale_ = 1.0;
   std::atomic<bool> relay_ready_{false};
   std::atomic<bool> estopped_{false};
   std::string estop_reason_;

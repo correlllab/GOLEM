@@ -21,11 +21,10 @@ import threading
 from collections import namedtuple
 
 import numpy as np
-import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from model_server.lifecycle import spin_server
 
 from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import PointCloud2
@@ -607,20 +606,7 @@ class GraspGenServer(Node):
 
 def main():
     """Spin a GraspGenServer on a MultiThreadedExecutor until interrupted."""
-    rclpy.init()
-    node = GraspGenServer()
-    # multithreaded, with the service in a reentrant group, so a long GPU plan
-    # does not block discovery, the latched publishers or a second request
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    spin_server(GraspGenServer)
 
 
 if __name__ == '__main__':

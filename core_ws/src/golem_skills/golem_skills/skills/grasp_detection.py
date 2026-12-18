@@ -9,7 +9,7 @@ depth, are the object cloud. The same path runs in the sim and on the robot.
 
 import numpy as np
 
-from ..base import GEMINI_TIMEOUT_SEC
+from ..perception import GEMINI_TIMEOUT_SEC
 from ..grasp_synthesis.common import pose_at
 from ..perception_utils import gemini_boxes
 
@@ -22,7 +22,7 @@ GEMINI_NAMES = {'bolt': 'bolt', 'busbar': 'bus bar', 'interiorscrew': 'interior 
                 'nut': 'nut', 'oragecover': 'orange cover', 'screw': 'screw',
                 'screwhole': 'screw hole'}
 
-# One box per VISIBLE instance (base.GEMINI_GRASP_PROMPT asks for exactly one),
+# One box per VISIBLE instance (perception.GEMINI_GRASP_PROMPT asks for exactly one),
 # so look-alikes such as several grey screws can be told apart: the instance
 # closest to the working arm is grasped (detect_object). Each box still fully
 # encompasses its instance, so it stays a valid SAM prompt.
@@ -51,7 +51,7 @@ class GraspDetection:
         Return the pixel-xyxy Gemini box of the `obj` instance closest to `arm`'s gripper, or None.
 
         With no arm, the instance closest to the pelvis origin. Falls back to
-        base._gemini_box (the single-box query) when the multi-instance query
+        perception._gemini_box (the single-box query) when the multi-instance query
         returns zero or one box, or no box has usable depth to range. None
         also on a cancel or timeout of `run`; SAM then uses the text alone.
         """

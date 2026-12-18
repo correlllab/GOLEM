@@ -39,10 +39,9 @@ from functools import partial
 import numpy as np
 import torch
 
-import rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from model_server.lifecycle import spin_server
 from rclpy.qos import qos_profile_sensor_data
 
 from rcl_interfaces.msg import ParameterDescriptor, ParameterType
@@ -468,19 +467,7 @@ class YoloServer(Node):
 
 def RunYoloServer(args=None):
     """Spin a YoloServer on a MultiThreadedExecutor until interrupted."""
-    rclpy.init(args=args)
-    node = YoloServer()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    spin_server(YoloServer, args)
 
 
 if __name__ == "__main__":

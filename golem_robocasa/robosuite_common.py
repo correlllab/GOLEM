@@ -18,6 +18,34 @@ ROBOT_PREFIXES = ("robot0_", "gripper0_")
 _PATCHED = set()
 
 
+class BimanualArena:
+    """Supply the arena geometry shared by both legged robosuite models."""
+
+    @property
+    def base_xpos_offset(self):
+        """Return robosuite's base offsets (m) for its bins, empty and table arenas."""
+        return {
+            "bins": (-0.5, -0.1, 0.0),
+            "empty": (-0.29, 0, 0.0),
+            "table": lambda table_length: (-0.26 - table_length / 2, 0, 0.0),
+        }
+
+    @property
+    def top_offset(self):
+        """Return robosuite's top offset (m)."""
+        return np.array((0, 0, 1.0))
+
+    @property
+    def _horizontal_radius(self):
+        """Return robosuite's horizontal radius (m)."""
+        return 0.5
+
+    @property
+    def arm_type(self):
+        """Return bimanual."""
+        return "bimanual"
+
+
 def euler_to_wxyz(euler):
     """Return the wxyz quaternion of a RoboCasa base orientation or a URDF rpy.
 

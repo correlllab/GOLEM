@@ -208,7 +208,7 @@ class MasslessNullGripper(NullGripper):
 
 
 @register_robot_class("LeggedRobot")
-class G1Dex3(LeggedManipulatorModel):
+class G1Dex3(robosuite_common.BimanualArena, LeggedManipulatorModel):
     """Model the full-legged Unitree G1 (29 DoF) with its Dex3-1 hands.
 
     It keeps the pelvis free joint and all 43 actuators, so the ROS stack drives
@@ -254,30 +254,6 @@ class G1Dex3(LeggedManipulatorModel):
     def init_qpos(self):
         """Return STANCE (rad) in the model's joint order."""
         return np.array([STANCE.get(name, 0.0) for name in self._joints])
-
-    @property
-    def base_xpos_offset(self):
-        """Return robosuite's base offsets (m) for its bins, empty and table arenas."""
-        return {
-            "bins": (-0.5, -0.1, 0.0),
-            "empty": (-0.29, 0, 0.0),
-            "table": lambda table_length: (-0.26 - table_length / 2, 0, 0.0),
-        }
-
-    @property
-    def top_offset(self):
-        """Return robosuite's top offset (m)."""
-        return np.array((0, 0, 1.0))
-
-    @property
-    def _horizontal_radius(self):
-        """Return robosuite's horizontal radius (m)."""
-        return 0.5
-
-    @property
-    def arm_type(self):
-        """Return bimanual."""
-        return "bimanual"
 
     @property
     def _eef_name(self):

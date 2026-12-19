@@ -254,8 +254,13 @@ def test_solve_upper_pulls_the_torso_toward_zero_where_the_arms_absorb_it():
 
 
 def _controller(legs=None, arms=None, **overrides):
-    """Return a controller on the shipped config with the overrides, and the config; zero actors by default."""
+    """Return a controller on the shipped config with the overrides, and the config; zero actors by default.
+
+    The leg target low-pass is off unless an override sets leg_action_lowpass_hz, so a step's leg targets are that
+    step's own; the low-pass tests set it.
+    """
     cfg = _cfg()
+    cfg.pop("leg_action_lowpass_hz", None)
     cfg.update(overrides)
     return MarlController(cfg, _kin(cfg), legs or ZeroNetwork(12), arms or ZeroNetwork(15),
                           imu_calibration=ZERO_CALIBRATION), cfg

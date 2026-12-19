@@ -353,6 +353,7 @@ leg_action_scales:
 - 0.25
 - 0.16666666666666666
 - 0.25
+leg_action_lowpass_hz: 10.0
 arm_residual_scales:
 - 0.06666666666666667
 - 0.075
@@ -528,7 +529,7 @@ arms_obs_terms:
 - wrist_errors
 - reward_share
 source:
-  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-18_01-37-19_PaperV2_SysID_damped/checkpoints/agent_182400.pt
-  goal_pool: /home/max/Locomanipulation_game/logs/sysid_2026-12-16/arm_goal_pool_h12_sysid.pt
+  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-18_21-23-00_PaperV2_SysID_gait_sym_v2/checkpoints/agent_200016.pt
+  goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-18_21-23-00_PaperV2_SysID_gait_sym_v2/arm_goal_pool.pt
   task: LocoManip-Marl-Paper-v0
-  exported: '2026-12-18T11:50:48'
+  exported: '2026-12-19T13:51:43'

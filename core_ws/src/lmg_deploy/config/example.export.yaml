@@ -49,6 +49,9 @@ default_joint_pos: [0, -0.375, 0, 0.697, -0.322, 0, 0, -0.375, 0, 0.697, -0.322,
                     0, 0, 0, 0, 0, 0, 0]
 # rad per action unit, 12 values: leg target = scale x action + default
 leg_action_scales: [0.2, 0.2, 0.2, 0.1875, 0.125, 0.25, 0.2, 0.2, 0.2, 0.1875, 0.125, 0.25]
+# Hz, > 0: the one-pole low-pass on the legs' targets the run trained with (controller.py, leg target low-pass);
+# absent or 0: none
+leg_action_lowpass_hz: 10.0
 # rad per residual unit, 15 values (torso, left 7, right 7): the upper-body target's residual term
 arm_residual_scales: [0.04, 0.075, 0.075, 0.15, 0.1, 0.2, 0.2, 0.2, 0.075, 0.075, 0.15, 0.1, 0.2, 0.2, 0.2]
 clip_actions: 10.0          # every raw action is clamped to +-this

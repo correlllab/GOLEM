@@ -3,6 +3,29 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV2_SysID_gait_sym_v2` engage, walk and arm goals, 2026-12-19
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `0219_gaitsymv2_engage` | 2026-12-19 16:14 | 270 s | `PaperV2_SysID_gait_sym_v2` agent_200016 (GOLEM PR #134, 10 Hz leg-target low-pass) on the real robot, from the settled pre-pose (max error 0.118 rad): `/marl_deploy_node/confirm_engage` at 14.96 s, standing, three Nav2 goals from 66.8 s, grasp-frame goals from 127.9 s, two more Nav2 goals from 203 s, a last arm goal; ended on the operator's estop at 245.8 s. Recorded on the operator desktop: `/lowstate`, `/lowcmd`, `/safety/lowcmd_lower_in`, `/safety/lowcmd_upper_in`, `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in`, `/rosout`, `/marl_deploy_node/state`, `/cmd_vel` (empty), `/nav_cmd_vel`, `/Odometry`. `npz/0219_gaitsymv2_engage.npz` is the bag through `analysis/extract.py` with `/rosout`, `/marl_deploy_node/state`, `/Odometry` and `/nav_cmd_vel` |
+
+What it showed (leg-target steps per 10 ms policy step, from `/lowcmd`):
+
+- The engage: the first policy step moved the leg targets at most 0.151 rad from the held pre-pose
+  command (`0217_paperv2_engage`: 0.745), and the largest step in the first 0.5 s was 0.186 rad
+  (left ankle pitch), mean 0.009.
+- Standing (0.5-4.3 s after the confirm, and 20-66 s): mean step 0.0006-0.0017 rad, max 0.06,
+  0-3 % of the motion at 15-25 Hz, torso gyro RMS 0.01-0.04 rad/s, roll and pitch within 2.1 deg.
+  `0217_paperv2_engage` stood at 0.057 rad mean and 41 % at 15-25 Hz; `0218_paperv2damped_engage`
+  at 0.0016-0.013 rad and 10-15 %.
+- Walking on `/nav_cmd_vel` (up to 0.3 m/s forward, 0.2 lateral, 0.5 rad/s yaw): all five Nav2 goals
+  succeeded; mean step 0.009-0.012 rad, max 0.37, 1 % at 15-25 Hz, torso pitch -7.0 to -1.0 deg,
+  roll up to +5.7 deg.
+- Arm goals: seven grasp-frame goals reached within 6.4-13.2 mm; two were in flight at the estop.
+  Mean leg step 0.002-0.004 rad, 0-1 % at 15-25 Hz (`0218_paperv2damped_engage`: 0.021 and 28 %).
+- After 5 s standing, the node's IMU check read roll -1.42 / pitch -0.03 deg as the policy sees it
+  against -1.48 / -0.80 deg by kinematics from the soles (difference +0.06 / +0.77 deg).
+
 ## `PaperV2_SysID_damped` walk and arm goals, 2026-12-18
 
 | Bag | Start (local) | Length | What it is |

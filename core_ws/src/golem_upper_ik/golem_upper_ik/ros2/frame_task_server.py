@@ -10,7 +10,10 @@ Once its start-up is done (UpperController), the node serves /grasp_frame_target
 grasp_frames) to a target in the pelvis frame or, resolved through TF when the goal starts, in
 a world frame, directly through the IK or along a path golem_ompl's arm_planner_server plans
 (/plan_arm_trajectory); it succeeds once every target
-has been held within the thresholds for GRASP_SETTLE_S, and aborts at its timeout. It
+has been held within the thresholds for GRASP_SETTLE_S, and aborts at its timeout. A planned
+goal whose target is out of reach goes along the planner's path to the closest pose it could
+reach, holds that pose (not the target, which it cannot close on) and ends
+REACHED_APPROXIMATE once there, with each arm's remaining error from the target. It
 publishes at 25 Hz frame_names, frame_targets and frame_poses (the current goal's frames,
 their targets and their measured poses) and /{left,right}_grasp_frame_pose (the grasp frames'
 measured poses, every body joint measured, as TF has them; their first message tells the
@@ -316,7 +319,8 @@ class FrameTaskServer(Node):
     def _end_grasp(self, goal_handle, outcome, message):
         """End a GraspFrameTarget goal with outcome (a Result constant); return its result.
 
-        REACHED succeeds the goal, CANCELED marks it canceled, NOT_REACHED and FAILED abort it.
+        REACHED succeeds the goal, CANCELED marks it canceled, NOT_REACHED,
+        REACHED_APPROXIMATE and FAILED abort it.
         """
         Result = GraspFrameTarget.Result
         if outcome == Result.REACHED:
@@ -463,6 +467,7 @@ class FrameTaskServer(Node):
         timeout = self._goal_timeout(goal.timeout)
         deadline = clock.now() + timeout
         ik_step = self.controller.control_step_reduced
+        approximate = None
         if goal.plan:
             ended = self._grasp_path(goal_handle, targets, kind, deadline, timeout,
                                      lambda: self.controller.stop_joints(joints, stop_reference))
@@ -470,14 +475,37 @@ class FrameTaskServer(Node):
                 return ended
             self.controller.init_steady_state()
             ik_step = None
+            if self.controller.planned_errors is not None:
+                # The target is out of reach: the path ended at the closest pose the planner
+                # could reach. The hold holds that pose, and the goal is judged against it,
+                # not against the target it cannot close on; feedback keeps the target's errors.
+                approximate = {arm: self.controller.robot_model.get_frame_transformation_reduced(
+                    frames[arm], self._planned_end) for arm in targets}
+                self.controller.clear_frame_tasks()
+                for arm, pose in approximate.items():
+                    self.controller.add_frame_task(f'{frames[arm]}_task', frames[arm], pose)
+                self.frame_targets = [matrix_to_pose(pose) for pose in approximate.values()]
+                kind = kind._replace(
+                    error=lambda: self._grasp_errors(frames, approximate),
+                    feedback=lambda handle, _: self._publish_grasp_feedback(
+                        handle, self._grasp_errors(frames, targets)))
 
         Result = GraspFrameTarget.Result
         outcome = self._drive(goal_handle, kind, deadline - clock.now(), ik_step=ik_step)
+        # the errors from the target (the planned pose's, for an approximate plan, follow)
+        target_errors = self._error_text(self._grasp_errors(frames, targets))
+        if approximate is not None:
+            target_errors = (f'{target_errors} from the target; '
+                             f'{self._error_text(kind.error())} from the closest pose')
         if outcome.canceled:
             self.controller.stop_joints(joints, stop_reference)
             return self._end_grasp(goal_handle, Result.CANCELED, 'canceled; the arms hold where '
-                                   f'they are ({self._error_text(kind.error())})')
-        errors = self._error_text(kind.error())
+                                   f'they are ({target_errors})')
+        errors = target_errors
+        if outcome.reached and approximate is not None:
+            return self._end_grasp(goal_handle, Result.REACHED_APPROXIMATE,
+                                   'the target is out of reach: reached the closest pose the '
+                                   f'planner could reach and hold there ({errors})')
         if outcome.reached:
             return self._end_grasp(goal_handle, Result.REACHED, f'reached ({errors})')
         if outcome.blocked is not None:
@@ -523,6 +551,10 @@ class FrameTaskServer(Node):
             return self._end_grasp(goal_handle, Result.NOT_REACHED, f'timed out after '
                                    f'{timeout:.1f} s while planning; the arms hold where they '
                                    f'are ({errors})')
+        self._planned_end = np.asarray(path[-1], dtype=float)
+        if self.controller.planned_errors is not None:
+            self.get_logger().warn('The target is out of reach; planned to the closest pose ('
+                                   + self._error_text(self.controller.planned_errors) + ')')
         self.get_logger().info(f'Executing planned path with {len(path)} waypoints')
         try:
             executed = self.controller.execute_path(path, stop=stop)

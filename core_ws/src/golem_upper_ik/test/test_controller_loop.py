@@ -1568,3 +1568,45 @@ def test_a_flagged_joint_reaches_the_next_goal_only_if_it_moves(ros, models, rob
     assert controller._tau_bias[elbow] == pytest.approx(load[elbow],
                                                         abs=0.05 * kp[elbow] * BLOCK_LEAD)
     assert not controller._steady['blocked'][elbow]
+
+
+@pytest.mark.parametrize('outcome',
+                         ['PLANNED', 'PLANNED_APPROXIMATE', 'NO_IK_SOLUTION', 'NO_PATH'])
+def test_a_planned_goals_reply_gives_its_path_and_any_remaining_error(outcome):
+    """PLANNED and PLANNED_APPROXIMATE give the path; only the latter sets planned_errors.
+
+    planned_errors holds the targeted arms' (m, rad) from the reply; any other outcome raises,
+    and a later exact plan clears what an approximate one left.
+    """
+    from types import SimpleNamespace
+    from custom_ros_messages.srv import PlanArmTrajectory
+    from golem_upper_ik.core.controller.upper_controller import UpperController
+    from trajectory_msgs.msg import JointTrajectoryPoint
+    Response = PlanArmTrajectory.Response
+    profile = profile_of('h12')
+    controller = UpperController.__new__(UpperController)
+    controller.profile = profile
+    mask = np.zeros(len(profile.body_joints), dtype=bool)
+    mask[:2] = True
+    controller.robot_model = SimpleNamespace(reduced_mask=mask,
+                                             model_body_reduced=SimpleNamespace(nq=2))
+    controller._check_planning = lambda: None
+    controller.update_ik_solver = lambda: None
+    controller._plan_request = lambda targets, ik_timeout: 'request'
+    controller.planned_errors = {'left': (1.0, 1.0)}
+    response = Response(outcome=getattr(Response, outcome), message='why',
+                        left_error_m=0.08, left_error_rad=0.02)
+    response.trajectory.joint_names = list(profile.body_joints[:2])
+    response.trajectory.points = [JointTrajectoryPoint(positions=[0.1, 0.2])]
+    controller.planner = SimpleNamespace(call=lambda request, stop=None: response)
+    if outcome in ('NO_IK_SOLUTION', 'NO_PATH'):
+        with pytest.raises(RuntimeError, match='why'):
+            controller.plan_to_targets({'left': np.eye(4)}, 1.0)
+        assert controller.planned_errors is None
+        return
+    path = controller.plan_to_targets({'left': np.eye(4)}, 1.0)
+    np.testing.assert_array_equal(path, [[0.1, 0.2]])
+    if outcome == 'PLANNED':
+        assert controller.planned_errors is None
+    else:
+        assert controller.planned_errors == {'left': (0.08, pytest.approx(0.02))}

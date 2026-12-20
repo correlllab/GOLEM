@@ -179,6 +179,30 @@ def test_a_refused_seed_passes_the_search_on(solver, monkeypatch):
     assert result.success and result.seed_name == 't_pose'
 
 
+def test_without_an_accepted_seed_each_seeds_last_attempt_is_kept(solver, monkeypatch):
+    """last_attempts holds each seed's last attempt in seed order; attempts_by_error ranks them.
+
+    The returned best attempt is the first of attempts_by_error.
+    """
+    from golem_upper_ik.core.ik_solver import IKResult
+    measured(solver.robot_model, solver.robot_model.zero_q_body)
+    errors = {'current': (0.03, 0.0), 'home': (0.01, 0.05), 't_pose': (0.002, 0.001),
+              'arms_front_45': (0.02, 0.0)}
+
+    def attempt(seed_name, q_seed, alpha, timeout):
+        """Return an unconverged attempt with the seed's scripted errors."""
+        linear, angular = errors[seed_name]
+        return IKResult(q=solver.robot_model.zero_q_body, success=False, linear_error=linear,
+                        angular_error=angular, seed_name=seed_name)
+    monkeypatch.setattr(solver, '_solve_ik_reduced_attempt', attempt)
+    result = solver.solve_ik_reduced(timeout=0.2)
+    assert [a.seed_name for a in solver.last_attempts] == list(errors)
+    # scores (m / 1 mm + rad / 0.01 rad): 30, 15, 2.1, 20
+    assert [a.seed_name for a in solver.attempts_by_error()] == [
+        't_pose', 'home', 'arms_front_45', 'current']
+    assert result is solver.attempts_by_error()[0]
+
+
 def test_seed_configs_must_be_named_configs():
     """A solver whose named configs lack a seed is refused before the model is touched."""
     from golem_upper_ik.core.ik_solver import IKSolver

@@ -243,11 +243,16 @@ class FakeResponse:
     '-1.269) (...)',
     'any words at all',
 ])
-def test_an_arm_goal_that_ends_short_of_its_target_halts_nothing(skills, message):
-    """An abort with outcome NOT_REACHED is no fault, whatever its message says."""
+@pytest.mark.parametrize('outcome', ['NOT_REACHED', 'REACHED_APPROXIMATE'])
+def test_an_arm_goal_that_ends_short_of_its_target_halts_nothing(skills, message, outcome):
+    """
+    An abort short of its target is no fault, whatever its message says.
+
+    NOT_REACHED, or REACHED_APPROXIMATE: a planned goal out of reach, ended at the closest pose.
+    """
     _beat(skills, True)
     skills._note_arm_move_status(FakeResponse(
-        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.NOT_REACHED, message), 'move')
+        GoalStatus.STATUS_ABORTED, getattr(GraspFrameTarget.Result, outcome), message), 'move')
     assert skills.arm_halt_reason() is None
 
 

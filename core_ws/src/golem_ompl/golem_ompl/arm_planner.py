@@ -12,6 +12,12 @@ It holds two RobotModels, as golem_upper_ik's controller and its planner held th
   golem_upper_ik's IK seeds in turn ('current', the measured arm angles, then the named
   configs, in two passes: IKSolver.solve_ik_reduced). A converged seed's solution is taken
   only once the planner finds a path to it; otherwise the next seed to converge is tried.
+  When no seed converges (a target out of reach), the goal is planned instead to the closest
+  pose the IK got to: the seeds' last attempts in order of least error, the first the planner
+  finds a path to ('planned_approximate', with each arm's remaining error). SAFETY: those
+  plans keep off the obstacles with no clearance around the requested targets (the
+  approximate pose is not at the object the target is on), so the hand cannot end inside an
+  obstacle the target's clearance excused.
 - the planner's: ReducedJointPlanner checks limits, self-collision, the planner frames'
   workspace bounds and, when a plan is given an ObstacleChecker, the observed obstacles on it
   (voxel_obstacles). Its reduced model and self-collision model keep the joints that do
@@ -57,15 +63,20 @@ class PlanRefused(ValueError):
 class ArmPlan:
     """Hold how a plan ended.
 
-    outcome: 'planned', 'no_ik_solution' or 'no_path'. path: (waypoints, IK joints) rad, one
-    waypoint per dt, empty unless planned. message: the planner's reason ('direct path' or
-    'success' when planned). seed: a pose goal's IK seed whose solution was planned to, or ''.
+    outcome: 'planned', 'planned_approximate', 'no_ik_solution' or 'no_path'. path:
+    (waypoints, IK joints) rad, one waypoint per dt, empty unless planned or
+    planned_approximate. message: the planner's reason ('direct path' or 'success' when
+    planned; then each arm's remaining error when planned_approximate). seed: a pose goal's IK
+    seed whose solution (or closest attempt) was planned to, or ''. errors: planned_approximate
+    only, {arm: (m, rad)} each targeted grasp frame's distance and rotation angle from its
+    target at the path's end.
     """
 
     outcome: str
     path: np.ndarray
     message: str
     seed: str = ''
+    errors: dict = None
 
 
 def unavailable_reason(profile: RobotProfile) -> str:
@@ -215,16 +226,19 @@ class ArmPlanner:
         return ObstacleChecker(self.spheres, sources, measured_q, clear, settings)
 
     def plan_pose_goal(self, measured_q, start, targets, timing, ik_timeout=None, log=None,
-                       obstacles=None):
+                       obstacles=None, approximate_obstacles=None):
         """Return an ArmPlan to an IK solution of targets ({arm: 4x4 in the pelvis frame}).
 
         measured_q: rad per body joint; start: rad per IK joint (the caller's last command);
         timing: (dt, frame_speed, max_acceleration, plan_timeout) as _set_timing takes them;
         ik_timeout: each seed's budget, s of steady time (None: controller.timeout). Only the
         joints that move the targets' grasp frames plan; the others stay at start. log(text),
-        when given, hears each converged seed the planner found no path to. obstacles: an
-        ObstacleChecker (obstacle_checker) the path keeps clear of, or None. NoSolutionFound
-        when an IK iteration has no QP solution.
+        when given, hears each converged seed the planner found no path to and each closest
+        attempt it found none to. obstacles: an ObstacleChecker (obstacle_checker) the path
+        keeps clear of, or None. approximate_obstacles: when no seed converges, a callable
+        returning the ObstacleChecker the closest attempts' paths keep clear of (built with no
+        clearance around targets, module doc), called at most once; None, when obstacles is
+        None, plans them with none. NoSolutionFound when an IK iteration has no QP solution.
         """
         self._set_timing(*timing)
         self.planner.obstacles = obstacles
@@ -256,9 +270,64 @@ class ArmPlanner:
 
         timeout = self.default_ik_timeout if ik_timeout is None else float(ik_timeout)
         solver.solve_ik_reduced(timeout=timeout, accept=plannable)
-        if 'result' not in planned:
-            return ArmPlan('no_ik_solution', self._empty_path(), NO_IK_SOLUTION)
-        return self._arm_plan(planned['result'], planned['seed'])
+        if 'result' in planned:
+            return self._arm_plan(planned['result'], planned['seed'])
+        return self._plan_closest(measured_q, start, targets, active_mask, log,
+                                  obstacles, approximate_obstacles)
+
+    def _plan_closest(self, measured_q, start, targets, active_mask, log, obstacles,
+                      approximate_obstacles):
+        """Return an ArmPlan to the closest IK attempt the planner reaches (plan_pose_goal).
+
+        The attempts of the last solve, least error first; 'no_ik_solution' with each
+        attempt's reason when the planner reaches none.
+        """
+        mask = self.ik_model.reduced_mask
+        self.planner.obstacles = None
+        if obstacles is not None and approximate_obstacles is not None:
+            self.planner.obstacles = approximate_obstacles()
+        elif obstacles is not None:
+            raise ValueError('an obstacle check needs approximate_obstacles for the closest '
+                             "attempts: the goal's clearance must not excuse them")
+        reasons = []
+        for attempt in self.ik_solver.attempts_by_error():
+            result = self.planner.plan(start, attempt.q[mask], active_mask=active_mask)
+            if result.success:
+                errors = self.frame_errors(measured_q, attempt.q[mask], targets)
+                text = ', '.join(f'{arm} {distance:.3f} m {angle:.3f} rad'
+                                 for arm, (distance, angle) in errors.items())
+                return ArmPlan('planned_approximate', np.asarray(result.path, dtype=float),
+                               f'{result.reason}; the target is out of reach, the path ends '
+                               f'at the closest pose the IK reached ({text} from the target)',
+                               attempt.seed_name, errors)
+            # 'closest pose', not the planner's 'goal': golem_skills reads 'goal brings ...
+            # obstacle' as an obstacle at the requested goal itself (its goal_blocked)
+            reason = result.reason.replace('goal ', 'closest pose ', 1)
+            reasons.append(f"'{attempt.seed_name}': {reason}")
+            if log is not None:
+                log(f"No IK seed converged; planning to the closest attempt, from seed "
+                    f"'{attempt.seed_name}', failed: {reason}; trying the next")
+        return ArmPlan('no_ik_solution', self._empty_path(),
+                       f'{NO_IK_SOLUTION}; no closest attempt could be planned to ('
+                       + '; '.join(reasons) + ')')
+
+    def frame_errors(self, measured_q, arm_q, targets):
+        """Return {arm: (m, rad)}: each target's grasp frame at arm_q from its target.
+
+        measured_q: rad per body joint (the joints that do not plan); arm_q: rad per IK joint;
+        targets: {arm: 4x4 in the pelvis frame}. The distance between the origins and the
+        angle of the rotation between them.
+        """
+        body_q = np.asarray(measured_q, dtype=float).copy()
+        body_q[self.ik_model.reduced_mask] = arm_q
+        errors = {}
+        for arm, target in targets.items():
+            pose = self.ik_model.get_frame_transformation_body(self.grasp_frames[arm], body_q)
+            target = np.asarray(target, dtype=float)
+            rotation = target[:3, :3].T @ pose[:3, :3]
+            errors[arm] = (float(np.linalg.norm(pose[:3, 3] - target[:3, 3])),
+                           float(np.linalg.norm(pin.log3(rotation))))
+        return errors
 
     def plan_joint_goal(self, measured_q, start, goal, arms, timing, obstacles=None):
         """Return an ArmPlan from start to goal (rad per IK joint) moving only arms.

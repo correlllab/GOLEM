@@ -32,7 +32,7 @@ RANGES = {
 AXES = ('x', 'y', 'z', 'roll', 'pitch', 'yaw')
 STEPS_PER_UNIT = {'x': 1000, 'y': 1000, 'z': 1000, 'roll': 10, 'pitch': 10, 'yaw': 10}
 ARMS = ('left', 'right')
-OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED'}
+OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED', 4: 'REACHED_APPROXIMATE'}
 
 
 def rpy_to_quaternion(roll, pitch, yaw):

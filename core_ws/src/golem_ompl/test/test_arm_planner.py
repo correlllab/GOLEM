@@ -5,7 +5,9 @@ process: the IK on a model re-locked at the measured pose, the planner on one fr
 planner config of the controller config at the controller's acceleration limit. The seed rule
 takes the first converged seed the planner reaches; the moving arms alone move; a new position
 range narrows both models and rebuilds the planner; a robot without a self-collision model is
-refused; and malformed requests are refused before any planning.
+refused; and malformed requests are refused before any planning. A target out of reach plans
+to the closest IK attempt the planner reaches, least error first, keeping off obstacles that
+the target's clearance would have excused, and fails when the planner reaches none.
 """
 from dataclasses import replace
 
@@ -187,7 +189,7 @@ def test_a_pose_goal_takes_the_first_seed_the_planner_reaches(planners, robot, r
     and the arms_front_45 seed converge with no time to iterate. The planner refuses the
     first `refused` converged seeds' solutions: the goal plans to the next, ends without a
     path (the planner's reason) once both are refused, and, with a target no seed reaches
-    (None), ends without an IK solution before any plan.
+    (None), plans once, to the closest attempt.
     """
     from golem_ompl.reduced_joint_planner import PlanResult
     planner = planners(robot)
@@ -208,9 +210,10 @@ def test_a_pose_goal_takes_the_first_seed_the_planner_reaches(planners, robot, r
     result = planner.plan_pose_goal(q, q[planner.ik_model.reduced_mask], targets,
                                     timing(planner), ik_timeout=0.0, log=logged.append)
     if refused is None:
-        assert (result.outcome, result.message) == ('no_ik_solution',
-                                                    'IK failed to resolve current targets')
-        assert plans == []
+        assert result.outcome == 'planned_approximate', result.message
+        assert len(plans) == 1
+        best = planner.ik_solver.attempts_by_error()[0]
+        np.testing.assert_array_equal(plans[0], best.q[planner.ik_model.reduced_mask])
     elif refused == 2:
         assert (result.outcome, result.message) == ('no_path', 'refused goal 2')
         assert len(plans) == 2
@@ -277,3 +280,124 @@ def test_an_invalid_goal_ends_without_a_path(planners, robot):
     plan = planner.plan_joint_goal(measured_q, start, goal, ['left'], timing(planner))
     assert plan.outcome == 'no_path' and len(plan.path) == 0
     assert plan.message.startswith('goal is outside reduced joint limits'), plan.message
+
+
+def with_arms(planner, measured_q, arm_q):
+    """Return body q: measured_q with the IK joints at arm_q."""
+    q = np.array(measured_q, dtype=float)
+    q[planner.ik_model.reduced_mask] = arm_q
+    return q
+
+
+# targets out of reach whose closest attempt ends within the obstacle check's 0.12 m target
+# clearance: each robot's start pose, the grasp frames shifted forward (m)
+OUT_OF_REACH = {'h12': (0.6, 0.0, 0.0), 'g1': (0.2, 0.0, 0.0)}
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+@pytest.mark.parametrize('arms', [('left',), ('left', 'right')])
+def test_a_target_out_of_reach_plans_to_the_closest_pose(planners, robot, arms):
+    """No seed converges: the path goes to the least-error attempt, its errors reported.
+
+    The path is the planner's own to that attempt, starts at the start, and the arm without a
+    target stays put; the reported errors are the grasp frames' at the path's end.
+    """
+    planner = planners(robot)
+    measured_q = body_q(planner, START[robot])
+    start = measured_q[planner.ik_model.reduced_mask]
+    targets = frame_targets(planner, measured_q, arms, shift=OUT_OF_REACH[robot])
+    plan = planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.5)
+    assert plan.outcome == 'planned_approximate', plan.message
+    assert 'the target is out of reach' in plan.message
+    assert not any(attempt.success for attempt in planner.ik_solver.last_attempts)
+    best = planner.ik_solver.attempts_by_error()[0]
+    assert plan.seed == best.seed_name
+    end = best.q[planner.ik_model.reduced_mask]
+    np.testing.assert_array_equal(plan.path[0], start)
+    np.testing.assert_allclose(plan.path[-1], end, atol=1e-9)
+    assert set(plan.errors) == set(arms)
+    assert plan.errors == planner.frame_errors(measured_q, plan.path[-1], targets)
+    for distance, angle in plan.errors.values():
+        assert 0.01 < distance < 0.12 and angle >= 0.0
+    for arm in set(('left', 'right')) - set(arms):
+        columns = [planner.arm_joints.index(name) for name in planner.arm_joint_names[arm]]
+        np.testing.assert_array_equal(plan.path[:, columns],
+                                      np.tile(start[columns], (len(plan.path), 1)))
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_closest_attempts_the_planner_refuses_end_without_a_plan(planners, robot, monkeypatch):
+    """Refused closest attempts, tried least error first, end the goal without an IK solution.
+
+    The planner refuses every attempt (a goal in self-collision); the message says why for each.
+    """
+    from golem_ompl.reduced_joint_planner import PlanResult
+    planner = planners(robot)
+    measured_q = body_q(planner, START[robot])
+    start = measured_q[planner.ik_model.reduced_mask]
+    targets = frame_targets(planner, measured_q, ('left',), shift=OUT_OF_REACH[robot])
+    plans = []
+
+    def plan(start_, goal, active_mask=None):
+        """Refuse every goal as in self-collision."""
+        plans.append(np.array(goal))
+        return PlanResult(success=False, path=np.empty((0, len(goal))),
+                          reason='goal is in self-collision')
+    monkeypatch.setattr(planner.planner, 'plan', plan)
+    logged = []
+    result = planner.plan_pose_goal(measured_q, start, targets, timing(planner),
+                                    ik_timeout=0.2, log=logged.append)
+    assert result.outcome == 'no_ik_solution' and len(result.path) == 0
+    assert result.message.startswith('IK failed to resolve current targets; no closest '
+                                     'attempt could be planned to')
+    attempts = planner.ik_solver.attempts_by_error()
+    assert len(plans) == len(attempts) == len(logged) > 1
+    for goal, attempt in zip(plans, attempts):
+        np.testing.assert_array_equal(goal, attempt.q[planner.ik_model.reduced_mask])
+        assert f"'{attempt.seed_name}': closest pose is in self-collision" in result.message
+    scores = [attempt.linear_error / 1e-3 + attempt.angular_error / 1e-2 for attempt in attempts]
+    assert scores == sorted(scores)
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_closest_pose_keeps_off_obstacles_the_targets_clearance_excuses(planners, robot):
+    """SAFETY: an obstacle at the closest pose's hand, within the target's clearance, refuses it.
+
+    With the plan's own checker (the target's clearance) the hand could end on it; the closest
+    attempts are checked without that clearance, so the plan ends elsewhere or not at all, and
+    never with an arm sphere at the obstacle.
+    """
+    from golem_ompl.voxel_obstacles import ObstacleSettings
+    planner = planners(robot)
+    measured_q = body_q(planner, START[robot])
+    start = measured_q[planner.ik_model.reduced_mask]
+    targets = frame_targets(planner, measured_q, ('left',), shift=OUT_OF_REACH[robot])
+    free = planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.5)
+    assert free.outcome == 'planned_approximate', free.message
+    hand = planner.grasp_positions(measured_q, free.path[-1])[0]
+    target = targets['left'][:3, 3]
+    settings = ObstacleSettings()
+    assert np.linalg.norm(hand - target) < settings.endpoint_clearance
+    sources = [('cloud', hand[None, :], 0.0)]
+    goal_points = [target]
+
+    def checker(points):
+        """Return the checker of the cloud clearing the start's grasp frames and points."""
+        return planner.obstacle_checker(sources, measured_q, start, points, settings)
+    excused = checker(goal_points)
+    assert excused.failure(with_arms(planner, measured_q, free.path[-1]), 'goal') == ''
+    strict = checker([])
+    assert 'obstacle' in strict.failure(with_arms(planner, measured_q, free.path[-1]), 'goal')
+    plan = planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.5,
+                                  obstacles=excused, approximate_obstacles=lambda: strict)
+    if plan.outcome == 'planned_approximate':
+        assert not np.allclose(plan.path[-1], free.path[-1])
+        for waypoint in plan.path:
+            assert strict.failure(with_arms(planner, measured_q, waypoint), 'waypoint') == ''
+    else:
+        assert plan.outcome == 'no_ik_solution', plan.message
+        # golem_skills' goal_blocked must not read it as an obstacle at the requested goal
+        assert 'closest pose brings' in plan.message and 'goal brings' not in plan.message
+    with pytest.raises(ValueError, match='approximate_obstacles'):
+        planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.2,
+                               obstacles=excused)

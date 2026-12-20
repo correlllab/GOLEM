@@ -200,11 +200,14 @@ ARM_MOVE_STABLE_EPS_ANG = 0.002     # rad
 ARM_MOVE_STABLE_STOP_MSGS = 20
 
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
-# target without a fault (its timeout, a hold pinned at a joint limit). Every
-# other abort (outcome FAILED: a stale /lowstate, an execution failure, a fault,
-# a bad target) halts the arms for the rest of the skill goal
-# (_note_arm_move_status), except a planning failure (PLANNING_FAILED_PREFIX).
+# target without a fault: its timeout or a hold pinned at a joint limit
+# (NOT_REACHED), or a planned goal out of reach that ended at the closest pose
+# the planner could reach (REACHED_APPROXIMATE). Every other abort (outcome
+# FAILED: a stale /lowstate, an execution failure, a fault, a bad target) halts
+# the arms for the rest of the skill goal (_note_arm_move_status), except a
+# planning failure (PLANNING_FAILED_PREFIX).
 NOT_REACHED = GraspFrameTarget.Result.NOT_REACHED
+SHORT_OF_TARGET = (NOT_REACHED, GraspFrameTarget.Result.REACHED_APPROXIMATE)
 FAILED = GraspFrameTarget.Result.FAILED
 # The start of golem_upper_ik's FAILED message when its planner found no path
 # (frame_task_server._grasp_path): the plan comes before any motion and a stale
@@ -476,7 +479,7 @@ class SkillsBase(SkillClients, Perception, Node):
         # first true beat, after a false one (for the node's life), or while no
         # beat has come for `heartbeat_timeout`, and a goal in flight is
         # canceled on the server; a /grasp_frame_target goal the controller
-        # ABORTS with any outcome but NOT_REACHED (a stale robot state, an
+        # ABORTS with any outcome but SHORT_OF_TARGET (a stale robot state, an
         # execution failure, a fault) halts the arms for the rest of the skill
         # goal; a planning failure fails only that move. See arm_halt_reason().
         self.declare_parameter('heartbeat_timeout', HEARTBEAT_TIMEOUT_SEC)
@@ -1055,7 +1058,7 @@ class SkillsBase(SkillClients, Perception, Node):
         Latch an arm halt for the rest of the goal after a failed arm move `what`.
 
         Latched when the controller aborted the move for anything but not
-        reaching its target (outcome NOT_REACHED) or a planning failure, or when
+        reaching its target (SHORT_OF_TARGET) or a planning failure, or when
         the move has no result because a halt canceled it.
 
         SAFETY: a planning failure (is_planning_failure) does not latch: the
@@ -1067,7 +1070,7 @@ class SkillsBase(SkillClients, Perception, Node):
                 and is_planning_failure(response.result.outcome, response.result.message)):
             self.get_logger().warn(f'{what}: {response.result.message}; the arms did not move')
         elif (response is not None and response.status == GoalStatus.STATUS_ABORTED
-                and response.result.outcome != NOT_REACHED):
+                and response.result.outcome not in SHORT_OF_TARGET):
             self._arm_halt_reason = (
                 f'{what} was aborted by the arm controller: {response.result.message}')
             self.get_logger().error(f'arm halted: {self._arm_halt_reason}')
@@ -1248,7 +1251,7 @@ class SkillsBase(SkillClients, Perception, Node):
                      and response.result.success)
         not_reached = (response is not None
                        and response.status == GoalStatus.STATUS_ABORTED
-                       and response.result.outcome == NOT_REACHED)
+                       and response.result.outcome in SHORT_OF_TARGET)
         ok = succeeded or (
             (stable_stopped or not_reached) and bool(last)
             and last['lin'] < lin_tol and last['ang'] < ang_tol)

@@ -27,10 +27,13 @@ A request carries:
 The response's `trajectory` holds every arm joint (the robot's `enabled_joints`, slot order),
 one point per waypoint at `index * dt`, the first at the start, the arms that do not move held
 at their start; `goal` is where it ends and `ik_seed` the pose goal's seed. `outcome` is
-`PLANNED`, `NO_IK_SOLUTION` (no seed converged: `IK failed to resolve current targets`),
-`NO_PATH` (the planner's reason) or `ERROR` (a malformed request, a robot without a
-self-collision model, or a planner failure), and `message` says why. The service definition
-has every field's meaning, units and allowed values.
+`PLANNED`, `PLANNED_APPROXIMATE` (a pose goal out of reach, planned to the closest pose:
+`left_error_m`, `left_error_rad`, `right_error_m`, `right_error_rad` and `message` give how far
+each grasp frame ends from its target; `success` stays false), `NO_IK_SOLUTION` (no seed
+converged and no closest attempt could be planned to: `IK failed to resolve current targets`
+and each attempt's reason), `NO_PATH` (the planner's reason) or `ERROR` (a malformed request, a
+robot without a self-collision model, or a planner failure), and `message` says why. The
+service definition has every field's meaning, units and allowed values.
 
 ## How it plans (`golem_ompl/arm_planner.py`)
 
@@ -42,7 +45,14 @@ range:
   the measured arm angles (`'current'`), then the named configs `home`, `t_pose`,
   `arms_front_45`, in two passes (`SEED_FIRST_PASS`). A converged seed's solution is taken only
   once the planner finds a path to it; otherwise the next seed to converge is tried, and the
-  last one's reason is returned once none is left.
+  last one's reason is returned once none is left. When no seed converges (the target is out
+  of reach), each seed's last attempt is tried instead, least error first (the solver's
+  linear error over 1 mm plus angular error over 0.01 rad), and the first the planner finds a
+  path to is returned as `PLANNED_APPROXIMATE` with each arm's remaining error. These go
+  through every check below, but the obstacle check keeps no clearance around the targets
+  (Obstacles, step 2), so the hand never ends inside something the target's clearance
+  excused. OMPL's own approximate paths stay refused: a path either reaches its goal
+  configuration or fails.
 - The planner's. `ReducedJointPlanner` (OMPL, in the IK joints) checks the joint limits,
   self-collision (the robot's sphere model), the observed obstacles (below, when the node has
   obstacle topics) and the planner frames' x/y/z workspace bounds (the config's `planner`
@@ -65,7 +75,8 @@ each cloud into the pelvis frame and `ObstacleChecker`:
 1. drops the points on the robot: within any collision sphere's radius plus
    `self_filter_padding` (0.05 m) at the measured pose;
 2. drops the points within `endpoint_clearance` (0.12 m) of either grasp frame at the start and
-   at the goal, so a hand may start on, and end at, the object it grasps;
+   at the goal, so a hand may start on, and end at, the object it grasps. A pose goal out of
+   reach plans its closest attempts against a second checker that clears only the start;
 3. voxelises the rest at `voxel_size` (0.04 m) within `obstacle_region` (pelvis frame,
    default x -0.6..1.4, y -1.4..1.4, z -1.2..1.4 m), one grid per topic;
 4. refuses any arm pose (a waypoint, a sample between waypoints, an OMPL state) that brings an

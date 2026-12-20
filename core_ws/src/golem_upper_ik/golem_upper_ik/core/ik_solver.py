@@ -118,6 +118,8 @@ class IKSolver:
         self.d_min = d_min
 
         self.frame_tasks = {}  # task name -> pink FrameTask
+        # each seed's last IKResult of the last solve_ik_reduced that accepted none, seed order
+        self.last_attempts = []
         # a light regulariser holding the current posture, and the joint-space goal task
         self.posture_task = pink.tasks.PostureTask(cost=1e-3)
         self.config_task = pink.tasks.PostureTask(cost=30.0)
@@ -328,6 +330,10 @@ class IKSolver:
             candidates = attempts
         return min(candidates, key=self._task_error_score)
 
+    def attempts_by_error(self):
+        """Return last_attempts in order of least error (_task_error_score), seed order on ties."""
+        return sorted(self.last_attempts, key=self._task_error_score)
+
     def _solve_ik_reduced_attempt(self, seed_name, q_seed, alpha, timeout):
         """Iterate the IK from q_seed in steps of alpha until it converges or timeout.
 
@@ -386,14 +392,16 @@ class IKSolver:
         always), called once for each converged seed, in the order they converge; one it
         refuses passes the search on to the next. The configuration is then at the returned
         seed's solution. Without an accepted seed, the reduced configuration is left at the
-        best attempt (a converged one first), which is returned. A seed whose iteration has
-        no QP solution raises NoSolutionFound and ends the search.
+        best attempt (a converged one first), which is returned. last_attempts then holds
+        each seed's last attempt, in seed order. A seed whose iteration has no QP solution
+        raises NoSolutionFound and ends the search.
         """
         mask = self.robot_model.reduced_mask
         seeds = self._seed_list()
         resume = dict(seeds)
         spent = dict.fromkeys(resume, 0.0)
         attempts = {}
+        self.last_attempts = []
         passes = (timeout,) if timeout <= SEED_FIRST_PASS else (SEED_FIRST_PASS, timeout)
         for budget in passes:
             for seed_name, _ in seeds:
@@ -409,7 +417,8 @@ class IKSolver:
                 if attempt.success and (accept is None or accept(attempt)):
                     return attempt
 
-        result = self._best_attempt(list(attempts.values()))
+        self.last_attempts = [attempts[name] for name, _ in seeds if name in attempts]
+        result = self._best_attempt(self.last_attempts)
         self.configuration_reduced.update(result.q[mask])
         return result
 

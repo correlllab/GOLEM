@@ -494,6 +494,12 @@ def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
     assert not goal_blocked('Planning failed: OMPL failed to find a solution before timeout; '
                             'direct path failed: path waypoint 13 brings right_wrist_yaw_link_'
                             'sphere2 within 0.030 m of an obstacle')
+    # a target out of reach whose closest poses all touch obstacles (golem_ompl's ArmPlanner):
+    # the posture itself was never reached, so it is not a blocked posture
+    assert not goal_blocked("planning failed: IK failed to resolve current targets; no closest "
+                            "attempt could be planned to ('current': closest pose brings "
+                            "right_wrist_yaw_link_sphere2 within 0.030 m of an obstacle "
+                            "(/octomap_point_cloud_centers) near (0.755, -0.209, 0.205))")
 
 
 class _PostureNode:

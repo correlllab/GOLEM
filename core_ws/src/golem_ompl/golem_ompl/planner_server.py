@@ -17,7 +17,9 @@ obstacle_padding, self_filter_padding, endpoint_clearance (m) and obstacle_regio
 m) the check's settings (voxel_obstacles.ObstacleSettings). Each plan transforms each topic's
 latest cloud into the pelvis frame through TF; a topic with no cloud yet, a cloud older than
 obstacle_max_age or one TF cannot place refuses the plan (ERROR), so a plan never runs on less
-than the obstacles it was configured with.
+than the obstacles it was configured with. A pose goal out of reach plans to the closest pose
+the IK reached (PLANNED_APPROXIMATE) against the same clouds checked with no clearance around
+the targets, only around the grasp frames' start (ArmPlanner.plan_pose_goal).
 
 At start the node builds the robot's models in the config's clip range, then serves
 /plan_arm_trajectory (custom_ros_messages/PlanArmTrajectory), so the service appearing means
@@ -68,6 +70,7 @@ OUTCOMES = {
     'planned': PlanArmTrajectory.Response.PLANNED,
     'no_ik_solution': PlanArmTrajectory.Response.NO_IK_SOLUTION,
     'no_path': PlanArmTrajectory.Response.NO_PATH,
+    'planned_approximate': PlanArmTrajectory.Response.PLANNED_APPROXIMATE,
 }
 
 
@@ -326,10 +329,15 @@ class PlannerServer(Node):
             if obstacles is not None:
                 kind += ' among ' + ', '.join(obstacles.summary)
             if 'targets' in parsed:
+                # SAFETY: the closest attempts of a target out of reach keep no clearance
+                # around the targets, so the hand never ends in an obstacle that excused
                 plan = self.planner.plan_pose_goal(
                     parsed['measured_q'], parsed['start'], parsed['targets'], parsed['timing'],
                     ik_timeout=parsed['ik_timeout'], log=self.get_logger().info,
-                    obstacles=obstacles)
+                    obstacles=obstacles,
+                    approximate_obstacles=lambda: self.planner.obstacle_checker(
+                        sources, parsed['measured_q'], parsed['start'], [],
+                        self.obstacle_settings))
             else:
                 plan = self.planner.plan_joint_goal(
                     parsed['measured_q'], parsed['start'], parsed['goal'], parsed['arms'],
@@ -348,7 +356,10 @@ class PlannerServer(Node):
         response.success = plan.outcome == 'planned'
         response.message = plan.message
         response.ik_seed = plan.seed
-        if response.success:
+        for arm, (distance, angle) in (plan.errors or {}).items():
+            setattr(response, f'{arm}_error_m', float(distance))
+            setattr(response, f'{arm}_error_rad', float(angle))
+        if plan.outcome in ('planned', 'planned_approximate'):
             dt = parsed['timing'][0]
             names = list(self.planner.arm_joints)
             response.trajectory.joint_names = names

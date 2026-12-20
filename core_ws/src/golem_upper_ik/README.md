@@ -55,15 +55,22 @@ or inspect the fields with `ros2 interface show custom_ros_messages/action/Grasp
   after the base moves. The controller does not track it continuously.
 - `plan: true` calls `/plan_arm_trajectory` using the paired controller
   config. A direct goal uses IK without an obstacle plan. Check scene
-  clearance and planner inputs before choosing a motion.
+  clearance and planner inputs before choosing a motion. A target out of
+  reach is planned to the closest pose the planner can reach
+  (`PLANNED_APPROXIMATE`). The arms follow that path, then hold that pose
+  rather than the target, so the hold does not chase a gap it cannot
+  close. A direct goal (`plan: false`) still steps the IK towards the
+  target itself.
 - `timeout` counts robot time including planning and execution. Zero uses
   `controller.timeout`. Feedback reports translation error in metres and
   rotation error in radians. The goal must stay within both configured
   tolerances for 0.2 s.
 - Read `outcome` and `message`. `REACHED` means settled, `NOT_REACHED`
-  means timeout or a hold pinned at a limit, `CANCELED` means canceled,
-  and `FAILED` covers invalid targets, TF, stale state and planning or
-  execution errors. A timeout or cancel requests a stop near measured pose.
+  means timeout or a hold pinned at a limit, `REACHED_APPROXIMATE` means a
+  planned target out of reach settled at the closest pose, with each arm's
+  remaining error in the message (aborted, `success` false). `CANCELED`
+  means canceled, and `FAILED` covers invalid targets, TF, stale state and
+  planning or execution errors. A timeout or cancel requests a stop near measured pose.
   Allow for braking distance. A failed plan before motion leaves the hold.
 
 ## Configuration

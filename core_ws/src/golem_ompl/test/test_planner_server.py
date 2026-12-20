@@ -3,7 +3,8 @@
 parse_request turns a PlanArmTrajectory request into ArmPlanner's arguments, in the robot's
 joint order, and refuses a malformed one. The node, in this process on domain 93, serves a
 pose goal's timed trajectory, refuses a malformed request and a robot without a
-self-collision model (ERROR), and reports a goal it cannot reach. Last, the installed console
+self-collision model (ERROR), and plans a goal it cannot reach to the closest pose
+(PLANNED_APPROXIMATE, with each arm's remaining error). Last, the installed console
 script and the package's launch file start the node on a robot and config.
 """
 from dataclasses import replace
@@ -265,16 +266,33 @@ def test_the_node_refuses_a_malformed_request(ros, planners):
     assert call(ros, request).success
 
 
-def test_the_node_reports_a_target_out_of_reach(ros, planners):
-    """A pose goal no IK seed reaches comes back as NO_IK_SOLUTION."""
+def test_the_node_plans_a_target_out_of_reach_to_the_closest_pose(ros, planners):
+    """A pose goal no IK seed reaches comes back PLANNED_APPROXIMATE, not as a success.
+
+    Its trajectory ends at the closest pose; the targeted arm's errors are in the response
+    and its message, the other arm's are 0.
+    """
     server_of(ros, 'g1')
     planner = planners('g1')
     q = body_q(planner, 'home')
-    request = make_request(planner, q, targets=targets_of(planner, q, shift=(1.0, 0.0, 0.0)))
+    targets = targets_of(planner, q, shift=(0.4, 0.0, 0.0))
+    request = make_request(planner, q, targets=targets)
     request.ik_timeout = 0.2
     response = call(ros, request)
-    assert response.outcome == PlanArmTrajectory.Response.NO_IK_SOLUTION, response.message
-    assert response.message == 'IK failed to resolve current targets'
+    Response = PlanArmTrajectory.Response
+    assert response.outcome == Response.PLANNED_APPROXIMATE, response.message
+    assert not response.success
+    assert 'the target is out of reach' in response.message
+    assert len(response.trajectory.points) >= 2
+    np.testing.assert_array_equal(response.goal.position,
+                                  response.trajectory.points[-1].positions)
+    end = np.array(response.trajectory.points[-1].positions)
+    errors = planner.frame_errors(q, end, targets)
+    assert response.left_error_m == pytest.approx(errors["left"][0], abs=1e-6)
+    assert response.left_error_rad == pytest.approx(errors["left"][1], abs=1e-6)
+    assert 0.1 < response.left_error_m < 0.4
+    assert f'left {response.left_error_m:.3f} m' in response.message
+    assert response.right_error_m == response.right_error_rad == 0.0
 
 
 def test_a_robot_without_a_self_collision_model_refuses_every_request(ros, planners,

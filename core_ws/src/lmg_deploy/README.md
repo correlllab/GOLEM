@@ -106,6 +106,23 @@ superseded iterations in Git history. Rebuild with
 `colcon build --symlink-install --packages-select lmg_deploy` in `core_ws`
 and source the new install. Investigate rejected keys before deployment.
 
+### Restoring the best policy
+
+A `best/<run name>` tag marks the commit whose `policies/h12/` holds the best
+policy to date: its message gives the checkpoint, the gate verdict and the
+robot bag. To go back to it, restore that folder and rebuild:
+
+```bash
+git fetch origin --tags
+git checkout best/<run name> -- core_ws/src/lmg_deploy/policies/h12
+git lfs pull --include="core_ws/src/lmg_deploy/policies/h12/*"
+colcon build --symlink-install --packages-select lmg_deploy   # in core_ws
+```
+
+`git tag -l 'best/*'` lists the markers. A new one goes only on a policy that
+passed the full deploy gate and has a good robot bag. Never delete a
+`best/*` tag.
+
 ### IMU calibration
 
 Use [imu_calibration.yaml](config/imu_calibration.yaml) for the active values

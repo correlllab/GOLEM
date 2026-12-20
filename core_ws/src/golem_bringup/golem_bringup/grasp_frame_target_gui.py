@@ -9,8 +9,19 @@ number field for an exact value. They start at the measured pose from
 only the ticked arms; an unticked arm stays where it is. Home puts the controls on the
 grasp frames' poses at the robot's ``home`` named configuration (golem_upper_ik's
 robot.yaml); the ``robot`` parameter (h12 or g1, default h12) picks the robot.
+
+Sample pose puts the controls on one goal drawn at random from the goals the H1-2 skills
+sent and reached in the sim (config/h12/skill_goal_poses.csv, made by
+scripts/extract_skill_goal_poses.py; the ``skill_goals`` parameter names another such table)
+and ticks the arms in it; an arm not in it follows its measured pose again. It sends
+nothing and turns live sending off: the goal goes out only on Send, and each click
+replaces the pending goal. The G1
+has no table, so the button is off there.
 """
+import csv
 import math
+import os
+import random
 import sys
 
 # Slider ranges, pelvis frame: (min, max) in m for x, y, z and deg for roll, pitch, yaw.
@@ -80,6 +91,36 @@ def matrix_to_values(transform):
             'roll': math.degrees(roll), 'pitch': math.degrees(pitch), 'yaw': math.degrees(yaw)}
 
 
+def load_skill_goals(path):
+    """Return a skill goal table's goals [{'name', 'arms': {arm: slider values}}], no empty arm."""
+    goals = []
+    with open(path, newline='') as f:
+        for row in csv.DictReader(line for line in f if not line.startswith('#')):
+            arms = {}
+            for arm in ARMS:
+                cols = [row[f'{arm}_{k}'] for k in ('x', 'y', 'z', 'qx', 'qy', 'qz', 'qw')]
+                if all(cols):
+                    x, y, z, qx, qy, qz, qw = map(float, cols)
+                    roll, pitch, yaw = quaternion_to_rpy(qx, qy, qz, qw)
+                    arms[arm] = {'x': x, 'y': y, 'z': z, 'roll': math.degrees(roll),
+                                 'pitch': math.degrees(pitch), 'yaw': math.degrees(yaw)}
+            if arms:
+                goals.append({'name': f"{row['run']} goal {row['goal_idx']} ({row['phase']})",
+                              'arms': arms})
+    return goals
+
+
+def skill_goals_path(robot, share_dir):
+    """Return the shipped skill goal table of robot under share_dir, or None if it has none."""
+    path = os.path.join(share_dir, 'config', robot, 'skill_goal_poses.csv')
+    return path if os.path.isfile(path) else None
+
+
+def sample_skill_goal(goals, rng=random):
+    """Return one of goals, drawn uniformly with rng (a random.Random or the random module)."""
+    return rng.choice(goals)
+
+
 def home_values(robot):
     """Return {arm: slider values} of each grasp frame at robot's home configuration."""
     from golem_upper_ik.core.robot_model import RobotModel
@@ -96,6 +137,7 @@ def main(args=None):
     import rclpy
     from rclpy.action import ActionClient
     from rclpy.node import Node
+    from ament_index_python.packages import get_package_share_directory
     from geometry_msgs.msg import PoseStamped
     from custom_ros_messages.action import GraspFrameTarget
     from python_qt_binding import QtCore, QtWidgets
@@ -108,6 +150,9 @@ def main(args=None):
             super().__init__('grasp_frame_target_gui')
             self.robot = self.declare_parameter('robot', 'h12').value
             self.home = home_values(self.robot)
+            path = self.declare_parameter('skill_goals', '').value or skill_goals_path(
+                self.robot, get_package_share_directory('golem_bringup'))
+            self.skill_goals = load_skill_goals(path) if path else []
             self.measured = {arm: None for arm in ARMS}
             for arm in ARMS:
                 self.create_subscription(
@@ -248,7 +293,13 @@ def main(args=None):
     cancel_btn = QtWidgets.QPushButton('Cancel')
     sync_btn = QtWidgets.QPushButton('Sync to measured')
     home_btn = QtWidgets.QPushButton('Home')
-    for w in (plan, live, timeout, home_btn, sync_btn, send_btn, cancel_btn):
+    sample_btn = QtWidgets.QPushButton('Sample pose')
+    sample_btn.setEnabled(bool(node.skill_goals))
+    # Taking focus would end a field's edit, which sends when live sending is on.
+    sample_btn.setFocusPolicy(QtCore.Qt.NoFocus)
+    sample_btn.setToolTip(f'a random goal of the skills ({len(node.skill_goals)}); sends nothing'
+                          if node.skill_goals else f'no skill goal table for {node.robot}')
+    for w in (plan, live, timeout, home_btn, sample_btn, sync_btn, send_btn, cancel_btn):
         controls.addWidget(w)
     layout.addLayout(controls)
     status = QtWidgets.QLabel()
@@ -274,6 +325,17 @@ def main(args=None):
             panel.touched = True
             panel.set_values(node.home[arm])
 
+    def sample():
+        """Put the controls on a random skill goal, ticking only its arms (sends nothing)."""
+        live.setChecked(False)  # a later field edit must not send the sample: only Send does
+        goal = sample_skill_goal(node.skill_goals)
+        for arm, panel in panels.items():
+            panel.enabled.setChecked(arm in goal['arms'])
+            panel.touched = arm in goal['arms']
+            if panel.touched:
+                panel.set_values(goal['arms'][arm])
+        node.status = f"sampled {goal['name']}: not sent, Send sends it"
+
     def on_released():
         """Send on a slider's release or a field's Enter when live sending is on."""
         if live.isChecked():
@@ -288,6 +350,7 @@ def main(args=None):
     cancel_btn.clicked.connect(node.cancel)
     sync_btn.clicked.connect(sync)
     home_btn.clicked.connect(home)
+    sample_btn.clicked.connect(sample)
 
     def tick():
         """Spin ROS once, let untouched sliders follow the measured pose, show the status."""

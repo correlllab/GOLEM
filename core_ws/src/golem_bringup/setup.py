@@ -1,4 +1,4 @@
-"""Install golem_bringup's launch files, RViz configs and GraspFrameTargetGUI."""
+"""Install golem_bringup's launch files, RViz configs, GraspFrameTargetGUI and its pose table."""
 import os
 from glob import glob
 
@@ -29,6 +29,8 @@ setup(
         (os.path.join('share', package_name, 'launch', 'g1'), files('launch/g1/*.launch.py')),
         (os.path.join('share', package_name, 'rviz', 'h12'), files('rviz/h12/*.rviz')),
         (os.path.join('share', package_name, 'rviz', 'g1'), files('rviz/g1/*.rviz')),
+        # GraspFrameTargetGUI's Sample pose table (scripts/extract_skill_goal_poses.py)
+        (os.path.join('share', package_name, 'config', 'h12'), files('config/h12/*.csv')),
     ],
     install_requires=['setuptools'],
     entry_points={

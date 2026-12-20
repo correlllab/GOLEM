@@ -14,7 +14,8 @@ Sample pose puts the controls on one goal drawn at random from the goals the H1-
 sent and reached in the sim (config/h12/skill_goal_poses.csv, made by
 scripts/extract_skill_goal_poses.py; the ``skill_goals`` parameter names another such table)
 and ticks the arms in it; an arm not in it follows its measured pose again. It sends
-nothing: the goal goes out only on Send, and each click replaces the pending goal. The G1
+nothing and turns live sending off: the goal goes out only on Send, and each click
+replaces the pending goal. The G1
 has no table, so the button is off there.
 """
 import csv
@@ -294,6 +295,8 @@ def main(args=None):
     home_btn = QtWidgets.QPushButton('Home')
     sample_btn = QtWidgets.QPushButton('Sample pose')
     sample_btn.setEnabled(bool(node.skill_goals))
+    # Taking focus would end a field's edit, which sends when live sending is on.
+    sample_btn.setFocusPolicy(QtCore.Qt.NoFocus)
     sample_btn.setToolTip(f'a random goal of the skills ({len(node.skill_goals)}); sends nothing'
                           if node.skill_goals else f'no skill goal table for {node.robot}')
     for w in (plan, live, timeout, home_btn, sample_btn, sync_btn, send_btn, cancel_btn):
@@ -324,6 +327,7 @@ def main(args=None):
 
     def sample():
         """Put the controls on a random skill goal, ticking only its arms (sends nothing)."""
+        live.setChecked(False)  # a later field edit must not send the sample: only Send does
         goal = sample_skill_goal(node.skill_goals)
         for arm, panel in panels.items():
             panel.enabled.setChecked(arm in goal['arms'])

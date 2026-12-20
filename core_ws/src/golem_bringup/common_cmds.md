@@ -119,8 +119,9 @@ For interactive goals, run `ros2 run golem_bringup grasp_frame_target_gui`
 with a display. Use Sync to measured before adjusting position in metres
 or orientation in degrees. Planning is enabled by default. On the H1-2,
 Sample pose loads a random goal that the skills reached in the sim and ticks
-its arms. It sends nothing until you click Send. Each click replaces the
-pending goal. `scripts/extract_skill_goal_poses.py` builds the table.
+its arms. It turns live sending off and sends nothing until you click Send.
+Each click replaces the pending goal. `scripts/extract_skill_goal_poses.py`
+builds the table.
 
 ### Frontier exploration
 

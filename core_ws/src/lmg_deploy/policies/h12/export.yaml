@@ -528,7 +528,7 @@ arms_obs_terms:
 - wrist_errors
 - reward_share
 source:
-  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/PPO-2026-12-20_2158_PaperV3_200Hz/checkpoints/agent_124800.pt
-  goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/PPO-2026-12-20_2158_PaperV3_200Hz/arm_goal_pool.pt
+  checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/PPO-2026-12-21_0347_PaperV3_100Hz/checkpoints/agent_124800.pt
+  goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/PPO-2026-12-21_0347_PaperV3_100Hz/arm_goal_pool.pt
   task: LocoManip-Marl-Paper-v0
-  exported: '2026-12-21T14:24:12'
+  exported: '2026-12-21T09:41:35'

@@ -3,6 +3,37 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV3_200Hz` engages, walks and an arm goal, 2026-12-21
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `1221_paperv3_200hz_engage` | 2026-12-21 15:08 | 161 s | `PaperV3_200Hz` agent_124800 (GOLEM PR #139, no leg-target low-pass) on the real robot, from the start of the pre-pose: confirm at 75.0 s, Nav2 goals at 108.3 s, 126.2 s and 158.8 s. The desktop lost its connection to the robot at 161.4 s, during the third walk: the bag is intact up to there and does not show how the run ended |
+| `1221_paperv3_200hz_engage_2` | 2026-12-21 15:26 | 127 s | the second run, from the settled pre-pose: confirm at 44.1 s, one Nav2 goal at 68.7 s, one two-arm grasp-frame goal at 92.0 s; ended by `golem_safety`'s torque estop on the right shoulder yaw at 101.06 s. The bag has no `export:` line, so it does not itself name the checkpoint |
+
+Both were recorded on the operator desktop with `/lowstate`, `/lowcmd`, `/safety/lowcmd_lower_in`,
+`/safety/lowcmd_upper_in`, `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in`, `/rosout`,
+`/marl_deploy_node/state`, `/nav_cmd_vel` and `/Odometry`. The `npz/` file of each is the bag through
+`analysis/extract.py` with `/rosout`, `/marl_deploy_node/state`, `/Odometry` and `/nav_cmd_vel`.
+
+What they showed (leg-target steps per 10 ms policy step, from `/lowcmd`):
+
+- The engages: the first policy step moved the leg targets at most 0.151 and 0.188 rad from the held
+  command; the largest step in the first 0.5 s was 0.247 and 0.405 rad (`0219_gaitsymv2_engage`:
+  0.151 and 0.186).
+- Standing: mean step 0.0003-0.0007 rad, 1-6 % of that small motion at 15-25 Hz, torso gyro RMS
+  0.01 rad/s.
+- Walking: the three Nav2 goals that ran to their end succeeded. Mean step 0.018 rad, max 0.50,
+  1-2 % at 15-25 Hz, torso pitch -7.3 to -1.5 deg and roll up to +7.0 deg (`0219_gaitsymv2_engage`:
+  mean step 0.009-0.012 rad).
+- The arm goal of the second run, left to [0.611, -0.072, 0.553] m and right to
+  [0.251, -0.070, 0.686] m, was not reached. The right shoulder yaw (motor 22) lagged its target by
+  about 0.2 rad at -14 to -16 N m from about 94 s to 100.5 s, then moved off at up to 3.7 rad/s or
+  more, and the relay tripped at 18.01 N m (limit 18.0). A blocked arm that came free would look like
+  this; the bag does not show what, if anything, it touched. The torso stayed within 4.5 deg of
+  level until the trip.
+- The node's IMU check, after 5 s standing, read a pitch difference to the kinematics of +1.07 deg in
+  the first run (over its 1 deg warning) and +0.28 deg in the second; roll -0.41 and -0.16 deg.
+
 ## `PaperV2_SysID_gait_sym_v2` engage, walk and arm goals, 2026-12-19
 
 | Bag | Start (local) | Length | What it is |

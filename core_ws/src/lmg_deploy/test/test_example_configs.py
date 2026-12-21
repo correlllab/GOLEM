@@ -14,6 +14,8 @@ SHIPPED_POLICIES = ("h12",)
 # The deploy config's keys export_marl.py does not write: a policy that needs them gets them added by hand.
 HAND_KEYS = {"grasp_frame_target", "grasp_frame_target.tolerance_m", "grasp_frame_target.tolerance_rad",
              "grasp_frame_target.settle_s", "grasp_frame_target.default_timeout_s"}
+# export.yaml's keys export_marl.py writes only for a run that trained with them.
+OPTIONAL_EXPORT_KEYS = {"leg_action_lowpass_hz"}
 
 
 def _load(*path):
@@ -45,8 +47,8 @@ def test_example_has_every_deploy_config_key():
 
 
 def test_example_export_has_the_exports_keys():
-    """example.export.yaml has exactly the keys of the shipped policies' export.yaml files together."""
+    """example.export.yaml has exactly the shipped export.yaml files' keys, plus the ones only some runs export."""
     shipped = set()
     for name in SHIPPED_POLICIES:
         shipped |= _keys(_load("policies", name, "export.yaml"))
-    assert _keys(_load("config", "example.export.yaml")) == shipped
+    assert _keys(_load("config", "example.export.yaml")) == shipped | OPTIONAL_EXPORT_KEYS

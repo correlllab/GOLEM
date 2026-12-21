@@ -118,10 +118,12 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
 For interactive goals, run `ros2 run golem_bringup grasp_frame_target_gui`
 with a display. Use Sync to measured before adjusting position in metres
 or orientation in degrees. Planning is enabled by default. On the H1-2,
-Sample pose loads a random goal that the skills reached in the sim and ticks
-its arms. It turns live sending off and sends nothing until you click Send.
-Each click replaces the pending goal. `scripts/extract_skill_goal_poses.py`
-builds the table.
+Sample left, Sample right and Sample both load a random goal from the policy's
+training distribution, crouching goals included, and leave the arms' ticks as
+they are. They turn live sending off and send nothing until you click Send,
+which sends only the ticked arms. Sample both checks that the arms clear each
+other at the goal, not on the way there. `lmg_deploy` ignores the plan tick and
+moves directly, so watch the path.
 
 ### Frontier exploration
 

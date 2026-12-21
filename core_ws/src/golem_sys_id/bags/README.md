@@ -3,6 +3,23 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV3_100Hz` engage and walks, 2026-12-21
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `1221_paperv3_100hz_engage` | 2026-12-21 15:47 | 173 s | `PaperV3_100Hz` agent_124800 (GOLEM PR #140, no leg-target low-pass) on the real robot, from before the pre-pose: confirm at 55.96 s, standing, four Nav2 goals from 82.4 s to 140.9 s, standing; ended on the operator's estop at 171.0 s. No arm goals. Same topics and `npz/` extraction as the `PaperV3_200Hz` bags below |
+
+What it showed (leg-target steps per 10 ms policy step, from `/lowcmd`):
+
+- The engage: the largest leg-target step in the first 0.5 s was 0.090 rad, at the first policy step
+  (`1221_paperv3_200hz_engage` and `_2`: 0.247 and 0.405; `0219_gaitsymv2_engage`: 0.186).
+- Standing: mean step 0.0005 rad before the walks and 0.0016 rad after, torso gyro RMS 0.01-0.03 rad/s.
+- Walking: all four Nav2 goals succeeded. Mean step 0.022-0.024 rad, max 0.55, 1-2 % at 15-25 Hz,
+  torso pitch -5.8 to -1.3 deg and roll up to +7.3 deg (mean step of `PaperV3_200Hz` 0.018 rad, of
+  `0219_gaitsymv2_engage` 0.009-0.012).
+- The node's IMU check, after 5 s standing, read a difference to the kinematics of roll -0.49 / pitch
+  +1.34 deg, over its 1 deg warning.
+
 ## `PaperV3_200Hz` engages, walks and an arm goal, 2026-12-21
 
 | Bag | Start (local) | Length | What it is |

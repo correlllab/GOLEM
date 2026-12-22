@@ -196,8 +196,9 @@ controllers.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
 - `control ticks` in the log — the node reports each second in which it lost a
   policy step or a tick took over 8 ms, and always the first 30 s after an
-  engage. A tick over 10 ms makes it drop the next one, so a node that is slightly
-  too slow loses half its steps and the gait runs at half speed. Free the CPU
-  before walking. The real H1-2 lost 0.1 to 0.2 % on 2026-12-19 and 12-21.
+  engage. After a tick of 10 to 20 ms the next step runs at once; after a longer
+  one the node skips to its next 10 ms slot. The gait follows real time, but at
+  most 30 ms per step. Free the CPU before walking. The real H1-2 lost 0.1 to
+  0.2 % on 2026-12-19 and 12-21.
 - `ARM GUARD` in the log — the goal or its path meets the body; send one that is clear.
 - Refused arm goal — check engagement, band release, TF freshness and state.

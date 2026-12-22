@@ -161,3 +161,33 @@ def test_a_long_tick_that_did_not_overrun_skips_nothing(rig):
     time.sleep(0.2 * period)              # the next tick on the grid, 0.2 period after the command
     node._tick()
     assert node._last_publish > sent and node._prepose_ticks == ticks + 1
+
+
+def test_a_policy_step_follows_a_late_one_at_once_and_the_gait_follows_real_time(rig):
+    """Engaged: the tick right after a late one steps, the one after a tick of over two periods is skipped once, and the
+    gait clock counts the time between the steps' starts."""
+    rig.beating = True
+    rig.spin(5.0, until=lambda: rig.lower and rig.states[-1] == "preposing")
+    node, ctrl = rig.node, rig.node.controller
+    node._last_tick_start = node._last_publish = None
+    ctrl.reset(node._robot_state(node._lowstate))
+    node._engaged = True
+    inner, late, starts = ctrl.step, [0.010, 0.020, 0.0], []
+
+    def slow(state, periods):
+        """Step the controller, late."""
+        starts.append(node._last_tick_start)
+        time.sleep(late[len(starts) - 1])
+        return inner(state, periods)
+
+    ctrl.step = slow
+    node._tick()                          # late
+    assert len(starts) == 1 and ctrl.gait_clock == 0.0
+    node._tick()                          # at once: steps, later still
+    assert len(starts) == 2
+    assert ctrl.gait_clock == pytest.approx(100.0 * (starts[1] - starts[0]), abs=1e-6)
+    node._tick()                          # at once: skipped
+    assert len(starts) == 2
+    node._tick()                          # the timer's next: steps, however soon
+    assert len(starts) == 3
+    assert ctrl.gait_clock == pytest.approx(100.0 * (starts[2] - starts[0]), abs=1e-6)

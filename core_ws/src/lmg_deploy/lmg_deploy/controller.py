@@ -316,7 +316,8 @@ class MarlController:
         self.goal_arm = np.zeros(self.num_arms, dtype=bool)   # the arm has a goal (else its rest pose)
         self.joint_hold = False   # hold_joints(): the joint solution stays where it is
         self.seed_error = 0.0                   # m: the joint solution's wrist position error, the worse goal arm
-        self.steps = 0                          # since reset: the gait clock
+        self.steps = 0                          # since reset
+        self.gait_clock = 0.0                   # control periods since reset
         self.cmd_filtered = np.zeros(3)         # the command low-pass starts from zero, as training's does
         # The action terms' state after a reset: the legs see the applied target in action units, the arms zero.
         q_legs = state.q[:NUM_LEGS] if state is not None else self.default[:NUM_LEGS]
@@ -437,8 +438,14 @@ class MarlController:
         self.frozen, self.settled_steps = False, 0
         self.joint_hold = True
 
-    def step(self, state: RobotState) -> JointCommand:
-        """Run one env step at the measured state and return the joint command."""
+    def step(self, state: RobotState, periods: float = 1.0) -> JointCommand:
+        """Run one env step at the measured state and return the joint command.
+
+        periods: control periods since the last step, which the gait clock moves on by (0 at an episode's first step).
+        Everything else moves on by one step.
+        """
+        if self.steps:
+            self.gait_clock += periods
         self.kin.update(state.q)
         self.last_state = state                 # the stance frame of a goal requested before the next step
         self._filter_command()
@@ -746,7 +753,7 @@ class MarlController:
         if np.linalg.norm(cmd) < self.zero_cmd_eps:
             phase = np.zeros(2)
         else:
-            p = (self.steps * self.dt % self.gait_period) / self.gait_period
+            p = (self.gait_clock * self.dt % self.gait_period) / self.gait_period
             phase = np.array([p, (p + 0.5) % 1.0])
         angle = 2.0 * np.pi * phase
         return np.concatenate([np.sin(angle), np.cos(angle)])

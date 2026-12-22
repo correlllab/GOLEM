@@ -139,7 +139,7 @@ from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
 from lmg_deploy.rotations import projected_gravity
-from lmg_deploy.tick_timing import TickMeter, is_catch_up
+from lmg_deploy.tick_timing import GaitTime, TickMeter, is_catch_up
 from lmg_deploy.velocity_input import VelocitySources
 
 MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
@@ -149,8 +149,11 @@ PREPOSE_SETTLE_S = 0.2      # s of consecutive in-tolerance ticks
 PREPOSE_MAX_S = 8.0         # s after the ramp; posed or not, stop waiting
 # After a tick that overran the control period, a tick this soon after its command (a fraction of the period) sends
 # nothing: rclpy runs the missed tick at once, which sent the next targets 2-5 ms after the late ones (the 11-23 bags'
-# engage). A long tick that did not overrun skips nothing (tick_timing.is_catch_up).
+# engage). A long tick that did not overrun skips nothing (tick_timing.is_catch_up). Between policy steps only a tick
+# of STEP_AT_ONCE periods or more does, and only once: skipping after every one over a period halved the step rate of a
+# node just too slow, and the robot fell in sim.
 MIN_COMMAND_GAP = 0.5
+STEP_AT_ONCE = 2.0
 TILT_CHECK_HOLD_S = 5.0     # s standing still on both feet before the IMU tilt is compared with the kinematic one
 TILT_CHECK_TOL_DEG = 1.0    # deg; a larger difference warns once
 GRASP_POSE_HZ = 25.0        # Hz, the grasp-frame pose topics
@@ -278,6 +281,8 @@ class MarlDeployNode(Node):
         self._last_publish: float | None = None     # monotonic time they went out
         self._last_tick_start: float | None = None  # monotonic start of the tick that sent them
         self._tick_meter = TickMeter(1.0 / control_hz)
+        self._gait_time = GaitTime(1.0 / control_hz)
+        self._skipped = False   # a tick was skipped since the last one that stepped
         self._engaged = False
         self._band_released = not bool(self.get_parameter("disable_elastic_band").value)
         self._band_release_at: float | None = None
@@ -426,6 +431,10 @@ class MarlDeployNode(Node):
         """Return the node's clock in s: the arm goals' time base."""
         return self.get_clock().now().nanoseconds * 1e-9
 
+    def _gait_now(self, now: float) -> float:
+        """Return the gait clock's time in s: sim time in sim, else now (monotonic), which no clock change moves."""
+        return self._robot_time() if self.get_parameter("use_sim_time").value else now
+
     def _guard_arms(self, state: RobotState) -> None:
         """Hold the arms and abort their goals when one is about to touch the body or the other arm."""
         breach = self._arms_guard.step(self.controller, state, self._robot_time())
@@ -511,6 +520,7 @@ class MarlDeployNode(Node):
         if self._lowstate is not None:
             self._grasp.abort_all("the episode restarted at the elastic band's release")
             self.controller.reset(self._robot_state(self._lowstate))
+            self._gait_time.reset()
 
     def _tick(self) -> None:
         """Run one control tick: the grasp-frame poses, the heartbeat and freshness gates, then the pre-pose or a policy
@@ -544,11 +554,17 @@ class MarlDeployNode(Node):
         if not (np.isfinite(state.q).all() and np.isfinite(state.quat).all()):
             self._latch("non-finite /lowstate")
             return
-        if is_catch_up(now, self._last_tick_start, self._last_publish, 1.0 / self._control_hz,
-                       MIN_COMMAND_GAP / self._control_hz):
+        stepping = self._gait_time.running
+        overrun = (STEP_AT_ONCE if stepping else 1.0) / self._control_hz
+        catch_up = is_catch_up(now, self._last_tick_start, self._last_publish, overrun,
+                               MIN_COMMAND_GAP / self._control_hz)
+        if catch_up and not (stepping and self._skipped):
             # rclpy's catch-up for a tick an overrun missed: the next tick on the timer's grid steps instead, and the
             # tick meter reports the one lost
+            self._skipped = True
             return
+        self._skipped = False
+        took = 0.0 if self._last_tick_start is None else self._last_publish - self._last_tick_start
         self._last_tick_start = now
 
         if not self._engaged:
@@ -559,7 +575,11 @@ class MarlDeployNode(Node):
             self._release_band()
 
         self._guard_arms(state)
-        cmd = self.controller.step(state)
+        periods = self._gait_time.advance(self._gait_now(now), took)
+        if self._gait_time.left_out > 0.0:
+            self.get_logger().warn("no policy step for a while: the gait clock left out "
+                                   f"{1e3 * self._gait_time.left_out:.0f} ms of it", throttle_duration_sec=1.0)
+        cmd = self.controller.step(state, periods)
         for name, obs in self.controller.last_obs.items():
             if not np.isfinite(obs).all():
                 self._latch(f"non-finite {name} observation")

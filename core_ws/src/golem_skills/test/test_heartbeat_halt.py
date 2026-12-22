@@ -6,8 +6,10 @@ import time
 from unittest.mock import Mock
 
 from action_msgs.msg import GoalStatus
-from custom_ros_messages.action import GraspFrameTarget
-from golem_skills.base import SkillsBase
+from builtin_interfaces.msg import Duration
+from custom_ros_messages.action import GraspFrameTarget, SkillGrasp
+from golem_skills.actions.execution import MotionRun
+from golem_skills.base import ARM_GUARD_PREFIX, ARM_GUARD_STOPS_MAX, SkillsBase
 from golem_skills.node import SkillsNode
 from golem_skills.robots import robot_profile
 import pytest
@@ -295,6 +297,45 @@ def test_a_planning_word_later_in_the_message_still_halts(skills):
         GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
         'execution failed after planning failed: x'), 'posture')
     assert skills.arm_halt_reason() is not None
+
+
+GUARD_STOP = ('arm guard: left_wrist_yaw_link is closing on torso_link: 45 mm apart at 0.29 m/s; '
+              'the arms hold where they are')
+
+
+def _guard_stop(skills):
+    """End an arm move with an arm guard stop."""
+    skills._note_arm_move_status(FakeResponse(
+        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED, GUARD_STOP), 'move')
+
+
+def test_an_arm_guard_stop_leaves_the_arms_free_to_retreat(skills):
+    """An arm guard stop fails only its move, until one goal has taken too many of them."""
+    skills._guard_stops = []
+    _beat(skills, True)
+    for _ in range(ARM_GUARD_STOPS_MAX):
+        _guard_stop(skills)
+        assert skills.arm_halt_reason() is None
+    _guard_stop(skills)
+    assert GUARD_STOP in skills.arm_halt_reason()
+
+
+def test_a_new_goal_forgets_guard_stops_and_a_failed_one_reports_them(skills):
+    """The stops count per skill goal, and its abort message names the last of them once."""
+    skills._guard_stops = ['arm guard: an earlier goal']
+    goal = Mock(is_cancel_requested=False, request=Mock(timeout=Duration()))
+    run = MotionRun(skills, goal, SkillGrasp, 'grasp')
+    assert skills._guard_stops == []
+    _guard_stop(skills)
+    message = run.abort('no candidate was reached').message
+    assert message.startswith('no candidate was reached') and message.count(GUARD_STOP) == 1
+    assert run.abort(f'stopped: {GUARD_STOP}').message.count(GUARD_STOP) == 1
+
+
+def test_the_guard_prefix_is_lmg_deploys():
+    """The prefix matched here is the one lmg_deploy starts its message with."""
+    arm_guard = pytest.importorskip('lmg_deploy.arm_guard')
+    assert ARM_GUARD_PREFIX == arm_guard.ABORT_PREFIX
 
 
 @pytest.mark.parametrize('accepted', [True, False])

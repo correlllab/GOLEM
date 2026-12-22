@@ -11,19 +11,21 @@ import numpy as np
 import pytest
 
 from builtin_interfaces.msg import Time
-from geometry_msgs.msg import Point, Pose
+from geometry_msgs.msg import Point, Pose, TransformStamped
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.box_sources import BoxReading
 from golem_skills.hand_camera import HandFrame, lift
+from golem_skills.perception import Perception
 from golem_skills.robots import H12, G1
 from golem_skills.target_memory import ObjectMemory
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.reach_model import ReachResult
 from golem_skills.skills.hand_look import (
     AIM_MAX_MOVES, HandLook, LOOK_MIN_DEPTH_M, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index,
-    pick_sighting, posture_pose, Sighting)
+    pick_sighting, posture_pose, Sighting, trimmed_mask,
+    with_edge_points)
 
 W, H = 80, 60
 # the RoboCasa hand camera the look poses are solved for: 256 px, fx 231 px, and
@@ -85,6 +87,67 @@ def test_the_lift_places_the_points_where_the_camera_was():
     assert pts.shape == (1, 3)
     assert pts[0] == pytest.approx([0.25, -0.2, 0.15 - 0.30], abs=1e-6)
     assert len(lift(_frame(depth_m=0.10), None, T, LOOK_MIN_DEPTH_M, 3.0)) == 0
+
+
+def test_a_trimmed_mask_loses_the_pixels_that_see_past_the_object():
+    """Two pixels go from every side of a wide mask; a strip the trim would halve is kept."""
+    mask = np.zeros((40, 40), bool)
+    mask[10:30, 5:25] = True
+    inner = trimmed_mask(mask)
+    assert inner.sum() == 16 * 16 and inner[12:28, 7:23].all()
+    strip = np.zeros((40, 40), bool)
+    strip[10:30, 5:10] = True
+    assert trimmed_mask(strip).sum() == strip.sum()
+
+
+def test_edge_points_on_the_object_are_kept_and_those_behind_or_under_it_are_not():
+    """The top's far edge comes back; the table 9 cm behind and at the foot stays out."""
+    inner = np.array([[0.30, 0.0, -0.09], [0.33, 0.0, -0.09], [0.30, 0.0, -0.13]])
+    edge = np.array([[0.34, 0.0, -0.09], [0.43, 0.0, -0.135], [0.295, 0.0, -0.135]])
+    cloud = with_edge_points(inner, edge)
+    assert len(cloud) == 4 and cloud[-1] == pytest.approx(edge[0])
+    assert with_edge_points(inner, None) is inner
+
+
+class _Sway(Perception):
+    """Lift a frame on a pelvis that stands at x = `stamp s` / 100 in the world, now at 10 s."""
+
+    world_frame = 'camera_init'
+
+    def __init__(self):
+        """Look down from 0.4 m above the pelvis's origin."""
+        self.tf_buffer = self
+
+    def lookup_transform(self, target, _source, when, timeout=None):
+        """Return the pelvis's world pose at `when`, or the camera's fixed pose on the pelvis."""
+        t = TransformStamped().transform
+        t.rotation.w = 1.0
+        if target == 'camera_init':
+            t.translation.x = (when.nanoseconds * 1e-9 or 10.0) / 100.0
+        else:
+            t.translation.z = 0.4
+            t.rotation.x, t.rotation.w = 1.0, 0.0
+        return SimpleNamespace(transform=t)
+
+
+def test_a_cloud_lifted_after_the_base_swayed_is_where_the_object_is_now():
+    """A base 5 cm further on than at the frame's stamp sees the point 5 cm nearer."""
+    mask = np.zeros((H, W), bool)
+    mask[H // 2, W // 2] = True
+    pts = _Sway().frame_to_cloud(_frame(stamp_s=5), mask, 'pelvis', LOOK_MIN_DEPTH_M)
+    assert pts[0] == pytest.approx([-0.05, 0.0, 0.1], abs=1e-6)
+
+
+def test_a_point_is_anchored_with_the_pose_its_cloud_was_carried_to():
+    """The base sways on after the lift; the anchor uses the pose the cloud is expressed in."""
+    mask = np.zeros((H, W), bool)
+    mask[H // 2, W // 2] = True
+    now = np.eye(4)
+    now[0, 3] = 0.08
+    pts = _Sway().frame_to_cloud(_frame(stamp_s=5), mask, 'pelvis', LOOK_MIN_DEPTH_M, now=now)
+    assert pts[0] == pytest.approx([-0.03, 0.0, 0.1], abs=1e-6)
+    w = HandLook.pelvis_point_in_world(None, pts[0], now)
+    assert (w.position.x, w.position.y, w.position.z) == pytest.approx((0.05, 0.0, 0.1), abs=1e-6)
 
 
 class _Clock:
@@ -207,10 +270,19 @@ class _Node(HandLook):
         m[20:40, 45:65] = 255
         return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes())
 
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True):
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True,
+                       now=None):
         """Lift with the camera 0.3 m above the pelvis origin, looking down."""
         T = np.diag([1.0, -1.0, -1.0, 1.0])
         return lift(frame, mask, T, min_depth, 3.0)
+
+    def _pelvis_in_world(self, when=None):
+        """Return None: the stub base has no world pose."""
+        return None
+
+    def _pelvis_moved_since(self, seen_from, now=None):
+        """Return the identity: the stub base stands still."""
+        return np.eye(4)
 
     def _transform_pose(self, pose, src, dst):
         """Return the hand's pose: left at +y, right at -y."""
@@ -234,7 +306,8 @@ def test_both_arms_look_in_one_move_and_the_seeing_camera_wins():
     assert len(node.moves) == 1 and node.opened == ['left', 'right']
     step = node.moves[0][1]
     assert step['left'][1] > 0.1 and step['right'][1] < -0.1
-    assert len(sight.obj_cloud) == 400 and len(sight.scene) == W * H
+    # the trimmed edge comes back where it is level with the rest
+    assert len(sight.obj_cloud) == 20 * 20 and len(sight.scene) == W * H
 
 
 def test_the_sweep_goes_from_near_to_far_and_stops_at_the_first_sighting():

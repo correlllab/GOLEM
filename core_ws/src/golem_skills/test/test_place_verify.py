@@ -192,9 +192,9 @@ class _VerifyNode:
         cloud = self.sights.pop(0) if self.sights else self.later
         if cloud is None:
             return None, 'no box'
-        return SimpleNamespace(obj_cloud=cloud, scene=None), None
+        return SimpleNamespace(obj_cloud=cloud, scene=None, seen_from=None), None
 
-    def remember_seen(self, obj, cloud, source, scene=None):
+    def remember_seen(self, obj, cloud, source, scene=None, seen_from=None):
         """Record the memory entry written."""
         self.remembered.append((obj, source))
 
@@ -368,6 +368,24 @@ def test_a_release_with_its_bottom_and_height_is_a_fresh_place_target():
     e, why = node.object_memory.fresh('purple block', 10.0, (0.0, 0.0, 0.0))
     assert why is None and e.source == 'placed'
     np.testing.assert_allclose(e.top, (0.41, -0.19, -0.02), atol=1e-9)
+
+
+def test_an_object_let_go_above_its_target_is_remembered_on_it():
+    """A bottom 3 cm over the target's top drops onto it; one under it or far over stays."""
+    node = _ReleaseNode()
+    node.world_frame = 'camera_init'
+    node._transform_pose = lambda pose, src, dst: pose
+    node._world_point_in_pelvis = lambda w: np.array([w.position.x, w.position.y, w.position.z])
+    top = Pose(position=Point(x=0.40, y=-0.20, z=-0.10))
+
+    def landed(z):
+        """Return the remembered bottom's z for an object let go with its bottom at `z`."""
+        point, frame = PlaceSkill._landed_bottom(node, ((0.41, -0.19, z), 'camera_init'), top)
+        assert point[:2] == (0.41, -0.19) and frame == 'camera_init'
+        return point[2]
+    assert landed(-0.07) == pytest.approx(-0.10)
+    assert landed(-0.105) == pytest.approx(-0.105) and landed(0.0) == pytest.approx(0.0)
+    assert PlaceSkill._landed_bottom(node, None, top) is None
 
 
 def test_a_release_without_its_bottom_is_only_a_hint():

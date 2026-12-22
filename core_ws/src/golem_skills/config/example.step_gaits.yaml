@@ -1,0 +1,27 @@
+# Step-skill settings measured per lmg_deploy policy: config/<robot>/step_gaits.yaml.
+# The skills parameter step_gait picks an entry; a policy without one is refused.
+# Measure a policy with: tests/blocks/test_blocks_stack.sh --arm-stack lmg --step-sweep prep
+#
+# '<run>/<agent>', from source.checkpoint in the policy's export.yaml. Its keys are any step_*
+# parameters (skills/step.py STEP_PARAMS documents each, with its unit); the rest keep their
+# defaults, and one set on the skills node itself wins.
+PPO-2026-01-31_1200_Example/agent_100:
+  step_profile: lmg                    # lmg for every lmg_deploy policy
+  step_lmg_coast_sec: 2.2              # s after a stop until the base has come to rest
+  step_lmg_stop_lag: 0.8               # s, forward: coast (m) over the speed at the stop (m/s)
+  step_lmg_stop_lag_back: 0.3          # s, the same walking back; negative: as forward
+  step_lmg_stop_lag_lateral: 0.4       # s, sideways to the left
+  step_lmg_stop_lag_right: 0.7         # s, sideways to the right; negative: as left
+  step_lmg_stop_lag_turn: 0.1          # s, turning left: coast (rad) over the rate (rad/s)
+  step_lmg_stop_lag_turn_right: 0.9    # s, turning right; negative: as left
+  # [m forward, m left, rad left] the base still goes after a hold in that direction, in its frame
+  # at the stop. With any of them set they replace the stop lags; leave all six out to use those.
+  step_lmg_coast_forward: [0.2, -0.05, 0.0]
+  step_lmg_coast_back: [-0.1, -0.05, 0.0]
+  step_lmg_coast_left: [0.05, 0.1, 0.0]
+  step_lmg_coast_right: [0.05, -0.1, 0.0]
+  step_lmg_coast_turn_left: [0.1, -0.05, 0.1]
+  step_lmg_coast_turn_right: [0.1, -0.05, -0.1]
+  step_lmg_turn_first: 0.15            # rad, a larger yaw error is turned out before the walk
+  step_lmg_heading_gain: 1.0           # 1/s, steer the yaw while translating; 0: off
+  step_lmg_pose_gain: 1.0              # 1/s, steer the position while translating; 0: off

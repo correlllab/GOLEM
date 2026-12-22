@@ -86,6 +86,7 @@ class MotionRun(GoalRun):
         self._label = label
         node._arm_halt_reason = None
         node._stance_halt = None
+        node._guard_stops = []
 
     def _message(self, text):
         """Identify the skill in a shared node log."""
@@ -99,8 +100,11 @@ class MotionRun(GoalRun):
         return True
 
     def abort(self, message):
-        """Include the balance guard's suggested recovery step at most once."""
+        """Include the balance guard's recovery step and the arm guard's last stop, once each."""
         stance = getattr(self._node, '_stance_halt', None)
         if stance and 'step dx=' not in message:
             message = f'{message}; {stance}'
+        stops = getattr(self._node, '_guard_stops', None)
+        if stops and stops[-1] not in message:
+            message = f'{message}; {len(stops)} arm guard stop(s), the last: {stops[-1]}'
         return super().abort(message)

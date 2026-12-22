@@ -231,6 +231,7 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
     # the set-down flow around the carry: no head-view move, no tower under the spot, and a
     # release, retreat and memory that succeed without a look
     node.clear_head_view = lambda *_a, **_kw: True
+    node.object_memory = SimpleNamespace(held_by=lambda _arm: None)
     node._tower_aim = lambda place, top_p, top_w: (top_p, top_w)
     node._log_level_height = lambda *_a, **_kw: None
     node._log_balance = lambda *_a, **_kw: None

@@ -53,6 +53,13 @@ def test_seen_obliquely_the_mean_leans_1_3cm_toward_the_robot_and_the_midpoint_u
     assert xy_err(c) < 0.001 and abs(c[2] - CENTRE[2]) < 0.002
 
 
+def test_a_side_face_with_most_of_the_points_does_not_pull_the_midpoint():
+    """From low most pixels are on the near side: the far edge's few still count."""
+    rng = np.random.default_rng(3)
+    cloud = np.vstack([face(2, 1, 600, rng), face(0, -1, 3000, rng)])
+    assert xy_err(np.append(extent_midpoint(cloud), 0.0)) < 0.002
+
+
 def test_with_the_far_third_of_the_mask_missing_the_midpoint_errs_8mm_and_the_mean_18mm():
     """A mask missing the top face's far third moves the midpoint 8 mm; the mean 18 mm."""
     rng = np.random.default_rng(2)

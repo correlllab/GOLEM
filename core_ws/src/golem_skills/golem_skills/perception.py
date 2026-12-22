@@ -217,7 +217,8 @@ class Perception:
         # the depth's header names the optical frame the aligned depth is in
         return HandFrame(color, frame.depth, info, depth_msg.header.frame_id or None)
 
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True):
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True,
+                       now=None):
         """
         Back-project `mask` of a HandFrame into (N, 3) points in `target_frame`, or None.
 
@@ -225,8 +226,12 @@ class Perception:
         depth in (`min_depth`, DEPTH_MAX_M) [m]. The camera's pose is TF's at
         the frame's color stamp, so a camera that moved since is placed where
         it took the frame; with `latest_ok`, TF's latest when the stamp is not
-        (yet) in the buffer. None when TF has neither or the mask is off the
-        depth grid.
+        (yet) in the buffer. Points in the pelvis frame are carried to where the
+        pelvis is now (_pelvis_moved_since): a standing base sways while the masks
+        are made, and the callers anchor the points in the world as it stands now.
+        `now`: the _pelvis_in_world pose to carry them to, None for the latest; clouds
+        that belong together share one, as the base can sway 2 cm between two lookups.
+        None when TF has neither or the mask is off the depth grid.
         """
         cam_frame = frame.frame_id
         tf = None
@@ -242,11 +247,35 @@ class Perception:
                     f'{"the frame stamp" if when.nanoseconds else "latest"} failed: {e}')
         if tf is None:
             return None
-        pts = lift(frame, mask, transform_to_matrix(tf.transform), min_depth, DEPTH_MAX_M)
+        T = transform_to_matrix(tf.transform)
+        if target_frame == 'pelvis' and when.nanoseconds:
+            T = self._pelvis_moved_since(self._pelvis_in_world(when), now) @ T
+        pts = lift(frame, mask, T, min_depth, DEPTH_MAX_M)
         if pts is None:
             self.get_logger().error(
                 f'frame_to_cloud: mask {mask.shape} != depth {frame.depth.shape}')
         return pts
+
+    def _pelvis_in_world(self, when=None):
+        """Return the pelvis's 4x4 pose in self.world_frame at Time `when` (None: now), or None."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', when or Time(),
+                                                 timeout=RclpyDuration(seconds=0.5))
+        except TransformException:
+            return None
+        return transform_to_matrix(tf.transform)
+
+    def _pelvis_moved_since(self, seen_from, now=None):
+        """
+        Return the 4x4 that carries a pelvis-frame point seen from `seen_from` to the pelvis now.
+
+        `seen_from`: a _pelvis_in_world pose, and so is `now` (None: the latest). The
+        identity without `seen_from` or the world TF.
+        """
+        now = self._pelvis_in_world() if now is None else now
+        if seen_from is None or now is None:
+            return np.eye(4)
+        return np.linalg.inv(now) @ seen_from
 
     def _depth_to_cloud(self, mask, target_frame):
         """

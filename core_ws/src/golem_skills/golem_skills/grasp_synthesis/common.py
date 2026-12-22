@@ -27,6 +27,8 @@ PLANNING_FRAME = 'pelvis'
 # percentile cut at each end of an object cloud's extents, against depth speckle and
 # the mask's bleed (robust_extents)
 EXTENT_PERCENTILE = 2.0
+# m: the horizontal cells extent_midpoint counts each once
+EXTENT_CELL_M = 0.003
 
 
 def robust_extents(points):
@@ -43,8 +45,18 @@ def robust_extents(points):
 
 
 def extent_midpoint(points):
-    """Return the (x, y) midpoint of `points`' robust horizontal extents (robust_extents)."""
-    lo, hi = robust_extents(np.asarray(points, dtype=float)[:, :2])
+    """
+    Return the (x, y) midpoint of `points`' robust horizontal extents (robust_extents).
+
+    Each EXTENT_CELL_M cell counts once: a side facing the camera stacks most of the points
+    over a few cells and the top's far edge gets few, so percentiles of the points
+    themselves cut the far edge off (6 mm on a 5 cm cube seen from low).
+    """
+    xy = np.asarray(points, dtype=float)[:, :2]
+    _, cell, n = np.unique(np.floor(xy / EXTENT_CELL_M), axis=0, return_inverse=True,
+                           return_counts=True)
+    means = np.stack([np.bincount(cell.ravel(), xy[:, k]) / n for k in (0, 1)], axis=1)
+    lo, hi = robust_extents(means)
     return 0.5 * (lo + hi)
 
 

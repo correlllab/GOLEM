@@ -77,9 +77,10 @@ class FakeLook:
         """Return a silent logger."""
         return _Log()
 
-    def goto_posture(self, name, posture, outer_gh=None):
-        """Count a 'prep' move."""
+    def goto_posture(self, name, posture, outer_gh=None, plan=True):
+        """Count a 'prep' move and note whether it was planned."""
         self.prepped += 1
+        self.planned = plan
         return True
 
 
@@ -88,6 +89,13 @@ def test_no_memory_entry_goes_to_prep():
     s = FakeLook((0.0, 0.5, 0.5))
     assert s.clear_head_view('blue block', None)
     assert s.prepped == 1
+
+
+def test_a_full_hand_clears_the_view_without_a_plan():
+    """Asked for no plan, the arms go to 'prep' straight; by default they are planned."""
+    s = FakeLook((0.0, 0.5, 0.5))
+    assert s.clear_head_view('blue block', None) and s.planned
+    assert s.clear_head_view('blue block', None, plan=False) and not s.planned
 
 
 def test_a_remembered_block_below_the_head_image_skips_prep():

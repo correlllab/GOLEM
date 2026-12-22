@@ -205,7 +205,8 @@ ARM_MOVE_STABLE_STOP_MSGS = 20
 # the planner could reach (REACHED_APPROXIMATE). Every other abort (outcome
 # FAILED: a stale /lowstate, an execution failure, a fault, a bad target) halts
 # the arms for the rest of the skill goal (_note_arm_move_status), except a
-# planning failure (PLANNING_FAILED_PREFIX).
+# planning failure (PLANNING_FAILED_PREFIX) and an arm guard stop
+# (ARM_GUARD_PREFIX).
 NOT_REACHED = GraspFrameTarget.Result.NOT_REACHED
 SHORT_OF_TARGET = (NOT_REACHED, GraspFrameTarget.Result.REACHED_APPROXIMATE)
 FAILED = GraspFrameTarget.Result.FAILED
@@ -213,11 +214,22 @@ FAILED = GraspFrameTarget.Result.FAILED
 # (frame_task_server._grasp_path): the plan comes before any motion and a stale
 # state is reported apart, so the arms have not moved and nothing is faulted.
 PLANNING_FAILED_PREFIX = 'planning failed:'
+# The start of lmg_deploy's FAILED message when its arm guard held the arms before
+# one touched the body or the other arm (lmg_deploy.arm_guard.ABORT_PREFIX): nothing
+# is faulted, and a different move, a retreat above all, may follow.
+ARM_GUARD_PREFIX = 'arm guard: '
+# SAFETY: guard stops one skill goal may take; the next halts the arms for its rest
+ARM_GUARD_STOPS_MAX = 3
 
 
 def is_planning_failure(outcome, message):
     """Return whether an arm goal's result is a planning failure: FAILED before any motion."""
     return outcome == FAILED and str(message).startswith(PLANNING_FAILED_PREFIX)
+
+
+def is_guard_stop(outcome, message):
+    """Return whether an arm goal's result is an arm guard stop: FAILED, the arms held."""
+    return outcome == FAILED and str(message).startswith(ARM_GUARD_PREFIX)
 
 
 def goal_blocked(message):
@@ -481,7 +493,8 @@ class SkillsBase(SkillClients, Perception, Node):
         # canceled on the server; a /grasp_frame_target goal the controller
         # ABORTS with any outcome but SHORT_OF_TARGET (a stale robot state, an
         # execution failure, a fault) halts the arms for the rest of the skill
-        # goal; a planning failure fails only that move. See arm_halt_reason().
+        # goal; a planning failure or an arm guard stop fails only that move. See
+        # arm_halt_reason().
         self.declare_parameter('heartbeat_timeout', HEARTBEAT_TIMEOUT_SEC)
         self.arm_goal_min_timeout = float(self.declare_parameter(
             'arm_goal_min_timeout', 0.0, ParameterDescriptor(
@@ -496,6 +509,8 @@ class SkillsBase(SkillClients, Perception, Node):
         self._last_beat = None
         self._safety_latched = False
         self._arm_halt_reason = None
+        # messages of the arm guard's stops during the current skill goal
+        self._guard_stops = []
         # whether the last arm goal ended in a planning failure (goto_posture's fallback),
         # and whether that failure was an obstacle at the goal itself
         self._last_planning_failed = False
@@ -1058,17 +1073,29 @@ class SkillsBase(SkillClients, Perception, Node):
         Latch an arm halt for the rest of the goal after a failed arm move `what`.
 
         Latched when the controller aborted the move for anything but not
-        reaching its target (SHORT_OF_TARGET) or a planning failure, or when
-        the move has no result because a halt canceled it.
+        reaching its target (SHORT_OF_TARGET), a planning failure or an arm guard
+        stop, or when the move has no result because a halt canceled it.
 
         SAFETY: a planning failure (is_planning_failure) does not latch: the
         controller plans before it moves and reports a stale state apart, so the
         arms are where the move found them and the next move may still run. Every
         other FAILED abort (a stale state, an execution failure, a fault) latches.
+
+        SAFETY: an arm guard stop (is_guard_stop) does not latch either, so the arms can
+        be moved away from what they were closing on; the move after it must be another
+        one. More than ARM_GUARD_STOPS_MAX of them in one skill goal latch.
         """
         if (response is not None and response.status == GoalStatus.STATUS_ABORTED
                 and is_planning_failure(response.result.outcome, response.result.message)):
             self.get_logger().warn(f'{what}: {response.result.message}; the arms did not move')
+        elif (response is not None and response.status == GoalStatus.STATUS_ABORTED
+                and is_guard_stop(response.result.outcome, response.result.message)):
+            self._guard_stops.append(response.result.message)
+            self.get_logger().warn(f'{what}: {response.result.message}')
+            if len(self._guard_stops) > ARM_GUARD_STOPS_MAX:
+                self._arm_halt_reason = (f'{len(self._guard_stops)} arm guard stops in one goal; '
+                                         f'the last: {response.result.message}')
+                self.get_logger().error(f'arm halted: {self._arm_halt_reason}')
         elif (response is not None and response.status == GoalStatus.STATUS_ABORTED
                 and response.result.outcome not in SHORT_OF_TARGET):
             self._arm_halt_reason = (

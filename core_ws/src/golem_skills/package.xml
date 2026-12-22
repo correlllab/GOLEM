@@ -12,6 +12,8 @@
   <exec_depend>golem_upper_ik</exec_depend>
   <!-- the leg joint limits of the balance guard: its robot profiles -->
   <exec_depend>golem_safety</exec_depend>
+  <!-- the shipped policy, which picks its measured step settings (step_gait) -->
+  <exec_depend>lmg_deploy</exec_depend>
   <exec_depend>unitree_hg</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>python3-yaml</exec_depend>

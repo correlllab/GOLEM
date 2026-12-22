@@ -122,6 +122,14 @@ LEVEL_FRAME = 'odom'
 # estimates' error eating the gap; the cubes still stood); 2 cm puts the
 # measured gap near +1 cm, and a 5 cm cube dropped 1 cm settles flat.
 SET_DOWN_GAP_M = 0.02
+# m: a released object's bottom at most this far above the target's top is taken to land on
+# it (_landed_bottom): SET_DOWN_GAP_M and the estimates' error, under a 5 cm cube and a bit
+LANDING_MAX_DROP_M = 0.06
+# m, rad: how near the emptied hand must come to each waypoint toward 'prep', in free space
+# above the tower. An arm held 15 mm and 0.12 rad off by the whole-body policy is on its way;
+# giving up there leaves it low beside the torso, where the next planned move closes on it.
+RETREAT_PREP_LIN_TOL = 0.04
+RETREAT_PREP_ANG_TOL = 0.25
 # m: the finger contact point above the target's top face when the held object's
 # bottom is unknown. Assumes the object reaches at most 9 cm below the contact
 # point (a 5 cm cube grasped anywhere on it reaches 5 cm), so the fingers and
@@ -822,7 +830,10 @@ class PlaceSkill(PlaceServo):
         # held object with them, unless the memory places the target outside
         # the head's image (clear_head_view). The skill has not moved the arm
         # yet, so a failure here leaves everything where it was.
-        if not self.clear_head_view(place, gh):
+        # SAFETY: a full hand goes straight, in short goals: from over the middle column the
+        # planned way to 'prep' first swings it 10 cm toward the other hand, at 0.8 m/s
+        full = any(self.object_memory.held_by(a) is not None for a in ARMS)
+        if not self.clear_head_view(place, gh, plan=not full):
             return run.abort("move to 'prep' before detection failed")
         use_pointing = bool(getattr(goal, 'use_pointing', False))
         if use_pointing:
@@ -851,7 +862,7 @@ class PlaceSkill(PlaceServo):
                 top_p = self.memory_point_in_pelvis(replace(found.entry, point=found.entry.top))
                 if top_p is None:
                     return run.abort(f'place target: TF {found.entry.frame} -> pelvis unavailable')
-            top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
+            top_w = self.pelvis_point_in_world(top_p, found.seen_from)
             targets = [(top_p, top_w, '')]
         top_p, top_w, _ = targets[0]
         self.publish_tf(approach_target_tf(
@@ -924,6 +935,7 @@ class PlaceSkill(PlaceServo):
                 if pinch is not None:
                     hang = pinch.position.z - b.position.z
         climb = retreat_climb(height_held, hang, approach_z)
+        bottom_w = self._landed_bottom(bottom_w, targets[k][1])
         placed = self._remember_release(arm, bottom_w, height_held)
         # the grasp this hand made is over
         if outcome is not None and outcome.arm == arm:
@@ -1059,6 +1071,26 @@ class PlaceSkill(PlaceServo):
             return tuple(float(v) for v in p), 'pelvis'
         return (w.position.x, w.position.y, w.position.z), self.world_frame
 
+    def _landed_bottom(self, bottom, top_w):
+        """
+        Return `bottom` (_placed_bottom's) lowered onto the target's top face `top_w`.
+
+        The hand opens a little above the target and the object drops onto it; without this
+        the memory would keep it that much too high, and so would the next place on it.
+        `top_w`: the top-face centre in the world frame (Pose) or None. A bottom below the
+        top, or more than LANDING_MAX_DROP_M over it, is returned as it is.
+        """
+        top_p = None if top_w is None else self._world_point_in_pelvis(top_w)
+        if bottom is None or bottom[1] != self.world_frame or top_p is None:
+            return bottom
+        b = self._transform_pose(pose_at(bottom[0]), self.world_frame, 'pelvis')
+        if b is None or not 0.0 < b.position.z - float(top_p[2]) <= LANDING_MAX_DROP_M:
+            return bottom
+        w = self._transform_pose(pose_at((b.position.x, b.position.y, float(top_p[2]))),
+                                 'pelvis', self.world_frame)
+        return bottom if w is None else (
+            (w.position.x, w.position.y, w.position.z), self.world_frame)
+
     def _remember_placed(self, name, arm, sight, bottom):
         """
         Write `name` to the memory from a verification sighting; return the Entry.
@@ -1075,7 +1107,8 @@ class PlaceSkill(PlaceServo):
                 b = self._transform_pose(pose_at(point), frame, 'pelvis')
                 point = None if b is None else (b.position.x, b.position.y, b.position.z)
         if point is None:
-            return self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene)
+            return self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene,
+                                      sight.seen_from)
         bottom_p = np.asarray(point, dtype=float)
         top_p = np.array([bottom_p[0], bottom_p[1], float(top_face_centre(sight.obj_cloud)[2])])
         mid_p = 0.5 * (bottom_p + top_p)
@@ -1357,8 +1390,8 @@ class PlaceSkill(PlaceServo):
         if not self._straight_line_move(
                 self.robot.pinch_frames[arm], prep, run, gh,
                 RETREAT_MARGINAL_STEP_M if marginal else LINEAR_APPROACH_SEG_M,
-                LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL,
-                APPROACH_ANG_TOL, f"the {arm} hand to 'prep'"):
+                LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC, RETREAT_PREP_LIN_TOL,
+                RETREAT_PREP_ANG_TOL, f"the {arm} hand to 'prep'"):
             return f"the {arm} hand's move to 'prep' stopped short"
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"

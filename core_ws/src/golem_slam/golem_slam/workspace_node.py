@@ -14,6 +14,9 @@ footprint comes nearer the edge than the stop margin. It does not bound what doe
 through Nav2: direct velocity commands, or steps. With no workspace Nav2 is unbounded, and
 callers that need one (the skills' search) refuse to drive.
 
+The planner takes no start past its own limit, where the guard still lets the robot stand.
+While the robot stands there the planner's mask is open round it, towards the inside only.
+
 A confirmed workspace is ready only once the planner's costmap shows its keepout, and while
 /projected_map, the map both costmaps are made from, keeps coming.
 
@@ -40,6 +43,7 @@ import math
 import os
 
 import numpy as np
+from scipy import ndimage
 import rclpy
 from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import Point, PointStamped
@@ -57,8 +61,8 @@ import yaml
 
 from golem_slam.dynamic_footprint import parse_polygon
 from golem_slam.workspace import (
-    BUFFER, contains, edge_distance, FORBIDDEN, MASK_BORDER, NO_SAY, polygon_error, Workspace,
-    WorkspaceState)
+    BUFFER, contains, edge_distance, FORBIDDEN, MASK_BORDER, NO_SAY, polygon_error,
+    START_RADIUS, Workspace, WorkspaceState)
 
 MAP_FRAME = 'map'
 STATE_TOPIC = '/workspace/state'
@@ -80,6 +84,10 @@ NAV2_ACTIONS = ('navigate_to_pose', 'navigate_through_poses', 'follow_path', 'ba
 POSE_MAX_AGE = 0.5
 # s between two cancels while the robot stays past the margin
 CANCEL_PERIOD = 0.5
+# m the robot moves past the planner's limit before the way back in is opened anew from there
+WAY_IN_STEP = 0.05
+# s between two such openings: each makes the planner refresh its costmap
+WAY_IN_PERIOD = 1.0
 
 
 def yaw_of(q):
@@ -111,13 +119,14 @@ def pad_mask(origin, data, resolution, fill, cells):
     return (origin[0] - before[1] * resolution, origin[1] - before[0] * resolution), padded
 
 
-def shows_keepout(costmap, workspace):
+def shows_keepout(costmap, workspace, start=None):
     """
     Return whether a costmap (OccupancyGrid in map) forbids what the planner must not use.
 
     That is every cell within MASK_BORDER of the polygon's extent whose centre is outside the
     workspace or less than its centre_margin from the edge, but for a cell's width at both
-    limits. No path crosses that band, so what lies beyond it does not matter.
+    limits. No path crosses that band, so what lies beyond it does not matter. `start`: the
+    robot's (x, y) when a way back in is open from there: it may be open there too.
     """
     info = costmap.info
     data = np.array(costmap.data, dtype=np.int8).reshape(info.height, info.width)
@@ -131,6 +140,14 @@ def shows_keepout(costmap, workspace):
     margin = workspace.centre_margin - info.resolution
     allowed = contains(workspace.polygon, x, y) & (
         edge_distance(workspace.polygon, x, y) >= margin)
+    if start is not None:
+        (x0, y0), mask = workspace.mask(workspace.centre_margin, info.resolution / 2, start)
+        # one costmap cell round each open one
+        opened = ndimage.binary_dilation(mask == NO_SAY, np.ones((5, 5), dtype=bool))
+        col = np.floor((x - x0) / (info.resolution / 2)).astype(int)
+        row = np.floor((y - y0) / (info.resolution / 2)).astype(int)
+        on = (row >= 0) & (row < mask.shape[0]) & (col >= 0) & (col < mask.shape[1])
+        allowed[on] |= opened[row[on], col[on]]
     return bool((data[~allowed] == FORBIDDEN).all())
 
 
@@ -180,6 +197,8 @@ class WorkspaceNode(Node):
         self.costmap, self.costmap_sub = None, None
         self.map_to_odom = None
         self.last_cancel = None
+        # the robot's (x, y) the planner's mask is open round, or None; when it was opened
+        self.way_in, self.way_in_at = None, None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -271,7 +290,7 @@ class WorkspaceNode(Node):
                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         costmap, self.costmap = self.costmap, None
         if (costmap is not None and Time.from_msg(costmap.header.stamp) >= self.confirmed_at
-                and shows_keepout(costmap, self.workspace)):
+                and shows_keepout(costmap, self.workspace, self.way_in)):
             self.confirmed_at = None
             self.get_logger().info("the planner's costmap shows the workspace")
 
@@ -351,6 +370,7 @@ class WorkspaceNode(Node):
             raise ValueError(f'the robot does not stand inside: {why}')
         self.workspace, self.draft, self.doubt = workspace, [], ''
         self.confirmed_at = self.get_clock().now()
+        self.way_in = (x, y) if self._centre_room(x, y) < 0.0 else None
         self._publish_masks()
         return (f'workspace of {len(workspace.polygon)} points in force: Nav2 keeps the '
                 f"robot's centre {workspace.centre_margin:.2f} m inside its edge")
@@ -358,6 +378,7 @@ class WorkspaceNode(Node):
     def clear(self):
         """Take the workspace out of force: Nav2 is unbounded and the search will not drive."""
         self.workspace, self.doubt, self.confirmed_at = None, '', None
+        self.way_in = None
         self._publish_masks()
         return 'no workspace: Nav2 is NOT bounded'
 
@@ -379,13 +400,48 @@ class WorkspaceNode(Node):
         if self.workspace is not None:
             why = self.doubt
             try:
-                ok, outside = self.workspace.fits(*self.robot_pose())
+                pose = self.robot_pose()
+                ok, outside = self.workspace.fits(*pose)
                 why = why or ('' if ok else outside)
+                if not why:
+                    self._open_way_in(*pose[:2])
             except ValueError as error:
                 why = why or str(error)
             if why:
                 self._stop_nav2(why)
         self.state_pub.publish(String(data=self.state().to_json()))
+
+    def _centre_room(self, x, y):
+        """Return how far (m) inside the planner's limit a point of the workspace lies."""
+        return float(edge_distance(self.workspace.polygon, np.array([x]), np.array([y]))[0]
+                     ) - self.workspace.centre_margin
+
+    def _open_way_in(self, x, y):
+        """
+        Open the planner's mask round a robot past its limit, and close it once it is back.
+
+        SAFETY: only called where the guard allows the robot; what opens is no nearer the
+        edge than the robot, but for its own cell.
+        """
+        room = self._centre_room(x, y)
+        if room < 0.0:
+            if self.way_in is not None and math.dist(self.way_in, (x, y)) <= WAY_IN_STEP:
+                return
+            # on its way in, the opening it started with still holds
+            if self.way_in is not None and room > self._centre_room(*self.way_in):
+                return
+        elif self.way_in is None or room < START_RADIUS:
+            return
+        now = self.get_clock().now()
+        if (self.way_in_at is not None
+                and Duration() <= now - self.way_in_at < Duration(seconds=WAY_IN_PERIOD)):
+            return
+        if room < 0.0 and self.way_in is None:
+            self.get_logger().warn(
+                f"the robot is {-room:.2f} m past the planner's limit: Nav2 may plan from "
+                'there, but only inwards')
+        self.way_in, self.way_in_at = ((x, y) if room < 0.0 else None), now
+        self._publish_masks()
 
     def _confirm_from_launch(self):
         """Confirm the file's draft once the robot is in a live map (simulation only)."""
@@ -446,7 +502,9 @@ class WorkspaceNode(Node):
             msg.info.origin.orientation.w = 1.0
             origin, data = (0.0, 0.0), np.array([[NO_SAY]], dtype=np.int8)
             if margins:
-                origin, data = self.workspace.mask(margins[costmap], self.resolution)
+                origin, data = self.workspace.mask(
+                    margins[costmap], self.resolution,
+                    self.way_in if costmap == 'global' else None)
             if costmap == 'global':
                 origin, data = pad_mask(origin, data, self.resolution,
                                         FORBIDDEN if margins else NO_SAY, MASK_CELLS)

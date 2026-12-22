@@ -91,7 +91,9 @@ The robot needs room: the planner keeps its centre the stop margin, 0.10 m and t
 footprint's radius inside the edge (1.13 m on the H1-2 with a 0.5 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node cancels Nav2's goals. Nav2 cannot then drive the robot back from the edge:
-walk it in by hand, or `/workspace/clear`. Near the edge only the planner's limit and this
+walk it in by hand, or `/workspace/clear`. Between the planner's limit and that stop Nav2
+can still drive it back in: the node opens the planner's mask round the robot, towards the
+inside only. Near the edge only the planner's limit and this
 stop protect the footprint: the controller's own mask holds little more than the centre.
 
 A file saved in another bringup is only a draft: it fits the room only if the map started

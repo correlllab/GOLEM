@@ -1,4 +1,5 @@
 """Test that Nav2's planner server takes over a changed workspace, with a map that stays quiet."""
+import math
 import os
 import subprocess
 import threading
@@ -9,10 +10,12 @@ os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 from ament_index_python.packages import get_package_prefix  # noqa: E402
 from geometry_msgs.msg import TransformStamped  # noqa: E402
 from lifecycle_msgs.srv import ChangeState  # noqa: E402
+from nav2_msgs.action import ComputePathToPose  # noqa: E402
 from nav_msgs.msg import OccupancyGrid  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import rclpy  # noqa: E402
+from rclpy.action import ActionClient  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
@@ -31,7 +34,7 @@ class _Planner:
 
     def __init__(self, tmp_path, size):
         """Start it and the workspace node; `size`: the map's side in m."""
-        self.size, self.costmap = size, None
+        self.size, self.costmap, self.robot = size, None, (0.0, 0.0, 0.0)
         params = tmp_path / 'nav2.yaml'
         with open(NAV2) as source:
             params.write_text(source.read().replace('${use_sim_time}', 'false'))
@@ -41,6 +44,7 @@ class _Planner:
         self.maps = self.helper.create_publisher(OccupancyGrid, '/projected_map', LATCHED)
         self.helper.create_subscription(OccupancyGrid, '/global_costmap/costmap',
                                         lambda msg: setattr(self, 'costmap', msg), LATCHED)
+        self.paths = ActionClient(self.helper, ComputePathToPose, 'compute_path_to_pose')
         self.node = workspace_node.WorkspaceNode()
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.helper)
@@ -66,12 +70,17 @@ class _Planner:
         time.sleep(2.0)
 
     def _broadcast(self):
-        """Put the robot at the map's origin."""
+        """Put the robot where `robot` (x, y, yaw in map) says."""
         for parent, child in (('map', 'odom'), ('odom', 'base_footprint')):
             t = TransformStamped()
             t.header.stamp = self.helper.get_clock().now().to_msg()
             t.header.frame_id, t.child_frame_id = parent, child
             t.transform.rotation.w = 1.0
+            if parent == 'odom':
+                x, y, yaw = self.robot
+                t.transform.translation.x, t.transform.translation.y = x, y
+                t.transform.rotation.z = math.sin(yaw / 2)
+                t.transform.rotation.w = math.cos(yaw / 2)
             self.tf.sendTransform(t)
 
     def publish_map(self):
@@ -98,6 +107,20 @@ class _Planner:
         self.node.map_timeout = 1e9
         self.node.draft = list(polygon)
         self.node.confirm()
+
+    def plan(self, x, y):
+        """Return the planner's path from the robot to (x, y) as an (n, 2) array, empty if none."""
+        goal = ComputePathToPose.Goal(planner_id='GridBased')
+        goal.goal.header.frame_id = 'map'
+        goal.goal.pose.position.x, goal.goal.pose.position.y = x, y
+        goal.goal.pose.orientation.w = 1.0
+        assert self.paths.wait_for_server(timeout_sec=5.0)
+        sent = self.paths.send_goal_async(goal)
+        assert self.wait(sent.done)
+        result = sent.result().get_result_async()
+        assert self.wait(result.done)
+        return np.array([(p.pose.position.x, p.pose.position.y)
+                         for p in result.result().result.path.poses]).reshape(-1, 2)
 
     def lethal(self):
         """Return how many cells of the planner's costmap are lethal."""
@@ -155,3 +178,28 @@ def test_a_mask_the_planner_only_partly_takes_is_never_ready(planner, monkeypatc
     assert not planner.node.state().ready and planner.lethal() > 0
     planner.publish_map()
     assert planner.wait(lambda: planner.node.state().ready)
+
+
+@pytest.mark.parametrize('planner', [40.0], indirect=True)
+def test_past_its_limit_the_planner_finds_a_way_in_and_none_along_the_edge(planner, monkeypatch):
+    """With the robot past the limit Nav2 plans inwards; without the opening it plans nothing."""
+    planner.confirm(FIRST)
+    assert planner.wait(lambda: planner.node.state().ready)
+    w = planner.node.workspace
+    limit = 2.2 - w.centre_margin
+    opens = planner.node._open_way_in
+    monkeypatch.setattr(planner.node, '_open_way_in', lambda *_: None)
+    planner.robot = (limit + 0.35, 0.0, math.pi)
+    time.sleep(1.0)
+    assert not len(planner.plan(-1.0, 0.0))
+    monkeypatch.setattr(planner.node, '_open_way_in', opens)
+    assert planner.wait(lambda: planner.node.way_in is not None)
+    assert planner.wait(lambda: len(planner.plan(-1.0, 0.0)) > 0)
+    path = planner.plan(-1.0, 1.0)
+    # one cell of the costmap for where the path starts
+    assert len(path) and path[:, 0].max() <= limit + 0.35 + 0.1
+    assert math.dist(path[-1], (-1.0, 1.0)) < 0.3
+    # 0.8 m along the edge at the same distance from it: outside the limit, refused
+    assert not len(planner.plan(limit + 0.35, 1.0))
+    planner.robot = (0.0, 0.0, 0.0)
+    assert planner.wait(lambda: planner.node.way_in is None)

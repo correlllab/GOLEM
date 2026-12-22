@@ -27,6 +27,8 @@ class FakeSkills:
         self.script = list(script)
         self.sent = []
         self._last_planning_failed = False
+        # the scripted planning failures are lmg_deploy's refusals, and for an obstacle
+        self._last_plan_refused = self._last_goal_blocked = False
         self.robot = robot_profile('h12')
         self.now = 0.0
         self.hand = {'left': pose_at((0.30, 0.20, -0.12)), 'right': pose_at((0.35, -0.20, -0.15))}
@@ -94,6 +96,22 @@ def test_two_planning_failures_take_the_raised_route():
     assert s.goto_posture('prep', PREP)
     assert [p for _, p, _ in s.sent] == [True, False, True, False, False, False]
     assert s.sent[-1][0] == "posture 'prep' route 3/3"
+
+
+def test_a_posture_the_arm_planner_refuses_twice_is_never_sent_unplanned():
+    """SAFETY: after two refusals by lmg_deploy's planner the posture fails, no raised route."""
+    s = FakeSkills([(False, True), (True, False), (False, True)])
+    s._last_plan_refused = True
+    assert not s.goto_posture('prep', PREP)
+    assert [p for _, p, _ in s.sent] == [True, False, True]
+
+
+def test_a_posture_refused_for_an_obstacle_at_it_fails_at_once():
+    """SAFETY: a refusal that names an obstacle at the posture sends nothing more, nor later."""
+    s = FakeSkills([(False, True), (False, True)])
+    s._last_plan_refused = s._last_goal_blocked = True
+    assert not s.goto_posture('prep', PREP) and not s.goto_posture('prep', PREP)
+    assert [p for _, p, _ in s.sent] == [True, True]
 
 
 def test_a_failed_climb_ends_the_fallback():

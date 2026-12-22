@@ -213,11 +213,31 @@ FAILED = GraspFrameTarget.Result.FAILED
 # (frame_task_server._grasp_path): the plan comes before any motion and a stale
 # state is reported apart, so the arms have not moved and nothing is faulted.
 PLANNING_FAILED_PREFIX = 'planning failed:'
+# The start of lmg_deploy's FAILED message when it found no clear motion for a goal,
+# planned or direct (lmg_deploy.goal_planner.REFUSED): it too comes before any motion.
+# With the second (REFUSED_RETRY) the same goal may pass when sent once more: the planner
+# was busy or the robot still walked.
+ARM_PLANNER_PREFIX = 'arm planner: '
+ARM_PLANNER_RETRY_PREFIX = ARM_PLANNER_PREFIX + 'try again: '
+# s of robot time to wait before that second try, for the robot to stand
+ARM_PLANNER_RETRY_WAIT_SEC = 1.0
+# s past its timeout a goal's result is waited for, by its `plan`: lmg_deploy starts the
+# timeout with the motion, after up to 16 s (planned) or 3 s of solving
+# (goal_planner.ANSWER_TIMEOUT_S)
+ARM_RESULT_MARGIN_SEC = {True: 26.0, False: 13.0}
 
 
 def is_planning_failure(outcome, message):
     """Return whether an arm goal's result is a planning failure: FAILED before any motion."""
-    return outcome == FAILED and str(message).startswith(PLANNING_FAILED_PREFIX)
+    return outcome == FAILED and str(message).startswith(
+        (PLANNING_FAILED_PREFIX, ARM_PLANNER_PREFIX))
+
+
+def worth_resending(response):
+    """Return whether an arm goal's response is a refusal the same goal may pass next time."""
+    return (response is not None and response.status == GoalStatus.STATUS_ABORTED
+            and response.result.outcome == FAILED
+            and str(response.result.message).startswith(ARM_PLANNER_RETRY_PREFIX))
 
 
 def goal_blocked(message):
@@ -1168,6 +1188,9 @@ class SkillsBase(SkillClients, Perception, Node):
         short of the controller's tolerance. A planned move stops so only
         within (`lin_tol`, `ang_tol`): its feedback holds still between the
         waypoints of a slow stretch of its path.
+
+        A goal the controller refuses with 'try again' (worth_resending) is sent once
+        more, unless a halt or a cancel came meanwhile.
         """
         halt = self.arm_halt_reason()
         if halt is not None:
@@ -1234,11 +1257,21 @@ class SkillsBase(SkillClients, Perception, Node):
                         f'ang={last["ang"]:.3f}rad) — stopping early')
                     stable_event.set()
 
-        response = self._send_action(
-            self.grasp_target_cli, goal, feedback_cb=_log_feedback,
-            result_timeout=float(duration_sec) + 10.0, outer_gh=outer_gh,
-            stop_event=stable_event,
-            halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
+        def _send():
+            """Send the goal and return its response, or None."""
+            return self._send_action(
+                self.grasp_target_cli, goal, feedback_cb=_log_feedback,
+                result_timeout=float(duration_sec) + ARM_RESULT_MARGIN_SEC[bool(do_plan)],
+                outer_gh=outer_gh, stop_event=stable_event,
+                halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
+
+        response = _send()
+        if worth_resending(response):
+            self.get_logger().warn(f'arm move [{tag}]: {response.result.message}; once more')
+            self._sleep_robot(ARM_PLANNER_RETRY_WAIT_SEC, threading.Event())
+            canceled = outer_gh is not None and outer_gh.is_cancel_requested
+            if self.arm_halt_reason() is None and not canceled:
+                response = _send()
         self._note_arm_move_status(response, f'arm move {tag!r}')
         self._last_planning_failed = (
             response is not None and response.status == GoalStatus.STATUS_ABORTED

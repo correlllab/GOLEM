@@ -7,7 +7,8 @@ from unittest.mock import Mock
 
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import GraspFrameTarget
-from golem_skills.base import SkillsBase
+from geometry_msgs.msg import Point, Pose, Quaternion
+from golem_skills.base import ARM_PLANNER_PREFIX, ARM_PLANNER_RETRY_PREFIX, SkillsBase
 from golem_skills.node import SkillsNode
 from golem_skills.robots import robot_profile
 import pytest
@@ -295,6 +296,49 @@ def test_a_planning_word_later_in_the_message_still_halts(skills):
         GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
         'execution failed after planning failed: x'), 'posture')
     assert skills.arm_halt_reason() is not None
+
+
+def _refused(message):
+    """Return the arm controller's response to a goal it refused with `message`."""
+    return FakeResponse(GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED, message)
+
+
+def _send_refused(skills, responses):
+    """Send one planned arm goal that gets `responses` in turn; return how often it was sent."""
+    sent = []
+
+    def fake_send(*_args, **_kwargs):
+        """Record the sending and give the next response."""
+        sent.append(1)
+        return responses[len(sent) - 1]
+    skills._send_action = fake_send
+    skills._sleep_robot = lambda *_: False
+    pose = robot_profile('h12').prep_posture['left']
+    target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
+    assert not skills._send_one_grasp_goal({'left': target}, 5.0, None, True, 'move')
+    return len(sent)
+
+
+def test_a_goal_the_arm_planner_refuses_leaves_the_arms_free(skills):
+    """A refusal without 'try again' is not resent, and counts as a planning failure, no halt."""
+    _beat(skills, True)
+    assert _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'out of reach')]) == 1
+    assert skills.arm_halt_reason() is None and skills._last_planning_failed
+
+
+def test_a_try_again_is_sent_once_more_and_not_a_third_time(skills):
+    """A 'try again' refusal resends the same goal once, and still halts nothing."""
+    _beat(skills, True)
+    refusal = _refused(ARM_PLANNER_RETRY_PREFIX + 'a planned goal needs the robot standing still')
+    assert _send_refused(skills, [refusal, refusal]) == 2
+    assert skills.arm_halt_reason() is None and skills._last_planning_failed
+
+
+def test_the_planner_prefixes_are_lmg_deploys():
+    """The prefixes matched here are the ones lmg_deploy starts its refusals with."""
+    goal_planner = pytest.importorskip('lmg_deploy.goal_planner')
+    assert (ARM_PLANNER_PREFIX, ARM_PLANNER_RETRY_PREFIX) == (
+        goal_planner.REFUSED, goal_planner.REFUSED_RETRY)
 
 
 @pytest.mark.parametrize('accepted', [True, False])

@@ -153,6 +153,7 @@ arms_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, ee_targets,
                  wrist_poses, wrist_errors, reward_share]
 
 source:                     # what was exported, for the record; not read
+  note: arm residual off    # optional, added by hand: how the export differs from its checkpoint; logged at start
   checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/checkpoints/agent_<step>.pt
   goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/arm_goal_pool.pt
   task: LocoManip-Marl-Paper-v0

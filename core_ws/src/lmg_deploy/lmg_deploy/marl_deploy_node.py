@@ -281,8 +281,10 @@ class MarlDeployNode(Node):
         self._last_publish: float | None = None     # monotonic time they went out
         self._last_tick_start: float | None = None  # monotonic start of the tick that sent them
         self._tick_meter = TickMeter(1.0 / control_hz)
+        self._last_tick_end: float | None = None    # monotonic end of the last policy step's tick
         self._gait_time = GaitTime(1.0 / control_hz)
         self._skipped = False   # a tick was skipped since the last one that stepped
+        self._awaiting_state = False   # a tick after a late step waits for the next /lowstate (_awaits_state)
         self._engaged = False
         self._band_released = not bool(self.get_parameter("disable_elastic_band").value)
         self._band_release_at: float | None = None
@@ -355,7 +357,7 @@ class MarlDeployNode(Node):
         return calibration
 
     def _on_lowstate(self, msg: LowState) -> None:
-        """Keep the latest /lowstate and its receipt time, and filter its gyroscope."""
+        """Keep the latest /lowstate and its receipt time, filter its gyroscope, and run the tick that waits for it."""
         self._lowstate = msg
         self._lowstate_time = time.monotonic()
         gyro = np.array(msg.imu_state.gyroscope, dtype=np.float64)
@@ -365,6 +367,8 @@ class MarlDeployNode(Node):
             gyro = self._lowstate_lowpass(gyro, dt)
         self._lowstate_tick = msg.tick
         self._lowstate_gyro = gyro
+        if self._awaiting_state:
+            self._tick()
 
     def _on_cmd_vel(self, msg: Twist) -> None:
         """Take the operator's /cmd_vel, which wins over Nav2's while it is live."""
@@ -522,9 +526,25 @@ class MarlDeployNode(Node):
             self.controller.reset(self._robot_state(self._lowstate))
             self._gait_time.reset()
 
+    def _awaits_state(self) -> bool:
+        """Return whether this tick leaves its policy step to the next /lowstate, which then runs the tick (_on_lowstate).
+
+        On the wall clock rclpy runs the timer of an overrun tick before it takes the messages that came meanwhile, so
+        that step would reuse the last one's state. The wait ends at the timer's next slot, which steps on the state
+        there is, up to lowstate_timeout old. In sim /clock comes first and the state is new already.
+        """
+        if self._awaiting_state:
+            self._awaiting_state = False
+        elif self._gait_time.running and self._last_tick_end is not None:
+            late = self._last_tick_end - self._last_tick_start >= 1.0 / self._control_hz
+            self._awaiting_state = late and self._lowstate_time <= self._last_tick_start
+        return self._awaiting_state
+
     def _tick(self) -> None:
         """Run one control tick: the grasp-frame poses, the heartbeat and freshness gates, then the pre-pose or a policy
         step and the arm goal."""
+        if self._awaits_state():
+            return
         now = time.monotonic()
         self._publish_grasp_poses(now)
         # SAFETY: before every gate below, so a policy that resumes after a pause does not walk on an old command,
@@ -591,7 +611,8 @@ class MarlDeployNode(Node):
         self._grasp.step(now, self.controller, state.q, may_start=self._arms_guard.settled(now))
         self._set_state(self.controller.mode.value)
         self._check_tilt(msg, state)
-        for line in self._tick_meter.step(self._last_tick_start, time.monotonic()):
+        self._last_tick_end = time.monotonic()
+        for line in self._tick_meter.step(self._last_tick_start, self._last_tick_end):
             self.get_logger().warn(line)
 
     def _publish_grasp_poses(self, now: float) -> None:

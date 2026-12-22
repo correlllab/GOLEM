@@ -8,6 +8,7 @@ The test publishes on the DDS domain, so it is skipped on domain 0 (the real rob
 """
 
 import os
+import threading
 import time
 
 import pytest
@@ -53,7 +54,7 @@ class Rig:
         self._beat_pub = self.plant.create_publisher(Bool, "/safety/heartbeat", 10)
         self.q0 = 0.0
         self.beating = False
-        self.plant.create_timer(1.0 / LOWSTATE_HZ, self._publish_lowstate)
+        self.lowstate_timer = self.plant.create_timer(1.0 / LOWSTATE_HZ, self._publish_lowstate)
         self.plant.create_timer(1.0 / BEAT_HZ, self._publish_beat)
 
     def _publish_lowstate(self):
@@ -183,11 +184,86 @@ def test_a_policy_step_follows_a_late_one_at_once_and_the_gait_follows_real_time
     ctrl.step = slow
     node._tick()                          # late
     assert len(starts) == 1 and ctrl.gait_clock == 0.0
-    node._tick()                          # at once: steps, later still
+    node._tick()                          # at once: waits for a new /lowstate
+    assert len(starts) == 1
+    node._on_lowstate(node._lowstate)     # steps, later still
     assert len(starts) == 2
     assert ctrl.gait_clock == pytest.approx(100.0 * (starts[1] - starts[0]), abs=1e-6)
-    node._tick()                          # at once: skipped
+    node._tick()                          # at once: waits, then skipped
+    node._on_lowstate(node._lowstate)
     assert len(starts) == 2
     node._tick()                          # the timer's next: steps, however soon
     assert len(starts) == 3
     assert ctrl.gait_clock == pytest.approx(100.0 * (starts[2] - starts[0]), abs=1e-6)
+
+
+def _engage(rig):
+    """Bring the rig's node to its pre-pose, then engage it as if posed; return the node."""
+    rig.beating = True
+    rig.spin(5.0, until=lambda: rig.lower and rig.states[-1] == "preposing")
+    node = rig.node
+    node._last_tick_start = node._last_publish = None
+    node.controller.reset(node._robot_state(node._lowstate))
+    node._engaged = True
+    return node
+
+
+def _slow_steps(node, seconds):
+    """Make the node's policy steps take seconds longer; return the list of (start, LowState.tick) they fill."""
+    inner, steps = node.controller.step, []
+
+    def slow(*args):
+        """Step the controller, late."""
+        steps.append((node._last_tick_start, node._lowstate.tick))
+        time.sleep(seconds)
+        return inner(*args)
+
+    node.controller.step = slow
+    return steps
+
+
+def test_steps_after_late_ones_each_use_a_new_state_on_the_wall_clock(rig):
+    """With the real executor on the wall clock and /lowstate at 500 Hz from another thread, a node whose every tick is
+    late never steps twice on one /lowstate, and still makes more than main's steps (one every second or third slot)."""
+    node = _engage(rig)
+    stop = threading.Event()
+
+    def plant():
+        """Publish /lowstate at 500 Hz, numbered by its tick."""
+        msg = LowState()
+        msg.mode_machine = H12_MODE_MACHINE
+        while not stop.wait(0.002):
+            msg.tick += 1
+            rig._lowstate_pub.publish(msg)
+
+    rig.plant.destroy_timer(rig.lowstate_timer)
+    thread = threading.Thread(target=plant)
+    thread.start()
+    try:
+        rig.spin(0.1)
+        steps = _slow_steps(node, 0.012)
+        rig.spin(1.5)
+    finally:
+        stop.set()
+        thread.join()
+    ticks = [tick for _, tick in steps[1:]]
+    assert len(ticks) > 20
+    assert len(set(ticks)) == len(ticks), "a policy step reused the last one's /lowstate"
+    gaps = [b - a for (a, _), (b, _) in zip(steps[1:], steps[2:])]
+    assert min(gaps) < 0.0195, "no step followed a late one at once"
+
+
+def test_a_late_step_waits_for_a_state_one_slot_at_most(rig):
+    """With no new /lowstate after a late step, the next tick sends nothing and the one after steps on the old state;
+    past lowstate_timeout none does."""
+    node = _engage(rig)
+    steps = _slow_steps(node, 0.011)
+    node._tick()                          # late
+    node._tick()                          # waits
+    assert len(steps) == 1
+    node._tick()                          # the timer's next slot
+    assert len(steps) == 2
+    node._lowstate_time -= node._lowstate_timeout
+    for _ in range(4):
+        node._tick()
+    assert len(steps) == 2

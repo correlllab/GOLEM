@@ -57,6 +57,7 @@ The same nodes, executables and remaps on every robot:
   reaching for a handle or a counter does not stop the base. The global costmap
   keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
 - `workspace`: the polygon that bounds Nav2's driving, once confirmed (below);
+- `places`: saves the map and the polygon as a named place, when asked (below);
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
@@ -79,7 +80,7 @@ none, because the map starts anew.
 ```bash
 ros2 service call /workspace/save_corner std_srvs/srv/Trigger
 ros2 service call /workspace/confirm std_srvs/srv/Trigger   # its message says why if refused
-ros2 service call /workspace/save std_srvs/srv/Trigger      # to workspace_file
+ros2 service call /workspace/save std_srvs/srv/Trigger      # to workspace_file (core_ws/places/workspace.yaml)
 ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded again
 ```
 
@@ -106,6 +107,34 @@ and the jump limits are unmeasured on the real robots.
 `/workspace/state` (`std_msgs/String`) carries the state at 10 Hz for other nodes, which
 read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not ready. In
 simulation `workspace_confirmed:=true` confirms `workspace_file` at the start.
+
+## Saved places
+
+A place is one named folder with a map and the polygon confirmed in it. With the bringup
+running, the robot standing still and the polygon green:
+
+```bash
+ros2 run golem_slam place save kitchen               # refuses a name that exists
+ros2 run golem_slam place save kitchen --overwrite   # replaces it
+ros2 run golem_slam place list
+```
+
+**Read the answer**: it says whether the polygon was saved with the map, and why if not. A
+save takes 5 to 10 s, because it waits for the next `/map`. The services behind the command
+are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/places/list`
+(`std_srvs/srv/Trigger`).
+
+**A saved place cannot be loaded yet.** Every bringup still starts a new map.
+
+Places go to `places_dir`, by default `places/` in the workspace sourced (`core_ws/places`,
+which Git ignores and which outlives the container). A save that fails or is killed never
+leaves a broken place under a name, and never harms the one it was to replace. The folder
+holds slam_toolbox's pose graph, the 2D map for `nav2_map_server`, the polygon and
+`place.yaml`; `golem_slam/places.py` describes them. `place list` checks each file's checksum.
+The polygon carries its map's id and is refused beside any other map.
+
+`place.yaml` records the GOLEM commit from `$GOLEM_COMMIT`, or from the checkout when Git can
+read it. The containers mount no Git folder, so without the variable it says `unknown`.
 
 ## Configs
 

@@ -8,7 +8,7 @@ from golem_slam.workspace import Workspace
 import numpy as np
 import pytest
 
-from golem_skills.skills.find_object import _Search, FindObject
+from golem_skills.skills.find_object import _Search, FindObject, look_from_inside
 from golem_skills.skills.frontier_explore import Grid
 from golem_skills.skills.navigate import NavigateSkill, RememberedFrame
 from golem_skills.workspace_bounds import ARRIVAL_RESERVE, plannable
@@ -240,6 +240,23 @@ def test_remembered_places_outside_the_workspace_are_named_not_visited():
     why = s.find()[1]
     assert s.walked[0] == (5.0, 3.0, 0.0)
     assert 'outside the workspace or too near its edge: (12.00, 3.00)' in why
+
+
+def test_what_a_place_outside_showed_is_looked_at_from_inside():
+    """All inside is observed and the frame was taken outside: the robot looks from the edge."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(place=(5.7, 3.4), frames=[frame(5.2, 4.5, -1.1, 0.06)], workspace=small)
+    s.seen[:] = 100
+    sighting, why = s.find()
+    assert why is None and sighting.how == 'memory' and len(s.walked) == 1
+    assert plannable(small, *s.walked[0][:2], ARRIVAL_RESERVE)
+
+
+def test_what_is_out_of_sight_from_inside_is_not_walked_for():
+    """A frame that showed a place more than LOOK_REACH outside gives nothing to look at."""
+    assert look_from_inside(ROOM, (12.0, 3.0, 0.0)) is None
+    x, y, yaw = look_from_inside(ROOM, (8.5, 3.0, math.pi))
+    assert plannable(ROOM, x, y, ARRIVAL_RESERVE) and ROOM.fits(x, y, yaw)[0]
 
 
 def test_no_viewpoint_is_where_nav2_could_not_plan_from_again():

@@ -5,7 +5,8 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
 
 1. look from here (unless the caller has): the head camera, or the skills' own memory when
    it can aim a hand camera at the object;
-2. walk to where golem_object_memory's frames resemble the object and look there. Frames of
+2. walk to where golem_object_memory's frames resemble the object and look there, or, for a
+   frame taken outside the workspace, towards it from the nearest place inside. Frames of
    a place where it was not found are marked stale for it;
 3. explore (exploration.py): walk from viewpoint to viewpoint until the head camera
    has seen all reachable space, looking at each, and asking the memory again after each for
@@ -54,6 +55,36 @@ MAX_UNRECORDED = 3
 HALF_VIEW = 0.6
 # m the robot must move to have walked: standing, it sways by less
 WALKED_STEP = 0.1
+# m ahead of a remembered pose where its frame is taken to have shown the object: the memory
+# keeps no distance. The head camera sees a 5 cm block from about twice that.
+SHOWN_AHEAD = 1.5
+# m from there at most to look at it from inside the workspace instead
+LOOK_REACH = 3.0
+# m between the positions tried for that
+INSIDE_STEP = 0.1
+
+
+def look_from_inside(workspace, pose):
+    """
+    Return the pose (x, y, yaw; map) inside `workspace` that best stands in for `pose`, or None.
+
+    It is the position nearest to `pose` that Nav2 plans to, turned to what the frame taken at
+    `pose` showed. None when that is more than LOOK_REACH away.
+    """
+    x, y, yaw = pose
+    shown = (x + SHOWN_AHEAD * math.cos(yaw), y + SHOWN_AHEAD * math.sin(yaw))
+    (x0, y0), (x1, y1) = workspace.polygon.min(axis=0), workspace.polygon.max(axis=0)
+    px, py = (a.ravel() for a in np.meshgrid(np.arange(x0, x1, INSIDE_STEP),
+                                            np.arange(y0, y1, INSIDE_STEP)))
+    ok = (plannable(workspace, px, py, ARRIVAL_RESERVE)
+          & (np.hypot(px - shown[0], py - shown[1]) <= LOOK_REACH))
+    px, py = px[ok], py[ok]
+    for i in np.argsort(np.hypot(px - x, py - y)):
+        inside = (float(px[i]), float(py[i]),
+                  math.atan2(shown[1] - py[i], shown[0] - px[i]))
+        if workspace.fits(*inside)[0]:
+            return inside
+    return None
 
 
 @dataclass
@@ -277,7 +308,11 @@ class FindObject:
         return text
 
     def _remembered_view(self, frames, looked, skipped):
-        """Return the best remembered pose to look from, or None; `skipped` gains those outside."""
+        """
+        Return the best remembered pose to look from, or None; `skipped` gains those outside.
+
+        Once none is left, what those outside showed is looked at from inside.
+        """
         workspace, _ = self.workspace_bounds.ready()
         if workspace is None:
             return None
@@ -288,6 +323,10 @@ class FindObject:
                     and plannable(workspace, *pose[:2], ARRIVAL_RESERVE)):
                 return pose
             skipped.append(pose)
+        for pose in skipped:
+            inside = look_from_inside(workspace, pose)
+            if inside is not None and not any(same_view(inside, p) for p in looked):
+                return inside
         return None
 
     def _visit(self, pose, how, obj, run, gh, search):

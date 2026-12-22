@@ -44,6 +44,7 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
                                   log=log, visualize=viz, clear=clear)
         self._frontier_init()
         self._step_init()
+        self._navigate_init()
 
         executors = {
             'open_door':  self._exec_open_door,

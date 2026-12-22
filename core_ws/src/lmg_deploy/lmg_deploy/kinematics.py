@@ -124,6 +124,17 @@ class ArmKinematics:
             out.append((pelvis_m_f.translation.copy(), quat_unique(quat_from_matrix(pelvis_m_f.rotation))))
         return out
 
+    def wrist_poses_at(self, q: np.ndarray) -> np.ndarray:
+        """Return each wrist's pose (arms, 7; x y z m, qw qx qy qz, pelvis frame) at joint angles q (rad, policy
+        order), on data of its own: what update() left is not changed."""
+        q_pin = pin.neutral(self.model)
+        q_pin[self._q_idx] = q
+        pin.framesForwardKinematics(self.model, self._pdata, q_pin)
+        o_m_pelvis = self._pdata.oMf[self._pelvis_id]
+        poses = [o_m_pelvis.actInv(self._pdata.oMf[frame]) for frame in self._ee_ids]
+        return np.array([np.concatenate([pose.translation, quat_unique(quat_from_matrix(pose.rotation))])
+                         for pose in poses])
+
     def wrist_positions(self, q: np.ndarray) -> np.ndarray:
         """Return each wrist frame's origin (arms, 3; m, pelvis frame) at joint angles q (rad, policy order), on data of
         its own: what update() left is not changed."""

@@ -99,6 +99,11 @@ class PickPlaceSkill:
         # moved the arm yet, so there is no retreat.
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before detection failed")
+        # an object out of view is walked to (memory_navigate) before the place target is
+        # anchored, so the target is found from where the grasp happens
+        err = self.bring_into_view(obj, run, gh)
+        if err:
+            return fail(f'object: {err}')
         place_cloud, _, err = self.detect_object_cloud(place, run, gh)
         if err:
             return fail(f'place target: {err}')
@@ -202,8 +207,13 @@ class PickPlaceSkill:
                 0.2 + 0.5 * float(feedback_msg.feedback.progress))
             gh.publish_feedback(run.feedback)
 
-        resp = self._send_action(self.grasp_skill_cli, inner, feedback_cb=_proxy,
-                                 result_timeout=inner_timeout + 15.0, outer_gh=gh)
+        # the inner grasp may not walk off from the place target found above
+        self._grasp_in_place = True
+        try:
+            resp = self._send_action(self.grasp_skill_cli, inner, feedback_cb=_proxy,
+                                     result_timeout=inner_timeout + 15.0, outer_gh=gh)
+        finally:
+            self._grasp_in_place = False
         if (resp is None or resp.status != GoalStatus.STATUS_SUCCEEDED
                 or not resp.result.success):
             msg = (resp.result.message if resp is not None

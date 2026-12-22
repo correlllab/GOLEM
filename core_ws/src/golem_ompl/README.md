@@ -18,6 +18,10 @@ A request carries:
 - the goal: a grasp-frame pose in the pelvis frame for each arm that moves (`left_pose`,
   `right_pose`; an empty `frame_id` keeps that arm at its start), or `goal_joints`, every joint
   of each arm that moves.
+- optionally the torso (the G1's waist), with a joint goal only: name its joints in `start` as
+  well as the arms' and the path is planned over all of them, with self-collision following the
+  turn. They stay at their start unless `goal_joints` names them too. The response then lists
+  them before the arm joints. A caller that does not name them in `start` sees no change.
 - the timing: `dt` (s of robot time between waypoints, the caller's control period),
   `frame_speed` (m/s of the planner frames; 0 for the config's `planner.moving_speed`) and
   `max_acceleration` (rad/s^2; 0 for no bound).

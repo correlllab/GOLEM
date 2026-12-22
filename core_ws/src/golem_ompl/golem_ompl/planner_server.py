@@ -111,14 +111,19 @@ def _non_negative(request, field):
 def parse_request(request, planner: ArmPlanner) -> dict:
     """Return a PlanArmTrajectory request as ArmPlanner's arguments; PlanRefused if malformed.
 
-    Returns measured_q (rad per body joint), start (rad per IK joint), limits ((body joints,
+    A joint goal whose start names the planner's torso_joints too is over its upper_joints:
+    start and goal are then rad per upper_joint, and the torso_joints stay at their start
+    unless goal_joints names them. Returns measured_q (rad per body joint), start (rad per IK
+    joint), limits ((body joints,
     2) rad), timing (dt, frame_speed, max_acceleration, plan_timeout), ik_timeout, and either
     targets ({arm: 4x4} for a pose goal) or goal and arms (a joint goal).
     """
     profile = planner.profile
     body = list(profile.body_joints)
     measured_q = _by_name(request.measured, body, 'measured')
-    start = _by_name(request.start, planner.arm_joints, 'start')
+    joints = (planner.upper_joints if set(request.start.name) & set(planner.torso_joints)
+              else planner.arm_joints)
+    start = _by_name(request.start, joints, 'start')
 
     lower, upper = list(request.position_lower), list(request.position_upper)
     if not lower and not upper:
@@ -152,6 +157,9 @@ def parse_request(request, planner: ArmPlanner) -> dict:
         raise PlanRefused('the request gives no goal: a pose (left_pose, right_pose) or '
                           'goal_joints')
     if targeted:
+        if joints is not planner.arm_joints:
+            raise PlanRefused('a pose goal does not move the torso: start must name the arm '
+                              'joints only')
         targets = {}
         for arm, pose in targeted.items():
             if pose.header.frame_id != POSE_FRAME:
@@ -171,10 +179,12 @@ def parse_request(request, planner: ArmPlanner) -> dict:
     arms = [arm for arm in ARMS
             if any(name in planner.arm_joint_names[arm] for name in named)]
     moving = [name for arm in arms for name in planner.arm_joint_names[arm]]
+    if joints is not planner.arm_joints and set(named) & set(planner.torso_joints):
+        moving = list(planner.torso_joints) + moving
     values = _by_name(request.goal_joints, moving, 'goal_joints')
     goal = start.copy()
     for name, value in zip(moving, values):
-        goal[planner.arm_joints.index(name)] = value
+        goal[joints.index(name)] = value
     parsed['goal'], parsed['arms'] = goal, arms
     return parsed
 
@@ -339,7 +349,10 @@ class PlannerServer(Node):
                         sources, parsed['measured_q'], parsed['start'], [],
                         self.obstacle_settings))
             else:
-                plan = self.planner.plan_joint_goal(
+                upper = len(parsed['start']) == len(self.planner.upper_joints)
+                plan = self.planner.plan_upper_goal(
+                    parsed['measured_q'], parsed['start'], parsed['goal'], parsed['timing'],
+                    obstacles=obstacles) if upper else self.planner.plan_joint_goal(
                     parsed['measured_q'], parsed['start'], parsed['goal'], parsed['arms'],
                     parsed['timing'], obstacles=obstacles)
         except PlanRefused as error:
@@ -361,7 +374,8 @@ class PlannerServer(Node):
             setattr(response, f'{arm}_error_rad', float(angle))
         if plan.outcome in ('planned', 'planned_approximate'):
             dt = parsed['timing'][0]
-            names = list(self.planner.arm_joints)
+            upper = len(parsed['start']) == len(self.planner.upper_joints)
+            names = list(self.planner.upper_joints if upper else self.planner.arm_joints)
             response.trajectory.joint_names = names
             response.trajectory.points = [
                 JointTrajectoryPoint(positions=[float(value) for value in row],

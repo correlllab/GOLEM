@@ -251,6 +251,54 @@ def test_the_node_serves_a_timed_trajectory(ros, planners, robot):
     assert server.planner is not planner
 
 
+def upper_request(planner, measured_q, goal, start=None, dt=1.0 / 30.0):
+    """Return a joint-goal request whose start names the torso joints with the arms'."""
+    request = make_request(planner, measured_q, goal=goal, dt=dt)
+    start = measured_q if start is None else start
+    request.start.name = list(planner.upper_joints)
+    request.start.position = [float(value) for value in start[planner.upper_index]]
+    return request
+
+
+def test_a_start_with_the_torso_plans_it_only_if_the_goal_names_it(planners):
+    """The torso joins the start and the goal by name, and holds its start when not in the goal."""
+    planner = planners('h12')
+    assert planner.torso_joints == ('torso_joint',)
+    q = body_q(planner, 'prep')
+    q[planner.upper_index[0]] = 0.2
+    arm = {name: 0.1 for name in planner.arm_joint_names['right']}
+    held = parse_request(upper_request(planner, q, arm), planner)
+    assert held['start'].shape == (15,) and held['goal'][0] == 0.2
+    turned = parse_request(upper_request(planner, q, {**arm, 'torso_joint': -0.3}), planner)
+    assert turned['goal'][0] == -0.3 and turned['arms'] == ['right']
+    with pytest.raises(PlanRefused, match='not goal_joints joints'):
+        parse_request(make_request(planner, q, goal={**arm, 'torso_joint': -0.3}), planner)
+    request = upper_request(planner, q, {})
+    request.goal_joints.name, request.goal_joints.position = [], []
+    pose = make_request(planner, q, targets=targets_of(planner, q))
+    request.left_pose = pose.left_pose
+    with pytest.raises(PlanRefused, match='a pose goal does not move the torso'):
+        parse_request(request, planner)
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_the_node_plans_the_torso_with_the_arms(ros, planners, robot):
+    """The trajectory lists the torso joints first and takes them and one arm to the goal."""
+    server_of(ros, robot)
+    planner = planners(robot)
+    q = body_q(planner, START[robot])
+    goal = {name: float(q[planner.profile.body_joints.index(name)]) + 0.1
+            for name in planner.arm_joint_names['left']}
+    goal |= dict.fromkeys(planner.torso_joints, 0.1)
+    response = call(ros, upper_request(planner, q, goal))
+    assert response.outcome == PlanArmTrajectory.Response.PLANNED, response.message
+    assert tuple(response.trajectory.joint_names) == planner.upper_joints
+    first, last = (np.array(response.trajectory.points[i].positions) for i in (0, -1))
+    np.testing.assert_allclose(first, q[planner.upper_index])
+    for name, start, end in zip(planner.upper_joints, first, last):
+        assert end == pytest.approx(goal.get(name, start), abs=1e-6)
+
+
 def test_the_node_refuses_a_malformed_request(ros, planners):
     """A malformed request comes back as ERROR, saying why, and the node goes on serving."""
     server_of(ros, 'g1')

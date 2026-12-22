@@ -314,6 +314,7 @@ class MarlController:
         self.believed = self.rest_pose.copy()   # (arms, 7) pelvis frame, wxyz: the arm command
         self.goal_v = self.rest_pose.copy()     # (arms, 7) stance frame, wxyz: each goal arm's goal
         self.goal_arm = np.zeros(self.num_arms, dtype=bool)   # the arm has a goal (else its rest pose)
+        self.joint_hold = False   # hold_joints(): the joint solution stays where it is
         self.seed_error = 0.0                   # m: the joint solution's wrist position error, the worse goal arm
         self.steps = 0                          # since reset: the gait clock
         self.cmd_filtered = np.zeros(3)         # the command low-pass starts from zero, as training's does
@@ -364,6 +365,7 @@ class MarlController:
         """
         arms = list(range(self.num_arms)) if arms is None else list(arms)
         poses = np.asarray(poses, dtype=np.float64).reshape(self.num_arms, 7)
+        self.joint_hold = False
         stance = self.stance_frame(self.last_state)
         for arm in arms:
             self.believed[arm, :3] = poses[arm, :3]
@@ -407,6 +409,7 @@ class MarlController:
         stopped there (ik_q at q, at rest), so its target holds the measured pose instead of running on ahead of the
         lagging arm. The torso, which both arms hang from, stops at its measured angle too. The other arm keeps its
         command and trajectory."""
+        self.joint_hold = False
         self.kin.update(q)
         stance = self.stance_frame(self.last_state)
         for arm in arms:
@@ -420,6 +423,19 @@ class MarlController:
             self.ik_q[cols - UPPER_START] = q[cols]
             self.traj_v[cols - UPPER_START] = 0.0
         self.mode = Mode.ARM
+
+    def hold_joints(self, q: np.ndarray) -> None:
+        """Stop the torso and both arms at the joint angles q (rad, policy order) until the next arm goal or hold_arms().
+
+        hold_arms() keeps the wrists' poses, so its joint solution may still turn the torso or an elbow toward a body
+        it was stopped from, and the policy's residual and the integral go on correcting. Here the joint solution
+        itself stays at q, and the residual and the integral are zero until the hold ends.
+        """
+        self.hold_arms(q, range(self.num_arms))
+        self.integral[:] = 0.0
+        self.residual[:] = 0.0
+        self.frozen, self.settled_steps = False, 0
+        self.joint_hold = True
 
     def step(self, state: RobotState) -> JointCommand:
         """Run one env step at the measured state and return the joint command."""
@@ -554,6 +570,14 @@ class MarlController:
         if not arms:
             return
         stance = self.stance_frame(state)
+        if self.joint_hold:
+            # the wrists' command follows the held joints, so the arms' policy sees no error to work off
+            held = state.q.copy()
+            held[UPPER_START:] = self.seed_q
+            for arm, pose in enumerate(self.kin.wrist_poses_at(held)):
+                self.believed[arm] = pose
+                self.goal_v[arm] = _relative(stance, pose)
+            return
         for arm in arms:
             self.believed[arm] = _apply(stance, self.goal_v[arm])
         start = self.default.copy()
@@ -570,7 +594,8 @@ class MarlController:
         c = self.arm_ik
         if action.shape != (NUM_UPPER,):
             raise ValueError(f"arms action of {action.shape}, arm_ik expects ({NUM_UPPER},)")
-        if not self.frozen:
+        # SAFETY: under hold_joints() neither the policy's residual nor the integral moves the arms off the held joints
+        if not self.frozen and not self.joint_hold:
             ri = c["residual_integrate"]
             leak = np.exp(-self.dt / float(ri["leak_s"]))
             self.residual = np.clip(leak * self.residual + float(ri["gain"]) * action,
@@ -579,7 +604,8 @@ class MarlController:
         upper = slice(UPPER_START, NUM_JOINTS)
         self.ik_q = self._bound(self._synchronized_step(), upper)
         arrived = self._arrived()
-        self._update_integral(arrived)
+        if not self.joint_hold:
+            self._update_integral(arrived)
         target = self.ik_q + self._gravity_offset(state, self.ik_q) + self.integral + self.arms_scale * self.residual
         target = self._torque_bound(self._bound(target, upper), state, upper)
         self._update_freeze(arrived)

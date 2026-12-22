@@ -323,7 +323,10 @@ def test_a_goal_the_arm_planner_refuses_leaves_the_arms_free(skills):
     """A refusal without 'try again' is not resent, and counts as a planning failure, no halt."""
     _beat(skills, True)
     assert _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'out of reach')]) == 1
-    assert skills.arm_halt_reason() is None and skills._last_planning_failed
+    assert skills.arm_halt_reason() is None
+    assert skills._last_planning_failed and skills._last_plan_refused
+    # the retry's words elsewhere in the message do not resend it
+    assert _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'busy; try again: x')]) == 1
 
 
 def test_a_try_again_is_sent_once_more_and_not_a_third_time(skills):

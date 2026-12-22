@@ -10,6 +10,8 @@
   <depend>rclpy</depend>
   <exec_depend>model_server</exec_depend>
   <exec_depend>golem_upper_ik</exec_depend>
+  <!-- the workspace polygon a search stays in: golem_slam.workspace -->
+  <exec_depend>golem_slam</exec_depend>
   <!-- the leg joint limits of the balance guard: its robot profiles -->
   <exec_depend>golem_safety</exec_depend>
   <!-- the shipped policy, which picks its measured step settings (step_gait) -->

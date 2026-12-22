@@ -62,6 +62,9 @@ ros2 action send_goal /skill/retrieve_memory custom_ros_messages/action/SkillRet
   "{query: 'the refrigerator', top_k: 3}" --feedback
 ```
 
+`golem_skills` walks to these poses to find an object that is out of view: see
+[navigate to a remembered object](../golem_bringup/common_cmds.md#navigate-to-a-remembered-object).
+
 ## Modules
 
 | Module | What it does |

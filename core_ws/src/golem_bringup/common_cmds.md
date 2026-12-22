@@ -55,6 +55,24 @@ Between episodes, `ros2 service call /golem_skills/reset_memory std_srvs/srv/Tri
 clears object and hold records without opening the grippers. It refuses
 while a skill is active. Restarting the skills node also clears memory.
 
+### Navigate to a remembered object
+
+`/skill/navigate` looks for the object with the head camera. If it is not in
+view, the skill asks the [object memory](../golem_object_memory/README.md)
+where the robot stood when it last saw it, walks there with Nav2 and looks
+again. The arms move to the prep posture first and the robot walks: keep both
+clear. It ends at the remembered viewpoint, which can be out of arm's reach.
+
+```bash
+ros2 action send_goal /skill/navigate custom_ros_messages/action/SkillNavigate \
+  "{target_object: 'yellow block', timeout: {sec: 300, nanosec: 0}}" --feedback
+```
+
+Start Nav2, `embedding_server` and `object_memory` first. No bringup starts
+the last two. `memory_navigate` (default false) lets `/skill/grasp` and
+`/skill/pick_place` do the same walk when their object is not in view.
+`memory_min_score` drops weak matches and `memory_max_views` bounds the walks.
+
 ### Grasp
 
 Select the part to grasp, for example a screwdriver handle. Set `arm` to

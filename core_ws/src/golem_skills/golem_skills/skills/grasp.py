@@ -697,9 +697,20 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         # edge) a hand camera looks for, aimed where the memory last saw it, else
         # from the fixed look postures (hand_look.py). Hands that hold something
         # do not look.
-        found, err = self.find_target(
-            obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
-                           if self.object_memory.held_by(a) is None], head, fresh_last=True)
+
+        def find():
+            """Look for the target from where the robot stands."""
+            return self.find_target(
+                obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
+                               if self.object_memory.held_by(a) is None], head, fresh_last=True)
+
+        found, err = find()
+        if err and self._grasp_may_walk(obj, run, gh):
+            # not here: walk to where golem_object_memory saw it, then look again
+            _, why = self.walk_to_remembered(obj, run, gh)
+            if why:
+                return fail(f'{err}; {why}')
+            found, err = find()
         if err:
             return fail(err)
         obj_cloud, scene = found.obj_cloud, found.scene
@@ -859,6 +870,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted}{self._executed_text(method, cands, contact.idx)})')
+
+    def _grasp_may_walk(self, obj, run, gh):
+        """Return whether a grasp that did not find `obj` may walk to a remembered view of it."""
+        entry = self.object_memory.recall(obj)
+        return (self.memory_navigate_on() and not getattr(self, '_grasp_in_place', False)
+                and (entry is None or entry.held_by is None)
+                and self.arm_halt_reason() is None
+                and not gh.is_cancel_requested and run.remaining() > 0.0)
 
     def _executed_text(self, method, cands, idx):
         """

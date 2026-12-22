@@ -301,6 +301,40 @@ def test_one_free_cell_outside_is_noticed(world):
     assert not shows_keepout(msg, w)
 
 
+def test_past_the_planners_limit_a_way_in_opens_and_closes(world):
+    """The mask opens round the robot, the workspace stays ready, and it closes once back."""
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    assert world.wait(world.ready)
+    limit = 6.0 - world.node.workspace.centre_margin
+
+    def free_at(x):
+        """Return whether the planner's mask is open at (x, 3)."""
+        info = world.mask.info
+        col = int((x - info.origin.position.x) / info.resolution)
+        row = int((3.0 - info.origin.position.y) / info.resolution)
+        return world.mask.data[row * info.width + col] == NO_SAY
+    assert not free_at(limit + 0.2)
+    world.robot = (limit + 0.2, 3.0, math.pi)
+    assert world.wait(lambda: free_at(limit + 0.2))
+    assert not free_at(limit + 0.4) and world.ready() and world.cancels == 0
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    assert world.wait(world.ready)
+    world.robot = (3.0, 3.0, 0.0)
+    assert world.wait(lambda: not free_at(limit + 0.2))
+
+
+def test_past_the_stop_margin_nothing_opens(world):
+    """Where the guard stops the drive, the planner's mask stays closed."""
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    world.robot = (5.7, 3.0, math.pi)
+    assert world.wait(lambda: world.cancels > 0)
+    time.sleep(0.5)
+    assert world.node.way_in is None
+
+
 def test_a_padded_mask_stays_in_place():
     """Growing a mask moves its origin so that its own cells stay where they were."""
     (x, y), data = pad_mask((1.0, 2.0), np.full((2, 3), NO_SAY, dtype=np.int8), 0.5, FORBIDDEN, 6)

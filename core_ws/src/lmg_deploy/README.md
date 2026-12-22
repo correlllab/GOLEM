@@ -80,8 +80,9 @@ an active goal. Cancellation does not cancel navigation.
 
 The arm guard watches the measured joints. When an arm is about to touch the
 head, the body or the other arm, it holds the torso and both arms, and the goal
-ends `FAILED` with the two links in `message`. A new goal is refused for 0.5 s
-after a stop. The legs keep walking.
+ends `FAILED` with a `message` that starts with `arm guard: ` and names the two
+links. Do not resend the same goal: choose one that is clear of the body. A new goal starts once
+the stop has settled for 0.5 s. The legs keep walking.
 
 ## Configuration
 

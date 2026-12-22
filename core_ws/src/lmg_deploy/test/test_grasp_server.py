@@ -298,3 +298,16 @@ def test_a_goal_the_node_refuses_aborts_with_its_reason():
         assert rig.ctrl.goals == []
     finally:
         rig.close()
+
+
+def test_a_goal_waits_while_the_arms_are_being_stopped(rig):
+    """While may_start is False a queued goal moves nothing and stays pending; then it starts."""
+    handle = rig.send({0: rig.grasp_pose(0)})
+    result = handle.get_result_async()
+    for _ in range(10):
+        rig.server.step(rig.now, rig.ctrl, rig.q, may_start=False)
+        rig.now += DT
+        time.sleep(DT)
+    assert rig.server.busy and rig.ctrl.goals == [] and not result.done()
+    rig.tick(1.0, until=lambda: bool(rig.ctrl.goals))
+    assert len(rig.ctrl.goals) == 1

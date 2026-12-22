@@ -247,17 +247,18 @@ class GraspGoalServer:
 
     # -- the control tick ----------------------------------------------------------
 
-    def step(self, now: float, controller, q: np.ndarray) -> None:
+    def step(self, now: float, controller, q: np.ndarray, may_start: bool = True) -> None:
         """Run the goals for one control tick, after controller.step() at the measured joints q (rad).
 
-        now: s of robot time. Ends a queued goal that was canceled, starts the next goal when none runs, and steps
+        now: s of robot time. may_start: False keeps the queued goals waiting (the arm guard's hold is still stopping
+        the arms). Ends a queued goal that was canceled, starts the next goal when none runs, and steps
         the running one: its errors, its cancel, its success, its timeout.
         """
         with self._lock:
             for goal in [g for g in self._queue if g.handle.is_cancel_requested]:
                 self._queue.remove(goal)
                 self._finish(goal, Result.CANCELED, "canceled before it started; the arms did not move for it")
-            if self._active is None and self._queue:
+            if self._active is None and self._queue and may_start:
                 self._start(self._queue.popleft(), now, controller)
             goal = self._active
         if goal is None:

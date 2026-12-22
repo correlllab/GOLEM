@@ -21,11 +21,26 @@ STANCE = (np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]))
 HEAD_ROWS = (60346, 39040)
 
 
+def connect(controller):
+    """Stand in for path_client.connect: a straight path of 5 waypoints, or no server for a hand that goes down."""
+    def request(start, goal, measured):
+        q = measured.copy()
+        q[UPPER_START:] = goal
+        if controller.kin.wrist_poses_at(q)[0, 2] < controller.rest_pose[0, 2] - 0.02:
+            raise GoalRefused("no server", retry=True)
+        return Motion(np.linspace(start, goal, 5), 0.1)
+    return request
+
+
+def _solver_args():
+    """Return Solver's arguments on the shipped policy with the stand-in planner."""
+    return (shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", SPHERES, 0.02, shipped.ZERO_CALIBRATION, connect)
+
+
 @pytest.fixture(scope="module")
 def solver():
     """Return a Solver on the shipped policy, in this process."""
-    return Solver(shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", SPHERES, 0.02,
-                  shipped.ZERO_CALIBRATION)
+    return Solver(*_solver_args())
 
 
 def _snapshot(solver):
@@ -87,15 +102,8 @@ def test_a_straight_motion_through_the_body_is_refused(solver):
 
 
 def test_the_planner_asks_for_a_path_only_when_the_goal_is_planned():
-    """In its own process: plan true returns the requested path, plan false a straight motion, checked either way."""
-    asked = []
-
-    def request_path(start, goal, measured):
-        asked.append(goal)
-        return Motion(np.linspace(start, goal, 5), 0.1)
-    planner = GoalPlanner((shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", SPHERES, 0.02,
-                  shipped.ZERO_CALIBRATION),
-                          request_path, TOLERANCE, lambda text: None)
+    """In its own process: plan true returns the requested path, plan false a straight motion at once."""
+    planner = GoalPlanner(_solver_args(), TOLERANCE, lambda text: None)
     try:
         planner.warm_up()
         ctrl, _ = shipped._controller()
@@ -105,12 +113,17 @@ def test_the_planner_asks_for_a_path_only_when_the_goal_is_planned():
         start = time.perf_counter()
         direct = planner.motion(poses, snapshot, planned=False)
         assert time.perf_counter() - start < 0.5
-        assert asked == [] and direct.dt == 0.0 and len(direct.path) == 2
+        assert direct.dt == 0.0 and len(direct.path) == 2
         planned = planner.motion(poses, snapshot, planned=True)
-        assert len(asked) == 1 and planned.path.shape == (5, 15)
+        assert planned.path.shape == (5, 15) and planned.dt == 0.1
         poses[0, 0] += 1.0
         with pytest.raises(GoalRefused, match="out of reach"):
             planner.motion(poses, snapshot, planned=True)
+        poses[0] = ctrl.rest_pose[0]
+        poses[0, 2] -= 0.05
+        with pytest.raises(GoalRefused) as refusal:
+            planner.motion(poses, snapshot, planned=True)
+        assert str(refusal.value) == REFUSED_RETRY + "no server"
     finally:
         planner.shutdown()
 
@@ -207,3 +220,59 @@ def test_a_planned_goal_while_walking_is_refused_as_worth_a_retry():
     with pytest.raises(GoalRefused) as refusal:
         planner.motion(np.zeros((2, 7)), snapshot, planned=True)
     assert str(refusal.value).startswith(REFUSED_RETRY)
+
+
+def test_the_path_client_asks_the_server_and_reads_its_path():
+    """Over ROS: the request names the torso and both arms, and the reply comes back in the policy's order."""
+    if os.environ.get("ROS_DOMAIN_ID", "0") in ("", "0"):
+        pytest.skip("publishes on ROS: set ROS_DOMAIN_ID to a non-zero domain")
+    import threading
+
+    import rclpy
+    from custom_ros_messages.srv import PlanArmTrajectory
+    from lmg_deploy import path_client
+    from rclpy.context import Context
+    from rclpy.executors import SingleThreadedExecutor
+    from trajectory_msgs.msg import JointTrajectoryPoint
+    ctrl, cfg = shipped._controller()
+    names = cfg["joint_names"][UPPER_START:]
+    request = path_client.connect(ctrl)
+    start = ctrl.default[UPPER_START:].copy()
+    goal = start.copy()
+    goal[4] += 0.2
+    with pytest.raises(GoalRefused) as refusal:
+        request(start, goal, ctrl.default)
+    assert str(refusal.value).startswith(REFUSED_RETRY) and "not running" in str(refusal.value)
+
+    def answer(req, response):
+        assert list(req.start.name) == names and list(req.goal_joints.name) == names and len(req.measured.name) == 27
+        response.outcome = PlanArmTrajectory.Response.PLANNED
+        response.trajectory.joint_names = names[::-1]
+        response.trajectory.points = [JointTrajectoryPoint(positions=list(req.start.position)[::-1]),
+                                      JointTrajectoryPoint(positions=list(req.goal_joints.position)[::-1])]
+        return response
+    context = Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node("plan_server", context=context)
+    node.create_service(PlanArmTrajectory, path_client.PLAN_SERVICE, answer)
+    executor = SingleThreadedExecutor(context=context)
+    executor.add_node(node)
+    thread = threading.Thread(target=executor.spin, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10.0
+        while True:
+            try:
+                motion = request(start, goal, ctrl.default)
+                break
+            except GoalRefused:
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+        np.testing.assert_allclose(motion.path, [start, goal], atol=1e-6)
+        # 0.2 rad between two waypoints is faster than the trajectory follows: the path is slowed as a whole
+        assert motion.dt > path_client.WAYPOINT_S
+    finally:
+        executor.shutdown()
+        thread.join(timeout=2.0)
+        node.destroy_node()
+        rclpy.shutdown(context=context)

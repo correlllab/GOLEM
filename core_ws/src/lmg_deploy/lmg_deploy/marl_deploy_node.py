@@ -115,6 +115,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
+from lmg_deploy import path_client
 from lmg_deploy.arm_guard import ABORT_PREFIX, ArmGuard, GuardedArms
 from lmg_deploy.controller import (
     ARM_START,
@@ -139,7 +140,6 @@ from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
-from lmg_deploy.path_client import PathClient
 from lmg_deploy.rotations import projected_gravity
 from lmg_deploy.tick_timing import is_catch_up
 from lmg_deploy.velocity_input import VelocitySources
@@ -320,10 +320,9 @@ class MarlDeployNode(Node):
         # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
         urdf_path = self.get_parameter("urdf_path").value
         body = os.path.splitext(urdf_path)[0] + "_sphere"
-        self._paths = PathClient(self, cfg["joint_names"], self.controller)
         self._goal_planner = GoalPlanner((cfg, urdf_path, f"{body}.urdf", f"{body}_collision.srdf", spheres_file,
-                                          guard["margin_m"], calibration),
-                                         self._paths.request, (grasp["tolerance_m"], grasp["tolerance_rad"]),
+                                          guard["margin_m"], calibration, path_client.connect),
+                                         (grasp["tolerance_m"], grasp["tolerance_rad"]),
                                          self.get_logger().warn)
         self._goal_planner.warm_up()
         self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
@@ -446,7 +445,6 @@ class MarlDeployNode(Node):
         if hasattr(self, "_grasp"):
             self._grasp.shutdown()
             self._goal_planner.shutdown()
-            self._paths.shutdown()
         super().destroy_node()
 
     def _latch(self, reason: str) -> None:

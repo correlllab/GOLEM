@@ -25,14 +25,14 @@ from model_server.model_logging import ModelLogger, declare_logging_params
 from .skills import (
     OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
     GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
-    FrontierExploreSkill, StepSkill, LocateSkill,
+    FrontierExploreSkill, StepSkill, LocateSkill, FindObject,
 )
 
 
 class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
                  CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
                  PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill,
-                 StepSkill, LocateSkill):
+                 StepSkill, LocateSkill, FindObject):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -45,6 +45,7 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
         self._frontier_init()
         self._step_init()
         self._navigate_init()
+        self._find_init()
 
         executors = {
             'open_door':  self._exec_open_door,

@@ -25,13 +25,14 @@ from scipy import ndimage
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from .skills.frontier_explore import (
+from .frontier_explore import (
     cell_centres, EIGHT, footprint_fits, FREE_BELOW, frontier_mask, OCCUPIED_FROM,
     reachable_mask, sample, walkable_mask,
 )
 
-# where to stand, the m2 it should newly show and those cells' (N, 2) ids (TRY_CELL)
-Viewpoint = namedtuple('Viewpoint', 'x y yaw gain cells')
+# where to stand, the m2 it should newly show, and the (N, 2) ids (TRY_CELL) of the cells to be
+# seen from there and of the map edges to be extended
+Viewpoint = namedtuple('Viewpoint', 'x y yaw gain cells edges')
 # m, side of the cells given up on: /map's own cells move when the map grows
 TRY_CELL = 0.10
 # m between two rays' samples and rad between rays
@@ -45,8 +46,9 @@ class ExploreSettings:
     # m from the camera: the memory counts up to 3.0, and Nav2 stops up to 0.25 m off
     near: float = 0.7
     far: float = 2.7
-    # m: a map edge is extended from here
+    # m: a map edge is extended from here, and stands for this much unknown space behind it
     frontier_range: float = 1.5
+    frontier_depth: float = 1.0
     # rad off the image's side: Nav2's heading tolerance costs part of the view
     side_loss: float = 0.10
     # m between the positions tried, and how many headings at each
@@ -119,7 +121,7 @@ class Explorer:
         self.workspace = workspace
         self.settings = settings or ExploreSettings()
         self.half_view = max(0.1, half_view - self.settings.side_loss)
-        self._tries = {}
+        self._tries, self._edge_tries = {}, {}
         self._failed = []
         # share of the targets observed, by area, at the last next_viewpoint(); None before
         self.share = None
@@ -127,12 +129,18 @@ class Explorer:
         self.given_up = 0.0
 
     def tried(self, viewpoint, observed):
-        """Count the viewpoint's cells that `observed` still lacks as tried once more."""
+        """
+        Count what the viewpoint was for as tried once more: its cells `observed` still lacks.
+
+        A map edge counts each time: one that was extended is no longer an edge.
+        """
         x, y = ((viewpoint.cells + 0.5) * TRY_CELL).T
         # the observed grid's cells are as large and may lie half a cell off
         unseen = sample(observed, x, y) < 100
         for cell in map(tuple, viewpoint.cells[unseen].tolist()):
             self._tries[cell] = self._tries.get(cell, 0) + 1
+        for cell in map(tuple, viewpoint.edges.tolist()):
+            self._edge_tries[cell] = self._edge_tries.get(cell, 0) + 1
 
     def failed(self, viewpoint):
         """Try no viewpoint near this one again: Nav2 did not get there."""
@@ -143,16 +151,16 @@ class Explorer:
         """Return how many viewpoints Nav2 did not reach."""
         return len(self._failed)
 
-    def _given_up(self, x, y):
-        """Return, per point, whether its cell was tried max_tries times."""
-        done = {c for c, n in self._tries.items() if n >= self.settings.max_tries}
+    def _given_up(self, tries, x, y):
+        """Return, per point, whether its cell was tried max_tries times, by `tries`."""
+        done = {c for c, n in tries.items() if n >= self.settings.max_tries}
         if not done:
             return np.zeros(np.shape(x), dtype=bool)
         cells = np.stack((np.floor(x / TRY_CELL), np.floor(y / TRY_CELL)), axis=-1).astype(int)
         return np.array([tuple(c) in done for c in cells.reshape(-1, 2).tolist()],
                         dtype=bool).reshape(np.shape(x))
 
-    def _wanted(self, grid, walkable, robot_xy, observed):
+    def _wanted(self, grid, walkable, observed):
         """Return (cells still to be seen, map edges still to be extended), masks of grid."""
         rows, cols = np.indices(grid.data.shape)
         x, y = cell_centres(grid, rows, cols)
@@ -166,18 +174,18 @@ class Explorer:
         seen = sample(observed, x, y) >= 100
         left = targets & ~seen
         lost = np.zeros_like(left)
-        lost[left] = self._given_up(x[left], y[left])
+        lost[left] = self._given_up(self._tries, x[left], y[left])
         self.share = np.count_nonzero(targets & seen) / max(1, np.count_nonzero(targets))
         self.given_up = np.count_nonzero(lost) * grid.res ** 2
         edge = frontier_mask(grid) & walkable
         labels, n = ndimage.label(edge, structure=EIGHT)
         sizes = np.bincount(labels.ravel(), minlength=n + 1)
         edge &= sizes[labels] >= self.settings.min_frontier
-        edge[edge] = ~self._given_up(x[edge], y[edge])
+        edge[edge] = ~self._given_up(self._edge_tries, x[edge], y[edge])
         return left & ~lost, edge
 
     def _views(self, grid, x, y, left, edge):
-        """Yield (yaw, cells newly shown as flat indices of grid) for a position's headings."""
+        """Yield (yaw, flat indices of the left and edge cells shown) per heading from (x, y)."""
         s = self.settings
         angles = np.arange(0.0, 2 * math.pi, RAY_ANGLE)
         reach = np.arange(RAY_STEP, s.far, RAY_STEP)
@@ -219,7 +227,7 @@ class Explorer:
         if reachable is None:
             raise ValueError(f'the robot at ({robot[0]:.2f}, {robot[1]:.2f}) is not on walkable '
                              'space of the map inside the workspace')
-        left, edge = self._wanted(grid, reachable, robot[:2], observed)
+        left, edge = self._wanted(grid, reachable, observed)
         if not (left.any() or edge.any()):
             return None
         rr, cc = np.nonzero(reachable)
@@ -235,7 +243,9 @@ class Explorer:
             if any(math.hypot(px - fx, py - fy) < s.failed_radius for fx, fy in self._failed):
                 continue
             for yaw, cells in self._views(grid, px, py, left, edge):
-                gain = len(cells) * grid.res ** 2
+                behind = np.count_nonzero(edge.ravel()[cells])
+                gain = (np.count_nonzero(left.ravel()[cells]) * grid.res ** 2
+                        + behind * grid.res * s.frontier_depth)
                 if gain < s.min_gain:
                     continue
                 turn = abs(math.atan2(math.sin(yaw - robot[2]), math.cos(yaw - robot[2])))
@@ -247,6 +257,8 @@ class Explorer:
             if (self.workspace.fits(px, py, yaw)[0]
                     and footprint_fits(costmap, px, py, yaw, self.workspace.footprint)):
                 shown = np.stack((x.ravel()[cells], y.ravel()[cells]), axis=1)
-                ids = np.unique(np.floor(shown / TRY_CELL).astype(int), axis=0)
-                return Viewpoint(px, py, yaw, gain, ids)
+                ids = np.floor(shown / TRY_CELL).astype(int)
+                return Viewpoint(px, py, yaw, gain, *(
+                    np.unique(ids[mask.ravel()[cells]], axis=0).reshape(-1, 2)
+                    for mask in (left, edge)))
         return None

@@ -7,7 +7,7 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
    it can aim a hand camera at the object;
 2. walk to where golem_object_memory's frames resemble the object and look there. Frames of
    a place where it was not found are marked stale for it;
-3. explore (golem_skills.exploration): walk from viewpoint to viewpoint until the head camera
+3. explore (exploration.py): walk from viewpoint to viewpoint until the head camera
    has seen all reachable space, looking at each, and asking the memory again after each for
    what it recorded on the way.
 
@@ -29,14 +29,15 @@ from typing import Optional
 
 from custom_ros_messages.srv import MarkMemoryStale
 from nav_msgs.msg import OccupancyGrid
+import numpy as np
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
+from .exploration import Explorer
 from .frontier_explore import Grid, grid_of
 from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
-from ..exploration import Explorer
 from ..robots import ARMS
 from ..workspace_bounds import WorkspaceBounds
 
@@ -110,7 +111,7 @@ class FindObject:
             description=('s of robot time a search explores at most when the goal sets no '
                          'explore_timeout; read per goal')))
         self.workspace_bounds = WorkspaceBounds(self, self._cb_group)
-        self._observed = None
+        self._observed, self._arrived = None, 0.0
         self.create_subscription(
             OccupancyGrid, OBSERVED_TOPIC, self._on_observed,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
@@ -206,17 +207,19 @@ class FindObject:
             if view is not None:
                 left -= 1
                 search.remembered += 1
-                sighting = self._look_from(view, 'memory', obj, run, gh, search)
+                sighting, arrived = self._visit(view, 'memory', obj, run, gh, search)
                 if sighting is not None:
                     return sighting, None
-                if self._stopped(run, gh) is None:
+                if arrived and self._stopped(run, gh) is None:
                     self._mark_stale(obj, [f.memory_id for f in frames
                                            if same_view(f.pose, view)])
                 looked.append(view)
                 continue
             if explorer is None:
-                explorer = Explorer(self.workspace_bounds.ready()[0] or self._no_workspace(),
-                                    self._half_view())
+                workspace, why = self.workspace_bounds.ready()
+                if workspace is None:
+                    return None, self._ended(why, search, explorer, skipped)
+                explorer = Explorer(workspace, self._half_view())
                 end = self.robot_now() + explore_timeout
                 self.get_logger().info(
                     f'find: exploring for {obj!r}, at most {explore_timeout:.0f} s'
@@ -231,15 +234,14 @@ class FindObject:
                 f'find: viewpoint {search.explored} at ({point.x:.2f}, {point.y:.2f}, '
                 f'{math.degrees(point.yaw):.0f} deg) should show {point.gain:.1f} m2 more; '
                 + search.text(explorer.share))
-            arrived = self.robot_now()
-            sighting = self._look_from(pose, 'explore', obj, run, gh, search,
-                                       failed=lambda: explorer.failed(point))
+            sighting, arrived = self._visit(pose, 'explore', obj, run, gh, search)
             if sighting is not None:
                 return sighting, None
-            looked.append(pose)
-            if explorer.failures and explorer._failed[-1] == (point.x, point.y):
+            if not arrived:
+                explorer.failed(point)
                 continue
-            if self._wait_observed(arrived, run, gh):
+            looked.append(pose)
+            if self._wait_observed(self._arrived, run, gh):
                 unrecorded = 0
             else:
                 unrecorded += 1
@@ -250,11 +252,6 @@ class FindObject:
             explorer.tried(point, self._observed_grid())
             # a frame recorded on the way may show it: allow one more remembered view
             left = min(budget, left + 1)
-
-    @staticmethod
-    def _no_workspace():
-        """Refuse to explore when the workspace went away since it was checked."""
-        raise RuntimeError('the workspace is no longer confirmed')
 
     def _ended(self, why, search, explorer, skipped):
         """Return the failure's text: why the search ended, what it did and left out."""
@@ -281,37 +278,35 @@ class FindObject:
             skipped.append(pose)
         return None
 
-    def _look_from(self, pose, how, obj, run, gh, search, failed=None):
+    def _visit(self, pose, how, obj, run, gh, search):
         """
-        Walk to `pose` (x, y, yaw in map), settle and look; return an ObjectSighting or None.
+        Walk to `pose` (x, y, yaw in map), settle and look; the step slot is held to the settle.
 
-        `failed` is called when Nav2 did not get there. The step slot is held meanwhile.
+        Return (ObjectSighting or None, whether the robot got there).
         """
         if not self._step_slot.acquire(False):
             self.get_logger().warn('find: a /skill/step is running; not walking')
-            if failed:
-                failed()
-            return None
+            return None, False
         try:
             search.new_walk()
             why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk)
             if why is not None:
                 self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
-                if failed:
-                    failed()
-                return None
+                return None, False
             self._settle_after_walk(run, gh)
+            # the observed grid is stamped by the camera's clock, not robot_now()'s
+            self._arrived = self.get_clock().now().nanoseconds * 1e-9
         finally:
             self._step_slot.release()
         for look in range(ARRIVAL_LOOKS):
             if look:
                 self._sleep_robot(LOOK_AGAIN_SEC, threading.Event())
             if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None
+                break
             found = self._head_look(obj, run, gh)
             if found is not None:
-                return self._sighting(found.entry, how, found)
-        return None
+                return self._sighting(found.entry, how, found), True
+        return None, True
 
     def _head_look(self, obj, run, gh):
         """Look for `obj` with the head camera; remember and return it as Found, or None."""
@@ -336,7 +331,6 @@ class FindObject:
 
     def _observed_grid(self):
         """Return the observed cells, or a grid of none."""
-        import numpy as np
         return self._observed or Grid(np.zeros((0, 0), dtype=np.int16), 0.1, (0.0, 0.0), 0.0)
 
     def _next_viewpoint(self, explorer, frames):
@@ -357,7 +351,7 @@ class FindObject:
                       'everything reachable in the workspace has been observed')
 
     def _wait_observed(self, since, run, gh):
-        """Wait for a recorded frame newer than `since` (s of robot time); return if it came."""
+        """Wait for a recorded frame newer than `since` (s, ROS clock); return if it came."""
         end = self.robot_now() + OBSERVED_WAIT_SEC
         while self.robot_now() < end and run.remaining() > 0.0 and not gh.is_cancel_requested:
             if self._observed is not None and self._observed.stamp > since:

@@ -102,29 +102,80 @@ class ArmGuard:
         self._lower_reach = forearm_radius[:, None] + body_radius[None, :]
         self._margins = np.concatenate([np.full(len(self._first), self.margin_m),
                                         np.full(len(self._sides[0][0]) * len(self._sides[1][0]), LOWER_MARGIN_M)])
+        # each link's spheres inside one ball: (centres in the links' frames, radii)
+        self._balls = [(np.array([o.mean(0) for o in offsets]),
+                        np.array([(np.linalg.norm(o - o.mean(0), axis=1) + radii[index == link]).max()
+                                  for link, o in enumerate(offsets)]))
+                       for _, _, index, offsets, radii in self._sides]
+        self._starts = [np.unique(index, return_index=True)[1] for _, _, index, _, _ in self._sides]
+        self._lever = self._levers()
         self._lower_links = [(a, b) for a in self._sides[0][0] for b in self._sides[1][0]]
 
-    def _lower_distances(self) -> np.ndarray:
-        """Return each forearm link's distance (m) to each lower-body link, at distances()'s last kinematics."""
-        centres = []
+    def _levers(self) -> np.ndarray:
+        """Return per pair and joint (joint_names' order) how far (m) a sphere of the pair can be from the joint's axis at
+        most, over the joints that move one of its links and not the other: |dq| x that bounds the pair's closing speed."""
+        model = self._model
+
+        def chain(joint: int, reach: float) -> dict[int, float]:
+            """Return, for each joint that moves a point reach (m) from joint's origin, its longest distance to it."""
+            out = {}
+            while joint > 0:
+                out[joint] = reach
+                reach += float(np.linalg.norm(model.jointPlacements[joint].translation))
+                joint = model.parents[joint]
+            return out
+        shared = [chain(int(joint), float(np.linalg.norm(offset))) for joint, offset in zip(self._joint, self._offset)]
+        sides = []
         for _, frames, _, offsets, _ in self._sides:
-            placed = [pin.updateFramePlacement(self._model, self._data, frame) for frame in frames]
-            centres.append(np.vstack([o @ pose.rotation.T + pose.translation for o, pose in zip(offsets, placed)]))
+            sides.append([chain(model.frames[frame].parentJoint, float(
+                np.linalg.norm(o @ model.frames[frame].placement.rotation.T + model.frames[frame].placement.translation,
+                               axis=1).max())) for frame, o in zip(frames, offsets)])
+        pairs = [(shared[a], shared[b]) for a, b in zip(self._first, self._second)]
+        pairs += [(a, b) for a in sides[0] for b in sides[1]]
+        column = {next(j for j in range(1, model.njoints) if model.joints[j].idx_q == index): k
+                  for k, index in enumerate(self._q_idx)}
+        levers = np.zeros((len(pairs), len(self._q_idx)))
+        for row, (a, b) in enumerate(pairs):
+            for joint in set(a) ^ set(b):
+                if joint in column:
+                    levers[row, column[joint]] = a.get(joint, b.get(joint))
+        return levers
+
+    def _place(self, q: np.ndarray) -> np.ndarray:
+        """Run the kinematics at q and return the shared model's pairs' distances (m)."""
+        full = pin.neutral(self._model)
+        full[self._q_idx] = q
+        pin.forwardKinematics(self._model, self._data, full)
+        poses = {j: self._data.oMi[int(j)] for j in set(self._joint.tolist())}
+        rotations = np.array([poses[j].rotation for j in self._joint.tolist()])
+        origins = np.array([poses[j].translation for j in self._joint.tolist()])
+        centres = np.einsum("nij,nj->ni", rotations, self._offset) + origins
+        return np.linalg.norm(centres[self._first] - centres[self._second], axis=1) - self._reach
+
+    def _lower_distances(self, within: np.ndarray | None = None) -> np.ndarray:
+        """Return each forearm link's distance (m) to each lower-body link, at _place()'s last kinematics.
+
+        within: per link pair (m); when every pair is farther apart than its own, all are inf and no sphere is placed.
+        """
+        placed = [[pin.updateFramePlacement(self._model, self._data, frame) for frame in frames]
+                  for _, frames, *_ in self._sides]
+        if within is not None:
+            balls = [np.array([pose.act(centre) for pose, centre in zip(poses, centres)])
+                     for poses, (centres, _) in zip(placed, self._balls)]
+            gaps = cdist(*balls) - self._balls[0][1][:, None] - self._balls[1][1][None, :]
+            if (gaps.ravel() > within).all():
+                return np.full(gaps.size, np.inf)
+        centres = [np.vstack([o @ pose.rotation.T + pose.translation for o, pose in zip(offsets, poses)])
+                   for poses, (_, _, _, offsets, _) in zip(placed, self._sides)]
         gaps = cdist(*centres) - self._lower_reach
-        rows = np.minimum.reduceat(gaps, np.unique(self._sides[0][2], return_index=True)[1], axis=0)
-        return np.minimum.reduceat(rows, np.unique(self._sides[1][2], return_index=True)[1], axis=1).ravel()
+        rows = np.minimum.reduceat(gaps, self._starts[0], axis=0)
+        return np.minimum.reduceat(rows, self._starts[1], axis=1).ravel()
 
     def distances(self, q: np.ndarray) -> np.ndarray:
         """Return every watched pair's distance (m; negative: the spheres overlap) at the joint angles q: the shared
         model's pairs, then each forearm link with each lower-body link.
         """
-        full = pin.neutral(self._model)
-        full[self._q_idx] = q
-        pin.forwardKinematics(self._model, self._data, full)
-        poses = [self._data.oMi[int(j)] for j in self._joint]
-        centres = np.array([pose.act(offset) for pose, offset in zip(poses, self._offset)])
-        near = np.linalg.norm(centres[self._first] - centres[self._second], axis=1) - self._reach
-        return np.concatenate([near, self._lower_distances()])
+        return np.concatenate([self._place(q), self._lower_distances()])
 
     def links(self, pair: int) -> tuple[str, str]:
         """Return the link names of a pair, by its index in distances()."""
@@ -134,8 +185,19 @@ class ArmGuard:
 
     def check(self, q: np.ndarray, dq: np.ndarray) -> Breach | None:
         """Return the worst breach at the measured q and dq (rad, rad/s), or None when the arms are clear."""
-        now = self.distances(q)
-        speed = (now - self.distances(q + PROBE_S * dq)) / PROBE_S
+        # a pair cannot close faster than its joints' speeds times their levers: one with the room to stop from that speed
+        # is clear, and when all are, the usual case, the second pass is left out
+        fastest = self._lever @ np.abs(dq)
+        needed = self._margins + fastest * self.react_s + fastest ** 2 / (2.0 * self.brake_mps2)
+        shared = len(self._first)
+        now = np.concatenate([self._place(q), self._lower_distances(needed[shared:])])
+        if (now >= needed).all():
+            return None
+        if np.isinf(now[shared:]).all():
+            ahead = np.concatenate([self._place(q + PROBE_S * dq), now[shared:]])
+            speed = np.concatenate([(now[:shared] - ahead[:shared]) / PROBE_S, np.zeros(len(now) - shared)])
+        else:
+            speed = (now - self.distances(q + PROBE_S * dq)) / PROBE_S
         room = now - self._margins - speed * self.react_s - speed ** 2 / (2.0 * self.brake_mps2)
         breached = (speed > CLOSING_MPS) & (room < 0.0)
         if not breached.any():

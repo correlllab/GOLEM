@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pytest
 import test_controller as shipped
-from lmg_deploy.arm_guard import CONFIRM_TICKS, LOWER_MARGIN_M, ArmGuard, GuardedArms
+from lmg_deploy.arm_guard import CLOSING_MPS, CONFIRM_TICKS, LOWER_MARGIN_M, PROBE_S, ArmGuard, GuardedArms
 from lmg_deploy.controller import UPPER_START, RobotState
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -162,3 +162,33 @@ def test_a_short_breach_does_not_stop_the_arms():
         dq = _full(APPROACH_DQ) if tick % CONFIRM_TICKS else np.zeros(27)
         assert arms.step(ctrl, _state(q, dq), 0.01 * tick) is None
     assert not ctrl.joint_hold
+
+
+def test_leaving_out_the_far_pairs_changes_no_answer():
+    """check() passes over what cannot get near in time; its answer is the one from looking at every pair twice."""
+    guard, rng = _guard(), np.random.default_rng(0)
+    low, high = (limit[guard._q_idx] for limit in (guard._model.lowerPositionLimit, guard._model.upperPositionLimit))
+    breaches = 0
+    for trial in range(1500):
+        q, dq = rng.uniform(low, high), rng.normal(0.0, (0.1, 0.5, 2.0)[trial % 3], 27)
+        now = guard.distances(q)
+        speed = (now - guard.distances(q + PROBE_S * dq)) / PROBE_S
+        room = now - guard._margins - speed * REACT_S - speed ** 2 / (2.0 * BRAKE_MPS2)
+        breached = (speed > CLOSING_MPS) & (room < 0.0)
+        found = guard.check(q, dq)
+        assert (found is not None) == breached.any()
+        if found is not None:
+            pair = int(np.argmin(np.where(breached, room, np.inf)))
+            assert found.links == guard.links(pair) and found.distance == pytest.approx(now[pair])
+            breaches += 1
+    assert 100 < breaches < 1400
+
+
+def test_no_pair_closes_faster_than_its_levers_allow():
+    """The bound the far pairs are passed over on holds: |dq| x the levers is at least each pair's closing speed."""
+    guard, rng, step = _guard(), np.random.default_rng(1), 1e-5
+    low, high = (limit[guard._q_idx] for limit in (guard._model.lowerPositionLimit, guard._model.upperPositionLimit))
+    for _ in range(300):
+        q, dq = rng.uniform(low, high), rng.normal(0.0, 1.5, 27)
+        speed = (guard.distances(q) - guard.distances(q + step * dq)) / step
+        assert (speed <= guard._lever @ np.abs(dq) + 1e-6).all()

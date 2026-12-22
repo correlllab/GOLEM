@@ -75,8 +75,9 @@ def look_from_inside(workspace, pose):
     shown = (x + SHOWN_AHEAD * math.cos(yaw), y + SHOWN_AHEAD * math.sin(yaw))
     (x0, y0), (x1, y1) = workspace.polygon.min(axis=0), workspace.polygon.max(axis=0)
     px, py = (a.ravel() for a in np.meshgrid(np.arange(x0, x1, INSIDE_STEP),
-                                            np.arange(y0, y1, INSIDE_STEP)))
-    ok = (plannable(workspace, px, py, ARRIVAL_RESERVE)
+                                             np.arange(y0, y1, INSIDE_STEP)))
+    # INSIDE_STEP more: exploring goes on from the map cell the robot then stands on
+    ok = (plannable(workspace, px, py, ARRIVAL_RESERVE + INSIDE_STEP)
           & (np.hypot(px - shown[0], py - shown[1]) <= LOOK_REACH))
     px, py = px[ok], py[ok]
     for i in np.argsort(np.hypot(px - x, py - y)):

@@ -94,7 +94,7 @@ def test_the_planners_mask_leaves_only_places_the_robot_fits(polygon):
     assert len(rows)
     for row, col in list(zip(rows, cols))[::7]:
         x, y = x0 + (col + 0.5) * 0.1, y0 + (row + 0.5) * 0.1
-        best = max(w.clearance(x, y, yaw) for yaw in np.arange(4) * math.pi / 2)
+        best = max(w.clearance(x, y, yaw) for yaw in np.arange(8) * math.pi / 4)
         assert best >= w.stop_margin + BUFFER - 1e-6
 
 

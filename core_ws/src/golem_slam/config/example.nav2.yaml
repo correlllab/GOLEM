@@ -278,6 +278,15 @@ global_costmap:
       always_send_full_costmap: true
       # Names of the layers below, applied in order.
       plugins: ["static_layer", "inflation_layer"]
+      # Names of the costmap filters below, applied after the layers.
+      filters: ["keepout_filter"]
+      keepout_filter:
+        # Makes the cells outside a confirmed workspace lethal, and changes none without one.
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        # The filter info golem_slam's workspace node publishes, one per costmap: the
+        # global mask bounds the robot's centre, the local one its footprint.
+        filter_info_topic: /workspace/global_keepout_info
       # m, the robot's outline in base_footprint, a string of [x, y] points.
       footprint: "[ [0.20, 0.275], [0.20, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
       static_layer:
@@ -317,6 +326,11 @@ local_costmap:
       track_unknown_space: false
       footprint: "[ [0.20, 0.275], [0.20, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        filter_info_topic: /workspace/local_keepout_info
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /projected_map

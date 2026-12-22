@@ -27,3 +27,10 @@ footprint:
   # URDF links with collision geometry whose boxes widen the footprint. Link names.
   arm_links: [left_elbow_link, right_elbow_link]
   padding: 0.05      # m added on every side of each link box, >= 0
+
+# The bounds a confirmed workspace polygon puts on Nav2 (golem_slam/workspace_node.py).
+workspace:
+  # m kept free between the footprint and the polygon's edge, >= 0: how far the robot
+  # still travels, in any direction, once its command drops to zero, and how far off
+  # its pose in the map may be. Nav2's goals are canceled past it.
+  stop_margin: 0.5

@@ -105,8 +105,9 @@ a few ms later. A plan made in between can leave the polygon until the next one,
 later; canceling at the stop margin still applies.
 
 **The polygon does not bound motion that does not go through Nav2**: velocity commands from
-a joystick or a script, and steps. It is not a safety barrier for people. The stop margin
-and the jump limits are unmeasured on the real robots.
+a joystick or a script. `/skill/step` checks its target against the polygon before it walks
+and refuses one outside, but nothing stops it at the edge on the way. It is not a safety
+barrier for people. The stop margin and the jump limits are unmeasured on the real robots.
 
 `/workspace/state` (`std_msgs/String`) carries the state at 10 Hz for other nodes, which
 read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not ready. In

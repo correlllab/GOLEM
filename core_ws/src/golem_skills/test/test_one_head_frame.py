@@ -2,10 +2,13 @@
 
 from types import SimpleNamespace
 
+from golem_skills.hand_camera import HandCameraCache
 from golem_skills.perception import MIN_GRASP_POINTS, Perception
 from golem_skills.skills.grasp_detection import GraspDetection
 import numpy as np
 import pytest
+
+from test_hand_camera import color_msg, depth_msg, flat, info_msg
 
 
 class SwayingHead(GraspDetection, Perception):
@@ -64,3 +67,34 @@ def test_no_head_frame_is_a_failed_detection(detect):
     head.head_frame = lambda: None
     assert detect(head) == (None, None, 'no head-camera frame')
     assert not head.segmented
+
+
+class HeadCamera(Perception):
+    """Stand in for the skills node with only its head-camera callbacks."""
+
+    def __init__(self):
+        """Start with an empty head camera and a log."""
+        self._head_cam, self.errors = HandCameraCache(depth_names_frame=True), []
+
+    def get_logger(self):
+        """Return a logger that notes the errors."""
+        return SimpleNamespace(error=self.errors.append)
+
+
+def test_a_colour_image_is_never_paired_with_the_depth_before_it():
+    """Between a new colour frame and its depth, the last whole pair is the head frame."""
+    head = HeadCamera()
+    head._on_caminfo(info_msg())
+    head._on_color_image(color_msg(1.0))
+    assert head.head_frame() is None and 'no aligned depth' in head.errors[0]
+    depth = depth_msg(1.0, flat(0.5))
+    depth.header.frame_id = 'head_depth_optical_frame'
+    head._on_depth_image(depth)
+    head._on_color_image(color_msg(1.068))
+    frame = head.head_frame()
+    assert frame.stamp == (1, 0) and frame.depth[0, 0] == pytest.approx(0.5)
+    assert frame.frame_id == 'head_depth_optical_frame'
+    head._on_depth_image(depth_msg(1.068, flat(0.6)))
+    frame = head.head_frame()
+    assert frame.stamp == (1, 68000000) and frame.depth[0, 0] == pytest.approx(0.6)
+    assert head.latest_image().header.stamp.nanosec == 68000000

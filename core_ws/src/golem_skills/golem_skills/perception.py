@@ -9,7 +9,7 @@ from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import TransformException
 
-from .hand_camera import HandFrame, lift, make_hand_frame
+from .hand_camera import lift
 from .perception_utils import gemini_boxes, transform_to_matrix
 
 
@@ -51,14 +51,16 @@ class Perception:
     def _on_color_image(self, msg: CompressedImage):
         """Cache the latest head-camera color frame."""
         self._latest_image = msg
+        self._head_cam.add_color(msg)
 
     def _on_depth_image(self, msg: CompressedImage):
         """Cache the latest head-camera aligned-depth frame."""
-        self._latest_depth = msg
+        self._head_cam.add_depth(msg)
 
     def _on_caminfo(self, msg: CameraInfo):
         """Cache the latest head-camera color CameraInfo."""
         self._latest_caminfo = msg
+        self._head_cam.set_info(msg)
 
     def latest_image(self):
         """Return the latest head-camera color frame (CompressedImage), or None."""
@@ -208,17 +210,17 @@ class Perception:
         return obj_cloud, scene, None
 
     def head_frame(self):
-        """Return the latest head-camera HandFrame (color, aligned depth, intrinsics), or None."""
-        color, depth_msg, info = self._latest_image, self._latest_depth, self._latest_caminfo
-        if color is None or depth_msg is None or info is None:
-            self.get_logger().error('head_frame: missing color, depth or caminfo')
-            return None
-        frame, why = make_hand_frame(color, depth_msg, info)
+        """
+        Return the newest head-camera HandFrame (color, aligned depth, intrinsics), or None.
+
+        Its depth is the one stamped nearest the color frame, within
+        hand_camera.HAND_PAIR_MAX_SKEW_SEC: the two arrive apart, and while the robot
+        sways the previous depth puts the object where it was a frame ago.
+        """
+        frame, why = self._head_cam.frame()
         if frame is None:
-            self.get_logger().error(f'head_frame: {why}')
-            return None
-        # the depth's header names the optical frame the aligned depth is in
-        return HandFrame(color, frame.depth, info, depth_msg.header.frame_id or None)
+            self.get_logger().error(f'head_frame: {why or "missing color, depth or caminfo"}')
+        return frame
 
     def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True):
         """

@@ -11,7 +11,7 @@ a HandFrame to one point in the camera's optical frame.
 """
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import threading
 from typing import Optional
 
@@ -30,6 +30,9 @@ HAND_PAIR_MAX_SKEW_SEC = 0.05
 # frames kept per stream and camera: about 2 s at the real 30 fps, so a box
 # source whose answer refers to a slightly older frame still finds it
 HAND_FRAME_HISTORY = 60
+# frames kept of the head camera: only its newest pair is read, so enough for a depth
+# image to arrive after its colour frame
+HEAD_FRAME_HISTORY = 5
 
 
 def stamp_tuple(stamp):
@@ -101,15 +104,22 @@ def make_hand_frame(color, depth_msg, info):
 
 
 class HandCameraCache:
-    """Keep one hand camera's recent colour, aligned-depth and intrinsics messages."""
+    """Keep one camera's recent colour, aligned-depth and intrinsics messages."""
 
-    def __init__(self, history=HAND_FRAME_HISTORY, max_skew=HAND_PAIR_MAX_SKEW_SEC):
-        """Hold up to `history` messages per stream; pair within `max_skew` [s]."""
+    def __init__(self, history=HAND_FRAME_HISTORY, max_skew=HAND_PAIR_MAX_SKEW_SEC,
+                 depth_names_frame=False):
+        """
+        Hold up to `history` messages per stream; pair within `max_skew` [s].
+
+        `depth_names_frame`: the depth's header names the optical frame (the head
+        camera), not the colour's.
+        """
         self._lock = threading.Lock()
         self._color = deque(maxlen=history)
         self._depth = deque(maxlen=history)
         self._info = None
         self.max_skew = max_skew
+        self.depth_names_frame = depth_names_frame
 
     def add_color(self, msg):
         """Store a colour CompressedImage (subscription callback)."""
@@ -155,7 +165,10 @@ class HandCameraCache:
         for color in candidates:
             depth = nearest_by_stamp(depths, color.header.stamp, self.max_skew)
             if depth is not None:
-                return make_hand_frame(color, depth, info)
+                frame, why = make_hand_frame(color, depth, info)
+                if frame is not None and self.depth_names_frame:
+                    frame = replace(frame, optical_frame=depth.header.frame_id or None)
+                return frame, why
         return None, (f'no aligned depth within {self.max_skew * 1000:.0f} ms of the '
                       'colour frame')
 

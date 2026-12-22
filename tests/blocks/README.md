@@ -41,6 +41,8 @@ printed output directory. An explicit `OUT` must be empty.
 | Debug repeated attempts | `--in-bringup` shares a stack. Resetting objects and memory leaves the previous robot pose in place. |
 | Check the object memory | `--memory-pick` sees a block, walks away, then navigates and grasps from memory. It needs the SigLIP weights and a ROS image with `faiss`. The verdict is `blocks/memory_pick.json`. |
 | Override a skills parameter | `--skills-param NAME=VALUE`, repeatable. |
+| Compare walking policies or lmg_deploy versions | Set `LMG_POLICY_DIR` to an exported `h12` policy folder, or `LMG_DEPLOY_DIR` to an lmg_deploy package folder. Each replaces the checkout's for that run. |
+| Test walking without blocks | `STEP_FALLS=1` runs fixed `/skill/step` moves until a fall or e-stop. Put each run in `DIR/<condition>-<n>` with `OUT`, then run `python3 tests/blocks/step_falls.py summary DIR`. Keep other CPU load off the machine, or apply the same load to every condition. |
 | Inspect the running stack | `--keep` holds it after the harness. `--no-harness` starts it for manual calls. Use the printed shell command, then create the `stop` file in the printed output directory. |
 
 See [the wrapper header](test_blocks_stack.sh) for controller, stepping,

@@ -306,6 +306,12 @@ if [ -n "${LMG_POLICY_DIR:-}" ]; then
     [ -s "$LMG_POLICY_DIR/h12.yaml" ] || { echo "[test_blocks_stack] no h12.yaml in LMG_POLICY_DIR=$LMG_POLICY_DIR" >&2; exit 2; }
     echo "      - {type: bind, source: \"$LMG_POLICY_DIR\", target: /home/code/core_ws/src/lmg_deploy/policies/h12, read_only: true}" >> "$OUT/blocks_compose.yml"
 fi
+# LMG_DEPLOY_DIR: an lmg_deploy package folder that stands in for the checkout's in the ros
+# container alone (its symlinked install follows), to compare versions without a rebuild.
+if [ -n "${LMG_DEPLOY_DIR:-}" ]; then
+    [ -s "$LMG_DEPLOY_DIR/package.xml" ] || { echo "[test_blocks_stack] no package.xml in LMG_DEPLOY_DIR=$LMG_DEPLOY_DIR" >&2; exit 2; }
+    echo "      - {type: bind, source: \"$LMG_DEPLOY_DIR\", target: /home/code/core_ws/src/lmg_deploy, read_only: true}" >> "$OUT/blocks_compose.yml"
+fi
 COMPOSE+=(-f "$OUT/blocks_compose.yml")
 sim_test_log_load
 echo "[test_blocks_stack] h12 on DDS domain $ROS_DOMAIN_ID, output in $OUT"
@@ -341,6 +347,10 @@ if [ "$HARNESS" = 1 ] && [ "$MEMORY_PICK" = 1 ]; then
 fi
 if [ "$HARNESS" = 1 ] && [ -n "$SWEEP" ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/step_sweep.py --out /out/blocks --arms $SWEEP --turns ${STEP_SWEEP_TURNS:-0} --passes ${STEP_SWEEP_PASSES:-2} --rest ${STEP_SWEEP_REST:-2.5} --stops ${STEP_SWEEP_STOPS:-0}"
+fi
+# STEP_FALLS=1: only fixed /skill/step moves, no blocks (step_falls.py)
+if [ "$HARNESS" = 1 ] && [ "${STEP_FALLS:-0}" = 1 ]; then
+    HARNESS_CMD="python3 -u /home/code/tests/blocks/step_falls.py drive --out /out/blocks"
 fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"

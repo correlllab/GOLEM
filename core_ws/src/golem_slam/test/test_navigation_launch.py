@@ -173,6 +173,7 @@ def test_profiles_drive_the_differences(robot):
         'lidar_link': profile['lidar_link'],
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
+        'workspace': {'stop_margin': 0.5},
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)

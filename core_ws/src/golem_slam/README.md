@@ -95,6 +95,10 @@ one moves the robot by more than `jump_distance` (0.3 m) or `jump_angle` (0.17 r
 once, the polygon turns red, Nav2's goals are canceled and `/workspace/confirm` is needed
 again. A slow drift of the map is not noticed.
 
+When Nav2 clears a costmap to recover, that costmap's mask is gone until it is read again,
+a few ms later. A plan made in between can leave the polygon until the next one, a second
+later; canceling at the stop margin still applies.
+
 **The polygon does not bound motion that does not go through Nav2**: velocity commands from
 a joystick or a script, and steps. It is not a safety barrier for people. The stop margin
 and the jump limits are unmeasured on the real robots.

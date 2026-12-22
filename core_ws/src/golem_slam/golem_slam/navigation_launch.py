@@ -4,7 +4,8 @@ Build golem_slam's navigation graph, one for every robot (launch/navigation.laun
 The robot argument picks a config directory, config/<robot>/: FAST-LIO
 (fastlio.yaml), Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline
 profile (pipeline.yaml: the lidar link, the scan's height band, level_odom's
-values and the arm links that widen the local costmap's footprint). The nodes,
+values, the arm links that widen the local costmap's footprint and the workspace's
+stop margin). The nodes,
 their executables and remaps are the same on every robot. Nav2's velocity
 smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names
 another topic.
@@ -28,6 +29,7 @@ from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDes
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node, SetRemap
+from launch_ros.parameter_descriptions import ParameterValue
 from nav2_common.launch import RewrittenYaml
 
 from golem_slam.body_to_pelvis import LIVOX_FRAME, static_transform_arguments, transform
@@ -38,7 +40,7 @@ DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
                  ('level_odom', 'min_floor_depth'), ('footprint', 'arm_links'),
-                 ('footprint', 'padding'))
+                 ('footprint', 'padding'), ('workspace', 'stop_margin'))
 
 
 def _config_dir():
@@ -219,6 +221,22 @@ def _pipeline(context):
         remappings=[('footprint', '/local_costmap/footprint')],
     )
 
+    # The workspace polygon the operator confirms: keepout masks for both costmaps, and
+    # Nav2's goals canceled past the stop margin. Nav2 is unbounded until then.
+    # SAFETY: workspace_confirmed is refused without use_sim_time.
+    workspace_node = Node(
+        package='golem_slam',
+        executable='workspace',
+        name='workspace',
+        output='screen',
+        parameters=[{'workspace_file': LaunchConfiguration('workspace_file'),
+                     'confirmed': ParameterValue(LaunchConfiguration('workspace_confirmed'),
+                                                 value_type=bool),
+                     'footprint': ParameterValue(body_footprint, value_type=str),
+                     'stop_margin': float(profile['workspace']['stop_margin']),
+                     'use_sim_time': use_sim_time}],
+    )
+
     # 2D SLAM on the scan: the map frame and map -> odom.
     slam_toolbox_node = Node(
         package='slam_toolbox',
@@ -280,7 +298,7 @@ def _pipeline(context):
 
     return [livox_frame_tf, fast_lio_node, body_to_pelvis_node, level_odom_node,
             self_filter_node, level_cloud_node, octomap_node, pointcloud_to_laserscan_node,
-            slam_toolbox_node, dynamic_footprint_node, nav2_launch]
+            slam_toolbox_node, dynamic_footprint_node, workspace_node, nav2_launch]
 
 
 def _robot_file(name):
@@ -317,5 +335,13 @@ def generate_launch_description():
                               description="true: the local costmap's footprint is widened by "
                                           "the arms (pipeline.yaml's footprint.arm_links); "
                                           'false: the body polygon alone'),
+        DeclareLaunchArgument('workspace_file',
+                              default_value='~/.ros/golem_slam/workspace.yaml',
+                              description='the workspace polygon (path): loaded as a draft to '
+                                          'confirm, written by /workspace/save'),
+        DeclareLaunchArgument('workspace_confirmed', default_value='false',
+                              description='true confirms workspace_file at the start, in '
+                                          'simulation only; the node refuses it without '
+                                          'use_sim_time'),
         OpaqueFunction(function=_pipeline),
     ])

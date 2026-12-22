@@ -3,9 +3,11 @@ import math
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from golem_slam.workspace import (
-    BUFFER, contains, edge_distance, FORBIDDEN, NO_SAY, polygon_error, Workspace, WorkspaceState,
+    BUFFER, contains, edge_distance, FORBIDDEN, NO_SAY, polygon_error, START_RADIUS, Workspace,
+    WorkspaceState,
 )
 
 FOOTPRINT = [[0.45, 0.275], [0.45, -0.275], [-0.2, -0.275], [-0.2, 0.275]]
@@ -107,6 +109,23 @@ def test_the_mask_surrounds_the_polygon():
                              mask[:, :20].ravel(), mask[:, -20:].ravel()])
     assert (border == FORBIDDEN).all()
     assert set(np.unique(mask)) == {FORBIDDEN, NO_SAY}
+
+
+@pytest.mark.parametrize('start', [(5.4, 3.0), (5.3, 5.4), (0.4, 2.0)])
+def test_a_way_in_leads_only_inwards(start):
+    """From past the limit open cells reach the free ones, none nearer the edge than the robot."""
+    w = Workspace([(0.0, 0.0), (6.0, 0.0), (6.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    (x0, y0), closed = w.mask(1.0, 0.05)
+    _, opened = w.mask(1.0, 0.05, start)
+    new = (opened == NO_SAY) & (closed != NO_SAY)
+    rows, cols = np.nonzero(new)
+    x, y = x0 + (cols + 0.5) * 0.05, y0 + (rows + 0.5) * 0.05
+    here = edge_distance(w.polygon, np.array([start[0]]), np.array([start[1]]))[0]
+    own = np.hypot(x - start[0], y - start[1]) <= START_RADIUS
+    assert own.any() and (edge_distance(w.polygon, x, y)[~own] >= here).all()
+    labels, _ = ndimage.label(opened == NO_SAY)
+    cell = labels[int((start[1] - y0) / 0.05), int((start[0] - x0) / 0.05)]
+    assert cell and cell == labels[int((3.0 - y0) / 0.05), int((3.0 - x0) / 0.05)]
 
 
 def test_the_state_survives_its_text_and_bad_text_is_not_ready():

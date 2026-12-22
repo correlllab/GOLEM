@@ -75,12 +75,14 @@ Arm targets in other TF frames resolve once, then move with the stance.
 Leave an arm’s frame ID empty to preserve it. Every goal is checked against the
 robot's own body before the arms move. With `plan` true, `golem_ompl` plans a
 path for the torso and both arms (0.2 to 3 s). With `plan` false the joints move
-straight to the goal at once, for short steps; that line is checked too. A goal
+straight to the goal at once, for short steps; that line is checked too. If such a
+goal is out of reach, the arms go as near as is safe and it ends `NOT_REACHED`. A goal
 without a clear motion ends `FAILED` with a `message` that starts with
 `arm planner: ` and the arms stay still. Send a different goal then, unless it
-starts with `arm planner: try again: `, which allows the same one once more. A goal that
-only a crouch would reach is refused, and so is a planned goal while the robot
-walks. Goals run one after the other.
+starts with `arm planner: try again: `, which allows the same one once more. A planned
+goal that only a crouch would reach is refused. So is a planned goal if
+the robot walks before the arms start, and any goal in a world frame that then waited
+over 0.5 s. Goals run one after the other.
 The wrist can swing away from the path and walking continues during arm motion. Check `outcome` and `message` after every goal. A timeout returns
 `NOT_REACHED`. A fault, episode restart or state older than one second aborts
 an active goal. Cancellation does not cancel navigation.

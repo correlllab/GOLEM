@@ -4,9 +4,11 @@
 """
 
 import os
+import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -229,8 +231,9 @@ def test_a_search_ends_with_its_goal_or_its_time(monkeypatch):
     """A canceled goal leaves a running search at once, and a search past its time is refused as worth a retry."""
     release = threading.Event()
     monkeypatch.setattr(goal_planner, "_motion", lambda *args: release.wait(5.0))
-    planner = GoalPlanner.__new__(GoalPlanner)
-    planner._pool, planner._tolerance = ThreadPoolExecutor(1), TOLERANCE
+    monkeypatch.setattr(GoalPlanner, "_start", lambda self: None)
+    planner = GoalPlanner((), TOLERANCE, lambda text: None)
+    planner._pool, planner._ended = ThreadPoolExecutor(1), SimpleNamespace(value=0)
     snapshot = Snapshot(np.zeros(15), np.zeros((2, 7)), STANCE, np.zeros(27))
     ended = threading.Event()
     threading.Timer(0.1, ended.set).start()
@@ -238,9 +241,10 @@ def test_a_search_ends_with_its_goal_or_its_time(monkeypatch):
         start = time.monotonic()
         assert planner.motion(np.zeros((2, 7)), snapshot, True, start + 16.0, ended) is None
         assert time.monotonic() - start < 1.0
+        assert planner._ended.value == 1
         with pytest.raises(GoalRefused) as refusal:
             planner.motion(np.zeros((2, 7)), snapshot, True, time.monotonic() + 0.1, threading.Event())
-        assert str(refusal.value).startswith(REFUSED_RETRY)
+        assert str(refusal.value).startswith(REFUSED_RETRY) and planner._ended.value == 2
     finally:
         release.set()
         planner._pool.shutdown()
@@ -300,3 +304,107 @@ def test_the_path_client_asks_the_server_and_reads_its_path():
         thread.join(timeout=2.0)
         node.destroy_node()
         rclpy.shutdown(context=context)
+
+
+def test_a_search_nobody_waits_for_asks_for_no_more_paths(solver, monkeypatch):
+    """Once the search is given up, the solver process ends it, so the next goal need not wait for the planner."""
+    monkeypatch.setattr(goal_planner, "_solver", solver)
+    monkeypatch.setattr(goal_planner, "_ended", SimpleNamespace(value=0))
+    monkeypatch.setattr(goal_planner, "_search", 0)
+    asked = []
+
+    def request(start, goal, measured):
+        """Refuse the path, as the search is given up meanwhile."""
+        asked.append(goal)
+        goal_planner._ended.value = 1
+        raise GoalRefused("no clear path")
+
+    monkeypatch.setattr(solver, "_request_path", request)
+    arguments = (_near(solver, [0.08, 0.05, 0.10]), _snapshot(solver), TOLERANCE, True)
+    goal_planner._motion(1, *arguments)
+    assert len(asked) == 1
+    assert goal_planner._motion(1, *arguments)[0] is None and len(asked) == 1
+    monkeypatch.setattr(solver, "_request_path", lambda start, goal, measured: Motion(np.stack([start, goal]), 0.1))
+    assert goal_planner._motion(2, *arguments)[0] is not None
+
+
+def test_a_dead_solver_process_is_started_again():
+    """The goal that finds it dead is refused as worth a retry, and a later one gets its motion."""
+    planner = GoalPlanner(_solver_args(), TOLERANCE, lambda text: None)
+    try:
+        planner.warm_up()
+        ctrl, _ = shipped._controller()
+        snapshot = Snapshot(ctrl.default[UPPER_START:].copy(), ctrl.rest_pose.copy(), STANCE, ctrl.default.copy())
+        poses = ctrl.rest_pose.copy()
+        poses[0, 2] += 0.08
+        for pid in list(planner._pool._processes):
+            os.kill(pid, signal.SIGKILL)
+        with pytest.raises(GoalRefused) as refusal:
+            planner.motion(poses, snapshot, False, time.monotonic() + 60.0, threading.Event())
+        assert str(refusal.value).startswith(REFUSED_RETRY)
+        assert planner.motion(poses, snapshot, False, time.monotonic() + 60.0, threading.Event()) is not None
+    finally:
+        planner.shutdown()
+
+
+def _pulls(solver, count):
+    """Yield (snapshot, goals) of a left hand pulled 5 cm toward its shoulder, as the skills relieve a lean: from random
+    clear poses of the goal pool, the right arm at rest."""
+    ctrl, rng = solver.controller, np.random.default_rng(3)
+    left = ctrl.pool[0][1]
+    while count:
+        start = ctrl.default[UPPER_START:].copy()
+        row = left[rng.integers(len(left))]
+        start[0], start[1:8] = row[0], row[1:]
+        q = ctrl.default.copy()
+        q[UPPER_START:] = start
+        if solver.room([start], q)[0] < 0.02:
+            continue
+        at = ctrl.kin.wrist_poses_at(q)
+        out = at[0, :2] - [0.0, goal_planner.SHOULDER_Y_M]
+        if np.linalg.norm(out) < 0.25:
+            continue
+        goal = at.copy()
+        goal[0, :2] -= 0.05 * out / np.linalg.norm(out)
+        count -= 1
+        yield Snapshot(start, at, STANCE, q), goal
+
+
+def test_a_hand_pulled_in_is_rarely_refused_as_out_of_reach_and_never_goes_out(solver):
+    """A pull-in just out of reach still comes nearer, without a swing of the arm; the hand ends no farther from its
+    shoulder than it was. Refusing them all left the arm out in 33 of 400 pull-ins; in 5 no nearer pose is found."""
+    near = refused = 0
+    for snapshot, goal in _pulls(solver, 120):
+        try:
+            motion = solver.motion(goal, snapshot, TOLERANCE, False)
+        except GoalRefused as error:
+            refused += isinstance(error, goal_planner.OutOfReach)
+            continue
+        if motion.aims is None:
+            continue
+        near += 1
+        assert np.abs(motion.path[-1] - motion.path[0]).max() <= goal_planner.FAR_RAD
+        start, end = solver._hands(motion.path[0]), solver._hands(motion.path[-1])
+        out = [np.hypot(p[0], p[1] - goal_planner.SHOULDER_Y_M)
+               for p in (solver._frames.grasp_pose(0, pose[0, :3], pose[0, 3:])[0] for pose in (start, end))]
+        assert out[1] <= out[0] + 1e-3
+    assert near > refused and refused <= 4
+
+
+def test_a_planned_goal_out_of_reach_is_refused(solver):
+    """Only a direct goal goes part of the way."""
+    with pytest.raises(goal_planner.OutOfReach):
+        solver.motion(_near(solver, [1.0, 0.0, 0.0]), _snapshot(solver), TOLERANCE, True)
+
+
+def test_a_cancel_on_a_planned_path_stops_both_arms():
+    """The path moves the torso and both arms, so stopping one leaves neither to travel on unchecked."""
+    ctrl, _ = shipped._controller()
+    _follow(ctrl, _path(ctrl))
+    _run(ctrl, 50)
+    q = ctrl.default.copy()
+    q[UPPER_START:] = ctrl.ik_q
+    ctrl.traj_v[:] = 1.0
+    ctrl.hold_arms(q, [1])
+    np.testing.assert_allclose(ctrl.seed_q, q[UPPER_START:])
+    np.testing.assert_allclose(ctrl.traj_v, 0.0)

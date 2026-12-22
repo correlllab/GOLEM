@@ -3,7 +3,8 @@
 A goal is solved for the upper body's joints (the torso and both arms) from several starts, as the controller itself
 would solve it, and each solution is checked on the arm guard's body model. A planned goal then asks golem_ompl's
 arm_planner_server for a joint path to the best clear solution; a direct goal (plan false) moves to it along a straight
-line in joint space, which is checked too. A goal without a clear solution or path is refused, and the arms stay still.
+line in joint space, which is checked too. A goal without a clear solution or path is refused, and the arms stay still;
+a direct goal that is only out of reach goes as near as it can on a clear line instead (Motion.aims).
 
 SAFETY: only the robot's own body is checked here (the planner server adds the obstacles it is launched with), and at
 the standing height the pelvis has now: a goal that only a deeper crouch would reach is refused.
@@ -17,11 +18,14 @@ import signal
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 
 import numpy as np
 
 from lmg_deploy.arm_guard import ArmGuard
+from lmg_deploy.grasp_goal import GRASP_FRAMES, GraspFrames, pose_error
+from lmg_deploy.rotations import axis_angle_from_quat, quat_conjugate, quat_from_rotvec, quat_mul, quat_unique
 
 # what starts the message of every goal refused here, and of those among them that may pass if sent again unchanged (the
 # planner was not there or too slow, or the robot kept moving); callers match on both, the rest is for people
@@ -40,8 +44,11 @@ STRAIGHT_STEP = 0.05             # rad: the joint step at which a straight motio
 # goal pool rows per arm a goal is solved from, beside the last and the default joints: a planned goal takes more to find
 # a clear one, a direct goal must start at once
 CANDIDATES = {True: 4, False: 1}
-FAR_RAD = 1.0                    # rad: a direct goal that moves a joint by more is logged
+FAR_RAD = 1.0                    # rad: a direct goal that moves a joint by more is logged, and one out of reach never does
 PATHS_TRIED = 3                  # clear solutions a planned goal asks the planner for a path to
+# how much of the way to a direct goal out of reach is tried, the most first
+NEAR_SHARES = (1.0, 0.75, 0.5, 0.25)
+SHOULDER_Y_M = 0.148             # m: each shoulder's distance from the pelvis's middle, as golem_skills' balance guard has it
 
 
 class GoalRefused(Exception):
@@ -50,6 +57,10 @@ class GoalRefused(Exception):
     def __init__(self, reason: str, retry: bool = False):
         """reason: what is wrong, for people; retry: the same goal may pass if it is sent again."""
         super().__init__((REFUSED_RETRY if retry else REFUSED) + reason)
+
+
+class OutOfReach(GoalRefused):
+    """Say that no joint solution comes within tolerance of a goal."""
 
 
 @dataclass
@@ -69,6 +80,7 @@ class Motion:
 
     path: np.ndarray
     dt: float
+    aims: np.ndarray | None = None   # (arms, 7) the wrist poses it goes to instead of a goal out of reach, pelvis frame
 
 
 class Solver:
@@ -86,8 +98,9 @@ class Solver:
         names = cfg["joint_names"]
         kin = ArmKinematics(urdf_path, joint_names=names, ee_frames=cfg["arms"]["ee_frames"],
                             arm_joint_names=[names[ARM_START:ARM_START + 7], names[ARM_START + 7:]],
-                            extra_frames=[cfg["imu"]["frame"], *FEET])
+                            extra_frames=[cfg["imu"]["frame"], *FEET, *GRASP_FRAMES])
         kin.update(np.zeros(len(names)))
+        self._frames = GraspFrames(kin)
         # the networks are never run here
         self.controller = MarlController(cfg, kin, None, None, imu_calibration=calibration)
         self.guard = ArmGuard(sphere_urdf, srdf, names, margin_m, 0.0, 1.0, spheres_file)
@@ -111,16 +124,20 @@ class Solver:
         """Return the clear joint solutions of the wrists' goals poses ((arms, 7), pelvis frame), the nearest first.
 
         Nearest: by the largest joint move from the snapshot, so a short step stays a short move of every joint, and the
-        torso does not swing to another solution. GoalRefused when none is within tolerance (m, rad) of the goals, or
-        none has MIN_ROOM_M of room.
+        torso does not swing to another solution. OutOfReach when none is within tolerance (m, rad) of the goals,
+        GoalRefused when none has MIN_ROOM_M of room.
         """
         found = self.controller.solve_candidates(poses, snapshot.stance, snapshot.joints,
                                                 CANDIDATES[planned])
         reached = [joints for joints, (distance, angle) in found if distance <= tolerance[0] and angle <= tolerance[1]]
         if not reached:
             distance, angle = min((error for _, error in found), key=lambda error: error[0] + 0.1 * error[1])
-            raise GoalRefused(f"out of reach at this standing height (at best {1e3 * distance:.0f} mm and "
-                              f"{angle:.2f} rad off)")
+            raise OutOfReach(f"out of reach at this standing height (at best {1e3 * distance:.0f} mm and "
+                             f"{angle:.2f} rad off)")
+        return self._clear(reached, snapshot)
+
+    def _clear(self, reached: list[np.ndarray], snapshot: Snapshot) -> list[np.ndarray]:
+        """Return the joint solutions with MIN_ROOM_M of room, the nearest first; GoalRefused when none has."""
         rooms = [self.room([joints], snapshot.measured)[0] for joints in reached]
         if max(rooms) < MIN_ROOM_M:
             _, links = self.room([reached[int(np.argmax(rooms))]], snapshot.measured)
@@ -149,26 +166,95 @@ class Solver:
 
     def motion(self, poses: np.ndarray, snapshot: Snapshot, tolerance: tuple[float, float], planned: bool) -> Motion:
         """Return the checked motion to the wrists' goals poses ((arms, 7), pelvis frame), or raise GoalRefused."""
-        goals = self.solve(poses, snapshot, tolerance, planned)
+        try:
+            goals = self.solve(poses, snapshot, tolerance, planned)
+        except OutOfReach as error:
+            if planned:
+                raise
+            return self.near(poses, snapshot, tolerance, error)
         if not planned:
             return Motion(np.stack([snapshot.joints, self.straight(snapshot.joints, goals, snapshot.measured)]), 0.0)
         refusal = None
         for goal in goals[:PATHS_TRIED]:
+            if search_ended():
+                break
             try:
                 motion = self._request_path(snapshot.joints, goal, snapshot.measured)
                 self.check_path(motion.path, snapshot.measured)
                 return motion
             except GoalRefused as error:
                 refusal = refusal or error
+        raise refusal or GoalRefused("its search was ended", retry=True)
+
+    def near(self, poses: np.ndarray, snapshot: Snapshot, tolerance: tuple[float, float], refusal: OutOfReach) -> Motion:
+        """Return a straight checked motion to wrist poses nearer the goals poses, which are out of reach.
+
+        It is solved for poses on the straight way there, the most of NEAR_SHARES first; how far a solution stays off
+        those does not matter as long as it is nearer the goals and no joint moves by over FAR_RAD. Raises the last reason when no solution or line is clear,
+        and refusal when none is nearer.
+
+        SAFETY: the skills pull a hand in with such goals when the robot leans too far, so no hand ends farther from its
+        goal, or farther out from its shoulder than its start and its goal are.
+        """
+        start = self._hands(snapshot.joints)
+        for share in NEAR_SHARES:
+            aims = np.stack([_between(pose, goal, share) for pose, goal in zip(start, poses)])
+            found = [joints for joints, _ in self.controller.solve_candidates(aims, snapshot.stance, snapshot.joints,
+                                                                             CANDIDATES[False])
+                     if np.abs(joints - snapshot.joints).max() <= FAR_RAD
+                     and self._comes_nearer(start, self._hands(joints), poses, tolerance)]
+            try:
+                if found:
+                    end = self.straight(snapshot.joints, self._clear(found, snapshot), snapshot.measured)
+                    return Motion(np.stack([snapshot.joints, end]), 0.0, self._hands(end))
+            except GoalRefused as error:
+                refusal = error
         raise refusal
+
+    def _hands(self, joints: np.ndarray) -> np.ndarray:
+        """Return both wrists' poses ((arms, 7), pelvis frame) at the upper body's joints (15,)."""
+        q = self.controller.default.copy()
+        q[self._upper] = joints
+        return self.controller.kin.wrist_poses_at(q)
+
+    def _comes_nearer(self, start: np.ndarray, end: np.ndarray, goal: np.ndarray,
+                      tolerance: tuple[float, float]) -> bool:
+        """Return whether each grasp frame ends no farther from its goal than it starts, in place and turn (or within
+        tolerance (m, rad) of it), and no farther out from its shoulder than its start and its goal are; one at least
+        ends nearer (wrist poses (arms, 7))."""
+        nearer = False
+        for arm, side in enumerate((1.0, -1.0)):
+            a, b, g = (self._frames.grasp_pose(arm, pose[arm, :3], pose[arm, 3:]) for pose in (start, end, goal))
+            before, after = pose_error(*a, *g), pose_error(*b, *g)
+            out = [float(np.hypot(p[0], p[1] - side * SHOULDER_Y_M)) for p, _ in (a, b, g)]
+            if (after[0] > max(before[0], tolerance[0]) or after[1] > max(before[1], tolerance[1])
+                    or out[1] > max(out[0], out[2]) + 1e-3):
+                return False
+            nearer |= after[0] < before[0] - 1e-3 or after[1] < before[1] - 1e-2
+        return nearer
+
+
+def _between(start: np.ndarray, goal: np.ndarray, share: float) -> np.ndarray:
+    """Return the pose (7,; x y z qw qx qy qz) share of the way from start to goal, along the line and the shortest turn."""
+    turn = axis_angle_from_quat(quat_unique(quat_mul(goal[3:], quat_conjugate(start[3:]))))
+    return np.concatenate([start[:3] + share * (goal[:3] - start[:3]),
+                           quat_unique(quat_mul(quat_from_rotvec(share * turn), start[3:]))])
 
 
 _solver: Solver | None = None    # the solver process's
+_ended = None                    # its shared number of the last search GoalPlanner gave up
+_search = 0                      # the number of the search it runs
 
 
-def _start_solver(*args) -> None:
-    """Build the solver process's Solver."""
-    global _solver
+def search_ended() -> bool:
+    """Return whether nobody waits for the search the solver process runs any more."""
+    return _ended is not None and _ended.value >= _search
+
+
+def _start_solver(ended, *args) -> None:
+    """Build the solver process's Solver; ended: the shared number search_ended() reads."""
+    global _solver, _ended
+    _ended = ended
     # the launch's SIGINT reaches this process too: it ends when the control node closes the pool
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     _solver = Solver(*args)
@@ -179,9 +265,14 @@ def _ready() -> bool:
     return _solver is not None
 
 
-def _motion(*args):
-    """Run Solver.motion() in the solver process; return (its Motion, None) or (None, (why, worth a retry))."""
+def _motion(search: int, *args):
+    """Run Solver.motion() in the solver process as search number search; return (its Motion, None) or (None, (why, worth
+    a retry))."""
+    global _search
+    _search = search
     try:
+        if search_ended():
+            raise GoalRefused("its search was ended", retry=True)
         return _solver.motion(*args), None
     except GoalRefused as error:
         text = str(error)
@@ -198,10 +289,34 @@ class GoalPlanner:
         solver_args: Solver's. tolerance: (m, rad) a wrist may be off its goal and count as reached. log(text): told of a
         direct goal that moves far.
         """
-        self._pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"),
-                                         initializer=_start_solver, initargs=solver_args)
+        self._solver_args = solver_args
         self._tolerance = tolerance
         self._log = log
+        self._lock = threading.Lock()
+        self._searches = 0
+        self._start()
+
+    def _start(self) -> None:
+        """Start a solver process."""
+        context = multiprocessing.get_context("spawn")
+        # without a lock: the solver process may die holding one
+        self._ended = context.RawValue("q", 0)
+        self._pool = ProcessPoolExecutor(1, mp_context=context, initializer=_start_solver,
+                                         initargs=(self._ended, *self._solver_args))
+
+    def _restart(self, broken: ProcessPoolExecutor) -> None:
+        """Replace the broken pool, once, whichever goal's thread comes first."""
+        with self._lock:
+            if self._pool is not broken:
+                return
+            broken.shutdown(wait=False)
+            self._start()
+            self._pool.submit(_ready)   # it loads now, not with the next goal
+
+    def _give_up(self, search: int) -> None:
+        """End search number search, and any before it, in the solver process."""
+        with self._lock:
+            self._ended.value = max(self._ended.value, search)
 
     def warm_up(self) -> None:
         """Wait for the solver process to be ready; raises what stopped it."""
@@ -216,32 +331,41 @@ class GoalPlanner:
         """Return the checked motion to the wrists' goals poses ((arms, 7), pelvis frame) from snapshot.
 
         until: monotonic s, when to give up. ended: set when the goal has ended (canceled, aborted); None is returned
-        then at once, and the solver process finishes that search before it takes the next goal.
+        then at once, and the solver process drops that search. A solver process that died is started again; the goal
+        that finds it dead is refused.
 
         A planned goal is refused while the robot walks: the pelvis moves on during the path, and in sim none was
         reached.
         """
         if planned and snapshot.walking:
             raise GoalRefused("a planned goal needs the robot standing still", retry=True)
+        with self._lock:
+            self._searches += 1
+            search, pool = self._searches, self._pool
         try:
-            answer = self._pool.submit(_motion, poses, snapshot, self._tolerance, planned)
+            answer = pool.submit(_motion, search, poses, snapshot, self._tolerance, planned)
             while not wait([answer], DONE_POLL_S).done:
                 if ended.is_set():
                     answer.cancel()
+                    self._give_up(search)
                     return None
                 if time.monotonic() > until:
                     answer.cancel()
+                    self._give_up(search)
                     raise GoalRefused(f"the goal solver did not answer within {ANSWER_TIMEOUT_S[planned]:.0f} s",
                                       retry=True)
             motion, refusal = answer.result()
         except GoalRefused:
             raise
-        except Exception as error:   # a broken process: the goals are refused, the legs go on
+        except BrokenProcessPool:
+            self._restart(pool)
+            raise GoalRefused("the goal solver stopped; it is starting again", retry=True) from None
+        except Exception as error:   # the goal is refused, the legs go on
             raise GoalRefused(f"the goal solver failed: {error!r}", retry=True) from None
         if refusal is not None:
             raise GoalRefused(*refusal)
         far = float(np.abs(motion.path[-1] - snapshot.joints).max())
         if not planned and far > FAR_RAD:
             self._log(f"a goal with plan false moves a joint by {far:.1f} rad: plan it (plan true) for a path that goes "
-                      "round the body and the obstacles")
+                      "round the body")
         return motion

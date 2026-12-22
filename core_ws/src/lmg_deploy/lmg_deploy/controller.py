@@ -479,7 +479,9 @@ class MarlController:
         frame from now on), its joint solution to its measured joint angles (q: rad, policy order), and its trajectory
         stopped there (ik_q at q, at rest), so its target holds the measured pose instead of running on ahead of the
         lagging arm. The torso, which both arms hang from, stops at its measured angle too. The other arm keeps its
-        command and trajectory."""
+        command and trajectory, except on a planned path, which moves both arms: they stop together."""
+        if self.path is not None and self.path[1] > 0.0:
+            arms = range(self.num_arms)
         self.joint_hold = False
         self.path = None
         self.kin.update(q)

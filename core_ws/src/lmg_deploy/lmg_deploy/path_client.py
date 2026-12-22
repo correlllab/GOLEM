@@ -13,7 +13,7 @@ from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
 
 from lmg_deploy.controller import UPPER_START
-from lmg_deploy.goal_planner import GoalRefused, Motion
+from lmg_deploy.goal_planner import GoalRefused, Motion, search_ended
 
 PLAN_SERVICE = "/plan_arm_trajectory"
 WAYPOINT_S = 1.0 / 30.0      # s of robot time between a path's waypoints, which the controller interpolates
@@ -65,6 +65,9 @@ class PathClient:
         future.add_done_callback(lambda _: answered.set())
         deadline = time.monotonic() + ANSWER_S
         while not answered.wait(0.05):
+            if search_ended():
+                self._client.remove_pending_request(future)
+                raise GoalRefused("its search was ended", retry=True)
             if time.monotonic() > deadline:
                 self._client.remove_pending_request(future)
                 raise GoalRefused(f"golem_ompl's planner did not answer within {ANSWER_S:.0f} s", retry=True)

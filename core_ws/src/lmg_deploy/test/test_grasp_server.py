@@ -335,15 +335,17 @@ class StandInPlanner:
     def __init__(self, refusal=None, delay=0.0):
         """refusal: the reason every goal is refused for, or None."""
         self.refusal, self.delay, self.asked, self.untils = refusal, delay, [], []
+        self.starts, self.aims = [], None   # each request's snapshot joints; Motion.aims of the answers
 
     def motion(self, poses, snapshot, planned, until, ended):
         """Record the request and answer it."""
         self.asked.append(planned)
         self.untils.append(until)
+        self.starts.append(snapshot.joints.copy())
         time.sleep(self.delay)
         if self.refusal:
             raise GoalRefused(self.refusal)
-        return Motion(np.stack([snapshot.joints, np.full(15, 0.3)]), 0.0)
+        return Motion(np.stack([snapshot.joints, np.full(15, 0.3)]), 0.0, self.aims)
 
 
 @pytest.fixture
@@ -413,3 +415,61 @@ def test_arms_that_never_settle_are_refused_as_worth_a_retry(planned_rig):
             break
     assert result.result().result.message.startswith(REFUSED_RETRY)
     assert planned_rig.ctrl.motions == []
+
+
+@pytest.mark.parametrize("planned_rig", [{"delay": 0.05}], indirect=True)
+def test_a_queued_goal_is_planned_from_where_the_goal_before_it_ended(planned_rig):
+    """A goal queued during the first one's search gets its motion from the joints the first one left, not from its
+    start: the arm it does not target would go back there."""
+    ctrl = planned_rig.ctrl
+    inner = ctrl.request_motion
+
+    def request_motion(poses, arms, path, dt):
+        """Move at once, by less than the start tolerance."""
+        inner(poses, arms, path, dt)
+        ctrl.ik_q = ctrl.ik_q + 0.05
+
+    ctrl.request_motion = request_motion
+    first = planned_rig.send({0: planned_rig.grasp_pose(0)})
+    second = planned_rig.send({1: planned_rig.grasp_pose(1)})
+    planned_rig.run(first, 3.0)
+    planned_rig.run(second, 3.0)
+    assert [start[0] for start in planned_rig.planner.starts] == pytest.approx([0.0, 0.05])
+
+
+@pytest.mark.parametrize("planned_rig", [{"delay": 0.3}], indirect=True)
+def test_a_planned_goal_is_refused_if_the_robot_walks_during_its_search(planned_rig):
+    """The robot stands as the search begins, then walks for a moment: the arms do not start, and a retry may pass."""
+    handle = planned_rig.send({0: planned_rig.grasp_pose(0)}, plan=True)
+    planned_rig.tick(0.1)
+    planned_rig.ctrl.observed_command = lambda: np.array([0.3, 0.0, 0.0])
+    planned_rig.tick(0.05)
+    planned_rig.ctrl.observed_command = lambda: np.zeros(3)
+    result = planned_rig.run(handle, 3.0).result
+    assert result.outcome == Result.FAILED and result.message.startswith(REFUSED_RETRY)
+    assert planned_rig.ctrl.motions == [] and not planned_rig.server.busy
+
+
+@pytest.mark.parametrize("planned_rig", [{}], indirect=True)
+def test_a_direct_goal_in_the_pelvis_frame_runs_while_the_robot_walks(planned_rig):
+    """Its target walks with the robot, as the skills' servo steps need."""
+    planned_rig.ctrl.observed_command = lambda: np.array([0.3, 0.0, 0.0])
+    result = planned_rig.run(planned_rig.send({0: planned_rig.grasp_pose(0)}), 3.0).result
+    assert result.outcome == Result.REACHED
+
+
+@pytest.mark.parametrize("planned_rig", [{}], indirect=True)
+def test_a_goal_out_of_reach_goes_to_the_nearer_pose_and_is_judged_at_the_goal(planned_rig):
+    """The controller is sent to Motion.aims; the errors stay the goal's own, so it ends NOT_REACHED, never REACHED."""
+    server, feedback = planned_rig.server, []
+    pos, quat = planned_rig.grasp_pose(0)
+    aims = np.zeros((2, 7))
+    aims[0] = server.frames.wrist_goal(0, pos, quat)       # where the arm is
+    planned_rig.planner.aims = aims
+    turned = R.quat_mul(R.quat_from_rotvec(np.array([0.0, 0.0, 0.3])), quat)
+    handle = planned_rig.send({0: (pos + [0.05, 0.0, 0.0], turned)}, feedback=lambda m: feedback.append(m.feedback))
+    result = planned_rig.run(handle, 3.0).result
+    np.testing.assert_allclose(planned_rig.ctrl.believed[0], aims[0], atol=1e-9)
+    assert result.outcome == Result.NOT_REACHED and "out of reach" in result.message
+    assert feedback[-1].left_error_m == pytest.approx(0.05, abs=1e-6)
+    assert feedback[-1].left_error_rad == pytest.approx(0.3, abs=1e-6)

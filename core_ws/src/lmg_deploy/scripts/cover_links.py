@@ -74,8 +74,8 @@ def link_surface(model, data, link: str, rng) -> tuple[np.ndarray, np.ndarray, i
             body, key = model.geom_bodyid[geom], (model.geom_bodyid[geom], model.geom_dataid[geom])
             # a finger or gripper part belongs to its wrist; every other body only to itself
             own = model.body(body).name == link or ("wrist_yaw" in link and owner(model, body) == link)
-            # a collision hull of the robot's own link reaches past the mesh it stands for
-            hull = model.body(body).name == link and model.geom_contype[geom] != 0
+            # the model's collision hulls reach past the meshes they stand for
+            hull = model.geom(geom).name.startswith("col_")
             if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH or not own or hull or key in seen:
                 continue
             seen.add(key)

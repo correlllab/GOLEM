@@ -304,8 +304,8 @@ class FindObject:
             return None, False
         try:
             search.new_walk()
-            why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk,
-                                limit=math.inf if end is None else max(0.0, end - self.robot_now()))
+            limit = math.inf if end is None else max(0.0, end - self.robot_now())
+            why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk, limit=limit)
             if why is not None:
                 self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
                 return None, False

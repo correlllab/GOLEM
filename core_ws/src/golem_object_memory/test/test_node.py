@@ -17,11 +17,14 @@ from geometry_msgs.msg import TransformStamped
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
-from sensor_msgs.msg import CompressedImage
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from nav_msgs.msg import OccupancyGrid
+from sensor_msgs.msg import CameraInfo, CompressedImage
+from tf2_ros import TransformBroadcaster
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 
 from custom_ros_messages.action import SkillRetrieveMemory
-from custom_ros_messages.srv import Embed
+from custom_ros_messages.srv import Embed, MarkMemoryStale
 
 sys.path.insert(0, os.path.dirname(__file__))
 from fakes import FakeEmbedder, frame  # noqa: E402
@@ -39,7 +42,15 @@ class _World:
         self.embed_calls = 0
         self._service = None
         self._camera = self.node.create_publisher(CompressedImage, '/test_camera', 10)
+        self._depth = self.node.create_publisher(CompressedImage, '/test_depth', 10)
+        self._info = self.node.create_publisher(CameraInfo, '/test_info', 10)
         self._tf = StaticTransformBroadcaster(self.node)
+        self._moving_tf = TransformBroadcaster(self.node)
+        self._turning = None
+        self.observed = []
+        self.node.create_subscription(
+            OccupancyGrid, '/object_memory/observed', self.observed.append,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.executor = MultiThreadedExecutor(num_threads=4)
         self.executor.add_node(self.node)
         self._thread = threading.Thread(target=self.executor.spin, daemon=True)
@@ -76,10 +87,42 @@ class _World:
         t.transform.rotation.w = math.cos(yaw / 2.0)
         self._tf.sendTransform(t)
 
-    def publish_frame(self, colour):
-        """Publish one JPEG frame of `colour`, stamped now."""
+    def turn_camera(self, rate):
+        """Publish the camera 1 m up, looking straight down and turning at `rate` rad/s."""
+        def tick():
+            """Broadcast pelvis -> camera at the angle reached now."""
+            now = self.node.get_clock().now()
+            t = TransformStamped()
+            t.header.stamp = now.to_msg()
+            t.header.frame_id = 'pelvis'
+            t.child_frame_id = 'head_color_optical_frame'
+            t.transform.translation.z = 1.0
+            half = rate * (now.nanoseconds * 1e-9 % 1000.0) / 2.0
+            # the half turn about x that points the optical axis down, then the yaw
+            t.transform.rotation.x = math.cos(half)
+            t.transform.rotation.y = math.sin(half)
+            t.transform.rotation.w = 0.0
+            self._moving_tf.sendTransform(t)
+        self._turning = self.node.create_timer(0.02, tick)
+
+    def publish_view(self, colour):
+        """Publish intrinsics, a depth image of a floor 1 m away and its colour frame."""
+        stamp = self.node.get_clock().now().to_msg()
+        info = CameraInfo(width=256, height=256)
+        info.k = [256.0, 0.0, 128.0, 0.0, 256.0, 128.0, 0.0, 0.0, 1.0]
+        self._info.publish(info)
+        depth = CompressedImage(format='16UC1; compressedDepth png')
+        depth.header.stamp = stamp
+        depth.data = bytes(12) + cv2.imencode('.png', np.full((256, 256), 1000, np.uint16))[
+            1].tobytes()
+        self._depth.publish(depth)
+        time.sleep(0.1)
+        self.publish_frame(colour, stamp)
+
+    def publish_frame(self, colour, stamp=None):
+        """Publish one JPEG frame of `colour`, stamped `stamp` (default: now)."""
         msg = CompressedImage()
-        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.header.stamp = stamp or self.node.get_clock().now().to_msg()
         msg.header.frame_id = 'head_color_optical_frame'
         msg.format = 'jpeg'
         msg.data = cv2.imencode('.jpg', cv2.cvtColor(frame(colour).repeat(8, 0).repeat(8, 1),
@@ -118,6 +161,8 @@ def _memory_node(world, data_dir, robot_frame='pelvis'):
     node = ObjectMemoryNode(parameter_overrides=[
         Parameter('data_dir', value=data_dir),
         Parameter('camera_topic', value='/test_camera'),
+        Parameter('depth_topic', value='/test_depth'),
+        Parameter('camera_info_topic', value='/test_info'),
         Parameter('embed_service', value='/test_embed'),
         Parameter('robot_frame', value=robot_frame),
         Parameter('capture_interval_sec', value=0.2),
@@ -142,11 +187,12 @@ def _frames(data_dir):
     return sorted(Path(data_dir, 'capture', 'color').glob('*.png'))
 
 
-def _query(world, text, top_k=0, rerank=False):
+def _query(world, text, top_k=0, rerank=False, after=''):
     """Send one retrieval goal and return (status, result)."""
     client = ActionClient(world.node, SkillRetrieveMemory, '/skill/retrieve_memory')
     assert client.wait_for_server(timeout_sec=5.0)
-    goal = SkillRetrieveMemory.Goal(query=text, top_k=top_k, rerank=rerank)
+    goal = SkillRetrieveMemory.Goal(query=text, top_k=top_k, rerank=rerank,
+                                    after_memory_id=after)
     sent = client.send_goal_async(goal)
     assert _wait(sent.done)
     handle = sent.result()
@@ -175,6 +221,78 @@ def test_a_frame_is_stored_with_its_pose_and_recalled(world):
             assert abs(result.robot_poses[0].theta - math.pi / 2) < 1e-6
             assert result.timestamps[0].endswith('+00:00')
             assert not result.rerank_attempted
+        finally:
+            node.destroy_node()
+
+
+def test_a_still_view_is_observed_in_the_map(world):
+    """A frame with depth from a still camera observes the floor below it, stamped as it was."""
+    world.serve_embed()
+    world.publish_pose(2.0, 3.0, 0.0)
+    world.turn_camera(0.0)
+    with tempfile.TemporaryDirectory() as d:
+        node = _memory_node(world, d)
+        try:
+            time.sleep(1.0)
+            world.publish_view('red')
+            assert _wait(lambda: world.observed)
+            grid = world.observed[-1]
+            assert grid.header.frame_id == 'map' and grid.header.stamp.sec > 0
+            data = np.array(grid.data).reshape(grid.info.height, grid.info.width)
+            rows, cols = np.nonzero(data == 100)
+            x = grid.info.origin.position.x + (cols + 0.5) * grid.info.resolution
+            y = grid.info.origin.position.y + (rows + 0.5) * grid.info.resolution
+            # 256 px at a focal length of 256 px, 1 m away: a 1 m square below (2, 3)
+            assert abs(x.mean() - 2.0) < 0.1 and abs(y.mean() - 3.0) < 0.1
+            assert 0.8 <= np.ptp(x) <= 1.1 and 0.8 <= np.ptp(y) <= 1.1
+        finally:
+            node.destroy_node()
+
+
+def test_a_view_from_a_turning_camera_is_stored_but_not_observed(world):
+    """A frame taken while the camera turns fast can be recalled and observes nothing."""
+    world.serve_embed()
+    world.publish_pose(0.0, 0.0, 0.0)
+    world.turn_camera(1.0)
+    with tempfile.TemporaryDirectory() as d:
+        node = _memory_node(world, d)
+        try:
+            time.sleep(1.0)
+            world.publish_view('red')
+            assert _wait(lambda: len(_frames(d)) == 1)
+            node._memory.flush()
+            time.sleep(0.6)
+            assert not world.observed
+            assert _query(world, 'red')[1].success
+        finally:
+            node.destroy_node()
+
+
+def test_marking_a_frame_stale_hides_it_from_that_query(world):
+    """The service marks a frame for one object, refuses an unknown one, and says so."""
+    world.serve_embed()
+    world.publish_pose(0.0, 0.0, 0.0)
+    with tempfile.TemporaryDirectory() as d:
+        node = _memory_node(world, d)
+        client = world.node.create_client(MarkMemoryStale, '/object_memory/mark_stale')
+
+        def mark(ids):
+            """Mark `ids` stale for 'red mug'; return the response."""
+            sent = client.call_async(MarkMemoryStale.Request(query='red mug', memory_ids=ids))
+            assert _wait(sent.done)
+            return sent.result()
+
+        try:
+            world.publish_frame('red')
+            assert _wait(lambda: len(_frames(d)) == 1)
+            node._memory.flush()
+            assert client.wait_for_service(timeout_sec=5.0)
+            assert not mark(['mem_000007']).success
+            assert _query(world, 'red mug')[1].success
+            assert mark(['mem_000000']).success
+            assert not _query(world, 'red mug')[1].success
+            assert _query(world, 'red cup')[1].success
+            assert not _query(world, 'red cup', after='mem_000000')[1].success
         finally:
             node.destroy_node()
 

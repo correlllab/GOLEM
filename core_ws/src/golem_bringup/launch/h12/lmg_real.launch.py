@@ -11,8 +11,8 @@ h12_real_robot.launch.py, never beside it: the drivers (h12_real_drivers: the MI
 head camera and the grippers, each of which its use_* argument can turn off), the hand
 cameras (use_hand_cameras, on by default; keep h12_real_desktop's off), the state
 publishers, the command path with the hardware estop but without frame_task_server, because
-marl_deploy_node owns both safety inputs, the policy (h12_locomanipulationgame) and navigation (use_slam). Keep
-the lower-body RL controller off.
+marl_deploy_node owns both safety inputs, the policy (h12_locomanipulationgame) and
+navigation (use_slam). Keep the lower-body RL controller off.
 
 SAFETY: nothing commands the robot until both operator gates pass:
   1. start_position_verified:=true starts marl_deploy_node; it ramps all 27 joints to

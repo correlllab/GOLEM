@@ -1,0 +1,343 @@
+"""Test the search for an object, step by step, without ROS communication."""
+
+import math
+from types import SimpleNamespace
+import threading
+
+from golem_slam.workspace import Workspace
+import numpy as np
+import pytest
+
+from golem_skills.skills.find_object import _Search, FindObject
+from golem_skills.skills.frontier_explore import Grid
+from golem_skills.skills.navigate import NavigateSkill, RememberedFrame
+from golem_skills.workspace_bounds import ARRIVAL_RESERVE, plannable
+
+FOOTPRINT = [(0.45, 0.275), (0.45, -0.275), (-0.2, -0.275), (-0.2, 0.275)]
+ROOM = Workspace([(0.0, 0.0), (8.0, 0.0), (8.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+RES = 0.1
+
+
+def frame(x, y, yaw, score, memory_id='m'):
+    """Return a frame the memory gives for the object."""
+    return RememberedFrame((x, y, yaw), score, memory_id)
+
+
+class Skill(NavigateSkill, FindObject):
+    """
+    Stand in for SkillsNode in an 8 x 6 m room, all of it mapped.
+
+    The object is at `place` ((x, y) or None for nowhere) and in view from within 2.5 m,
+    0.5 rad either side. Walks take 1 s/m, looks 1 s.
+    """
+
+    def __init__(self, place=None, frames=(), workspace=ROOM, why='no polygon', hint=None,
+                 enabled=True, explore=600.0):
+        """`workspace`: None for one not confirmed, `why` the reason."""
+        self.place, self.frames, self.pose = place, list(frames), (2.0, 3.0, 0.0)
+        self.clock, self.goal_end, self.halt = 0.0, 1e9, None
+        self.walked, self.looks, self.stale, self.blocked = [], [], [], ()
+        self.recording, self.held, self.prep = True, {}, 0
+        self.params = {'memory_navigate': enabled, 'memory_min_score': 0.025,
+                       'memory_max_views': 3, 'explore_timeout': explore}
+        self.robot = SimpleNamespace(prep_posture={})
+        self.object_memory = SimpleNamespace(hint=lambda *_: (hint, 'none'),
+                                             held_by=lambda arm: self.held.get(arm))
+        self.workspace_bounds = SimpleNamespace(ready=lambda: (
+            (workspace, None) if workspace is not None else (None, why)))
+        self._step_slot, self._frontier_lock = threading.Lock(), threading.Lock()
+        free = np.full((60, 80), 0, dtype=np.int16)
+        free[[0, -1]] = free[:, [0, -1]] = 100
+        self._frontier_grids = {'map': Grid(free, RES, (0.0, 0.0), 0.0),
+                                'costmap': Grid(free, RES, (0.0, 0.0), 0.0)}
+        self.seen = np.zeros((60, 80), dtype=np.int16)
+        self._observed, self._arrived = Grid(self.seen, RES, (0.0, 0.0), 0.0), 0.0
+        self.gh = SimpleNamespace(is_cancel_requested=False, request=SimpleNamespace(
+            explore_timeout=SimpleNamespace(sec=0, nanosec=0)))
+        self.run = SimpleNamespace(remaining=lambda: max(0.0, self.goal_end - self.clock))
+
+    def get_parameter(self, name):
+        """Return a scripted parameter."""
+        return SimpleNamespace(value=self.params[name])
+
+    def get_logger(self):
+        """Return a silent logger."""
+        return SimpleNamespace(info=lambda *_: None, warn=lambda *_: None)
+
+    def get_clock(self):
+        """Return the scripted clock."""
+        return SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=self.clock * 1e9))
+
+    def robot_now(self):
+        """Return the scripted time."""
+        return self.clock
+
+    def pelvis_in_world(self):
+        """Return no pose."""
+        return None
+
+    def latest_caminfo(self):
+        """Return no camera_info yet."""
+        return None
+
+    def arm_halt_reason(self):
+        """Return the scripted halt."""
+        return self.halt
+
+    def goto_posture(self, *_a, **_k):
+        """Reach every posture."""
+        self.prep += 1
+        return True
+
+    def _step_base_pose(self, _frame=None):
+        """Return where the robot stands."""
+        return (self.pose, 0.0), None
+
+    def _sleep_robot(self, seconds, _stop):
+        """Pass time; the memory records a frame each 2 s."""
+        self.clock += seconds
+        self._record()
+
+    def _settle_after_walk(self, *_a):
+        """Stand still."""
+        self.clock += 2.0
+
+    def _ahead(self, x, y, reach, half):
+        """Return whether points are within `reach` m and `half` rad of the view's middle."""
+        dx, dy = x - self.pose[0], y - self.pose[1]
+        off = np.angle(np.exp(1j * (np.arctan2(dy, dx) - self.pose[2])))
+        return (np.hypot(dx, dy) <= reach) & (np.abs(off) <= half)
+
+    def _record(self):
+        """Mark what the camera shows as observed."""
+        if self.recording:
+            y, x = (np.indices(self.seen.shape) + 0.5) * RES
+            self.seen[self._ahead(x, y, 3.0, 0.6)] = 100
+            self._observed = self._observed._replace(stamp=self.clock)
+
+    def _head_look(self, *_a):
+        """Find the object when it is in view."""
+        self.clock += 1.0
+        self.looks.append(self.pose)
+        self._record()
+        if self.place is None or not self._ahead(*self.place, 2.5, 0.5):
+            return None
+        return SimpleNamespace(entry=SimpleNamespace(
+            point=(*self.place, 1.0), frame='map', stamp=self.clock))
+
+    def _retrieve_frames(self, *_a):
+        """Give the scripted frames that are not marked stale."""
+        return [f for f in self.frames if f.memory_id not in self.stale], None
+
+    def _mark_stale(self, _obj, memory_ids):
+        """Keep the marks."""
+        self.stale.extend(memory_ids)
+
+    def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None):
+        """Get there, unless the place is blocked."""
+        assert self._step_slot.locked()
+        assert ROOM.fits(x, y, yaw)[0]
+        if any(math.dist((x, y), b) < 0.6 for b in self.blocked):
+            return 'the Nav2 goal ended with status 6'
+        self.clock += math.dist(self.pose[:2], (x, y))
+        for px, py in (self.pose[:2], (x, y)):
+            feedback_cb(SimpleNamespace(feedback=SimpleNamespace(current_pose=SimpleNamespace(
+                pose=SimpleNamespace(position=SimpleNamespace(x=px, y=py))))))
+        self.walked.append((x, y, yaw))
+        self.pose = (x, y, yaw)
+        return None
+
+    def find(self, **kwargs):
+        """Search for the mug."""
+        return self.find_object('mug', self.run, self.gh, **kwargs)
+
+
+def test_an_object_in_view_needs_no_walk_and_no_polygon():
+    """The first look finds it, also with no workspace confirmed."""
+    s = Skill(place=(4.0, 3.0), workspace=None)
+    sighting, why = s.find()
+    assert why is None and sighting.how == 'view' and not s.walked and not s.prep
+    assert sighting.point == (4.0, 3.0, 1.0) and sighting.robot_pose == (2.0, 3.0, 0.0)
+
+
+def test_a_hint_is_returned_without_a_look_unless_the_caller_has_looked():
+    """What the skills' memory can aim a hand camera at needs no walk; a failed look does."""
+    hint = SimpleNamespace(point=(2.5, 3.0, 0.8), frame='world', stamp=5.0)
+    s = Skill(hint=hint)
+    sighting, _ = s.find()
+    assert sighting.how == 'hint' and sighting.found is None and not s.looks and not s.walked
+    s = Skill(hint=hint, place=(6.0, 3.0))
+    sighting, _ = s.find(looked=True)
+    assert sighting.how == 'explore' and s.looks[0] != (2.0, 3.0, 0.0)
+
+
+def test_a_remembered_object_is_walked_to():
+    """The best frame's pose is visited first, and the object found from it."""
+    s = Skill(place=(6.5, 5.0), frames=[frame(5.0, 4.5, 0.3, 0.05), frame(2, 3, 0, 0.01)])
+    sighting, _ = s.find()
+    assert sighting.how == 'memory' and s.walked == [(5.0, 4.5, 0.3)]
+    assert not s.stale and not s._step_slot.locked()
+
+
+def test_a_moved_object_marks_its_old_place_stale_and_is_explored_for():
+    """Where it no longer is, is marked; the search goes on and finds it elsewhere."""
+    s = Skill(place=(1.0, 5.0), frames=[
+        frame(5.0, 3.0, 0.0, 0.05, 'old'), frame(5.1, 3.0, 0.0, 0.04, 'old2'),
+        frame(3.0, 3.0, 0.0, 0.01, 'other')])
+    sighting, _ = s.find()
+    assert sighting.how == 'explore' and s.walked[0][:2] == (5.0, 3.0)
+    assert sorted(s.stale) == ['old', 'old2']
+
+
+def test_an_object_never_seen_is_found_by_exploring():
+    """With an empty memory the search explores until it is in view."""
+    s = Skill(place=(7.0, 1.0))
+    sighting, _ = s.find()
+    assert sighting.how == 'explore' and s.walked
+
+
+def test_an_absent_object_ends_with_everything_observed():
+    """The failure says the space was all observed, how much, and that only the head looked."""
+    s = Skill()
+    sighting, why = s.find()
+    assert sighting is None and 'everything reachable in the workspace has been observed' in why
+    share = int(why.split('viewpoint(s), ')[1].split('%')[0])
+    assert share >= 90 and 'm walked' in why and 'head camera only' in why
+
+
+def test_what_the_memory_saw_on_the_way_is_gone_back_to():
+    """A frame recorded while exploring that shows the object is visited next."""
+    s = Skill(place=(1.0, 5.2))
+    walk = s._walk_to
+
+    def record(*args, **kwargs):
+        """After the first viewpoint the memory holds a frame of the object."""
+        if len(s.walked) == 1:
+            s.frames = [frame(2.0, 4.0, 2.2, 0.06)]
+        return walk(*args, **kwargs)
+
+    s._walk_to = record
+    s._head_look, look = (lambda *a: look(*a) if s.pose[2] == 2.2 else None), s._head_look
+    sighting, _ = s.find()
+    assert sighting.how == 'memory' and s.pose == (2.0, 4.0, 2.2)
+
+
+@pytest.mark.parametrize('kwargs, said', [
+    ({'workspace': None}, 'no polygon'),
+    ({'workspace': Workspace([(4, 0), (8, 0), (8, 6), (4, 6)], FOOTPRINT, 0.3)},
+     'not inside the workspace')])
+def test_without_a_workspace_round_the_robot_nothing_walks(kwargs, said):
+    """No confirmed polygon, or a robot outside it: the look is made, and no walk."""
+    s = Skill(frames=[frame(5.0, 3.0, 0.0, 0.05)], **kwargs)
+    sighting, why = s.find()
+    assert sighting is None and said in why and len(s.looks) == 1
+    assert not s.walked and not s.prep
+
+
+def test_remembered_places_outside_the_workspace_are_named_not_visited():
+    """The best frame lies outside: it is skipped and named, and the next one visited."""
+    s = Skill(frames=[frame(12.0, 3.0, 0.0, 0.06), frame(5.0, 3.0, 0.0, 0.05)])
+    why = s.find()[1]
+    assert s.walked[0] == (5.0, 3.0, 0.0)
+    assert 'outside the workspace or too near its edge: (12.00, 3.00)' in why
+
+
+def test_no_viewpoint_is_where_nav2_could_not_plan_from_again():
+    """The footprint fits there, but the robot might stop past the planner's limit: skipped."""
+    near = 8.0 - ROOM.centre_margin
+    for x in (near + 0.1, near - 0.2):
+        assert ROOM.fits(x, 3.0, 0.0)[0]
+        s = Skill(frames=[frame(x, 3.0, 0.0, 0.06)])
+        assert f'({x:.2f}, 3.00)' in s.find()[1]
+        assert s.walked and all(plannable(ROOM, *w[:2], ARRIVAL_RESERVE) for w in s.walked)
+
+
+def test_past_the_planners_limit_the_search_ends_at_once_and_says_so():
+    """The guard lets the robot stand there, but Nav2 plans no way out: no goal is sent."""
+    s = Skill(frames=[frame(5.0, 3.0, 0.0, 0.05)])
+    s.pose = (8.0 - ROOM.centre_margin + 0.1, 3.0, math.pi)
+    assert ROOM.fits(*s.pose)[0]
+    assert "past the planner's limit" in s.find()[1] and not s.walked
+
+
+def test_sway_is_not_walked():
+    """Only moves the robot makes on its way count."""
+    search = _Search(lambda: 0.0)
+
+    def at(x):
+        search.on_walk(SimpleNamespace(feedback=SimpleNamespace(current_pose=SimpleNamespace(
+            pose=SimpleNamespace(position=SimpleNamespace(x=x, y=0.0))))))
+    for i in range(500):
+        at(0.03 * (i % 2))
+    assert search.walked == 0.0
+    for i in range(101):
+        at(0.01 * i)
+    assert search.walked == pytest.approx(1.0, abs=0.11)
+
+
+def test_each_limit_ends_the_search_and_is_named():
+    """The explore limit and the goal's own timeout are told apart."""
+    why = Skill().find(explore_timeout=20.0)[1]
+    assert 'the 20 s explore limit was reached' in why
+    s = Skill()
+    s.goal_end = 20.0
+    why = s.find(explore_timeout=600.0)[1]
+    assert "the goal's own timeout ended the search" in why
+    assert '600 s' not in why
+
+
+@pytest.mark.parametrize('stop, said', [
+    (lambda s: setattr(s, 'halt', 'no heartbeat'), 'no heartbeat'),
+    (lambda s: setattr(s.gh, 'is_cancel_requested', True), 'canceled'),
+    (lambda s: setattr(s.workspace_bounds, 'ready', lambda: (None, 'the map moved')),
+     'the map moved')])
+def test_a_halt_a_cancel_or_a_lost_workspace_stops_it_where_it_is(stop, said):
+    """After the walk in which it happens there is no other."""
+    s = Skill(frames=[frame(5.0, 3.0, 0.0, 0.05, 'here')])
+    walk = s._walk_to
+    s._walk_to = lambda *a, **k: (walk(*a, **k), stop(s))[0]
+    sighting, why = s.find()
+    assert sighting is None and said in why and len(s.walked) == 1
+    assert not s.stale
+
+
+def test_a_place_nav2_does_not_reach_is_not_called_empty():
+    """Failing to get to a remembered place marks nothing stale, and is not tried again."""
+    s = Skill(frames=[frame(5.0, 3.0, 0.0, 0.05, 'far')])
+    s.blocked = ((5.0, 3.0),)
+    why = s.find()[1]
+    assert not s.stale and (5.0, 3.0, 0.0) not in s.walked
+    assert 'Nav2 did not reach' in why
+
+
+def test_a_memory_that_records_nothing_ends_it():
+    """Without recorded frames nothing would ever count as observed."""
+    s = Skill()
+    s.recording = False
+    assert 'recorded nothing at 3 viewpoints' in s.find()[1] and len(s.walked) == 3
+
+
+def test_a_held_object_or_a_running_step_does_not_walk():
+    """The robot does not search with something in a hand; a step keeps the base."""
+    s = Skill()
+    s.held = {'left': 'bottle'}
+    assert "the left hand holds 'bottle'" in s.find()[1] and not s.walked
+    s = Skill()
+    s._step_slot.acquire()
+    assert s.find(explore_timeout=30.0)[0] is None and not s.walked
+
+
+def test_bring_into_view_does_nothing_when_off():
+    """pick_place neither looks nor walks with memory_navigate off, and searches with it on."""
+    s = Skill(place=(7.0, 1.0), enabled=False)
+    assert s.bring_into_view('mug', s.run, s.gh) is None and not s.looks and not s.walked
+    s.params['memory_navigate'] = True
+    assert s.bring_into_view('mug', s.run, s.gh) is None and s.walked
+
+
+def test_the_goals_explore_timeout_wins_over_the_default():
+    """0 means the node's default."""
+    s = Skill()
+    assert s.explore_limit(s.gh.request) is None
+    s.gh.request.explore_timeout.sec = 45
+    assert s.explore_limit(s.gh.request) == 45.0

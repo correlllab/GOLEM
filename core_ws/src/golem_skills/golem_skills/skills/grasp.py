@@ -706,8 +706,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         found, err = find()
         if err and self._grasp_may_walk(obj, run, gh):
-            # not here: walk to where golem_object_memory saw it, then look again
-            _, why = self.walk_to_remembered(obj, run, gh)
+            # not here: search for it, then look again with every camera
+            _, why = self.find_object(obj, run, gh, self.explore_limit(goal), looked=True)
             if why:
                 return fail(f'{err}; {why}')
             found, err = find()
@@ -872,7 +872,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             f'{held}; {lifted}{self._executed_text(method, cands, contact.idx)})')
 
     def _grasp_may_walk(self, obj, run, gh):
-        """Return whether a grasp that did not find `obj` may walk to a remembered view of it."""
+        """Return whether a grasp that did not find `obj` may walk to search for it."""
         entry = self.object_memory.recall(obj)
         return (self.memory_navigate_on() and not getattr(self, '_grasp_in_place', False)
                 and (entry is None or entry.held_by is None)

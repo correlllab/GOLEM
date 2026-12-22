@@ -353,22 +353,23 @@ leg_action_scales:
 - 0.25
 - 0.16666666666666666
 - 0.25
+# 0: the arms' learned residual is off (source.note)
 arm_residual_scales:
-- 0.06666666666666667
-- 0.075
-- 0.075
-- 0.15
-- 0.1
-- 0.2
-- 0.2
-- 0.2
-- 0.075
-- 0.075
-- 0.15
-- 0.1
-- 0.2
-- 0.2
-- 0.2
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
 clip_actions: 10.0
 target_margin: -0.03490658503988659
 torque_headroom: 0.85
@@ -528,6 +529,7 @@ arms_obs_terms:
 - wrist_errors
 - reward_share
 source:
+  note: arm residual off (arm_residual_scales 0; the checkpoint trained with it on)
   checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/PPO-2026-12-21_0347_PaperV3_100Hz/checkpoints/agent_124800.pt
   goal_pool: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/PPO-2026-12-21_0347_PaperV3_100Hz/arm_goal_pool.pt
   task: LocoManip-Marl-Paper-v0

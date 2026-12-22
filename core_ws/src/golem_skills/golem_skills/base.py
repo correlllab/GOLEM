@@ -535,6 +535,8 @@ class SkillsBase(SkillClients, Perception, Node):
         # and whether that failure was an obstacle at the goal itself
         self._last_planning_failed = False
         self._last_goal_blocked = False
+        # whether lmg_deploy's arm planner refused the last arm goal (ARM_PLANNER_PREFIX)
+        self._last_plan_refused = False
         # posture names a plan was refused for an obstacle at the posture itself, during
         # the current skill goal (goto_posture takes the raised route for them at once);
         # a skill clears it when its goal starts
@@ -1303,6 +1305,9 @@ class SkillsBase(SkillClients, Perception, Node):
         self._last_planning_failed = (
             response is not None and response.status == GoalStatus.STATUS_ABORTED
             and is_planning_failure(response.result.outcome, response.result.message))
+        self._last_plan_refused = (
+            self._last_planning_failed
+            and str(response.result.message).startswith(ARM_PLANNER_PREFIX))
         self._last_goal_blocked = (self._last_planning_failed
                                    and goal_blocked(response.result.message))
         stable_stopped = stable_event is not None and stable_event.is_set()
@@ -1382,6 +1387,10 @@ class SkillsBase(SkillClients, Perception, Node):
         moved), each hand climbs POSTURE_RETRY_CLIMB_M straight up and the plan
         is tried once more; when that fails too, the hands take raised_route,
         unplanned (so in short goals, _send_grasp_move). All within `timeout_sec`.
+
+        SAFETY: a posture lmg_deploy's arm planner refuses (ARM_PLANNER_PREFIX) is never
+        sent unplanned: that motion avoids no obstacles. It gets the climb and the second
+        plan, without the raised route.
         """
         targets = {}
         for arm, (x, y, z, qx, qy, qz, qw) in posture.items():
@@ -1401,10 +1410,12 @@ class SkillsBase(SkillClients, Perception, Node):
             ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
             if not ok and plan and self._last_planning_failed:
                 blocked = getattr(self, '_last_goal_blocked', False)
-                if blocked:
+                refused = getattr(self, '_last_plan_refused', False)
+                if blocked and not refused:
                     self.blocked_postures = blocked_set | {name}
-                ok = self._posture_fallback(name, targets, deadline, outer_gh,
-                                            replan=not blocked)
+                if not (blocked and refused):
+                    ok = self._posture_fallback(name, targets, deadline, outer_gh,
+                                                replan=not blocked)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 
@@ -1497,7 +1508,7 @@ class SkillsBase(SkillClients, Perception, Node):
             return False
         if self._posture_move(targets, left, outer_gh, True, f'posture {name!r} re-plan'):
             return True
-        if not self._last_planning_failed:
+        if not self._last_planning_failed or getattr(self, '_last_plan_refused', False):
             return False
         self.get_logger().warn(
             f'posture {name!r}: still no plan; taking the raised straight route')

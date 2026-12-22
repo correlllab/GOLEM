@@ -337,6 +337,18 @@ def test_a_try_again_is_sent_once_more_and_not_a_third_time(skills):
     assert skills.arm_halt_reason() is None and skills._last_planning_failed
 
 
+def test_a_safety_stop_during_the_wait_ends_the_retry(skills):
+    """SAFETY: a heartbeat that turns false after a 'try again' halts the arms, no resend."""
+    _beat(skills, True)
+    sent = []
+    skills._send_action = lambda *_a, **_k: sent.append(1) or _refused(
+        ARM_PLANNER_RETRY_PREFIX + 'a planned goal needs the robot standing still')
+    skills._sleep_robot = lambda *_: _beat(skills, False)
+    target = Pose(position=Point(x=0.25, y=0.28, z=0.18), orientation=Quaternion(w=1.0))
+    assert not skills._send_one_grasp_goal({'left': target}, 5.0, None, True, 'move')
+    assert len(sent) == 1 and skills.arm_halt_reason() is not None
+
+
 def test_the_planner_prefixes_are_lmg_deploys():
     """The prefixes matched here are the ones lmg_deploy starts its refusals with."""
     goal_planner = pytest.importorskip('lmg_deploy.goal_planner')

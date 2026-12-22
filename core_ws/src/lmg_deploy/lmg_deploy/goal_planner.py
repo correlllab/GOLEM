@@ -26,8 +26,10 @@ from lmg_deploy.arm_guard import ArmGuard
 REFUSED = "arm planner: "
 REFUSED_RETRY = REFUSED + "try again: "
 SOLVE_TIMEOUT_S = 3.0            # s of steady time for the solver process to answer
-CLEAR_M = 0.03                   # m: a solution with this much room to the body is taken nearest first
-MIN_CLEAR_M = 0.005              # m: the least room of a solution or of a path, unless it starts with less
+# m of room beyond the arm guard's own margin (ArmGuard.room): a solution or a path with less is refused, unless it starts
+# with less.
+# TODO(golem-5070): set MIN_ROOM_M from the measured deviation of the arms from their path
+MIN_ROOM_M = 0.010
 STRAIGHT_STEP = 0.05             # rad: the joint step at which a straight motion is checked
 # goal pool rows per arm a goal is solved from, beside the last and the default joints: a planned goal takes more to find
 # a clear one, a direct goal must start at once
@@ -51,6 +53,7 @@ class Snapshot:
     believed: np.ndarray         # (arms, 7) the wrists' commands, pelvis frame
     stance: tuple                # the stance frame in the pelvis frame: (position, quaternion wxyz)
     measured: np.ndarray         # (27,) every measured joint
+    walking: bool = False        # the robot has a velocity command
 
 
 @dataclass
@@ -64,8 +67,9 @@ class Motion:
 class Solver:
     """Solve goals and check motions on kinematics and a body model of its own."""
 
-    def __init__(self, cfg: dict, urdf_path: str, sphere_urdf: str, srdf: str, calibration: dict):
-        """Take the control node's config, robot files and IMU calibration."""
+    def __init__(self, cfg: dict, urdf_path: str, sphere_urdf: str, srdf: str, spheres_file: str, margin_m: float,
+                 calibration: dict):
+        """Take the control node's config, robot files, the arm guard's margin and the IMU calibration."""
         from lmg_deploy.controller import ARM_START, FEET, UPPER_START, MarlController
         from lmg_deploy.kinematics import ArmKinematics
         names = cfg["joint_names"]
@@ -75,34 +79,28 @@ class Solver:
         kin.update(np.zeros(len(names)))
         # the networks are never run here
         self.controller = MarlController(cfg, kin, None, None, imu_calibration=calibration)
-        self.guard = ArmGuard(sphere_urdf, srdf, names, 0.0, 0.0, 1.0)
+        self.guard = ArmGuard(sphere_urdf, srdf, names, margin_m, 0.0, 1.0, spheres_file)
         self._upper = slice(UPPER_START, len(names))
 
-    def clearance(self, joints: np.ndarray) -> float:
-        """Return the least distance (m) of the watched pairs at the upper body's joints."""
-        q = self.controller.default.copy()
-        q[self._upper] = joints
-        return float(self.guard.distances(q).min())
-
-    def path_clearance(self, path: np.ndarray) -> tuple[float, str]:
-        """Return a path's least distance (m) and the two links that have it."""
-        q = self.controller.default.copy()
+    def room(self, path: np.ndarray, measured: np.ndarray) -> tuple[float, str]:
+        """Return the least room (m) along a path ((n, 15)) with the legs as measured, and the two links that have it."""
+        q = measured.copy()
         least, links = np.inf, ("", "")
         for joints in path:
             q[self._upper] = joints
-            distances = self.guard.distances(q)
-            pair = int(np.argmin(distances))
-            if distances[pair] < least:
-                least, links = float(distances[pair]), self.guard.links(pair)
+            room = self.guard.room(q)
+            pair = int(np.argmin(room))
+            if room[pair] < least:
+                least, links = float(room[pair]), self.guard.links(pair)
         return least, f"{links[0]} and {links[1]}"
 
     def solve(self, poses: np.ndarray, snapshot: Snapshot, tolerance: tuple[float, float],
               planned: bool = True) -> list[np.ndarray]:
-        """Return the clear joint solutions of the wrists' goals poses ((arms, 7), pelvis frame), the best first.
+        """Return the clear joint solutions of the wrists' goals poses ((arms, 7), pelvis frame), the nearest first.
 
-        A solution with CLEAR_M of room counts before one with less; among those the one nearest the start wins, and
-        among the tighter ones the one with the most room. GoalRefused when none is within tolerance (m, rad) of the
-        goals, or none is clear of the body.
+        Nearest: by the largest joint move from the snapshot, so a short step stays a short move of every joint, and the
+        torso does not swing to another solution. GoalRefused when none is within tolerance (m, rad) of the goals, or
+        none has MIN_ROOM_M of room.
         """
         found = self.controller.solve_candidates(poses, snapshot.stance, snapshot.joints,
                                                 CANDIDATES[planned])
@@ -111,27 +109,27 @@ class Solver:
             distance, angle = min((error for _, error in found), key=lambda error: error[0] + 0.1 * error[1])
             raise GoalRefused(f"out of reach at this standing height (at best {1e3 * distance:.0f} mm and "
                               f"{angle:.2f} rad off)")
-        rooms = [self.clearance(joints) for joints in reached]
-        if max(rooms) < MIN_CLEAR_M:
-            _, links = self.path_clearance([reached[int(np.argmax(rooms))]])
+        rooms = [self.room([joints], snapshot.measured)[0] for joints in reached]
+        if max(rooms) < MIN_ROOM_M:
+            _, links = self.room([reached[int(np.argmax(rooms))]], snapshot.measured)
             raise GoalRefused(f"every way to reach it touches the robot itself ({links})")
-        order = sorted((-min(room, CLEAR_M), float(np.abs(joints - snapshot.joints).max()), index)
-                       for index, (room, joints) in enumerate(zip(rooms, reached)) if room >= MIN_CLEAR_M)
+        order = sorted((float(np.abs(joints - snapshot.joints).max()), index)
+                       for index, (room, joints) in enumerate(zip(rooms, reached)) if room >= MIN_ROOM_M)
         return [reached[index] for *_, index in order]
 
-    def check_path(self, path: np.ndarray) -> None:
-        """Raise GoalRefused when a path comes nearer the body than MIN_CLEAR_M, or than it starts if that is less."""
-        least, links = self.path_clearance(path)
-        if least < min(MIN_CLEAR_M, self.clearance(path[0]) - 0.002):
+    def check_path(self, path: np.ndarray, measured: np.ndarray) -> None:
+        """Raise GoalRefused when a path has less room than MIN_ROOM_M, or than at its start if that is less."""
+        least, links = self.room(path, measured)
+        if least < min(MIN_ROOM_M, self.room(path[:1], measured)[0] - 0.002):
             raise GoalRefused(f"the arms would touch the robot itself on the way ({links})")
 
-    def straight(self, start: np.ndarray, goals: list[np.ndarray]) -> np.ndarray:
+    def straight(self, start: np.ndarray, goals: list[np.ndarray], measured: np.ndarray) -> np.ndarray:
         """Return the first of goals whose straight joint motion from start is clear; GoalRefused when none is."""
         refusal = None
         for goal in goals:
             steps = max(2, int(np.ceil(np.abs(goal - start).max() / STRAIGHT_STEP)) + 1)
             try:
-                self.check_path(np.linspace(start, goal, steps))
+                self.check_path(np.linspace(start, goal, steps), measured)
                 return goal
             except GoalRefused as error:
                 refusal = refusal or error
@@ -173,7 +171,7 @@ class GoalPlanner:
 
     def warm_up(self) -> None:
         """Wait for the solver process to be ready; raises what stopped it."""
-        self._pool.submit(_call, "clearance", np.zeros(15)).result()
+        self._pool.submit(_call, "room", np.zeros((1, 15)), np.zeros(27)).result()
 
     def shutdown(self) -> None:
         """Stop the solver process."""
@@ -192,10 +190,16 @@ class GoalPlanner:
         return result
 
     def motion(self, poses: np.ndarray, snapshot: Snapshot, planned: bool) -> Motion:
-        """Return the checked motion to the wrists' goals poses ((arms, 7), pelvis frame) from snapshot."""
+        """Return the checked motion to the wrists' goals poses ((arms, 7), pelvis frame) from snapshot.
+
+        A planned goal is refused while the robot walks: the pelvis moves on during the path, and in sim none was
+        reached.
+        """
+        if planned and snapshot.walking:
+            raise GoalRefused("a planned goal needs the robot standing still", retry=True)
         goals = self._run("solve", poses, snapshot, self._tolerance, planned)
         if not planned:
-            goal = self._run("straight", snapshot.joints, goals)
+            goal = self._run("straight", snapshot.joints, goals, snapshot.measured)
             far = float(np.abs(goal - snapshot.joints).max())
             if far > 1.0:
                 self._log(f"a goal with plan false moves a joint by {far:.1f} rad: plan it (plan true) for a path that "
@@ -205,7 +209,7 @@ class GoalPlanner:
         for goal in goals[:PATHS_TRIED]:
             try:
                 motion = self._request_path(snapshot.joints, goal, snapshot.measured)
-                self._run("check_path", motion.path)
+                self._run("check_path", motion.path, snapshot.measured)
                 return motion
             except GoalRefused as error:
                 refusal = refusal or error

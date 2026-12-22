@@ -403,8 +403,9 @@ class MarlController:
     def solve_candidates(self, poses: np.ndarray, stance: tuple, last: np.ndarray,
                          count: int) -> list[tuple[np.ndarray, tuple[float, float]]]:
         """Return joint solutions (15,) of the wrists' goals poses ((arms, 7), pelvis frame), each with its worse arm's
-        error (m, rad): solved as request_arm_goal() solves them, from the count pool rows nearest each arm's goal in
-        the stance frame stance, from last (15,) and from the default joints.
+        error (m, rad): from last (15,), with the torso left free and three times the iterations so that a short step
+        ends near it, and as request_arm_goal() solves them from the default joints and from the count pool rows nearest
+        each arm's goal in the stance frame stance.
 
         For goal_planner's solver, on a controller of its own: it sets this controller's arm command.
         """
@@ -421,9 +422,10 @@ class MarlController:
             starts.append(start)
         found = []
         q = self.default.copy()
-        for start in starts:
+        draw_iters = int(self.arm_ik["solve"]["draw_iters"])
+        for index, start in enumerate(starts):
             q[UPPER_START:] = start
-            solution = self._solve(q, int(self.arm_ik["solve"]["draw_iters"]))
+            solution = self._solve(q, 3 * draw_iters, center_torso=False) if index == 0 else self._solve(q, draw_iters)
             solution = np.clip(solution, self.ik_lower, self.ik_upper)
             reached = self.default.copy()
             reached[UPPER_START:] = solution
@@ -614,14 +616,14 @@ class MarlController:
                 best[int(row)] = min(float(distance), best.get(int(row), np.inf))
         return [self.pool[arm][1][row] for row in sorted(best, key=best.get)[:count]]
 
-    def _solve(self, start: np.ndarray, iters: int) -> np.ndarray:
+    def _solve(self, start: np.ndarray, iters: int, center_torso: bool = True) -> np.ndarray:
         """Return the upper body's joint solution (15,): iters coupled solve iterations from start's (27, policy order)
-        toward both wrists' commands (believed)."""
+        toward both wrists' commands (believed). center_torso False leaves out training's pull of the torso toward 0."""
         c = self.arm_ik["solve"]
         solved = self.kin.solve_upper(self.believed, start, self.solve_low, self.solve_high, iters=iters,
                                       damping=float(c["damping"]), rot_weight=float(c["rot_weight"]),
                                       torso_weight=self.solve_torso_weight,
-                                      torso_center_gain=self.solve_torso_center_gain)
+                                      torso_center_gain=self.solve_torso_center_gain if center_torso else 0.0)
         return solved[UPPER_START:].copy()
 
     def stance_frame(self, state: RobotState | None) -> tuple[np.ndarray, np.ndarray]:

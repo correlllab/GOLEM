@@ -41,6 +41,10 @@ class StandInController:
         self.goals, self.holds, self.motions = [], [], []
         self.ik_q, self.last_state = np.zeros(15), None
 
+    def observed_command(self):
+        """Return no velocity command: the robot stands."""
+        return np.zeros(3)
+
     def stance_frame(self, state):
         """Return the stance frame at the pelvis."""
         return np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0])
@@ -401,7 +405,7 @@ def test_arms_that_never_settle_are_refused_as_worth_a_retry(planned_rig):
     handle = planned_rig.send({0: planned_rig.grasp_pose(0)})
     result = handle.get_result_async()
     for tick in range(300):
-        planned_rig.ctrl.ik_q = np.full(15, 0.02 * tick)
+        planned_rig.ctrl.ik_q = np.full(15, 0.05 * tick)
         planned_rig.tick(0.01)
         if result.done():
             break

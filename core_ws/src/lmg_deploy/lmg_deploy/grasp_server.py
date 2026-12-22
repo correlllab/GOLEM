@@ -62,6 +62,7 @@ TF_WAIT_S = 1.0            # s of steady time a goal with a world-frame target l
 TF_MAX_AGE_S = 0.5         # s of robot time: a world-frame target whose newest transform is older is refused
 START_TOL_RAD = 0.10       # rad: a motion whose start the arms have left by more (the robot walked meanwhile) is planned
 MOTIONS_TRIED = 3          # again, this many times in all
+WALKING = 0.03             # norm of (m/s, m/s, rad/s) over which the filtered velocity command counts as walking
 MOTION_POLL_S = 0.005      # s of steady time between a waiting goal's looks at whether its motion may be found now
 TF_POLL_S = 0.02           # s of steady time between TF lookups while waiting
 
@@ -302,7 +303,9 @@ class GraspGoalServer:
             # the snapshot a waiting goal's motion is found from: nothing else moves the arms until it starts
             waiting = self._planner is not None and self._active is None and bool(self._queue) and may_start
             self._snapshot = (Snapshot(controller.ik_q.copy(), controller.believed.copy(),
-                                       controller.stance_frame(controller.last_state), q.copy()) if waiting else None)
+                                       controller.stance_frame(controller.last_state), q.copy(),
+                                       bool(np.linalg.norm(controller.observed_command()) > WALKING))
+                              if waiting else None)
             if self._active is None and self._queue and may_start and self._may_run(self._queue[0], controller):
                 self._start(self._queue.popleft(), now, controller)
             goal = self._active

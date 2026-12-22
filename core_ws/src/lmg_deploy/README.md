@@ -79,13 +79,14 @@ straight to the goal at once, for short steps; that line is checked too. A goal
 without a clear motion ends `FAILED` with a `message` that starts with
 `arm planner: ` and the arms stay still. Send a different goal then, unless it
 starts with `arm planner: try again: `, which allows the same one once more. A goal that
-only a crouch would reach is refused. Goals run one after the other.
+only a crouch would reach is refused, and so is a planned goal while the robot
+walks. Goals run one after the other.
 The wrist can swing away from the path and walking continues during arm motion. Check `outcome` and `message` after every goal. A timeout returns
 `NOT_REACHED`. A fault, episode restart or state older than one second aborts
 an active goal. Cancellation does not cancel navigation.
 
 The arm guard watches the measured joints. When an arm is about to touch the
-head, the body or the other arm, it holds the torso and both arms, and the goal
+head, the torso, the pelvis, a hip, a thigh or the other arm, it holds the torso and both arms, and the goal
 ends `FAILED` with a `message` that starts with `arm guard: ` and names the two
 links. Do not resend the same goal: choose one that is clear of the body. A new
 goal starts once the stop has settled for 0.5 s. The legs keep walking.
@@ -173,8 +174,10 @@ before any retry.
 **Arm goals are checked against the robot's own body only,** judged by coarse
 spheres that leave parts of the shoulders and lower torso outside. Neither the
 check nor the arm guard, which stops an arm already closing on the body, sees
-the legs or held objects. Planned goals avoid the surroundings only with the
-launch's `planner_obstacles`; goals with `plan` false never do.
+the legs below the thighs or held objects. Planned goals avoid the surroundings
+only with the launch's `planner_obstacles`; goals with `plan` false never do.
+After a mesh change run `scripts/cover_links.py` to renew the
+[lower-body spheres](config/arm_guard_spheres.yaml).
 
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.

@@ -10,10 +10,11 @@ import numpy as np
 import pytest
 import test_controller as shipped
 from lmg_deploy.controller import UPPER_START, RobotState
-from lmg_deploy.goal_planner import MIN_CLEAR_M, REFUSED, GoalPlanner, GoalRefused, Motion, Snapshot, Solver
+from lmg_deploy.goal_planner import MIN_ROOM_M, REFUSED, REFUSED_RETRY, GoalPlanner, GoalRefused, Motion, Snapshot, Solver
 from shipped_policy import URDF
 
 BODY = os.path.splitext(URDF)[0] + "_sphere"
+SPHERES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "arm_guard_spheres.yaml")
 TOLERANCE = (0.015, 0.1)
 STANCE = (np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]))
 # the training pool's rows of the goal that hit the real robot's head (bag 1221_paperv3_200hz_engage_2)
@@ -23,7 +24,8 @@ HEAD_ROWS = (60346, 39040)
 @pytest.fixture(scope="module")
 def solver():
     """Return a Solver on the shipped policy, in this process."""
-    return Solver(shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", shipped.ZERO_CALIBRATION)
+    return Solver(shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", SPHERES, 0.02,
+                  shipped.ZERO_CALIBRATION)
 
 
 def _snapshot(solver):
@@ -57,7 +59,7 @@ def test_a_reachable_goal_is_solved_clear_and_on_target(solver):
         q[UPPER_START:] = joints
         wrists = solver.controller.kin.wrist_positions(q)
         assert np.linalg.norm(wrists - poses[:, :3], axis=1).max() <= TOLERANCE[0]
-        assert solver.clearance(joints) >= MIN_CLEAR_M
+        assert solver.room([joints], snapshot.measured)[0] >= MIN_ROOM_M
 
 
 def test_a_goal_out_of_reach_is_refused_with_its_error(solver):
@@ -71,16 +73,17 @@ def test_a_straight_motion_through_the_body_is_refused(solver):
     start = solver.controller.default[UPPER_START:].copy()
     rng, crossing = np.random.default_rng(0), None
     joints = [solver.controller.pool[arm][1] for arm in (0, 1)]
+    legs = solver.controller.default
     for _ in range(3000):
         left, right = joints[0][rng.integers(100000)], joints[1][rng.integers(100000)]
         goal = np.concatenate([[left[0]], left[1:], right[1:]])
-        middle = min(solver.clearance(start + s * (goal - start)) for s in (0.25, 0.5, 0.75))
-        if solver.clearance(goal) > 0.02 and middle < -0.02:
+        middle = solver.room([start + s * (goal - start) for s in (0.25, 0.5, 0.75)], legs)[0]
+        if solver.room([goal], legs)[0] > 0.02 and middle < -0.02:
             crossing = goal
             break
     assert crossing is not None
     with pytest.raises(GoalRefused, match="on the way"):
-        solver.straight(start, [crossing])
+        solver.straight(start, [crossing], legs)
 
 
 def test_the_planner_asks_for_a_path_only_when_the_goal_is_planned():
@@ -90,7 +93,8 @@ def test_the_planner_asks_for_a_path_only_when_the_goal_is_planned():
     def request_path(start, goal, measured):
         asked.append(goal)
         return Motion(np.linspace(start, goal, 5), 0.1)
-    planner = GoalPlanner((shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", shipped.ZERO_CALIBRATION),
+    planner = GoalPlanner((shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", SPHERES, 0.02,
+                  shipped.ZERO_CALIBRATION),
                           request_path, TOLERANCE, lambda text: None)
     try:
         planner.warm_up()
@@ -163,3 +167,43 @@ def test_whatever_stops_the_arms_ends_the_path(stop):
     {"hold_joints": lambda: ctrl.hold_joints(q), "hold_arms": lambda: ctrl.hold_arms(q, [0]),
      "request_arm_goal": lambda: ctrl.request_arm_goal(ctrl.rest_pose), "reset": lambda: ctrl.reset(state)}[stop]()
     assert ctrl.path is None
+
+
+def test_a_short_step_moves_every_joint_little(solver):
+    """A hand 10 cm from its goal rarely makes a joint jump, with the torso turned as the skills' stops had it.
+
+    The solution of least cost, request_arm_goal()'s, jumped by over 0.8 rad in about a quarter of such steps and swung
+    the torso and the hand the wrong way.
+    """
+    ctrl, rng = solver.controller, np.random.default_rng(1)
+    (_, left), (_, right) = ctrl.pool
+    moves = []
+    while len(moves) < 40:
+        row = rng.integers(len(left))
+        partners = np.flatnonzero(np.abs(right[:, 0] - left[row, 0]) < 0.1)
+        if not 0.25 < abs(left[row, 0]) < 0.7 or not len(partners):
+            continue
+        start = np.concatenate([left[row], right[rng.choice(partners)][1:]])
+        q = ctrl.default.copy()
+        q[UPPER_START:] = start
+        if solver.room([start], q)[0] < 0.02:
+            continue
+        at = ctrl.kin.wrist_poses_at(q)
+        goal, step = at.copy(), rng.normal(size=3)
+        goal[0, :3] += 0.10 * step / np.linalg.norm(step)
+        try:
+            best = solver.solve(goal, Snapshot(start, at, STANCE, q), TOLERANCE, planned=False)[0]
+        except GoalRefused:
+            continue
+        moves.append(np.abs(best - start).max())
+    assert np.median(moves) < 0.5
+    assert np.mean(np.array(moves) > 0.8) <= 0.15
+
+
+def test_a_planned_goal_while_walking_is_refused_as_worth_a_retry():
+    """The refusal comes before anything is solved, and says to send the goal again."""
+    planner = GoalPlanner.__new__(GoalPlanner)
+    snapshot = Snapshot(np.zeros(15), np.zeros((2, 7)), STANCE, np.zeros(27), walking=True)
+    with pytest.raises(GoalRefused) as refusal:
+        planner.motion(np.zeros((2, 7)), snapshot, planned=True)
+    assert str(refusal.value).startswith(REFUSED_RETRY)

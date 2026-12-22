@@ -43,7 +43,8 @@ config's grasp_frame_target block (config/example.yaml), else GRASP_DEFAULTS,
 measured on the shipped policy in the sim.
 
 The arm guard (arm_guard.py) reads the measured joints before every policy step.
-When an arm is about to touch the head, the body or the other arm it holds the
+When an arm is about to touch the head, the torso, the pelvis, a hip, a thigh or
+the other arm it holds the
 torso and both arms where they are and aborts the arm goals with the pair of
 links; the legs go on. The next goal waits until the hold has settled, then
 moves the arms again. Its margin and braking are the deploy config's arm_guard block,
@@ -311,22 +312,24 @@ class MarlDeployNode(Node):
             raise ValueError(f"grasp_frame_target has unknown keys {sorted(unknown)} (config/example.yaml)")
         self._pose_every = max(1, int(round(control_hz / GRASP_POSE_HZ)))
         self._pose_ticks = 0
-        # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
-        urdf_path = self.get_parameter("urdf_path").value
-        body = os.path.splitext(urdf_path)[0] + "_sphere"
-        self._paths = PathClient(self, cfg["joint_names"], self.controller)
-        self._goal_planner = GoalPlanner((cfg, urdf_path, f"{body}.urdf", f"{body}_collision.srdf", calibration),
-                                         self._paths.request, (grasp["tolerance_m"], grasp["tolerance_rad"]),
-                                         self.get_logger().warn)
-        self._goal_planner.warm_up()
-        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
         guard = {**ARM_GUARD_DEFAULTS, **(cfg.get("arm_guard") or {})}
         unknown = set(guard) - set(ARM_GUARD_DEFAULTS)
         if unknown:
             raise ValueError(f"arm_guard has unknown keys {sorted(unknown)} (config/example.yaml)")
-        # SAFETY: the node does not start without the guard's body model, which CL_Assets keeps beside the URDF
+        spheres_file = os.path.join(os.path.dirname(os.path.dirname(cfg_dir)), "config", "arm_guard_spheres.yaml")
+        # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
+        urdf_path = self.get_parameter("urdf_path").value
+        body = os.path.splitext(urdf_path)[0] + "_sphere"
+        self._paths = PathClient(self, cfg["joint_names"], self.controller)
+        self._goal_planner = GoalPlanner((cfg, urdf_path, f"{body}.urdf", f"{body}_collision.srdf", spheres_file,
+                                          guard["margin_m"], calibration),
+                                         self._paths.request, (grasp["tolerance_m"], grasp["tolerance_rad"]),
+                                         self.get_logger().warn)
+        self._goal_planner.warm_up()
+        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
         self._arms_guard = GuardedArms(ArmGuard(f"{body}.urdf", f"{body}_collision.srdf", cfg["joint_names"],
-                                                guard["margin_m"], guard["react_s"], guard["brake_mps2"]),
+                                                guard["margin_m"], guard["react_s"], guard["brake_mps2"],
+                                                spheres_file),
                                        guard["settle_s"])
         self.get_logger().info(f"arm guard on: {guard}")
         self.create_timer(1.0 / control_hz, self._tick)

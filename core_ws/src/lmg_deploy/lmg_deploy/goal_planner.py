@@ -14,8 +14,9 @@ thread of the control node the solving, and reading a path's message, would take
 
 import multiprocessing
 import signal
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures import TimeoutError as SolveTimeout
+import threading
+import time
+from concurrent.futures import ProcessPoolExecutor, wait
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,8 +27,9 @@ from lmg_deploy.arm_guard import ArmGuard
 # planner was not there or too slow, or the robot kept moving); callers match on both, the rest is for people
 REFUSED = "arm planner: "
 REFUSED_RETRY = REFUSED + "try again: "
-# s of steady time for the solver process to answer, for a planned goal (True: the planner's searches too) or a direct one
+# s of steady time a goal's whole search may take, for a planned goal (True: the planner's searches too) or a direct one
 ANSWER_TIMEOUT_S = {True: 16.0, False: 3.0}
+DONE_POLL_S = 0.02                # s of steady time between looks at whether a goal being solved has ended
 # m of room beyond the arm guard's own margin (ArmGuard.room): a solution or a path with less is refused, unless it starts
 # with less.
 # Measured on 167 planned goals in pelvis-fixed MuJoCo (PaperV3_100Hz agent_124800): with the arm residual off the arms
@@ -209,19 +211,31 @@ class GoalPlanner:
         """Stop the solver process."""
         self._pool.shutdown(wait=False, cancel_futures=True)
 
-    def motion(self, poses: np.ndarray, snapshot: Snapshot, planned: bool) -> Motion:
+    def motion(self, poses: np.ndarray, snapshot: Snapshot, planned: bool, until: float,
+               ended: threading.Event) -> Motion | None:
         """Return the checked motion to the wrists' goals poses ((arms, 7), pelvis frame) from snapshot.
+
+        until: monotonic s, when to give up. ended: set when the goal has ended (canceled, aborted); None is returned
+        then at once, and the solver process finishes that search before it takes the next goal.
 
         A planned goal is refused while the robot walks: the pelvis moves on during the path, and in sim none was
         reached.
         """
         if planned and snapshot.walking:
             raise GoalRefused("a planned goal needs the robot standing still", retry=True)
-        timeout = ANSWER_TIMEOUT_S[planned]
         try:
-            motion, refusal = self._pool.submit(_motion, poses, snapshot, self._tolerance, planned).result(timeout)
-        except SolveTimeout:
-            raise GoalRefused(f"the goal solver did not answer within {timeout:.0f} s", retry=True) from None
+            answer = self._pool.submit(_motion, poses, snapshot, self._tolerance, planned)
+            while not wait([answer], DONE_POLL_S).done:
+                if ended.is_set():
+                    answer.cancel()
+                    return None
+                if time.monotonic() > until:
+                    answer.cancel()
+                    raise GoalRefused(f"the goal solver did not answer within {ANSWER_TIMEOUT_S[planned]:.0f} s",
+                                      retry=True)
+            motion, refusal = answer.result()
+        except GoalRefused:
+            raise
         except Exception as error:   # a broken process: the goals are refused, the legs go on
             raise GoalRefused(f"the goal solver failed: {error!r}", retry=True) from None
         if refusal is not None:

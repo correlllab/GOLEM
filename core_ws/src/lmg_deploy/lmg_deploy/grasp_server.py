@@ -46,7 +46,7 @@ from rclpy.node import Node
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
-from lmg_deploy.goal_planner import GoalRefused, Motion, Snapshot
+from lmg_deploy.goal_planner import ANSWER_TIMEOUT_S, GoalRefused, Motion, Snapshot
 from lmg_deploy.grasp_goal import ARMS, GRASP_FRAMES, GoalJudge, GraspFrames, pose_error
 from lmg_deploy.rotations import quat_apply, quat_mul, quat_unique, wxyz_to_xyzw, xyzw_to_wxyz
 
@@ -81,6 +81,7 @@ class _Goal:
     plan: bool = False               # a planned path, not a straight motion
     motion: Motion | None = None     # its checked motion, once it has one
     motions_tried: int = 0
+    search_until: float | None = None   # monotonic s, when the search for its motion gives up; set as it begins
     done: threading.Event = field(default_factory=threading.Event)
     outcome: tuple | None = None     # (GraspFrameTarget.Result outcome constant, message)
     errors: list | None = None       # per arm (m, rad); (0, 0) for an arm without a target
@@ -179,7 +180,9 @@ class GraspGoalServer:
             if goal.motions_tried >= MOTIONS_TRIED:
                 raise GoalRefused("the arms kept moving while the motion was planned", retry=True)
             goal.motions_tried += 1
-            motion = self._planner.motion(poses, snapshot, goal.plan)
+            if goal.search_until is None:
+                goal.search_until = time.monotonic() + ANSWER_TIMEOUT_S[goal.plan]
+            motion = self._planner.motion(poses, snapshot, goal.plan, goal.search_until, goal.done)
         except GoalRefused as error:
             with self._lock:
                 if goal in self._queue:   # not canceled or aborted meanwhile

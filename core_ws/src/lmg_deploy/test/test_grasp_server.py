@@ -334,11 +334,12 @@ class StandInPlanner:
 
     def __init__(self, refusal=None, delay=0.0):
         """refusal: the reason every goal is refused for, or None."""
-        self.refusal, self.delay, self.asked = refusal, delay, []
+        self.refusal, self.delay, self.asked, self.untils = refusal, delay, [], []
 
-    def motion(self, poses, snapshot, planned):
+    def motion(self, poses, snapshot, planned, until, ended):
         """Record the request and answer it."""
         self.asked.append(planned)
+        self.untils.append(until)
         time.sleep(self.delay)
         if self.refusal:
             raise GoalRefused(self.refusal)
@@ -397,6 +398,7 @@ def test_a_motion_the_arms_have_left_is_planned_again(planned_rig):
     (path, _), = planned_rig.ctrl.motions
     np.testing.assert_allclose(path[0], 0.2)
     assert len(planned_rig.planner.asked) == 2
+    assert len(set(planned_rig.planner.untils)) == 1   # one search time for the goal, not one per try
 
 
 @pytest.mark.parametrize("planned_rig", [{"delay": 0.05}], indirect=True)

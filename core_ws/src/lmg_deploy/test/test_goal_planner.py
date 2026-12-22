@@ -4,11 +4,14 @@
 """
 
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
 import test_controller as shipped
+from lmg_deploy import goal_planner
 from lmg_deploy.controller import UPPER_START, RobotState
 from lmg_deploy.goal_planner import MIN_ROOM_M, REFUSED, REFUSED_RETRY, GoalPlanner, GoalRefused, Motion, Snapshot, Solver
 from shipped_policy import URDF
@@ -111,18 +114,18 @@ def test_the_planner_asks_for_a_path_only_when_the_goal_is_planned():
         poses = ctrl.rest_pose.copy()
         poses[0, 2] += 0.08
         start = time.perf_counter()
-        direct = planner.motion(poses, snapshot, planned=False)
+        direct = planner.motion(poses, snapshot, False, time.monotonic() + 16.0, threading.Event())
         assert time.perf_counter() - start < 0.5
         assert direct.dt == 0.0 and len(direct.path) == 2
-        planned = planner.motion(poses, snapshot, planned=True)
+        planned = planner.motion(poses, snapshot, True, time.monotonic() + 16.0, threading.Event())
         assert planned.path.shape == (5, 15) and planned.dt == 0.1
         poses[0, 0] += 1.0
         with pytest.raises(GoalRefused, match="out of reach"):
-            planner.motion(poses, snapshot, planned=True)
+            planner.motion(poses, snapshot, True, time.monotonic() + 16.0, threading.Event())
         poses[0] = ctrl.rest_pose[0]
         poses[0, 2] -= 0.05
         with pytest.raises(GoalRefused) as refusal:
-            planner.motion(poses, snapshot, planned=True)
+            planner.motion(poses, snapshot, True, time.monotonic() + 16.0, threading.Event())
         assert str(refusal.value) == REFUSED_RETRY + "no server"
     finally:
         planner.shutdown()
@@ -218,8 +221,29 @@ def test_a_planned_goal_while_walking_is_refused_as_worth_a_retry():
     planner = GoalPlanner.__new__(GoalPlanner)
     snapshot = Snapshot(np.zeros(15), np.zeros((2, 7)), STANCE, np.zeros(27), walking=True)
     with pytest.raises(GoalRefused) as refusal:
-        planner.motion(np.zeros((2, 7)), snapshot, planned=True)
+        planner.motion(np.zeros((2, 7)), snapshot, True, time.monotonic() + 16.0, threading.Event())
     assert str(refusal.value).startswith(REFUSED_RETRY)
+
+
+def test_a_search_ends_with_its_goal_or_its_time(monkeypatch):
+    """A canceled goal leaves a running search at once, and a search past its time is refused as worth a retry."""
+    release = threading.Event()
+    monkeypatch.setattr(goal_planner, "_motion", lambda *args: release.wait(5.0))
+    planner = GoalPlanner.__new__(GoalPlanner)
+    planner._pool, planner._tolerance = ThreadPoolExecutor(1), TOLERANCE
+    snapshot = Snapshot(np.zeros(15), np.zeros((2, 7)), STANCE, np.zeros(27))
+    ended = threading.Event()
+    threading.Timer(0.1, ended.set).start()
+    try:
+        start = time.monotonic()
+        assert planner.motion(np.zeros((2, 7)), snapshot, True, start + 16.0, ended) is None
+        assert time.monotonic() - start < 1.0
+        with pytest.raises(GoalRefused) as refusal:
+            planner.motion(np.zeros((2, 7)), snapshot, True, time.monotonic() + 0.1, threading.Event())
+        assert str(refusal.value).startswith(REFUSED_RETRY)
+    finally:
+        release.set()
+        planner._pool.shutdown()
 
 
 def test_the_path_client_asks_the_server_and_reads_its_path():

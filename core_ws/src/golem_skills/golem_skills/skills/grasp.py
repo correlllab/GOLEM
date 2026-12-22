@@ -1094,13 +1094,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             err = f'{method.name} produced no grasp for {obj!r}'
         return (None, err) if err else (cands, None)
 
-    def _snapshot_targets(self, cands, centroid_p, planned_from=None):
+    def _snapshot_targets(self, cands, centroid_p, planned_from):
         """
         Freeze every candidate's grasp and pre-grasp (and the centroid) into the world frame.
 
         Done once, from `planned_from`: the pelvis's world pose the candidates were made
-        in (_follow_pelvis; None: the latest). A new lookup here would add the sway of the
-        reach check in between (4 cm in a Blocks grasp that closed beside its block).
+        in (_follow_pelvis; None without the world TF: the latest). A new lookup here
+        would add the sway of the reach check in between (4 cm in a Blocks grasp that
+        closed beside its block).
         The targets stay put in the world as the pelvis drifts, and every waypoint is
         re-resolved into the live pelvis frame before it is commanded. Needs
         self.world_frame in the TF tree (navigation / FAST-LIO running); without it

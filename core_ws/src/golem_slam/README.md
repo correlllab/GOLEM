@@ -83,8 +83,10 @@ ros2 service call /workspace/save std_srvs/srv/Trigger      # to workspace_file
 ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded again
 ```
 
-The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
-footprint's radius inside the edge (1.13 m on the H1-2 with a 0.5 m margin). When the
+The robot needs room: the planner keeps its centre the stop margin, 0.10 m and half the
+footprint's width inside the edge (0.88 m on the H1-2 with a 0.5 m margin), enough to walk
+along it. Facing the edge takes more, for the arms' reach ahead, and the controller keeps
+that by the footprint's real shape: a goal that faces the edge from too near fails. When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node cancels Nav2's goals. Nav2 cannot then drive the robot back from the edge:
 walk it in by hand, or `/workspace/clear`.

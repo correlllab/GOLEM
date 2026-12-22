@@ -86,16 +86,16 @@ def test_a_robot_past_the_margin_may_only_move_in():
 
 
 @pytest.mark.parametrize('polygon', [SQUARE, ELL])
-def test_the_masks_keep_every_heading_inside(polygon):
-    """At any centre the planner's mask leaves, the footprint fits whichever way it faces."""
+def test_the_planners_mask_leaves_only_places_the_robot_fits(polygon):
+    """At any centre the mask leaves, the footprint fits facing at least one way."""
     w = workspace(polygon)
     (x0, y0), mask = w.mask(w.centre_margin, 0.1)
     rows, cols = np.nonzero(mask == NO_SAY)
     assert len(rows)
     for row, col in list(zip(rows, cols))[::7]:
         x, y = x0 + (col + 0.5) * 0.1, y0 + (row + 0.5) * 0.1
-        for yaw in np.arange(0.0, 2 * math.pi, 0.5):
-            assert w.clearance(x, y, yaw) >= w.stop_margin + BUFFER - 1e-6
+        best = max(w.clearance(x, y, yaw) for yaw in np.arange(4) * math.pi / 2)
+        assert best >= w.stop_margin + BUFFER - 1e-6
 
 
 def test_the_mask_surrounds_the_polygon():

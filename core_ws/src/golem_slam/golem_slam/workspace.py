@@ -7,8 +7,11 @@ there comes to rest inside. Three limits follow from it, from the edge inwards:
 
   the footprint's    the footprint stays stop_margin inside; past it the drive is stopped
   the controller's   BUFFER further in, a keepout for the footprint in the local costmap
-  the planner's      the footprint's radius further in, a keepout for the robot's centre in
-                     the global costmap, whose planner looks at the centre's cell alone
+  the planner's      half the footprint's width further in, a keepout for the robot's centre
+                     in the global costmap, whose planner looks at the centre's cell alone
+
+The planner's limit leaves room to walk along the edge and not to face it: the planner knows
+no heading. SAFETY: the footprint's real shape and heading are held by the other two.
 
 No ROS here: golem_slam's workspace_node publishes the masks and the state, and other
 packages read the state (from_json) and ask fits() with the same code.
@@ -123,14 +126,14 @@ class Workspace:
         object.__setattr__(self, 'footprint', np.asarray(self.footprint, dtype=float))
 
     @property
-    def radius(self):
-        """Return the distance (m) from the robot's origin to its footprint's far corner."""
-        return float(np.hypot(*self.footprint.T).max())
+    def half_width(self):
+        """Return how far (m) the footprint reaches to the robot's side."""
+        return float(np.abs(self.footprint[:, 1]).max())
 
     @property
     def centre_margin(self):
         """Return how far (m) inside the edge the planner keeps the robot's centre."""
-        return self.stop_margin + BUFFER + self.radius
+        return self.stop_margin + BUFFER + self.half_width
 
     def clearance(self, x, y, yaw):
         """Return the m between the footprint at a pose and the edge; negative when outside."""

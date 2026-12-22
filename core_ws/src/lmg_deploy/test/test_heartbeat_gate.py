@@ -11,6 +11,7 @@ import os
 import threading
 import time
 
+import numpy as np
 import pytest
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
@@ -208,23 +209,27 @@ def _engage(rig):
     return node
 
 
-def _slow_steps(node, seconds):
-    """Make the node's policy steps take seconds longer; return the list of (start, LowState.tick) they fill."""
+def _slow_steps(node, seconds, every=1):
+    """Make one in every of the node's policy steps take seconds longer; return the list of (start, LowState.tick) they
+    fill."""
     inner, steps = node.controller.step, []
 
     def slow(*args):
         """Step the controller, late."""
         steps.append((node._last_tick_start, node._lowstate.tick))
-        time.sleep(seconds)
+        if len(steps) % every == 0:
+            time.sleep(seconds)
         return inner(*args)
 
     node.controller.step = slow
     return steps
 
 
-def test_steps_after_late_ones_each_use_a_new_state_on_the_wall_clock(rig):
-    """With the real executor on the wall clock and /lowstate at 500 Hz from another thread, a node whose every tick is
-    late never steps twice on one /lowstate, and still makes more than main's steps (one every second or third slot)."""
+@pytest.mark.parametrize("late_s, every", [(0.012, 1), (0.0145, 10)])
+def test_steps_after_late_ones_each_use_a_new_state_on_the_wall_clock(rig, late_s, every):
+    """With the real executor on the wall clock and /lowstate at 500 Hz from another thread, no two steps use one
+    /lowstate, and late steps are followed at once: whether every step is late, or one in ten, whose at-once step then
+    runs past the timer's next slot itself."""
     node = _engage(rig)
     stop = threading.Event()
 
@@ -241,8 +246,8 @@ def test_steps_after_late_ones_each_use_a_new_state_on_the_wall_clock(rig):
     thread.start()
     try:
         rig.spin(0.1)
-        steps = _slow_steps(node, 0.012)
-        rig.spin(1.5)
+        steps = _slow_steps(node, late_s, every)
+        rig.spin(2.0)
     finally:
         stop.set()
         thread.join()
@@ -250,7 +255,17 @@ def test_steps_after_late_ones_each_use_a_new_state_on_the_wall_clock(rig):
     assert len(ticks) > 20
     assert len(set(ticks)) == len(ticks), "a policy step reused the last one's /lowstate"
     gaps = [b - a for (a, _), (b, _) in zip(steps[1:], steps[2:])]
-    assert min(gaps) < 0.0195, "no step followed a late one at once"
+    assert np.median(gaps) < 0.0195, "steps did not follow late ones at once"
+
+
+def test_an_on_time_step_does_not_wait_for_a_late_state(rig):
+    """A tick on the timer's grid after a short one steps on time, on the old state if no new one came."""
+    node = _engage(rig)
+    steps = _slow_steps(node, 0.0)
+    node._tick()
+    time.sleep(0.005)
+    node._tick()
+    assert len(steps) == 2
 
 
 def test_a_late_step_waits_for_a_state_one_slot_at_most(rig):

@@ -154,6 +154,9 @@ PREPOSE_MAX_S = 8.0         # s after the ramp; posed or not, stop waiting
 # node just too slow, and the robot fell in sim.
 MIN_COMMAND_GAP = 0.5
 STEP_AT_ONCE = 2.0
+# of the period: a tick this soon after the last one's end may have had no time to take messages (the executor's own work
+# between two ticks took over 1 ms in a test, and /lowstate comes every 2 ms)
+AT_ONCE_GAP = 0.3
 TILT_CHECK_HOLD_S = 5.0     # s standing still on both feet before the IMU tilt is compared with the kinematic one
 TILT_CHECK_TOL_DEG = 1.0    # deg; a larger difference warns once
 GRASP_POSE_HZ = 25.0        # Hz, the grasp-frame pose topics
@@ -529,15 +532,18 @@ class MarlDeployNode(Node):
     def _awaits_state(self) -> bool:
         """Return whether this tick leaves its policy step to the next /lowstate, which then runs the tick (_on_lowstate).
 
-        On the wall clock rclpy runs the timer of an overrun tick before it takes the messages that came meanwhile, so
-        that step would reuse the last one's state. The wait ends at the timer's next slot, which steps on the state
+        On the wall clock, when a tick runs past the timer's next slot, rclpy runs the timer again before it takes the
+        messages that came meanwhile, so that step would reuse the last one's state. A tick that starts later than that
+        found no message to take and steps on time. The wait ends at the timer's next slot, which steps on the state
         there is, up to lowstate_timeout old. In sim /clock comes first and the state is new already.
         """
         if self._awaiting_state:
             self._awaiting_state = False
         elif self._gait_time.running and self._last_tick_end is not None:
-            late = self._last_tick_end - self._last_tick_start >= 1.0 / self._control_hz
-            self._awaiting_state = late and self._lowstate_time <= self._last_tick_start
+            period = 1.0 / self._control_hz
+            overran = (self._last_tick_end - self._last_tick_start >= period
+                       or time.monotonic() - self._last_tick_end < AT_ONCE_GAP * period)
+            self._awaiting_state = overran and self._lowstate_time <= self._last_tick_start
         return self._awaiting_state
 
     def _tick(self) -> None:

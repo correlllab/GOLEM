@@ -1627,3 +1627,50 @@ def test_a_base_that_coasts_on_every_axis_reaches_its_goal_only_when_aimed(goal)
     assert result.outcome == R.REACHED, result.message
     result, _ = _run(_coasting_node(False), **goal)
     assert result.outcome != R.REACHED, result.message
+
+
+def test_the_retreat_of_an_aimed_approach_never_turns_on_the_spot():
+    """With a large yaw error the approach turns first, but a retreat only walks."""
+    from types import SimpleNamespace
+
+    from golem_skills.skills.step import StepSkill
+
+    def kinds(**kwargs):
+        """Return the kinds of the holds one aimed drive publishes from 0.4 rad off."""
+        held = []
+        cfg = SimpleNamespace(
+            lin_tol=0.05, ang_tol=0.1, lmg_turn_first=0.2, lmg_turn=0.3, lmg_speed=0.3,
+            lmg_max_vy=0.3,
+            **{f'lmg_coast_{d}': (0.0, 0.0, 0.0)
+               for d in ('forward', 'back', 'left', 'right', 'turn_left', 'turn_right')})
+        node = SimpleNamespace(
+            _step_target=(-0.6, 0.0, 0.4),
+            _step_leg_check=lambda *_a: None,
+            _step_err=lambda _cfg: (-0.6, 0.0, 0.4),
+            _step_odom=lambda _cfg: (0.0, 0.0, 0.0),
+            _step_lmg_gap=lambda *_a: None,
+            _step_lmg_hold=lambda _run, _cfg, _phase, kind, *_a, **_kw: held.append(kind),
+            get_logger=lambda: SimpleNamespace(info=lambda _msg: None))
+        StepSkill._step_drive_aimed(node, None, cfg, 'x', **kwargs)
+        return held
+
+    assert kinds() == ['turn', 'translate']
+    assert kinds(turn=False) == ['translate']
+
+
+def test_a_diagonal_walk_that_drifts_aside_is_done_at_the_stops_forward_distance():
+    """Drifted off a diagonal, the hold's own axis reads room to go where forward reads none."""
+    from golem_skills.skills.step import lmg_forward_left, lmg_hold_left
+
+    start, stop = (0.0, 0.0, 0.0), (0.3, 0.2, 0.0)
+    # at the stop's forward distance, with none of its side move made
+    still = [(0.1 * k, 0.3, 0.0, 0.0) for k in range(5)]
+    assert lmg_hold_left('translate', (0.3, 0.2, 0.0), start, stop, still, 0.5) > 0.1
+    assert lmg_forward_left(stop, still, 0.5) == pytest.approx(0.0)
+    # measured along the target's heading, not odom's x
+    assert lmg_forward_left((0.0, 1.0, math.pi / 2.0),
+                            [(0.1 * k, 0.0, 0.4, 0.0) for k in range(5)],
+                            0.5) == pytest.approx(0.6)
+    # the forward speed (here 0.2 m/s) is carried `lead` s ahead
+    moving = [(0.1 * k, 0.02 * k, 0.0, 0.0) for k in range(5)]
+    assert lmg_forward_left(stop, moving, 0.5) == pytest.approx(0.3 - 0.04 - 0.1)

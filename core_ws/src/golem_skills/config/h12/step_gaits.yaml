@@ -8,9 +8,9 @@ PPO-2026-12-21_0347_PaperV3_100Hz/agent_124800:
   # the yaw still had up to 0.28 rad to come 1.1 s after a stop, and 0.08 rad after 2.0 s
   step_lmg_coast_sec: 2.2
   # every stop carries the base forward and to the right, whatever was commanded; the forward
-  # one is what centres the landings of ten steered 0.5-0.6 m walks, scattered by 0.03 m and
-  # 0.15 rad. A 1.5 s ramp or 3 s of heading hold at the end scattered the yaw no less.
-  step_lmg_coast_forward: [0.30, -0.20, -0.02]
+  # one is what centres the landings of nineteen steered 0.5-0.6 m walks, scattered by 0.03 m
+  # and 0.11 rad. A 1.5 s ramp or 3 s of heading hold at the end scattered the yaw no less.
+  step_lmg_coast_forward: [0.31, -0.23, -0.02]
   step_lmg_coast_back: [-0.03, -0.06, -0.14]
   step_lmg_coast_left: [0.09, 0.02, -0.02]
   step_lmg_coast_right: [0.08, -0.15, -0.07]

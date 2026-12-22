@@ -767,7 +767,8 @@ class Harness:
                                           lambda m, c=cam: self.infos.__setitem__(c, m), qos_profile_sensor_data)
         self.t = None  # s of sim time, the newest ground truth
         self.gt = []  # (t, pelvis 4x4, {body: 4x4}), every GT_SAMPLE_S, since the run's start
-        self.trace = []  # (wall s, sim t, pelvis, blocks, hands in the pelvis by TF) beside each gt sample
+        self.joints = ([], [])  # the latest /joint_states: names, rad
+        self.trace = []  # (wall s, sim t, pelvis, blocks, hands in the pelvis by TF, joints) beside each gt sample
         self.grip = {"left": [], "right": []}  # (sim t, aperture mm)
         self.node.create_subscription(String, "/sim/ground_truth", self._on_gt, 50)
         # the legs' least margin, for the stance retry's steadiness gate
@@ -826,17 +827,22 @@ class Harness:
         self.gt.append((t, P.pose_to_matrix(d["pelvis"]), cubes))
         hands = [self.lookup("pelvis", f) for f in PINCH_FRAMES.values()]
         self.trace.append((time.time(), t, self.gt[-1][1], [cubes.get(n, NO_POSE) for n in sorted(BLOCK_START_XY)],
-                           [NO_POSE if h is None else h for h in hands]))
+                           [NO_POSE if h is None else h for h in hands], self.joints[1]))
 
     def save_trace(self, path):
         """Write the run's trace to `path` (npz) and start a new one: 4x4 poses, NaN where unknown."""
-        cols = [np.array(c, dtype=float) for c in zip(*self.trace)] or [np.zeros(0)] * 5
+        # samples before the first /joint_states have no joints
+        n = len(self.joints[0])
+        rows = [(*r[:5], r[5] if len(r[5]) == n else [np.nan] * n) for r in self.trace]
+        cols = [np.array(c, dtype=float) for c in zip(*rows)] or [np.zeros(0)] * 6
         self.trace = []
         np.savez_compressed(path, wall=cols[0], t=cols[1], pelvis=cols[2], blocks=cols[3], hands=cols[4],
-                            names=sorted(BLOCK_START_XY), arms=list(PINCH_FRAMES))
+                            names=sorted(BLOCK_START_XY), arms=list(PINCH_FRAMES),
+                            joints=cols[5], joint_names=self.joints[0])
 
     def _on_joints(self, msg):
-        """Keep the least leg margin (rad) with its sim time, for RETRY_WAIT_S and a bit."""
+        """Keep the joints for the trace, and the least leg margin (rad) for RETRY_WAIT_S and a bit."""
+        self.joints = (list(msg.name), list(msg.position))
         if self.t is None or not self.leg_limits:
             return
         left = [min(q - lo, hi - q) for n, q in zip(msg.name, msg.position)

@@ -269,6 +269,54 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
     assert node._last_grasp_outcome is None
 
 
+@pytest.mark.parametrize('held, fresh, prep, looks', [
+    ('left', True, 0, 0),   # a full hand and a fresh target: straight to the carry
+    ('left', False, 1, 1),  # a stale target is looked for, from 'prep'
+    (None, True, 1, 1),     # free hands: the head camera is asked first
+])
+def test_a_full_hand_skips_prep_only_for_a_fresh_target(held, fresh, prep, looks):
+    """A held object is not taken through 'prep' and the head is not asked, if memory is fresh."""
+    from custom_ros_messages.action import SkillPlace
+
+    class _FakeNode(SkillsBase, PlaceSkill):
+        pass
+
+    node = object.__new__(_FakeNode)
+    node.get_logger = lambda: _NoopLogger()
+    node.robot_now = lambda: 0.0
+    node.pelvis_in_world = lambda: None
+    node.robot = SimpleNamespace(hand='magpie')
+    node._arm_halt_reason = None
+    node.arm_halt_reason = lambda: None
+    node._free_arms = lambda _requested: ['right']
+    node._reach_model_start = lambda: None
+    node.object_memory = SimpleNamespace(
+        held_by=lambda arm: 'red cube' if arm == held else None,
+        fresh=lambda *_a: (object(), None) if fresh else (None, 'too old'))
+    calls = {'prep': 0, 'looks': 0}
+
+    def _clear(*_a, **_kw):
+        calls['prep'] += 1
+        return True
+
+    def _detect(*_a, **_kw):
+        calls['looks'] += 1
+        return None, None, 'nothing there'
+
+    def _find(_obj, _run, _gh, _arms, head, **_kw):
+        return None, head()[2]
+
+    node.clear_head_view, node.detect_object_cloud, node.find_target = _clear, _detect, _find
+    goal = SkillPlace.Goal()
+    goal.place_target = 'green cube'
+    gh = SimpleNamespace(request=goal, is_cancel_requested=False,
+                         publish_feedback=lambda _fb: None, succeed=lambda: None,
+                         abort=lambda: None, canceled=lambda: None)
+    result = node._place(gh)
+    assert not result.success and 'place target' in result.message
+    assert calls == {'prep': prep, 'looks': looks}
+
+
 class _ArmNode:
     """Stand in for the skills node's arm moves: record each move and answer from a script."""
 

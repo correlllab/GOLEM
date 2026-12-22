@@ -833,9 +833,19 @@ class PlaceSkill(PlaceServo):
         # SAFETY: a full hand goes straight, in short goals: from over the middle column the
         # planned way to 'prep' first swings it 10 cm toward the other hand, at 0.8 m/s
         full = any(self.object_memory.held_by(a) is not None for a in ARMS)
-        if not self.clear_head_view(place, gh, plan=not full):
-            return run.abort("move to 'prep' before detection failed")
         use_pointing = bool(getattr(goal, 'use_pointing', False))
+        # a target seen or placed moments ago is known better than the head sees it past the
+        # hand, and the carry starts from here: no detour through 'prep'
+        known = full and not use_pointing and self.object_memory.fresh(
+            place, self.robot_now(), self.pelvis_in_world())[0] is not None
+        if not known and not self.clear_head_view(place, gh, plan=not full):
+            return run.abort("move to 'prep' before detection failed")
+
+        def head():
+            """Look with the head camera, unless a fresh memory entry stands in for it."""
+            if known:
+                return None, None, 'not asked, the memory is fresh'
+            return self.detect_object_cloud(place, run, gh)
         if use_pointing:
             # /gemini_point's spots on the head image, back-projected, tried in order
             points, labels, err = self.detect_place_points(place, run, gh)
@@ -850,7 +860,7 @@ class PlaceSkill(PlaceServo):
             # re-aimed, which would swing the held object
             found, err = self.find_target(
                 place, run, gh, self._free_arms(requested),
-                lambda: self.detect_object_cloud(place, run, gh), fresh_ok=True)
+                head, fresh_ok=True)
             if err:
                 return run.abort(f'place target: {err}')
             seen_by = {'head': 'head camera', 'memory': 'fresh memory'}.get(

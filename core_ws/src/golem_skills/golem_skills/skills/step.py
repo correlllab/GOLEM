@@ -404,8 +404,9 @@ LMG_AIM_MIN_M = 0.10
 # s of robot time an aimed turn lasts at least, for the same reason
 LMG_AIM_MIN_TURN_SEC = 0.5
 # m an aimed approach that landed out of tolerance walks back before the next one: long enough
-# for the heading hold to square the base on the way in
-LMG_RETREAT_M = 0.35
+# for the heading hold to square the base on the way in (in the Blocks sim the yaw ended
+# scattered by 0.11 rad after 0.6 m walks and by 0.25 rad after ones from 0.35 m back)
+LMG_RETREAT_M = 0.60
 
 # step_profile values
 PROFILES = ('almi', 'lmg')
@@ -638,6 +639,20 @@ def lmg_hold_left(kind, cmd, start, target, samples, lead):
     rate = max(0.0, (moved[0] - x) * ux + (moved[1] - y) * uy)
     return ((target[0] - start[0]) * ux + (target[1] - start[1]) * uy
             - ((x - start[0]) * ux + (y - start[1]) * uy) - rate * lead)
+
+
+def lmg_forward_left(target, samples, lead):
+    """
+    Return how far (m) `target` is ahead along its own heading, predicted `lead` s ahead.
+
+    `target` is (x, y, yaw) in odom and `samples` the (t, x, y, yaw) window, as in
+    lmg_hold_left.
+    """
+    x, y, _ = mean_pose(samples)
+    moved = predicted_pose(samples, 1.0)
+    c, s = math.cos(target[2]), math.sin(target[2])
+    rate = max(0.0, (moved[0] - x) * c + (moved[1] - y) * s)
+    return (target[0] - x) * c + (target[1] - y) * s - rate * lead
 
 
 def lmg_stop_lag(kind, cmd, cfg):
@@ -1805,18 +1820,18 @@ class StepSkill:
                 self._step_lmg_hold(run, cfg, phase, *turn, self._step_target)
                 self._step_lmg_gap(run, cfg)
 
-    def _step_drive_aimed(self, run, cfg, phase):
+    def _step_drive_aimed(self, run, cfg, phase, turn=True):
         """
         Walk one hold to the pose whose measured coast ends on the target (or raise).
 
         A yaw error over lmg_turn_first is turned in place first, then the walk is aimed from
         where the base came to rest: every stop moves the base on all three axes, so a hold
-        after the walk would spoil it.
+        after the walk would spoil it. Without `turn` the walk alone takes the yaw out.
         """
         self._step_leg_check(run, cfg)
         err = self._step_err(cfg)
         self.get_logger().info(f'step: {phase} from error {_fmt(err)}, aimed')
-        if abs(err[2]) > max(cfg.ang_tol, cfg.lmg_turn_first):
+        if turn and abs(err[2]) > max(cfg.ang_tol, cfg.lmg_turn_first):
             coast = cfg.lmg_coast_turn_left if err[2] > 0.0 else cfg.lmg_coast_turn_right
             x, y, yaw = self._step_target
             self._step_lmg_hold(run, cfg, phase, 'turn',
@@ -1827,7 +1842,8 @@ class StepSkill:
             if within_tolerance(self._step_err(cfg), cfg):
                 return
         cmd, stop = lmg_aim(self._step_odom(cfg), self._step_target, cfg)
-        self._step_lmg_hold(run, cfg, phase, 'translate', cmd, stop, lag=0.0)
+        self._step_lmg_hold(run, cfg, phase, 'translate', cmd, stop, lag=0.0,
+                            bound_forward=True)
 
     def _step_lmg_gap(self, run, cfg):
         """Publish zeros for lmg_hold_gap between two holds (or raise)."""
@@ -1839,7 +1855,7 @@ class StepSkill:
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
     def _step_lmg_hold(self, run, cfg, phase, kind, cmd, target, lag=None,
-                       min_sec=0.0):
+                       min_sec=0.0, bound_forward=False):
         """
         Publish one hold's command until it is done toward `target` (x, y, yaw in odom), or raise.
 
@@ -1850,7 +1866,8 @@ class StepSkill:
         odom, or with step_lmg_pose_gain set steers toward the target's position
         (lmg_pose_command). Done is still measured along the hold's starting axis. `lag` (s)
         replaces the hold's stop lag; None takes lmg_stop_lag's. The hold lasts at least
-        `min_sec`.
+        `min_sec`. With `bound_forward` a mostly forward hold is also done once it is as far
+        forward as `target`.
         """
         lag = lmg_stop_lag(kind, cmd, cfg) if lag is None else lag
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
@@ -1872,6 +1889,11 @@ class StepSkill:
             # the window's middle is filter_sec / 2 behind now
             left = lmg_hold_left(kind, cmd, start, target, samples,
                                  cfg.filter_sec / 2.0 + lag)
+            if bound_forward and kind == 'translate' and cmd[0] > abs(cmd[1]):
+                # SAFETY: forward is toward the table; a base that drifts sideways off a
+                # diagonal would walk past the stop to make up the diagonal's length
+                left = min(left, lmg_forward_left(target, samples,
+                                                  cfg.filter_sec / 2.0 + lag))
             if now - t0 >= min_sec and lmg_hold_done(kind, left, cfg):
                 self.get_logger().info(f'step: {phase} {kind} hold stops after '
                                        f'{now - t0:.1f} s at {_fmt(err)}, '
@@ -1944,7 +1966,9 @@ class StepSkill:
         for walk in range(cfg.max_corrections + 1):
             if walk > 0:
                 self._step_target = far
-                self._step_drive_aimed(run, cfg, 'retreat')
+                # SAFETY: no turn on the spot here, whose stop carries the base 0.1 m forward,
+                # into the table; the walk back squares it
+                self._step_drive_aimed(run, cfg, 'retreat', turn=False)
                 self._step_lmg_gap(run, cfg)
                 self._step_still_ahead(run, cfg)
             self._step_target = near

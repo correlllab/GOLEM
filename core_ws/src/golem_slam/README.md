@@ -56,10 +56,56 @@ The same nodes, executables and remaps on every robot:
   within 0.5 s, it is the body alone, so a hand
   reaching for a handle or a counter does not stop the base. The global costmap
   keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
+- `workspace`: the polygon that bounds Nav2's driving, once confirmed (below);
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
   pass `/nav_cmd_vel`, which `lmg_deploy` arbitrates with the operator's `/cmd_vel`).
+
+## Workspace polygon
+
+A confirmed polygon keeps Nav2's driving inside it, goals clicked in RViz included. Until
+one is confirmed Nav2 is unbounded, as it is without this node. Every bringup starts with
+none, because the map starts anew.
+
+1. In RViz (fixed frame `map`) add the MarkerArray `/workspace/markers`.
+2. Make a draft, drawn orange, in one of three ways:
+   - click its corners in order with RViz's "Publish Point" tool;
+   - stand the robot on each corner in turn and call `/workspace/save_corner`;
+   - call `/workspace/load`, or let the start load `workspace_file`.
+   `/workspace/undo` drops the last point and `/workspace/clear_draft` all of them.
+3. Check it against the room, with the robot inside, and confirm it. It turns green.
+
+```bash
+ros2 service call /workspace/save_corner std_srvs/srv/Trigger
+ros2 service call /workspace/confirm std_srvs/srv/Trigger   # its message says why if refused
+ros2 service call /workspace/save std_srvs/srv/Trigger      # to workspace_file
+ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded again
+```
+
+The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
+footprint's radius inside the edge (1.13 m on the H1-2 with a 0.5 m margin). When the
+footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
+lost, the node cancels Nav2's goals. Nav2 cannot then drive the robot back from the edge:
+walk it in by hand, or `/workspace/clear`.
+
+A file saved in another bringup is only a draft: it fits the room only if the map started
+in the same place. SLAM corrections move the robot's estimate and not the polygon. When
+one moves the robot by more than `jump_distance` (0.3 m) or `jump_angle` (0.17 rad) at
+once, the polygon turns red, Nav2's goals are canceled and `/workspace/confirm` is needed
+again. A slow drift of the map is not noticed.
+
+When Nav2 clears a costmap to recover, that costmap's mask is gone until it is read again,
+a few ms later. A plan made in between can leave the polygon until the next one, a second
+later; canceling at the stop margin still applies.
+
+**The polygon does not bound motion that does not go through Nav2**: velocity commands from
+a joystick or a script, and steps. It is not a safety barrier for people. The stop margin
+and the jump limits are unmeasured on the real robots.
+
+`/workspace/state` (`std_msgs/String`) carries the state at 10 Hz for other nodes, which
+read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not ready. In
+simulation `workspace_confirmed:=true` confirms `workspace_file` at the start.
 
 ## Configs
 
@@ -68,7 +114,7 @@ config (`MID360_config.json`, read by the real robot's driver launch), Nav2
 (`nav2.yaml`), OctoMap (`octomap.yaml`) and `pipeline.yaml`, whose keys are all
 required: `lidar_link` (the URDF link of the raw sensor frame), `scan`
 (`min_height`, `max_height`: the scan band in m above the floor) and
-`level_odom` (`min_floor_depth`) and `footprint` (`arm_links`, `padding`: the links
+`level_odom` (`min_floor_depth`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
 and the m of padding `dynamic_footprint` widens the local footprint by). The H1-2's FAST-LIO extrinsic is the URDF's
 `livox_link` in `livox_imu_link`; `test/test_navigation_launch.py` checks it
 against the URDF.

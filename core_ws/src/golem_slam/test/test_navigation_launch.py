@@ -113,7 +113,7 @@ def test_robot_is_required_and_the_files_default_per_robot():
                 if isinstance(a, DeclareLaunchArgument)}
     assert set(declared) == {'robot', 'use_sim_time', 'fast_lio_config', 'nav2_params_file',
                              'octomap_params_file', 'slam_params_file', 'arm_footprint',
-                             'nav_cmd_vel_topic'}
+                             'nav_cmd_vel_topic', 'workspace_file', 'workspace_confirmed'}
     assert declared['robot'].default_value is None
 
 
@@ -125,10 +125,28 @@ def test_one_graph():
     names = {entry[3] for entry in h12 if entry[0] == 'node'}
     assert names == {'livox_frame_tf', 'fast_lio', 'body_to_pelvis', 'level_odom',
                      'self_filter', 'level_cloud', 'octomap_server',
-                     'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint'}
+                     'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint',
+                     'workspace'}
     # Humble's navigation_launch remaps the controller but not the recoveries.
     assert ('remap', 'behavior_server:cmd_vel', 'cmd_vel_nav') in h12
     assert ('include', 'navigation_launch.py') in h12
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
+    """The node has the local footprint and the margin, and both costmaps filter on its masks."""
+    context, actions = pipeline(robot)
+    _, values, _ = nodes(context, actions)['workspace']
+    nav2 = os.path.join(CONFIG, robot, 'nav2.yaml')
+    assert values['footprint'] == local_footprint(nav2)
+    assert values['confirmed'] is False
+    assert values['stop_margin'] > 0.0
+    with open(nav2) as source:
+        params = yaml.safe_load(source)
+    for name in ('global', 'local'):
+        costmap = params[f'{name}_costmap'][f'{name}_costmap']['ros__parameters']
+        assert costmap['filters'] == ['keepout_filter']
+        assert costmap['keepout_filter']['filter_info_topic'] == f'/workspace/{name}_keepout_info'
 
 
 def test_the_scan_reads_the_level_cloud():
@@ -155,6 +173,7 @@ def test_profiles_drive_the_differences(robot):
         'lidar_link': profile['lidar_link'],
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
+        'workspace': {'stop_margin': 0.5},
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)

@@ -50,6 +50,7 @@ setup(
             'self_filter = golem_slam.self_filter:main',
             'level_odom = golem_slam.level_odom:main',
             'dynamic_footprint = golem_slam.dynamic_footprint:main',
+            'workspace = golem_slam.workspace_node:main',
             'record_slam_bag = golem_slam.record_slam_bag:main',
         ],
     },

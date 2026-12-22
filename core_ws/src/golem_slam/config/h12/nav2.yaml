@@ -194,6 +194,11 @@ global_costmap:
       track_unknown_space: true
       always_send_full_costmap: true
       plugins: ["static_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        filter_info_topic: /workspace/global_keepout_info
       # front edge 0.25 m past the body: the arms reach ahead of the torso
       footprint: "[ [0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
       static_layer:
@@ -223,6 +228,11 @@ local_costmap:
       # front edge 0.25 m past the body: the arms reach ahead of the torso
       footprint: "[ [0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        filter_info_topic: /workspace/local_keepout_info
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /projected_map

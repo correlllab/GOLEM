@@ -1,0 +1,401 @@
+"""
+Take the workspace polygon from the operator and keep Nav2's driving inside it.
+
+Every start has no workspace. The operator makes a draft, in the map frame, from RViz's
+"Publish Point" tool (/clicked_point), by standing the robot on each corner
+(~/save_corner) or from a file (~/load, or workspace_file at the start), looks at it in
+RViz (/workspace/markers: the draft orange, the workspace in force green, or red when it is
+in doubt) and confirms it (~/confirm). The map starts anew with each bringup, so a saved
+polygon is never in force until it is confirmed in this one.
+
+A confirmed workspace bounds all of Nav2's driving, its operator goals included, through
+two keepout masks (golem_slam.workspace), and the node cancels Nav2's goals when the
+footprint comes nearer the edge than the stop margin. It does not bound what does not go
+through Nav2: direct velocity commands, or steps. With no workspace Nav2 is unbounded, and
+callers that need one (the skills' search) refuse to drive.
+
+SAFETY: a jump of map -> odom (SLAM correcting the map under the robot) can leave the
+polygon wrong against the room. The node then cancels Nav2's goals and is no longer ready
+until the operator confirms again; the masks stay in force meanwhile. Smaller corrections
+move the robot's estimate and not the polygon, which is fixed to the map as the walls are.
+
+Services (std_srvs/Trigger): ~/save_corner, ~/undo (the draft's last point), ~/clear_draft,
+~/confirm (the draft, or again the workspace in force), ~/clear (no workspace: Nav2 is
+unbounded), ~/save and ~/load (workspace_file).
+Publishes /workspace/state (std_msgs/String, WorkspaceState's JSON) at `rate`: a reader
+treats a state it has not heard for a second as not ready.
+
+ROS parameters: workspace_file (path, '' for none), confirmed (true confirms the file at
+the start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin
+(m), resolution (m, the masks' cells), rate (Hz), jump_distance (m), jump_angle (rad),
+base_frame.
+"""
+from datetime import datetime, timezone
+import math
+import os
+
+import rclpy
+from action_msgs.srv import CancelGoal
+from geometry_msgs.msg import Point, PointStamped
+from nav2_msgs.msg import CostmapFilterInfo
+from nav_msgs.msg import OccupancyGrid
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.time import Time
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
+from visualization_msgs.msg import Marker, MarkerArray
+import yaml
+
+from golem_slam.dynamic_footprint import parse_polygon
+from golem_slam.workspace import BUFFER, NO_SAY, polygon_error, Workspace, WorkspaceState
+
+MAP_FRAME = 'map'
+STATE_TOPIC = '/workspace/state'
+# the costmaps the masks go to: nav2.yaml's keepout_filter.filter_info_topic is
+# /workspace/<costmap>_keepout_info
+COSTMAPS = ('global', 'local')
+# the Nav2 actions that drive the base; canceling an unknown one does nothing
+NAV2_ACTIONS = ('navigate_to_pose', 'navigate_through_poses', 'follow_path', 'backup', 'spin',
+                'drive_on_heading')
+# s: a robot pose older than this is not known
+POSE_MAX_AGE = 0.5
+# s between two cancels while the robot stays past the margin
+CANCEL_PERIOD = 0.5
+
+
+def yaw_of(q):
+    """Return a quaternion's yaw (rad)."""
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def read_file(path):
+    """Return a workspace file's points; ValueError says what is wrong with it."""
+    try:
+        with open(os.path.expanduser(path)) as source:
+            content = yaml.safe_load(source)
+    except (OSError, yaml.YAMLError) as error:
+        raise ValueError(f'cannot read {path}: {error}') from None
+    if not isinstance(content, dict) or content.get('frame') != MAP_FRAME:
+        raise ValueError(f'{path} does not say frame: {MAP_FRAME}')
+    points = content.get('polygon')
+    error = polygon_error(points if isinstance(points, list) else [])
+    if error:
+        raise ValueError(f'{path}: {error}')
+    return [(float(x), float(y)) for x, y in points]
+
+
+def map_jump(before, after, robot):
+    """
+    Return how far a change of map -> odom moves the robot in the map: (m, rad).
+
+    before, after: (x, y, yaw) of map -> odom; robot: the robot's (x, y) in odom.
+    """
+    def place(tf):
+        """Return the robot's map (x, y) under one map -> odom."""
+        c, s = math.cos(tf[2]), math.sin(tf[2])
+        return tf[0] + c * robot[0] - s * robot[1], tf[1] + s * robot[0] + c * robot[1]
+
+    turn = after[2] - before[2]
+    return (math.dist(place(before), place(after)),
+            abs(math.atan2(math.sin(turn), math.cos(turn))))
+
+
+class WorkspaceNode(Node):
+    """Hold the draft and the workspace in force, publish the masks, guard the drive."""
+
+    def __init__(self, **node_kwargs):
+        """Read the parameters, load the file as a draft and start with no workspace."""
+        super().__init__('workspace', **node_kwargs)
+        self.file = self.declare_parameter('workspace_file', '').value
+        confirmed = self.declare_parameter('confirmed', False).value
+        self.footprint = parse_polygon(self.declare_parameter(
+            'footprint', '[[0.45, 0.275], [0.45, -0.275], [-0.2, -0.275], [-0.2, 0.275]]').value)
+        self.stop_margin = float(self.declare_parameter('stop_margin', 0.5).value)
+        self.resolution = float(self.declare_parameter('resolution', 0.05).value)
+        rate = float(self.declare_parameter('rate', 10.0).value)
+        self.jump_distance = float(self.declare_parameter('jump_distance', 0.3).value)
+        self.jump_angle = float(self.declare_parameter('jump_angle', 0.17).value)
+        self.base_frame = self.declare_parameter('base_frame', 'base_footprint').value
+        if confirmed and not self.get_parameter('use_sim_time').value:
+            # SAFETY: on the real robot only an operator who sees the map confirms
+            raise ValueError('confirmed:=true is for simulation; call ~/confirm instead')
+        self.confirm_file = bool(confirmed)
+
+        self.draft = []
+        self.workspace = None
+        self.doubt = ''
+        self.map_to_odom = None
+        self.last_cancel = None
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.masks, self.infos = {}, {}
+        for costmap in COSTMAPS:
+            self.masks[costmap] = self.create_publisher(
+                OccupancyGrid, f'/workspace/{costmap}_keepout', latched)
+            self.infos[costmap] = self.create_publisher(
+                CostmapFilterInfo, f'/workspace/{costmap}_keepout_info', latched)
+            info = CostmapFilterInfo(type=0, filter_mask_topic=f'/workspace/{costmap}_keepout',
+                                     base=0.0, multiplier=1.0)
+            info.header.frame_id = MAP_FRAME
+            self.infos[costmap].publish(info)
+        self.state_pub = self.create_publisher(String, STATE_TOPIC, 1)
+        self.marker_pub = self.create_publisher(MarkerArray, '/workspace/markers', latched)
+        self.cancels = [self.create_client(CancelGoal, f'/{name}/_action/cancel_goal')
+                        for name in NAV2_ACTIONS]
+        self.create_subscription(PointStamped, '/clicked_point', self._on_click, 10)
+        self.trigger_services = [
+            self.create_service(Trigger, f'~/{name}', self._service(action))
+            for name, action in (
+                ('save_corner', self.save_corner), ('undo', self.undo),
+                ('clear_draft', self.clear_draft), ('confirm', self.confirm),
+                ('clear', self.clear), ('save', self.save), ('load', self.load))]
+        if self.file and (confirmed or os.path.exists(os.path.expanduser(self.file))):
+            try:
+                self.get_logger().info(self.load())
+            except ValueError as error:
+                self.get_logger().error(f'no draft: {error}')
+        self._publish_masks()
+        self._publish_markers()
+        self.create_timer(1.0 / rate, self._tick)
+
+    def _service(self, action):
+        """Return a Trigger callback that answers with action's text, or its ValueError's."""
+        def callback(_request, response):
+            """Run the action and report how it went."""
+            try:
+                response.message, response.success = action(), True
+            except ValueError as error:
+                response.message, response.success = str(error), False
+            self.get_logger().info(response.message)
+            self._publish_markers()
+            return response
+        return callback
+
+    def _lookup(self, parent, child):
+        """Return child's (x, y, yaw) in parent and its stamp; ValueError when TF has none."""
+        try:
+            tf = self.tf_buffer.lookup_transform(parent, child, Time())
+        except TransformException as error:
+            raise ValueError(f'the robot is not in the map: {error}') from None
+        t, q = tf.transform.translation, tf.transform.rotation
+        return (t.x, t.y, yaw_of(q)), Time.from_msg(tf.header.stamp)
+
+    def robot_pose(self):
+        """Return the robot's (x, y, yaw) in the map; ValueError when it is not known now."""
+        pose, stamp = self._lookup(MAP_FRAME, self.base_frame)
+        age = (self.get_clock().now() - stamp).nanoseconds * 1e-9
+        if age > POSE_MAX_AGE:
+            raise ValueError(f"the robot's pose in the map is {age:.1f} s old")
+        return pose
+
+    def _on_click(self, msg):
+        """Add a point clicked in RViz to the draft; one in another frame is refused."""
+        if msg.header.frame_id != MAP_FRAME:
+            self.get_logger().error(f'clicked point ignored: it is in {msg.header.frame_id!r}; '
+                                    f"set RViz's fixed frame to {MAP_FRAME!r}")
+            return
+        self.draft.append((msg.point.x, msg.point.y))
+        self.get_logger().info(self._draft_text())
+        self._publish_markers()
+
+    def _draft_text(self):
+        """Return the draft's points and whether they make a workspace."""
+        points = ', '.join(f'({x:.2f}, {y:.2f})' for x, y in self.draft) or 'no points'
+        return f'draft: {points}; ' + (
+            polygon_error(self.draft) or 'ready for ~/confirm once it looks right in RViz')
+
+    def save_corner(self):
+        """Add the point the robot stands on to the draft."""
+        self.draft.append(self.robot_pose()[:2])
+        return self._draft_text()
+
+    def undo(self):
+        """Drop the draft's last point."""
+        if not self.draft:
+            raise ValueError('the draft has no points')
+        self.draft.pop()
+        return self._draft_text()
+
+    def clear_draft(self):
+        """Drop the draft; the workspace in force stays."""
+        self.draft = []
+        return 'the draft is empty'
+
+    def load(self):
+        """Take the file's polygon as the draft."""
+        if not self.file:
+            raise ValueError('workspace_file is not set')
+        self.draft = read_file(self.file)
+        return f'{self.file}: {self._draft_text()}'
+
+    def save(self):
+        """Write the workspace in force to the file, for a later bringup's draft."""
+        if not self.file:
+            raise ValueError('workspace_file is not set')
+        if self.workspace is None:
+            raise ValueError('no workspace is confirmed')
+        path = os.path.expanduser(self.file)
+        try:
+            os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+            with open(path, 'w') as target:
+                yaml.safe_dump({'frame': MAP_FRAME,
+                                'saved': datetime.now(timezone.utc).isoformat(),
+                                'polygon': self.workspace.polygon.tolist()}, target)
+        except OSError as error:
+            raise ValueError(f'cannot write {path}: {error}') from None
+        return (f'saved to {path}. It holds in this map only: a later bringup loads it as a '
+                'draft to check and confirm')
+
+    def confirm(self):
+        """Put the draft in force, or with no draft clear the doubt about the one in force."""
+        polygon = self.draft or (None if self.workspace is None else self.workspace.polygon)
+        if polygon is None:
+            raise ValueError('there is no draft to confirm')
+        workspace = Workspace(polygon, self.footprint, self.stop_margin)
+        x, y, yaw = self.robot_pose()
+        _, mask = workspace.mask(workspace.centre_margin, self.resolution)
+        if not (mask == NO_SAY).any():
+            raise ValueError(f'the polygon is too small: the robot needs '
+                             f'{workspace.centre_margin:.2f} m to the edge on every side')
+        ok, why = workspace.fits(x, y, yaw)
+        if not ok:
+            raise ValueError(f'the robot does not stand inside: {why}')
+        self.workspace, self.draft, self.doubt = workspace, [], ''
+        self._publish_masks()
+        return (f'workspace of {len(workspace.polygon)} points in force: Nav2 keeps the '
+                f"robot's centre {workspace.centre_margin:.2f} m inside its edge")
+
+    def clear(self):
+        """Take the workspace out of force: Nav2 is unbounded and the search will not drive."""
+        self.workspace, self.doubt = None, ''
+        self._publish_masks()
+        return 'no workspace: Nav2 is NOT bounded'
+
+    def state(self):
+        """Return the WorkspaceState now."""
+        if self.workspace is None:
+            return WorkspaceState(False, 'no workspace polygon is confirmed'
+                                  + (' (a draft waits for ~/confirm)' if self.draft else ''))
+        return WorkspaceState(not self.doubt, self.doubt, self.workspace)
+
+    def _tick(self):
+        """Publish the state and stop the drive past the margin or after a map jump."""
+        if self.confirm_file:
+            self._confirm_from_launch()
+        self._watch_map()
+        if self.workspace is not None:
+            why = self.doubt
+            try:
+                ok, outside = self.workspace.fits(*self.robot_pose())
+                why = why or ('' if ok else outside)
+            except ValueError as error:
+                why = why or str(error)
+            if why:
+                self._stop_nav2(why)
+        self.state_pub.publish(String(data=self.state().to_json()))
+
+    def _confirm_from_launch(self):
+        """Confirm the file's draft once the robot is in the map (simulation only)."""
+        try:
+            self.robot_pose()
+        except ValueError:
+            return
+        self.confirm_file = False
+        try:
+            self.get_logger().info(self.confirm())
+        except ValueError as error:
+            self.get_logger().error(f'the launch asked to confirm the workspace: {error}')
+        self._publish_markers()
+
+    def _watch_map(self):
+        """Put the workspace in doubt when map -> odom jumps between two ticks."""
+        try:
+            now, _ = self._lookup(MAP_FRAME, 'odom')
+            robot, _ = self._lookup('odom', self.base_frame)
+        except ValueError:
+            return
+        before, self.map_to_odom = self.map_to_odom, now
+        if before is None or self.workspace is None:
+            return
+        distance, turn = map_jump(before, now, robot[:2])
+        if distance > self.jump_distance or turn > self.jump_angle:
+            self.doubt = (f'the map moved by {distance:.2f} m and {math.degrees(turn):.0f} deg '
+                          'under the robot: check the polygon in RViz and call ~/confirm')
+            self.get_logger().error(self.doubt)
+            self._publish_markers()
+
+    def _stop_nav2(self, why):
+        """Cancel every Nav2 goal that drives the base, at most once per CANCEL_PERIOD."""
+        now = self.get_clock().now()
+        if (self.last_cancel is not None
+                and Duration() <= now - self.last_cancel < Duration(seconds=CANCEL_PERIOD)):
+            return
+        self.last_cancel = now
+        self.get_logger().warn(f'Nav2 goals canceled: {why}', throttle_duration_sec=2.0)
+        for client in self.cancels:
+            if client.service_is_ready():
+                # an all-zero goal id and stamp cancel every goal of the action
+                client.call_async(CancelGoal.Request())
+
+    def _publish_masks(self):
+        """Publish both keepout masks; without a workspace they have no say anywhere."""
+        margins = {}
+        if self.workspace is not None:
+            margins = {'global': self.workspace.centre_margin,
+                       'local': self.workspace.stop_margin + BUFFER}
+        for costmap, publisher in self.masks.items():
+            msg = OccupancyGrid()
+            msg.header.frame_id = MAP_FRAME
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.info.resolution = self.resolution
+            msg.info.origin.orientation.w = 1.0
+            if margins:
+                origin, data = self.workspace.mask(margins[costmap], self.resolution)
+                msg.info.origin.position.x, msg.info.origin.position.y = map(float, origin)
+                msg.info.height, msg.info.width = data.shape
+                msg.data = data.ravel().tolist()
+            else:
+                msg.info.height = msg.info.width = 1
+                msg.data = [NO_SAY]
+            publisher.publish(msg)
+
+    def _publish_markers(self):
+        """Draw the draft and the workspace in force."""
+        markers = [Marker(action=Marker.DELETEALL)]
+        markers[0].header.frame_id = MAP_FRAME
+        force = [] if self.workspace is None else self.workspace.polygon.tolist()
+        force_colour = (1.0, 0.1, 0.1) if self.doubt else (0.1, 0.9, 0.2)
+        for name, points, colour in (('draft', self.draft, (1.0, 0.6, 0.0)),
+                                     ('workspace', force, force_colour)):
+            if not points:
+                continue
+            corners = [Point(x=float(x), y=float(y), z=0.05) for x, y in points]
+            for index, (kind, line, size) in enumerate((
+                    (Marker.LINE_STRIP, corners + corners[:1], 0.05),
+                    (Marker.SPHERE_LIST, corners, 0.15))):
+                marker = Marker(ns=name, id=index, type=kind, action=Marker.ADD, points=line)
+                marker.header.frame_id = MAP_FRAME
+                marker.pose.orientation.w = 1.0
+                marker.scale.x = marker.scale.y = marker.scale.z = size
+                marker.color.r, marker.color.g, marker.color.b = colour
+                marker.color.a = 1.0
+                markers.append(marker)
+        self.marker_pub.publish(MarkerArray(markers=markers))
+
+
+def main(args=None):
+    """Run the workspace node until interrupted."""
+    rclpy.init(args=args)
+    node = WorkspaceNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

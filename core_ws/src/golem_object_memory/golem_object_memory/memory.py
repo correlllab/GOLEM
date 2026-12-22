@@ -11,6 +11,7 @@ embedder (model_server's /embed in the node). Its data directory:
     <data_dir>/capture/robot_xy/<idx>.txt     x y yaw (m, m, rad, world frame)
     <data_dir>/capture/frame_meta/<idx>.json  capture time, memory_id, caller metadata
     <data_dir>/memory/                        EpisodicMemory (entries.jsonl)
+    <data_dir>/memory/stale.json              query -> memory_ids mark_stale named for it
     <data_dir>/index/                         FrameIndex (index.bin, frame_paths.json)
 
 Frame <idx> is memory_id mem_<idx>. A hit is the pose a frame was taken from, not the
@@ -57,6 +58,19 @@ class QueryOutcome:
     rerank_attempted: bool = False
     rerank_valid: bool = False
     fallback_reason: str = ''
+
+
+def query_key(text: str) -> str:
+    """Return what queries are compared by: case and surrounding or repeated space ignored."""
+    return ' '.join(str(text).lower().split())
+
+
+def frame_number(memory_id: str) -> int:
+    """Return the frame index in 'mem_<idx>'; ValueError for anything else."""
+    prefix, _, digits = str(memory_id).partition('_')
+    if prefix != 'mem' or not digits.isdecimal():
+        raise ValueError(f'invalid memory_id: {memory_id!r}')
+    return int(digits)
 
 
 def seconds_of_day(value: str) -> Optional[float]:
@@ -110,8 +124,13 @@ class ObjectMemory:
     add_frame may be called from one capture thread while query runs on others.
     """
 
-    def __init__(self, data_dir: str, embedder, model: str = 'siglip_base'):
-        """Open (creating it if needed) the memory in `data_dir` and index unindexed frames."""
+    def __init__(self, data_dir: str, embedder, model: str = 'siglip_base', on_indexed=None):
+        """
+        Open (creating it if needed) the memory in `data_dir` and index unindexed frames.
+
+        on_indexed(image_path, success), when given, runs on the index's thread once a
+        frame can be recalled, or once its embedding has failed.
+        """
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.capture_dir = self.data_dir / 'capture'
         self.memory_dir = self.data_dir / 'memory'
@@ -121,7 +140,10 @@ class ObjectMemory:
             directory.mkdir(parents=True, exist_ok=True)
         self.model = model
         self._memory = EpisodicMemory(str(self.memory_dir))
-        self._index = FrameIndex(str(self.index_dir), embedder, model_name=model)
+        self._stale_path = self.memory_dir / 'stale.json'
+        self._stale = self._load_stale()
+        self._index = FrameIndex(str(self.index_dir), embedder, model_name=model,
+                                 on_indexed=on_indexed)
         self._capture_lock = threading.Lock()
         self._query_lock = threading.Lock()
         self._closed = False
@@ -174,14 +196,52 @@ class ObjectMemory:
                 continue
             self._index.enqueue(rgb, resolved, np.asarray(pose[:2], dtype=np.float64), pose[2])
 
+    def _load_stale(self) -> dict[str, set[str]]:
+        """Return the stale marks on disk; a file that cannot be read marks nothing."""
+        try:
+            stored = json.loads(self._stale_path.read_text(encoding='utf-8'))
+            return {key: set(ids) for key, ids in stored.items()}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            print(f'[ObjectMemory] ignoring unreadable {self._stale_path}: {exc}')
+            return {}
+
+    def mark_stale(self, text: str, memory_ids) -> int:
+        """
+        Leave the frames `memory_ids` out of later queries for `text`; return how many are new.
+
+        For an object looked for from where those frames were taken and not found. Other
+        queries still recall them. Raises ValueError, marking nothing, on an empty query or
+        an unknown memory_id.
+        """
+        key = query_key(text)
+        if not key:
+            raise ValueError('query must not be empty')
+        ids = set(memory_ids)
+        unknown = sorted(i for i in ids if self._memory.get_entry(i) is None)
+        if unknown:
+            raise ValueError(f'unknown memory_ids: {unknown}')
+        with self._query_lock:
+            known = self._stale.get(key, set())
+            marks = {**self._stale, key: known | ids}
+            temp = self._stale_path.with_suffix('.tmp')
+            temp.write_text(json.dumps({k: sorted(v) for k, v in marks.items()}),
+                            encoding='utf-8')
+            temp.replace(self._stale_path)
+            self._stale = marks
+            return len(ids - known)
+
     def add_frame(self, rgb, robot_pose: tuple[float, float, float],
-                  timestamp: Optional[str] = None, metadata: Optional[dict] = None) -> str:
+                  timestamp: Optional[str] = None, metadata: Optional[dict] = None,
+                  before_index=None) -> str:
         """
         Store one RGB frame taken from `robot_pose`, queue it for indexing; return its memory_id.
 
         `rgb` is an HxWx3 uint8 array or a PIL image; `robot_pose` (x, y, yaw) in m, m,
         rad; `timestamp` ISO 8601 with a timezone (now, UTC, when None). The sidecars are
         written before the image, so a crash never leaves an image without its pose.
+        before_index(image_path), when given, runs just before the frame is queued.
         Raises ValueError on a bad pose or timestamp, RuntimeError once closed.
         """
         if self._closed:
@@ -239,6 +299,8 @@ class ObjectMemory:
                 source_type='agent_observe',
                 episode_id=frame_meta.get('episode_id'),
             ))
+            if before_index is not None:
+                before_index(str(image_path.resolve()))
             self._index.enqueue(np.asarray(image), str(image_path.resolve()),
                                 np.asarray(pose[:2], dtype=np.float64), pose[2])
         return memory_id
@@ -248,13 +310,15 @@ class ObjectMemory:
         self._index.flush()
 
     def query(self, text: str, top_k: int = 3, rerank: bool = False,
-              time_from: str = '', time_to: str = '') -> QueryOutcome:
+              time_from: str = '', time_to: str = '', after_memory_id: str = '') -> QueryOutcome:
         """
         Return the top_k frames that best match `text`, captured within the time window.
 
+        Frames marked stale for `text` (mark_stale) and, with after_memory_id, frames
+        stored up to that one are left out.
         time_from and time_to are 'HH:MM[:SS]' or ISO 8601 clock times; either may be
         empty. A rerank asked for is not run (fallback_reason 'rerank_unavailable'):
-        hits keep the FAISS order. Raises ValueError on an empty query or a bad bound,
+        hits keep the FAISS order. Raises ValueError on an empty query or a bad bound or id,
         RuntimeError before the index is ready or once closed.
         """
         if self._closed:
@@ -267,20 +331,24 @@ class ObjectMemory:
             raise ValueError(f'invalid time_from: {time_from!r}')
         if time_to and seconds_of_day(time_to) is None:
             raise ValueError(f'invalid time_to: {time_to!r}')
+        after = frame_number(after_memory_id) if after_memory_id else -1
         if not self.ready:
             raise RuntimeError('frame index is still loading')
 
         with self._query_lock:
-            windowed = bool(time_from or time_to)
+            stale = self._stale.get(query_key(query_text), set())
+            filtered = bool(time_from or time_to or after_memory_id or stale)
             candidates = retrieve_memory_candidates(
                 query=query_text,
                 capture_out_dir=str(self.capture_dir),
                 frame_index=self._index,
-                top_k=-1 if windowed else top_k,
+                top_k=-1 if filtered else top_k,
                 episodic_memory=self._memory,
             )
             candidates = [c for c in candidates
-                          if in_time_window(c.timestamp or '', time_from or None, time_to or None)]
+                          if in_time_window(c.timestamp or '', time_from or None, time_to or None)
+                          and c.memory_id not in stale
+                          and (not after_memory_id or (c.frame_idx or 0) > after)]
             candidates = candidates[:top_k]
             hits = tuple(
                 MemoryHit(

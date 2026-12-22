@@ -54,6 +54,40 @@ class ObjectMemoryTest(unittest.TestCase):
         self.assertFalse(outcome.rerank_attempted)
         self.assertEqual(outcome.fallback_reason, '')
 
+    def test_stale_marks_hide_frames_from_one_query_and_survive_a_restart(self):
+        """A stale frame leaves that object's query alone, and still does after a restart."""
+        ids = [self.memory.add_frame(frame('red'), (float(i), 0.0, 0.0)) for i in range(3)]
+        self.memory.flush()
+        self.assertEqual(self.memory.mark_stale('Red  Mug', ids[:2]), 2)
+        self.assertEqual(self.memory.mark_stale('red mug', ids[1:2]), 0)
+        self.memory.close()
+        self.memory = ObjectMemory(self.temp_dir.name, self.embedder)
+        self.assertTrue(self.memory.wait_until_ready(5.0))
+        # one hit asked for: the stale frames may not use up the places
+        self.assertEqual([h.memory_id for h in self.memory.query(' red mug', top_k=1).hits],
+                         [ids[2]])
+        self.assertEqual(len(self.memory.query('red cup', top_k=3).hits), 3)
+
+    def test_marks_that_cannot_be_made_mark_nothing(self):
+        """An empty query or an unknown frame raises and leaves the known frame unmarked."""
+        known = self.memory.add_frame(frame('red'), (0.0, 0.0, 0.0))
+        self.memory.flush()
+        with self.assertRaises(ValueError):
+            self.memory.mark_stale(' ', [known])
+        with self.assertRaises(ValueError):
+            self.memory.mark_stale('red', [known, 'mem_000009'])
+        self.assertEqual(len(self.memory.query('red').hits), 1)
+
+    def test_after_memory_id_returns_only_later_frames(self):
+        """after_memory_id leaves out frames up to it, frame 0 included; a bad id raises."""
+        ids = [self.memory.add_frame(frame('red'), (float(i), 0.0, 0.0)) for i in range(3)]
+        self.memory.flush()
+        hits = self.memory.query('red', top_k=3, after_memory_id=ids[0]).hits
+        self.assertEqual(sorted(h.memory_id for h in hits), ids[1:])
+        self.assertEqual(self.memory.query('red', after_memory_id=ids[2]).hits, ())
+        with self.assertRaises(ValueError):
+            self.memory.query('red', after_memory_id='latest')
+
     def test_query_ranks_by_similarity(self):
         """The frame whose colour the query names ranks first."""
         ids = {colour: self.memory.add_frame(frame(colour), (float(i), 0.0, 0.0),

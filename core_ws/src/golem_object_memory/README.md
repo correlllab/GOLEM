@@ -32,7 +32,27 @@ It serves `/skill/retrieve_memory` (`custom_ros_messages/action/SkillRetrieveMem
 query, `top_k` (0: `default_top_k`) and an optional clock-time window (`time_from`,
 `time_to`); the result is the matching frames' `memory_ids`, `image_paths`, the `robot_poses`
 they were taken from (`Pose2D` in `map`), `scores` and `timestamps`. It succeeds with at least
-one hit and never moves the robot.
+one hit and never moves the robot. `after_memory_id` limits a query to frames stored after
+that one.
+
+`/object_memory/mark_stale` (`custom_ros_messages/srv/MarkMemoryStale`) takes an object's name
+and `memory_ids`: frames it was looked for from and not found. Later queries for that name leave
+them out; other queries still recall them. An empty name or an unknown id marks nothing.
+
+`/object_memory/observed` (`nav_msgs/OccupancyGrid`, latched, `map`) says which cells the camera
+has seen: 100 observed, 0 not, and nothing outside the grid is. A cell is observed once an indexed
+frame's depth image shows a surface in it within `observed_max_range`, no higher than
+`observed_max_height` above the floor. Space behind a wall or a counter is not. A frame taken while
+the camera moves faster than `observed_max_speed` or `observed_max_turn_rate`, or without a depth
+image and `camera_info` to match, is stored and recalled but observes nothing; the node's log says
+why. The stamp is that of the newest frame counted.
+
+Limits:
+
+- The observed cells start empty with the node, also when `data_dir` reopens a memory.
+- They stay where they were drawn: a large SLAM correction leaves the older ones shifted.
+- The space under a table counts as observed once the table's top is seen.
+- The speed limits are unmeasured on the real robots.
 
 ```bash
 # in golem_ros, with the sim's bringup and model_server's embedding_server running
@@ -47,6 +67,7 @@ ros2 action send_goal /skill/retrieve_memory custom_ros_messages/action/SkillRet
 | Module | What it does |
 |---|---|
 | `node.py` | `ObjectMemoryNode`: the capture timer, the TF lookup and `/skill/retrieve_memory` |
+| `coverage.py` | `Coverage` and `observed_cells`: the cells a depth image shows, counted once its frame is indexed |
 | `embed_client.py` | `EmbedClient`: the embedder over `/embed`, callable from any thread |
 | `memory.py` | `ObjectMemory`: stores a frame with its pose and capture time (`add_frame`), indexes it live, recovers the frames a previous run left unindexed, and answers `query(text, top_k, rerank, time_from, time_to)` with ranked `MemoryHit`s. A rerank asked for is not run yet (`fallback_reason` `rerank_unavailable`) |
 | `frame_index.py` | `FrameIndex`: embeds queued frames on a background thread into a FAISS `IndexFlatIP` of unit vectors, written after every frame, and searches it by text (EmbodiedAgent's `EmbeddingWorker`) |
@@ -66,6 +87,7 @@ space and raising on failure; the node passes `EmbedClient`.
 <data_dir>/capture/frame_meta/000042.json  capture time (ISO 8601 with a timezone), memory_id, metadata
 <data_dir>/memory/entries.jsonl            one record per frame, append-only
 <data_dir>/memory/memory_index.json        memory_id -> line of entries.jsonl
+<data_dir>/memory/stale.json               object name -> memory_ids marked stale for it
 <data_dir>/index/index.bin                 FAISS IndexFlatIP, one row per frame
 <data_dir>/index/frame_paths.json          row -> frame file
 <data_dir>/index/mask_indices.json         one 0 per row (EmbodiedAgent's per-row slot)
@@ -77,7 +99,7 @@ with them.
 
 ## Dependencies
 
-`rclpy`, `tf2_ros`, `custom_ros_messages`, `numpy`, `opencv`, `pillow`, and `faiss-cpu`
+`rclpy`, `tf2_ros`, `nav_msgs`, `custom_ros_messages`, `numpy`, `opencv`, `pillow`, and `faiss-cpu`
 (the `ros` image's lock step `docker/locks/ros-amd64-12.txt`); at run time `model_server`'s
 `embedding_server`.
 
@@ -93,8 +115,10 @@ colcon test --packages-select golem_object_memory --event-handlers console_direc
 The linters, `test/test_store_and_index.py` (the record store, the index and its files,
 warm starts, failed embeds, the join of hits with poses and timestamps) and
 `test/test_memory.py` (the capture files and their order, live recall, time windows,
-restarts that continue ids and index each frame once, refusals), against the fake embedder in
+stale marks, restarts that continue ids and index each frame once, refusals), against the fake embedder in
 `test/fakes.py`, and `test/test_node.py`: the node in one process with a stub `/embed` on that
 embedder, a fake camera and a static `map -> pelvis` (a frame stored with its pose and recalled
 through the action, one store per new frame, no capture without `/embed` or a pose, goals that
-abort). The ROS tests run on DDS domain 98 (`test/conftest.py`). None needs a GPU or a model.
+abort, a still view observed at its place in the map and a turning one not, frames marked
+stale), and `test/test_coverage.py` (range, occlusion, height, camera motion, the wait for the
+index). The ROS tests run on DDS domain 98 (`test/conftest.py`). None needs a GPU or a model.

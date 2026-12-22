@@ -19,7 +19,7 @@ from collections import namedtuple
 from dataclasses import dataclass
 import math
 
-from golem_slam.workspace import contains, edge_distance
+from golem_slam.workspace import contains
 import numpy as np
 from scipy import ndimage
 from scipy.sparse import coo_matrix
@@ -29,6 +29,7 @@ from .frontier_explore import (
     cell_centres, EIGHT, footprint_fits, FREE_BELOW, frontier_mask, OCCUPIED_FROM,
     reachable_mask, sample, walkable_mask,
 )
+from ..workspace_bounds import ARRIVAL_RESERVE, plannable
 
 # where to stand, the m2 it should newly show, and the (N, 2) ids (TRY_CELL) of the cells to be
 # seen from there and of the map edges to be extended
@@ -219,9 +220,7 @@ class Explorer:
         s = self.settings
         rows, cols = np.indices(grid.data.shape)
         x, y = cell_centres(grid, rows, cols)
-        polygon = self.workspace.polygon
-        walkable = walkable_mask(grid, costmap) & contains(polygon, x, y)
-        walkable &= edge_distance(polygon, x, y) >= self.workspace.centre_margin
+        walkable = walkable_mask(grid, costmap) & plannable(self.workspace, x, y)
         # Nav2 lets the robot leave a tight spot, so it may start a little off this space
         reachable = reachable_mask(walkable, grid, robot[:2])
         if reachable is None:
@@ -236,6 +235,7 @@ class Explorer:
         # one position per spacing: the lattice's cells, and where the robot stands
         every = max(1, round(s.spacing / grid.res))
         lattice = reachable & (rows % every == 0) & (cols % every == 0)
+        lattice &= plannable(self.workspace, x, y, ARRIVAL_RESERVE)
         lattice[rr[start], cc[start]] = True
         options = []
         for r, c in zip(*np.nonzero(lattice)):

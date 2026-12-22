@@ -39,7 +39,7 @@ from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
 from ..robots import ARMS
-from ..workspace_bounds import WorkspaceBounds
+from ..workspace_bounds import ARRIVAL_RESERVE, plannable, WorkspaceBounds
 
 OBSERVED_TOPIC = '/object_memory/observed'
 STALE_SERVICE = '/object_memory/mark_stale'
@@ -52,6 +52,8 @@ STALE_WAIT_SEC = 2.0
 MAX_UNRECORDED = 3
 # rad, half the head image's width, until its camera_info has come
 HALF_VIEW = 0.6
+# m the robot must move to have walked: standing, it sways by less
+WALKED_STEP = 0.1
 
 
 @dataclass
@@ -83,9 +85,12 @@ class _Search:
     def on_walk(self, feedback_msg):
         """Add the way since the last Nav2 feedback of this walk."""
         p = feedback_msg.feedback.current_pose.pose.position
-        if self._last is not None:
-            self.walked += math.hypot(p.x - self._last[0], p.y - self._last[1])
-        self._last = (p.x, p.y)
+        if self._last is None:
+            self._last = (p.x, p.y)
+        moved = math.hypot(p.x - self._last[0], p.y - self._last[1])
+        if moved >= WALKED_STEP:
+            self.walked += moved
+            self._last = (p.x, p.y)
 
     def new_walk(self):
         """Begin another walk."""
@@ -179,7 +184,13 @@ class FindObject:
         if here is None:
             return f'no map pose: {why}'
         ok, why = workspace.fits(*here[0])
-        return None if ok else f'the robot is not inside the workspace: {why}'
+        if not ok:
+            return f'the robot is not inside the workspace: {why}'
+        if not plannable(workspace, *here[0][:2]):
+            return ("the robot stands past the planner's limit, "
+                    f"{workspace.centre_margin:.2f} m inside the workspace's edge: "
+                    'Nav2 plans no way from there')
+        return None
 
     def _stopped(self, run, gh):
         """Return why the search must end now, or None."""
@@ -261,7 +272,7 @@ class FindObject:
         if explorer is not None and explorer.failures:
             text += f'; Nav2 did not reach {explorer.failures} viewpoint(s)'
         if skipped:
-            text += '; remembered but outside the workspace: ' + ', '.join(
+            text += '; remembered but outside the workspace or too near its edge: ' + ', '.join(
                 f'({x:.2f}, {y:.2f})' for x, y, _ in skipped)
         return text
 
@@ -273,7 +284,8 @@ class FindObject:
         hits = [(f.pose, f.score) for f in frames]
         least = float(self.get_parameter('memory_min_score').value)
         for pose, _ in viewpoints(hits, looked + skipped, least, len(hits) or 1):
-            if workspace.fits(*pose)[0]:
+            if (workspace.fits(*pose)[0]
+                    and plannable(workspace, *pose[:2], ARRIVAL_RESERVE)):
                 return pose
             skipped.append(pose)
         return None

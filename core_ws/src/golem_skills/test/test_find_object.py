@@ -8,9 +8,10 @@ from golem_slam.workspace import Workspace
 import numpy as np
 import pytest
 
-from golem_skills.skills.find_object import FindObject
+from golem_skills.skills.find_object import _Search, FindObject
 from golem_skills.skills.frontier_explore import Grid
 from golem_skills.skills.navigate import NavigateSkill, RememberedFrame
+from golem_skills.workspace_bounds import ARRIVAL_RESERVE, plannable
 
 FOOTPRINT = [(0.45, 0.275), (0.45, -0.275), (-0.2, -0.275), (-0.2, 0.275)]
 ROOM = Workspace([(0.0, 0.0), (8.0, 0.0), (8.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
@@ -238,7 +239,40 @@ def test_remembered_places_outside_the_workspace_are_named_not_visited():
     s = Skill(frames=[frame(12.0, 3.0, 0.0, 0.06), frame(5.0, 3.0, 0.0, 0.05)])
     why = s.find()[1]
     assert s.walked[0] == (5.0, 3.0, 0.0)
-    assert 'outside the workspace: (12.00, 3.00)' in why
+    assert 'outside the workspace or too near its edge: (12.00, 3.00)' in why
+
+
+def test_no_viewpoint_is_where_nav2_could_not_plan_from_again():
+    """The footprint fits there, but the robot might stop past the planner's limit: skipped."""
+    near = 8.0 - ROOM.centre_margin
+    for x in (near + 0.1, near - 0.2):
+        assert ROOM.fits(x, 3.0, 0.0)[0]
+        s = Skill(frames=[frame(x, 3.0, 0.0, 0.06)])
+        assert f'({x:.2f}, 3.00)' in s.find()[1]
+        assert s.walked and all(plannable(ROOM, *w[:2], ARRIVAL_RESERVE) for w in s.walked)
+
+
+def test_past_the_planners_limit_the_search_ends_at_once_and_says_so():
+    """The guard lets the robot stand there, but Nav2 plans no way out: no goal is sent."""
+    s = Skill(frames=[frame(5.0, 3.0, 0.0, 0.05)])
+    s.pose = (8.0 - ROOM.centre_margin + 0.1, 3.0, math.pi)
+    assert ROOM.fits(*s.pose)[0]
+    assert "past the planner's limit" in s.find()[1] and not s.walked
+
+
+def test_sway_is_not_walked():
+    """Only moves the robot makes on its way count."""
+    search = _Search(lambda: 0.0)
+
+    def at(x):
+        search.on_walk(SimpleNamespace(feedback=SimpleNamespace(current_pose=SimpleNamespace(
+            pose=SimpleNamespace(position=SimpleNamespace(x=x, y=0.0))))))
+    for i in range(500):
+        at(0.03 * (i % 2))
+    assert search.walked == 0.0
+    for i in range(101):
+        at(0.01 * i)
+    assert search.walked == pytest.approx(1.0, abs=0.11)
 
 
 def test_each_limit_ends_the_search_and_is_named():

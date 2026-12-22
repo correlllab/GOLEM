@@ -12,12 +12,27 @@ and a move is refused when the last state had a workspace in force.
 import threading
 import time
 
-from golem_slam.workspace import WorkspaceState
+from golem_slam.workspace import contains, edge_distance, WorkspaceState
+import numpy as np
 from std_msgs.msg import String
 
 STATE_TOPIC = '/workspace/state'
 # s of wall time: the node publishes at 10 Hz
 STATE_MAX_AGE_SEC = 1.0
+# m short of its goal Nav2 may stop (xy_goal_tolerance): a goal keeps it from the planner's limit
+ARRIVAL_RESERVE = 0.25
+
+
+def plannable(workspace, x, y, reserve=0.0):
+    """
+    Return whether Nav2's planner takes the robot's centre at (x, y) (map, m; arrays too).
+
+    `reserve`: m to keep from its limit as well. Nav2 plans no way out from past the limit,
+    although the guard still allows the robot to stand there.
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    return (contains(workspace.polygon, x, y)
+            & (edge_distance(workspace.polygon, x, y) >= workspace.centre_margin + reserve))
 
 
 class WorkspaceBounds:

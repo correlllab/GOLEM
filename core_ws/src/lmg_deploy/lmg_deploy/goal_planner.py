@@ -21,7 +21,10 @@ import numpy as np
 
 from lmg_deploy.arm_guard import ArmGuard
 
-REFUSED = "arm planner: "        # starts the message of every goal refused here; callers match on it
+# what starts the message of every goal refused here, and of those among them that may pass if sent again unchanged (the
+# planner was not there or too slow, or the robot kept moving); callers match on both, the rest is for people
+REFUSED = "arm planner: "
+REFUSED_RETRY = REFUSED + "try again: "
 SOLVE_TIMEOUT_S = 3.0            # s of steady time for the solver process to answer
 CLEAR_M = 0.03                   # m: a solution with this much room to the body is taken nearest first
 MIN_CLEAR_M = 0.005              # m: the least room of a solution or of a path, unless it starts with less
@@ -33,11 +36,11 @@ PATHS_TRIED = 3                  # clear solutions a planned goal asks the plann
 
 
 class GoalRefused(Exception):
-    """Say why a goal has no checked motion; its message starts with REFUSED."""
+    """Say why a goal has no checked motion; its message starts with REFUSED, or REFUSED_RETRY."""
 
-    def __init__(self, reason: str):
-        """reason: what is wrong with the goal, for the caller."""
-        super().__init__(REFUSED + reason)
+    def __init__(self, reason: str, retry: bool = False):
+        """reason: what is wrong, for people; retry: the same goal may pass if it is sent again."""
+        super().__init__((REFUSED_RETRY if retry else REFUSED) + reason)
 
 
 @dataclass
@@ -181,9 +184,9 @@ class GoalPlanner:
         try:
             result, refusal = self._pool.submit(_call, method, *args).result(SOLVE_TIMEOUT_S)
         except SolveTimeout:
-            raise GoalRefused(f"the goal solver did not answer within {SOLVE_TIMEOUT_S:.0f} s") from None
+            raise GoalRefused(f"the goal solver did not answer within {SOLVE_TIMEOUT_S:.0f} s", retry=True) from None
         except Exception as error:   # a broken process: the goals are refused, the legs go on
-            raise GoalRefused(f"the goal solver failed: {error!r}") from None
+            raise GoalRefused(f"the goal solver failed: {error!r}", retry=True) from None
         if refusal is not None:
             raise GoalRefused(refusal)
         return result

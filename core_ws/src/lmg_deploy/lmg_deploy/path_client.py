@@ -54,7 +54,7 @@ class PathClient:
         """
         if not self._client.service_is_ready():
             raise GoalRefused(f"golem_ompl's planner is not running ({PLAN_SERVICE}); start it, or send the goal with "
-                              "plan false for a straight motion")
+                              "plan false for a straight motion", retry=True)
         request = PlanArmTrajectory.Request()
         request.measured = _joint_state(self._joint_names, measured)
         # a joint sent on its limit may read past it by a rounding error
@@ -71,7 +71,7 @@ class PathClient:
         while not answered.wait(0.05):
             if time.monotonic() > deadline:
                 self._client.remove_pending_request(future)
-                raise GoalRefused(f"golem_ompl's planner did not answer within {ANSWER_S:.0f} s")
+                raise GoalRefused(f"golem_ompl's planner did not answer within {ANSWER_S:.0f} s", retry=True)
         response = future.result()
         if response.outcome != PlanArmTrajectory.Response.PLANNED:
             raise GoalRefused(f"no clear path: {response.message}")

@@ -176,7 +176,7 @@ class GraspGoalServer:
             poses[arm] = self.frames.wrist_goal(arm, pos, quat)
         try:
             if goal.motions_tried >= MOTIONS_TRIED:
-                raise GoalRefused("the arms kept moving while the motion was planned; stop walking and send it again")
+                raise GoalRefused("the arms kept moving while the motion was planned", retry=True)
             goal.motions_tried += 1
             motion = self._planner.motion(poses, snapshot, goal.plan)
         except GoalRefused as error:

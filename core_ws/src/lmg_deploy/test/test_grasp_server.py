@@ -21,7 +21,7 @@ from rclpy.executors import MultiThreadedExecutor
 from tf2_ros import StaticTransformBroadcaster
 
 from lmg_deploy import rotations as R
-from lmg_deploy.goal_planner import GoalRefused, Motion
+from lmg_deploy.goal_planner import REFUSED_RETRY, GoalRefused, Motion
 from lmg_deploy.grasp_goal import GRASP_FRAMES
 from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.kinematics import ArmKinematics
@@ -393,3 +393,17 @@ def test_a_motion_the_arms_have_left_is_planned_again(planned_rig):
     (path, _), = planned_rig.ctrl.motions
     np.testing.assert_allclose(path[0], 0.2)
     assert len(planned_rig.planner.asked) == 2
+
+
+@pytest.mark.parametrize("planned_rig", [{"delay": 0.05}], indirect=True)
+def test_arms_that_never_settle_are_refused_as_worth_a_retry(planned_rig):
+    """If every motion's start is left before it can run, the goal fails with the marker callers retry on."""
+    handle = planned_rig.send({0: planned_rig.grasp_pose(0)})
+    result = handle.get_result_async()
+    for tick in range(300):
+        planned_rig.ctrl.ik_q = np.full(15, 0.02 * tick)
+        planned_rig.tick(0.01)
+        if result.done():
+            break
+    assert result.result().result.message.startswith(REFUSED_RETRY)
+    assert planned_rig.ctrl.motions == []

@@ -29,7 +29,7 @@ With a planner (goal_planner.GoalPlanner) a goal gets its motion checked before 
 goals before it have ended: ``plan`` true asks for a planned path, false for a straight joint motion. A goal without a
 clear motion fails with GoalPlanner's reason and the arms stay still; a cancel ends the wait. Its timeout runs from the
 start of the motion. A direct goal out of reach goes as near as the planner found safe (Motion.aims): its errors are still
-to the goal, so it ends NOT_REACHED at its timeout. A goal whose target depends on where the robot stands (planned, or in
+to the goal, so it ends NOT_REACHED at its timeout unless the arms do get there. A goal whose target depends on where the robot stands (planned, or in
 a world frame and over TF_MAX_AGE_S old) is refused if the robot walked since the target was resolved or the search began.
 """
 
@@ -435,6 +435,7 @@ class GraspGoalServer:
         with self._lock:
             goals = ([self._active] if self._active is not None else []) + list(self._queue)
             self._active = None
+            self._snapshot = None   # a guard stop has moved the arms' command since
             self._queue.clear()
             for goal in goals:
                 self._finish(goal, Result.FAILED, message)

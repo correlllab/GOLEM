@@ -46,8 +46,9 @@ STRAIGHT_STEP = 0.05             # rad: the joint step at which a straight motio
 CANDIDATES = {True: 4, False: 1}
 FAR_RAD = 1.0                    # rad: a direct goal that moves a joint by more is logged, and one out of reach never does
 PATHS_TRIED = 3                  # clear solutions a planned goal asks the planner for a path to
-# how much of the way to a direct goal out of reach is tried, the most first
+# the shares of the way to a direct goal out of reach that are solved for
 NEAR_SHARES = (1.0, 0.75, 0.5, 0.25)
+NEARER_M = 0.002                 # m (Solver._left): a pose this much nearer such a goal is worth going to
 SHOULDER_Y_M = 0.148             # m: each shoulder's distance from the pelvis's middle, as golem_skills' balance guard has it
 
 
@@ -187,29 +188,40 @@ class Solver:
         raise refusal or GoalRefused("its search was ended", retry=True)
 
     def near(self, poses: np.ndarray, snapshot: Snapshot, tolerance: tuple[float, float], refusal: OutOfReach) -> Motion:
-        """Return a straight checked motion to wrist poses nearer the goals poses, which are out of reach.
+        """Return a straight checked motion to the wrist poses found nearest the goals poses, which are out of reach.
 
-        It is solved for poses on the straight way there, the most of NEAR_SHARES first; how far a solution stays off
-        those does not matter as long as it is nearer the goals and no joint moves by over FAR_RAD. Raises the last reason when no solution or line is clear,
-        and refusal when none is nearer.
+        They are solved for on the straight way there (NEAR_SHARES) and sorted by what is left to the goals (_left); no
+        joint moves by over FAR_RAD. Raises refusal when none is nearer than the start, GoalRefused when the nearer ones
+        have no room or no clear line.
 
         SAFETY: the skills pull a hand in with such goals when the robot leans too far, so no hand ends farther from its
         goal, or farther out from its shoulder than its start and its goal are.
         """
         start = self._hands(snapshot.joints)
+        found = []
         for share in NEAR_SHARES:
             aims = np.stack([_between(pose, goal, share) for pose, goal in zip(start, poses)])
-            found = [joints for joints, _ in self.controller.solve_candidates(aims, snapshot.stance, snapshot.joints,
-                                                                             CANDIDATES[False])
-                     if np.abs(joints - snapshot.joints).max() <= FAR_RAD
-                     and self._comes_nearer(start, self._hands(joints), poses, tolerance)]
-            try:
-                if found:
-                    end = self.straight(snapshot.joints, self._clear(found, snapshot), snapshot.measured)
-                    return Motion(np.stack([snapshot.joints, end]), 0.0, self._hands(end))
-            except GoalRefused as error:
-                refusal = error
-        raise refusal
+            for joints, _ in self.controller.solve_candidates(aims, snapshot.stance, snapshot.joints, CANDIDATES[False]):
+                end = self._hands(joints)
+                if (np.abs(joints - snapshot.joints).max() <= FAR_RAD and self._no_farther(start, end, poses, tolerance)
+                        and self._left(end, poses) < self._left(start, poses) - NEARER_M):
+                    found.append((self._left(end, poses), len(found), joints))
+        if not found:
+            raise refusal
+        clear = {id(joints) for joints in self._clear([joints for *_, joints in found], snapshot)}
+        end = self.straight(snapshot.joints, [joints for *_, joints in sorted(found, key=lambda item: item[:2])
+                                              if id(joints) in clear], snapshot.measured)
+        return Motion(np.stack([snapshot.joints, end]), 0.0, self._hands(end))
+
+    def _left(self, hands: np.ndarray, goal: np.ndarray) -> float:
+        """Return what is left from the wrist poses hands to goal ((arms, 7)): the grasp frames' distances (m) summed over
+        the arms, and 0.02 m per rad of their turns, which _no_farther bounds."""
+        left = 0.0
+        for arm in range(len(hands)):
+            distance, angle = pose_error(*self._frames.grasp_pose(arm, hands[arm, :3], hands[arm, 3:]),
+                                         *self._frames.grasp_pose(arm, goal[arm, :3], goal[arm, 3:]))
+            left += distance + 0.02 * angle
+        return left
 
     def _hands(self, joints: np.ndarray) -> np.ndarray:
         """Return both wrists' poses ((arms, 7), pelvis frame) at the upper body's joints (15,)."""
@@ -217,12 +229,11 @@ class Solver:
         q[self._upper] = joints
         return self.controller.kin.wrist_poses_at(q)
 
-    def _comes_nearer(self, start: np.ndarray, end: np.ndarray, goal: np.ndarray,
-                      tolerance: tuple[float, float]) -> bool:
+    def _no_farther(self, start: np.ndarray, end: np.ndarray, goal: np.ndarray,
+                    tolerance: tuple[float, float]) -> bool:
         """Return whether each grasp frame ends no farther from its goal than it starts, in place and turn (or within
-        tolerance (m, rad) of it), and no farther out from its shoulder than its start and its goal are; one at least
-        ends nearer (wrist poses (arms, 7))."""
-        nearer = False
+        tolerance (m, rad) of it), and no farther out from its shoulder than its start and its goal are (wrist
+        poses (arms, 7))."""
         for arm, side in enumerate((1.0, -1.0)):
             a, b, g = (self._frames.grasp_pose(arm, pose[arm, :3], pose[arm, 3:]) for pose in (start, end, goal))
             before, after = pose_error(*a, *g), pose_error(*b, *g)
@@ -230,8 +241,7 @@ class Solver:
             if (after[0] > max(before[0], tolerance[0]) or after[1] > max(before[1], tolerance[1])
                     or out[1] > max(out[0], out[2]) + 1e-3):
                 return False
-            nearer |= after[0] < before[0] - 1e-3 or after[1] < before[1] - 1e-2
-        return nearer
+        return True
 
 
 def _between(start: np.ndarray, goal: np.ndarray, share: float) -> np.ndarray:

@@ -250,12 +250,10 @@ def test_a_search_ends_with_its_goal_or_its_time(monkeypatch):
         planner._pool.shutdown()
 
 
-def test_the_path_client_asks_the_server_and_reads_its_path():
+def test_the_path_client_asks_the_server_and_reads_its_path(monkeypatch):
     """Over ROS: the request names the torso and both arms, and the reply comes back in the policy's order."""
     if os.environ.get("ROS_DOMAIN_ID", "0") in ("", "0"):
         pytest.skip("publishes on ROS: set ROS_DOMAIN_ID to a non-zero domain")
-    import threading
-
     import rclpy
     from custom_ros_messages.srv import PlanArmTrajectory
     from lmg_deploy import path_client
@@ -272,7 +270,11 @@ def test_the_path_client_asks_the_server_and_reads_its_path():
         request(start, goal, ctrl.default)
     assert str(refusal.value).startswith(REFUSED_RETRY) and "not running" in str(refusal.value)
 
+    answering = threading.Event()
+    answering.set()
+
     def answer(req, response):
+        answering.wait(5.0)
         assert list(req.start.name) == names and list(req.goal_joints.name) == names and len(req.measured.name) == 27
         response.outcome = PlanArmTrajectory.Response.PLANNED
         response.trajectory.joint_names = names[::-1]
@@ -299,7 +301,15 @@ def test_the_path_client_asks_the_server_and_reads_its_path():
         np.testing.assert_allclose(motion.path, [start, goal], atol=1e-6)
         # 0.2 rad between two waypoints is faster than the trajectory follows: the path is slowed as a whole
         assert motion.dt > path_client.WAYPOINT_S
+        # a search nobody waits for leaves a server that does not answer
+        monkeypatch.setattr(path_client, "search_ended", lambda: True)
+        answering.clear()
+        began = time.monotonic()
+        with pytest.raises(GoalRefused, match="ended"):
+            request(start, goal, ctrl.default)
+        assert time.monotonic() - began < 1.0
     finally:
+        answering.set()
         executor.shutdown()
         thread.join(timeout=2.0)
         node.destroy_node()
@@ -372,9 +382,10 @@ def _pulls(solver, count):
 
 def test_a_hand_pulled_in_is_rarely_refused_as_out_of_reach_and_never_goes_out(solver):
     """A pull-in just out of reach still comes nearer, without a swing of the arm; the hand ends no farther from its
-    shoulder than it was. Refusing them all left the arm out in 33 of 400 pull-ins; in 5 no nearer pose is found."""
+    shoulder than it was. 33 of these 400 pull-ins are out of reach; for 6 no pose nearer by NEARER_M is
+    found."""
     near = refused = 0
-    for snapshot, goal in _pulls(solver, 120):
+    for snapshot, goal in _pulls(solver, 400):
         try:
             motion = solver.motion(goal, snapshot, TOLERANCE, False)
         except GoalRefused as error:
@@ -388,7 +399,24 @@ def test_a_hand_pulled_in_is_rarely_refused_as_out_of_reach_and_never_goes_out(s
         out = [np.hypot(p[0], p[1] - goal_planner.SHOULDER_Y_M)
                for p in (solver._frames.grasp_pose(0, pose[0, :3], pose[0, 3:])[0] for pose in (start, end))]
         assert out[1] <= out[0] + 1e-3
-    assert near > refused and refused <= 4
+        assert solver._left(end, goal) < solver._left(start, goal)
+    assert near + refused > 20 and near > 3 * refused
+
+
+def test_a_goal_out_of_reach_goes_to_the_nearest_clear_pose_found(solver, monkeypatch):
+    """Of the poses nearer the goal the one with the least left is taken, not the one with the smallest joint move, and
+    one without room is passed over."""
+    snapshot, goal = _snapshot(solver), _near(solver, [1.0, 0.0, 0.0])
+    ends = []
+    for shift in (0.03, 0.06, 0.09):
+        ends.append(solver.solve(_near(solver, [shift, 0.0, 0.0]), snapshot, (0.005, 0.05))[0])
+    monkeypatch.setattr(solver.controller, "solve_candidates", lambda *args: [(joints, (1.0, 1.0)) for joints in ends])
+    refusal = goal_planner.OutOfReach("too far")
+    np.testing.assert_allclose(solver.near(goal, snapshot, TOLERANCE, refusal).path[-1], ends[2])
+    room = solver.room
+    monkeypatch.setattr(solver, "room", lambda path, measured: (0.0, "a and b") if np.allclose(path[-1], ends[2])
+                        else room(path, measured))
+    np.testing.assert_allclose(solver.near(goal, snapshot, TOLERANCE, refusal).path[-1], ends[1])
 
 
 def test_a_planned_goal_out_of_reach_is_refused(solver):

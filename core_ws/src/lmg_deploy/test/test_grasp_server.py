@@ -473,3 +473,25 @@ def test_a_goal_out_of_reach_goes_to_the_nearer_pose_and_is_judged_at_the_goal(p
     assert result.outcome == Result.NOT_REACHED and "out of reach" in result.message
     assert feedback[-1].left_error_m == pytest.approx(0.05, abs=1e-6)
     assert feedback[-1].left_error_rad == pytest.approx(0.3, abs=1e-6)
+
+
+@pytest.mark.parametrize("planned_rig", [{"delay": 0.7}], indirect=True)
+def test_an_old_goal_in_a_world_frame_is_refused_if_the_robot_walked_since(planned_rig):
+    """Its target was resolved where the robot stood, over TF_MAX_AGE_S before the arms could start."""
+    msg = TransformStamped()
+    msg.header.frame_id, msg.child_frame_id = "map", "pelvis"
+    msg.transform.rotation.w = 1.0
+    planned_rig.tf.sendTransform(msg)
+    handle = planned_rig.send({0: planned_rig.grasp_pose(0)}, frame_id="map")
+    planned_rig.ctrl.observed_command = lambda: np.array([0.3, 0.0, 0.0])
+    result = planned_rig.run(handle, 5.0).result
+    assert result.outcome == Result.FAILED and result.message.startswith(REFUSED_RETRY + "the robot walked")
+    assert planned_rig.ctrl.motions == []
+
+
+@pytest.mark.parametrize("planned_rig", [{}], indirect=True)
+def test_an_abort_forgets_where_the_arms_were(planned_rig):
+    """A guard stop moves the arms' command and aborts the goals: the next goal must not be planned from before it."""
+    planned_rig.server._snapshot = object()
+    planned_rig.server.abort_all("stopped")
+    assert planned_rig.server._snapshot is None

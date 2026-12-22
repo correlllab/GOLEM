@@ -52,8 +52,15 @@ class FrameIndex:
     PATHS_JSON = "frame_paths.json"
     MIDX_JSON = "mask_indices.json"
 
-    def __init__(self, index_dir: str, embedder, model_name: str = "siglip_base"):
-        """Start the worker, which warm-starts from `index_dir`'s files before taking frames."""
+    def __init__(self, index_dir: str, embedder, model_name: str = "siglip_base",
+                 on_indexed=None):
+        """
+        Start the worker, which warm-starts from `index_dir`'s files before taking frames.
+
+        on_indexed(frame_path, success), when given, runs on the worker thread after each
+        queued frame, once queries can find it or its embedding has failed.
+        """
+        self._on_indexed = on_indexed
         self.index_dir = Path(index_dir)
         self.model_name = model_name
         self._embedder = embedder
@@ -198,6 +205,7 @@ class FrameIndex:
                 self._q.task_done()
                 break
             rgb, frame_path, _robot_xy, _robot_yaw = item
+            success = False
             try:
                 with self._query_lock:
                     vec = self._embed(rgb, frame_path)
@@ -212,9 +220,16 @@ class FrameIndex:
                     self._embed_midx.append(0)
                     self._save_index()
                     self.embedded += 1
+                    success = True
             except Exception as e:
                 print(f"[FrameIndex] processing error: {e}")
                 self.failed += 1
             finally:
-                # on every path, or flush() never returns
-                self._q.task_done()
+                try:
+                    if self._on_indexed is not None:
+                        self._on_indexed(frame_path, success)
+                except Exception as e:
+                    print(f"[FrameIndex] on_indexed error: {e}")
+                finally:
+                    # on every path, or flush() never returns
+                    self._q.task_done()

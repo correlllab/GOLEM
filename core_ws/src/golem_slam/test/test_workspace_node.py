@@ -8,30 +8,45 @@ os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
 from action_msgs.srv import CancelGoal  # noqa: E402
 from geometry_msgs.msg import PointStamped, TransformStamped  # noqa: E402
+from nav_msgs.msg import OccupancyGrid  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
+from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
 
 from golem_slam.workspace import FORBIDDEN, NO_SAY, WorkspaceState  # noqa: E402
-from golem_slam.workspace_node import map_jump, read_file, WorkspaceNode  # noqa: E402
+from golem_slam.workspace_node import (  # noqa: E402
+    map_jump, MASK_CELLS, pad_mask, read_file, shows_keepout, WorkspaceNode)
 
+LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 SQUARE = [(0.0, 0.0), (6.0, 0.0), (6.0, 6.0), (0.0, 6.0)]
 
 
 class _World:
-    """Broadcast map -> odom -> base_footprint and count Nav2 cancels, beside the node."""
+    """
+    Broadcast map -> odom -> base_footprint and count Nav2 cancels, beside the node.
+
+    Also publishes a map, and a planner's costmap that applies the newest global mask, each
+    until switched off (mapping, planning).
+    """
 
     def __init__(self, tmp_path, **parameters):
         """Start the node with a file in tmp_path and the robot at (3, 3)."""
         self.path = str(tmp_path / 'workspace.yaml')
         self.robot, self.map_to_odom = (3.0, 3.0, 0.0), (0.0, 0.0, 0.0)
-        self.cancels = 0
+        self.cancels, self.mapping, self.planning, self.mask = 0, True, True, None
         self.helper = rclpy.create_node('workspace_test_world')
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
+        self.maps = self.helper.create_publisher(OccupancyGrid, '/projected_map', LATCHED)
+        self.costmaps = self.helper.create_publisher(
+            OccupancyGrid, '/global_costmap/costmap', LATCHED)
+        self.helper.create_subscription(OccupancyGrid, '/workspace/global_keepout',
+                                        lambda msg: setattr(self, 'mask', msg), 1)
+        self.helper.create_timer(0.1, self._plan)
         self.helper.create_service(CancelGoal, '/navigate_to_pose/_action/cancel_goal',
                                    self._cancel)
         self.clicks = self.helper.create_publisher(PointStamped, '/clicked_point', 10)
@@ -43,7 +58,7 @@ class _World:
         self.executor.add_node(self.node)
         self.thread = threading.Thread(target=self.executor.spin, daemon=True)
         self.thread.start()
-        assert self.wait(self._located)
+        assert self.wait(self._located) and self.wait(lambda: not self.node.map_quiet())
 
     def _located(self):
         """Return whether the node knows where the robot is."""
@@ -51,6 +66,18 @@ class _World:
             return self.node.robot_pose() is not None
         except ValueError:
             return False
+
+    def _plan(self):
+        """Send the map, and the mask as the planner's costmap."""
+        if self.mapping:
+            self.maps.publish(OccupancyGrid())
+        if self.planning and self.mask is not None:
+            self.mask.header.stamp = self.helper.get_clock().now().to_msg()
+            self.costmaps.publish(self.mask)
+
+    def ready(self):
+        """Return whether the node's workspace is ready."""
+        return self.node.state().ready
 
     def _broadcast(self):
         """Send both transforms, stamped now."""
@@ -119,6 +146,7 @@ def test_clicked_points_bound_nothing_until_they_are_confirmed(world):
     assert world.node.draft == SQUARE
     assert not world.node.state().ready and world.node.workspace is None
     world.node.confirm()
+    assert world.wait(world.ready)
     state = WorkspaceState.from_json(world.node.state().to_json())
     assert state.ready and state.workspace.polygon.tolist() == [list(p) for p in SQUARE]
     world.node.clear()
@@ -184,7 +212,7 @@ def test_each_costmap_gets_its_own_mask(world):
     for name, publisher in world.node.masks.items():
         publisher.publish = lambda msg, name=name: sent.__setitem__(name, msg)
     world.node.clear()
-    assert all(list(m.data) == [NO_SAY] for m in sent.values())
+    assert all(set(m.data) == {NO_SAY} for m in sent.values())
     world.node.draft = list(SQUARE)
     world.node.confirm()
     free = {}
@@ -192,6 +220,7 @@ def test_each_costmap_gets_its_own_mask(world):
         assert msg.header.frame_id == 'map'
         data = np.array(msg.data).reshape(msg.info.height, msg.info.width)
         assert data[0, 0] == FORBIDDEN
+        assert name == 'local' or min(data.shape) >= MASK_CELLS
         free[name] = math.sqrt((data == NO_SAY).sum()) * msg.info.resolution
     w = world.node.workspace
     assert free['global'] == pytest.approx(6.0 - 2 * w.centre_margin, abs=0.11)
@@ -221,13 +250,63 @@ def test_a_map_jump_needs_a_new_confirm_and_a_small_one_does_not(world):
     world.node.confirm()
     world.map_to_odom = (0.1, 0.0, 0.0)
     time.sleep(0.4)
-    assert world.node.state().ready
+    assert world.wait(world.ready)
     world.map_to_odom = (0.6, 0.0, 0.0)
     assert world.wait(lambda: not world.node.state().ready)
     assert world.node.workspace is not None and 'map moved' in world.node.state().reason
     assert world.wait(lambda: world.cancels > 0)
     world.node.confirm()
-    assert world.node.state().ready
+    assert world.wait(world.ready)
+
+
+def test_it_is_ready_only_once_the_planner_shows_it(world):
+    """Confirmed but not in the planner's costmap, the workspace guards and is not ready."""
+    world.planning = False
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    time.sleep(0.5)
+    assert not world.ready() and 'does not show' in world.node.state().reason
+    assert world.node.workspace is not None
+    world.planning = True
+    assert world.wait(world.ready)
+
+
+def test_a_quiet_map_confirms_nothing_and_ends_ready(world):
+    """Without /projected_map a confirmed workspace is no longer ready and none is confirmed."""
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    assert world.wait(world.ready)
+    world.node.map_timeout, world.mapping = 0.3, False
+    assert world.wait(lambda: not world.ready())
+    assert 'quiet' in world.node.state().reason
+    with pytest.raises(ValueError, match='quiet'):
+        world.node.confirm()
+    world.mapping = True
+    assert world.wait(world.ready)
+
+
+def test_one_free_cell_outside_is_noticed(world):
+    """shows_keepout wants every cell round the polygon lethal, and none further off."""
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    assert world.wait(world.ready)
+    assert shows_keepout(world.mask, world.node.workspace)
+    msg, w = world.mask, world.node.workspace
+    msg.data[0] = 0
+    assert shows_keepout(msg, w)
+    # 0.5 m outside the edge x = 0, at y = 3
+    col = int((-0.5 - msg.info.origin.position.x) / msg.info.resolution)
+    row = int((3.0 - msg.info.origin.position.y) / msg.info.resolution)
+    msg.data[row * msg.info.width + col] = 0
+    assert not shows_keepout(msg, w)
+
+
+def test_a_padded_mask_stays_in_place():
+    """Growing a mask moves its origin so that its own cells stay where they were."""
+    (x, y), data = pad_mask((1.0, 2.0), np.full((2, 3), NO_SAY, dtype=np.int8), 0.5, FORBIDDEN, 6)
+    assert data.shape == (6, 6)
+    row, col = np.argwhere(data == NO_SAY)[0]
+    assert (x + col * 0.5, y + row * 0.5) == (1.0, 2.0) and (data == NO_SAY).sum() == 6
 
 
 def test_map_jump_is_measured_at_the_robot():

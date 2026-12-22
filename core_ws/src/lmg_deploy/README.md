@@ -203,6 +203,11 @@ controllers.
 - `waiting_heartbeat` — check safety startup, robot identity and the estop.
 - `waiting_confirm` — check pre-pose tracking and the service response.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
+- `control ticks` in the log — the node reports each second in which it lost a
+  policy step or a tick took over 8 ms, and always the first 30 s after an
+  engage. A tick over 10 ms makes it drop the next one, so a node that is slightly
+  too slow loses half its steps and the gait runs at half speed. Free the CPU
+  before walking. The real H1-2 lost 0.1 to 0.2 % on 2026-12-19 and 12-21.
 - `ARM GUARD` in the log — the goal or its path meets the body; send one that is clear.
 - `arm planner:` in a goal's message — the reason follows; "is not running" means
   `arm_planner_server` is missing (the lmg launches start it with the policy).

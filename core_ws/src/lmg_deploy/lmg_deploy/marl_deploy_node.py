@@ -141,7 +141,7 @@ from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
 from lmg_deploy.rotations import projected_gravity
-from lmg_deploy.tick_timing import is_catch_up
+from lmg_deploy.tick_timing import TickMeter, is_catch_up
 from lmg_deploy.velocity_input import VelocitySources
 
 MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
@@ -279,6 +279,7 @@ class MarlDeployNode(Node):
         self._last_sent: np.ndarray | None = None   # rad, the last 27 targets published (the engage blend starts there)
         self._last_publish: float | None = None     # monotonic time they went out
         self._last_tick_start: float | None = None  # monotonic start of the tick that sent them
+        self._tick_meter = TickMeter(1.0 / control_hz)
         self._engaged = False
         self._band_released = not bool(self.get_parameter("disable_elastic_band").value)
         self._band_release_at: float | None = None
@@ -554,9 +555,8 @@ class MarlDeployNode(Node):
             return
         if is_catch_up(now, self._last_tick_start, self._last_publish, 1.0 / self._control_hz,
                        MIN_COMMAND_GAP / self._control_hz):
-            # rclpy's catch-up for a tick an overrun missed: the next tick on the timer's grid steps instead
-            self.get_logger().warn(f"tick {1e3 * (now - self._last_publish):.1f} ms after the last command "
-                                   "(the previous tick overran); skipping it", throttle_duration_sec=1.0)
+            # rclpy's catch-up for a tick an overrun missed: the next tick on the timer's grid steps instead, and the
+            # tick meter reports the one lost
             return
         self._last_tick_start = now
 
@@ -580,6 +580,8 @@ class MarlDeployNode(Node):
         self._grasp.step(now, self.controller, state.q, may_start=self._arms_guard.settled(now))
         self._set_state(self.controller.mode.value)
         self._check_tilt(msg, state)
+        for line in self._tick_meter.step(self._last_tick_start, time.monotonic()):
+            self.get_logger().warn(line)
 
     def _publish_grasp_poses(self, now: float) -> None:
         """Every _pose_every ticks, publish the grasp frames' poses and the stance frame's TF at the newest /lowstate,

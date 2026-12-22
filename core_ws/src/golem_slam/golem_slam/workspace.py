@@ -6,9 +6,12 @@ margin: the m kept free between the footprint and the edge, so a robot that star
 there comes to rest inside. Three limits follow from it, from the edge inwards:
 
   the footprint's    the footprint stays stop_margin inside; past it the drive is stopped
-  the controller's   BUFFER further in, a keepout for the footprint in the local costmap
+  the controller's   BUFFER further in, a keepout in the local costmap. In practice it holds
+                     the robot's centre and not the footprint: MPPI checks the footprint only
+                     where the centre's own cell has a cost, and nothing inflates a keepout
   the planner's      the footprint's radius further in, a keepout for the robot's centre in
-                     the global costmap, whose planner looks at the centre's cell alone
+                     the global costmap, whose planner looks at the centre's cell alone. It
+                     is what leaves the footprint room at every heading
 
 No ROS here: golem_slam's workspace_node publishes the masks and the state, and other
 packages read the state (from_json) and ask fits() with the same code.
@@ -19,7 +22,7 @@ import math
 
 import numpy as np
 
-# m between where the controller keeps the footprint and where the drive is stopped
+# m between the controller's limit and where the drive is stopped
 BUFFER = 0.10
 # cells of the keepout masks (nav_msgs/OccupancyGrid): forbidden, and no say (Nav2's
 # KeepoutFilter leaves such a cell as the other layers have it; 0 would clear unknown space)

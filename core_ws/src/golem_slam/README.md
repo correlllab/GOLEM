@@ -83,11 +83,16 @@ ros2 service call /workspace/save std_srvs/srv/Trigger      # to workspace_file
 ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded again
 ```
 
+`confirm` is refused while `/projected_map` has been quiet for `map_timeout` (5 s). A
+confirmed polygon counts as ready in `/workspace/state` only once the planner's costmap
+shows it, and not while the map is quiet. Neither stops a goal that is already running.
+
 The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
 footprint's radius inside the edge (1.13 m on the H1-2 with a 0.5 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node cancels Nav2's goals. Nav2 cannot then drive the robot back from the edge:
-walk it in by hand, or `/workspace/clear`.
+walk it in by hand, or `/workspace/clear`. Near the edge only the planner's limit and this
+stop protect the footprint: the controller's own mask holds little more than the centre.
 
 A file saved in another bringup is only a draft: it fits the room only if the map started
 in the same place. SLAM corrections move the robot's estimate and not the polygon. When

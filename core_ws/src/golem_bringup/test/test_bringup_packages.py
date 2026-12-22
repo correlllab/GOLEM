@@ -25,7 +25,8 @@ from ament_index_python.packages import get_package_share_directory
 from golem_lowerbody_rl import launch_check
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchContext
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction)
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 import pytest
 import yaml
@@ -142,14 +143,16 @@ def test_lmg_real_starts_the_head_camera_and_grippers_by_default():
 
 @pytest.mark.parametrize('use_hand_cameras', ['false', 'true'])
 def test_lmg_real_starts_the_hand_cameras_only_when_asked(use_hand_cameras):
-    """lmg_real starts the hand cameras only with use_hand_cameras:=true (the default)."""
-    description = _load('lmg_real.launch.py').generate_launch_description()
+    """lmg_real starts the hand cameras, after the head's, only with use_hand_cameras:=true."""
+    lmg_real = _load('lmg_real.launch.py')
+    description = lmg_real.generate_launch_description()
     context = _context(description)
     assert context.launch_configurations['use_hand_cameras'] == 'true'
     context.launch_configurations['use_hand_cameras'] = use_hand_cameras
-    (include,) = [entity for entity in description.entities
-                  if isinstance(entity, IncludeLaunchDescription)
-                  and Path(_location(entity)).name == 'h12_hand_cameras.launch.py']
+    (timer,) = [entity for entity in description.entities if isinstance(entity, TimerAction)]
+    assert timer.period == lmg_real.HAND_CAMERAS_DELAY > 0
+    (include,) = timer.actions
+    assert Path(_location(include)).name == 'h12_hand_cameras.launch.py'
     assert include.condition.evaluate(context) == (use_hand_cameras == 'true')
 
 

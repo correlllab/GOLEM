@@ -43,7 +43,8 @@ config's grasp_frame_target block (config/example.yaml), else GRASP_DEFAULTS,
 measured on the shipped policy in the sim.
 
 The arm guard (arm_guard.py) reads the measured joints before every policy step.
-When an arm is about to touch the head, the body or the other arm it holds the
+When an arm is about to touch the head, the torso, the pelvis, a hip, a thigh or
+the other arm it holds the
 torso and both arms where they are and aborts the arm goals with the pair of
 links; the legs go on. The next goal waits until the hold has settled, then
 moves the arms again. Its margin and braking are the deploy config's arm_guard block,
@@ -317,7 +318,9 @@ class MarlDeployNode(Node):
         # SAFETY: the node does not start without the guard's body model, which CL_Assets keeps beside the URDF
         body = os.path.splitext(self.get_parameter("urdf_path").value)[0] + "_sphere"
         self._arms_guard = GuardedArms(ArmGuard(f"{body}.urdf", f"{body}_collision.srdf", cfg["joint_names"],
-                                                guard["margin_m"], guard["react_s"], guard["brake_mps2"]),
+                                                guard["margin_m"], guard["react_s"], guard["brake_mps2"],
+                                                os.path.join(os.path.dirname(os.path.dirname(cfg_dir)), "config",
+                                                             "arm_guard_spheres.yaml")),
                                        guard["settle_s"])
         self.get_logger().info(f"arm guard on: {guard}")
         self.create_timer(1.0 / control_hz, self._tick)

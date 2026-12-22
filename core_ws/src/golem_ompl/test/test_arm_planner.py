@@ -401,3 +401,51 @@ def test_the_closest_pose_keeps_off_obstacles_the_targets_clearance_excuses(plan
     with pytest.raises(ValueError, match='approximate_obstacles'):
         planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.2,
                                obstacles=excused)
+
+
+# rad, the H1-2's torso, left arm and right arm: where the joint solution of a goal inside the
+# robot's head put them (the real collision of bag 1221_paperv3_200hz_engage_2)
+IN_THE_HEAD = [-0.71, -1.07, -0.05, 0.40, 0.05, 0.88, 0.39, 0.61,
+               -0.32, -3.19, -0.75, -0.56, 2.58, -0.28, -0.25]
+
+
+def test_a_goal_inside_the_head_has_no_path(planners):
+    """The torso-and-arms plan refuses the goal that hit the real robot's head."""
+    planner = planners('h12')
+    q = body_q(planner, 'home')
+    low, high = planner.limits[planner.upper_index].T
+    plan = planner.plan_upper_goal(q, q[planner.upper_index], np.clip(IN_THE_HEAD, low, high),
+                                   timing(planner))
+    assert plan.outcome == 'no_path' and 'goal' in plan.message, plan.message
+    assert plan.path.shape == (0, 14)
+
+
+def test_turning_the_torso_is_checked_against_the_arms(planners):
+    """Self-collision follows the torso: every waypoint is clear on a model turned with it."""
+    from golem_upper_ik.core.robot_model import RobotModel
+    planner = planners('h12')
+    q = body_q(planner, 'prep')
+    goal = q[planner.upper_index].copy()
+    goal[0] = 0.8
+    goal[1] += 0.3
+    plan = planner.plan_upper_goal(q, q[planner.upper_index], goal, timing(planner))
+    assert plan.outcome == 'planned', plan.message
+    np.testing.assert_allclose(plan.path[-1], goal, atol=1e-6)
+    np.testing.assert_allclose(plan.path[:, 8:], np.tile(goal[8:], (len(plan.path), 1)))
+    model = RobotModel(planner.profile)
+    for waypoint in plan.path[::10]:
+        model.rebuild_reduced_model(planner.body_q(q, waypoint))
+        assert model.check_collision_free_reduced(waypoint[1:])
+
+
+def test_a_new_range_reaches_the_torso_planner(planners):
+    """set_limits narrows the torso-and-arms planner too: a goal outside the range is refused."""
+    planner = planners('h12')
+    q = body_q(planner, 'prep')
+    goal = q[planner.upper_index].copy()
+    goal[0] = 0.8
+    limits = planner.limits.copy()
+    limits[planner.upper_index[0]] = (-0.5, 0.5)
+    planner.set_limits(limits)
+    plan = planner.plan_upper_goal(q, q[planner.upper_index], goal, timing(planner))
+    assert plan.outcome == 'no_path' and 'torso_joint' in plan.message, plan.message

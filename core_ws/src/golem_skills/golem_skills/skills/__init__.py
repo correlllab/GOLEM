@@ -20,9 +20,11 @@ from .turn import TurnSkill
 from .frontier_explore import FrontierExploreSkill
 from .step import StepSkill
 from .locate import LocateSkill
+from .find_object import FindObject
 
 __all__ = [
     'OpenDoorSkill', 'CloseDoorSkill', 'OpenLidSkill', 'CloseLidSkill',
     'NavigateSkill', 'GraspSkill', 'PickPlaceSkill', 'PlaceSkill', 'PressSkill',
     'SlideRackSkill', 'TurnSkill', 'FrontierExploreSkill', 'StepSkill', 'LocateSkill',
+    'FindObject',
 ]

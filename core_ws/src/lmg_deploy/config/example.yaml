@@ -47,3 +47,11 @@ grasp_frame_target:
   tolerance_rad: 0.1        # rad: ... and its rotation within this ...
   settle_s: 0.5             # s of robot time, both held this long, for the goal to succeed
   default_timeout_s: 10.0   # s of robot time: a goal's timeout when it gives 0
+
+# The arm guard (marl_deploy_node, arm_guard.py): holds the arms when one is about to touch the head, the body or the
+# other arm. Each key absent: marl_deploy_node.py's ARM_GUARD_DEFAULTS, the values below. export_marl.py does not write
+# this block: a policy that needs other values gets it added by hand.
+arm_guard:
+  margin_m: 0.02            # m, >= 0: stop when two links' spheres would come closer than this ...
+  lookahead_s: 0.20         # s, > 0: ... within this time at the measured joint velocities
+  settle_s: 0.5             # s of robot time after a stop in which a new arm goal is refused

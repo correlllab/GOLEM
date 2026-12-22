@@ -78,6 +78,11 @@ arm motion. Check `outcome` and `message` after every goal. A timeout returns
 `NOT_REACHED`. A fault, episode restart or state older than one second aborts
 an active goal. Cancellation does not cancel navigation.
 
+The arm guard watches the measured joints. When an arm is about to touch the
+head, the body or the other arm, it holds the torso and both arms, and the goal
+ends `FAILED` with the two links in `message`. A new goal is refused for 0.5 s
+after a stop. The legs keep walking.
+
 ## Configuration
 
 The [deploy config](policies/h12/h12.yaml) and [export](policies/h12/export.yaml)
@@ -158,6 +163,11 @@ pre-pose. Confirmation separately engages the policy. Inspect the
 [recorded engagement hazards](../golem_sys_id/reports/2026-12-17_sim_to_real.md)
 before any retry.
 
+**The arm guard does not check the goal or the path before moving.** It stops
+an arm that is already closing on the body, judged by coarse spheres that leave
+parts of the shoulders and lower torso outside. It does not see the legs, held
+objects or the surroundings. Choose goals that are clear of the body.
+
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.
 The safety relay can keep commanding the last targets, which cannot balance
@@ -182,4 +192,5 @@ controllers.
 - `waiting_heartbeat` — check safety startup, robot identity and the estop.
 - `waiting_confirm` — check pre-pose tracking and the service response.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
+- `ARM GUARD` in the log — the goal or its path meets the body; send one that is clear.
 - Refused arm goal — check engagement, band release, TF freshness and state.

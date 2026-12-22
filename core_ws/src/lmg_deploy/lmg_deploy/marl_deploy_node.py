@@ -42,6 +42,13 @@ The goal's success tolerance, settle time and default timeout are the deploy
 config's grasp_frame_target block (config/example.yaml), else GRASP_DEFAULTS,
 measured on the shipped policy in the sim.
 
+The arm guard (arm_guard.py) reads the measured joints before every policy step.
+When an arm is about to touch the head, the body or the other arm it holds the
+torso and both arms where they are and aborts the arm goals with the pair of
+links; the legs go on. The next goal, refused while the hold settles, moves the
+arms again. Its margin and lookahead are the deploy config's arm_guard block,
+else ARM_GUARD_DEFAULTS.
+
 This node owns all 27 joints: legs on /safety/lowcmd_lower_in, torso and arms
 on /safety/lowcmd_upper_in. frame_task_server and lowerbody_controller_node
 must not run beside it (the lmg bringups start neither).
@@ -107,6 +114,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
+from lmg_deploy.arm_guard import ArmGuard, GuardedArms
 from lmg_deploy.controller import (
     ARM_START,
     NUM_JOINTS,
@@ -152,6 +160,11 @@ GRASP_STALE_ABORT_S = 1.0   # s of wall clock: a /lowstate this old aborts the a
 # 0.2 m/s, within 0.7-1.8 s; a 0.25 rad turn of the target took 4.4 s to come within 15 mm; unmeasured on the shipped
 # policy and on the real H1-2
 GRASP_DEFAULTS = {"tolerance_m": 0.015, "tolerance_rad": 0.1, "settle_s": 0.5, "default_timeout_s": 10.0}
+# The arm guard's margin, lookahead and hold time without an arm_guard block in the deploy config (example.yaml). The
+# lookahead covers the arms' stop: on the shipped policy (PaperV3_100Hz agent_124800, pelvis-fixed MuJoCo) 480 random
+# training goals, each arm drawn on its own, never overlapped the guard's spheres (closest 23 mm) at 0.20 s and came to
+# 1 mm at 0.15 s; without the guard 30 % overlapped. Unmeasured on the real H1-2.
+ARM_GUARD_DEFAULTS = {"margin_m": 0.02, "lookahead_s": 0.20, "settle_s": 0.5}
 
 
 class MarlDeployNode(Node):
@@ -297,6 +310,15 @@ class MarlDeployNode(Node):
         self._pose_every = max(1, int(round(control_hz / GRASP_POSE_HZ)))
         self._pose_ticks = 0
         self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, **grasp)
+        guard = {**ARM_GUARD_DEFAULTS, **(cfg.get("arm_guard") or {})}
+        unknown = set(guard) - set(ARM_GUARD_DEFAULTS)
+        if unknown:
+            raise ValueError(f"arm_guard has unknown keys {sorted(unknown)} (config/example.yaml)")
+        # SAFETY: the node does not start without the guard's body model, which CL_Assets keeps beside the URDF
+        body = os.path.splitext(self.get_parameter("urdf_path").value)[0] + "_sphere"
+        self._arms_guard = GuardedArms(ArmGuard(f"{body}.urdf", f"{body}_collision.srdf", cfg["joint_names"],
+                                                guard["margin_m"], guard["lookahead_s"]), guard["settle_s"])
+        self.get_logger().info(f"arm guard on: {guard}")
         self.create_timer(1.0 / control_hz, self._tick)
         self._set_state("idle")
         self.get_logger().info(
@@ -393,7 +415,20 @@ class MarlDeployNode(Node):
                     "(/marl_deploy_node/confirm_engage)")
         if not self._band_released:
             return "the sim's elastic band is not released yet; the episode restarts at its release"
+        if not self._arms_guard.settled(self._robot_time()):
+            return "the arm guard has just stopped the arms; send the goal again"
         return None
+
+    def _robot_time(self) -> float:
+        """Return the node's clock in s: the arm goals' time base."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _guard_arms(self, state: RobotState) -> None:
+        """Hold the arms and abort their goals when one is about to touch the body or the other arm."""
+        breach = self._arms_guard.step(self.controller, state, self._robot_time())
+        if breach is not None:
+            self.get_logger().error(f"ARM GUARD: {breach}. Holding both arms; the legs go on.")
+            self._grasp.abort_all(f"stopped by the arm guard: {breach}; the arms hold where they are")
 
     def destroy_node(self) -> None:
         """Stop the /grasp_frame_target server, then destroy the node."""
@@ -521,6 +556,7 @@ class MarlDeployNode(Node):
         if self._band_release_at is not None and not self._band_released and now >= self._band_release_at:
             self._release_band()
 
+        self._guard_arms(state)
         cmd = self.controller.step(state)
         for name, obs in self.controller.last_obs.items():
             if not np.isfinite(obs).all():
@@ -529,7 +565,7 @@ class MarlDeployNode(Node):
         self._publish(cmd, msg.mode_machine)
         if self._dead:
             return
-        self._grasp.step(self.get_clock().now().nanoseconds * 1e-9, self.controller, state.q)
+        self._grasp.step(self._robot_time(), self.controller, state.q)
         self._set_state(self.controller.mode.value)
         self._check_tilt(msg, state)
 

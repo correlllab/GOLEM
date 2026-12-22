@@ -91,6 +91,7 @@ BLOCK_START_XY = {
 }
 TABLE_Z_SPREAD = 0.005  # m: the reset blocks' heights may differ this much (they all rest on the top)
 
+NO_POSE = np.full((4, 4), np.nan)
 PINCH_FRAMES = {"left": "left_grasp_frame", "right": "right_grasp_frame"}  # golem_skills.robots.H12
 SLAM_FRAME = "camera_init"  # FAST-LIO's odometry frame
 # camera -> its colour optical frame (golem_robocasa/realsense_profile.yaml)
@@ -491,6 +492,7 @@ def scale_reach(vec, minimum=REACH_STEP_MIN):
 
 MAX_EDGE_MOVES = 2  # forward or back moves per phase: a second only when the first ended outside the band
 COARSE_Y_TOL = 0.08  # m: --coarse-stance's least lateral tolerance
+COARSE_TURN_EDGE = 0.50  # m: TURN_EDGE with --coarse-stance, whose step may end 0.08 m short of it
 COARSE_YAW_TOL = 0.15  # rad: --coarse-stance's least yaw tolerance
 
 
@@ -516,7 +518,9 @@ def stance_action(stance, band, done=None, edge_only=False, coarse=False):
     "y_blocked": bool). With `edge_only` (the restance before a grasp or place) only the
     edge distance is corrected. A move shorter than STEP_MIN_MOVE, which the step skill would not
     make, aims at the band's far side in its direction instead. With `coarse` (--coarse-stance) the
-    yaw is squared beyond the band's yaw_tol, there is one forward or back move and no side-step.
+    yaw is squared beyond the band's yaw_tol and there is no
+    side-step: the move forward or back also aims at the band's y and
+    yaw, and squares the yaw where one is due.
     """
     done = done or {}
     err = stance_error(stance, band)
@@ -533,16 +537,21 @@ def stance_action(stance, band, done=None, edge_only=False, coarse=False):
     exact_yaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
     if not edge_only and abs(exact_yaw) > (band["yaw_tol"] if coarse else MARGINAL_YAW) and not done.get("yaw"):
         if e < TURN_MIN_EDGE and not done.get("back"):
-            back = e - TURN_EDGE  # world +x: negative, away from the table
+            # world +x: negative, away from the table
+            back = e - (COARSE_TURN_EDGE if coarse else TURN_EDGE)
             return "back_to_turn", (c * back, -s * back, 0.0)
-        return "yaw", (0.0, 0.0, math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
-    if err["edge_distance"] and done.get("edge", 0) < (1 if coarse else MAX_EDGE_MOVES):
+        if not (coarse and err["edge_distance"] and done.get("edge", 0) < MAX_EDGE_MOVES):
+            return "yaw", (0.0, 0.0, exact_yaw)
+    if err["edge_distance"] and done.get("edge", 0) < MAX_EDGE_MOVES:
         aim = band.get("aim", (band["edge_min"] + band["edge_max"]) / 2)
         far = band["edge_min"] if e > band["edge_max"] else band["edge_max"]
         dX = executable(e - aim) or executable(e - far)  # world +x: forward toward the table
         if dX is not None:
             dX = min(dX, APPROACH_MAX)
-            return "edge", (c * dX, -s * dX, 0.0)
+            # a coarse stance's approach also aims at the band's y and yaw: goals that each kept what
+            # the last one left on those axes added it up
+            dY = band["y"] - stance["y"] if coarse else 0.0
+            return "edge", (c * dX + s * dY, -s * dX + c * dY, exact_yaw if coarse else 0.0)
     if err["y"] and not coarse and done.get("y", 0) < MAX_SIDE_STEPS and not done.get("y_blocked"):
         dY = band["y"] - stance["y"]
         dY = executable(dY) or math.copysign(STEP_MIN_MOVE, dY)
@@ -758,6 +767,7 @@ class Harness:
                                           lambda m, c=cam: self.infos.__setitem__(c, m), qos_profile_sensor_data)
         self.t = None  # s of sim time, the newest ground truth
         self.gt = []  # (t, pelvis 4x4, {body: 4x4}), every GT_SAMPLE_S, since the run's start
+        self.trace = []  # (wall s, sim t, pelvis, blocks, hands in the pelvis by TF) beside each gt sample
         self.grip = {"left": [], "right": []}  # (sim t, aperture mm)
         self.node.create_subscription(String, "/sim/ground_truth", self._on_gt, 50)
         # the legs' least margin, for the stance retry's steadiness gate
@@ -814,6 +824,16 @@ class Harness:
             return
         cubes = {n: P.pose_to_matrix(p) for n, p in d["objects"].items() if n in BLOCK_START_XY}
         self.gt.append((t, P.pose_to_matrix(d["pelvis"]), cubes))
+        hands = [self.lookup("pelvis", f) for f in PINCH_FRAMES.values()]
+        self.trace.append((time.time(), t, self.gt[-1][1], [cubes.get(n, NO_POSE) for n in sorted(BLOCK_START_XY)],
+                           [NO_POSE if h is None else h for h in hands]))
+
+    def save_trace(self, path):
+        """Write the run's trace to `path` (npz) and start a new one: 4x4 poses, NaN where unknown."""
+        cols = [np.array(c, dtype=float) for c in zip(*self.trace)] or [np.zeros(0)] * 5
+        self.trace = []
+        np.savez_compressed(path, wall=cols[0], t=cols[1], pelvis=cols[2], blocks=cols[3], hands=cols[4],
+                            names=sorted(BLOCK_START_XY), arms=list(PINCH_FRAMES))
 
     def _on_joints(self, msg):
         """Keep the least leg margin (rad) with its sim time, for RETRY_WAIT_S and a bit."""
@@ -1082,11 +1102,12 @@ class Harness:
     def run_step(self, step, state, ref):
         """Run one step; return its record. state: the held block, its arm and the tower placed so far.
 
-        A step goal that both turns and translates is sent as two goals (split_goal), turn first,
+        A step goal that both turns and translates is sent as two goals (split_goal; whole with
+        --coarse-stance, whose step skill aims one walk at both), turn first,
         the translation re-expressed in the measured frame after the turn; the record is the
         translation's, with the turn's under "split_turn".
         """
-        if step["skill"] == "step":
+        if step["skill"] == "step" and not self.coarse_stance:
             parts = split_goal(*(float(step.get(k, 0.0)) for k in ("dx", "dy", "dyaw")))
             if len(parts) == 2:
                 y0 = P.yaw(self.latest()[1])
@@ -1289,6 +1310,8 @@ class Harness:
                     done["y_blocked"] |= kind == "y" and s.get("outcome") in ("STALLED", "UNSTEADY")
                 elif not stale:
                     done[{"back_to_turn": "back"}.get(kind, kind)] = True
+                    if kind == "back_to_turn":
+                        done["edge"] = 0  # it left the band to turn: the approach is still to come
                 if STEP_BACK_FIRST in (s["message"] or ""):
                     self.backed_off = False
                 runaway = s["pelvis_disp"] is not None and s["pelvis_disp"] > 2 * math.hypot(dx, dy)
@@ -2094,6 +2117,7 @@ def run(args):
             for seq in seqs:
                 rec = h.run_sequence(seq, i, use_stance=not args.no_stance)
                 records.append(rec)
+                h.save_trace(os.path.join(args.out, "runs", f"{seq['name']}-{i}-trace.npz"))
                 with open(os.path.join(args.out, "runs", f"{seq['name']}-{i}.json"), "w") as f:
                     json.dump(rec, f, indent=1, default=to_json)
                 print(f"[stack_harness] {seq['name']}#{i}: "

@@ -39,6 +39,8 @@ printed output directory. An explicit `OUT` must be empty.
 | Check hand-camera corrections | Use `--visual-servo`. The harness supplies masks for head and hand cameras. |
 | Adjust deadlines | `--grasp-timeout` defaults to 300 seconds of robot time. `--step-timeout` defaults to 120 for other skills. |
 | Debug repeated attempts | `--in-bringup` shares a stack. Resetting objects and memory leaves the previous robot pose in place. |
+| Check the object memory | `--memory-pick` sees a block, walks away, then navigates and grasps from memory. It needs the SigLIP weights and a ROS image with `faiss`. The verdict is `blocks/memory_pick.json`. |
+| Override a skills parameter | `--skills-param NAME=VALUE`, repeatable. |
 | Inspect the running stack | `--keep` holds it after the harness. `--no-harness` starts it for manual calls. Use the printed shell command, then create the `stop` file in the printed output directory. |
 
 See [the wrapper header](test_blocks_stack.sh) for controller, stepping,

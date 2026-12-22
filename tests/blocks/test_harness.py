@@ -2,6 +2,8 @@
 
     python3 -m unittest discover -s tests/blocks
 """
+import contextlib
+import io
 import json
 import math
 import os
@@ -122,17 +124,48 @@ class TestStance(unittest.TestCase):
         wide = H.coarse_band({**BAND, "y_tol": 0.12, "yaw_tol": 0.2})
         self.assertEqual((wide["y_tol"], wide["yaw_tol"]), (0.12, 0.2))
 
+    def test_a_coarse_approach_also_aims_at_the_band_y_and_yaw(self):
+        """From 0.1 m right of the band and turned 0.2 rad, one move aims at the aim point, y 0 and yaw 0."""
+        band = H.coarse_band(H.load_sequences(task="Blocks")[0]["stance"])
+        at = {"edge_distance": 0.9, "y": -0.1, "yaw": 0.2}
+        kind, (dx, dy, dyaw) = H.stance_action(at, band, {}, coarse=True)
+        self.assertEqual((kind, round(dyaw, 9)), ("edge", -0.2))
+        self.assertAlmostEqual(math.sin(0.2) * dx + math.cos(0.2) * dy, 0.1)
+        self.assertAlmostEqual(math.cos(0.2) * dx - math.sin(0.2) * dy, 0.9 - band["aim"])
+
+    def test_a_step_back_to_turn_gets_its_approach_again(self):
+        """An approach that ends twisted is backed off from and then walked again, squaring the yaw."""
+        band = H.coarse_band(H.load_sequences(task="Blocks")[0]["stance"])
+        near = H.TABLE_NEAR_X - 0.25
+        ends = [pelvis(near, 0.0, -0.39), pelvis(near - 0.2, 0.0, -0.33), pelvis(near, 0.0, 0.0)]
+        h = H.Harness.__new__(H.Harness)
+        h.backed_off, h.base_wandered, h.stance_retries, h.coarse_stance = True, False, 0, True
+        h.now = pelvis(near - 0.6, 0.0, 0.0)
+        h.latest = lambda: (0.0, h.now, {})
+
+        def run_step(step, state, ref):
+            """Put the pelvis where the next step ends."""
+            h.now = ends.pop(0)
+            return {"message": "", "outcome": "REACHED", "pelvis_disp": 0.1}
+        h.run_step = run_step
+        with contextlib.redirect_stdout(io.StringIO()):
+            rec = h.reach_stance(band)
+        self.assertEqual([s["kind"] for s in rec["steps"]], ["edge", "back_to_turn", "edge"])
+        self.assertTrue(rec["reached"])
+
     def test_coarse_order(self):
-        """--coarse-stance: a turn beyond yaw_tol, one edge move, never a side-step; then stop."""
+        """--coarse-stance: two edge moves that also square the yaw, a turn in band, never a side-step."""
         band = H.coarse_band(H.load_sequences(task="Blocks")[0]["stance"])
         far = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.16))
         kind, (_, _, dyaw) = H.stance_action(far, band, {}, coarse=True)
-        self.assertEqual(kind, "yaw")
+        self.assertEqual(kind, "edge")
         self.assertAlmostEqual(dyaw, -0.16)
+        turned = H.stance_of(pelvis(0.20 - 0.32, 0.0, 0.16))
+        self.assertEqual(H.stance_action(turned, band, {}, coarse=True)[0], "yaw")
         self.assertEqual(H.stance_action(far, band, {})[0], "edge")  # 0.16 rad is inside MARGINAL_YAW
         square = H.stance_of(pelvis(0.20 - 0.50, 0.15, 0.0))
         self.assertEqual(H.stance_action(square, band, {"yaw": True}, coarse=True)[0], "edge")
-        self.assertEqual(H.stance_action(square, band, {"yaw": True, "edge": 1}, coarse=True)[0], "stop")
+        self.assertEqual(H.stance_action(square, band, {"yaw": True, "edge": 2}, coarse=True)[0], "stop")
         side = H.stance_of(pelvis(0.20 - 0.28, 0.15, 0.0))
         self.assertEqual(H.stance_action(side, band, {}, coarse=True)[0], "stop")
         self.assertEqual(H.stance_action(side, band, {})[0], "y")
@@ -411,7 +444,6 @@ class TestGather(unittest.TestCase):
                                "stance", "steps": []}, f)
             args = argparse.Namespace(out=out, task="Blocks", visual_servo=False, no_stance=False)
             with open(os.devnull, "w") as null:
-                import contextlib
                 with contextlib.redirect_stdout(null):
                     rc = H.gather(args)
             self.assertEqual(rc, 1)  # 1 of 2 is under the 80% gate
@@ -508,7 +540,6 @@ class TestWanderAndYaw(unittest.TestCase):
         ok = H.stance_of(pelvis(0.20 - 0.30, 0.0, 0.0))
         h = types.SimpleNamespace(base_wandered=False)
         with open(os.devnull, "w") as null:
-            import contextlib
             with contextlib.redirect_stdout(null):
                 H.Harness.check_wandered(h, 0.10, 0.15, ok, band)
                 self.assertFalse(h.base_wandered)
@@ -524,7 +555,6 @@ class TestWanderAndYaw(unittest.TestCase):
         band = H.load_sequences(task="Blocks")[0]["stance"]
         h = types.SimpleNamespace(base_wandered=False, turned=-0.55)
         with open(os.devnull, "w") as null:
-            import contextlib
             with contextlib.redirect_stdout(null):
                 H.Harness.check_wandered(h, 0.10, 0.10, H.stance_of(pelvis(0.20 - 0.17, 0.41, -0.56)), band)
                 self.assertFalse(h.base_wandered)

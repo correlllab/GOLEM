@@ -5,6 +5,8 @@ export.yaml's imu.gyro_lowpass_hz is the cutoff the run trained with (Locomanipu
 deploy_parity.py compares it with training's filter).
 """
 
+from functools import lru_cache
+
 import numpy as np
 
 MAX_DT = 0.05            # s; a longer gap between samples (a dropout) restarts the filter
@@ -32,6 +34,8 @@ class GyroLowpass:
         self._b = np.array([0.0, w * w])
         self._sigma, self._wd, self._w2 = self.ZETA * w, w * np.sqrt(1.0 - self.ZETA ** 2), w * w
         self._x: np.ndarray | None = None   # (2, axes): y and y' per axis
+        # /lowstate's dt are whole ms, so a few matrices serve every sample; solving them anew took most of the filter
+        self._discrete_at = lru_cache(maxsize=64)(self._discrete)
 
     def reset(self, u: np.ndarray) -> np.ndarray:
         """Restart the filter at rest on input u and return u."""
@@ -54,6 +58,6 @@ class GyroLowpass:
         """
         if self._x is None or not 0.0 < dt <= MAX_DT:
             return self.reset(u)
-        ad, bd = self._discrete(dt)
+        ad, bd = self._discrete_at(dt)
         self._x = ad @ self._x + np.outer(bd, np.asarray(u, dtype=np.float64))
         return self._x[0].copy()

@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pytest
 import test_controller as shipped
-from lmg_deploy.arm_guard import CONFIRM_TICKS, ArmGuard, GuardedArms
+from lmg_deploy.arm_guard import CONFIRM_TICKS, LOWER_MARGIN_M, ArmGuard, GuardedArms
 from lmg_deploy.controller import UPPER_START, RobotState
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,12 +20,19 @@ MARGIN_M, REACT_S, BRAKE_MPS2 = 0.02, 0.08, 3.0
 APPROACH_Q = [-0.761, -0.761, 0.039, 0.612, -0.428, 0.846, -0.014, 0.122, -0.189, -2.318, -0.626, -0.381, 2.022, -0.311, -0.174]
 APPROACH_DQ = [-0.624, -0.909, 0.372, 0.614, -0.692, 0.876, -0.819, 0.164, -0.199, -2.145, -0.723, -0.591, 2.218, -0.178, -0.133]
 
+# rad, policy order: the full-stack sim's H1-2 with a gripper against its pelvis (a planned skill goal; the meshes 1 mm
+# apart)
+AT_THE_PELVIS = [-0.093, -0.234, 0.017, 0.657, -0.414, -0.017, 0.007, -0.303, 0.028, 0.671, -0.360, -0.022, -0.062,
+                 1.022, -0.044, -0.064, -0.205, 0.065, -0.298, -0.160, 0.956, -0.004, 0.061, -0.230, -0.139, -0.163,
+                 0.189]
+
 
 def _guard(margin=MARGIN_M, react=REACT_S, brake=BRAKE_MPS2):
     """Return the guard on the shipped policy's joint order."""
     return ArmGuard(os.path.join(ASSETS, "h1_2_magpie_sphere.urdf"),
                     os.path.join(ASSETS, "h1_2_magpie_sphere_collision.srdf"),
-                    shipped._cfg()["joint_names"], margin, react, brake)
+                    shipped._cfg()["joint_names"], margin, react, brake,
+                    os.path.join(HERE, "..", "config", "arm_guard_spheres.yaml"))
 
 
 def _full(upper):
@@ -65,6 +72,36 @@ def test_the_default_pose_is_clear():
     """The arms' rest pose is outside the margin."""
     q = np.array(shipped._cfg()["default_joint_pos"], dtype=float)
     assert _guard().distances(q).min() > MARGIN_M
+
+
+def test_a_hand_at_the_pelvis_is_seen():
+    """The pose with a gripper on the pelvis is nearer than the guard lets a hand rest, and names both links."""
+    guard, q = _guard(), np.array(AT_THE_PELVIS)
+    distances = guard.distances(q)
+    pair = int(np.argmin(distances))
+    assert "wrist_yaw" in guard.links(pair)[0] and guard.links(pair)[1] == "pelvis"
+    assert distances[pair] < LOWER_MARGIN_M
+
+
+def test_a_hand_moving_onto_the_hips_is_stopped():
+    """From the default pose the arm closing on that place is a breach before it gets there."""
+    guard, end = _guard(), np.array(AT_THE_PELVIS)
+    start = np.array(shipped._cfg()["default_joint_pos"], dtype=float)
+    start[:UPPER_START] = end[:UPPER_START]
+    velocity = (end - start) / 1.0
+    shares = np.linspace(0.0, 1.0, 101)
+    first = next(s for s in shares if guard.check(start + s * (end - start), velocity) is not None)
+    stopped = guard.distances(start + first * (end - start))
+    assert first < 1.0 and stopped.min() > LOWER_MARGIN_M
+
+
+def test_the_hips_move_with_the_legs():
+    """Lifting a thigh changes the hands' distance to it: the legs are the measured ones."""
+    guard, q = _guard(), np.array(shipped._cfg()["default_joint_pos"], dtype=float)
+    thigh = [guard.links(pair)[1] == "left_hip_roll_link" for pair in range(len(guard.distances(q)))]
+    lifted = q.copy()
+    lifted[1] -= 0.8
+    assert np.abs(guard.distances(lifted)[thigh] - guard.distances(q)[thigh]).max() > 0.02
 
 
 def test_only_pairs_with_a_forearm_are_watched():

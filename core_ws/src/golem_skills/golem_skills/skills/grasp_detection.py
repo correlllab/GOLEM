@@ -135,12 +135,16 @@ class GraspDetection:
 
         SAM gets the object name plus the box when there is one, and only the
         masked pixels are back-projected (pelvis frame). The whole-frame scene
-        cloud is the obstacle context for graspgen's collision filter.
+        cloud is the obstacle context for graspgen's collision filter. The mask and
+        both clouds are of one head frame.
         """
-        mask = self.segment(text=obj, positive_boxes=box, outer_gh=gh)
+        frame = self.head_frame()
+        if frame is None:
+            return None, None, 'no head-camera frame'
+        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         if mask is None:
             return None, None, f'no mask for {obj!r}'
-        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis')
+        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame)
         if obj_cloud is None:
             return None, None, f'{obj!r} mask produced no usable cloud'
-        return obj_cloud, self.scene_to_cloud(target_frame='pelvis'), None
+        return obj_cloud, self.scene_to_cloud(target_frame='pelvis', frame=frame), None

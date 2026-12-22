@@ -188,20 +188,23 @@ class Perception:
         failure. pick_place uses it for the place target (the grasp skill has
         its own detect_object / segment_object). SAM always gets the object
         name, and Gemini's box too when there is one, so text and box together
-        pick the right instance.
+        pick the right instance. The mask and both clouds are of one frame.
         """
         box = self._gemini_box(obj, run, gh)
         # None from Gemini is also a legitimate "no box", so tell a cancel or
         # timeout apart here before spending the SAM call
         if gh.is_cancel_requested or run.remaining() <= 0.0:
             return None, None, 'detection canceled or timed out'
-        mask = self.segment(text=obj, positive_boxes=box, outer_gh=gh)
+        frame = self.head_frame()
+        if frame is None:
+            return None, None, 'no head-camera frame'
+        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         if mask is None:
             return None, None, f'no mask for {obj!r}'
-        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis')
+        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame)
         if obj_cloud is None:
             return None, None, f'{obj!r} mask produced no usable cloud'
-        scene = self.scene_to_cloud(target_frame='pelvis')
+        scene = self.scene_to_cloud(target_frame='pelvis', frame=frame)
         return obj_cloud, scene, None
 
     def head_frame(self):
@@ -248,19 +251,24 @@ class Perception:
                 f'frame_to_cloud: mask {mask.shape} != depth {frame.depth.shape}')
         return pts
 
-    def _depth_to_cloud(self, mask, target_frame):
+    def _depth_to_cloud(self, mask, target_frame, frame=None):
         """
-        Back-project `mask` with the latest head depth into (N, 3) points in `target_frame`.
+        Back-project `mask` with a head depth frame into (N, 3) points in `target_frame`.
 
-        `mask` is bool HxW on the color grid, or None for every valid pixel.
-        Returns None when depth, intrinsics or TF are unavailable.
+        `mask` is bool HxW on the color grid, or None for every valid pixel. `frame`: the
+        head_frame the mask was made on, None for the latest. Returns None when depth,
+        intrinsics or TF are unavailable.
         """
-        frame = self.head_frame()
+        frame = self.head_frame() if frame is None else frame
         return None if frame is None else self.frame_to_cloud(frame, mask, target_frame)
 
-    def mask_to_cloud(self, mask_msg, target_frame='pelvis'):
+    def mask_to_cloud(self, mask_msg, target_frame='pelvis', frame=None):
         """
-        Back-project a mono8 mask with the latest head depth into an (N, 3) object cloud.
+        Back-project a mono8 mask with a head depth frame into an (N, 3) object cloud.
+
+        `frame`: the head_frame the mask was made on, None for the latest. Pass it: a
+        standing robot sways while the mask is made, and a later depth image puts the
+        mask beside the object.
 
         The cloud is in `target_frame`; None when fewer than MIN_GRASP_POINTS
         are valid. The mask must be on the color grid, which the aligned depth
@@ -271,7 +279,7 @@ class Perception:
             return None
         mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
                 .reshape(mask_msg.height, mask_msg.width) > 127)
-        pts = self._depth_to_cloud(mask, target_frame)
+        pts = self._depth_to_cloud(mask, target_frame, frame)
         if pts is None:
             return None
         if len(pts) < MIN_GRASP_POINTS:
@@ -309,9 +317,9 @@ class Perception:
             return None
         return pts
 
-    def scene_to_cloud(self, target_frame='pelvis'):
-        """Back-project the whole latest head depth frame into an (N, 3) scene cloud, or None."""
-        return self._depth_to_cloud(None, target_frame)
+    def scene_to_cloud(self, target_frame='pelvis', frame=None):
+        """Back-project a whole head_frame (None: the latest) into an (N, 3) cloud, or None."""
+        return self._depth_to_cloud(None, target_frame, frame)
 
     def pixel_to_point(self, x_px, y_px, target_frame='pelvis',
                        radius_px=POINT_PATCH_RADIUS_PX):

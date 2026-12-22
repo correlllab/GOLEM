@@ -12,17 +12,24 @@ service and action futures, so the node spins on a MultiThreadedExecutor with
 one reentrant callback group: the other threads keep the futures completing.
 """
 
-import threading
+import os
 
-import rclpy
-from rclpy.action import ActionServer, GoalResponse
-from rclpy.executors import MultiThreadedExecutor
-from std_srvs.srv import Trigger
+# One BLAS thread before numpy loads, as frame_task_server; the grasp reach process
+# (skills/grasp_reach.py) inherits it. A worker per core in either starves the policy node.
+os.environ['OPENBLAS_NUM_THREADS'] = '1'
+os.environ['OMP_NUM_THREADS'] = '1'
 
-from .base import SkillsBase, SKILL_ACTIONS
-from .run_telemetry import describe_goal
-from model_server.model_logging import ModelLogger, declare_logging_params
-from .skills import (
+import threading  # noqa: E402
+
+import rclpy  # noqa: E402
+from rclpy.action import ActionServer, GoalResponse  # noqa: E402
+from rclpy.executors import MultiThreadedExecutor  # noqa: E402
+from std_srvs.srv import Trigger  # noqa: E402
+
+from .base import SkillsBase, SKILL_ACTIONS  # noqa: E402
+from .run_telemetry import describe_goal  # noqa: E402
+from model_server.model_logging import ModelLogger, declare_logging_params  # noqa: E402
+from .skills import (  # noqa: E402
     OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
     GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
     FrontierExploreSkill, StepSkill, LocateSkill, FindObject,

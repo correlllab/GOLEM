@@ -25,6 +25,8 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, velocity_command)
+from golem_slam.workspace import Workspace
+from test_workspace_bounds import Bounds, SQUARE
 
 R = SkillStep.Result
 # s a stub base coasts on after a zero command
@@ -301,6 +303,11 @@ class StubNode(StepSkill):
         # the timed drive; test_a_small_move_walks_in_pulses turns pulses on
         self.params['step_pulse_below'] = 0.0
         self.params['step_pulse_below_yaw'] = 0.0
+        self.bounds = Bounds()
+
+    def inside_workspace(self, x, y, yaw, start=None):
+        """Return the verdict of the test's workspace: none is confirmed at first."""
+        return self.bounds.inside_workspace(x, y, yaw, start)
 
     def get_parameter(self, name):
         """Return the parameter's default."""
@@ -1674,3 +1681,32 @@ def test_a_diagonal_walk_that_drifts_aside_is_done_at_the_stops_forward_distance
     # the forward speed (here 0.2 m/s) is carried `lead` s ahead
     moving = [(0.1 * k, 0.02 * k, 0.0, 0.0) for k in range(5)]
     assert lmg_forward_left(stop, moving, 0.5) == pytest.approx(0.3 - 0.04 - 0.1)
+
+
+# a 6 m square around the stub's start, whose footprint and stop margin leave the base 2 m
+# or so to every side
+ROOM = Workspace([(-3, -3), (3, -3), (3, 3), (-3, 3)], SQUARE.footprint, SQUARE.stop_margin)
+
+
+def test_a_step_out_of_the_workspace_is_refused_before_the_base_moves():
+    """With a polygon in force a step that leaves it is refused; one that stays inside walks."""
+    node = StubNode()
+    node.bounds.hear(True, '', ROOM)
+    node.pose = [-2.0, 0.0, 0.0]
+    result, _ = _run(node, dx=-0.4)
+    assert result.outcome == R.REFUSED and 'outside the workspace' in result.message
+    assert not any(any(cmd) for cmd in node.sent)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED
+
+
+def test_a_step_without_a_map_pose_is_refused_only_under_a_workspace():
+    """Without a map pose a step cannot be checked: refused with a polygon, allowed without."""
+    node = StubNode()
+    pose = node._step_base_pose
+    node._step_base_pose = lambda parent='odom': (
+        (None, 'no map') if parent == 'map' else pose(parent))
+    assert _run(node, dy=0.2)[0].outcome == R.REACHED
+    node.bounds.hear(True, '', ROOM)
+    result, _ = _run(node, dy=-0.2)
+    assert result.outcome == R.REFUSED and 'no map' in result.message

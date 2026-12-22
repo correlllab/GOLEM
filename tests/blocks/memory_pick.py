@@ -8,6 +8,8 @@ detection means the object is in the head image; the retrieval is the real one (
 the sim's head-camera frames). The steps:
 
   seen     the robot stands before the table until the memory has captured it there;
+  bounds   the operator's part: a polygon around the floor is clicked and confirmed, without
+           which golem_skills does not walk to search;
   leave    Nav2 walks it into the open floor, facing away, and the skills' own short-term
            memory is reset, so only golem_object_memory knows where the object was;
   scores   the object's and an absent object's retrieval scores are recorded, with the pose
@@ -33,6 +35,9 @@ import stack_harness as SH  # noqa: E402
 AWAY = (-1.2, 0.0, math.pi)
 # s of sim time the robot stands before the table: several capture intervals of the memory
 SEEN_S = 12.0
+# m, relative to the first pose as AWAY: the workspace's corners. The planner keeps the robot's
+# centre 1.13 m inside, so the front ones lie past the table's near edge.
+WORKSPACE = ((1.9, 2.5), (-3.5, 2.5), (-3.5, -2.5), (1.9, -2.5))
 # m the base may sway while a skill that must not walk runs
 STAY_M = 0.25
 
@@ -53,13 +58,39 @@ class Scenario:
         from rcl_interfaces.srv import SetParameters
         from rclpy.action import ActionClient
         from custom_ros_messages.action import SkillNavigate, SkillRetrieveMemory
+        from geometry_msgs.msg import PointStamped
+        from std_msgs.msg import String
+        from std_srvs.srv import Trigger
         self.h = SH.Harness(out, 240, grasp_timeout=400)
         self.obj, self.body = obj, SH.target_body(obj)
         self.nav = ActionClient(self.h.node, NavigateToPose, "/navigate_to_pose")
         self.navigate = ActionClient(self.h.node, SkillNavigate, "/skill/navigate")
         self.retrieve = ActionClient(self.h.node, SkillRetrieveMemory, "/skill/retrieve_memory")
         self.params = self.h.node.create_client(SetParameters, "/golem_skills/set_parameters")
+        self.clicks = self.h.node.create_publisher(PointStamped, "/clicked_point", 10)
+        self.confirm = self.h.node.create_client(Trigger, "/workspace/confirm")
+        self.workspace = None
+        self.h.node.create_subscription(String, "/workspace/state", self.on_workspace, 1)
         self.rec = {"object": obj, "steps": {}}
+
+    def on_workspace(self, msg):
+        """Keep the workspace node's last state."""
+        self.workspace = json.loads(msg.data)
+
+    def bound(self, home):
+        """Click WORKSPACE's corners around `home` (map), confirm them and wait until they are in force."""
+        from geometry_msgs.msg import PointStamped
+        h = self.h
+        h.wait_until(lambda: self.clicks.get_subscription_count() > 0, 30.0)
+        for dx, dy in WORKSPACE:
+            msg = PointStamped()
+            msg.header.frame_id = "map"
+            msg.point.x, msg.point.y, _ = compose(home, (dx, dy, 0.0))
+            self.clicks.publish(msg)
+            h.wait_sim(0.5)
+        r = h.call(self.confirm)
+        ready = bool(r and r.success) and h.wait_until(lambda: bool(self.workspace and self.workspace["ready"]), 30.0)
+        return self.note("bounds", ready, message=None if r is None else r.message, state=self.workspace)
 
     def goal(self, client, goal, sim_s):
         """Send a goal and wait for it: the result response, or None."""
@@ -144,6 +175,8 @@ class Scenario:
         frames = self.scores(self.obj)
         if not self.note("seen", bool(frames) and self.in_view(), map_pose=home, truth=self.truth(),
                          stored=len(frames or [])):
+            return False
+        if not self.bound(home):
             return False
         away = self.leave(home)
         if not self.note("leave", away["nav_status"] == 4 and not away["in_view"], **away):

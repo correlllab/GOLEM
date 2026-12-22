@@ -3,7 +3,8 @@
 from launch.actions import DeclareLaunchArgument
 
 # The arguments passed through to h12_locomanipulationgame.launch.py as they are.
-GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel')
+GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel',
+             'planner_obstacles')
 # Nav2's velocity smoother publishes here, not on /cmd_vel, and marl_deploy_node walks on
 # it only while the operator's /cmd_vel is quiet, so a Nav2 tail cannot walk the robot
 # against the operator.
@@ -22,6 +23,12 @@ def game_arguments():
         DeclareLaunchArgument('prepose_max_vel', default_value='0.25',
                               description='rad/s, the fastest joint target during that ramp; '
                                           'it lengthens the ramp'),
+        DeclareLaunchArgument('planner_obstacles', default_value='none',
+                              description="the point clouds golem_ompl's planner keeps planned "
+                                          "arm goals clear of (its planner.launch.py's "
+                                          "obstacles: '<topic>=<m>,...'); 'none': the robot's "
+                                          'own body only. A listed topic without a fresh cloud '
+                                          'refuses every planned goal'),
         DeclareLaunchArgument('safety_config', default_value='relax_safety_split.yaml',
                               description='golem_safety config: a name under its config/h12/, '
                                           'or a path'),

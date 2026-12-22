@@ -72,9 +72,14 @@ the command goes to zero. Engagement clears prior velocity commands.
 A publisher still running can move the robot on its next message.
 
 Arm targets in other TF frames resolve once, then move with the stance.
-Leave an arm’s frame ID empty to preserve it. **The policy ignores `plan`.**
-The wrist can swing away from the straight path and walking continues during
-arm motion. Check `outcome` and `message` after every goal. A timeout returns
+Leave an arm’s frame ID empty to preserve it. Every goal is checked against the
+robot's own body before the arms move. With `plan` true, `golem_ompl` plans a
+path for the torso and both arms (0.2 to 3 s). With `plan` false the joints move
+straight to the goal at once, for short steps; that line is checked too. A goal
+without a clear motion ends `FAILED` with a `message` that starts with
+`arm planner: ` and the arms stay still. Send a different goal then. A goal that
+only a crouch would reach is refused. Goals run one after the other.
+The wrist can swing away from the path and walking continues during arm motion. Check `outcome` and `message` after every goal. A timeout returns
 `NOT_REACHED`. A fault, episode restart or state older than one second aborts
 an active goal. Cancellation does not cancel navigation.
 
@@ -164,10 +169,11 @@ pre-pose. Confirmation separately engages the policy. Inspect the
 [recorded engagement hazards](../golem_sys_id/reports/2026-12-17_sim_to_real.md)
 before any retry.
 
-**The arm guard does not check the goal or the path before moving.** It stops
-an arm that is already closing on the body, judged by coarse spheres that leave
-parts of the shoulders and lower torso outside. It does not see the legs, held
-objects or the surroundings. Choose goals that are clear of the body.
+**Arm goals are checked against the robot's own body only,** judged by coarse
+spheres that leave parts of the shoulders and lower torso outside. Neither the
+check nor the arm guard, which stops an arm already closing on the body, sees
+the legs or held objects. Planned goals avoid the surroundings only with the
+launch's `planner_obstacles`; goals with `plan` false never do.
 
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.
@@ -194,4 +200,6 @@ controllers.
 - `waiting_confirm` — check pre-pose tracking and the service response.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
 - `ARM GUARD` in the log — the goal or its path meets the body; send one that is clear.
+- `arm planner:` in a goal's message — the reason follows; "is not running" means
+  `arm_planner_server` is missing (the lmg launches start it with the policy).
 - Refused arm goal — check engagement, band release, TF freshness and state.

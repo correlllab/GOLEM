@@ -21,9 +21,14 @@ within the tolerance of its target as the controller keeps it for settle_s (robo
 height over the ground, so a target accepted in the pelvis frame moves in it as the pelvis rises and lowers), and
 aborts at its timeout (robot time from its start; 0: the default); a cancel or the timeout stops the targeted arms
 where they are (MarlController.hold_arms). abort_all() aborts the running and the queued goals (a fault, a stale
-/lowstate, the episode's restart). ``plan`` is accepted and ignored: the policy moves directly. The result's outcome
+/lowstate, the episode's restart). Without a planner ``plan`` is ignored and the policy moves directly, unchecked. The result's outcome
 is REACHED on success, NOT_REACHED at the timeout, CANCELED on a cancel (running or queued) and FAILED for every other
 abort (a goal refused or that cannot run, abort_all()).
+
+With a planner (goal_planner.GoalPlanner) a goal gets its motion checked before it starts, on its own thread, once the
+goals before it have ended: ``plan`` true asks for a planned path, false for a straight joint motion. A goal without a
+clear motion fails with GoalPlanner's reason and the arms stay still; a cancel ends the wait. Its timeout runs from the
+start of the motion.
 """
 
 import threading
@@ -41,6 +46,7 @@ from rclpy.node import Node
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
+from lmg_deploy.goal_planner import GoalRefused, Motion, Snapshot
 from lmg_deploy.grasp_goal import ARMS, GRASP_FRAMES, GoalJudge, GraspFrames, pose_error
 from lmg_deploy.rotations import quat_apply, quat_mul, quat_unique, wxyz_to_xyzw, xyzw_to_wxyz
 
@@ -54,6 +60,9 @@ STANCE_FRAME = "stance"
 FEEDBACK_PERIOD_S = 0.04   # s of steady time between a waiting goal's feedback messages (25 Hz)
 TF_WAIT_S = 1.0            # s of steady time a goal with a world-frame target listens to TF for its transforms
 TF_MAX_AGE_S = 0.5         # s of robot time: a world-frame target whose newest transform is older is refused
+START_TOL_RAD = 0.10       # rad: a motion whose start the arms have left by more (the robot walked meanwhile) is planned
+MOTIONS_TRIED = 3          # again, this many times in all
+MOTION_POLL_S = 0.005      # s of steady time between a waiting goal's looks at whether its motion may be found now
 TF_POLL_S = 0.02           # s of steady time between TF lookups while waiting
 
 
@@ -68,6 +77,9 @@ class _Goal:
     handle: object
     targets: dict                    # arm index -> (position m, quaternion wxyz), pelvis frame
     timeout_s: float                 # s of robot time from its start
+    plan: bool = False               # a planned path, not a straight motion
+    motion: Motion | None = None     # its checked motion, once it has one
+    motions_tried: int = 0
     done: threading.Event = field(default_factory=threading.Event)
     outcome: tuple | None = None     # (GraspFrameTarget.Result outcome constant, message)
     errors: list | None = None       # per arm (m, rad); (0, 0) for an arm without a target
@@ -79,12 +91,13 @@ class GraspGoalServer:
     """Run /grasp_frame_target's action server on a thread of its own and its goals on the control tick."""
 
     def __init__(self, node: Node, kin, tolerance_m: float, tolerance_rad: float, settle_s: float,
-                 default_timeout_s: float, ready):
+                 default_timeout_s: float, ready, planner=None):
         """Start the action server on a node and executor of its own, beside node (the control node).
 
         kin: the control node's kinematics.ArmKinematics, GRASP_FRAMES among its extra frames, already updated.
         ready(): None when a goal may start, else why not (the node not engaged yet, latched, ...); called on the
-        action server's thread, so it reads flags only. Raises ValueError when kin lacks the grasp frames.
+        action server's thread, so it reads flags only. planner: the goal_planner.GoalPlanner every goal's motion comes
+        from, or None. Raises ValueError when kin lacks the grasp frames.
         """
         self._node = node
         self._kin = kin
@@ -92,6 +105,8 @@ class GraspGoalServer:
         self._tolerance = (float(tolerance_m), float(tolerance_rad), float(settle_s))
         self._default_timeout_s = float(default_timeout_s)
         self._ready = ready
+        self._planner = planner
+        self._snapshot: Snapshot | None = None   # the control tick's last, for the goal at the head of the queue
         self._lock = threading.Lock()
         self._queue: deque[_Goal] = deque()
         self._active: _Goal | None = None
@@ -131,13 +146,16 @@ class GraspGoalServer:
         except GoalError as error:
             return self._end(goal_handle, Result.FAILED, str(error))
         timeout = goal_handle.request.timeout.sec + 1e-9 * goal_handle.request.timeout.nanosec
-        goal = _Goal(goal_handle, targets, timeout if timeout > 0.0 else self._default_timeout_s)
+        goal = _Goal(goal_handle, targets, timeout if timeout > 0.0 else self._default_timeout_s,
+                     plan=bool(goal_handle.request.plan))
         self._node.get_logger().info("grasp frame target: " + "; ".join(
             f"{ARMS[arm]} to {np.round(pos, 3).tolist()} m" for arm, (pos, _) in targets.items())
             + f", timeout {goal.timeout_s:.1f} s")
         with self._lock:
             self._queue.append(goal)
-        while not goal.done.wait(FEEDBACK_PERIOD_S):
+        while not goal.done.wait(MOTION_POLL_S if self._planner is not None and goal.motion is None
+                                 else FEEDBACK_PERIOD_S):
+            self._find_motion(goal)
             with self._lock:
                 errors = goal.errors
             if errors is not None:
@@ -146,6 +164,29 @@ class GraspGoalServer:
                     = errors
                 goal_handle.publish_feedback(feedback)
         return self._end(goal_handle, *goal.outcome)
+
+    def _find_motion(self, goal: _Goal) -> None:
+        """Get goal its checked motion if it is the next to start and has none; end it when it is refused."""
+        with self._lock:
+            snapshot, self_next = self._snapshot, bool(self._queue) and self._queue[0] is goal
+            if self._planner is None or not self_next or goal.motion is not None or snapshot is None:
+                return
+        poses = snapshot.believed.copy()
+        for arm, (pos, quat) in goal.targets.items():
+            poses[arm] = self.frames.wrist_goal(arm, pos, quat)
+        try:
+            if goal.motions_tried >= MOTIONS_TRIED:
+                raise GoalRefused("the arms kept moving while the motion was planned; stop walking and send it again")
+            goal.motions_tried += 1
+            motion = self._planner.motion(poses, snapshot, goal.plan)
+        except GoalRefused as error:
+            with self._lock:
+                if goal in self._queue:   # not canceled or aborted meanwhile
+                    self._queue.remove(goal)
+                    self._finish(goal, Result.FAILED, str(error))
+            return
+        with self._lock:
+            goal.motion = motion
 
     def _end(self, goal_handle, outcome: int, message: str):
         """End goal_handle with outcome (a Result constant) and message; return its result.
@@ -258,7 +299,11 @@ class GraspGoalServer:
             for goal in [g for g in self._queue if g.handle.is_cancel_requested]:
                 self._queue.remove(goal)
                 self._finish(goal, Result.CANCELED, "canceled before it started; the arms did not move for it")
-            if self._active is None and self._queue and may_start:
+            # the snapshot a waiting goal's motion is found from: nothing else moves the arms until it starts
+            waiting = self._planner is not None and self._active is None and bool(self._queue) and may_start
+            self._snapshot = (Snapshot(controller.ik_q.copy(), controller.believed.copy(),
+                                       controller.stance_frame(controller.last_state), q.copy()) if waiting else None)
+            if self._active is None and self._queue and may_start and self._may_run(self._queue[0], controller):
                 self._start(self._queue.popleft(), now, controller)
             goal = self._active
         if goal is None:
@@ -277,12 +322,23 @@ class GraspGoalServer:
             self._end_active(Result.NOT_REACHED,
                              f"timed out after {goal.timeout_s:.1f} s; the arms hold where they are ({text})")
 
+    def _may_run(self, goal: _Goal, controller) -> bool:
+        """Return whether goal has what it needs to start; a motion the arms have left the start of is dropped."""
+        if self._planner is None:
+            return True
+        if goal.motion is not None and np.abs(goal.motion.path[0] - controller.ik_q).max() > START_TOL_RAD:
+            goal.motion = None
+        return goal.motion is not None
+
     def _start(self, goal: _Goal, now: float, controller) -> None:
         """Start goal (the lock held): the targeted arms' wrist goals to put their grasp frames on the targets."""
         poses = controller.believed.copy()
         for arm, (pos, quat) in goal.targets.items():
             poses[arm] = self.frames.wrist_goal(arm, pos, quat)
-        controller.request_arm_goal(poses, arms=list(goal.targets))
+        if goal.motion is None:
+            controller.request_arm_goal(poses, arms=list(goal.targets))
+        else:
+            controller.request_motion(poses, list(goal.targets), goal.motion.path, goal.motion.dt)
         goal.deadline = now + goal.timeout_s
         goal.judge = GoalJudge(*self._tolerance)
         self._active = goal

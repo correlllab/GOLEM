@@ -132,11 +132,13 @@ from lmg_deploy.imu_calibration import (
     load_calibration,
     still_and_loaded,
 )
+from lmg_deploy.goal_planner import GoalPlanner
 from lmg_deploy.grasp_goal import GRASP_FRAMES
 from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
+from lmg_deploy.path_client import PathClient
 from lmg_deploy.rotations import projected_gravity
 from lmg_deploy.tick_timing import is_catch_up
 from lmg_deploy.velocity_input import VelocitySources
@@ -309,13 +311,20 @@ class MarlDeployNode(Node):
             raise ValueError(f"grasp_frame_target has unknown keys {sorted(unknown)} (config/example.yaml)")
         self._pose_every = max(1, int(round(control_hz / GRASP_POSE_HZ)))
         self._pose_ticks = 0
-        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, **grasp)
+        # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
+        urdf_path = self.get_parameter("urdf_path").value
+        body = os.path.splitext(urdf_path)[0] + "_sphere"
+        self._paths = PathClient(self, cfg["joint_names"], self.controller)
+        self._goal_planner = GoalPlanner((cfg, urdf_path, f"{body}.urdf", f"{body}_collision.srdf", calibration),
+                                         self._paths.request, (grasp["tolerance_m"], grasp["tolerance_rad"]),
+                                         self.get_logger().warn)
+        self._goal_planner.warm_up()
+        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
         guard = {**ARM_GUARD_DEFAULTS, **(cfg.get("arm_guard") or {})}
         unknown = set(guard) - set(ARM_GUARD_DEFAULTS)
         if unknown:
             raise ValueError(f"arm_guard has unknown keys {sorted(unknown)} (config/example.yaml)")
         # SAFETY: the node does not start without the guard's body model, which CL_Assets keeps beside the URDF
-        body = os.path.splitext(self.get_parameter("urdf_path").value)[0] + "_sphere"
         self._arms_guard = GuardedArms(ArmGuard(f"{body}.urdf", f"{body}_collision.srdf", cfg["joint_names"],
                                                 guard["margin_m"], guard["react_s"], guard["brake_mps2"]),
                                        guard["settle_s"])
@@ -433,6 +442,8 @@ class MarlDeployNode(Node):
         """Stop the /grasp_frame_target server, then destroy the node."""
         if hasattr(self, "_grasp"):
             self._grasp.shutdown()
+            self._goal_planner.shutdown()
+            self._paths.shutdown()
         super().destroy_node()
 
     def _latch(self, reason: str) -> None:

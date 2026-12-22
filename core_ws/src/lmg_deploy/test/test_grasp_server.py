@@ -21,6 +21,7 @@ from rclpy.executors import MultiThreadedExecutor
 from tf2_ros import StaticTransformBroadcaster
 
 from lmg_deploy import rotations as R
+from lmg_deploy.goal_planner import GoalRefused, Motion
 from lmg_deploy.grasp_goal import GRASP_FRAMES
 from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.kinematics import ArmKinematics
@@ -37,7 +38,18 @@ class StandInController:
     def __init__(self):
         """Start with no command."""
         self.believed = np.zeros((2, 7))
-        self.goals, self.holds = [], []
+        self.goals, self.holds, self.motions = [], [], []
+        self.ik_q, self.last_state = np.zeros(15), None
+
+    def stance_frame(self, state):
+        """Return the stance frame at the pelvis."""
+        return np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0])
+
+    def request_motion(self, poses, arms, path, dt):
+        """Record a checked motion and command the targeted arms' poses."""
+        self.motions.append((np.array(path), dt))
+        for arm in arms:
+            self.believed[arm] = poses[arm]
 
     def request_arm_goal(self, poses, arms=None):
         """Record a goal, its wrist poses and its arms, and command the targeted arms' poses."""
@@ -53,7 +65,7 @@ class StandInController:
 class Rig:
     """Hold a control node with the server, a client node, the kinematics and the test's robot time."""
 
-    def __init__(self, ready=lambda: None):
+    def __init__(self, ready=lambda: None, planner=None):
         """Start both nodes; the client node spins on its own thread, the server on its."""
         rclpy.init()
         cfg = shipped_cfg()
@@ -63,7 +75,7 @@ class Rig:
         self.q = np.array(cfg["default_joint_pos"], dtype=np.float64)
         self.kin.update(self.q)
         self.node = rclpy.create_node("grasp_server_test_control")
-        self.server = GraspGoalServer(self.node, self.kin, ready=ready, **TOLERANCE)
+        self.server = GraspGoalServer(self.node, self.kin, ready=ready, planner=planner, **TOLERANCE)
         self.ctrl = StandInController()
         self.client_node = rclpy.create_node("grasp_server_test_client")
         self.client = ActionClient(self.client_node, GraspFrameTarget, "/grasp_frame_target")
@@ -84,9 +96,9 @@ class Rig:
         """Return the arm's grasp-frame pose (position, quaternion wxyz) at the rig's joints."""
         return self.kin.frame_poses(self.q, list(GRASP_FRAMES))[arm]
 
-    def send(self, targets, frame_id="pelvis", timeout=0.0, feedback=None):
+    def send(self, targets, frame_id="pelvis", timeout=0.0, feedback=None, plan=False):
         """Send a goal {arm: (position, quaternion wxyz)}; return its goal handle."""
-        goal = GraspFrameTarget.Goal()
+        goal = GraspFrameTarget.Goal(plan=plan)
         for arm, (pos, quat) in targets.items():
             stamped = goal.left if arm == 0 else goal.right
             stamped.header.frame_id = frame_id
@@ -311,3 +323,73 @@ def test_a_goal_waits_while_the_arms_are_being_stopped(rig):
     assert rig.server.busy and rig.ctrl.goals == [] and not result.done()
     rig.tick(1.0, until=lambda: bool(rig.ctrl.goals))
     assert len(rig.ctrl.goals) == 1
+
+
+class StandInPlanner:
+    """Answer as GoalPlanner: a motion to one joint pose, or a refusal, after a delay."""
+
+    def __init__(self, refusal=None, delay=0.0):
+        """refusal: the reason every goal is refused for, or None."""
+        self.refusal, self.delay, self.asked = refusal, delay, []
+
+    def motion(self, poses, snapshot, planned):
+        """Record the request and answer it."""
+        self.asked.append(planned)
+        time.sleep(self.delay)
+        if self.refusal:
+            raise GoalRefused(self.refusal)
+        return Motion(np.stack([snapshot.joints, np.full(15, 0.3)]), 0.0)
+
+
+@pytest.fixture
+def planned_rig(request):
+    """Return a Rig whose goals go through the StandInPlanner given as the fixture's parameter."""
+    if os.environ.get("ROS_DOMAIN_ID", "0") in ("", "0"):
+        pytest.skip("publishes on ROS: set ROS_DOMAIN_ID to a non-zero domain")
+    rig = Rig(planner=StandInPlanner(**request.param))
+    rig.planner = rig.server._planner
+    yield rig
+    rig.close()
+
+
+@pytest.mark.parametrize("planned_rig", [{}], indirect=True)
+@pytest.mark.parametrize("plan", [True, False])
+def test_a_goal_runs_the_motion_the_planner_checked(planned_rig, plan):
+    """The arms get the planner's motion, asked for with the goal's plan flag, and never an unchecked goal."""
+    result = planned_rig.run(planned_rig.send({0: planned_rig.grasp_pose(0)}, plan=plan), 3.0)
+    assert result.result.outcome == Result.REACHED
+    assert planned_rig.planner.asked == [plan]
+    assert len(planned_rig.ctrl.motions) == 1 and planned_rig.ctrl.goals == []
+
+
+@pytest.mark.parametrize("planned_rig", [{"refusal": "no clear path"}], indirect=True)
+def test_a_refused_goal_moves_nothing_and_says_why(planned_rig):
+    """A goal without a clear motion fails with the planner's reason; the arms get no command."""
+    result = planned_rig.run(planned_rig.send({0: planned_rig.grasp_pose(0)}), 3.0)
+    assert result.result.outcome == Result.FAILED and result.result.message == "arm planner: no clear path"
+    assert planned_rig.ctrl.motions == [] and planned_rig.ctrl.goals == [] and planned_rig.ctrl.holds == []
+    assert not planned_rig.server.busy
+
+
+@pytest.mark.parametrize("planned_rig", [{"delay": 0.5}], indirect=True)
+def test_a_goal_canceled_while_it_is_planned_never_starts(planned_rig):
+    """A cancel during the planning ends the goal as CANCELED, and the late motion is dropped."""
+    handle = planned_rig.send({0: planned_rig.grasp_pose(0)})
+    planned_rig.tick(0.2)
+    handle.cancel_goal_async()
+    result = planned_rig.run(handle, 3.0)
+    planned_rig.tick(0.6)
+    assert result.result.outcome == Result.CANCELED
+    assert planned_rig.ctrl.motions == [] and not planned_rig.server.busy
+
+
+@pytest.mark.parametrize("planned_rig", [{"delay": 0.2}], indirect=True)
+def test_a_motion_the_arms_have_left_is_planned_again(planned_rig):
+    """If the arms' command moved off the motion's start while it was planned, it is planned from the new one."""
+    handle = planned_rig.send({0: planned_rig.grasp_pose(0)})
+    planned_rig.tick(0.1)
+    planned_rig.ctrl.ik_q = np.full(15, 0.2)
+    planned_rig.run(handle, 3.0)
+    (path, _), = planned_rig.ctrl.motions
+    np.testing.assert_allclose(path[0], 0.2)
+    assert len(planned_rig.planner.asked) == 2

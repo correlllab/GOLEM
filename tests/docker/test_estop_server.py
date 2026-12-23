@@ -80,7 +80,10 @@ class EstopServerTests:
     def setUp(self):
         """Load the sim's module and start its server on a free port, quietly."""
         self.module = load(SERVERS[self.sim], f'estop_server_{self.sim}')
-        self.server = self.module.EstopServer(free_port(), 'test')
+        # Without a terminal, even when the tests run in one: its key thread would read the
+        # terminal that a test puts in sys.stdin.
+        with patch.object(sys, 'stdin', io.StringIO()):
+            self.server = self.module.EstopServer(free_port(), 'test')
         with contextlib.redirect_stdout(io.StringIO()):
             self.server.start()
         self.addCleanup(self.shutdown)

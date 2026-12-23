@@ -47,6 +47,38 @@ What the runs showed:
 - The node's IMU check, after 5 s standing in the first bag, read roll -0.06 / pitch +1.10 deg against
   the kinematics, over its 1 deg warning.
 
+## Upper-body stops at zero torque, 2026-12-23
+
+| Bag | Start (local) | Length | What was moved |
+|---|---|---|---|
+| `1223_wrist_limits` | 2026-12-23 14:58 | 330 s | the arms, by hand: both wrists, the left arm, the right shoulder pitch and roll to their stops; **the right shoulder yaw, right elbow and torso not swept** |
+
+`ros2 launch golem_sys_id h12_zero_motors.launch.py record_bag:=false` on the onboard PC, `motor_mode` 1
+(the 2026-12-15 runs were in mode 0). The bag holds `/lowstate`, `/lowcmd`, `/safety/lowcmd_in`,
+`/safety/heartbeat`, `/estop/*` and `/rosout`; every gain and torque in `/lowcmd` is 0 and `/lowstate`
+has no drops. `npz/1223_wrist_limits.npz` is the bag through `analysis/extract.py` with `/rosout`.
+
+The furthest angle held for 0.1 s, against `golem_safety`'s `robots/h12.yaml` (rad; `short` is inside the table):
+
+| Joint | Table | Held | Lower / upper end |
+|---|---|---|---|
+| left wrist roll | -3.0334 / 2.7809 | -3.0273 / 2.7655 | 0.4 / 0.9 deg short |
+| left wrist pitch | -0.4908 / 0.4882 | -0.4864 / 0.4606 | 0.3 / 1.6 deg short |
+| left wrist yaw | -1.2227 / 1.2188 | -1.2135 / 1.2119 | 0.5 / 0.4 deg short |
+| right wrist roll | -2.7842 / 3.0150 | -2.7947 / 2.9985 | 0.6 deg past / 1.0 deg short |
+| right wrist pitch | -0.4605 / 0.4970 | -0.4531 / 0.4881 | 0.4 / 0.5 deg short |
+| right wrist yaw | -1.2086 / 1.2512 | -1.1946 / 1.2280 | 0.8 / 1.3 deg short |
+
+- No limit was changed. A stop pushed by hand is good to about 0.01-0.02 rad (0.6-1.1 deg), and a
+  softer push reads short. `golem_safety` clips 2 deg inside the table, so inside every stop measured
+  here, by 0.4 deg at the left wrist pitch's upper end.
+- To repeat: the left wrist pitch's upper stop (0.466 in `joint_limits_test_2`) and the right wrist
+  yaw's (one or two pushes here; 1.250 on 2026-12-15).
+- The left arm and the right shoulder pitch and roll repeat the table within 1 deg.
+- The right shoulder yaw moved only -0.79 to 0.48 (table -3.04 / 2.66) and the right elbow -0.22 to
+  2.63 (-0.99 / 3.14), in the last 45 s. Those are not stops. The bag does not say whether
+  they were blocked; the right shoulder yaw is the joint of `1221_paperv3_200hz_engage_2`'s torque estop.
+
 ## `PaperV3_100Hz` engage and walks, 2026-12-21
 
 | Bag | Start (local) | Length | What it is |

@@ -325,7 +325,6 @@ class MarlDeployNode(Node):
                                           guard["margin_m"], calibration, path_client.connect),
                                          (grasp["tolerance_m"], grasp["tolerance_rad"]),
                                          self.get_logger().warn)
-        self._goal_planner.warm_up()
         self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
         self._arms_guard = GuardedArms(ArmGuard(f"{body}.urdf", f"{body}_collision.srdf", cfg["joint_names"],
                                                 guard["margin_m"], guard["react_s"], guard["brake_mps2"],

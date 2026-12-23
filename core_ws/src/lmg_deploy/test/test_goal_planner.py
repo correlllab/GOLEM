@@ -621,3 +621,37 @@ def test_the_hand_stays_at_a_pose_at_its_limits(solver):
     ctrl.center_torso = False
     ctrl.request_arm_goal(ctrl.rest_pose)
     assert ctrl.center_torso
+
+
+def test_the_node_need_not_wait_for_the_solver_process():
+    """The planner is there at once and its process loads beside it, so the node commands the robot no later for it; the
+    first goal waits for it instead."""
+    start = time.monotonic()
+    planner = GoalPlanner(_solver_args(), TOLERANCE, lambda text: None)
+    try:
+        assert time.monotonic() - start < 0.3
+        ctrl, _ = shipped._controller()
+        snapshot = Snapshot(ctrl.default[UPPER_START:].copy(), ctrl.rest_pose.copy(), STANCE, ctrl.default.copy())
+        poses = ctrl.rest_pose.copy()
+        poses[0, 2] += 0.08
+        assert planner.motion(poses, snapshot, False, time.monotonic() + 60.0, threading.Event()) is not None
+    finally:
+        planner.shutdown()
+
+
+def test_a_solver_process_that_cannot_start_is_reported_and_refuses_the_goals():
+    """A missing body model: the log says so without a goal, and a goal is refused, never run unchecked."""
+    told = []
+    arguments = list(_solver_args())
+    arguments[2] = "/nowhere.urdf"
+    planner = GoalPlanner(tuple(arguments), TOLERANCE, told.append)
+    try:
+        end = time.monotonic() + 60.0
+        while not told and time.monotonic() < end:
+            time.sleep(0.05)
+        assert "did not start" in told[0]
+        snapshot = Snapshot(np.zeros(15), np.zeros((2, 7)), STANCE, np.zeros(27))
+        with pytest.raises(GoalRefused):
+            planner.motion(np.zeros((2, 7)), snapshot, False, time.monotonic() + 60.0, threading.Event())
+    finally:
+        planner.shutdown()

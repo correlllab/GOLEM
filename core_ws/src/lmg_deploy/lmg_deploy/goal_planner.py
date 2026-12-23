@@ -368,6 +368,13 @@ class GoalPlanner:
         self._ended = context.RawValue("q", 0)
         self._pool = ProcessPoolExecutor(1, mp_context=context, initializer=_start_solver,
                                          initargs=(self._ended, *self._solver_args))
+        # it loads now, not with the first goal; what stops it is told at once, and every goal is refused until it runs
+        self._pool.submit(_ready).add_done_callback(self._loaded)
+
+    def _loaded(self, ready) -> None:
+        """Log what kept the solver process from starting."""
+        if not ready.cancelled() and ready.exception() is not None:
+            self._log(f"the arm goals' solver did not start: {ready.exception()!r}")
 
     def _restart(self, broken: ProcessPoolExecutor) -> None:
         """Replace the broken pool, once, whichever goal's thread comes first."""
@@ -376,7 +383,6 @@ class GoalPlanner:
                 return
             broken.shutdown(wait=False)
             self._start()
-            self._pool.submit(_ready)   # it loads now, not with the next goal
 
     def _give_up(self, search: int) -> None:
         """End search number search, and any before it, in the solver process."""

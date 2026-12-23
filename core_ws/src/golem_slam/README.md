@@ -128,15 +128,18 @@ ros2 run golem_slam place list
 ```
 
 **Read the answer**: it says whether the polygon was saved with the map, and why if not. A
-save takes 5 to 10 s, because it waits for the next `/map`. The services behind the command
+save takes 5 to 10 s, because it waits for the next `/map`. It is refused when the robot moves
+meanwhile, and when it would replace a place that has a polygon by one without. The services behind the command
 are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/places/list`
 (`std_srvs/srv/Trigger`).
 
 **A saved place cannot be loaded yet.** Every bringup still starts a new map.
 
 Places go to `places_dir`, by default `places/` in the workspace sourced (`core_ws/places`,
-which Git ignores and which outlives the container). A save that fails or is killed never
-leaves a broken place under a name, and never harms the one it was to replace. The folder
+which Git ignores and which outlives the container; its files belong to root). A save that
+fails or is killed never leaves a broken place under a name. The one it was to replace stays
+whole; after a kill at the last moment `place list` says that the next bringup or save puts it
+back. Stopping the `place save` command does not stop the save. The folder
 holds slam_toolbox's pose graph, the 2D map for `nav2_map_server`, the polygon and
 `place.yaml`; `golem_slam/places.py` describes them. `place list` checks each file's checksum.
 The polygon carries its map's id and is refused beside any other map.

@@ -4,7 +4,8 @@ Save and list places from a shell.
   ros2 run golem_slam place save <name> [--overwrite]   through the running bringup
   ros2 run golem_slam place list [--dir <places_dir>]   from the folder; needs no bringup
 
-Exits 0 when done, 1 when nothing was saved, 2 for bad arguments.
+Exits 0 when done, 1 when nothing was saved or no answer came, 2 for bad arguments. A save
+already asked for goes on in the bringup when this command is interrupted or gets no answer.
 """
 import argparse
 import sys

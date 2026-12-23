@@ -16,7 +16,7 @@ back when the save stopped between the two renames.
 
 No ROS here: golem_slam.places_node takes the map and the graph from the running nodes.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import os
@@ -43,6 +43,9 @@ PARTIAL, REPLACED = '.partial-', '.replaced-'
 OCCUPIED_FROM, FREE_TO = 65, 25
 # map.pgm's grey values, as nav2_map_server writes them
 OCCUPIED_GREY, FREE_GREY, UNKNOWN_GREY = 0, 254, 205
+# map.yaml's thresholds on (255 - grey) / 255. The unknown grey is 0.1961: with the usual 0.25
+# for free, nav2_map_server loads all unknown space as free floor
+OCCUPIED_THRESH, FREE_THRESH = 0.65, 0.196
 
 
 def storage_dir():
@@ -121,7 +124,7 @@ def write_map(folder, cells, resolution, origin):
     _write_yaml(os.path.join(folder, MAP_META), {
         'image': MAP_IMAGE, 'mode': 'trinary', 'resolution': float(resolution),
         'origin': [float(v) for v in origin], 'negate': 0,
-        'occupied_thresh': 0.65, 'free_thresh': 0.25})
+        'occupied_thresh': OCCUPIED_THRESH, 'free_thresh': FREE_THRESH})
 
 
 def write_polygon(folder, map_id, polygon):
@@ -176,7 +179,9 @@ def new_place(root, name, overwrite=False):
         if os.path.lexists(place):
             os.rename(place, replaced)
         os.rename(partial, place)
-        _sync(root)
+        # the new place is in force from here on, so nothing may report the save as failed
+        with suppress(OSError):
+            _sync(root)
         shutil.rmtree(replaced, ignore_errors=True)
     except BaseException:
         shutil.rmtree(partial, ignore_errors=True)
@@ -229,9 +234,12 @@ def read_place(root, name):
         raise ValueError(f'{path} has format {place.get("format")!r}; this version reads '
                          f'{FORMAT}')
     files = place.get('files')
-    if (not isinstance(files, dict) or not place.get('map_id')
+    if (not isinstance(files, dict) or not all(place.get(k) for k in ('map_id', 'saved'))
+            or 'robot' not in place
             or not {*GRAPH_FILES, MAP_IMAGE, MAP_META} <= set(files)):
-        raise ValueError(f'{path}/{PLACE} lacks its map_id or some of its files')
+        raise ValueError(f'{path}/{PLACE} lacks its map_id, robot, date or some of its files')
+    if os.path.exists(os.path.join(path, POLYGON)) and POLYGON not in files:
+        raise ValueError(f'{path}/{POLYGON} was not saved with the place')
     for entry, digest in files.items():
         file = os.path.join(path, os.path.basename(entry))
         if not os.path.isfile(file):
@@ -254,12 +262,16 @@ def read_place(root, name):
 def list_places(root):
     """Return {name: read_place's result, or the text of what is wrong with it}, by name."""
     places = {}
-    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+    entries = sorted(os.listdir(root)) if os.path.isdir(root) else []
+    for name in (e[len(REPLACED):] for e in entries if e.startswith(REPLACED)):
+        if name not in entries:
+            places[name] = 'replacing it was interrupted; the next bringup or save puts it back'
+    for name in entries:
         if name_error(name) or not os.path.isdir(os.path.join(root, name)):
             continue
         try:
             places[name] = read_place(root, name)
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             places[name] = str(error)
     return places
 

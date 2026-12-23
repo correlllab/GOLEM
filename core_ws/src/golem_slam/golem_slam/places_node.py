@@ -4,8 +4,9 @@ Save the running map and the confirmed workspace polygon as a named place.
 /places/save (custom_ros_messages/SavePlace) has slam_toolbox write its pose graph, takes the
 next /map after it, the polygon in force and where the robot stands (the spot 'saved_here'),
 and writes them to <places_dir>/<name> (golem_slam.places describes the folder). It fails,
-leaving nothing, when one of these does not come. The robot should stand still: a scan added
-between the graph and the map would be in one of them only.
+leaving nothing, when one of these does not come, when the robot's pose in the map changed
+meanwhile (a scan added between the graph and the map would be in one of them only), and when
+it would replace a place that has a polygon by one without.
 
 /places/list (std_srvs/Trigger) answers with the saved places as text.
 
@@ -13,6 +14,7 @@ ROS parameters: places_dir (path; '' for places.storage_dir()), robot (name stor
 place), base_frame, graph_timeout and map_timeout (s of wall time to wait for slam_toolbox to
 write the graph, and for the next /map: it comes every map_update_interval, 5 s).
 """
+import math
 import os
 import threading
 
@@ -38,6 +40,8 @@ SERIALIZE_SERVICE = '/slam_toolbox/serialize_map'
 SAVED_HERE = 'saved_here'
 # s: a workspace state older than this is not known, a robot pose neither
 STATE_MAX_AGE, POSE_MAX_AGE = 1.0, 0.5
+# m and rad the robot's pose in the map may change during a save: a standing robot's sway
+STILL_M, STILL_RAD = 0.10, 0.10
 
 
 class PlacesNode(Node):
@@ -55,6 +59,8 @@ class PlacesNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.saving = threading.Lock()
+        # a place whose replacing a killed bringup left half done
+        places.recover(self.root)
         self.new_map = threading.Condition()
         self.map, self.map_count = None, 0
         self.workspace, self.workspace_heard = None, None
@@ -112,9 +118,17 @@ class PlacesNode(Node):
             places.write_map(folder, np.array(grid.data, dtype=np.int16).reshape(
                 info.height, info.width), info.resolution,
                 (origin.x, origin.y, yaw_of(info.origin.orientation)))
+            here = self._robot_pose()
+            if (math.dist(spot[:2], here[:2]) > STILL_M
+                    or abs(math.remainder(here[2] - spot[2], 2 * math.pi)) > STILL_RAD):
+                raise ValueError('the robot moved, or its place in the map changed; let it stand '
+                                 'still and save again')
             polygon, said = self._polygon()
             if polygon is not None:
                 places.write_polygon(folder, map_id, polygon)
+            elif os.path.exists(os.path.join(self.root, name, places.POLYGON)):
+                raise ValueError(f'{name!r} has a polygon and this save would have none ({said}). '
+                                 'Confirm the polygon first, or choose another name')
             places.finish_place(folder, map_id, name, self.robot, info.resolution,
                                 {SAVED_HERE: spot})
         return f'saved {name!r} in {self.root}: a {info.width} x {info.height} cell map, {said}'

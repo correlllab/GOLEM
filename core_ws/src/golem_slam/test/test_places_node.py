@@ -37,6 +37,8 @@ class _World:
         self.graph_result = SerializePoseGraph.Response.RESULT_SUCCESS
         self.graph_delay, self.maps, self.located = 0.0, True, True
         self.state = READY
+        # the robot's x, and the step it makes while the graph is written, m
+        self.x, self.step = 1.0, 0.0
         # the cell value of the next map; the graph's writing raises it, so a map from
         # before the graph can be told from one after
         self.cell = 0
@@ -74,7 +76,7 @@ class _World:
         if self.located:
             t = TransformStamped()
             t.header.stamp, t.header.frame_id, t.child_frame_id = now, 'map', 'base_footprint'
-            t.transform.translation.x, t.transform.translation.y = 1.0, 2.0
+            t.transform.translation.x, t.transform.translation.y = self.x, 2.0
             t.transform.rotation.w = 1.0
             self.tf.sendTransform(t)
         if self.maps:
@@ -95,7 +97,9 @@ class _World:
             for extension in ('posegraph', 'data'):
                 with open(f'{request.filename}.{extension}', 'w') as target:
                     target.write('graph')
-        self.cell = 100
+        self.cell, self.x = 100, self.x + self.step
+        if self.step:
+            time.sleep(0.2)  # the new pose gets around before the next map
         response.result = self.graph_result
         return response
 
@@ -175,6 +179,27 @@ def test_a_save_missing_a_part_leaves_nothing(world, broken, said):
     result = world.save()
     assert not result.success and said in result.message, result.message
     assert os.listdir(world.root) == []
+
+
+@pytest.mark.parametrize('step, saved', [(0.05, True), (0.3, False)])
+def test_a_robot_that_walks_during_the_save_is_refused(world, step, saved):
+    """The graph and the map could differ then; the sway of standing is allowed."""
+    world.step = step
+    result = world.save()
+    assert result.success == saved, result.message
+    assert saved or ('moved' in result.message and os.listdir(world.root) == [])
+
+
+def test_a_polygon_is_not_lost_by_overwriting(world):
+    """With none in force now, a place that has a polygon stays as it is."""
+    assert world.save().success
+    first = places.read_place(world.root, 'kitchen')['map_id']
+    world.state = WorkspaceState(False, 'the map moved', READY.workspace)
+    time.sleep(0.3)
+    result = world.save(overwrite=True)
+    assert not result.success and 'has a polygon' in result.message, result.message
+    assert places.read_place(world.root, 'kitchen')['map_id'] == first
+    assert world.save('hall').success
 
 
 def test_only_one_save_runs(world):

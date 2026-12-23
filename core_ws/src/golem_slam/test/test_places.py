@@ -26,6 +26,13 @@ def save(root, name='kitchen', polygon=SQUARE, overwrite=False, fail=None, robot
     return map_id
 
 
+def _change(place, edit):
+    """Edit a place's place.yaml with `edit`, a callable on its content."""
+    content = yaml.safe_load((place / 'place.yaml').read_text())
+    edit(content)
+    (place / 'place.yaml').write_text(yaml.safe_dump(content))
+
+
 def test_a_saved_place_reads_back(tmp_path):
     """What was saved is what is read, and nothing hidden stays beside it."""
     map_id = save(tmp_path)
@@ -44,6 +51,18 @@ def test_the_map_image_is_the_way_up_map_server_reads(tmp_path):
     with open(tmp_path / 'kitchen' / 'map.yaml') as source:
         meta = yaml.safe_load(source)
     assert meta['origin'] == [-1.0, 2.0, 0.0] and meta['image'] == 'map.pgm'
+
+
+def test_unknown_space_does_not_load_as_free(tmp_path):
+    """The cells come back through nav2_map_server's rule for trinary maps as they were."""
+    save(tmp_path)
+    with open(tmp_path / 'kitchen' / 'map.yaml') as source:
+        meta = yaml.safe_load(source)
+    grey = np.frombuffer((tmp_path / 'kitchen' / 'map.pgm').read_bytes()[-6:], np.uint8)
+    dark = (255 - grey.reshape(2, 3)[::-1].astype(float)) / 255
+    loaded = np.where(dark >= meta['occupied_thresh'], 100,
+                      np.where(dark <= meta['free_thresh'], 0, -1))
+    assert loaded.tolist() == [[0, 100, -1], [0, 0, -1]]
 
 
 def test_a_place_without_a_polygon(tmp_path):
@@ -98,6 +117,9 @@ def test_a_save_killed_while_it_replaces_loses_no_place(tmp_path, monkeypatch,
             save(tmp_path, overwrite=True)
         except SystemExit:
             assert calls_before_death < 2
+    if calls_before_death == 1:
+        said = places.describe(str(tmp_path))
+        assert 'kitchen: NOT USABLE: replacing it was interrupted' in said
     places.recover(str(tmp_path))
     found = places.read_place(str(tmp_path), 'kitchen')['map_id']
     assert (found == first) == (calls_before_death < 2)
@@ -145,6 +167,8 @@ def test_a_polygon_from_another_map_is_refused(tmp_path):
     (lambda p: (p / 'place.yaml').write_text('format: 2'), 'has format 2'),
     (lambda p: (p / 'place.yaml').write_text('format: 1'), 'lacks its map_id'),
     (lambda p: (p / 'place.yaml').write_text('[]'), 'not a mapping'),
+    (lambda p: _change(p, lambda c: c.pop('robot')), 'lacks its map_id, robot'),
+    (lambda p: _change(p, lambda c: c['files'].pop('polygon.yaml')), 'was not saved with'),
     (lambda p: (p / 'place.yaml').unlink(), 'cannot read')])
 def test_a_damaged_place_is_named_and_not_read(tmp_path, damage, said):
     """Reading refuses a damaged place, and the list shows it as such beside a good one."""
@@ -155,6 +179,22 @@ def test_a_damaged_place_is_named_and_not_read(tmp_path, damage, said):
         places.read_place(str(tmp_path), 'kitchen')
     text = places.describe(str(tmp_path))
     assert 'kitchen: NOT USABLE' in text and 'hall: h12' in text and 'polygon of 4' in text
+
+
+def test_a_file_that_cannot_be_read_does_not_break_the_list(tmp_path, monkeypatch):
+    """An unreadable place is named as such, and the others are still listed."""
+    save(tmp_path)
+    save(tmp_path, name='hall')
+    real = places._sha256
+
+    def sha256(path):
+        """Fail as the disk would for one place."""
+        if 'kitchen' in path:
+            raise PermissionError(f'no access to {path}')
+        return real(path)
+    monkeypatch.setattr(places, '_sha256', sha256)
+    text = places.describe(str(tmp_path))
+    assert 'kitchen: NOT USABLE: no access' in text and 'hall: h12' in text
 
 
 def test_listing_leaves_out_what_is_not_a_place(tmp_path):

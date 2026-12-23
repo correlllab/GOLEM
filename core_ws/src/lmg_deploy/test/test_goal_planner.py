@@ -495,3 +495,56 @@ def test_goals_one_after_the_other_never_bring_a_pair_inside_the_guards_margin(s
     assert solver._floors(None, None)[0] == -0.004
     room[0] = 0.5
     assert solver._floors(None, None)[0] == MIN_ROOM_M
+
+
+# Two take-offs of block-stacking runs in the sim, the left wrist yaw at its limit: (measured torso and left arm, the left
+# pinch point's goal (m, pelvis frame), to be reached without turning the hand). The first was refused for the turn alone.
+CARRIES = (([0.0, -1.187, 0.603, -1.758, -0.233, -2.721, -0.379, 1.105], [0.343, 0.176, 0.112]),)
+
+
+def _carry(solver, arm, goal):
+    """Return (snapshot, wrist goals) of a carry in CARRIES, the right arm at rest."""
+    ctrl = solver.controller
+    q = ctrl.default.copy()
+    q[UPPER_START:UPPER_START + 8] = arm
+    q[UPPER_START:] = np.clip(q[UPPER_START:], ctrl.ik_lower, ctrl.ik_upper)
+    at = ctrl.kin.wrist_poses_at(q)
+    goals = at.copy()
+    goals[0] = solver._frames.wrist_goal(0, np.array(goal), solver._frames.grasp_pose(0, at[0, :3], at[0, 3:])[1])
+    return Snapshot(q[UPPER_START:].copy(), at, STANCE, q), goals
+
+
+@pytest.mark.parametrize("arm, goal", CARRIES)
+def test_a_goal_whose_turn_alone_is_out_of_reach_gets_the_pinch_point_there(solver, arm, goal):
+    """The gripper is at the goal's place, turned by no more than NEAR_TURN_RAD, without a swing or a touch."""
+    snapshot, goals = _carry(solver, arm, goal)
+    with pytest.raises(goal_planner.OutOfReach):
+        solver.solve(goals, snapshot, TOLERANCE, planned=False)
+    motion = solver.motion(goals, snapshot, TOLERANCE, False)
+    end, frames = solver._hands(motion.path[-1]), solver._frames
+    distance, turn = goal_planner.pose_error(*frames.grasp_pose(0, end[0, :3], end[0, 3:]),
+                                             *frames.grasp_pose(0, goals[0, :3], goals[0, 3:]))
+    assert distance < 0.003 and TOLERANCE[1] < turn <= goal_planner.NEAR_TURN_RAD
+    np.testing.assert_allclose(motion.aims, end)
+    assert np.abs(motion.path[-1] - motion.path[0]).max() < 0.5
+    ctrl = solver.controller
+    assert (motion.path[-1] <= ctrl.ik_upper + 1e-9).all() and (motion.path[-1] >= ctrl.ik_lower - 1e-9).all()
+    solver.check_path(np.linspace(*motion.path, 20), snapshot.measured)
+
+
+def test_a_hand_that_would_have_to_turn_too_far_does_not_go_there_turned(solver):
+    """Half a turn asked of the hand at its own place is not answered by going nowhere: the goal is refused."""
+    snapshot = _snapshot(solver)
+    goals = snapshot.believed.copy()
+    place, quat = solver._frames.grasp_pose(0, goals[0, :3], goals[0, 3:])
+    turned = goal_planner.quat_mul(goal_planner.quat_from_rotvec(np.array([0.0, 0.0, np.pi])), quat)
+    goals[0] = solver._frames.wrist_goal(0, place + [0.0, 0.0, 0.02], turned)
+    try:
+        motion = solver.motion(goals, snapshot, TOLERANCE, False)
+    except GoalRefused:
+        return
+    start, end = (solver._hands(joints) for joints in motion.path)
+    assert solver._left(end, goals) < solver._left(start, goals)
+    angle = [goal_planner.pose_error(*solver._frames.grasp_pose(0, pose[0, :3], pose[0, 3:]), place, turned)[1]
+             for pose in (start, end)]
+    assert angle[1] <= angle[0] + 1e-6

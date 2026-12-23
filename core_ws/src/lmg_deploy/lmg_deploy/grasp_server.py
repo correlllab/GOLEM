@@ -28,8 +28,9 @@ abort (a goal refused or that cannot run, abort_all()).
 With a planner (goal_planner.GoalPlanner) a goal gets its motion checked before it starts, on its own thread, once the
 goals before it have ended: ``plan`` true asks for a planned path, false for a straight joint motion. A goal without a
 clear motion fails with GoalPlanner's reason and the arms stay still; a cancel ends the wait. Its timeout runs from the
-start of the motion. A direct goal out of reach goes as near as the planner found safe (Motion.aims): its errors are still
-to the goal, so it ends NOT_REACHED at its timeout unless the arms do get there. A goal whose target depends on where the robot stands (planned, or in
+start of the motion. A direct goal out of reach goes as near as the planner found safe (Motion.aims) and ends
+REACHED_APPROXIMATE once the arms have settled there; its feedback and message give the errors left to the goal itself, so
+a caller sees whether only the hand's turn is off. A goal whose target depends on where the robot stands (planned, or in
 a world frame and over TF_MAX_AGE_S old) is refused if the robot walked since the target was resolved or the search began.
 """
 
@@ -102,6 +103,7 @@ class _Goal:
     errors: list | None = None       # per arm (m, rad); (0, 0) for an arm without a target
     deadline: float | None = None    # s of robot time, set when it starts
     judge: GoalJudge | None = None
+    near: GoalJudge | None = None    # judges the nearer pose of a goal with beyond
 
 
 class GraspGoalServer:
@@ -355,6 +357,10 @@ class GraspGoalServer:
             self._end_active(Result.CANCELED, f"canceled; the arms hold where they are ({text})")
         elif goal.judge.reached(now, [errors[arm] for arm in goal.targets]):
             self._end_active(Result.REACHED, f"reached ({text})")
+        elif goal.beyond and goal.near.reached(now, [self.errors(goal.targets, controller.believed, {})[arm]
+                                                     for arm in goal.targets]):
+            self._end_active(Result.REACHED_APPROXIMATE,
+                             f"the goal is out of reach; the arms are as near as is safe ({text} from it)")
         elif now >= goal.deadline:
             controller.hold_arms(q, list(goal.targets))
             near = "; the goal is out of reach, the arms went as near as is safe" if goal.beyond else ""
@@ -392,7 +398,7 @@ class GraspGoalServer:
                     poses[arm] = aim
             controller.request_motion(poses, list(goal.targets), goal.motion.path, goal.motion.dt)
         goal.deadline = now + goal.timeout_s
-        goal.judge = GoalJudge(*self._tolerance)
+        goal.judge, goal.near = GoalJudge(*self._tolerance), GoalJudge(*self._tolerance)
         self._active = goal
 
     def errors(self, targets: dict, believed: np.ndarray, beyond: dict) -> list[tuple[float, float]]:

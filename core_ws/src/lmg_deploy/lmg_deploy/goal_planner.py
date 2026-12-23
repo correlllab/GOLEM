@@ -50,6 +50,10 @@ PATHS_TRIED = 3                  # clear solutions a planned goal asks the plann
 # the shares of the way to a direct goal out of reach that are solved for
 NEAR_SHARES = (1.0, 0.75, 0.5, 0.25)
 NEARER_M = 0.002                 # m (Solver._left): a pose this much nearer such a goal is worth going to
+# rad: how far a hand that gets to such a goal's place may stay turned from it (the caller hears by how much), and the
+# solves that move the wrist so that the pinch point, 0.23 m from it, is what gets there
+NEAR_TURN_RAD = 0.35
+PINCH_SOLVES = 8
 SHOULDER_Y_M = 0.148             # m: each shoulder's distance from the pelvis's middle, as golem_skills' balance guard has it
 
 
@@ -209,28 +213,51 @@ class Solver:
     def near(self, poses: np.ndarray, snapshot: Snapshot, tolerance: tuple[float, float], refusal: OutOfReach) -> Motion:
         """Return a straight checked motion to the wrist poses found nearest the goals poses, which are out of reach.
 
-        They are solved for on the straight way there (NEAR_SHARES) and sorted by what is left to the goals (_left); no
-        joint moves by over FAR_RAD. Raises refusal when none is nearer than the start, GoalRefused when the nearer ones
+        They are solved for on the straight way there (NEAR_SHARES), and at the goals with the hand's place before its
+        turn (_place_first), and sorted by what is left to the goals (_left); no joint moves by over FAR_RAD. Raises refusal when none is nearer than the start, GoalRefused when the nearer ones
         have no room or no clear line.
 
         SAFETY: the skills pull a hand in with such goals when the robot leans too far, so no hand ends farther from its
         goal, or farther out from its shoulder than its start and its goal are.
         """
         start = self._hands(snapshot.joints)
-        found = []
+        found, tried = [], []
         for share in NEAR_SHARES:
             aims = np.stack([_between(pose, goal, share) for pose, goal in zip(start, poses)])
-            for joints, _ in self.controller.solve_candidates(aims, snapshot.stance, snapshot.joints, CANDIDATES[False]):
-                end = self._hands(joints)
-                if (np.abs(joints - snapshot.joints).max() <= FAR_RAD and self._no_farther(start, end, poses, tolerance)
-                        and self._left(end, poses) < self._left(start, poses) - NEARER_M):
-                    found.append((self._left(end, poses), len(found), joints))
+            tried += [joints for joints, _ in self.controller.solve_candidates(aims, snapshot.stance, snapshot.joints,
+                                                                               CANDIDATES[False])]
+        for joints in [self._place_first(snapshot.joints, poses, tolerance)] + tried:
+            end = self._hands(joints)
+            if (np.abs(joints - snapshot.joints).max() <= FAR_RAD and self._no_farther(start, end, poses, tolerance)
+                    and self._left(end, poses) < self._left(start, poses) - NEARER_M):
+                found.append((self._left(end, poses), len(found), joints))
         if not found:
             raise refusal
         clear = {id(joints) for joints in self._clear([joints for *_, joints in found], snapshot)}
         end = self.straight(snapshot.joints, [joints for *_, joints in sorted(found, key=lambda item: item[:2])
                                               if id(joints) in clear], snapshot.measured)
         return Motion(np.stack([snapshot.joints, end]), 0.0, self._hands(end))
+
+    def _place_first(self, joints: np.ndarray, poses: np.ndarray, tolerance: tuple[float, float]) -> np.ndarray:
+        """Return a joint solution from joints (15,) that puts the pinch points where poses do and lets the turn go.
+
+        The solve weighs the wrist's place against its turn; turned by 0.24 rad there, the pinch point is 56 mm off. So a
+        wrist that misses its goal by over tolerance (m, rad) gets a new one: the turn it has, placed for the pinch point.
+        """
+        controller, goals = self.controller, poses.copy()
+        q = controller.default.copy()
+        q[self._upper] = joints
+        for _ in range(PINCH_SOLVES):
+            controller.believed[:] = goals
+            q[self._upper] = np.clip(controller._solve(q, int(controller.arm_ik["solve"]["draw_iters"]), center_torso=False),
+                                     controller.ik_lower, controller.ik_upper)
+            for arm, wrist in enumerate(self._hands(q[self._upper])):
+                distance, turn = pose_error(wrist[:3], wrist[3:], poses[arm, :3], poses[arm, 3:])
+                if distance > tolerance[0] or turn > tolerance[1]:
+                    place, _ = self._frames.grasp_pose(arm, poses[arm, :3], poses[arm, 3:])
+                    reach, _ = self._frames.grasp_pose(arm, np.zeros(3), wrist[3:])
+                    goals[arm] = np.concatenate([place - reach, wrist[3:]])
+        return q[self._upper].copy()
 
     def _left(self, hands: np.ndarray, goal: np.ndarray) -> float:
         """Return what is left from the wrist poses hands to goal ((arms, 7)): the grasp frames' distances (m) summed over
@@ -252,13 +279,16 @@ class Solver:
                     tolerance: tuple[float, float]) -> bool:
         """Return whether each grasp frame ends no farther from its goal than it starts, in place and turn (or within
         tolerance (m, rad) of it), and no farther out from its shoulder than its start and its goal are (wrist
-        poses (arms, 7))."""
+        poses (arms, 7)). One that gets to its goal's place may stay turned by NEAR_TURN_RAD, and on the way out it may
+        end tolerance beyond the goal."""
         for arm, side in enumerate((1.0, -1.0)):
             a, b, g = (self._frames.grasp_pose(arm, pose[arm, :3], pose[arm, 3:]) for pose in (start, end, goal))
             before, after = pose_error(*a, *g), pose_error(*b, *g)
             out = [float(np.hypot(p[0], p[1] - side * SHOULDER_Y_M)) for p, _ in (a, b, g)]
-            if (after[0] > max(before[0], tolerance[0]) or after[1] > max(before[1], tolerance[1])
-                    or out[1] > max(out[0], out[2]) + 1e-3):
+            there = after[0] <= tolerance[0]
+            turn = max(before[1], NEAR_TURN_RAD if there else tolerance[1])
+            beyond = tolerance[0] if there and out[2] > out[0] else 1e-3
+            if after[0] > max(before[0], tolerance[0]) or after[1] > turn or out[1] > max(out[0], out[2]) + beyond:
                 return False
         return True
 

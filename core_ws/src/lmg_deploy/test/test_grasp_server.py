@@ -459,8 +459,8 @@ def test_a_direct_goal_in_the_pelvis_frame_runs_while_the_robot_walks(planned_ri
 
 
 @pytest.mark.parametrize("planned_rig", [{}], indirect=True)
-def test_a_goal_out_of_reach_goes_to_the_nearer_pose_and_is_judged_at_the_goal(planned_rig):
-    """The controller is sent to Motion.aims; the errors stay the goal's own, so it ends NOT_REACHED, never REACHED."""
+def test_a_goal_out_of_reach_ends_at_the_nearer_pose_with_the_errors_left(planned_rig):
+    """The controller is sent to Motion.aims; it ends REACHED_APPROXIMATE once settled there, never REACHED, and the errors are the goal's own."""
     server, feedback = planned_rig.server, []
     pos, quat = planned_rig.grasp_pose(0)
     aims = np.zeros((2, 7))
@@ -470,7 +470,8 @@ def test_a_goal_out_of_reach_goes_to_the_nearer_pose_and_is_judged_at_the_goal(p
     handle = planned_rig.send({0: (pos + [0.05, 0.0, 0.0], turned)}, feedback=lambda m: feedback.append(m.feedback))
     result = planned_rig.run(handle, 3.0).result
     np.testing.assert_allclose(planned_rig.ctrl.believed[0], aims[0], atol=1e-9)
-    assert result.outcome == Result.NOT_REACHED and "out of reach" in result.message
+    assert result.outcome == Result.REACHED_APPROXIMATE and not result.success
+    assert "out of reach" in result.message and "left 50.0 mm 0.300 rad" in result.message
     assert feedback[-1].left_error_m == pytest.approx(0.05, abs=1e-6)
     assert feedback[-1].left_error_rad == pytest.approx(0.3, abs=1e-6)
 
@@ -495,3 +496,14 @@ def test_an_abort_forgets_where_the_arms_were(planned_rig):
     planned_rig.server._snapshot = object()
     planned_rig.server.abort_all("stopped")
     assert planned_rig.server._snapshot is None
+
+
+@pytest.mark.parametrize("planned_rig", [{}], indirect=True)
+def test_a_goal_out_of_reach_that_stops_short_of_the_nearer_pose_times_out(planned_rig):
+    """The arms never get to Motion.aims: NOT_REACHED at the timeout, not REACHED_APPROXIMATE."""
+    pos, quat = planned_rig.grasp_pose(0)
+    aims = np.zeros((2, 7))
+    aims[0] = planned_rig.server.frames.wrist_goal(0, pos + [0.04, 0.0, 0.0], quat)
+    planned_rig.planner.aims = aims
+    result = planned_rig.run(planned_rig.send({0: (pos + [0.08, 0.0, 0.0], quat)}), 3.0).result
+    assert result.outcome == Result.NOT_REACHED and planned_rig.ctrl.holds == [[0]]

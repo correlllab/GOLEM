@@ -10,9 +10,9 @@ import unittest
 
 import mujoco
 
-import h12_robot
 import robosuite_common
 from sim_names import LEG_JOINT_RENAME, ROS_MOTOR_ORDER
+from spawn_scene import import_h12_robot
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'CL_Assets')
 MJCFS = {
@@ -70,6 +70,7 @@ class SelfContactTests(unittest.TestCase):
 
     def test_no_start_posture_touches_itself(self):
         """The spawn, the limp poses and the start-up arm moves are free of self-contact."""
+        h12_robot = import_h12_robot()
         for name, model, motors in self._models():
             spawn = h12_robot._initial_motor_qpos()
             poses = [(motors, spawn)]

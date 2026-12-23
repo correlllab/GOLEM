@@ -1,0 +1,30 @@
+# The H1-2's step-skill settings per lmg_deploy policy; config/example.step_gaits.yaml documents
+# the keys. Measured in the RoboCasa sim alone.
+#
+# tests/blocks/test_blocks_stack.sh --arm-stack lmg --step-sweep prep, four bringups at 1.00x,
+# plus 20 repeated turns each way: each coast is the mean over holds of 0.5-3.5 s.
+PPO-2026-12-21_0347_PaperV3_100Hz/agent_124800:
+  step_profile: lmg
+  # the yaw still had up to 0.28 rad to come 1.1 s after a stop, and 0.08 rad after 2.0 s
+  step_lmg_coast_sec: 2.2
+  # every stop carries the base forward and to the right, whatever was commanded; the forward
+  # one is what centres the landings of ten steered 0.5-0.6 m walks, scattered by 0.03 m and
+  # 0.15 rad. A 1.5 s ramp or 3 s of heading hold at the end scattered the yaw no less.
+  step_lmg_coast_forward: [0.30, -0.20, -0.02]
+  step_lmg_coast_back: [-0.03, -0.06, -0.14]
+  step_lmg_coast_left: [0.09, 0.02, -0.02]
+  step_lmg_coast_right: [0.08, -0.15, -0.07]
+  step_lmg_coast_turn_left: [0.11, -0.08, 0.07]
+  step_lmg_coast_turn_right: [0.10, -0.08, -0.23]
+  # a straight hold drifts 0.3 m to the right over 0.9 m, so it is steered on odometry
+  step_lmg_heading_gain: 1.0
+  step_lmg_pose_gain: 1.0
+  # a 0.2 m/s command to the left moved the base at a quarter of that, slower ones hardly
+  step_lmg_pose_min_speed: 0.2
+  step_lmg_creep_tol: 0.03
+  # a stop scatters 0.02-0.03 m, so walking off a smaller miss is as likely to add to it
+  step_creep_band: 0.05
+  # standing after a stop it sways by up to 0.04 m a second for good, and hardly goes further:
+  # in 35 rests of 15 s these limits were met within 5.7 s, the defaults in 3
+  step_still_lin: 0.03
+  step_still_ang: 0.03

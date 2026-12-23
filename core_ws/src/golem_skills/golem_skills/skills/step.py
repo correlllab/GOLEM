@@ -63,6 +63,7 @@ from rclpy.time import Time
 from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import TransformException
 
+from .. import step_gaits
 from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TREND_RATE_RAD_S,
                              LeanTrend, lean_warning, worst_margin)
 from ..actions.execution import MotionRun
@@ -324,6 +325,13 @@ STEP_PARAMS = {
     'step_lmg_stop_lag_turn': (
         0.15, 's: step_lmg_stop_lag for a turn hold (median of 14 holds, 0-1.35 s, of the '
               '76.8k-legs Skills export in the Blocks sim)'),
+    'step_lmg_stop_lag_back': (
+        -1.0, 's: step_lmg_stop_lag for a back hold; negative: the same as forward'),
+    'step_lmg_stop_lag_right': (
+        -1.0, 's: step_lmg_stop_lag_lateral for a hold to the right; negative: the same as left'),
+    'step_lmg_stop_lag_turn_right': (
+        -1.0, 's: step_lmg_stop_lag_turn for a clockwise turn; negative: the same as '
+              'counterclockwise'),
     'step_lmg_max_lin': (0.7, 'm: step_max_lin under step_profile lmg: a table approach of '
                               'about 0.5 m is one direct hold (a Nav2 leg turned the base by '
                               '0.3-0.65 rad); the forward clearance still bounds it'),
@@ -335,6 +343,25 @@ STEP_PARAMS = {
                                'by a turn back to the target yaw (0: one hold, however long)'),
     'step_lmg_hold_gap': (1.0, 's of robot time of zero command between a translation hold '
                                'and the turn hold under step_profile lmg'),
+    'step_lmg_coast_sec': (
+        0.0, 's of robot time after a hold\'s last command before step_profile lmg judges where '
+             'the base stands, and before the turn hold after a translation: its legs walk on '
+             'and swing the yaw back for that long, which a correction would chase (0: '
+             'step_zero_sec and step_lmg_hold_gap alone)'),
+    'step_lmg_coast_forward': (
+        [0.0, 0.0, 0.0], 'm, m, rad (x forward, y left, yaw), base frame at the stop: how far the '
+                         'base still goes after a forward hold. With any step_lmg_coast_* set, '
+                         'step_profile lmg walks one hold to the point these carry onto the '
+                         'target (lmg_aim) in place of the step_lmg_stop_lag* prediction'),
+    'step_lmg_coast_back': ([0.0, 0.0, 0.0], 'm, m, rad: the same after a back hold'),
+    'step_lmg_coast_left': ([0.0, 0.0, 0.0], 'm, m, rad: the same after a hold to the left'),
+    'step_lmg_coast_right': ([0.0, 0.0, 0.0], 'm, m, rad: the same after a hold to the right'),
+    'step_lmg_coast_turn_left': ([0.0, 0.0, 0.0], 'm, m, rad: the same after a turn to the left'),
+    'step_lmg_coast_turn_right': (
+        [0.0, 0.0, 0.0], 'm, m, rad: the same after a turn to the right'),
+    'step_lmg_turn_first': (
+        0.15, 'rad: with step_lmg_coast_* set, a yaw error over this is turned in place before '
+              'the walk; the walk steers out a smaller one (step_lmg_heading_gain)'),
     'step_lmg_heading_gain': (
         0.0, '1/s: under step_profile lmg, rad/s of yaw command per rad the averaged odometry '
              'yaw is off the target\'s during a translation hold, whose linear command is also '
@@ -371,6 +398,16 @@ STEP_PARAMS = {
         0.5, 's of robot time between re-aims of a heading-held translation: the command is '
              'held between them, as the game\'s legs were trained on held commands'),
 }
+
+# directions lmg_aim tries, evenly spaced
+LMG_AIM_DIRECTIONS = 144
+# m: the shortest walk lmg_aim plans; the coasts were measured after holds of 0.1 m and more
+LMG_AIM_MIN_M = 0.10
+# s of robot time an aimed turn lasts at least, for the same reason
+LMG_AIM_MIN_TURN_SEC = 0.5
+# m an aimed approach that landed out of tolerance walks back before the next one: long enough
+# for the heading hold to square the base on the way in
+LMG_RETREAT_M = 0.35
 
 # step_profile values
 PROFILES = ('almi', 'lmg')
@@ -451,10 +488,21 @@ class StepConfig:
     lmg_stop_lag: float
     lmg_stop_lag_lateral: float
     lmg_stop_lag_turn: float
+    lmg_stop_lag_back: float
+    lmg_stop_lag_right: float
+    lmg_stop_lag_turn_right: float
     lmg_max_lin: float
     lmg_hold_max: float
     lmg_stall_sec: float
     lmg_hold_gap: float
+    lmg_coast_sec: float
+    lmg_coast_forward: tuple
+    lmg_coast_back: tuple
+    lmg_coast_left: tuple
+    lmg_coast_right: tuple
+    lmg_coast_turn_left: tuple
+    lmg_coast_turn_right: tuple
+    lmg_turn_first: float
     lmg_heading_gain: float
     settle_before_prep: bool
     lmg_heading_ki: float
@@ -477,14 +525,16 @@ def profile_config(cfg):
 
     almi: unchanged. lmg: the stall window is lmg_stall_sec, the direct cap on a translation
     lmg_max_lin, and no pulses, forward coast or yaw springback (a hold stops on the predicted
-    position instead).
+    position instead); the settle and the gap between holds last at least lmg_coast_sec.
     """
     if cfg.profile not in PROFILES:
         raise ValueError(f'step_profile must be one of {PROFILES}, not {cfg.profile!r}')
     if cfg.profile == 'almi':
         return cfg
     return replace(cfg, stall_sec=cfg.lmg_stall_sec, max_lin=cfg.lmg_max_lin, pulse_below=0.0,
-                   pulse_below_yaw=0.0, forward_coast=0.0, yaw_springback=0.0)
+                   pulse_below_yaw=0.0, forward_coast=0.0, yaw_springback=0.0,
+                   zero_sec=max(cfg.zero_sec, cfg.lmg_coast_sec),
+                   lmg_hold_gap=max(cfg.lmg_hold_gap, cfg.lmg_coast_sec))
 
 
 def lmg_holds(err, cfg):
@@ -593,10 +643,58 @@ def lmg_hold_left(kind, cmd, start, target, samples, lead):
 
 
 def lmg_stop_lag(kind, cmd, cfg):
-    """Return the stop lag (s) of a hold: its turn, sideways or forward/back value."""
+    """Return the stop lag (s) of a hold: its axis's, for the direction it goes in."""
     if kind == 'turn':
-        return cfg.lmg_stop_lag_turn
-    return cfg.lmg_stop_lag_lateral if abs(cmd[1]) > abs(cmd[0]) else cfg.lmg_stop_lag
+        along, lag, other = cmd[2], cfg.lmg_stop_lag_turn, cfg.lmg_stop_lag_turn_right
+    elif abs(cmd[1]) > abs(cmd[0]):
+        along, lag, other = cmd[1], cfg.lmg_stop_lag_lateral, cfg.lmg_stop_lag_right
+    else:
+        along, lag, other = cmd[0], cfg.lmg_stop_lag, cfg.lmg_stop_lag_back
+    return other if along < 0.0 and other >= 0.0 else lag
+
+
+def lmg_coasts_set(cfg):
+    """Return whether any step_lmg_coast_* is set: holds are then aimed by lmg_aim."""
+    return any(any(v) for v in (
+        cfg.lmg_coast_forward, cfg.lmg_coast_back, cfg.lmg_coast_left, cfg.lmg_coast_right,
+        cfg.lmg_coast_turn_left, cfg.lmg_coast_turn_right))
+
+
+def lmg_stop_point(target, coast):
+    """Return the pose (x, y, yaw) from which `coast` (dx, dy, dyaw) ends on `target`."""
+    return compose(target, *relative(coast, (0.0, 0.0, 0.0)))
+
+
+def lmg_aim(pose, target, cfg):
+    """
+    Return (cmd, stop): the translation hold from `pose` whose coast ends nearest `target`.
+
+    Poses are (x, y, yaw) in odom; `cmd` is (vx, vy, 0) in the base frame, `stop` the pose to
+    stop at. The coast depends on the direction walked (the four measured ones, blended by
+    direction), and there is none without a walk, so a hold goes at least LMG_AIM_MIN_M: of
+    the directions tried, the one that lands nearest is taken, none of them more than half of
+    lin_tol forward of the target.
+    """
+    best = None
+    for i in range(LMG_AIM_DIRECTIONS):
+        a = 2.0 * math.pi * i / LMG_AIM_DIRECTIONS
+        c, s = math.cos(a), math.sin(a)
+        ahead = cfg.lmg_coast_forward if c >= 0.0 else cfg.lmg_coast_back
+        side = cfg.lmg_coast_left if s >= 0.0 else cfg.lmg_coast_right
+        w = abs(c) / (abs(c) + abs(s))
+        want = lmg_stop_point(target, [w * p + (1.0 - w) * q for p, q in zip(ahead, side)])
+        dx, dy, dyaw = relative(pose, want)
+        length = max(LMG_AIM_MIN_M, c * dx + s * dy)
+        # SAFETY: forward is toward the table; a short goal is walked from behind instead
+        if length * c - dx > cfg.lin_tol / 2.0:
+            continue
+        miss = math.hypot(length * c - dx, length * s - dy)
+        if best is None or miss < best[0]:
+            best = (miss, (c, s), compose(pose, length * c, length * s, dyaw))
+    _, (c, s), stop = best
+    # SAFETY: sideways is where the policy's ankle rolls run out of margin
+    vx, vy = _lmg_cap_vy(cfg.lmg_speed * c, cfg.lmg_speed * s, cfg)
+    return (vx, vy, 0.0), stop
 
 
 def lmg_hold_done(kind, left, cfg):
@@ -1073,8 +1171,18 @@ class StepSkill:
 
     def _step_init(self):
         """Declare the parameters, the /cmd_vel publisher and watcher, and the Nav2 client."""
+        self.declare_parameter('step_gait', '', ParameterDescriptor(description=(
+            "the policy whose measured step_* values (config/<robot>/step_gaits.yaml) replace "
+            "the defaults: '<run>/<agent>', 'lmg_deploy' for the one lmg_deploy ships, or '' "
+            'for none; a step_* parameter set explicitly still wins')))
+        gait, measured = self.get_parameter('step_gait').value, {}
+        if gait:
+            key, measured = step_gaits.load(gait, self.robot.name,
+                                            {k: v[0] for k, v in STEP_PARAMS.items()})
+            self.get_logger().info(f'step: gait of {key}: {measured}')
         for name, (default, description) in STEP_PARAMS.items():
-            self.declare_parameter(name, default, ParameterDescriptor(description=description))
+            self.declare_parameter(name, measured.get(name, default),
+                                   ParameterDescriptor(description=description))
         self._step_cmd_pub = self.create_publisher(Twist, CMD_VEL_TOPIC, 10)
         self._step_own = deque(maxlen=OWN_CMD_MEMORY)
         self._step_own_lock = threading.Lock()
@@ -1678,7 +1786,10 @@ class StepSkill:
         step_lmg_hold_max set, a translation longer than it is walked in holds of at most that
         length, each followed by a turn hold back to the target's yaw when the yaw is outside
         tolerance, and re-planned from the error then (the legs turn on a straight walk).
+        With step_lmg_coast_* set, _step_drive_aimed drives it instead.
         """
+        if lmg_coasts_set(cfg):
+            return self._step_drive_aimed(run, cfg, phase)
         self._step_leg_check(run, cfg)
         for segment in range(LMG_MAX_SEGMENTS):
             err = self._step_err(cfg)
@@ -1715,6 +1826,30 @@ class StepSkill:
                 self._step_lmg_hold(run, cfg, phase, *turn, self._step_target)
                 self._step_lmg_gap(run, cfg)
 
+    def _step_drive_aimed(self, run, cfg, phase):
+        """
+        Walk one hold to the pose whose measured coast ends on the target (or raise).
+
+        A yaw error over lmg_turn_first is turned in place first, then the walk is aimed from
+        where the base came to rest: every stop moves the base on all three axes, so a hold
+        after the walk would spoil it.
+        """
+        self._step_leg_check(run, cfg)
+        err = self._step_err(cfg)
+        self.get_logger().info(f'step: {phase} from error {_fmt(err)}, aimed')
+        if abs(err[2]) > max(cfg.ang_tol, cfg.lmg_turn_first):
+            coast = cfg.lmg_coast_turn_left if err[2] > 0.0 else cfg.lmg_coast_turn_right
+            x, y, yaw = self._step_target
+            self._step_lmg_hold(run, cfg, phase, 'turn',
+                                (0.0, 0.0, math.copysign(cfg.lmg_turn, err[2])),
+                                (x, y, wrap_angle(yaw - coast[2])), lag=0.0,
+                                min_sec=LMG_AIM_MIN_TURN_SEC)
+            self._step_lmg_gap(run, cfg)
+            if within_tolerance(self._step_err(cfg), cfg):
+                return
+        cmd, stop = lmg_aim(self._step_odom(cfg), self._step_target, cfg)
+        self._step_lmg_hold(run, cfg, phase, 'translate', cmd, stop, lag=0.0)
+
     def _step_lmg_gap(self, run, cfg):
         """Publish zeros for lmg_hold_gap between two holds (or raise)."""
         gap_end = self.robot_now() + cfg.lmg_hold_gap
@@ -1724,7 +1859,8 @@ class StepSkill:
             self._step_publish((0.0, 0.0, 0.0))
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
-    def _step_lmg_hold(self, run, cfg, phase, kind, cmd, target):
+    def _step_lmg_hold(self, run, cfg, phase, kind, cmd, target, lag=None,
+                       min_sec=0.0):
         """
         Publish one hold's command until it is done toward `target` (x, y, yaw in odom), or raise.
 
@@ -1733,8 +1869,11 @@ class StepSkill:
         step_lmg_heading_period on the averaged yaw (lmg_heading_command): it turns toward the
         target's yaw (lmg_heading_gain, plus lmg_heading_ki's sum) and keeps its direction in
         odom, or with step_lmg_pose_gain set steers toward the target's position
-        (lmg_pose_command). Done is still measured along the hold's starting axis.
+        (lmg_pose_command). Done is still measured along the hold's starting axis. `lag` (s)
+        replaces the hold's stop lag; None takes lmg_stop_lag's. The hold lasts at least
+        `min_sec`.
         """
+        lag = lmg_stop_lag(kind, cmd, cfg) if lag is None else lag
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
         t0 = self.robot_now()
         start = self._step_odom(cfg)
@@ -1753,8 +1892,8 @@ class StepSkill:
             err = base_error(mean_pose(samples), self._step_target)
             # the window's middle is filter_sec / 2 behind now
             left = lmg_hold_left(kind, cmd, start, target, samples,
-                                 cfg.filter_sec / 2.0 + lmg_stop_lag(kind, cmd, cfg))
-            if lmg_hold_done(kind, left, cfg):
+                                 cfg.filter_sec / 2.0 + lag)
+            if now - t0 >= min_sec and lmg_hold_done(kind, left, cfg):
                 self.get_logger().info(f'step: {phase} {kind} hold stops after '
                                        f'{now - t0:.1f} s at {_fmt(err)}, '
                                        f'{left:+.3f} left predicted')
@@ -1806,6 +1945,43 @@ class StepSkill:
         self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead after '
                                'the hold')
         return ahead
+
+    def _step_approach_aimed(self, run, cfg, approach):
+        """
+        Walk an approach as one aimed hold; return the room ahead (m), or raise STALLED.
+
+        The target is `approach` from the obstacle with the goal's own side move and turn. A
+        landing out of tolerance is not corrected there, where a short walk or a turn is as
+        likely to add to the miss: the base walks back LMG_RETREAT_M, no farther than where
+        the goal started, and approaches again, at most step_max_corrections times.
+        """
+        _, dy, dyaw = relative(self._step_start, self._step_target)
+        goal = self._step_anchor - approach
+        near = compose(self._step_start, goal, dy, dyaw)
+        # SAFETY: the base came this way, so the room behind it is as far as the start pose
+        far = compose(self._step_start, max(0.0, goal - LMG_RETREAT_M), dy, dyaw)
+        # a hold stops half its tolerance early, which a coarse one would leave as room
+        fine = replace(cfg, lin_tol=min(cfg.lmg_creep_tol or cfg.lin_tol, cfg.lin_tol))
+        for walk in range(cfg.max_corrections + 1):
+            if walk > 0:
+                self._step_target = far
+                self._step_drive_aimed(run, cfg, 'retreat')
+                self._step_lmg_gap(run, cfg)
+                self._step_still_ahead(run, cfg)
+            self._step_target = near
+            self._step_drive_aimed(run, fine, 'approach')
+            self._step_lmg_gap(run, cfg)
+            ahead = self._step_still_ahead(run, cfg)
+            err = self._step_err(cfg)
+            self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead '
+                                   f'(asked {approach:.2f} m) after {walk + 1} walks: '
+                                   f'{_fmt(err)}')
+            # nearer than asked is as much a miss as farther: the arms work from this stance
+            if abs(ahead - approach) <= cfg.creep_band and within_tolerance(err, cfg):
+                return ahead
+        raise _StepEnd(R.STALLED, f'the approach ended {ahead:.2f} m from the obstacle ahead '
+                                  f'(asked {approach:.2f} m), outside tolerance after '
+                                  f'{cfg.max_corrections} more tries: residual {_fmt(err)}')
 
     def _step_ramp_down(self, run, cfg, last):
         """Scale the command `last` (vx, vy, wz) down to zero over step_ramp_down_sec."""
@@ -1987,6 +2163,7 @@ class StepSkill:
                                              f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
+            aimed_approach = approach is not None and lmg_coasts_set(cfg)
             if recovery_goal(dx, dy, dyaw, cfg) and self._step_marginal(run, cfg):
                 return self._step_recover(run, cfg, dx)
             pulsed = approach is None and pulse_move(dx, dy, dyaw, cfg)
@@ -2020,7 +2197,9 @@ class StepSkill:
                 self._step_target, overshoot = overshoot_retarget(
                     self._step_target, self._step_last_pose, travel)
             residual = self._step_err(cfg)
-            while not within_tolerance(residual, cfg):
+            # with the coasts known an approach is one walk: a first stage would leave a short
+            # one beside the table, whose stop is the least predictable
+            while not (aimed_approach or within_tolerance(residual, cfg)):
                 self._step_drive(run, cfg, phase)
                 residual = self._step_settle(run, cfg)
                 # SAFETY: a correction never walks back against the goal's direction of
@@ -2040,7 +2219,9 @@ class StepSkill:
                 # REACHED, whatever the path there
                 if within_tolerance(residual, cfg):
                     break
-                if error_growing(sizes):
+                # aimed holds end scattered about the target, not drifting: one worse stop
+                # after another is chance, and step_max_corrections bounds them
+                if error_growing(sizes) and not lmg_coasts_set(cfg):
                     raise _StepEnd(R.STALLED, 'the base keeps drifting: the residual grew over '
                                               'two corrections (' + ', '.join(
                                                   f'{v:.3f}' for v in sizes) + ' m); now '
@@ -2057,8 +2238,9 @@ class StepSkill:
             if approach is None:
                 done = 'reached: residual ' + _fmt(residual)
             else:
-                ahead = (self._step_creep_lmg(run, cfg, approach) if cfg.profile == 'lmg'
-                         else self._step_creep(run, cfg, approach))
+                walk = (self._step_approach_aimed if aimed_approach
+                        else self._step_creep_lmg if cfg.profile == 'lmg' else self._step_creep)
+                ahead = walk(run, cfg, approach)
                 done = f'reached {ahead:.2f} m from the obstacle ahead (asked {approach:.2f} m)'
             # SAFETY: a stance whose legs lean on is no place to start arm work
             if not self._step_hold_steady(run, cfg):

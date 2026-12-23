@@ -229,7 +229,7 @@ Recorded on the operator desktop with `lmg_real.launch.py` on the onboard PC.
 |---|---|
 | `imucal_{A,B,hang,A2,A3,B3,A4,B4,A5}_2026-11-24` | the right-ankle zero check and torso-IMU calibration behind `lmg_deploy/config/imu_calibration.yaml` (roll +1.0, pitch -1.7; GOLEM PR #53): `/lowstate` only, the robot in the pre-pose on its feet with the hoist taut (`imucal_hang`: hanging, motors off). `imucal_*_2026-11-24.json` are `calibrate_imu`'s results |
 | `coop150k_walk_ankleoffsets_2026-11-24_{1418,1433}` | walks with the right ankle offsets set, every topic (`ros2 bag record -a`) |
-| `coop150k_standing_{1,2}` | the coop150k policy standing |
+| `coop150k_standing_{1,2}` | the coop150k policy standing. `_2` ends with Ctrl-C on the launch and 12 s more of `/lowstate`: what the motors do once `/lowcmd` stops |
 | `lmg_legsenergy200k_s43_2026-11-20_{1157,1449}` | the legsenergy200k s43 policy |
 
 `imucal_ankle_calibration_2026-11-24_README.txt` describes the 2026-11-24 bags one by one: the

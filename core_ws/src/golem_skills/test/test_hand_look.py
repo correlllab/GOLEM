@@ -424,8 +424,8 @@ def test_a_hand_sighting_carries_the_pose_its_clouds_are_in():
     node.base_pose = np.eye(4)
     sight, _ = node.hand_look('red block', ['left'], RUN, GH)
     assert sight.seen_from is node.base_pose
-    assert len(node.carried_to) >= 2
-    assert all(now is node.base_pose for now in node.carried_to[:2])
+    # the box's centre only picks the instance and stays uncarried; then the object and the scene
+    assert [now is node.base_pose for now in node.carried_to] == [False, True, True]
 
 
 def test_a_remembered_object_is_aimed_at_before_the_fixed_look():

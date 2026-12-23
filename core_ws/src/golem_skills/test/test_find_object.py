@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from golem_skills.skills.find_object import (_Search, FindObject, first_obstacle,
-                                              look_from_inside)
+                                             look_from_inside)
 from golem_skills.skills.frontier_explore import Grid
 from golem_skills.skills.navigate import NavigateSkill, RememberedFrame
 from golem_skills.workspace_bounds import ARRIVAL_RESERVE, plannable

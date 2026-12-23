@@ -74,13 +74,17 @@ def link_surface(model, data, link: str, rng) -> tuple[np.ndarray, np.ndarray, i
             body, key = model.geom_bodyid[geom], (model.geom_bodyid[geom], model.geom_dataid[geom])
             # a finger or gripper part belongs to its wrist; every other body only to itself
             own = model.body(body).name == link or ("wrist_yaw" in link and owner(model, body) == link)
-            if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH or not own or key in seen:
+            # the model's collision hulls reach past the meshes they stand for
+            hull = model.geom(geom).name.startswith("col_")
+            if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH or not own or hull or key in seen:
                 continue
             seen.add(key)
             p, n = sample_mesh(model, geom, rng)
             rotation = data.geom_xmat[geom].reshape(3, 3)
             points.append((p @ rotation.T + data.geom_xpos[geom] - origin) @ turn)
             normals.append(n @ rotation.T @ turn)
+    if not points:
+        raise ValueError(f"{link} has no mesh that is not a collision shape")
     return np.vstack(points), np.vstack(normals), len(cranks)
 
 

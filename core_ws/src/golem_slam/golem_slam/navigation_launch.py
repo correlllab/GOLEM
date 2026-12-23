@@ -33,6 +33,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 from nav2_common.launch import RewrittenYaml
 
 from golem_slam.body_to_pelvis import LIVOX_FRAME, static_transform_arguments, transform
+from golem_slam.places import storage_dir
 
 # Where Nav2's velocity smoother publishes unless nav_cmd_vel_topic names another
 # topic: the robot's /cmd_vel, which the leg controllers walk on.
@@ -237,6 +238,17 @@ def _pipeline(context):
                      'use_sim_time': use_sim_time}],
     )
 
+    # Saves the map and the confirmed polygon as a named place, on /places/save only.
+    places_node = Node(
+        package='golem_slam',
+        executable='places',
+        name='places',
+        output='screen',
+        parameters=[{'places_dir': LaunchConfiguration('places_dir'),
+                     'robot': robot,
+                     'use_sim_time': use_sim_time}],
+    )
+
     # 2D SLAM on the scan: the map frame and map -> odom.
     slam_toolbox_node = Node(
         package='slam_toolbox',
@@ -298,7 +310,8 @@ def _pipeline(context):
 
     return [livox_frame_tf, fast_lio_node, body_to_pelvis_node, level_odom_node,
             self_filter_node, level_cloud_node, octomap_node, pointcloud_to_laserscan_node,
-            slam_toolbox_node, dynamic_footprint_node, workspace_node, nav2_launch]
+            slam_toolbox_node, dynamic_footprint_node, workspace_node, places_node,
+            nav2_launch]
 
 
 def _robot_file(name):
@@ -336,9 +349,12 @@ def generate_launch_description():
                                           "the arms (pipeline.yaml's footprint.arm_links); "
                                           'false: the body polygon alone'),
         DeclareLaunchArgument('workspace_file',
-                              default_value='~/.ros/golem_slam/workspace.yaml',
+                              default_value=os.path.join(storage_dir(), 'workspace.yaml'),
                               description='the workspace polygon (path): loaded as a draft to '
                                           'confirm, written by /workspace/save'),
+        DeclareLaunchArgument('places_dir', default_value=storage_dir(),
+                              description='the folder of the saved places (path), which '
+                                          '/places/save writes to'),
         DeclareLaunchArgument('workspace_confirmed', default_value='false',
                               description='true confirms workspace_file at the start, in '
                                           'simulation only; the node refuses it without '

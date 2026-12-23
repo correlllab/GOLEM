@@ -51,6 +51,8 @@ setup(
             'level_odom = golem_slam.level_odom:main',
             'dynamic_footprint = golem_slam.dynamic_footprint:main',
             'workspace = golem_slam.workspace_node:main',
+            'places = golem_slam.places_node:main',
+            'place = golem_slam.place_command:main',
             'record_slam_bag = golem_slam.record_slam_bag:main',
         ],
     },

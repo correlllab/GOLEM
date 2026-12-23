@@ -270,7 +270,8 @@ def test_a_look_from_inside_keeps_the_frames_view():
         shown = pose[0] + 1.5 * math.cos(pose[2]), pose[1] + 1.5 * math.sin(pose[2])
         assert 1.0 <= math.dist((x, y), shown) <= 3.0
         assert abs(math.remainder(yaw - pose[2], 2 * math.pi)) <= math.radians(60.0) + 1e-9
-        assert abs(math.remainder(math.atan2(shown[1] - y, shown[0] - x) - yaw, 2 * math.pi)) < 1e-6
+        off = math.atan2(shown[1] - y, shown[0] - x) - yaw
+        assert abs(math.remainder(off, 2 * math.pi)) < 1e-6
         assert ROOM.fits(*inside)[0]
         assert plannable(ROOM, x, y, ARRIVAL_RESERVE + 0.099), 'exploring could not go on there'
 

@@ -683,7 +683,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             """Box, segment and lift the target in the head camera."""
             box = self.detect_object(obj, run, gh, arm)
             if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, None, 'detection canceled or timed out'
+                return None, None, 'detection canceled or timed out', None
             return self.segment_object(obj, box, gh)
 
         # A grasp the caller asks of a hand opens that hand (the pre-open below), so
@@ -728,11 +728,12 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if arm is None and found.arm is not None:
             arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
-        bottom = self._anchor_point(bottom_p)
+        # one pose for the clouds and every anchor: a second lookup would lose the sway between
+        seen_from = found.seen_from if found.seen_from is not None else self._pelvis_in_world()
+        bottom = self._anchor_point(bottom_p, seen_from)
         # the pelvis in the world frame as the object was seen: the arm moves below lean
         # the standing robot, so the clouds are re-expressed in the pelvis frame of the
         # moment the candidates are made (follow_pelvis)
-        seen_from = self._pelvis_in_world()
         self._seen_from = seen_from
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
@@ -754,7 +755,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         if not run.phase('approach_grasp', 0.4):
             return run.result
-        obj_cloud, scene, bottom_p, centroid_p = self._follow_pelvis(
+        obj_cloud, scene, bottom_p, centroid_p, planned_from = self._follow_pelvis(
             seen_from, obj_cloud, scene, bottom_p, centroid_p)
         cands, err = self.get_grasp_candidates(method, goal, obj, arm,
                                                obj_cloud, scene, bottom_p)
@@ -774,7 +775,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         if method.rank_by_margin and bottom_p is not None and self.robot.hand == 'magpie':
             self._clear_support(cands, float(bottom_p[2]))
-        targets = self._snapshot_targets(cands, centroid_p)
+        targets = self._snapshot_targets(cands, centroid_p, planned_from)
         # the run_telemetry target is the object centroid in the world frame
         if targets.centroid_w is not None:
             self._note_run_target(targets.centroid_w)
@@ -859,7 +860,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if reason is not None:
             self._last_grasp_outcome = None
             if found.camera != 'memory':
-                self.remember_seen(obj, obj_cloud, found.camera)
+                self.remember_seen(obj, obj_cloud, found.camera, seen_from=planned_from)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         if bool(self.get_parameter('held_look').value) and self.robot.hand == 'magpie':
@@ -911,7 +912,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().warn('grasp: held look: prep not reached; not measured')
             return
         box = self.detect_object(obj, run, gh, arm)
-        cloud, _, err = self.segment_object(obj, box, gh)
+        cloud, _, err, _ = self.segment_object(obj, box, gh, held=True)
         hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
         took = time.monotonic() - t0
         if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:
@@ -958,28 +959,21 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                               out['top'][2] if out['bottom'] is not None else point[2]])
         return point[None, :], out['bottom'], height, None
 
-    def _pelvis_in_world(self):
-        """Return the pelvis's 4x4 pose in self.world_frame now, or None without the TF."""
-        try:
-            tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', Time(),
-                                                 timeout=RclpyDuration(seconds=0.5))
-        except TransformException:
-            return None
-        return transform_to_matrix(tf.transform)
-
     def _follow_pelvis(self, seen_from, obj_cloud, scene, bottom_p, centroid_p):
         """
-        Return the object's clouds and points re-expressed in the pelvis frame now.
+        Return the object's clouds and points in the pelvis frame now, and that pelvis pose.
 
         `seen_from`: the pelvis's world pose when they were measured (_pelvis_in_world),
         or None (they are returned as they are, and so without the world TF now). The
         staging move leans the standing robot by centimetres (ground truth in the Blocks
         sim: up to 4 cm and 6 deg), which a grasp planned in the pelvis frame of the
-        sighting would miss by.
+        sighting would miss by. The pose returned is the one to freeze the candidates with
+        (_snapshot_targets): `seen_from` without the world TF now.
         """
         now = self._pelvis_in_world()
         if seen_from is None or now is None:
-            return obj_cloud, scene, bottom_p, centroid_p
+            return (obj_cloud, scene, bottom_p, centroid_p,
+                    seen_from if now is None else now)
         D = np.linalg.inv(now) @ seen_from
         moved = float(np.linalg.norm(D[:2, 3]))
         if moved > 0.005:
@@ -989,19 +983,20 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 'was seen; its cloud follows')
         return (moved_points(obj_cloud, D), moved_points(scene, D),
                 None if bottom_p is None else moved_points(np.asarray(bottom_p)[None, :], D)[0],
-                moved_points(np.asarray(centroid_p)[None, :], D)[0])
+                moved_points(np.asarray(centroid_p)[None, :], D)[0], now)
 
-    def _anchor_point(self, point_p):
+    def _anchor_point(self, point_p, seen_from=None):
         """
         Return (`point_p` anchored, its frame): in self.world_frame when TF has it, else pelvis.
 
-        `point_p`: (x, y, z) in the pelvis frame, or None (then (None, None)).
+        `point_p`: (x, y, z) in the pelvis frame, or None (then (None, None)); `seen_from`:
+        the pelvis's world pose it is expressed in (None: the latest).
         """
         if point_p is None:
             self.get_logger().warn(
                 'grasp: no support seen around the object; its bottom is unknown to /skill/place')
             return None, None
-        w = self._transform_pose(pose_at(point_p), 'pelvis', self.world_frame)
+        w = self.pelvis_point_in_world(point_p, seen_from)
         if w is None:
             return np.asarray(point_p, dtype=float), 'pelvis'
         return pose_xyz(w), self.world_frame
@@ -1093,29 +1088,35 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             err = f'{method.name} produced no grasp for {obj!r}'
         return (None, err) if err else (cands, None)
 
-    def _snapshot_targets(self, cands, centroid_p):
+    def _snapshot_targets(self, cands, centroid_p, planned_from):
         """
         Freeze every candidate's grasp and pre-grasp (and the centroid) into the world frame.
 
-        Done once, from the current pelvis frame, so the targets stay put in
-        the world as the pelvis drifts, and every waypoint is re-resolved into
-        the live pelvis frame before it is commanded. Needs self.world_frame in the
-        TF tree (navigation / FAST-LIO running); without it `have_world` is
-        False and the raw pelvis poses are driven without drift compensation.
+        Done once, from `planned_from`: the pelvis's world pose the candidates were made
+        in (_follow_pelvis; None without the world TF: the latest). A new lookup here
+        would add the sway of the reach check in between (4 cm in a Blocks grasp that
+        closed beside its block).
+        The targets stay put in the world as the pelvis drifts, and every waypoint is
+        re-resolved into the live pelvis frame before it is commanded. Needs
+        self.world_frame in the TF tree (navigation / FAST-LIO running); without it
+        `have_world` is False and the raw pelvis poses are driven without drift compensation.
         """
         grasps_p = [approach_pose(g.pose, GRASP_OFFSET) for g in cands.grasps]
         approaches_p = [approach_pose(g, -APPROACH_DIST) for g in grasps_p]
-        grasps_w = [self._transform_pose(g, 'pelvis', self.world_frame)
-                    for g in grasps_p]
-        approaches_w = [self._transform_pose(a, 'pelvis', self.world_frame)
-                        for a in approaches_p]
+
+        def in_world(pose):
+            """Return a pelvis-frame pose in self.world_frame, or None without the TF."""
+            if planned_from is None:
+                return self._transform_pose(pose, 'pelvis', self.world_frame)
+            return matrix_to_pose(planned_from @ pose_to_matrix(pose))
+        grasps_w = [in_world(g) for g in grasps_p]
+        approaches_w = [in_world(a) for a in approaches_p]
         have_world = all(p is not None for p in grasps_w + approaches_w)
         if not have_world:
             self.get_logger().warn(
                 f'grasp: {self.world_frame} TF unavailable; pelvis-drift servoing OFF, '
                 'driving raw pelvis poses (start navigation/FAST-LIO to enable)')
-        centroid_w = (self._transform_pose(pose_at(centroid_p), 'pelvis',
-                                           self.world_frame) if have_world else None)
+        centroid_w = in_world(pose_at(centroid_p)) if have_world else None
         return _Targets(frame=cands.grasps[0].header.frame_id,
                         grasps_p=grasps_p, approaches_p=approaches_p,
                         grasps_w=grasps_w, approaches_w=approaches_w,

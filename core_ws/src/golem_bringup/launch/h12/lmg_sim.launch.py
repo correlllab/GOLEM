@@ -123,6 +123,8 @@ def generate_launch_description():
             parameters=[{'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'),
                                                         value_type=bool),
                          'wait_for_services': False,
+                         # the policy's own measured step settings; the defaults are ALMI's
+                         'step_gait': 'lmg_deploy',
                          # steps wait for Nav2 to stop on the topic the policy takes it from
                          'step_nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
                          'footprint': h12_footprint()}],

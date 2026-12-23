@@ -237,6 +237,7 @@ def test_lmg_sim_starts_golem_skills_with_the_h12_footprint(monkeypatch):
     assert skills.package == 'golem_skills'
     assert skills.parameters['wait_for_services'] is False
     assert skills.parameters['use_sim_time'] is True
+    assert skills.parameters['step_gait'] == 'lmg_deploy'
     assert skills.parameters['step_nav_cmd_vel_topic'] == '/nav_cmd_vel'
     nav2 = os.path.join(get_package_share_directory('golem_slam'), 'config', 'h12', 'nav2.yaml')
     with open(nav2) as f:
@@ -246,13 +247,14 @@ def test_lmg_sim_starts_golem_skills_with_the_h12_footprint(monkeypatch):
             config[costmap][costmap]['ros__parameters']['footprint']
 
 
-@pytest.mark.parametrize('args', [{}, {'step_nav_cmd_vel_topic': '/nav_cmd_vel'}])
-def test_the_desktop_passes_nav2s_topic_to_the_steps_only_when_asked(args):
-    """Nav2's topic is empty by default and reaches golem_skills when set."""
+@pytest.mark.parametrize('args', [
+    {}, {'step_gait': 'lmg_deploy', 'step_nav_cmd_vel_topic': '/nav_cmd_vel'}])
+def test_the_desktop_steps_with_the_policys_settings_only_when_asked(args):
+    """step_gait and Nav2's topic are empty by default and reach golem_skills when set."""
     models = 'golem_vision_models.launch.py'
     skills = _walk(models, **_passed_to('h12_real_desktop.launch.py', models, **args))['skills']
-    assert skills.parameters['step_nav_cmd_vel_topic'] == \
-        args.get('step_nav_cmd_vel_topic', '')
+    for name in ('step_gait', 'step_nav_cmd_vel_topic'):
+        assert skills.parameters[name] == args.get(name, '')
 
 
 def test_control_checks_the_pair_before_any_node():

@@ -177,6 +177,10 @@ class ArmGuard:
         """
         return np.concatenate([self._place(q), self._lower_distances()])
 
+    def room(self, q: np.ndarray) -> np.ndarray:
+        """Return every pair's distance less the least the guard lets it come to rest at (m), in distances()'s order."""
+        return self.distances(q) - self._margins
+
     def links(self, pair: int) -> tuple[str, str]:
         """Return the link names of a pair, by its index in distances()."""
         shared = len(self._first)

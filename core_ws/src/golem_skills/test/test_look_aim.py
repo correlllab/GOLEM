@@ -2,9 +2,11 @@
 
 import itertools
 import math
+import os
 
 import numpy as np
 import pytest
+import yaml
 
 from golem_skills.look_aim import (
     AIM_PIXEL, aim_pose, aimed_poses, arm_order, cube_box, look_from_pose, look_rotation,
@@ -251,3 +253,21 @@ def test_the_near_steps_frame_the_near_row_from_close_stances(arms):
                        for step in near_steps for a in seers):
                 missed.append((edge, dy, yaw, col))
     assert not missed
+
+
+@pytest.mark.parametrize('arm', ['left', 'right'])
+def test_the_near_steps_keep_the_wrist_off_the_pelvis(arm):
+    """At every near step the hand is over 40 mm from the pelvis by the arm guard's own spheres."""
+    share = pytest.importorskip('ament_index_python.packages').get_package_share_directory
+    with open(os.path.join(share('lmg_deploy'), 'config', 'arm_guard_spheres.yaml')) as f:
+        spheres = {link: np.array(rows) for link, rows in yaml.safe_load(f).items()}
+    wrist, pelvis = spheres[f'{arm}_wrist_yaw_link'], spheres['pelvis']
+    steps = sweep_steps(H12.look_sweep_designs, -0.132, HALF, {arm: CAMS[arm]},
+                        H12.look_near_steps)[:len(H12.look_near_steps)]
+    for i, step in enumerate(steps, 1):
+        R = quat_to_rot(*step[arm][3:])
+        # <arm>_wrist_yaw_link -> <arm>_grasp_frame in the URDF: 0.232 m along +X
+        centres = np.asarray(step[arm][:3]) + (wrist[:, :3] - (0.231991, 0.0, 0.000625)) @ R.T
+        gaps = (np.linalg.norm(centres[:, None] - pelvis[None, :, :3], axis=2)
+                - wrist[:, None, 3] - pelvis[None, :, 3])
+        assert gaps.min() > 0.04, f'near step {i}: {1000 * gaps.min():.0f} mm'

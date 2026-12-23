@@ -317,6 +317,36 @@ def test_gait_phase_cos():
     np.testing.assert_allclose(legs.inputs[-1][77:81], np.concatenate([np.sin(phase), np.cos(phase)]), atol=1e-9)
 
 
+def test_gait_phase_moves_on_by_the_periods_of_each_step():
+    """The phase is the step count's, bit for bit, at 1 period a step; it follows the periods given, not the first
+    step's; standing it stays 0."""
+    legs = ConstNetwork(np.zeros(12))
+    ctrl, cfg = _controller(legs=legs, arms=ConstNetwork(np.zeros(15)))
+    state = _state(cfg)
+
+    def phases(all_periods, speed):
+        """Return the gait phase observed at each step of an episode."""
+        ctrl.reset(state)
+        ctrl.set_velocity_command(np.array([speed, 0.0, 0.0]))
+        ctrl.cmd_filtered = np.array([speed, 0.0, 0.0])
+        first = len(legs.inputs)
+        for periods in all_periods:
+            ctrl.step(state, periods)
+        return np.array([np.ravel(obs)[77:81] for obs in legs.inputs[first:]])
+
+    def expected(clock):
+        """Return the observed phase at a gait clock (periods)."""
+        p = (clock * cfg["control_dt"] % cfg["gait_period"]) / cfg["gait_period"]
+        angle = 2.0 * np.pi * np.array([p, (p + 0.5) % 1.0])
+        return np.concatenate([np.sin(angle), np.cos(angle)])
+
+    on_time = np.array([expected(n) for n in range(300)])
+    assert np.array_equal(phases([1.0] * 300, 0.5), on_time.astype(phases([1.0], 0.5).dtype))
+    late = [3.0, 1.2, 1.2, 3.0, 1.0]
+    np.testing.assert_allclose(phases(late, 0.5), [expected(c) for c in (0.0, 1.2, 2.4, 5.4, 6.4)], atol=1e-6)
+    np.testing.assert_allclose(phases(late, 0.0), [[0.0, 0.0, 1.0, 1.0]] * 5, atol=1e-12)
+
+
 def test_legs_action_mapping_and_last_action():
     """Leg actions are clipped, scaled, bounded by position and torque, and observed as applied."""
     action = np.full(12, 20.0)                  # beyond the clip

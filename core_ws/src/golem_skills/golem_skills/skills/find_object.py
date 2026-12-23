@@ -6,8 +6,9 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
 1. look from here (unless the caller has): the head camera, or the skills' own memory when
    it can aim a hand camera at the object;
 2. walk to where golem_object_memory's frames resemble the object and look there, or, for a
-   frame taken outside the workspace, towards it from the nearest place inside. Frames of
-   a place where it was not found are marked stale for it;
+   frame taken outside the workspace, towards it from a place inside that has a similar
+   view. Frames of a place where it was not found are marked stale for it; those looked
+   towards from elsewhere are not, since that view may have missed it;
 3. explore (exploration.py): walk from viewpoint to viewpoint until the head camera
    has seen all reachable space, looking at each, and asking the memory again after each for
    what it recorded on the way.
@@ -35,7 +36,8 @@ from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
 from .exploration import Explorer
-from .frontier_explore import Grid, grid_of
+from .frontier_explore import (cell_centres, footprint_fits, Grid, grid_of, reachable_mask,
+                               sample, walkable_mask)
 from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
@@ -60,30 +62,36 @@ WALKED_STEP = 0.1
 SHOWN_AHEAD = 1.5
 # m from there at most to look at it from inside the workspace instead
 LOOK_REACH = 3.0
+# m from there at least: nearer, the head camera may look over it
+LOOK_NEAREST = 1.0
+# rad between the two views at most: from another side it may be hidden
+LOOK_TURN = math.radians(60.0)
 # m between the positions tried for that
 INSIDE_STEP = 0.1
 
 
-def look_from_inside(workspace, pose):
+def look_from_inside(workspace, pose, free=None):
     """
     Return the pose (x, y, yaw; map) inside `workspace` that best stands in for `pose`, or None.
 
     It is the position nearest to `pose` that Nav2 plans to, turned to what the frame taken at
-    `pose` showed. None when that is more than LOOK_REACH away.
+    `pose` showed: LOOK_NEAREST to LOOK_REACH from it, at most LOOK_TURN off that frame's view.
+    `free`: a callable (x, y, yaw) that says whether the robot can go and stand there.
     """
     x, y, yaw = pose
     shown = (x + SHOWN_AHEAD * math.cos(yaw), y + SHOWN_AHEAD * math.sin(yaw))
     (x0, y0), (x1, y1) = workspace.polygon.min(axis=0), workspace.polygon.max(axis=0)
     px, py = (a.ravel() for a in np.meshgrid(np.arange(x0, x1, INSIDE_STEP),
                                              np.arange(y0, y1, INSIDE_STEP)))
+    away, turned = np.hypot(px - shown[0], py - shown[1]), np.arctan2(shown[1] - py, shown[0] - px)
     # INSIDE_STEP more: exploring goes on from the map cell the robot then stands on
     ok = (plannable(workspace, px, py, ARRIVAL_RESERVE + INSIDE_STEP)
-          & (np.hypot(px - shown[0], py - shown[1]) <= LOOK_REACH))
-    px, py = px[ok], py[ok]
+          & (away >= LOOK_NEAREST) & (away <= LOOK_REACH)
+          & (np.abs(np.angle(np.exp(1j * (turned - yaw)))) <= LOOK_TURN))
+    px, py, turned = px[ok], py[ok], turned[ok]
     for i in np.argsort(np.hypot(px - x, py - y)):
-        inside = (float(px[i]), float(py[i]),
-                  math.atan2(shown[1] - py[i], shown[0] - px[i]))
-        if workspace.fits(*inside)[0]:
+        inside = (float(px[i]), float(py[i]), float(turned[i]))
+        if workspace.fits(*inside)[0] and (free is None or free(*inside)):
             return inside
     return None
 
@@ -324,11 +332,28 @@ class FindObject:
                     and plannable(workspace, *pose[:2], ARRIVAL_RESERVE)):
                 return pose
             skipped.append(pose)
+        free = self._standable(workspace) if skipped else None
         for pose in skipped:
-            inside = look_from_inside(workspace, pose)
+            inside = None if free is None else look_from_inside(workspace, pose, free)
             if inside is not None and not any(same_view(inside, p) for p in looked):
                 return inside
         return None
+
+    def _standable(self, workspace):
+        """Return a callable (x, y, yaw): can Nav2 take the robot there; None without a map."""
+        with self._frontier_lock:
+            grid, costmap = self._frontier_grids['map'], self._frontier_grids['costmap']
+        here, _ = self._step_base_pose(MAP_FRAME)
+        if grid is None or costmap is None or here is None:
+            return None
+        walkable = walkable_mask(grid, costmap) & plannable(
+            workspace, *cell_centres(grid, *np.indices(grid.data.shape)))
+        reachable = reachable_mask(walkable, grid, here[0][:2])
+        if reachable is None:
+            return None
+        reach = Grid(reachable.astype(np.int16), grid.res, grid.origin, grid.stamp)
+        return lambda x, y, yaw: (sample(reach, np.array([x]), np.array([y]))[0] == 1
+                                  and footprint_fits(costmap, x, y, yaw, workspace.footprint))
 
     def _visit(self, pose, how, obj, run, gh, search):
         """

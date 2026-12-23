@@ -252,11 +252,50 @@ def test_what_a_place_outside_showed_is_looked_at_from_inside():
     assert plannable(small, *s.walked[0][:2], ARRIVAL_RESERVE)
 
 
-def test_what_is_out_of_sight_from_inside_is_not_walked_for():
-    """A frame that showed a place more than LOOK_REACH outside gives nothing to look at."""
+def test_a_look_from_inside_marks_no_frame():
+    """The object may be hidden from there: the frame taken outside stays for later searches."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(frames=[frame(5.2, 4.5, -1.1, 0.06)], workspace=small)
+    s.seen[:] = 100
+    assert s.find()[0] is None
+    assert len(s.walked) == 1 and not s.stale
+
+
+def test_a_look_from_inside_keeps_the_frames_view():
+    """The stand-in is 1 to 3 m from what the frame showed and turned at most 60 deg from it."""
+    for pose in ((8.5, 3.0, 2.2), (7.6, 5.0, -1.0), (4.0, 6.4, -0.3), (-0.2, 3.0, 1.2)):
+        inside = look_from_inside(ROOM, pose)
+        assert inside is not None, pose
+        x, y, yaw = inside
+        shown = pose[0] + 1.5 * math.cos(pose[2]), pose[1] + 1.5 * math.sin(pose[2])
+        assert 1.0 <= math.dist((x, y), shown) <= 3.0
+        assert abs(math.remainder(yaw - pose[2], 2 * math.pi)) <= math.radians(60.0) + 1e-9
+        assert abs(math.remainder(math.atan2(shown[1] - y, shown[0] - x) - yaw, 2 * math.pi)) < 1e-6
+        assert ROOM.fits(*inside)[0]
+        assert plannable(ROOM, x, y, ARRIVAL_RESERVE + 0.099), 'exploring could not go on there'
+
+
+def test_no_look_from_inside_without_a_similar_view():
+    """What is too far, or shown from the edge straight inwards, is left to exploring."""
     assert look_from_inside(ROOM, (12.0, 3.0, 0.0)) is None
-    x, y, yaw = look_from_inside(ROOM, (8.5, 3.0, math.pi))
-    assert plannable(ROOM, x, y, ARRIVAL_RESERVE) and ROOM.fits(x, y, yaw)[0]
+    assert look_from_inside(ROOM, (8.0, 3.0, math.pi)) is None
+    assert look_from_inside(ROOM, (8.5, 3.0, math.pi)) is None
+
+
+def test_a_look_from_inside_avoids_obstacles():
+    """The nearest place inside is under a table: the robot looks from beside it, or not at all."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(frames=[frame(5.2, 4.5, -1.1, 0.06)], workspace=small)
+    nearest = look_from_inside(small, s.frames[0].pose)
+    costmap = s._frontier_grids['costmap'].data
+    rows, cols = np.indices(costmap.shape)
+    x, y = (cols + 0.5) * RES, (rows + 0.5) * RES
+    near = np.hypot(x - nearest[0], y - nearest[1]) < 0.3
+    costmap[near] = 100
+    other = look_from_inside(small, s.frames[0].pose, s._standable(small))
+    assert other is None or math.dist(other[:2], nearest[:2]) > 0.3
+    costmap[:] = 100
+    assert s._standable(small) is None
 
 
 def test_no_viewpoint_is_where_nav2_could_not_plan_from_again():

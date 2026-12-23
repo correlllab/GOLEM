@@ -77,9 +77,9 @@ def line_cells(grid, start, end):
     """
     Return points (n, 2) m from `start` to `end`, half a cell apart, and the cells' values.
 
-    Between two points in cells that touch only at a corner, the line crosses a third cell, or
-    the corner itself between two. The second point takes the higher of that cell's value and
-    the lower of the two beside the corner, so a slanted wall one cell thick has no gaps.
+    Between two points in cells that touch only at a corner, the line crosses a third cell. The
+    second point takes that cell's value if it is higher, so a slanted wall one cell thick has
+    no gaps.
     """
     start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
     steps = max(2, int(np.ceil(2 * np.hypot(*(end - start)) / grid.res)) + 1)
@@ -94,8 +94,7 @@ def line_cells(grid, start, end):
         x_first = sample(grid, x[corner + 1], y[corner])
         y_first = sample(grid, x[corner], y[corner + 1])
         crossed = np.where(part[:, 0] < part[:, 1], x_first, y_first)
-        beside = np.maximum(crossed, np.minimum(x_first, y_first))
-        cost[corner + 1] = np.maximum(cost[corner + 1], beside)
+        cost[corner + 1] = np.maximum(cost[corner + 1], crossed)
     return line, cost
 
 

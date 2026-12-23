@@ -666,6 +666,10 @@ class _UnreachableNode:
         self.world_frame = 'camera_init'
         self.residuals = list(residuals)
 
+    def walkable_steps(self, steps):
+        """Walk every step."""
+        return steps
+
     def get_parameter(self, name):
         """Return the node's parameter defaults (the pair correction off)."""
         return SimpleNamespace(value={'place_pair_correction': False}[name])
@@ -731,6 +735,11 @@ def test_an_unreachable_place_keeps_the_object_and_gives_the_step_that_helps():
     # the shortest step that brings a release under 0.42 m: forward, or right then forward
     assert re.search(r'; step dx=\+0\.\d\d dy=[+-]0\.\d\d$', err)
     assert 'dx=+0.00' not in err and 'dx=-' not in err
+    # only a step the legs can walk is offered
+    node.walkable_steps = lambda steps: tuple(s for s in steps if s == (0.24, 0.0))
+    _, _, err = PlaceSkill._carry_to_release(
+        node, run, gh, 'right', 'blue block', np.array([0.45, -0.20, -0.07]), None, 0.10, None)
+    assert err.endswith('; step dx=+0.24 dy=+0.00')
 
 
 def test_the_carry_can_turn_the_hand_before_or_after_crossing():

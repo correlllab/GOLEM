@@ -6,10 +6,13 @@ published /cmd_vel exactly. Importing the skill needs the workspace's messages.
 """
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from action_msgs.msg import GoalStatus
+from builtin_interfaces.msg import Time
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
@@ -18,12 +21,16 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       cell_key, edge_cells, edge_known, edge_line_cells,
                                       error_growing,
                                       legs_steady, lmg_heading_command, lmg_hold_done,
+                                      lmg_aim, LMG_AIM_MIN_M,
                                       lmg_hold_left, lmg_holds, lmg_pose_command,
                                       lmg_stop_lag,
-                                      default_config, profile_config,
+                                      default_config, default_timeout, keeps_clearance,
+                                      profile_config,
                                       is_still, nearest_edge_ahead, passes_target, predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
-                                      StepSkill, velocity_command)
+                                      StepSkill, TIMEOUT_AIMED_SEC, TIMEOUT_BASE_SEC,
+                                      TIMEOUT_SEC_PER_M, velocity_command)
+from golem_skills.step_search import STEP_CANDIDATES_M
 from golem_slam.workspace import Workspace
 from test_workspace_bounds import Bounds, SQUARE
 
@@ -758,8 +765,8 @@ def test_a_base_drifting_further_after_each_correction_stops_stalled():
     assert node.sent[-1] == (0.0, 0.0, 0.0)
 
 
-def _after_first_stop(dx=0.0, dy=0.0):
-    """Return a hook that moves the stub base by (dx, dy) once its first motion has stopped."""
+def _after_first_stop(dx=0.0, dy=0.0, dyaw=0.0):
+    """Return a hook that moves the stub base by (dx, dy, dyaw) once its first motion stops."""
     state = {'moved': False, 'done': False}
 
     def hook(n):
@@ -770,6 +777,7 @@ def _after_first_stop(dx=0.0, dy=0.0):
             state['done'] = True
             n.pose[0] += dx
             n.pose[1] += dy
+            n.pose[2] += dyaw
     return hook
 
 
@@ -1464,3 +1472,543 @@ def test_a_step_without_a_map_pose_is_refused_only_under_a_workspace():
     node.bounds.hear(True, '', ROOM)
     result, _ = _run(node, dy=-0.2)
     assert result.outcome == R.REFUSED and 'no map' in result.message
+
+
+def _swinging_back(coast_sec):
+    """Return (outcome, corrections) of a back step whose base turns 0.28 rad and back."""
+    node = _lmg_node()
+    node.params['step_lmg_coast_sec'] = coast_sec
+    state = {'stopped': None}
+
+    def swing(n):
+        """Turn the base 0.28 rad on from where it stopped and back over the 2 s after a hold."""
+        if n.cmd != (0.0, 0.0, 0.0):
+            state['stopped'] = None
+            return
+        if not any(c != (0.0, 0.0, 0.0) for c in n.sent):
+            return
+        state['stopped'] = n.t if state['stopped'] is None else state['stopped']
+        dt = n.t - state['stopped']
+        if dt < 2.0:
+            n.pose[2] += (1.0 if dt < 1.0 else -1.0) * 0.28 * 0.05
+    node.hooks.append(swing)
+    result, _ = _run(node, dx=-0.4)
+    return result.outcome, len(_holds(node.sent)) - 1
+
+
+def test_lmg_coast_sec_waits_out_a_swing_that_a_correction_would_chase():
+    """A base that swings back needs a correction only when judged before the coast ends."""
+    assert _swinging_back(2.2) == (R.REACHED, 0)
+    assert _swinging_back(0.0)[1] > 0
+
+
+def test_lmg_coast_sec_leaves_almi_and_a_zero_value_unchanged():
+    """The wait applies under lmg only, and never shortens the settle or the gap."""
+    from dataclasses import replace
+    assert profile_config(replace(CFG, lmg_coast_sec=2.2)).zero_sec == CFG.zero_sec
+    assert _lmg().zero_sec == CFG.zero_sec
+    cfg = _lmg(lmg_coast_sec=2.2)
+    assert (cfg.zero_sec, cfg.lmg_hold_gap) == (2.2, 2.2)
+
+
+def test_the_stop_lag_follows_the_direction_only_where_one_is_measured():
+    """Back, right and clockwise holds take their own lag, or the other direction's if negative."""
+    holds = [('translate', (-0.2, 0.0, 0.0)), ('translate', (0.0, -0.2, 0.0)),
+             ('turn', (0.0, 0.0, -0.3))]
+    same = _lmg()
+    assert [lmg_stop_lag(k, c, same) for k, c in holds] == [
+        same.lmg_stop_lag, same.lmg_stop_lag_lateral, same.lmg_stop_lag_turn]
+    own = _lmg(lmg_stop_lag_back=0.0, lmg_stop_lag_right=0.7, lmg_stop_lag_turn_right=0.9)
+    assert [lmg_stop_lag(k, c, own) for k, c in holds] == [0.0, 0.7, 0.9]
+    assert [lmg_stop_lag(k, tuple(-v for v in c), own) for k, c in holds] == [
+        own.lmg_stop_lag, own.lmg_stop_lag_lateral, own.lmg_stop_lag_turn]
+
+
+# a coast on all three axes after every hold, as the 100 Hz H1-2 policy's
+COASTS = {'step_lmg_coast_forward': [0.22, -0.10, -0.09],
+          'step_lmg_coast_back': [-0.03, -0.06, -0.14],
+          'step_lmg_coast_left': [0.09, 0.02, -0.02],
+          'step_lmg_coast_right': [0.08, -0.15, -0.07],
+          'step_lmg_coast_turn_left': [0.11, -0.08, 0.07],
+          'step_lmg_coast_turn_right': [0.10, -0.08, -0.23]}
+
+
+def _aim_config():
+    """Return an lmg config with COASTS set."""
+    return _lmg(**{k[len('step_'):]: tuple(v) for k, v in COASTS.items()})
+
+
+def _landing(cmd, stop, cfg):
+    """Return where the coast of hold `cmd` ends from `stop`, blending the measured coasts."""
+    c, s = cmd[0] / math.hypot(*cmd[:2]), cmd[1] / math.hypot(*cmd[:2])
+    ahead = cfg.lmg_coast_forward if c >= 0.0 else cfg.lmg_coast_back
+    side = cfg.lmg_coast_left if s >= 0.0 else cfg.lmg_coast_right
+    w = abs(c) / (abs(c) + abs(s))
+    return compose(stop, *(w * a + (1.0 - w) * b for a, b in zip(ahead, side)))
+
+
+@pytest.mark.parametrize('goal', [(0.4, 0.0, 0.0), (-0.4, 0.0, 0.1), (0.0, 0.4, 0.0),
+                                  (0.05, -0.4, -0.1), (0.3, 0.3, 0.2)])
+def test_an_aimed_hold_points_at_a_stop_whose_coast_ends_on_the_target(goal):
+    """The command points from the base to its stop point, and the coast there reaches the goal."""
+    cfg = _aim_config()
+    cmd, stop, _ = lmg_aim((0.0, 0.0, 0.0), goal, cfg)
+    assert abs(cmd[1]) <= cfg.lmg_max_vy + 1e-9 and cmd[2] == 0.0
+    assert math.atan2(cmd[1], cmd[0]) == pytest.approx(math.atan2(stop[1], stop[0]), abs=1e-6)
+    assert _landing(cmd, stop, cfg) == pytest.approx(goal, abs=0.02)
+
+
+@pytest.mark.parametrize('goal', [(0.05, 0.0, 0.0), (0.1, 0.0, 0.0), (0.0, -0.06, 0.0)])
+def test_an_aimed_hold_always_walks_since_only_a_walk_coasts(goal):
+    """A goal the coast alone would cover still gets a walk, never a hold done at once."""
+    _, stop, _ = lmg_aim((0.0, 0.0, 0.0), goal, _aim_config())
+    assert math.hypot(*stop[:2]) >= LMG_AIM_MIN_M - 1e-9
+
+
+@pytest.mark.parametrize('goal', [(0.1, 0.0, 0.0), (0.05, 0.1, 0.0), (0.0, -0.06, 0.1)])
+def test_an_aimed_hold_never_lands_forward_of_the_target(goal):
+    """A goal shorter than the least walk and its coast is not overshot toward the table."""
+    cfg = _aim_config()
+    cmd, stop, _ = lmg_aim((0.0, 0.0, 0.0), goal, cfg)
+    assert _landing(cmd, stop, cfg)[0] <= goal[0] + cfg.lin_tol / 2.0 + 0.01
+
+
+def _coasting_node(coasts):
+    """Return an lmg node whose base slides by its hold's COASTS over 1 s after each hold."""
+    node = _lmg_node()
+    node.params.update({'step_lmg_coast_sec': 2.2, 'step_lmg_heading_gain': 1.0,
+                        'step_lmg_pose_gain': 1.0, 'step_lmg_pose_min_speed': 0.2})
+    if coasts:
+        node.params.update(COASTS)
+    state = {'last': None, 'since': None}
+
+    def slide(n):
+        """Add a twentieth of the coast in each 0.05 s step of the first second at rest."""
+        n.coast_until = 0.0
+        if n.cmd != (0.0, 0.0, 0.0):
+            state.update(last=n.cmd, since=None)
+            return
+        if state['last'] is None:
+            return
+        state['since'] = n.t if state['since'] is None else state['since']
+        if n.t - state['since'] >= 1.0 - 1e-6:
+            return
+        vx, vy, wz = state['last']
+        if math.hypot(vx, vy) < 1e-6:
+            d = COASTS['step_lmg_coast_turn_left' if wz > 0 else 'step_lmg_coast_turn_right']
+        else:
+            d = _landing((vx, vy), (0.0, 0.0, 0.0), _aim_config())
+        n.pose = list(compose(n.pose, *(v * 0.05 for v in d)))
+    node.hooks.append(slide)
+    return node
+
+
+def test_an_aimed_approach_is_one_walk_to_the_asked_distance():
+    """An approach to a table is REACHED in a single walk, on the goal's line and yaw."""
+    node = _coasting_node(True)
+    node.table_x = 0.9
+    node.params.update({'step_lin_tol': 0.08, 'step_ang_tol': 0.15})
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED, result.message
+    zero = (0.0, 0.0, 0.0)
+    assert sum(p == zero != c for p, c in zip([zero] + node.sent, node.sent)) == 1
+    assert node.table_x - node.pose[0] == pytest.approx(0.3, abs=0.08)
+    assert abs(node.pose[1]) <= 0.08 and abs(node.pose[2]) <= 0.15
+
+
+def test_an_aimed_approach_out_of_tolerance_is_not_called_reached():
+    """An approach that every stop twists 0.5 rad ends STALLED, naming the residual."""
+    node = _coasting_node(True)
+    node.params['step_max_corrections'] = 1
+    node.table_x = 0.9
+    was = {'moving': False}
+
+    def twist(n):
+        """Turn the base 0.5 rad at each stop, one way then the other."""
+        moving = n.cmd != (0.0, 0.0, 0.0)
+        if was['moving'] and not moving and n.pose[0] > 0.2:
+            n.pose[2] += 0.5 if n.pose[2] <= 0.0 else -1.0
+        was['moving'] = moving
+    node.hooks.append(twist)
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.STALLED, result.message
+
+
+def test_an_aimed_approach_that_lands_twisted_backs_off_and_approaches_again():
+    """A landing 0.5 rad off is walked back from, never past the start, and reached next time."""
+    node = _coasting_node(True)
+    node.table_x = 0.9
+    node.params.update({'step_lin_tol': 0.08, 'step_ang_tol': 0.15})
+    node.params['step_lmg_creep_tol'] = 0.03
+    node.hooks.append(_after_first_stop(0.0, 0.0, 0.5))
+    seen = []
+    node.hooks.append(lambda n: seen.append(n.pose[0]))
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED, result.message
+    top = next(i for i, x in enumerate(seen) if x > 0.5)
+    assert min(seen[top:]) < 0.4 and min(seen) > -0.05
+    assert abs(node.pose[2]) <= 0.15
+
+
+def test_an_aimed_approach_that_lands_too_near_backs_off_and_approaches_again():
+    """A stop 7 cm nearer the table than asked is a miss, though inside the step tolerance."""
+    node = _coasting_node(True)
+    node.table_x = 0.9
+    node.params.update({'step_lin_tol': 0.08, 'step_ang_tol': 0.15,
+                        'step_lmg_creep_tol': 0.03, 'step_creep_band': 0.05})
+    node.hooks.append(_after_first_stop(0.07, 0.0, 0.0))
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED, result.message
+    assert node.table_x - node.pose[0] == pytest.approx(0.3, abs=0.05)
+
+
+@pytest.mark.parametrize('goal', [{'dx': -0.4}, {'dy': 0.4}, {'dx': 0.4}, {'dyaw': 0.6}])
+def test_a_base_that_coasts_on_every_axis_reaches_its_goal_only_when_aimed(goal):
+    """With the coasts known the step ends in tolerance; without them it stalls or overshoots."""
+    aimed, unaimed = _coasting_node(True), _coasting_node(False)
+    # far enough that a forward step is no approach, and seen, so it is not capped as blind
+    aimed.table_x = unaimed.table_x = 2.0
+    result, _ = _run(aimed, **goal)
+    assert result.outcome == R.REACHED, result.message
+    result, _ = _run(unaimed, **goal)
+    assert result.outcome != R.REACHED, result.message
+
+
+def _coarse_node():
+    """Return a coasting node with the tolerances and bands of the shipped gait."""
+    node = _coasting_node(True)
+    node.params.update({'step_lin_tol': 0.08, 'step_ang_tol': 0.15,
+                        'step_lmg_creep_tol': 0.03, 'step_creep_band': 0.05})
+    return node
+
+
+def _room(node, **sides):
+    """Put obstacles at rest in odom beside or behind the stub: m from the origin per side."""
+    ahead = node._step_map_room
+    away = {'back': ('-x', lambda p: p[0]), 'left': ('+y', lambda p: -p[1]),
+            'right': ('-y', lambda p: p[1])}
+
+    def room(cfg):
+        """Return the stub's room ahead plus the walls' distances (the base faces about +x)."""
+        got = ahead(cfg)
+        for side, at in sides.items():
+            key, moved = away[side]
+            got[key] = max(0.0, at + moved(node.pose))
+        return got
+    node._step_map_room = room
+
+
+def _at_rest_after_a_walk(sent):
+    """Return whether the last command is zero and an earlier one was not."""
+    return bool(sent) and sent[-1] == (0.0, 0.0, 0.0) and any(c != (0.0, 0.0, 0.0) for c in sent)
+
+
+@pytest.mark.parametrize('stops', [1, 2])
+def test_a_leg_near_its_limit_in_an_aimed_approachs_coast_ends_it_unsteady(stops):
+    """Legs that lean out once a walk has stopped end the goal there, in a retreat's coast too."""
+    node = _coarse_node()
+    node.table_x = 0.9
+    node.hooks.append(_after_first_stop(0.0, 0.0, 0.5))
+    count = {'n': 0, 'moving': False}
+
+    def stopped(n):
+        """Count the stops."""
+        moving = n.cmd != (0.0, 0.0, 0.0)
+        count['n'] += count['moving'] and not moving
+        count['moving'] = moving
+    node.hooks.append(stopped)
+    _legs(node, lambda t: 0.10 if count['n'] >= stops and not count['moving'] else 0.25)
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.UNSTEADY and count['n'] == stops, result.message
+
+
+def test_the_legs_are_checked_through_an_aimed_approachs_coast_and_rest():
+    """The guard reads the legs at every tick from the approach's stop to the end of its rest."""
+    node = _coarse_node()
+    node.table_x = 0.9
+    checked = []
+    node._step_leg_check = lambda run, cfg: checked.append(node.t)
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED, result.message
+    last = max(t for t, c in zip(node.sent_t, node.sent) if c != (0.0, 0.0, 0.0))
+    ticks = [t for t in checked if last < t]
+    assert len(ticks) >= 20 * (node.params['step_lmg_coast_sec'] + CFG.still_sec) - 3
+
+
+def test_the_legs_are_checked_at_every_stop_of_an_approach_that_backs_off():
+    """Between the first walk and the last every zero command has its own leg check."""
+    node = _coarse_node()
+    node.table_x = 0.9
+    node.hooks.append(_after_first_stop(0.07, 0.0, 0.0))
+    checked = set()
+    node._step_leg_check = lambda run, cfg: checked.add(node.t)
+    result, gh = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED and 'retreat' in gh.feedback, result.message
+    moves = [t for t, c in zip(node.sent_t, node.sent) if c != (0.0, 0.0, 0.0)]
+    zeros = [t for t, c in zip(node.sent_t, node.sent)
+             if c == (0.0, 0.0, 0.0) and moves[0] < t < moves[-1]]
+    assert zeros and not [t for t in zeros if t not in checked]
+
+
+def test_the_legs_are_checked_between_an_aimed_turn_and_its_walk():
+    """Legs that lean out while the base coasts from the turn keep it from walking."""
+    node = _coarse_node()
+    turned = {'at': None}
+
+    def after_turn(t):
+        """Lean out from 0.5 s after the turn's last command."""
+        if node.cmd[2]:
+            turned['at'] = t
+        return 0.10 if turned['at'] is not None and t > turned['at'] + 0.5 else 0.25
+    _legs(node, after_turn)
+    result, _ = _run(node, dx=-0.4, dyaw=0.5)
+    assert result.outcome == R.UNSTEADY, result.message
+    assert all(c[:2] == (0.0, 0.0) for c in node.sent)
+
+
+def test_an_aimed_turn_stops_short_by_its_measured_coast():
+    """The turn's command ends 0.07 rad before the target to the left, 0.23 rad to the right."""
+    for dyaw, coast in ((0.6, 0.07), (-0.6, -0.23)):
+        node = _coarse_node()
+        stops = []
+        was = {'turning': False}
+
+        def stop(n, stops=stops, was=was):
+            """Record the yaw at the end of the turn's command."""
+            if was['turning'] and n.cmd == (0.0, 0.0, 0.0):
+                stops.append(n.pose[2])
+            was['turning'] = n.cmd[2] != 0.0
+        node.hooks.insert(0, stop)
+        _run(node, dyaw=dyaw)
+        # a hold stops half its tolerance early
+        assert stops[0] == pytest.approx(dyaw - coast, abs=0.075 + 0.03)
+
+
+@pytest.mark.parametrize('goal', [{'dx': 0.10}, {'dx': 0.15, 'dy': -0.1},
+                                  {'dx': 0.05, 'dy': -0.10}])
+def test_a_short_move_no_aimed_walk_reaches_is_refused_before_the_base_moves(goal):
+    """A goal the coasts make unreachable is REFUSED instead of walked in another direction."""
+    node = _coarse_node()
+    node.params['step_lmg_coast_forward'] = [0.30, -0.20, -0.02]
+    result, _ = _run(node, **goal)
+    assert result.outcome == R.REFUSED and 'longer move' in result.message, result.message
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def test_an_aimed_walk_goes_round_a_wall_or_is_refused():
+    """A walk whose stop would come too near a wall beside the goal's line is not taken."""
+    open_, stop, _ = lmg_aim((0.0, 0.0, 0.0), (0.4, 0.0, 0.0), _aim_config())
+    assert stop[1] > 0.05
+    node = _coarse_node()
+    _room(node, left=0.30)
+    result, _ = _run(node, dx=-0.4)
+    assert result.outcome == R.REACHED, result.message
+    node = _coarse_node()
+    node.params['step_lmg_coast_forward'] = [0.30, -0.25, -0.02]
+    node.table_x = 1.2
+    _room(node, left=0.30)
+    result, _ = _run(node, dx=0.5)
+    assert result.outcome == R.REFUSED and 'clearances' in result.message, result.message
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def test_the_stop_and_the_landing_of_an_aimed_walk_are_both_checked():
+    """`clear` gets the stop and where the coast ends from it, and turns the best walk down."""
+    cfg, pose, goal, seen = _aim_config(), (1.0, 2.0, 0.7), (0.4, 0.1, 0.2), []
+    target = compose(pose, *goal)
+
+    def second(stop, landing):
+        """Turn down the first walk offered."""
+        seen.append((stop, landing))
+        return len(seen) > 1
+    best, other = lmg_aim(pose, target, cfg), lmg_aim(pose, target, cfg, second)
+    assert compose(pose, *seen[0][0]) == pytest.approx(best[1])
+    assert seen[0][1] == pytest.approx(goal, abs=0.02)
+    assert compose(pose, *seen[1][0]) == pytest.approx(other[1]) and other[2] >= best[2]
+    assert lmg_aim(pose, target, cfg, lambda *_: False) is None
+
+
+def test_room_beside_and_behind_is_kept_with_the_accepted_miss():
+    """The base may use a side's room less its clearance plus the slack; an open side is free."""
+    room = dict(NONE, **{'-x': 0.5, '+y': 0.3})
+    back = 0.5 - CFG.back_clearance
+    assert keeps_clearance((-back - 0.03, 0.0), room, 0.04, CFG)
+    assert not keeps_clearance((-back - 0.05, 0.0), room, 0.04, CFG)
+    assert keeps_clearance((0.0, 0.03), room, 0.04, CFG)
+    assert not keeps_clearance((0.0, 0.05), room, 0.04, CFG)
+    assert keeps_clearance((0.0, -5.0), room, 0.04, CFG)
+
+
+def test_an_aimed_walk_stays_in_the_workspace():
+    """Beside the workspace's edge a walk that would bow out over it is refused."""
+    node = _coarse_node()
+    node.params['step_lmg_coast_forward'] = [0.30, -0.25, -0.02]
+    # the footprint's side is 0.52 m from the left edge, of which 0.5 m are the stop margin
+    node.pose = [2.0, 6.0 - 0.275 - 0.52, 0.0]
+    node.table_x = 3.2
+    node.bounds.hear(True, workspace=SQUARE)
+    result, _ = _run(node, dx=0.5)
+    assert result.outcome == R.REFUSED and 'workspace' in result.message, result.message
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def _clear_of(node, slack=0.08):
+    """Return the stub's _step_clear under the shipped gait's tolerance."""
+    return node._step_clear(node._step_config(), slack)
+
+
+def test_the_workspace_is_checked_in_the_map_frame_for_a_turned_base():
+    """Facing the map's +y near its upper edge, ahead is refused and left (map -x) is not."""
+    node = _coarse_node()
+    node.pose = [3.0, 6.0 - 0.45 - 0.6, math.pi / 2.0]
+    node.bounds.hear(True, workspace=SQUARE)
+    clear = _clear_of(node)
+    assert not clear((0.4, 0.0, 0.0)) and clear((0.0, 0.4, 0.0)) and clear((-0.4, 0.0, 0.0))
+
+
+def test_a_base_past_the_stop_margin_may_only_walk_back_in():
+    """0.2 m from the workspace's left edge the walk away from it is clear, along it is not."""
+    node = _coarse_node()
+    node.pose = [3.0, 6.0 - 0.275 - 0.2, 0.0]
+    node.bounds.hear(True, workspace=SQUARE)
+    clear = _clear_of(node)
+    assert clear((0.0, -0.3, 0.0)) and not clear((0.0, 0.1, 0.0))
+
+
+def test_without_a_map_pose_nothing_is_clear_in_a_workspace_and_all_without_one():
+    """A walk that cannot be placed in the workspace is refused; with none confirmed it goes."""
+    node = _coarse_node()
+    pose = node._step_base_pose
+    node._step_base_pose = lambda parent='odom': (
+        (None, 'no map') if parent == 'map' else pose(parent))
+    assert _clear_of(node)((-0.3, 0.0, 0.0))
+    node.bounds.hear(True, workspace=SQUARE)
+    assert not _clear_of(node)((-0.3, 0.0, 0.0))
+
+
+def test_a_turn_whose_walk_is_not_clear_ends_with_the_turn():
+    """Hemmed in on the sides and behind, a turn is judged where it ends, without a walk."""
+    node = _coarse_node()
+    node._step_clear = lambda cfg, slack: lambda *_: False
+    _run(node, dyaw=0.6)
+    assert any(c[2] for c in node.sent) and all(c[:2] == (0.0, 0.0) for c in node.sent)
+
+
+def test_after_nav2_moved_the_base_an_unreachable_rest_is_stalled_not_refused():
+    """REFUSED means the base never moved, so a goal Nav2 began never ends with it."""
+    node = _coarse_node()
+    node._step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time()))
+
+    def arrive(*_a, **_k):
+        """End the Nav2 leg 0.12 m short."""
+        node.pose = [0.88, 0.0, 0.0]
+        return SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED)
+    node._send_action = arrive
+    node.table_x = 3.0
+    result, _ = _run(node, dx=1.0)
+    assert result.outcome == R.STALLED and 'no walk' in result.message, result.message
+
+
+def test_only_steps_the_policy_can_walk_are_suggested():
+    """Grasp and place never suggest a step that is reached standing or refused."""
+    node = _coarse_node()
+    node.params['step_lmg_coast_forward'] = [0.30, -0.20, -0.02]
+    steps = node.walkable_steps(STEP_CANDIDATES_M)
+    assert not {(0.06, 0.0), (-0.06, 0.0), (0.0, 0.08), (0.0, -0.08), (0.12, 0.0),
+                (0.12, -0.08)} & set(steps)
+    assert {(-0.12, 0.0), (0.24, 0.0), (0.0, 0.14), (0.0, -0.20), (0.0, 0.0, 0.30)} <= set(steps)
+    for dx, dy, *turn in steps:
+        node = _coarse_node()
+        node.params['step_lmg_coast_forward'] = [0.30, -0.20, -0.02]
+        node.table_x = 0.6
+        result, _ = _run(node, dx=dx, dy=dy, dyaw=turn[0] if turn else 0.0)
+        assert result.outcome != R.REFUSED, (dx, dy, result.message)
+        assert any(c != (0.0, 0.0, 0.0) for c in node.sent), (dx, dy)
+    # without measured coasts every step stays on offer
+    assert StubNode().walkable_steps(STEP_CANDIDATES_M) == STEP_CANDIDATES_M
+
+
+def test_a_retreat_goes_back_along_the_way_the_approach_came():
+    """After a twisted landing of a diagonal approach every walk back aims at the line walked."""
+    node = _coarse_node()
+    node.table_x = 0.9
+    node.hooks.append(_after_first_stop(0.0, 0.0, 0.5))
+    targets = []
+    drive = node._step_drive_aimed
+
+    def record(run, cfg, phase, tol=None):
+        """Record a retreat's target."""
+        if phase == 'retreat':
+            targets.append(node._step_target)
+        return drive(run, cfg, phase, tol)
+    node._step_drive_aimed = record
+    _run(node, dx=0.65, dy=0.2)
+    assert targets
+    for x, y, _yaw in targets:
+        assert y == pytest.approx(x * 0.2 / 0.65, abs=0.01) and 0.0 <= x < 0.35
+
+
+def test_a_correction_no_walk_reaches_ends_stalled_with_its_residual():
+    """A miss the aimed walks cannot mend is reported, not walked at in another direction."""
+    node = _coarse_node()
+    node.params['step_lmg_coast_forward'] = [0.30, -0.20, -0.02]
+    node.hooks.append(_after_first_stop(-0.12, 0.06, 0.0))
+    result, _ = _run(node, dy=0.4)
+    assert result.outcome == R.STALLED and 'correct from error' in result.message, result.message
+    assert _at_rest_after_a_walk(node.sent)
+
+
+def test_an_aimed_move_has_time_for_its_corrections():
+    """The default deadline grows with the corrections allowed, and only for aimed moves."""
+    assert default_timeout(0.6, 0.0, 0.0, False) == TIMEOUT_BASE_SEC + 0.6 * TIMEOUT_SEC_PER_M
+    assert default_timeout(0.6, 0.0, 0.0, False, 4) - default_timeout(0.6, 0.0, 0.0, False) == \
+        4 * TIMEOUT_AIMED_SEC
+
+
+def test_a_gaits_values_are_the_defaults_and_an_explicit_parameter_wins(monkeypatch):
+    """_step_init declares each parameter with the gait's value, or STEP_PARAMS' without one."""
+    from golem_skills import step_gaits
+
+    class Declared(Exception):
+        """Stop _step_init once its parameters are declared."""
+
+    class Node(StepSkill):
+        """Declare parameters as rclpy does: an override beats the declared default."""
+
+        robot = SimpleNamespace(name='h12')
+
+        def __init__(self, overrides):
+            """Hold the launch's overrides."""
+            self.overrides, self.values = overrides, {}
+
+        def declare_parameter(self, name, default, _descriptor):
+            """Take the override, else the default."""
+            self.values[name] = self.overrides.get(name, default)
+
+        def get_parameter(self, name):
+            """Return the value declared."""
+            return Param(self.values[name])
+
+        def get_logger(self):
+            """Return a silent logger."""
+            return Log()
+
+        def create_publisher(self, *_a):
+            """End the test's part of _step_init."""
+            raise Declared
+
+    def load(gait, robot, defaults):
+        """Return two measured values."""
+        assert (gait, robot) == ('lmg_deploy', 'h12') and set(defaults) == set(STEP_PARAMS)
+        return 'run/agent', {'step_lin_tol': 0.07, 'step_ang_tol': 0.11}
+    monkeypatch.setattr(step_gaits, 'load', load)
+    node = Node({'step_gait': 'lmg_deploy', 'step_ang_tol': 0.2})
+    with pytest.raises(Declared):
+        node._step_init()
+    assert (node.values['step_lin_tol'], node.values['step_ang_tol']) == (0.07, 0.2)
+    assert node.values['step_max_vy'] == STEP_PARAMS['step_max_vy'][0]
+    node = Node({})
+    with pytest.raises(Declared):
+        node._step_init()
+    assert node.values['step_lin_tol'] == STEP_PARAMS['step_lin_tol'][0]

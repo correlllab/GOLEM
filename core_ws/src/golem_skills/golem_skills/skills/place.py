@@ -102,7 +102,7 @@ from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     SERVO_MAX_ITER, grip_failure, lean_transform, leaned, line_waypoints)
 from .grasp_markers import approach_target_tf
 from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
-from ..step_search import search_step
+from ..step_search import search_step, STEP_CANDIDATES_M
 from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M,
                         LOOK_SETTLE_SEC,
@@ -1700,7 +1700,9 @@ class PlaceSkill(PlaceServo):
                     best = (False, best[1], why)
             return best
 
-        verdict = search_step(step_assess, RELEASE_MARGIN_FLOOR_RAD) if near else None
+        verdict = (search_step(step_assess, RELEASE_MARGIN_FLOOR_RAD,
+                               steps=self.walkable_steps(STEP_CANDIDATES_M))
+                   if near else None)
         if verdict is not None and verdict.phrase:
             step = f'; {verdict.phrase}'
         else:

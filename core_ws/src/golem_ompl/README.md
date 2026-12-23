@@ -5,6 +5,11 @@ Plans collision-free arm paths for the Unitree H1-2 and G1, for any arm controll
 (`custom_ros_messages/srv/PlanArmTrajectory`). It imports `golem_upper_ik`'s robot model,
 profile, IK solver and controller configs; every robot-specific value comes from there.
 
+It needs OMPL's Python package, which is neither a ROS package nor in `package.xml`. The `ros` image
+installs it ([pinned](../../../docker/RosDockerfile)); a native install, such as the robot's onboard PC,
+needs `pip install "ompl==2.0.1" "numpy<2"`. Without it `arm_planner_server` stops as it starts, and every
+planned arm goal is refused.
+
 ## The service
 
 A request carries:

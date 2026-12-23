@@ -193,7 +193,11 @@ Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
 only with feet loaded and the operator ready. A silent leg controller can
 leave the last targets active. A canceled action is not an emergency stop.
 
-Run `h12_real_desktop.launch.py` for perception and skills. Enable hand
+Run `h12_real_desktop.launch.py` for perception and skills. When the robot
+runs `lmg_real.launch.py`, add `step_gait:=lmg_deploy
+step_nav_cmd_vel_topic:=/nav_cmd_vel`: the default step settings were measured
+for the ALMI legs. The policy's own were measured in simulation only, so try
+`/skill/step` on the gantry first. Enable hand
 cameras for visual servoing. Wait for the arm server, grippers and model
 services. Never send example coordinates blindly to hardware.
 

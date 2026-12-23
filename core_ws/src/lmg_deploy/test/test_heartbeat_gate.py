@@ -15,8 +15,10 @@ import numpy as np
 import pytest
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
+from custom_ros_messages.srv import PlanArmTrajectory
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
+from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
 from lmg_deploy.marl_deploy_node import MarlDeployNode
@@ -114,6 +116,34 @@ def test_silent_until_the_first_heartbeat_then_pre_poses_from_the_pose_at_the_be
     assert rig.states[-1] == "preposing"
     assert rig.lower[0].motor_cmd[0].q == pytest.approx(0.3, abs=1e-6)
     assert rig.lower[0].mode_machine == H12_MODE_MACHINE
+
+
+def test_a_planner_that_is_not_there_is_named_before_the_confirm_and_in_its_answer(rig):
+    """Without golem_ompl's planner server the node warns while it waits for the confirm and in the answer to it, and
+    engages all the same; with the server there it says nothing."""
+    node = rig.node
+    warned = []
+    logger = node.get_logger()
+    node.get_logger = lambda: type("Log", (), {
+        "info": staticmethod(lambda *a, **k: None), "error": logger.error,
+        "warn": staticmethod(lambda text, **k: warned.append(text))})
+    node._confirm_wait, node._prepose_max_ticks, node._ramp_min_s, node._ramp_max_vel = True, 0, 0.01, 1e6
+    rig.beating = True
+    rig.spin(5.0, until=lambda: rig.states and rig.states[-1] == "waiting_confirm" and warned)
+    assert rig.states[-1] == "waiting_confirm" and any("ARM PLANNER NOT RUNNING" in text for text in warned)
+
+    server = rig.plant.create_service(PlanArmTrajectory, "/plan_arm_trajectory", lambda _, resp: resp)
+    rig.spin(5.0, until=node._planner_cli.service_is_ready)
+    warned.clear()
+    rig.spin(0.2)
+    assert node._planner_missing() is None and warned == []
+
+    rig.plant.destroy_service(server)
+    rig.spin(5.0, until=lambda: not node._planner_cli.service_is_ready())
+    answer = node._on_confirm(Trigger.Request(), Trigger.Response())
+    assert answer.success and "ARM PLANNER NOT RUNNING" in answer.message
+    rig.spin(5.0, until=lambda: node._engaged)
+    assert node._engaged
 
 
 def _slow_prepose(node, seconds):

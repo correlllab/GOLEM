@@ -21,7 +21,7 @@ use_sim_time, and the estop box's default port.
 SAFETY: the robot must hang from its gantry: every motor but the wrist under test is off
 for the whole run. safety_node always reads the hardware estop and latches until restart on
 a triggered, unplugged or silent box. The launch shuts itself down once wrist_step has
-exited; if it does not, Ctrl-C it.
+exited; if it does not, press the estop box first, then Ctrl-C it.
 """
 
 from datetime import datetime
@@ -88,7 +88,7 @@ def _actions(context: LaunchContext, sim: bool) -> list:
         # When wrist_step exits (done, refused or interrupted), shut the whole launch
         # down: the bag recorder then closes its bag and writes metadata.yaml, and
         # safety_node and estop_node stop.
-        # SAFETY: wrist_step has sent its zero command only when its schedule ended normally.
+        # SAFETY: wrist_step is only sure to have sent its zero command when its schedule ended.
         # After Ctrl-C or a crash the last command may still hold the joint when golem_safety
         # exits and /lowcmd falls silent (golem_safety's README, "Estop and exit").
         RegisterEventHandler(OnProcessExit(target_action=wrist_step, on_exit=[

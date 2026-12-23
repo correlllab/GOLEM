@@ -26,10 +26,11 @@ SAFETY: only joints in GROUPS are accepted, each with its own kp, kd, amplitude,
 frequency and sweep speed caps, and the whole excursion (centre +- amplitude) must stay
 LIMIT_MARGIN inside golem_safety's joint table; the node refuses otherwise (exit 1) before it
 publishes. It never writes /lowcmd. On SIGINT do not count on the zero command: rclpy may have
-shut the context down before it can be published, and in a launch golem_safety stops relaying
-at the same moment. The last command can then still hold the joint: see golem_safety's README,
-"Estop and exit". Use the estop box to stop. config/h12/joint_excite_full.yaml bounds every
-joint's total torque independently of this node.
+shut the context down before it can be published. When only this node stops, golem_safety then
+keeps relaying the last command and the joint stays driven; in a launch golem_safety stops at
+the same moment. Use the estop box to stop (golem_safety's README, "Silence" and "Estop and
+exit"). config/h12/joint_excite_full.yaml bounds every joint's total torque independently of
+this node.
 """
 
 import math

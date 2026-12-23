@@ -82,8 +82,8 @@ for `hold_s` each, `cycles` times, ramps the gains out, sends the zero command a
 refuses (exit 1, before it publishes) any joint but the six wrists, kp above 30, kd above 2, a
 step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. When it
 exits (done, refused or interrupted), the launch shuts itself down: the bag is closed with its
-`metadata.yaml`, and `safety_node` and `estop_node` stop. If the launch does not exit, Ctrl-C
-it; a bag left without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`.
+`metadata.yaml`, and `safety_node` and `estop_node` stop. If the launch does not exit, press
+the estop box first, then Ctrl-C it; a bag left without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`.
 
 | Argument | Default | Meaning |
 |---|---|---|

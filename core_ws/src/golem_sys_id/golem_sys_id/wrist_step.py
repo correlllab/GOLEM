@@ -16,9 +16,10 @@ Every other body slot carries mode 0 and zeros. analysis/wrists.py step fits the
 SAFETY: only the six wrist joints are accepted, with kp <= 30, kd <= 2 and |step| <= 0.2 rad,
 and q0 +- step must stay 0.1 rad inside golem_safety's joint table; the node refuses
 otherwise (exit 1) before it publishes anything. It never writes /lowcmd. On SIGINT do not
-count on the zero command: rclpy may have shut the context down before it can be published,
-and in a launch golem_safety stops relaying at the same moment. The last command can then
-still hold the joint: see golem_safety's README, "Estop and exit". Use the estop box to stop.
+count on the zero command: rclpy may have shut the context down before it can be published.
+When only this node stops, golem_safety then keeps relaying the last command and the joint
+stays driven; in a launch golem_safety stops at the same moment. Use the estop box to stop
+(golem_safety's README, "Silence" and "Estop and exit").
 """
 
 import os

@@ -131,8 +131,10 @@ retreat status. A failed verification can follow a successful release.
 
 Inspect `/left_grasp_frame_pose` and `/right_grasp_frame_pose` before
 choosing an absolute pose. An omitted arm retains its target. The standard
-controller resolves other TF frames once. LMG ignores `plan` and uses stance
-targets. See [upper IK](../golem_upper_ik/README.md#grasp-frame-targets).
+controller resolves other TF frames once. LMG uses stance targets, plans the
+torso with the arms and refuses a goal without a clear path. See
+[upper IK](../golem_upper_ik/README.md#grasp-frame-targets) and
+[LMG](../lmg_deploy/README.md).
 
 ```bash
 # right grasp frame to a point in front of the robot, the wrist level (pelvis frame)
@@ -151,8 +153,8 @@ Sample left, Sample right and Sample both load a random goal from the policy's
 training distribution, crouching goals included, and leave the arms' ticks as
 they are. They turn live sending off and send nothing until you click Send,
 which sends only the ticked arms. Sample both checks that the arms clear each
-other at the goal, not on the way there. `lmg_deploy` ignores the plan tick and
-moves directly, so watch the path.
+other at the goal. Keep the plan tick on. `lmg_deploy` refuses a sampled goal
+that touches the robot or needs a crouch, and says why in the status line.
 
 ### Frontier exploration
 

@@ -12,10 +12,11 @@ robot.yaml); the ``robot`` parameter (h12 or g1, default h12) picks the robot.
 
 Sample left, Sample right and Sample both put that arm's or both arms' controls on a
 random goal from the distribution lmg_deploy's policy trained on (arm_goal_pool.py), a
-crouching goal included. Sample both draws a pair whose arms clear each other at the goal;
-the way there is not checked, nor is a one-arm goal against the other arm. The other arm's
-controls and both arms' ticks stay as they are. Sampling sends nothing and turns live
-sending off: the goal goes out only on Send. A robot without a policy has the buttons off.
+crouching goal included. Sample both draws a pair whose arms clear each other at the goal.
+The arm controller has the last word: it refuses a goal it finds no clear motion to. The
+other arm's controls and both arms' ticks stay as they are. Sampling sends nothing and
+turns live sending off: the goal goes out only on Send. A robot without a policy has the
+buttons off.
 """
 import math
 import sys

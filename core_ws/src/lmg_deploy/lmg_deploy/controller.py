@@ -315,6 +315,9 @@ class MarlController:
         self.goal_v = self.rest_pose.copy()     # (arms, 7) stance frame, wxyz: each goal arm's goal
         self.goal_arm = np.zeros(self.num_arms, dtype=bool)   # the arm has a goal (else its rest pose)
         self.joint_hold = False   # hold_joints(): the joint solution stays where it is
+        # request_motion()'s path the joint solution runs along: (waypoints (N, 15) rad, dt s, s since its start)
+        self.path: tuple[np.ndarray, float, float] | None = None
+        self.center_torso = True                # each step's solve pulls the torso toward 0, as training's does
         self.seed_error = 0.0                   # m: the joint solution's wrist position error, the worse goal arm
         self.steps = 0                          # since reset
         self.gait_clock = 0.0                   # control periods since reset
@@ -367,6 +370,8 @@ class MarlController:
         arms = list(range(self.num_arms)) if arms is None else list(arms)
         poses = np.asarray(poses, dtype=np.float64).reshape(self.num_arms, 7)
         self.joint_hold = False
+        self.path = None
+        self.center_torso = True
         stance = self.stance_frame(self.last_state)
         for arm in arms:
             self.believed[arm, :3] = poses[arm, :3]
@@ -398,6 +403,76 @@ class MarlController:
                     seed, best = candidate, cost
         self.seed_q = seed
 
+    def solve_candidates(self, poses: np.ndarray, stance: tuple, last: np.ndarray,
+                         count: int) -> list[tuple[np.ndarray, tuple[float, float]]]:
+        """Return joint solutions (15,) of the wrists' goals poses ((arms, 7), pelvis frame), each with its worse arm's
+        error (m, rad): from last (15,), with the torso left free and three times the iterations so that a short step
+        ends near it, and as request_arm_goal() solves them from the default joints and from the count pool rows nearest
+        each arm's goal in the stance frame stance.
+
+        For goal_planner's solver, on a controller of its own: it sets this controller's arm command.
+        """
+        for arm, pose in enumerate(poses):
+            self.believed[arm] = pose
+            self.goal_v[arm] = _relative(stance, self.believed[arm])
+        rows = [self._nearest_pool_rows(arm, count) for arm in range(self.num_arms)]
+        starts = [last, self.default[UPPER_START:]]
+        for pair in zip(*rows):
+            start = np.empty(NUM_UPPER)
+            start[0] = float(np.mean([row[0] for row in pair]))
+            for cols, row in zip(self.kin.upper_arm_cols, pair):
+                start[cols] = row[1:]
+            starts.append(start)
+        found = []
+        q = self.default.copy()
+        draw_iters = int(self.arm_ik["solve"]["draw_iters"])
+        for index, start in enumerate(starts):
+            q[UPPER_START:] = start
+            solution = self._solve(q, 3 * draw_iters, center_torso=False) if index == 0 else self._solve(q, draw_iters)
+            solution = np.clip(solution, self.ik_lower, self.ik_upper)
+            reached = self.default.copy()
+            reached[UPPER_START:] = solution
+            errors = [compute_pose_error(at[:3], at[3:], goal[:3], goal[3:])
+                      for at, goal in zip(self.kin.wrist_poses_at(reached), self.believed)]
+            found.append((solution, (max(float(np.linalg.norm(p)) for p, _ in errors),
+                                     max(float(np.linalg.norm(r)) for _, r in errors))))
+        return found
+
+    def request_motion(self, poses: np.ndarray, arms, path: np.ndarray, dt: float, center_torso: bool = True) -> None:
+        """Start an arm goal along a checked path: request_arm_goal()'s poses and arms, and path (N, 15) rad.
+
+        The wrists' commands are the goal's at once, as for any goal. The joint solution runs along the path, a waypoint
+        every dt s (0: it goes to the last one at once, so the trajectory's own limits make a straight joint move), and
+        is solved for the goal again from the path's end. center_torso False: for poses at the arms' limits, which cannot
+        make up for the torso being pulled toward 0, so that the hands would drift off them.
+        """
+        stance = self.stance_frame(self.last_state)
+        for arm in arms:
+            self.believed[arm, :3] = poses[arm, :3]
+            self.believed[arm, 3:] = quat_unique(poses[arm, 3:] / np.linalg.norm(poses[arm, 3:]))
+            self.goal_v[arm] = _relative(stance, self.believed[arm])
+            self.goal_arm[arm] = True
+        self.mode = Mode.ARM
+        self.joint_hold = False
+        self.path = (np.asarray(path, dtype=np.float64), float(dt), 0.0)
+        self.center_torso = bool(center_torso)
+
+    def _step_path(self) -> None:
+        """Move the joint solution one step along the path; at its end the goal is solved again from there."""
+        path, dt, elapsed = self.path
+        elapsed += self.dt
+        at = elapsed / dt if dt > 0.0 else np.inf
+        if at >= len(path) - 1:
+            self.seed_q = path[-1].copy()
+            # the trajectory still has to arrive before the goal may be solved afresh
+            if np.abs(self.ik_q - self.seed_q).max() < float(self.arm_ik["arrived_tol"]):
+                self.path = None
+        else:
+            low = int(at)
+            self.seed_q = path[low] + (at - low) * (path[low + 1] - path[low])
+        if self.path is not None:
+            self.path = (path, dt, elapsed)
+
     def _upper_cost(self, upper: np.ndarray, rot_weight: float) -> float:
         """Return kinematics.upper_cost of the upper body's joint solution upper (15,) for both wrists' commands."""
         q = self.default.copy()
@@ -409,8 +484,12 @@ class MarlController:
         frame from now on), its joint solution to its measured joint angles (q: rad, policy order), and its trajectory
         stopped there (ik_q at q, at rest), so its target holds the measured pose instead of running on ahead of the
         lagging arm. The torso, which both arms hang from, stops at its measured angle too. The other arm keeps its
-        command and trajectory."""
+        command and trajectory, except on a planned path, which moves both arms: they stop together."""
+        if self.path is not None and self.path[1] > 0.0:
+            arms = range(self.num_arms)
         self.joint_hold = False
+        self.path = None
+        self.center_torso = True
         self.kin.update(q)
         stance = self.stance_frame(self.last_state)
         for arm in arms:
@@ -541,14 +620,24 @@ class MarlController:
         (d_pos, row_pos), (d_neg, row_neg) = hits
         return self.pool[arm][1][int(row_pos if d_pos <= d_neg else row_neg)]
 
-    def _solve(self, start: np.ndarray, iters: int) -> np.ndarray:
+    def _nearest_pool_rows(self, arm: int, count: int) -> list[np.ndarray]:
+        """Return the count rows nearest the arm's goal, the nearest first, as _nearest_pool_row returns its one."""
+        goal, tree = self.goal_v[arm], self._pool_trees[arm]
+        best = {}
+        for sign in (1.0, -1.0):
+            distances, rows = tree.query(np.concatenate([goal[:3], sign * self._pool_scale * goal[3:]]), k=count)
+            for distance, row in zip(np.atleast_1d(distances), np.atleast_1d(rows)):
+                best[int(row)] = min(float(distance), best.get(int(row), np.inf))
+        return [self.pool[arm][1][row] for row in sorted(best, key=best.get)[:count]]
+
+    def _solve(self, start: np.ndarray, iters: int, center_torso: bool = True) -> np.ndarray:
         """Return the upper body's joint solution (15,): iters coupled solve iterations from start's (27, policy order)
-        toward both wrists' commands (believed)."""
+        toward both wrists' commands (believed). center_torso False leaves out training's pull of the torso toward 0."""
         c = self.arm_ik["solve"]
         solved = self.kin.solve_upper(self.believed, start, self.solve_low, self.solve_high, iters=iters,
                                       damping=float(c["damping"]), rot_weight=float(c["rot_weight"]),
                                       torso_weight=self.solve_torso_weight,
-                                      torso_center_gain=self.solve_torso_center_gain)
+                                      torso_center_gain=self.solve_torso_center_gain if center_torso else 0.0)
         return solved[UPPER_START:].copy()
 
     def stance_frame(self, state: RobotState | None) -> tuple[np.ndarray, np.ndarray]:
@@ -587,9 +676,13 @@ class MarlController:
             return
         for arm in arms:
             self.believed[arm] = _apply(stance, self.goal_v[arm])
+        if self.path is not None:
+            self._step_path()
+            self.seed_error = np.inf   # not at the goal yet: neither the integral nor the freeze may act
+            return
         start = self.default.copy()
         start[UPPER_START:] = self.seed_q
-        self.seed_q = self._solve(start, int(self.arm_ik["solve"]["step_iters"]))
+        self.seed_q = self._solve(start, int(self.arm_ik["solve"]["step_iters"]), self.center_torso)
         q = self.default.copy()
         q[UPPER_START:] = self.seed_q
         wrists = self.kin.wrist_positions(q)

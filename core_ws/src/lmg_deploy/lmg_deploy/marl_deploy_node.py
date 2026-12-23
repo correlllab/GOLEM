@@ -115,6 +115,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
+from lmg_deploy import path_client
 from lmg_deploy.arm_guard import ABORT_PREFIX, ArmGuard, GuardedArms
 from lmg_deploy.controller import (
     ARM_START,
@@ -133,6 +134,7 @@ from lmg_deploy.imu_calibration import (
     load_calibration,
     still_and_loaded,
 )
+from lmg_deploy.goal_planner import GoalPlanner
 from lmg_deploy.grasp_goal import GRASP_FRAMES
 from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.gyro_lowpass import GyroLowpass
@@ -321,17 +323,22 @@ class MarlDeployNode(Node):
             raise ValueError(f"grasp_frame_target has unknown keys {sorted(unknown)} (config/example.yaml)")
         self._pose_every = max(1, int(round(control_hz / GRASP_POSE_HZ)))
         self._pose_ticks = 0
-        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, **grasp)
         guard = {**ARM_GUARD_DEFAULTS, **(cfg.get("arm_guard") or {})}
         unknown = set(guard) - set(ARM_GUARD_DEFAULTS)
         if unknown:
             raise ValueError(f"arm_guard has unknown keys {sorted(unknown)} (config/example.yaml)")
-        # SAFETY: the node does not start without the guard's body model, which CL_Assets keeps beside the URDF
-        body = os.path.splitext(self.get_parameter("urdf_path").value)[0] + "_sphere"
+        spheres_file = os.path.join(os.path.dirname(os.path.dirname(cfg_dir)), "config", "arm_guard_spheres.yaml")
+        # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
+        urdf_path = self.get_parameter("urdf_path").value
+        body = os.path.splitext(urdf_path)[0] + "_sphere"
+        self._goal_planner = GoalPlanner((cfg, urdf_path, f"{body}.urdf", f"{body}_collision.srdf", spheres_file,
+                                          guard["margin_m"], calibration, path_client.connect),
+                                         (grasp["tolerance_m"], grasp["tolerance_rad"]),
+                                         self.get_logger().warn)
+        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
         self._arms_guard = GuardedArms(ArmGuard(f"{body}.urdf", f"{body}_collision.srdf", cfg["joint_names"],
                                                 guard["margin_m"], guard["react_s"], guard["brake_mps2"],
-                                                os.path.join(os.path.dirname(os.path.dirname(cfg_dir)), "config",
-                                                             "arm_guard_spheres.yaml")),
+                                                spheres_file),
                                        guard["settle_s"])
         self.get_logger().info(f"arm guard on: {guard}")
         self.create_timer(1.0 / control_hz, self._tick)
@@ -453,6 +460,7 @@ class MarlDeployNode(Node):
         """Stop the /grasp_frame_target server, then destroy the node."""
         if hasattr(self, "_grasp"):
             self._grasp.shutdown()
+            self._goal_planner.shutdown()
         super().destroy_node()
 
     def _latch(self, reason: str) -> None:

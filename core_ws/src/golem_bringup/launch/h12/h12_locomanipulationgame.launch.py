@@ -1,5 +1,5 @@
 """
-Start lmg_deploy's marl_deploy_node: the loco-manipulation game's MARL policy.
+Start lmg_deploy's marl_deploy_node, the loco-manipulation game's MARL policy, and its planner.
 
 The policy commands all 27 joints through safety_node's split inputs, so frame_task_server
 and the lower-body RL node must not run beside it. lmg_sim.launch.py and
@@ -10,10 +10,13 @@ holds it until ~/confirm_engage (with engage_wait_for_confirm). imu_calibration_
 picks the torso-IMU calibration the policy runs with: the real robot's (h12, the default)
 or the sim's (h12_sim). nav_cmd_vel_topic names a second velocity input for Nav2's commands,
 which the node walks on only while the operator's /cmd_vel is quiet ("": none, /cmd_vel alone).
+With the policy starts golem_ompl's arm_planner_server, which plans its /grasp_frame_target
+goals sent with plan true; without it those goals are refused.
 """
 import os
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup.include import include
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
@@ -60,6 +63,17 @@ def generate_launch_description():
                               description="topic of Nav2's velocity commands, walked on only "
                                           "while the operator's /cmd_vel is quiet; '' (default): "
                                           'none, /cmd_vel alone'),
+        DeclareLaunchArgument('planner_obstacles', default_value='none',
+                              description="golem_ompl's planner.launch.py obstacles, or 'none' "
+                                          "(the robot's own body only)"),
+        # The planner for the arm goals, at once: it builds its models in seconds, long
+        # before the policy engages. The policy bounds every request to its own joint range.
+        include('golem_ompl', 'planner.launch.py', {
+            'robot': 'h12',
+            'config': 'safety_split',
+            'use_sim_time': LaunchConfiguration('use_sim_time'),
+            'obstacles': LaunchConfiguration('planner_obstacles'),
+        }, condition=IfCondition(policy_on)),
         # The policy on all 27 joints, through safety_node's split inputs.
         Node(
             package='lmg_deploy',

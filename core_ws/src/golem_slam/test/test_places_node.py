@@ -190,6 +190,37 @@ def test_a_robot_that_walks_during_the_save_is_refused(world, step, saved):
     assert saved or ('moved' in result.message and os.listdir(world.root) == [])
 
 
+def test_a_robot_that_walks_and_comes_back_is_refused(world):
+    """The pose is watched all the time, not only at the start and the end."""
+    world.graph_delay = 0.8
+    saving = world.save_client.call_async(SavePlace.Request(name='kitchen'))
+    time.sleep(0.2)
+    world.x += 0.5
+    time.sleep(0.3)
+    world.x -= 0.5
+    while not saving.done():
+        time.sleep(0.01)
+    assert not saving.result().success and 'moved' in saving.result().message
+
+
+def test_a_start_puts_an_interrupted_replacement_back_or_goes_on(tmp_path, monkeypatch):
+    """The place moved aside is back under its name; a folder that cannot be mended is logged."""
+    rclpy.init()
+    try:
+        (tmp_path / '.replaced-kitchen').mkdir()
+        options = {'parameter_overrides': [Parameter('places_dir', value=str(tmp_path))]}
+        PlacesNode(**options).destroy_node()
+        assert os.listdir(tmp_path) == ['kitchen']
+
+        def refuse(_root):
+            """Fail as a folder without permission does."""
+            raise PermissionError('no access')
+        monkeypatch.setattr(places, 'recover', refuse)
+        PlacesNode(**options).destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
 def test_a_polygon_is_not_lost_by_overwriting(world):
     """With none in force now, a place that has a polygon stays as it is."""
     assert world.save().success

@@ -119,7 +119,7 @@ def test_a_save_killed_while_it_replaces_loses_no_place(tmp_path, monkeypatch,
             assert calls_before_death < 2
     if calls_before_death == 1:
         said = places.describe(str(tmp_path))
-        assert 'kitchen: NOT USABLE: replacing it was interrupted' in said
+        assert 'kitchen: NOT USABLE: it is being replaced, or' in said
     places.recover(str(tmp_path))
     found = places.read_place(str(tmp_path), 'kitchen')['map_id']
     assert (found == first) == (calls_before_death < 2)
@@ -168,6 +168,7 @@ def test_a_polygon_from_another_map_is_refused(tmp_path):
     (lambda p: (p / 'place.yaml').write_text('format: 1'), 'lacks its map_id'),
     (lambda p: (p / 'place.yaml').write_text('[]'), 'not a mapping'),
     (lambda p: _change(p, lambda c: c.pop('robot')), 'lacks its map_id, robot'),
+    (lambda p: _change(p, lambda c: c.update(map_id=7)), 'lacks its map_id'),
     (lambda p: _change(p, lambda c: c['files'].pop('polygon.yaml')), 'was not saved with'),
     (lambda p: (p / 'place.yaml').unlink(), 'cannot read')])
 def test_a_damaged_place_is_named_and_not_read(tmp_path, damage, said):

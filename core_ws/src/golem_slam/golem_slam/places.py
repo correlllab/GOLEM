@@ -234,8 +234,8 @@ def read_place(root, name):
         raise ValueError(f'{path} has format {place.get("format")!r}; this version reads '
                          f'{FORMAT}')
     files = place.get('files')
-    if (not isinstance(files, dict) or not all(place.get(k) for k in ('map_id', 'saved'))
-            or 'robot' not in place
+    if (not isinstance(files, dict) or not isinstance(place.get('map_id'), str)
+            or not place['map_id'] or not place.get('saved') or 'robot' not in place
             or not {*GRAPH_FILES, MAP_IMAGE, MAP_META} <= set(files)):
         raise ValueError(f'{path}/{PLACE} lacks its map_id, robot, date or some of its files')
     if os.path.exists(os.path.join(path, POLYGON)) and POLYGON not in files:
@@ -265,7 +265,8 @@ def list_places(root):
     entries = sorted(os.listdir(root)) if os.path.isdir(root) else []
     for name in (e[len(REPLACED):] for e in entries if e.startswith(REPLACED)):
         if name not in entries:
-            places[name] = 'replacing it was interrupted; the next bringup or save puts it back'
+            places[name] = ('it is being replaced, or that was interrupted: then the next bringup or '
+                            'save puts it back')
     for name in entries:
         if name_error(name) or not os.path.isdir(os.path.join(root, name)):
             continue

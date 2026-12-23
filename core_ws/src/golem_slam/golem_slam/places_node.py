@@ -17,6 +17,7 @@ write the graph, and for the next /map: it comes every map_update_interval, 5 s)
 import math
 import os
 import threading
+import time
 
 import numpy as np
 import rclpy
@@ -42,6 +43,8 @@ SAVED_HERE = 'saved_here'
 STATE_MAX_AGE, POSE_MAX_AGE = 1.0, 0.5
 # m and rad the robot's pose in the map may change during a save: a standing robot's sway
 STILL_M, STILL_RAD = 0.10, 0.10
+# s of wall time between two looks at that pose
+LOOK_PERIOD = 0.1
 
 
 class PlacesNode(Node):
@@ -60,7 +63,10 @@ class PlacesNode(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.saving = threading.Lock()
         # a place whose replacing a killed bringup left half done
-        places.recover(self.root)
+        try:
+            places.recover(self.root)
+        except OSError as error:
+            self.get_logger().error(f'an interrupted save could not be put right: {error}')
         self.new_map = threading.Condition()
         self.map, self.map_count = None, 0
         self.workspace, self.workspace_heard = None, None
@@ -111,18 +117,14 @@ class PlacesNode(Node):
         """Write the place; return what was saved. ValueError or OSError: nothing was."""
         with places.new_place(self.root, name, overwrite) as (folder, map_id):
             spot = self._robot_pose()
-            self._write_graph(folder)
-            grid = self._next_map()
+            self._write_graph(folder, spot)
+            grid = self._next_map(spot)
             info = grid.info
             origin = info.origin.position
             places.write_map(folder, np.array(grid.data, dtype=np.int16).reshape(
                 info.height, info.width), info.resolution,
                 (origin.x, origin.y, yaw_of(info.origin.orientation)))
-            here = self._robot_pose()
-            if (math.dist(spot[:2], here[:2]) > STILL_M
-                    or abs(math.remainder(here[2] - spot[2], 2 * math.pi)) > STILL_RAD):
-                raise ValueError('the robot moved, or its place in the map changed; let it stand '
-                                 'still and save again')
+            self._check_still(spot)
             polygon, said = self._polygon()
             if polygon is not None:
                 places.write_polygon(folder, map_id, polygon)
@@ -145,26 +147,47 @@ class PlacesNode(Node):
         t = tf.transform.translation
         return t.x, t.y, yaw_of(tf.transform.rotation)
 
-    def _write_graph(self, folder):
-        """Have slam_toolbox write its pose graph into folder."""
+    def _check_still(self, spot):
+        """Raise ValueError when the robot's pose in the map is not `spot` (x, y, yaw) any more."""
+        here = self._robot_pose()
+        if (math.dist(spot[:2], here[:2]) > STILL_M
+                or abs(math.remainder(here[2] - spot[2], 2 * math.pi)) > STILL_RAD):
+            raise ValueError('the robot moved, or its place in the map changed; let it stand '
+                             'still and save again')
+
+    def _wait_still(self, done, timeout, spot):
+        """Call done(s to wait) until it is true or `timeout` s are over; return its answer."""
+        end = time.monotonic() + timeout
+        while not done(LOOK_PERIOD):
+            self._check_still(spot)
+            if time.monotonic() >= end:
+                return False
+        return True
+
+    def _write_graph(self, folder, spot):
+        """Have slam_toolbox write its pose graph into folder while the robot stays at spot."""
         if not self.graph_client.wait_for_service(timeout_sec=2.0):
             raise ValueError(f'{SERIALIZE_SERVICE} is not available')
         done = threading.Event()
         future = self.graph_client.call_async(
             SerializePoseGraph.Request(filename=os.path.join(folder, places.GRAPH)))
         future.add_done_callback(lambda _: done.set())
-        if not done.wait(self.graph_timeout):
+        if not self._wait_still(done.wait, self.graph_timeout, spot):
             raise ValueError(f'slam_toolbox did not write the graph in {self.graph_timeout:.0f} s')
         if future.result().result != SerializePoseGraph.Response.RESULT_SUCCESS:
             raise ValueError('slam_toolbox could not write the graph')
 
-    def _next_map(self):
-        """Return the next /map to arrive."""
-        with self.new_map:
-            before = self.map_count
-            if not self.new_map.wait_for(lambda: self.map_count > before, self.map_timeout):
-                raise ValueError(f'no /map came in {self.map_timeout:.0f} s')
-            return self.map
+    def _next_map(self, spot):
+        """Return the next /map to arrive while the robot stays at spot."""
+        before = self.map_count
+
+        def arrived(seconds):
+            """Wait up to `seconds` for a map after `before`."""
+            with self.new_map:
+                return self.new_map.wait_for(lambda: self.map_count > before, seconds)
+        if not self._wait_still(arrived, self.map_timeout, spot):
+            raise ValueError(f'no /map came in {self.map_timeout:.0f} s')
+        return self.map
 
     def _polygon(self):
         """Return (the polygon in force, what to say of it), or (None, why there is none)."""

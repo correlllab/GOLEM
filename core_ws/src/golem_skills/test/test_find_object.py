@@ -293,10 +293,22 @@ def test_a_look_from_inside_avoids_obstacles():
     x, y = (cols + 0.5) * RES, (rows + 0.5) * RES
     near = np.hypot(x - nearest[0], y - nearest[1]) < 0.3
     costmap[near] = 100
-    other = look_from_inside(small, s.frames[0].pose, s._standable(small))
-    assert other is None or math.dist(other[:2], nearest[:2]) > 0.3
+    other = look_from_inside(small, s.frames[0].pose, s._standable(small)[1])
+    assert other is not None and math.dist(other[:2], nearest[:2]) > 0.3
     costmap[:] = 100
-    assert s._standable(small) is None
+    assert s._standable(small) == (None, None)
+
+
+def test_no_look_from_inside_at_the_wall_of_the_next_room():
+    """Behind a wall the frame's place is not looked at; the near edge of its table is."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(frames=[frame(5.5, 3.0, math.pi / 2, 0.06)], workspace=small)
+    grid = s._frontier_grids['map'].data
+    assert s._remembered_view(s.frames, [], []) is not None
+    grid[40:48, 50:60] = 100
+    assert s._remembered_view(s.frames, [], []) is not None, 'the table ends both views'
+    grid[:, 50] = 100
+    assert s._remembered_view(s.frames, [], []) is None
 
 
 def test_no_viewpoint_is_where_nav2_could_not_plan_from_again():

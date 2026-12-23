@@ -36,8 +36,8 @@ from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
 from .exploration import Explorer
-from .frontier_explore import (cell_centres, footprint_fits, Grid, grid_of, reachable_mask,
-                               sample, walkable_mask)
+from .frontier_explore import (cell_centres, footprint_fits, Grid, grid_of, OCCUPIED_FROM,
+                               reachable_mask, sample, walkable_mask)
 from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
@@ -68,15 +68,28 @@ LOOK_NEAREST = 1.0
 LOOK_TURN = math.radians(60.0)
 # m between the positions tried for that
 INSIDE_STEP = 0.1
+# m between the two places where the views meet their first obstacle: more, and a wall is between
+SAME_SPOT = 0.5
 
 
-def look_from_inside(workspace, pose, free=None):
+def first_obstacle(grid, start, end):
+    """Return where the line from `start` to `end`, (x, y) m, meets an occupied cell, or `end`."""
+    start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    steps = max(2, int(np.ceil(2 * np.hypot(*(end - start)) / grid.res)))
+    line = start + np.linspace(0.0, 1.0, steps)[:, None] * (end - start)
+    hit = np.flatnonzero(sample(grid, line[:, 0], line[:, 1]) >= OCCUPIED_FROM)
+    return line[hit[0]] if len(hit) else end
+
+
+def look_from_inside(workspace, pose, free=None, grid=None):
     """
     Return the pose (x, y, yaw; map) inside `workspace` that best stands in for `pose`, or None.
 
     It is the position nearest to `pose` that Nav2 plans to, turned to what the frame taken at
     `pose` showed: LOOK_NEAREST to LOOK_REACH from it, at most LOOK_TURN off that frame's view.
-    `free`: a callable (x, y, yaw) that says whether the robot can go and stand there.
+    `free`: a callable (x, y, yaw) that says whether the robot can go and stand there; `grid`:
+    the map, a frontier_explore Grid, in which both views must end at the same obstacle, so that
+    the robot does not look at the wall of the room next door.
     """
     x, y, yaw = pose
     shown = (x + SHOWN_AHEAD * math.cos(yaw), y + SHOWN_AHEAD * math.sin(yaw))
@@ -89,9 +102,12 @@ def look_from_inside(workspace, pose, free=None):
           & (away >= LOOK_NEAREST) & (away <= LOOK_REACH)
           & (np.abs(np.angle(np.exp(1j * (turned - yaw)))) <= LOOK_TURN))
     px, py, turned = px[ok], py[ok], turned[ok]
+    spot = None if grid is None else first_obstacle(grid, pose[:2], shown)
     for i in np.argsort(np.hypot(px - x, py - y)):
         inside = (float(px[i]), float(py[i]), float(turned[i]))
-        if workspace.fits(*inside)[0] and (free is None or free(*inside)):
+        if (workspace.fits(*inside)[0] and (free is None or free(*inside))
+                and (grid is None or math.dist(first_obstacle(grid, inside[:2], spot), spot)
+                     <= SAME_SPOT)):
             return inside
     return None
 
@@ -332,28 +348,29 @@ class FindObject:
                     and plannable(workspace, *pose[:2], ARRIVAL_RESERVE)):
                 return pose
             skipped.append(pose)
-        free = self._standable(workspace) if skipped else None
+        grid, free = self._standable(workspace) if skipped else (None, None)
         for pose in skipped:
-            inside = None if free is None else look_from_inside(workspace, pose, free)
+            inside = None if free is None else look_from_inside(workspace, pose, free, grid)
             if inside is not None and not any(same_view(inside, p) for p in looked):
                 return inside
         return None
 
     def _standable(self, workspace):
-        """Return a callable (x, y, yaw): can Nav2 take the robot there; None without a map."""
+        """Return the map and a callable (x, y, yaw): can Nav2 take the robot there; or Nones."""
         with self._frontier_lock:
             grid, costmap = self._frontier_grids['map'], self._frontier_grids['costmap']
         here, _ = self._step_base_pose(MAP_FRAME)
         if grid is None or costmap is None or here is None:
-            return None
+            return None, None
         walkable = walkable_mask(grid, costmap) & plannable(
             workspace, *cell_centres(grid, *np.indices(grid.data.shape)))
         reachable = reachable_mask(walkable, grid, here[0][:2])
         if reachable is None:
-            return None
+            return None, None
         reach = Grid(reachable.astype(np.int16), grid.res, grid.origin, grid.stamp)
-        return lambda x, y, yaw: (sample(reach, np.array([x]), np.array([y]))[0] == 1
-                                  and footprint_fits(costmap, x, y, yaw, workspace.footprint))
+        return grid, lambda x, y, yaw: (
+            sample(reach, np.array([x]), np.array([y]))[0] == 1
+            and footprint_fits(costmap, x, y, yaw, workspace.footprint))
 
     def _visit(self, pose, how, obj, run, gh, search):
         """

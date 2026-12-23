@@ -15,8 +15,10 @@ Every other body slot carries mode 0 and zeros. analysis/wrists.py step fits the
 
 SAFETY: only the six wrist joints are accepted, with kp <= 30, kd <= 2 and |step| <= 0.2 rad,
 and q0 +- step must stay 0.1 rad inside golem_safety's joint table; the node refuses
-otherwise (exit 1) before it publishes anything. It never writes /lowcmd. On SIGINT it sends
-the zero command once and exits, and golem_safety keeps relaying that (every motor off).
+otherwise (exit 1) before it publishes anything. It never writes /lowcmd. On SIGINT do not
+count on the zero command: rclpy may have shut the context down before it can be published,
+and in a launch golem_safety stops relaying at the same moment. The last command can then
+still hold the joint: see golem_safety's README, "Estop and exit". Use the estop box to stop.
 """
 
 import os
@@ -148,14 +150,16 @@ class WristStep(Node):
         self.stop()
 
     def stop(self):
-        """Send the zero command once and mark the run done."""
+        """Try to send the zero command once and mark the run done; log whether it was sent."""
+        outcome = 'done'
         if self.phases is not None and not self.done:
             try:
                 self._publisher.publish(command(self.slots, self.slot, 0.0, 0.0, 0.0))
+                outcome = 'done, zero command sent'
             except Exception as error:   # the context is gone after rclpy's SIGINT handler
                 self.get_logger().warn(f'wrist_step: zero command not sent: {error}')
         self.done = True
-        self.get_logger().info('wrist_step: done, zero command sent')
+        self.get_logger().info(f'wrist_step: {outcome}')
 
 
 def main(args=None):

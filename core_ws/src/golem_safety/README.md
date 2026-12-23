@@ -112,8 +112,13 @@ on domain 0 and simulation time without sim mode. The standalone
 - **Estop and exit.** Support the robot. An estop overrides any fade immediately.
   H1-2 sends a zero-gain burst then stops. G1 keeps writing zero commands.
   Investigate the cause and restart the entire bringup. Ordinary shutdown
-  stops publication after handling any pending estop response. Hardware
-  behavior after command silence is unmeasured.
+  stops publication after handling any pending estop response, and sends no
+  zero command: the last `/lowcmd` can be a full hold. What the motors do then
+  is not established. In one H1-2 recording (`coop150k_standing_2` in
+  [the bags](../golem_sys_id/bags/README.md)), Ctrl-C during standing left all
+  27 motors holding for 0.22 s. They then switched to mode 0 and the legs
+  folded. **Do not rely on this timeout, and do not use Ctrl-C as a stop.**
+  G1 behavior after command silence is unmeasured.
 
 ## Testing and troubleshooting
 

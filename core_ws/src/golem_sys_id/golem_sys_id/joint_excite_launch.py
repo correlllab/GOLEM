@@ -91,8 +91,9 @@ def _actions(context: LaunchContext, sim: bool) -> list:
         # When joint_excite exits (done, refused or interrupted), shut the whole launch
         # down: the bag recorder then closes its bag and writes metadata.yaml, and
         # safety_node and estop_node stop.
-        # SAFETY: joint_excite has sent its zero command before it exits; golem_safety relays
-        # it until its own exit, then /lowcmd falls silent (as at any bringup's exit).
+        # SAFETY: joint_excite has sent its zero command only when its schedule ended normally.
+        # After Ctrl-C or a crash the last command may still hold the joint when golem_safety
+        # exits and /lowcmd falls silent (golem_safety's README, "Estop and exit").
         RegisterEventHandler(OnProcessExit(target_action=joint_excite, on_exit=[
             LogInfo(msg='joint_excite exited: shutting the launch down'),
             EmitEvent(event=Shutdown(reason='joint_excite exited')),

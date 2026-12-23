@@ -25,9 +25,11 @@ Every other body slot carries mode 0 and zeros.
 SAFETY: only joints in GROUPS are accepted, each with its own kp, kd, amplitude, chirp
 frequency and sweep speed caps, and the whole excursion (centre +- amplitude) must stay
 LIMIT_MARGIN inside golem_safety's joint table; the node refuses otherwise (exit 1) before it
-publishes. It never writes /lowcmd. On SIGINT it sends the zero command once and exits, and
-golem_safety keeps relaying that (every motor off). config/h12/joint_excite_full.yaml bounds
-every joint's total torque independently of this node.
+publishes. It never writes /lowcmd. On SIGINT do not count on the zero command: rclpy may have
+shut the context down before it can be published, and in a launch golem_safety stops relaying
+at the same moment. The last command can then still hold the joint: see golem_safety's README,
+"Estop and exit". Use the estop box to stop. config/h12/joint_excite_full.yaml bounds every
+joint's total torque independently of this node.
 """
 
 import math
@@ -234,14 +236,16 @@ class JointExcite(Node):
                                         self.p['kp'] * scale, self.p['kd'] * scale))
 
     def stop(self):
-        """Send the zero command once and mark the run done."""
+        """Try to send the zero command once and mark the run done; log whether it was sent."""
+        outcome = 'done'
         if self.q0 is not None and not self.done:
             try:
                 self._publisher.publish(command(self.slots, self.slot, 0.0, 0.0, 0.0))
+                outcome = 'done, zero command sent'
             except Exception as error:   # the context is gone after rclpy's SIGINT handler
                 self.get_logger().warn(f'joint_excite: zero command not sent: {error}')
         self.done = True
-        self.get_logger().info('joint_excite: done, zero command sent')
+        self.get_logger().info(f'joint_excite: {outcome}')
 
 
 def main(args=None):

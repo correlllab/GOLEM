@@ -148,10 +148,10 @@ H12 = RobotProfile(
     # sits 6.8 mrad inside golem_upper_ik's clip, and each side's own measured
     # stop places it, so the two are not mirror images.
     staging_postures={
-        'left': {'left': (0.3028, 0.1856, 0.0564, -0.0258, 0.6424, -0.0319, 0.7653),
+        'left': {'left': (0.3028, 0.1830, 0.0567, -0.0294, 0.6422, -0.0361, 0.7651),
                  'right': H12_PREP['right']},
         'right': {'left': H12_PREP['left'],
-                  'right': (0.3028, -0.1822, 0.0567, 0.0306, 0.6422, 0.0375, 0.7650)},
+                  'right': (0.3028, -0.1807, 0.0569, 0.0327, 0.6421, 0.0400, 0.7649)},
     },
     graspgen_gripper='magpie',
     hand='magpie',

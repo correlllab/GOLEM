@@ -69,16 +69,16 @@ named_configs:
          0.7, -0.35, 0.0, -0.7, 0.0, 0.0, 0.0]
   # right arm as recorded from the real robot's /lowstate (slots 20-26) at the grasp staging
   # pose, left arm at prep, except the wrist yaw: recorded at -1.2632, it sits 6.8 mrad inside
-  # safety_split's clip (2 deg inside the measured stop, -1.2152), so leave headroom when
+  # safety_split's clip (2 deg inside the measured stop, -1.2086), so leave headroom when
   # changing it
   staging_right: [0.7, 0.35, 0.0, -0.7, 0.0, 0.0, 0.0,
-                  -1.0597, -0.8747, 1.5802, -0.5551, 2.4575, -0.0036, -1.1735]
+                  -1.0597, -0.8747, 1.5802, -0.5551, 2.4575, -0.0036, -1.1669]
   # staging_right's recorded arm mirrored across the sagittal plane, right arm at prep
   # (itself symmetric). The arm joint axes are the same on both sides, so the mirror keeps
   # pitch, elbow and wrist pitch and negates roll, yaw and wrist roll; the wrist yaw sits 6.8
-  # mrad inside the left's own clip (measured stop 1.2299). Derived, not recorded:
+  # mrad inside the left's own clip (measured stop 1.2188). Derived, not recorded:
   # unmeasured on the real H1-2, so check it against the left arm's joint limits first
-  staging_left: [-1.0597, 0.8747, -1.5802, -0.5551, -2.4575, -0.0036, 1.1882,
+  staging_left: [-1.0597, 0.8747, -1.5802, -0.5551, -2.4575, -0.0036, 1.1771,
                  0.7, -0.35, 0.0, -0.7, 0.0, 0.0, 0.0]
 
 # staged so the hands do not scrape the hips on the way

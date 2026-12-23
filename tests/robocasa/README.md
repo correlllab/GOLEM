@@ -34,6 +34,8 @@ backing off, the sideways shifts, the give-up) are checked on a small MuJoCo sce
 scene and a stand-in env), and through the G1's wrapper by `g1/test_g1_spawn_collision.py`.
 That the H1-2's spawn clears `golem_upper_ik`'s start-up arm moves is kept by
 `tests/docker/test_sim_startup_poses.py` (the sim's copy of them equals the controller's).
+`test_h12_self_contact.py` checks that every H1-2 link has a collision shape and that the
+spawn, the limp poses and the start-up arm moves bring no two links together.
 
 The experiment surface `GOLEM_SIM_EXPERIMENT=1` serves (`/sim/ground_truth`,
 `/sim/reset_objects`; `measurement_bridge.py`), for grasp-experiment harnesses only,

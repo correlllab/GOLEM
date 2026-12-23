@@ -22,6 +22,8 @@ from pathlib import Path
 import xml.etree.ElementTree as ElementTree
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup.h12_footprint import h12_footprint
+from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from golem_lowerbody_rl import launch_check
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchContext
@@ -29,6 +31,7 @@ from launch.actions import (
     DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction)
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.actions import Node
+from launch_ros.utilities import evaluate_parameters
 import pytest
 import rclpy
 from sensor_msgs.msg import CompressedImage, Image
@@ -284,13 +287,75 @@ def test_lmg_sim_starts_golem_skills_with_the_h12_footprint(monkeypatch):
 
 
 @pytest.mark.parametrize('args', [
-    {}, {'step_gait': 'lmg_deploy', 'step_nav_cmd_vel_topic': '/nav_cmd_vel'}])
+    {}, {'step_gait': 'lmg_deploy', 'step_nav_cmd_vel_topic': '/other'}])
 def test_the_desktop_steps_with_the_policys_settings_only_when_asked(args):
-    """step_gait and Nav2's topic are empty by default and reach golem_skills when set."""
+    """
+    step_gait reaches golem_skills only when set; Nav2's topic is lmg_real's by default.
+
+    A step always waits for /cmd_vel to be quiet, and for that topic too.
+    """
     models = 'golem_vision_models.launch.py'
     skills = _walk(models, **_passed_to('h12_real_desktop.launch.py', models, **args))['skills']
-    for name in ('step_gait', 'step_nav_cmd_vel_topic'):
-        assert skills.parameters[name] == args.get(name, '')
+    assert skills.parameters['step_gait'] == args.get('step_gait', '')
+    assert skills.parameters['step_nav_cmd_vel_topic'] == \
+        args.get('step_nav_cmd_vel_topic', NAV_CMD_VEL_TOPIC)
+
+
+def test_the_desktop_starts_golem_skills_for_the_h12():
+    """The desktop starts every model server, and skills that plan with the H1-2's footprint."""
+    models = 'golem_vision_models.launch.py'
+    nodes = _walk(models, **_passed_to('h12_real_desktop.launch.py', models))
+    assert set(nodes) == {'gemini_server', 'sam_server', 'yolo_server', 'graspgen_server',
+                          'skills'}
+    assert nodes['skills'].parameters['footprint'] == h12_footprint()
+
+
+def test_the_desktop_starts_rviz_unless_told_not_to():
+    """use_rviz false leaves RViz out."""
+    assert 'rviz2' in _walk('h12_real_desktop.launch.py')
+    assert 'rviz2' not in _walk('h12_real_desktop.launch.py', use_rviz='false')
+
+
+def test_without_model_servers_only_golem_skills_starts():
+    """use_model_servers false leaves golem_skills alone, YOLO included."""
+    nodes = _walk('golem_vision_models.launch.py', use_model_servers='false', use_yolo='true')
+    assert set(nodes) == {'skills'}
+
+
+@pytest.mark.parametrize('key', ['golem_skills', '/**'])
+def test_the_skills_params_file_wins_over_the_arguments(tmp_path, key):
+    """A node given the launch's parameters reads the file's value and keeps the rest."""
+    path = tmp_path / 'skills.yaml'
+    path.write_text(yaml.safe_dump({key: {'ros__parameters': {'record_runs': False}}}))
+    launch_file = _load('golem_vision_models.launch.py')
+    description = launch_file.generate_launch_description()
+    context = _context(description, skills_params_file=str(path))
+    (skills,) = [e for e in description.entities if isinstance(e, OpaqueFunction)]
+    (node,) = skills.visit(context)
+    args = ['--ros-args', '-r', '__node:=golem_skills']
+    for i, params in enumerate(evaluate_parameters(context, node._Node__parameters)):
+        if isinstance(params, dict):
+            # as launch_ros passes a node's dictionaries, under the wildcard name
+            file = tmp_path / f'{i}.yaml'
+            file.write_text(yaml.safe_dump({'/**': {'ros__parameters': params}}))
+            params = file
+        args += ['--params-file', str(params)]
+    ros = rclpy.Context()
+    rclpy.init(args=args, context=ros)
+    try:
+        read = rclpy.create_node('unnamed', context=ros,
+                                 automatically_declare_parameters_from_overrides=True)
+        assert read.get_parameter('record_runs').value is False
+        assert read.get_parameter('footprint').value == h12_footprint()
+        read.destroy_node()
+    finally:
+        rclpy.shutdown(context=ros)
+
+
+def test_a_missing_skills_params_file_stops_the_launch():
+    """A mistyped path is refused, not skipped with a warning."""
+    with pytest.raises(FileNotFoundError, match='skills_params_file'):
+        _walk('golem_vision_models.launch.py', skills_params_file='/no/such.yaml')
 
 
 def test_control_checks_the_pair_before_any_node():

@@ -206,6 +206,10 @@ controllers.
 
 - `waiting_heartbeat` — check safety startup, robot identity and the estop.
 - `waiting_confirm` — check pre-pose tracking and the service response.
+- `ARM PLANNER NOT RUNNING` while waiting or in the response to the confirm — `arm_planner_server`
+  did not start or has stopped. Planned arm goals will be refused; the rest works. If it stays
+  after a few seconds, find the server's error in the launch's output and restart the bringup
+  before engaging.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
 - `control ticks` in the log — the node reports each second in which it lost a
   policy step or a tick took over 8 ms, and always the first 30 s after an

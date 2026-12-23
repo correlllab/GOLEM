@@ -60,7 +60,9 @@ while a skill is active. Restarting the skills node also clears memory.
 `/skill/navigate` looks for the object with the head camera. If it is not in
 view, the robot searches: it walks with Nav2 to where the
 [object memory](../golem_object_memory/README.md) last saw the object and looks
-again, then explores until the object is in view. It can end out of arm's reach.
+again, then explores until the object is in view. If that place is outside the
+polygon, it looks towards it from inside where it can get a similar view. It can
+end out of arm's reach.
 The arms move to the prep posture first: keep them and the robot's path clear.
 
 **The robot walks only inside a [confirmed workspace polygon](../golem_slam/README.md#workspace-polygon).**

@@ -163,6 +163,10 @@ class _Node:
     _rank_by_margin = GraspSkill._rank_by_margin
     _search_step = GraspSkill._search_step
 
+    def walkable_steps(self, steps):
+        """Walk every step."""
+        return steps
+
     def __init__(self, results):
         """Answer reach_assess from `results`, {(pitch, yaw): ReachResult}, default a miss."""
         self.results = results

@@ -1444,7 +1444,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         the STEP_SEARCH_CANDIDATES that missed by the least (scene hits last) are
         tried at each displacement step_search tries.
         """
-        from ..step_search import search_step
+        from ..step_search import search_step, STEP_CANDIDATES_M
         near = sorted(results, key=lambda i: (results[i].residual is None,
                                               (results[i].residual or (0.0,))[0]))
         near = near[:STEP_SEARCH_CANDIDATES]
@@ -1462,7 +1462,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                     why = why or r.why
             return best_margin is not None, best_margin, why
         t0 = time.monotonic()
-        verdict = search_step(at_step, MARGIN_FLOOR_RAD)
+        verdict = search_step(at_step, MARGIN_FLOOR_RAD,
+                              steps=self.walkable_steps(STEP_CANDIDATES_M))
         self.get_logger().info(
             f'grasp: step search: {verdict.phrase or verdict.reason} '
             f'({verdict.assessed} steps x {len(near)} candidates, {time.monotonic() - t0:.1f}s)')

@@ -709,6 +709,33 @@ def lmg_aim(pose, target, cfg, clear=None):
     return None
 
 
+def approach_config(cfg):
+    """
+    Return (cfg, tol m) of an aimed approach's walk: its finer lin_tol and the miss it may have.
+
+    A hold stops half its tolerance early, which a coarse one would leave as room.
+    """
+    return (replace(cfg, lin_tol=min(cfg.lmg_creep_tol or cfg.lin_tol, cfg.lin_tol)),
+            min(cfg.creep_band, cfg.lin_tol))
+
+
+def walkable(dx, dy, dyaw, cfg):
+    """
+    Return whether /skill/step moves the base by (dx, dy, dyaw) when nothing is in the way.
+
+    Always without step_lmg_coast_*. With them a move inside the tolerance is reached standing,
+    and a short one may be a walk whose coast ends nowhere near it (lmg_aim); a forward one is
+    held to an approach's limits, since it may end at a table.
+    """
+    if not lmg_coasts_set(cfg):
+        return True
+    if math.hypot(dx, dy) <= cfg.lin_tol:
+        return abs(dyaw) > cfg.ang_tol
+    aim, tol = approach_config(cfg) if dx > 0.0 else (cfg, cfg.lin_tol)
+    walk = lmg_aim((0.0, 0.0, 0.0), (dx, dy, dyaw), aim)
+    return walk is not None and walk[2] <= tol
+
+
 def keeps_clearance(point, room, slack, cfg):
     """
     Return whether the base at `point` (x, y, ... in its frame now) keeps its side and rear room.
@@ -1278,6 +1305,11 @@ class StepSkill:
             v = self.get_parameter(name).value
             values[name[len('step_'):]] = tuple(v) if isinstance(v, (list, tuple)) else v
         return profile_config(StepConfig(**values))
+
+    def walkable_steps(self, steps):
+        """Return those of `steps` ((dx, dy[, dyaw]) m, rad) /skill/step can walk (walkable)."""
+        cfg = self._step_config()
+        return tuple(s for s in steps if walkable(s[0], s[1], s[2] if len(s) > 2 else 0.0, cfg))
 
     # --- /cmd_vel -------------------------------------------------------------
 
@@ -1898,8 +1930,8 @@ class StepSkill:
                 self.get_logger().info(f'step: {phase} ends with the turn: {why}')
                 return
             raise _StepEnd(R.STALLED if self._step_walked else R.REFUSED,
-                           f'{why}: {phase} from error {_fmt(err)}; a longer move, or one from '
-                           'farther back, may be reachable')
+                           f'{why}: {phase} from error {_fmt(err)}; step away from what is near, '
+                           'or ask for a longer move')
         self._step_lmg_hold(run, cfg, phase, 'translate', *aim[:2], lag=0.0)
 
     def _step_clear(self, cfg, slack):
@@ -2046,8 +2078,7 @@ class StepSkill:
         back = max(0.0, 1.0 - LMG_RETREAT_M / max(math.hypot(goal, dy), 1e-6))
         far = compose(self._step_start, back * goal, back * dy, dyaw)
         self._step_total = math.hypot(goal, dy) + abs(dyaw) * YAW_LEVER_M
-        # a hold stops half its tolerance early, which a coarse one would leave as room
-        fine = replace(cfg, lin_tol=min(cfg.lmg_creep_tol or cfg.lin_tol, cfg.lin_tol))
+        fine, tol = approach_config(cfg)
         for walk in range(cfg.max_corrections + 1):
             if walk > 0:
                 self._step_target = far
@@ -2055,7 +2086,7 @@ class StepSkill:
                 self._step_lmg_gap(run, cfg, legs=True)
                 self._step_still_ahead(run, cfg, legs=True)
             self._step_target = near
-            self._step_drive_aimed(run, fine, 'approach', min(cfg.creep_band, cfg.lin_tol))
+            self._step_drive_aimed(run, fine, 'approach', tol)
             self._step_lmg_gap(run, cfg, legs=True)
             ahead = self._step_still_ahead(run, cfg, legs=True)
             err = self._step_err(cfg)
@@ -2133,6 +2164,7 @@ class StepSkill:
         goal.pose.pose.orientation.z = math.sin(yaw / 2.0)
         goal.pose.pose.orientation.w = math.cos(yaw / 2.0)
         self._step_feedback(run, 'navigate', self._step_err(cfg), self._step_total)
+        self._step_walked = True
         # SAFETY: _send_action cancels the Nav2 goal on the server when the skill is
         # canceled, the deadline passes or the heartbeat halt fires
         response = self._send_action(self._step_nav, goal, accept_timeout=NAV_ACCEPT_SEC,
@@ -2160,7 +2192,7 @@ class StepSkill:
         self._step_start = None
         self._step_cut = None
         self._step_anchor = None
-        # whether an lmg hold of this goal has begun
+        # whether this goal has begun to move the base (a Nav2 goal or an lmg hold)
         self._step_walked = False
         cfg = self._step_config()
         self._step_recovery = False

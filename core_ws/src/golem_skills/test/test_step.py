@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from action_msgs.msg import GoalStatus
+from builtin_interfaces.msg import Time
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills.base import SKILL_ACTIONS
@@ -28,6 +30,7 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, TIMEOUT_AIMED_SEC, TIMEOUT_BASE_SEC,
                                       TIMEOUT_SEC_PER_M, velocity_command)
+from golem_skills.step_search import STEP_CANDIDATES_M
 from golem_slam.workspace import Workspace
 from test_workspace_bounds import Bounds, SQUARE
 
@@ -1847,6 +1850,83 @@ def test_an_aimed_walk_stays_in_the_workspace():
     result, _ = _run(node, dx=0.5)
     assert result.outcome == R.REFUSED and 'workspace' in result.message, result.message
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+
+
+def _clear_of(node, slack=0.08):
+    """Return the stub's _step_clear under the shipped gait's tolerance."""
+    return node._step_clear(node._step_config(), slack)
+
+
+def test_the_workspace_is_checked_in_the_map_frame_for_a_turned_base():
+    """Facing the map's +y near its upper edge, ahead is refused and left (map -x) is not."""
+    node = _coarse_node()
+    node.pose = [3.0, 6.0 - 0.45 - 0.6, math.pi / 2.0]
+    node.bounds.hear(True, workspace=SQUARE)
+    clear = _clear_of(node)
+    assert not clear((0.4, 0.0, 0.0)) and clear((0.0, 0.4, 0.0)) and clear((-0.4, 0.0, 0.0))
+
+
+def test_a_base_past_the_stop_margin_may_only_walk_back_in():
+    """0.2 m from the workspace's left edge the walk away from it is clear, along it is not."""
+    node = _coarse_node()
+    node.pose = [3.0, 6.0 - 0.275 - 0.2, 0.0]
+    node.bounds.hear(True, workspace=SQUARE)
+    clear = _clear_of(node)
+    assert clear((0.0, -0.3, 0.0)) and not clear((0.0, 0.1, 0.0))
+
+
+def test_without_a_map_pose_nothing_is_clear_in_a_workspace_and_all_without_one():
+    """A walk that cannot be placed in the workspace is refused; with none confirmed it goes."""
+    node = _coarse_node()
+    pose = node._step_base_pose
+    node._step_base_pose = lambda parent='odom': (
+        (None, 'no map') if parent == 'map' else pose(parent))
+    assert _clear_of(node)((-0.3, 0.0, 0.0))
+    node.bounds.hear(True, workspace=SQUARE)
+    assert not _clear_of(node)((-0.3, 0.0, 0.0))
+
+
+def test_a_turn_whose_walk_is_not_clear_ends_with_the_turn():
+    """Hemmed in on the sides and behind, a turn is judged where it ends, without a walk."""
+    node = _coarse_node()
+    node._step_clear = lambda cfg, slack: lambda *_: False
+    _run(node, dyaw=0.6)
+    assert any(c[2] for c in node.sent) and all(c[:2] == (0.0, 0.0) for c in node.sent)
+
+
+def test_after_nav2_moved_the_base_an_unreachable_rest_is_stalled_not_refused():
+    """REFUSED means the base never moved, so a goal Nav2 began never ends with it."""
+    node = _coarse_node()
+    node._step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time()))
+
+    def arrive(*_a, **_k):
+        """End the Nav2 leg 0.12 m short."""
+        node.pose = [0.88, 0.0, 0.0]
+        return SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED)
+    node._send_action = arrive
+    node.table_x = 3.0
+    result, _ = _run(node, dx=1.0)
+    assert result.outcome == R.STALLED and 'no walk' in result.message, result.message
+
+
+def test_only_steps_the_policy_can_walk_are_suggested():
+    """Grasp and place never suggest a step that is reached standing or refused."""
+    node = _coarse_node()
+    node.params['step_lmg_coast_forward'] = [0.30, -0.20, -0.02]
+    steps = node.walkable_steps(STEP_CANDIDATES_M)
+    assert not {(0.06, 0.0), (-0.06, 0.0), (0.0, 0.08), (0.0, -0.08), (0.12, 0.0),
+                (0.12, -0.08)} & set(steps)
+    assert {(-0.12, 0.0), (0.24, 0.0), (0.0, 0.14), (0.0, -0.20), (0.0, 0.0, 0.30)} <= set(steps)
+    for dx, dy, *turn in steps:
+        node = _coarse_node()
+        node.params['step_lmg_coast_forward'] = [0.30, -0.20, -0.02]
+        node.table_x = 0.6
+        result, _ = _run(node, dx=dx, dy=dy, dyaw=turn[0] if turn else 0.0)
+        assert result.outcome != R.REFUSED, (dx, dy, result.message)
+        assert any(c != (0.0, 0.0, 0.0) for c in node.sent), (dx, dy)
+    # without measured coasts every step stays on offer
+    assert StubNode().walkable_steps(STEP_CANDIDATES_M) == STEP_CANDIDATES_M
 
 
 def test_a_retreat_goes_back_along_the_way_the_approach_came():

@@ -190,8 +190,13 @@ class NavigateSkill:
         return [RememberedFrame((p.x, p.y, p.theta), float(s), i) for p, s, i in zip(
             r.robot_poses, r.scores, r.memory_ids)], None
 
-    def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None):
-        """Send one Nav2 goal to (x m, y m, yaw rad) in map; return None once there, else why."""
+    def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
+        """
+        Send one Nav2 goal to (x m, y m, yaw rad) in map; return None once there, else why.
+
+        It is canceled after `limit` s of robot time, if WALK_TIMEOUT_SEC or the skill's own
+        deadline has not ended it before.
+        """
         if not self._navigate_cli.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
             return f'Nav2 {NAVIGATE_ACTION} is not available'
         goal = NavigateToPose.Goal()
@@ -202,7 +207,7 @@ class NavigateSkill:
         goal.pose.pose.orientation.w = math.cos(yaw / 2.0)
         response = self._send_action(
             self._navigate_cli, goal, accept_timeout=NAV_ACCEPT_SEC,
-            result_timeout=min(WALK_TIMEOUT_SEC, run.remaining()), outer_gh=gh,
+            result_timeout=min(WALK_TIMEOUT_SEC, run.remaining(), limit), outer_gh=gh,
             halt_check=self.arm_halt_reason, feedback_cb=feedback_cb)
         if response is None:
             return 'the Nav2 goal was rejected or did not finish'

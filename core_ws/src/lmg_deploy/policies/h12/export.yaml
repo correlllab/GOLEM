@@ -72,8 +72,8 @@ target_limits:
   - -0.3898
   - 0.3872
   left_wrist_yaw_joint:
-  - -1.127
-  - 1.1289
+  - -1.1217
+  - 1.1178
   right_shoulder_pitch_joint:
   - -3.0587
   - 1.4628
@@ -93,8 +93,8 @@ target_limits:
   - -0.3595
   - 0.396
   right_wrist_yaw_joint:
-  - -1.1142
-  - 1.1763
+  - -1.1076
+  - 1.1502
 joint_limits:
   stops:
     left_hip_yaw_joint:
@@ -155,8 +155,8 @@ joint_limits:
     - -0.4908
     - 0.4882
     left_wrist_yaw_joint:
-    - -1.228
-    - 1.2299
+    - -1.2227
+    - 1.2188
     right_shoulder_pitch_joint:
     - -3.1597
     - 1.5638
@@ -176,8 +176,8 @@ joint_limits:
     - -0.4605
     - 0.497
     right_wrist_yaw_joint:
-    - -1.2152
-    - 1.2773
+    - -1.2086
+    - 1.2512
   table: joint_limits.yaml
   estop_inset:
     left_hip_yaw_joint: 0.017453
@@ -419,14 +419,14 @@ arm_ik:
     - -0.75
     - -2.712685
     - -0.3898
-    - -1.127
+    - -1.1217
     - -2.893525
     - -3.191
     - -2.72462
     - -0.75
     - -2.46424
     - -0.3595
-    - -1.1142
+    - -1.1076
     high:
     - 2.09708
     - 1.31606
@@ -435,7 +435,7 @@ arm_ik:
     - 2.944
     - 2.460185
     - 0.3872
-    - 1.1289
+    - 1.1178
     - 1.297625
     - 0.05
     - 2.34322

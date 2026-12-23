@@ -5,8 +5,10 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
 
 1. look from here (unless the caller has): the head camera, or the skills' own memory when
    it can aim a hand camera at the object;
-2. walk to where golem_object_memory's frames resemble the object and look there. Frames of
-   a place where it was not found are marked stale for it;
+2. walk to where golem_object_memory's frames resemble the object and look there, or, for a
+   frame taken outside the workspace, towards it from a place inside that has a similar
+   view. Frames of a place where it was not found are marked stale for it; those looked
+   towards from elsewhere are not, since that view may have missed it;
 3. explore (exploration.py): walk from viewpoint to viewpoint until the head camera
    has seen all reachable space, looking at each, and asking the memory again after each for
    what it recorded on the way.
@@ -34,7 +36,8 @@ from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
 from .exploration import Explorer
-from .frontier_explore import Grid, grid_of
+from .frontier_explore import (cell_centres, footprint_fits, FREE_BELOW, Grid, grid_of,
+                               OCCUPIED_FROM, reachable_mask, sample, walkable_mask)
 from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
@@ -54,6 +57,95 @@ MAX_UNRECORDED = 3
 HALF_VIEW = 0.6
 # m the robot must move to have walked: standing, it sways by less
 WALKED_STEP = 0.1
+# m ahead of a remembered pose where its frame is taken to have shown the object: the memory
+# keeps no distance. The head camera sees a 5 cm block from about twice that.
+SHOWN_AHEAD = 1.5
+# m from there at most to look at it from inside the workspace instead
+LOOK_REACH = 3.0
+# m from there at least: nearer, the head camera may look over it
+LOOK_NEAREST = 1.0
+# rad between the two views at most: from another side it may be hidden
+LOOK_TURN = math.radians(60.0)
+# m between the positions tried for that
+INSIDE_STEP = 0.1
+# m of open floor between an obstacle in the view and the place looked at: more, and the
+# obstacle is a wall in between, not the table or shelf the place is on
+OPEN_BEHIND = 0.15
+
+
+def line_cells(grid, start, end):
+    """
+    Return points (n, 2) m from `start` to `end`, half a cell apart, and the cells' values.
+
+    Between two points in cells that touch only at a corner, the line crosses a third cell. The
+    second point takes that cell's value if it is higher, so a slanted wall one cell thick has
+    no gaps.
+    """
+    start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    steps = max(2, int(np.ceil(2 * np.hypot(*(end - start)) / grid.res)) + 1)
+    line = start + np.linspace(0.0, 1.0, steps)[:, None] * (end - start)
+    (x, y), cost = line.T, sample(grid, line[:, 0], line[:, 1])
+    at = (line - grid.origin[:2]) / grid.res
+    cell = np.floor(at)
+    corner = np.flatnonzero(np.all(cell[1:] != cell[:-1], axis=1))
+    if len(corner):
+        edge = np.maximum(cell[corner + 1], cell[corner])
+        part = (edge - at[corner]) / (at[corner + 1] - at[corner])
+        x_first = sample(grid, x[corner + 1], y[corner])
+        y_first = sample(grid, x[corner], y[corner + 1])
+        crossed = np.where(part[:, 0] < part[:, 1], x_first, y_first)
+        cost[corner + 1] = np.maximum(cost[corner + 1], crossed)
+    return line, cost
+
+
+def first_obstacle(grid, start, end):
+    """
+    Return where the view from `start` to `end`, (x, y) m, meets an occupied cell, or `end`.
+
+    Those it starts on are skipped: the robot stood there, so they are map noise.
+    """
+    line, cost = line_cells(grid, start, end)
+    occupied = cost >= OCCUPIED_FROM
+    hit = np.flatnonzero(occupied & (np.cumsum(~occupied) > 0))
+    return line[hit[0]] if len(hit) else line[-1]
+
+
+def in_sight(grid, start, spot):
+    """Return whether no wall stands between `start` and `spot`, (x, y) m (OPEN_BEHIND)."""
+    line, cost = line_cells(grid, start, spot)
+    behind = np.cumsum(cost >= OCCUPIED_FROM) > 0
+    free = (cost >= 0) & (cost < FREE_BELOW)
+    return np.count_nonzero(behind & free) * math.dist(*line[:2]) <= OPEN_BEHIND
+
+
+def look_from_inside(workspace, pose, free=None, grid=None):
+    """
+    Return the pose (x, y, yaw; map) inside `workspace` that best stands in for `pose`, or None.
+
+    It is the position nearest to `pose` that Nav2 plans to, turned to what the frame taken at
+    `pose` showed: LOOK_NEAREST to LOOK_REACH from it, at most LOOK_TURN off that frame's view.
+    `free`: a callable (x, y, yaw) that says whether the robot can go and stand there; `grid`:
+    the map, a frontier_explore Grid, in which no wall may stand between the pose and what the
+    frame showed, so that the robot does not look at the wall of the room next door.
+    """
+    x, y, yaw = pose
+    shown = (x + SHOWN_AHEAD * math.cos(yaw), y + SHOWN_AHEAD * math.sin(yaw))
+    (x0, y0), (x1, y1) = workspace.polygon.min(axis=0), workspace.polygon.max(axis=0)
+    px, py = (a.ravel() for a in np.meshgrid(np.arange(x0, x1, INSIDE_STEP),
+                                             np.arange(y0, y1, INSIDE_STEP)))
+    away, turned = np.hypot(px - shown[0], py - shown[1]), np.arctan2(shown[1] - py, shown[0] - px)
+    # INSIDE_STEP more: exploring goes on from the map cell the robot then stands on
+    ok = (plannable(workspace, px, py, ARRIVAL_RESERVE + INSIDE_STEP)
+          & (away >= LOOK_NEAREST) & (away <= LOOK_REACH)
+          & (np.abs(np.angle(np.exp(1j * (turned - yaw)))) <= LOOK_TURN))
+    px, py, turned = px[ok], py[ok], turned[ok]
+    spot = None if grid is None else first_obstacle(grid, pose[:2], shown)
+    for i in np.argsort(np.hypot(px - x, py - y)):
+        inside = (float(px[i]), float(py[i]), float(turned[i]))
+        if (workspace.fits(*inside)[0] and (free is None or free(*inside))
+                and (grid is None or in_sight(grid, inside[:2], spot))):
+            return inside
+    return None
 
 
 @dataclass
@@ -279,7 +371,11 @@ class FindObject:
         return text
 
     def _remembered_view(self, frames, looked, skipped):
-        """Return the best remembered pose to look from, or None; `skipped` gains those outside."""
+        """
+        Return the best remembered pose to look from, or None; `skipped` gains those outside.
+
+        Once none is left, what those outside showed is looked at from inside.
+        """
         workspace, _ = self.workspace_bounds.ready()
         if workspace is None:
             return None
@@ -290,7 +386,29 @@ class FindObject:
                     and plannable(workspace, *pose[:2], ARRIVAL_RESERVE)):
                 return pose
             skipped.append(pose)
+        grid, free = self._standable(workspace) if skipped else (None, None)
+        for pose in skipped:
+            inside = None if free is None else look_from_inside(workspace, pose, free, grid)
+            if inside is not None and not any(same_view(inside, p) for p in looked):
+                return inside
         return None
+
+    def _standable(self, workspace):
+        """Return the map and a callable (x, y, yaw): can Nav2 take the robot there; or Nones."""
+        with self._frontier_lock:
+            grid, costmap = self._frontier_grids['map'], self._frontier_grids['costmap']
+        here, _ = self._step_base_pose(MAP_FRAME)
+        if grid is None or costmap is None or here is None:
+            return None, None
+        walkable = walkable_mask(grid, costmap) & plannable(
+            workspace, *cell_centres(grid, *np.indices(grid.data.shape)))
+        reachable = reachable_mask(walkable, grid, here[0][:2])
+        if reachable is None:
+            return None, None
+        reach = Grid(reachable.astype(np.int16), grid.res, grid.origin, grid.stamp)
+        return grid, lambda x, y, yaw: (
+            sample(reach, np.array([x]), np.array([y]))[0] == 1
+            and footprint_fits(costmap, x, y, yaw, workspace.footprint))
 
     def _visit(self, pose, how, obj, run, gh, search, end=None):
         """

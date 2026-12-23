@@ -36,6 +36,10 @@ python -m unittest discover -s tests/docker -v
 python -m unittest discover -s tests/model -v
 ```
 
+`tests/docker/test_estop_server.py` checks the estop box both H1-2 sims serve, on a free local
+port. Its `estop_node` reader tests are skipped without pyserial or the `core_ws/src/estop`
+submodule.
+
 Using existing Docker images:
 
 ```bash

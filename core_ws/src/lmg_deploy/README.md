@@ -101,6 +101,9 @@ The [deploy config](policies/h12/h12.yaml) and [export](policies/h12/export.yaml
 must come from the same iteration. See the [deploy schema](config/example.yaml)
 and [export schema](config/example.export.yaml) for control rate, observations,
 joint limits, command ranges, target tolerances and IMU conventions.
+The deploy config's optional `arm_range` lets the elbows and wrists reach nearer the
+policy's target limits than it trained. Check that the arm holds such a pose, loaded too:
+the margin left is what it holds itself up with.
 Inspect `ros2 launch golem_bringup lmg_sim.launch.py --show-args` for startup
 settings. The launch selects the robot’s policy folder directly.
 

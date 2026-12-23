@@ -388,6 +388,62 @@ def test_position_bounds_inside_hard_limits_and_target_limits():
     assert ctrl.step(state).q[0] == pytest.approx(0.05)
 
 
+def test_arm_range_widens_only_the_named_ends():
+    """arm_range moves the solver's and the posture's end of a named joint to its margin inside the target bounds, and
+    nothing else: not the bounds, not the other end, not another joint; without it the ranges are the export's."""
+    plain, cfg = _controller()
+    empty, _ = _controller(arm_range=None)
+    wide, _ = _controller(arm_range={"left_elbow_joint": [0.02, None], "right_wrist_yaw_joint": [0.03, 0.04]})
+    i, j = (cfg["joint_names"].index(name) for name in ("left_elbow_joint", "right_wrist_yaw_joint"))
+    ranges = ("solve_low", "solve_high", "ik_lower", "ik_upper", "lower", "upper")
+    for name in ranges:
+        np.testing.assert_array_equal(getattr(empty, name), getattr(plain, name))
+    want = {name: getattr(plain, name).copy() for name in ranges}
+    want["solve_low"][i] = want["ik_lower"][i - 12] = plain.lower[i] + 0.02
+    want["solve_low"][j] = want["ik_lower"][j - 12] = plain.lower[j] + 0.03
+    want["solve_high"][j] = want["ik_upper"][j - 12] = plain.upper[j] - 0.04
+    for name in ranges:
+        np.testing.assert_allclose(getattr(wide, name), want[name], err_msg=name)
+    assert wide.ik_lower[i - 12] < plain.ik_lower[i - 12] and wide.solve_low[i] < plain.solve_low[i]
+    # over limit_margin, but further than the solve goes now: the solution gains, although the cut moves in
+    between, _ = _controller(arm_range={"left_elbow_joint": [0.07, None]})
+    assert between.solve_low[i] == between.ik_lower[i - 12] == pytest.approx(plain.lower[i] + 0.07)
+    assert plain.ik_lower[i - 12] < between.solve_low[i] < plain.solve_low[i]
+
+
+@pytest.mark.parametrize("arm_range", [{"left_shoulder_roll_joint": [0.0, None]}, {"left_knee_joint": [0.0, None]},
+                                       {"elbow": [0.0, None]}, {"left_elbow_joint": [-0.01, None]},
+                                       {"left_elbow_joint": [0.12, None]}, {"left_elbow_joint": [float("nan"), None]},
+                                       {"left_wrist_yaw_joint": [None, 0.06]},
+                                       {"left_elbow_joint": 0.02}, {"left_elbow_joint": [0.02]}])
+def test_arm_range_refuses_what_it_may_not_change(arm_range):
+    """A joint other than an elbow or wrist, a margin past the target bounds, one that leaves a solution less room than
+    today, and a malformed entry are refused when the node starts."""
+    with pytest.raises(ValueError, match="arm_range"):
+        _controller(arm_range=arm_range)
+
+
+def test_arm_range_solutions_use_the_wider_end():
+    """A goal at an elbow angle between the export's range and arm_range's is solved to there only with arm_range, and
+    no solution leaves the range."""
+    name, margin = "left_elbow_joint", 0.02
+    plain, cfg = _controller()
+    wide, _ = _controller(arm_range={name: [margin, None]})
+    i = cfg["joint_names"].index(name)
+    q = plain.default.copy()
+    q[i] = plain.lower[i] + margin + 0.005
+    assert q[i] < plain.solve_low[i] and q[i] < plain.ik_lower[i - 12]
+    best = {}
+    for key, ctrl in (("plain", plain), ("wide", wide)):
+        poses = ctrl.kin.wrist_poses_at(q)
+        found = ctrl.solve_candidates(poses, ctrl.stance_frame(None), q[12:], 1)
+        for solution, _ in found:
+            assert np.all(solution >= ctrl.ik_lower - 1e-9) and np.all(solution <= ctrl.ik_upper + 1e-9)
+        best[key] = found[0]
+    np.testing.assert_allclose(best["wide"][0][i - 12], q[i], atol=0.01)
+    assert best["wide"][1][0] < 2e-3 < best["plain"][1][0]
+
+
 def test_example_config_builds_a_controller():
     """config/example.yaml with config/example.export.yaml over it is a config the controller accepts, its actors'
     inputs the example's num_obs."""

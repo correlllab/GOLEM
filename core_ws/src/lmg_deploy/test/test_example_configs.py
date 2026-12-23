@@ -14,7 +14,8 @@ SHIPPED_POLICIES = ("h12",)
 # The deploy config's keys export_marl.py does not write: a policy that needs them gets them added by hand.
 HAND_KEYS = {"grasp_frame_target", "grasp_frame_target.tolerance_m", "grasp_frame_target.tolerance_rad",
              "grasp_frame_target.settle_s", "grasp_frame_target.default_timeout_s",
-             "arm_guard", "arm_guard.margin_m", "arm_guard.react_s", "arm_guard.brake_mps2", "arm_guard.settle_s"}
+             "arm_guard", "arm_guard.margin_m", "arm_guard.react_s", "arm_guard.brake_mps2", "arm_guard.settle_s",
+             "arm_range"}
 # export.yaml's keys export_marl.py writes only for a run that trained with them, and the note added by hand.
 OPTIONAL_EXPORT_KEYS = {"leg_action_lowpass_hz", "source.note"}
 
@@ -25,8 +26,8 @@ def _load(*path):
         return yaml.safe_load(f)
 
 
-# the per-joint maps of an export: their joint names are values, not keys
-PER_JOINT = {"target_limits", "joint_limits.stops", "joint_limits.estop_inset", "joint_limits.target_inset"}
+# the per-joint maps of the configs: their joint names are values, not keys
+PER_JOINT = {"arm_range", "target_limits", "joint_limits.stops", "joint_limits.estop_inset", "joint_limits.target_inset"}
 
 
 def _keys(cfg, prefix=""):

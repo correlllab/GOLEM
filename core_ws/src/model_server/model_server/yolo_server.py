@@ -75,11 +75,11 @@ YOLO_NMS_IOU = 0.01
 YOLO_HALF = False
 
 # default of `image_topics`: the head and hand RealSense color streams
-# (cl_realsense's camera launch files enable their compressed transport)
+# (cl_realsense's camera launch files publish them, compressed too)
 DEFAULT_IMAGE_TOPICS = [
     "/realsense/head/color/image_raw/compressed",
-    "/realsense/left_hand/color/image_raw/compressed",
-    "/realsense/right_hand/color/image_raw/compressed",
+    "/realsense/left_hand/color/image_rect_raw/compressed",
+    "/realsense/right_hand/color/image_rect_raw/compressed",
 ]
 # default of `queries`: the battery-workcell classes YOLO_MODEL was fine-tuned
 # on, spelled exactly as its training labels; golem_skills' grasp_detection.GEMINI_NAMES
@@ -90,7 +90,7 @@ DEFAULT_PUBLISH_RATE_HZ = 5.0
 # appended to an image topic for its detection topic when `detection_topics` does not apply
 DETECTION_TOPIC_SUFFIX = "/detections"
 # The bundle's depth and intrinsics topics, derived from the image topic:
-#   /realsense/<cam>/color/image_raw/compressed
+#   /realsense/<cam>/color/image_raw/compressed (or image_rect_raw)
 #     -> /realsense/<cam>/aligned_depth_to_color/image_raw/compressedDepth
 #     -> /realsense/<cam>/color/camera_info
 # aligned_depth_to_color is depth resampled onto the COLOR grid, so the boxes

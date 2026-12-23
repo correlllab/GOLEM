@@ -75,6 +75,13 @@ def test_both_clouds_and_their_anchor_share_one_pelvis_pose(detect):
     assert head.carried == [seen_from, seen_from] and head.poses == 1
 
 
+def test_a_held_object_is_not_carried_with_the_world():
+    """What the hand holds sways with the robot, so its cloud stays in its frame's pelvis."""
+    head = SwayingHead()
+    _, _, _, seen_from = head.segment_object('block', None, GOAL, held=True)
+    assert seen_from is None and head.carried == [None, None] and head.poses == 0
+
+
 @pytest.mark.parametrize('detect', [
     lambda head: head.segment_object('block', None, GOAL),
     lambda head: head.detect_object_cloud('block', RUN, GOAL)])

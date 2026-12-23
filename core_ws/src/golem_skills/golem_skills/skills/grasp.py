@@ -912,7 +912,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().warn('grasp: held look: prep not reached; not measured')
             return
         box = self.detect_object(obj, run, gh, arm)
-        cloud, _, err, _ = self.segment_object(obj, box, gh)
+        cloud, _, err, _ = self.segment_object(obj, box, gh, held=True)
         hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
         took = time.monotonic() - t0
         if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:
@@ -967,12 +967,13 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         or None (they are returned as they are, and so without the world TF now). The
         staging move leans the standing robot by centimetres (ground truth in the Blocks
         sim: up to 4 cm and 6 deg), which a grasp planned in the pelvis frame of the
-        sighting would miss by. The pose returned (None without the world TF) is the one
-        to freeze the candidates with (_snapshot_targets).
+        sighting would miss by. The pose returned is the one to freeze the candidates with
+        (_snapshot_targets): `seen_from` without the world TF now.
         """
         now = self._pelvis_in_world()
         if seen_from is None or now is None:
-            return obj_cloud, scene, bottom_p, centroid_p, now
+            return (obj_cloud, scene, bottom_p, centroid_p,
+                    seen_from if now is None else now)
         D = np.linalg.inv(now) @ seen_from
         moved = float(np.linalg.norm(D[:2, 3]))
         if moved > 0.005:

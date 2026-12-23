@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from golem_skills.grasp_synthesis.common import pose_at
 from golem_skills.skills.place import (PlaceSkill, TOWER_AIM_MAX_SHIFT_M,
                                        TOWER_SUPPORT_MAX_XY_M, tower_aim_shift)
 from golem_skills.target_memory import ObjectMemory
@@ -89,3 +90,37 @@ def test_a_target_on_the_table_is_aimed_at_its_centre():
     top = np.array([0.40, 0.2, -0.03])
     aim_p, _ = node._tower_aim('red block', top, None)
     assert aim_p is top and node.infos == []
+
+
+class _SwayedAimNode(_AimNode):
+    """Stand on a base that has swayed 3 cm forward since the target was seen."""
+
+    SWAY = 0.03
+
+    def __init__(self):
+        """Keep the memory in the world, the pelvis 3 cm ahead of the world's origin."""
+        super().__init__()
+        self.world_frame = 'camera_init'
+
+    def memory_point_in_pelvis(self, entry, point=None):
+        """Return the remembered world point in the pelvis now."""
+        return super().memory_point_in_pelvis(entry, point) - [self.SWAY, 0.0, 0.0]
+
+    def _world_point_in_pelvis(self, pose):
+        """Return a world pose's position in the pelvis now."""
+        return np.array([pose.position.x - self.SWAY, pose.position.y, pose.position.z])
+
+    def _transform_pose(self, pose, source, target):
+        """Return a pelvis pose of now in the world."""
+        return pose_at((pose.position.x + self.SWAY, pose.position.y, pose.position.z))
+
+
+def test_the_aim_is_the_same_place_after_the_base_swayed():
+    """A target seen before a 3 cm sway is compared with its support in one pelvis pose."""
+    node = _SwayedAimNode()
+    node.object_memory.remember('red block', (0.40, 0.2, -0.105), 'camera_init', 0.0, 'head',
+                                top=(0.40, 0.2, -0.08))
+    seen = np.array([0.418, 0.2, -0.03])
+    aim_p, aim_w = node._tower_aim('yellow block', seen, pose_at(seen))
+    assert aim_p == pytest.approx([0.409 - node.SWAY, 0.2, -0.03])
+    assert aim_w.position.x == pytest.approx(0.409)

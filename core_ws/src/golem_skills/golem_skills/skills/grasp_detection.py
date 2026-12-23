@@ -129,16 +129,16 @@ class GraspDetection:
             return None
         return np.median(pts, axis=0)
 
-    def segment_object(self, obj, box, gh):
+    def segment_object(self, obj, box, gh, held=False):
         """
         Segment `obj` with SAM and lift it; return perception.head_sighting's tuple.
 
         SAM gets the object name plus the box when there is one, and only the
         masked pixels are back-projected (pelvis frame). The whole-frame scene
         cloud is the obstacle context for graspgen's collision filter. The mask and
-        both clouds are of one head frame.
+        both clouds are of one head frame. `held`: the robot holds `obj` (head_sighting).
         """
         frame = self.head_frame()
         if frame is None:
             return None, None, 'no head-camera frame', None
-        return self.head_sighting(obj, frame, box, gh)
+        return self.head_sighting(obj, frame, box, gh, held=held)

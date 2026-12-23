@@ -1395,8 +1395,13 @@ class PlaceSkill(PlaceServo):
         With a remembered support under the target (_support_top), the aim moves
         tower_aim_shift toward the support's centre, so the blocks above it keep
         their centre of mass over it; otherwise it is the target's top unchanged.
+        `top_p` may be from an earlier look: with `top_w` the top is taken from there, in
+        the pelvis now, as the support is.
         """
         self._tower_shift = None
+        top_now = None if top_w is None else self._world_point_in_pelvis(top_w)
+        if top_now is not None:
+            top_p = top_now
         support = self._support_top(place, top_p)
         if support is None:
             return top_p, top_w

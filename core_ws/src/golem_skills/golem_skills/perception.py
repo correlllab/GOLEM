@@ -203,19 +203,20 @@ class Perception:
             return None, None, 'no head-camera frame', None
         return self.head_sighting(obj, frame, box, gh)
 
-    def head_sighting(self, obj, frame, box, gh):
+    def head_sighting(self, obj, frame, box, gh, held=False):
         """
         Segment `obj` on a head_frame; return (obj_cloud, scene_cloud, reason or None, seen_from).
 
         `box`: the pixel box SAM gets beside the name, or None. Both clouds are in the pelvis
         frame of one moment, `seen_from`: the pelvis's world pose then (_pelvis_in_world, None
         without the world TF). Anchor or move the points with it, not with a later lookup: a
-        standing robot sways 1 to 2 cm in between.
+        standing robot sways 1 to 2 cm in between. With `held` the object moves with the robot,
+        so both stay in the pelvis frame at the frame's stamp and `seen_from` is None.
         """
         mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         if mask is None:
             return None, None, f'no mask for {obj!r}', None
-        now = self._pelvis_in_world()
+        now = None if held else self._pelvis_in_world()
         obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame, now=now)
         if obj_cloud is None:
             return None, None, f'{obj!r} mask produced no usable cloud', None
@@ -244,11 +245,10 @@ class Perception:
         depth in (`min_depth`, DEPTH_MAX_M) [m]. The camera's pose is TF's at
         the frame's color stamp, so a camera that moved since is placed where
         it took the frame; with `latest_ok`, TF's latest when the stamp is not
-        (yet) in the buffer. Points in the pelvis frame are carried to where the
-        pelvis is now (_pelvis_moved_since): a standing base sways while the masks
-        are made, and the callers anchor the points in the world as it stands now.
-        `now`: the _pelvis_in_world pose to carry them to, None for the latest; clouds
-        that belong together share one, as the base can sway 2 cm between two lookups.
+        (yet) in the buffer. `now`: a _pelvis_in_world pose; points in the pelvis frame
+        are then carried from the pelvis at the frame's stamp to it, as a standing base
+        sways while the masks are made. Clouds that belong together share one `now`. None
+        leaves them in the pelvis at the stamp, which is right for what the robot holds.
         None when TF has neither or the mask is off the depth grid.
         """
         cam_frame = frame.frame_id
@@ -266,8 +266,13 @@ class Perception:
         if tf is None:
             return None
         T = transform_to_matrix(tf.transform)
-        if target_frame == 'pelvis' and when.nanoseconds:
-            T = self._pelvis_moved_since(self._pelvis_in_world(when), now) @ T
+        if target_frame == 'pelvis' and now is not None:
+            seen_from = self._pelvis_in_world(when) if when.nanoseconds else None
+            if seen_from is None:
+                self.get_logger().warn(
+                    'frame_to_cloud: no pelvis pose in the world at the frame stamp; the '
+                    'points are off by what the base swayed since')
+            T = self._pelvis_moved_since(seen_from, now) @ T
         pts = lift(frame, mask, T, min_depth, DEPTH_MAX_M)
         if pts is None:
             self.get_logger().error(

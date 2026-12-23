@@ -66,6 +66,14 @@ def test_a_sway_between_planning_and_freezing_does_not_move_the_target():
     assert pose_to_matrix(targets.grasps_w[0]) == pytest.approx(want, abs=1e-9)
 
 
+def test_a_world_tf_lost_after_the_sighting_freezes_with_the_sightings_pose():
+    """Clouds left where they were seen are frozen with that pose, not with a later one."""
+    seen_from, centre = _pelvis(0.0, 0.0), (0.4, 0.2, -0.1)
+    targets = _freeze(SwayingNode(None), seen_from, centre, _pelvis(0.06, -0.04))
+    c = targets.centroid_w.position
+    assert (c.x, c.y, c.z) == pytest.approx(centre, abs=1e-9)
+
+
 def test_without_the_world_tf_the_raw_poses_are_driven():
     """No pelvis pose gives no world targets, as before."""
     targets = _freeze(SwayingNode(None), None, (0.4, 0.2, -0.1), None)

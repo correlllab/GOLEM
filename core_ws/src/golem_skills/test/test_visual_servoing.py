@@ -100,6 +100,14 @@ class ServoStub(PlaceServo):
     """Run PlaceServo with the world frame equal to the pelvis and a scripted free-hand camera."""
 
     world_frame = 'pelvis'
+    # m the base moved back in x between a look and now
+    sway = 0.0
+
+    def _pelvis_moved_since(self, seen_from):
+        """Return the shift that carries a look's points to the pelvis now."""
+        T = np.eye(4)
+        T[0, 3] = seen_from
+        return T
 
     def __init__(self, target_xy, sightings=None):
         """Put the target's top at `target_xy`, z 0; the holding (left) hand at pre-release."""
@@ -151,7 +159,9 @@ class ServoStub(PlaceServo):
                 return None
             if self.sightings.pop(0) is None:
                 return None
-        return SimpleNamespace(obj_cloud=_cube_cloud(self.target[0], self.target[1], 0.0))
+        return SimpleNamespace(
+            obj_cloud=_cube_cloud(self.target[0] - self.sway, self.target[1], 0.0),
+            seen_from=self.sway)
 
     def aimed_look(self, obj, point_p, arms, run, gh):
         """Look with the free hand (no move in the stub)."""
@@ -210,6 +220,15 @@ def test_a_target_where_it_was_aimed_keeps_the_release():
     rel, top = _release()
     got = node._place_servo(RUN, GH, 'left', 'red block', 'left_grasp', rel, top)
     assert (got[0].position.x, got[0].position.y) == pytest.approx((0.40, 0.20), abs=0.003)
+
+
+def test_a_look_is_measured_where_the_base_stands_now():
+    """A base that swayed 5 cm after each look moves the release no differently."""
+    node = ServoStub((0.44, 0.20))
+    node.sway = 0.05
+    rel, top = _release()
+    got = node._place_servo(RUN, GH, 'left', 'red block', 'left_grasp', rel, top)
+    assert got[0].position.x == pytest.approx(0.44, abs=0.005)
 
 
 def test_no_first_sighting_keeps_the_release_as_aimed():

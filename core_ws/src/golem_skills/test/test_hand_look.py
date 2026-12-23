@@ -109,12 +109,12 @@ class _Sway(Perception):
         return SimpleNamespace(transform=t)
 
 
-def test_a_cloud_lifted_after_the_base_swayed_is_where_the_object_is_now():
-    """A base 5 cm further on than at the frame's stamp sees the point 5 cm nearer."""
+def test_a_cloud_without_a_pose_to_carry_it_to_stays_in_the_pelvis_of_its_frame():
+    """What the robot holds sways with it, so its points are not moved by the base's sway."""
     mask = np.zeros((H, W), bool)
     mask[H // 2, W // 2] = True
     pts = _Sway().frame_to_cloud(_frame(stamp_s=5), mask, 'pelvis', LOOK_MIN_DEPTH_M)
-    assert pts[0] == pytest.approx([-0.05, 0.0, 0.1], abs=1e-6)
+    assert pts[0] == pytest.approx([0.0, 0.0, 0.1], abs=1e-6)
 
 
 def test_a_point_is_anchored_with_the_pose_its_cloud_was_carried_to():
@@ -251,7 +251,8 @@ class _Node(HandLook):
 
     def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True,
                        now=None):
-        """Lift with the camera 0.3 m above the pelvis origin, looking down."""
+        """Lift with the camera 0.3 m above the pelvis origin, looking down; keep `now`."""
+        self.carried_to = [*getattr(self, 'carried_to', []), now]
         T = np.diag([1.0, -1.0, -1.0, 1.0])
         return lift(frame, mask, T, min_depth, 3.0)
 
@@ -423,6 +424,8 @@ def test_a_hand_sighting_carries_the_pose_its_clouds_are_in():
     node.base_pose = np.eye(4)
     sight, _ = node.hand_look('red block', ['left'], RUN, GH)
     assert sight.seen_from is node.base_pose
+    assert len(node.carried_to) >= 2
+    assert all(now is node.base_pose for now in node.carried_to[:2])
 
 
 def test_a_remembered_object_is_aimed_at_before_the_fixed_look():

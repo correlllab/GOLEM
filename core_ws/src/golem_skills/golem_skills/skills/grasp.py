@@ -683,7 +683,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             """Box, segment and lift the target in the head camera."""
             box = self.detect_object(obj, run, gh, arm)
             if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, None, 'detection canceled or timed out'
+                return None, None, 'detection canceled or timed out', None
             return self.segment_object(obj, box, gh)
 
         # A grasp the caller asks of a hand opens that hand (the pre-open below), so
@@ -728,11 +728,12 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if arm is None and found.arm is not None:
             arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
-        bottom = self._anchor_point(bottom_p)
+        # one pose for the clouds and every anchor: a second lookup would lose the sway between
+        seen_from = found.seen_from if found.seen_from is not None else self._pelvis_in_world()
+        bottom = self._anchor_point(bottom_p, seen_from)
         # the pelvis in the world frame as the object was seen: the arm moves below lean
         # the standing robot, so the clouds are re-expressed in the pelvis frame of the
         # moment the candidates are made (follow_pelvis)
-        seen_from = self._pelvis_in_world()
         self._seen_from = seen_from
         # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
@@ -859,7 +860,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if reason is not None:
             self._last_grasp_outcome = None
             if found.camera != 'memory':
-                self.remember_seen(obj, obj_cloud, found.camera)
+                self.remember_seen(obj, obj_cloud, found.camera, seen_from=planned_from)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         if bool(self.get_parameter('held_look').value) and self.robot.hand == 'magpie':
@@ -911,7 +912,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().warn('grasp: held look: prep not reached; not measured')
             return
         box = self.detect_object(obj, run, gh, arm)
-        cloud, _, err = self.segment_object(obj, box, gh)
+        cloud, _, err, _ = self.segment_object(obj, box, gh)
         hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
         took = time.monotonic() - t0
         if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:
@@ -958,15 +959,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                               out['top'][2] if out['bottom'] is not None else point[2]])
         return point[None, :], out['bottom'], height, None
 
-    def _pelvis_in_world(self):
-        """Return the pelvis's 4x4 pose in self.world_frame now, or None without the TF."""
-        try:
-            tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', Time(),
-                                                 timeout=RclpyDuration(seconds=0.5))
-        except TransformException:
-            return None
-        return transform_to_matrix(tf.transform)
-
     def _follow_pelvis(self, seen_from, obj_cloud, scene, bottom_p, centroid_p):
         """
         Return the object's clouds and points in the pelvis frame now, and that pelvis pose.
@@ -992,17 +984,18 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 None if bottom_p is None else moved_points(np.asarray(bottom_p)[None, :], D)[0],
                 moved_points(np.asarray(centroid_p)[None, :], D)[0], now)
 
-    def _anchor_point(self, point_p):
+    def _anchor_point(self, point_p, seen_from=None):
         """
         Return (`point_p` anchored, its frame): in self.world_frame when TF has it, else pelvis.
 
-        `point_p`: (x, y, z) in the pelvis frame, or None (then (None, None)).
+        `point_p`: (x, y, z) in the pelvis frame, or None (then (None, None)); `seen_from`:
+        the pelvis's world pose it is expressed in (None: the latest).
         """
         if point_p is None:
             self.get_logger().warn(
                 'grasp: no support seen around the object; its bottom is unknown to /skill/place')
             return None, None
-        w = self._transform_pose(pose_at(point_p), 'pelvis', self.world_frame)
+        w = self.pelvis_point_in_world(point_p, seen_from)
         if w is None:
             return np.asarray(point_p, dtype=float), 'pelvis'
         return pose_xyz(w), self.world_frame

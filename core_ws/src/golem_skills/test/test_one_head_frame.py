@@ -17,6 +17,7 @@ class SwayingHead(GraspDetection, Perception):
     def __init__(self):
         """Start at frame 0, with nothing segmented or lifted."""
         self.now, self.segmented, self.lifted = 0, [], []
+        self.poses, self.carried = 0, []
 
     def head_frame(self):
         """Return the latest frame."""
@@ -33,10 +34,16 @@ class SwayingHead(GraspDetection, Perception):
         self.now += 1
         return SimpleNamespace(height=20, width=20, data=bytes([255] * 400))
 
-    def frame_to_cloud(self, frame, mask, target_frame='pelvis', *_args, **_kwargs):
-        """Note the frame a cloud is lifted from."""
+    def frame_to_cloud(self, frame, mask, target_frame='pelvis', *_args, now=None, **_kwargs):
+        """Note the frame a cloud is lifted from and the pelvis pose it is carried to."""
         self.lifted.append(frame.number)
+        self.carried.append(now)
         return np.zeros((MIN_GRASP_POINTS, 3))
+
+    def _pelvis_in_world(self, when=None):
+        """Return a new pose at every lookup, as the standing robot sways."""
+        self.poses += 1
+        return self.poses
 
     def _gemini_box(self, _obj, _run, _gh):
         """Return a box on the current frame."""
@@ -53,9 +60,19 @@ RUN = SimpleNamespace(remaining=lambda: 10.0)
 def test_the_mask_and_both_clouds_are_of_one_frame(detect):
     """The object and scene are lifted from the frame the mask was made on, not a later one."""
     head = SwayingHead()
-    cloud, scene, why = detect(head)
+    cloud, scene, why, _ = detect(head)
     assert why is None and cloud is not None and scene is not None
     assert head.segmented == [0] and head.lifted == [0, 0]
+
+
+@pytest.mark.parametrize('detect', [
+    lambda head: head.segment_object('block', None, GOAL),
+    lambda head: head.detect_object_cloud('block', RUN, GOAL)])
+def test_both_clouds_and_their_anchor_share_one_pelvis_pose(detect):
+    """The object, the scene and the pose returned with them come from one pelvis lookup."""
+    head = SwayingHead()
+    _, _, _, seen_from = detect(head)
+    assert head.carried == [seen_from, seen_from] and head.poses == 1
 
 
 @pytest.mark.parametrize('detect', [
@@ -65,7 +82,7 @@ def test_no_head_frame_is_a_failed_detection(detect):
     """Without a head frame nothing is segmented and the reason says so."""
     head = SwayingHead()
     head.head_frame = lambda: None
-    assert detect(head) == (None, None, 'no head-camera frame')
+    assert detect(head) == (None, None, 'no head-camera frame', None)
     assert not head.segmented
 
 

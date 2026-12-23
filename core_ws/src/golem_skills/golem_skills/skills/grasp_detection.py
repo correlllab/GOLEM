@@ -131,7 +131,7 @@ class GraspDetection:
 
     def segment_object(self, obj, box, gh):
         """
-        Segment `obj` with SAM and lift it; return (obj_cloud, scene_cloud, reason or None).
+        Segment `obj` with SAM and lift it; return perception.head_sighting's tuple.
 
         SAM gets the object name plus the box when there is one, and only the
         masked pixels are back-projected (pelvis frame). The whole-frame scene
@@ -140,11 +140,5 @@ class GraspDetection:
         """
         frame = self.head_frame()
         if frame is None:
-            return None, None, 'no head-camera frame'
-        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
-        if mask is None:
-            return None, None, f'no mask for {obj!r}'
-        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame)
-        if obj_cloud is None:
-            return None, None, f'{obj!r} mask produced no usable cloud'
-        return obj_cloud, self.scene_to_cloud(target_frame='pelvis', frame=frame), None
+            return None, None, 'no head-camera frame', None
+        return self.head_sighting(obj, frame, box, gh)

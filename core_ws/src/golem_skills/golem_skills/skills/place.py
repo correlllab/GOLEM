@@ -851,7 +851,7 @@ class PlaceSkill(PlaceServo):
                 top_p = self.memory_point_in_pelvis(replace(found.entry, point=found.entry.top))
                 if top_p is None:
                     return run.abort(f'place target: TF {found.entry.frame} -> pelvis unavailable')
-            top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
+            top_w = self.pelvis_point_in_world(top_p, found.seen_from)
             targets = [(top_p, top_w, '')]
         top_p, top_w, _ = targets[0]
         self.publish_tf(approach_target_tf(
@@ -1075,7 +1075,8 @@ class PlaceSkill(PlaceServo):
                 b = self._transform_pose(pose_at(point), frame, 'pelvis')
                 point = None if b is None else (b.position.x, b.position.y, b.position.z)
         if point is None:
-            return self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene)
+            return self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene,
+                                      sight.seen_from)
         bottom_p = np.asarray(point, dtype=float)
         top_p = np.array([bottom_p[0], bottom_p[1], float(top_face_centre(sight.obj_cloud)[2])])
         mid_p = 0.5 * (bottom_p + top_p)

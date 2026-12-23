@@ -121,19 +121,20 @@ H12_LOOK_AIM_LADDER = ((45, 45, 0.32), (30, 30, 0.36), (75, 20, 0.26), (60, 45, 
 # 373 of the 378 block-stances above whole (look_aim.cube_box), at 0.75 m (0.23 m
 # below) 319 of 324, the misses at the band's edges; every pose reached from 'prep'
 # 0.10 rad or more inside the joint limits.
-# Near steps, before the sweep's design: the hand pitched 30 deg below horizontal from
-# 0.34 m behind the aim point, so the table's near edge falls in the image half the
-# fingers leave. Designed offline as the sweep (0.85 m table, the pelvis 0.21-0.28 m
-# from the edge, yaw +/-8 deg, 0.04 m sideways): the first two frame every near-row
-# block whole with both hands looking from 'prep'; with the third and fourth (across
-# the midline, one hand only) the free hand frames every near-row block while the
-# other holds (from its staging pose): the fourth, turned 60 deg, the far column.
-# Every pose at least 0.05 rad inside the joint limits, no joint moving more than
-# 1.5 rad. Unmeasured on the real H1-2.
-H12_LOOK_NEAR_STEPS = ((0.34, 0.10, 30.0, 30.0, 0.34, 0.0),
-                       (0.34, 0.20, 30.0, 0.0, 0.34, 0.0),
-                       (0.34, -0.10, 30.0, 45.0, 0.34, 0.0),
-                       (0.32, -0.15, 30.0, 60.0, 0.40, 0.0))
+# Near steps, before the sweep's design: each hand out to its side and pitched 35-40 deg
+# below horizontal, 0.42-0.48 m from the aim point, so the table's near edge falls in the
+# image half the fingers leave. Designed offline (0.85 m table, the pelvis 0.21-0.27 m from
+# the edge, yaw +/-8 deg, 0.04 m sideways) with lmg_deploy's arm guard model: the first two
+# frame every near-row block whole with both hands looking; with the third and fourth
+# (across the midline, one hand only) the free hand frames every near-row block while the
+# other holds at its staging pose. From 'prep' and from step to step no pair the guard
+# watches comes within 50 mm; the joints stay 0.10 rad inside the policy's limits and
+# move at most 1.3 rad. A shorter look puts the wrist against the pelvis, where the guard
+# stops the arms. Unmeasured on the real H1-2.
+H12_LOOK_NEAR_STEPS = ((0.34, 0.06, 35.0, 40.0, 0.45, 0.0),
+                       (0.32, 0.18, 40.0, 20.0, 0.45, 0.0),
+                       (0.32, -0.14, 35.0, 75.0, 0.42, 0.0),
+                       (0.34, -0.18, 35.0, 75.0, 0.48, 0.0))
 H12_LOOK_SWEEP = ((-0.232, (0.26, 0.38, 0.50), 0.15, 45.0, 30.0, 0.48),
                   (-0.132, (0.38, 0.50, 0.62), 0.20, 35.0, 30.0, 0.48))
 

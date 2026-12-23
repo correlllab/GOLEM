@@ -72,9 +72,20 @@ the command goes to zero. Engagement clears prior velocity commands.
 A publisher still running can move the robot on its next message.
 
 Arm targets in other TF frames resolve once, then move with the stance.
-Leave an arm’s frame ID empty to preserve it. **The policy ignores `plan`.**
-The wrist can swing away from the straight path and walking continues during
-arm motion. Check `outcome` and `message` after every goal. A timeout returns
+Leave an arm’s frame ID empty to preserve it. Every goal is checked against the
+robot's own body before the arms move. With `plan` true, `golem_ompl` plans a
+path for the torso and both arms (0.2 to 3 s). With `plan` false the joints move
+straight to the goal at once, for short steps; that line is checked too. If such a
+goal is out of reach, the arms go as near as is safe and it ends `REACHED_APPROXIMATE`;
+the feedback and `message` give what is left. The hand gets to the goal's place first
+and may stay turned by up to 0.35 rad. A goal
+without a clear motion ends `FAILED` with a `message` that starts with
+`arm planner: ` and the arms stay still. Send a different goal then, unless it
+starts with `arm planner: try again: `, which allows the same one once more. A planned
+goal that only a crouch would reach is refused. So is a planned goal if
+the robot walks before the arms start, and any goal in a world frame that then waited
+over 0.5 s. Goals run one after the other.
+The wrist can swing away from the path and walking continues during arm motion. Check `outcome` and `message` after every goal. A timeout returns
 `NOT_REACHED`. A fault, episode restart or state older than one second aborts
 an active goal. Cancellation does not cancel navigation.
 
@@ -164,11 +175,13 @@ pre-pose. Confirmation separately engages the policy. Inspect the
 [recorded engagement hazards](../golem_sys_id/reports/2026-12-17_sim_to_real.md)
 before any retry.
 
-**The arm guard does not check the goal or the path before moving.** It stops
-an arm that is already closing on the body, judged by coarse spheres that leave
-parts of the shoulders and lower torso outside. It does not see the legs below
-the thighs, held objects or the surroundings. After a mesh change run
-`scripts/cover_links.py` to renew its [lower-body spheres](config/arm_guard_spheres.yaml). Choose goals that are clear of the body.
+**Arm goals are checked against the robot's own body only,** judged by coarse
+spheres that leave parts of the shoulders and lower torso outside. Neither the
+check nor the arm guard, which stops an arm already closing on the body, sees
+the legs below the thighs or held objects. Planned goals avoid the surroundings
+only with the launch's `planner_obstacles`; goals with `plan` false never do.
+After a mesh change run `scripts/cover_links.py` to renew the
+[lower-body spheres](config/arm_guard_spheres.yaml).
 
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.
@@ -196,8 +209,11 @@ controllers.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
 - `control ticks` in the log — the node reports each second in which it lost a
   policy step or a tick took over 8 ms, and always the first 30 s after an
-  engage. A tick over 10 ms makes it drop the next one, so a node that is slightly
-  too slow loses half its steps and the gait runs at half speed. Free the CPU
-  before walking. The real H1-2 lost 0.1 to 0.2 % on 2026-12-19 and 12-21.
+  engage. After a tick of 10 to 20 ms the next step runs as soon as it has a
+  new `/lowstate`; after a longer one the node skips to its next 10 ms slot. The
+  gait follows real time, but at most 30 ms per step. Free the CPU before walking.
+  The real H1-2 lost 0.1 to 0.2 % on 2026-12-19 and 12-21.
 - `ARM GUARD` in the log — the goal or its path meets the body; send one that is clear.
+- `arm planner:` in a goal's message — the reason follows; "is not running" means
+  `arm_planner_server` is missing (the lmg launches start it with the policy).
 - Refused arm goal — check engagement, band release, TF freshness and state.

@@ -34,12 +34,13 @@ REFUSED_RETRY = REFUSED + "try again: "
 # s of steady time a goal's whole search may take, for a planned goal (True: the planner's searches too) or a direct one
 ANSWER_TIMEOUT_S = {True: 16.0, False: 3.0}
 DONE_POLL_S = 0.02                # s of steady time between looks at whether a goal being solved has ended
-# m of room beyond the arm guard's own margin (ArmGuard.room): a solution or a path with less is refused, unless it starts
-# with less.
+# m of room beyond the arm guard's own margin (ArmGuard.room): a solution or a path that leaves a pair of links less is
+# refused, unless the pair starts with less and comes no nearer than START_SLACK_M (Solver._floors).
 # Measured on 167 planned goals in pelvis-fixed MuJoCo (PaperV3_100Hz agent_124800): with the arm residual off the arms
 # lost at most 14 mm of the plan's least room (p99 10) and the guard stopped none; with it on up to 56 mm (p90 18) and
 # one stop.
 MIN_ROOM_M = 0.010
+START_SLACK_M = 0.002
 STRAIGHT_STEP = 0.05             # rad: the joint step at which a straight motion is checked
 # goal pool rows per arm a goal is solved from, beside the last and the default joints: a planned goal takes more to find
 # a clear one, a direct goal must start at once
@@ -110,15 +111,7 @@ class Solver:
 
     def room(self, path: np.ndarray, measured: np.ndarray) -> tuple[float, str]:
         """Return the least room (m) along a path ((n, 15)) with the legs as measured, and the two links that have it."""
-        q = measured.copy()
-        least, links = np.inf, ("", "")
-        for joints in path:
-            q[self._upper] = joints
-            room = self.guard.room(q)
-            pair = int(np.argmin(room))
-            if room[pair] < least:
-                least, links = float(room[pair]), self.guard.links(pair)
-        return least, f"{links[0]} and {links[1]}"
+        return self._spare(path, measured, np.zeros(1))
 
     def solve(self, poses: np.ndarray, snapshot: Snapshot, tolerance: tuple[float, float],
               planned: bool = True) -> list[np.ndarray]:
@@ -126,7 +119,7 @@ class Solver:
 
         Nearest: by the largest joint move from the snapshot, so a short step stays a short move of every joint, and the
         torso does not swing to another solution. OutOfReach when none is within tolerance (m, rad) of the goals,
-        GoalRefused when none has MIN_ROOM_M of room.
+        GoalRefused when none has room enough (_clear).
         """
         found = self.controller.solve_candidates(poses, snapshot.stance, snapshot.joints,
                                                 CANDIDATES[planned])
@@ -138,19 +131,45 @@ class Solver:
         return self._clear(reached, snapshot)
 
     def _clear(self, reached: list[np.ndarray], snapshot: Snapshot) -> list[np.ndarray]:
-        """Return the joint solutions with MIN_ROOM_M of room, the nearest first; GoalRefused when none has."""
-        rooms = [self.room([joints], snapshot.measured)[0] for joints in reached]
-        if max(rooms) < MIN_ROOM_M:
-            _, links = self.room([reached[int(np.argmax(rooms))]], snapshot.measured)
-            raise GoalRefused(f"every way to reach it touches the robot itself ({links})")
+        """Return the joint solutions with room enough (_floors), the nearest first; GoalRefused when none has."""
+        floors = self._floors(snapshot.joints, snapshot.measured)
+        spare = [self._spare([joints], snapshot.measured, floors) for joints in reached]
+        if max(value for value, _ in spare) < 0.0:
+            raise GoalRefused(f"every way to reach it touches the robot itself ({max(spare)[1]})")
         order = sorted((float(np.abs(joints - snapshot.joints).max()), index)
-                       for index, (room, joints) in enumerate(zip(rooms, reached)) if room >= MIN_ROOM_M)
+                       for index, ((value, _), joints) in enumerate(zip(spare, reached)) if value >= 0.0)
         return [reached[index] for *_, index in order]
 
+    def _floors(self, start: np.ndarray, measured: np.ndarray) -> np.ndarray:
+        """Return the least room (m) each pair of links must keep on a motion from start (15,): MIN_ROOM_M, or for a pair
+        nearer than that already, what it has, so one hand resting near the body does not block the other arm.
+
+        SAFETY: START_SLACK_M of that is let go, but never below the arm guard's own margin, or goals sent one after the
+        other could bring the pair together step by step.
+        """
+        room = self._rooms(start, measured)
+        return np.minimum(MIN_ROOM_M, np.maximum(room - START_SLACK_M, np.minimum(room, 0.0)))
+
+    def _rooms(self, joints: np.ndarray, measured: np.ndarray) -> np.ndarray:
+        """Return every pair's room (m) at the upper body's joints (15,), the legs as measured."""
+        q = measured.copy()
+        q[self._upper] = joints
+        return self.guard.room(q)
+
+    def _spare(self, path: np.ndarray, measured: np.ndarray, floors: np.ndarray) -> tuple[float, str]:
+        """Return the least room beyond floors (m) along a path ((n, 15)), and the two links that have it."""
+        least, links = np.inf, ("", "")
+        for joints in path:
+            spare = self._rooms(joints, measured) - floors
+            pair = int(np.argmin(spare))
+            if spare[pair] < least:
+                least, links = float(spare[pair]), self.guard.links(pair)
+        return least, f"{links[0]} and {links[1]}"
+
     def check_path(self, path: np.ndarray, measured: np.ndarray) -> None:
-        """Raise GoalRefused when a path has less room than MIN_ROOM_M, or than at its start if that is less."""
-        least, links = self.room(path, measured)
-        if least < min(MIN_ROOM_M, self.room(path[:1], measured)[0] - 0.002):
+        """Raise GoalRefused when a pair of links gets nearer along a path than it may from the path's start (_floors)."""
+        spare, links = self._spare(path, measured, self._floors(path[0], measured))
+        if spare < 0.0:
             raise GoalRefused(f"the arms would touch the robot itself on the way ({links})")
 
     def straight(self, start: np.ndarray, goals: list[np.ndarray], measured: np.ndarray) -> np.ndarray:

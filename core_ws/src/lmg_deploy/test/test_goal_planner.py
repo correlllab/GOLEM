@@ -413,9 +413,8 @@ def test_a_goal_out_of_reach_goes_to_the_nearest_clear_pose_found(solver, monkey
     monkeypatch.setattr(solver.controller, "solve_candidates", lambda *args: [(joints, (1.0, 1.0)) for joints in ends])
     refusal = goal_planner.OutOfReach("too far")
     np.testing.assert_allclose(solver.near(goal, snapshot, TOLERANCE, refusal).path[-1], ends[2])
-    room = solver.room
-    monkeypatch.setattr(solver, "room", lambda path, measured: (0.0, "a and b") if np.allclose(path[-1], ends[2])
-                        else room(path, measured))
+    rooms = solver._rooms
+    monkeypatch.setattr(solver, "_rooms", lambda joints, measured: rooms(joints, measured) - 1.0 * np.allclose(joints, ends[2]))
     np.testing.assert_allclose(solver.near(goal, snapshot, TOLERANCE, refusal).path[-1], ends[1])
 
 
@@ -436,3 +435,63 @@ def test_a_cancel_on_a_planned_path_stops_both_arms():
     ctrl.hold_arms(q, [1])
     np.testing.assert_allclose(ctrl.seed_q, q[UPPER_START:])
     np.testing.assert_allclose(ctrl.traj_v, 0.0)
+
+
+def _beside_the_torso(solver):
+    """Return (snapshot, q): the right hand brought in toward the body until a pair has 3 to 5 mm of room, the left arm at
+    rest, and the right arm's joint step (15,) that brought it there."""
+    ctrl = solver.controller
+    right, rng = ctrl.pool[1][1], np.random.default_rng(4)
+    rest = ctrl.default[UPPER_START:].copy()
+    while True:
+        end = rest.copy()
+        end[8:] = right[rng.integers(len(right))][1:]
+        for share in np.linspace(0.0, 1.0, 101):
+            joints = rest + share * (end - rest)
+            room = solver.room([joints], ctrl.default)[0]
+            if room < 0.003:
+                break
+            if room < 0.005 and solver.room([joints + 0.03 * (end - rest)], ctrl.default)[0] < room - 0.002:
+                q = ctrl.default.copy()
+                q[UPPER_START:] = joints
+                return Snapshot(joints, ctrl.kin.wrist_poses_at(q), STANCE, q), 0.03 * (end - rest)
+
+
+def test_a_hand_resting_near_the_body_does_not_block_the_other_arm(solver):
+    """The left hand still gets its goals while the right one rests with under MIN_ROOM_M of room."""
+    snapshot, _ = _beside_the_torso(solver)
+    goal = snapshot.believed.copy()
+    goal[0, :3] += [0.03, 0.02, 0.03]
+    motion = solver.motion(goal, snapshot, TOLERANCE, False)
+    assert motion.aims is None
+    assert solver.room(motion.path, snapshot.measured)[0] >= 0.0
+
+
+def test_a_pair_already_near_may_part_but_not_close(solver):
+    """From 3 to 5 mm of room: closer is refused, closer on the way and then farther is refused, away and level pass."""
+    snapshot, inward = _beside_the_torso(solver)
+    start, legs = snapshot.joints, snapshot.measured
+    away = start - 3.0 * inward
+    assert solver.room([away], legs)[0] > solver.room([start], legs)[0]
+    solver.check_path(np.stack([start, start]), legs)
+    solver.check_path(np.linspace(start, away, 10), legs)
+    assert len(solver._clear([start, away], snapshot)) == 2
+    with pytest.raises(GoalRefused, match="on the way"):
+        solver.check_path(np.linspace(start, start + inward, 10), legs)
+    with pytest.raises(GoalRefused, match="on the way"):
+        solver.check_path(np.stack([start, start + inward, away]), legs)
+    with pytest.raises(GoalRefused, match="touches"):
+        solver._clear([start + inward], snapshot)
+
+
+def test_goals_one_after_the_other_never_bring_a_pair_inside_the_guards_margin(solver, monkeypatch):
+    """Each may let go of START_SLACK_M, down to the arm guard's margin and no further; a pair inside it may not close."""
+    room = [0.005]
+    monkeypatch.setattr(solver, "_rooms", lambda joints, measured: np.array(room))
+    for _ in range(10):
+        room[0] = float(solver._floors(None, None)[0])
+    assert room[0] == 0.0
+    room[0] = -0.004
+    assert solver._floors(None, None)[0] == -0.004
+    room[0] = 0.5
+    assert solver._floors(None, None)[0] == MIN_ROOM_M

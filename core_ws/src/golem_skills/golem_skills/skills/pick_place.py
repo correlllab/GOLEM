@@ -104,12 +104,12 @@ class PickPlaceSkill:
         err = self.bring_into_view(obj, run, gh)
         if err:
             return fail(f'object: {err}')
-        place_cloud, _, err = self.detect_object_cloud(place, run, gh)
+        place_cloud, _, err, seen_from = self.detect_object_cloud(place, run, gh)
         if err:
             return fail(f'place target: {err}')
         # (x, y, z_top), pelvis frame
         top_p = _top_face_point(place_cloud)
-        top_w = self._transform_pose(pose_at(top_p), 'pelvis', self.world_frame)
+        top_w = self.pelvis_point_in_world(top_p, seen_from)
         self.publish_tf(approach_target_tf(
             self.world_frame if top_w is not None else 'pelvis',
             top_w if top_w is not None else pose_at(top_p),

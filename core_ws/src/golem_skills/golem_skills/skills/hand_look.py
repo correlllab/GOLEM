@@ -146,6 +146,8 @@ class Found:
     arm: Optional[str]
     # target_memory.Entry written for it
     entry: object
+    # the pelvis's world pose the clouds are expressed in (4x4), None when unknown
+    seen_from: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -161,6 +163,8 @@ class Sighting:
     box: list
     # instances the box source returned
     instances: int
+    # the pelvis's world pose the clouds are expressed in (4x4), None when unknown
+    seen_from: Optional[np.ndarray] = None
 
 
 def look_arms(requested, camera_arms):
@@ -224,7 +228,8 @@ class HandLook:
         Find `obj` by the detection order; return (Found, None) or (None, why).
 
         `arms`: the arms whose hand cameras may look (hands that hold nothing);
-        `head`: a callable returning the head camera's (obj_cloud, scene, error).
+        `head`: a callable returning the head camera's (obj_cloud, scene, error, seen_from)
+        (perception.head_sighting).
         The order: an object the memory says is held is refused at once; the head
         camera; with `fresh_ok`, a fresh memory entry (target_memory's fresh(): a
         Found whose obj_cloud is None and whose entry carries the top); when the
@@ -244,10 +249,10 @@ class HandLook:
                 f'look: the {entry.held_by} gripper holds nothing now; {obj!r} is no '
                 'longer held')
             self.object_memory.let_go(obj)
-        obj_cloud, scene, err = head()
+        obj_cloud, scene, err, seen_from = head()
         if err is None:
             return Found(obj_cloud, scene, 'head', None, self.remember_seen(
-                obj, obj_cloud, 'head', scene)), None
+                obj, obj_cloud, 'head', scene, seen_from), seen_from), None
         why = [f'head camera: {err}']
         if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.robot.look_postures:
             return None, why[0]
@@ -304,7 +309,8 @@ class HandLook:
                 return None, '; '.join(why)
         camera = f'{sight.arm}_hand'
         return Found(sight.obj_cloud, sight.scene, camera, sight.arm,
-                     self.remember_seen(obj, sight.obj_cloud, camera, sight.scene)), None
+                     self.remember_seen(obj, sight.obj_cloud, camera, sight.scene,
+                                        sight.seen_from), sight.seen_from), None
 
     def _hand_empty(self, arm):
         """Return whether `arm`'s Magpie gripper reads empty or open (False when unknown)."""
@@ -314,14 +320,15 @@ class HandLook:
         aperture = self.gripper_aperture(arm)
         return aperture is not None and grip_failure(aperture) is not None
 
-    def remember_seen(self, obj, obj_cloud, source, scene=None):
+    def remember_seen(self, obj, obj_cloud, source, scene=None, seen_from=None):
         """
         Write `obj`'s cloud centroid and top-face centre to the memory, anchored; return the Entry.
 
         The top-face centre is place's (place.top_face_centre), so a fresh entry can
         stand in for the place target's detection. With the frame's `scene` cloud,
         the bottom found under the object (grasp.held_object_bottom) too, so a
-        grasp from a fresh entry knows how tall what it holds is.
+        grasp from a fresh entry knows how tall what it holds is. `seen_from`: the
+        pelvis's world pose the clouds are expressed in (None: the latest).
         """
         from .grasp import held_object_bottom
         from .place import top_face_centre
@@ -329,7 +336,7 @@ class HandLook:
         c, top = cloud.mean(axis=0), top_face_centre(cloud)
         bottom = held_object_bottom(cloud, scene) if scene is not None else None
         pts = [c, top] + ([bottom] if bottom is not None else [])
-        ws = [self._transform_pose(pose_at(p), 'pelvis', self.world_frame) for p in pts]
+        ws = [self.pelvis_point_in_world(p, seen_from) for p in pts]
         if all(w is not None for w in ws):
             anchored, frame = [_xyz(w) for w in ws], self.world_frame
         else:
@@ -337,6 +344,16 @@ class HandLook:
         return self.object_memory.remember(
             obj, anchored[0], frame, self.robot_now(), source, self.pelvis_in_world(),
             top=anchored[1], bottom=anchored[2] if bottom is not None else None)
+
+    def pelvis_point_in_world(self, p, seen_from=None):
+        """
+        Return the pelvis-frame point `p` as a Pose in the world frame, or None without its TF.
+
+        `seen_from`: the pelvis's world pose `p` is expressed in (None: the latest).
+        """
+        if seen_from is None:
+            return self._transform_pose(pose_at(p), 'pelvis', self.world_frame)
+        return pose_at(seen_from[:3, :3] @ np.asarray(p, dtype=float) + seen_from[:3, 3])
 
     def pelvis_in_world(self):
         """Return the pelvis origin's (x, y, z) in the world frame, or None."""
@@ -800,12 +817,14 @@ class HandLook:
         if int(mask_px.sum()) < LOOK_MIN_MASK_PX:
             return None, (f'a mask of {int(mask_px.sum())} px, fewer than {LOOK_MIN_MASK_PX}: '
                           'the object is mostly hidden')
+        now = self._pelvis_in_world()
         obj_cloud = self.frame_to_cloud(frame, mask_px, 'pelvis', LOOK_MIN_DEPTH_M,
-                                        latest_ok=False)
+                                        latest_ok=False, now=now)
         if obj_cloud is None or len(obj_cloud) < MIN_GRASP_POINTS:
             return None, (f'the mask gave {0 if obj_cloud is None else len(obj_cloud)} points, '
                           f'fewer than {MIN_GRASP_POINTS}')
-        scene = self.frame_to_cloud(frame, None, 'pelvis', LOOK_MIN_DEPTH_M, latest_ok=False)
+        scene = self.frame_to_cloud(frame, None, 'pelvis', LOOK_MIN_DEPTH_M, latest_ok=False,
+                                    now=now)
         c = obj_cloud.mean(axis=0)
         self.get_logger().info(
             f'look: the {arm} hand camera found {obj!r} ({len(readings)} instance(s), box '
@@ -814,7 +833,7 @@ class HandLook:
             f'{obj_cloud[:, 2].min():.3f} to {obj_cloud[:, 2].max():.3f}, '
             f'{0 if scene is None else len(scene)} scene points; the frame stamped '
             f'{_stamp_text(frame.stamp)}, frames counted from {_stamp_text(after)}')
-        return Sighting(arm, obj_cloud, scene, list(box), len(readings)), None
+        return Sighting(arm, obj_cloud, scene, list(box), len(readings), now), None
 
     def _refresh_others(self, obj, arm, frame, after, gh):
         """
@@ -838,7 +857,8 @@ class HandLook:
             ref = None if e is None else self.memory_point_in_pelvis(e)
             sight, _ = self._sight(name, arm, frame, after, gh, ref)
             if sight is not None:
-                self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene)
+                self.remember_seen(name, sight.obj_cloud, f'{arm}_hand', sight.scene,
+                                   sight.seen_from)
                 seen.append(name)
         if seen:
             self.get_logger().info(f'look: the {arm} hand camera also saw {seen}; remembered')

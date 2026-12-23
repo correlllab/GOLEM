@@ -74,6 +74,8 @@ core.*
 
 # rosbag recordings (multi-GB; share out of band, not via git)
 /bags/
+# golem_slam's saved maps and polygons
+/core_ws/places/
 *.mcap
 *.db3
 

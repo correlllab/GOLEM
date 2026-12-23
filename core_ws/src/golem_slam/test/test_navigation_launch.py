@@ -113,7 +113,8 @@ def test_robot_is_required_and_the_files_default_per_robot():
                 if isinstance(a, DeclareLaunchArgument)}
     assert set(declared) == {'robot', 'use_sim_time', 'fast_lio_config', 'nav2_params_file',
                              'octomap_params_file', 'slam_params_file', 'arm_footprint',
-                             'nav_cmd_vel_topic', 'workspace_file', 'workspace_confirmed'}
+                             'nav_cmd_vel_topic', 'workspace_file', 'workspace_confirmed',
+                             'places_dir'}
     assert declared['robot'].default_value is None
 
 
@@ -126,7 +127,7 @@ def test_one_graph():
     assert names == {'livox_frame_tf', 'fast_lio', 'body_to_pelvis', 'level_odom',
                      'self_filter', 'level_cloud', 'octomap_server',
                      'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint',
-                     'workspace'}
+                     'workspace', 'places'}
     # Humble's navigation_launch remaps the controller but not the recoveries.
     assert ('remap', 'behavior_server:cmd_vel', 'cmd_vel_nav') in h12
     assert ('include', 'navigation_launch.py') in h12

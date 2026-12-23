@@ -164,7 +164,8 @@ public:
   // burst_then_silence, and with keep_writing the estop command once if none has been
   // written since the latch.
   // SAFETY: after the last command the node stops publishing; the sims turn every motor off
-  // after GOLEM_CMD_TIMEOUT of silence, unmeasured on the real H1-2 and G1.
+  // after GOLEM_CMD_TIMEOUT of silence. Recorded once on the real H1-2 (README, "Estop and
+  // exit"), unmeasured on the real G1.
   std::optional<unitree_hg::msg::LowCmd> exit_step(double now);
 
   // Return whether the estop has latched.

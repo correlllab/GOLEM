@@ -9,7 +9,8 @@ from golem_slam.workspace import Workspace
 import numpy as np
 import pytest
 
-from golem_skills.skills.find_object import _Search, FindObject
+from golem_skills.skills.find_object import (_Search, FindObject, first_obstacle,
+                                             look_from_inside)
 from golem_skills.skills.frontier_explore import Grid
 from golem_skills.skills.navigate import NavigateSkill, RememberedFrame
 from golem_skills.workspace_bounds import ARRIVAL_RESERVE, plannable
@@ -246,6 +247,103 @@ def test_remembered_places_outside_the_workspace_are_named_not_visited():
     assert 'outside the workspace or too near its edge: (12.00, 3.00)' in why
 
 
+def test_what_a_place_outside_showed_is_looked_at_from_inside():
+    """All inside is observed and the frame was taken outside: the robot looks from the edge."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(place=(5.7, 3.4), frames=[frame(5.2, 4.5, -1.1, 0.06)], workspace=small)
+    s.seen[:] = 100
+    sighting, why = s.find()
+    assert why is None and sighting.how == 'memory' and len(s.walked) == 1
+    assert plannable(small, *s.walked[0][:2], ARRIVAL_RESERVE)
+
+
+def test_a_look_from_inside_marks_no_frame():
+    """The object may be hidden from there: the frame taken outside stays for later searches."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(frames=[frame(5.2, 4.5, -1.1, 0.06)], workspace=small)
+    s.seen[:] = 100
+    assert s.find()[0] is None
+    assert len(s.walked) == 1 and not s.stale
+
+
+def test_a_look_from_inside_keeps_the_frames_view():
+    """The stand-in is 1 to 3 m from what the frame showed and turned at most 60 deg from it."""
+    for pose in ((8.5, 3.0, 2.2), (7.6, 5.0, -1.0), (4.0, 6.4, -0.3), (-0.2, 3.0, 1.2)):
+        inside = look_from_inside(ROOM, pose)
+        assert inside is not None, pose
+        x, y, yaw = inside
+        shown = pose[0] + 1.5 * math.cos(pose[2]), pose[1] + 1.5 * math.sin(pose[2])
+        assert 1.0 <= math.dist((x, y), shown) <= 3.0
+        assert abs(math.remainder(yaw - pose[2], 2 * math.pi)) <= math.radians(60.0) + 1e-9
+        off = math.atan2(shown[1] - y, shown[0] - x) - yaw
+        assert abs(math.remainder(off, 2 * math.pi)) < 1e-6
+        assert ROOM.fits(*inside)[0]
+        assert plannable(ROOM, x, y, ARRIVAL_RESERVE + 0.099), 'exploring could not go on there'
+
+
+def test_no_look_from_inside_without_a_similar_view():
+    """What is too far, or shown from the edge straight inwards, is left to exploring."""
+    assert look_from_inside(ROOM, (12.0, 3.0, 0.0)) is None
+    assert look_from_inside(ROOM, (8.0, 3.0, math.pi)) is None
+    assert look_from_inside(ROOM, (8.5, 3.0, math.pi)) is None
+
+
+def test_a_look_from_inside_avoids_obstacles():
+    """The nearest place inside is under a table: the robot looks from beside it, or not at all."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(frames=[frame(5.2, 4.5, -1.1, 0.06)], workspace=small)
+    nearest = look_from_inside(small, s.frames[0].pose)
+    costmap = s._frontier_grids['costmap'].data
+    rows, cols = np.indices(costmap.shape)
+    x, y = (cols + 0.5) * RES, (rows + 0.5) * RES
+    near = np.hypot(x - nearest[0], y - nearest[1]) < 0.3
+    costmap[near] = 100
+    other = look_from_inside(small, s.frames[0].pose, s._standable(small)[1])
+    assert other is not None and math.dist(other[:2], nearest[:2]) > 0.3
+    costmap[:] = 100
+    assert s._standable(small) == (None, None)
+
+
+@pytest.mark.parametrize('x', [5.3, 5.4, 5.5, 5.8])
+def test_no_look_from_inside_at_the_wall_of_the_next_room(x):
+    """Behind a wall, however near it, the frame's place is not looked at; a table's is."""
+    small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
+    s = Skill(frames=[frame(x, 3.0, math.pi / 2, 0.06)], workspace=small)
+    grid = s._frontier_grids['map'].data
+    assert s._remembered_view(s.frames, [], []) is not None
+    grid[40:48, 48:64] = 100
+    assert s._remembered_view(s.frames, [], []) is not None, 'the table ends both views'
+    grid[42:46, 50:62] = -1
+    assert s._remembered_view(s.frames, [], []) is not None, 'nor does its unseen middle matter'
+    grid[40:48, 48:64] = 0
+    grid[:, 50] = 100
+    assert s._remembered_view(s.frames, [], []) is None
+
+
+@pytest.mark.parametrize('degrees', [10, 20, 30, 45, 60, 80])
+def test_a_thin_slanted_wall_has_no_gaps(degrees):
+    """No view crosses a wall one cell thick whose cells touch only at corners in places."""
+    grid = Skill()._frontier_grids['map']
+    along = np.array([math.cos(math.radians(degrees)), math.sin(math.radians(degrees))])
+    across, middle = np.array([-along[1], along[0]]), np.array([4.03, 3.04])
+    # one cell for each step along the wall's longer axis
+    for i in range(-20, 21):
+        x, y = middle + i * RES / max(along) * along
+        grid.data[int(y / RES), int(x / RES)] = 100
+    for offset in np.arange(-1.0, 1.0, 0.013):
+        start, end = (middle + offset * along + side * across for side in (0.5, -0.5))
+        assert math.dist(first_obstacle(grid, start, end), end) > 0.2, offset
+
+
+def test_the_view_starts_past_the_noise_the_robot_stood_on():
+    """An occupied cell under the remembered pose does not end its view; one further on does."""
+    grid = Skill()._frontier_grids['map']
+    grid.data[30, 20:22] = 100
+    assert first_obstacle(grid, (2.05, 3.05), (4.0, 3.05)) == pytest.approx((4.0, 3.05))
+    grid.data[30, 30] = 100
+    assert first_obstacle(grid, (2.05, 3.05), (4.0, 3.05))[0] == pytest.approx(3.05, abs=0.06)
+
+
 def test_no_viewpoint_is_where_nav2_could_not_plan_from_again():
     """The footprint fits there, but the robot might stop past the planner's limit: skipped."""
     near = 8.0 - ROOM.centre_margin
@@ -371,3 +469,14 @@ def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
     s._send_action = lambda *_a, result_timeout, **_k: sent.append(result_timeout)
     assert NavigateSkill._walk_to(s, 1.0, 2.0, 0.0, s.run, s.gh, limit=limit) is not None
     assert sent == [timeout]
+
+
+def test_a_head_look_remembers_the_object_with_the_pose_its_cloud_is_in():
+    """The memory and the caller get the pelvis pose detect_object_cloud names."""
+    cloud, scene, seen_from, written = object(), object(), object(), []
+    node = SimpleNamespace(
+        detect_object_cloud=lambda *_a: (cloud, scene, None, seen_from),
+        remember_seen=lambda *a: written.append(a) or 'entry')
+    found = FindObject._head_look(node, 'cube', None, None)
+    assert written == [('cube', cloud, 'head', scene, seen_from)]
+    assert found.obj_cloud is cloud and found.seen_from is seen_from and found.entry == 'entry'

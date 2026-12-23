@@ -192,9 +192,9 @@ class _VerifyNode:
         cloud = self.sights.pop(0) if self.sights else self.later
         if cloud is None:
             return None, 'no box'
-        return SimpleNamespace(obj_cloud=cloud, scene=None), None
+        return SimpleNamespace(obj_cloud=cloud, scene=None, seen_from=None), None
 
-    def remember_seen(self, obj, cloud, source, scene=None):
+    def remember_seen(self, obj, cloud, source, scene=None, seen_from=None):
         """Record the memory entry written."""
         self.remembered.append((obj, source))
 

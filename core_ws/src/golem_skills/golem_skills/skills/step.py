@@ -11,6 +11,8 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
       (corridor_room) or the head camera (reach_model.support_edges, only beyond its blind
       range), `step_back_clearance` behind and `step_side_clearance` beside (bound_move);
       with no evidence ahead, a forward move is capped at `step_forward_blind_max`;
+  workspace -> with an operator's polygon confirmed, a move that leaves it is refused
+      (_step_in_workspace); without one nothing is checked;
   wait_cmd_vel_quiet -> no /cmd_vel from another publisher (Nav2's velocity smoother, a
       teleop) for `step_quiet_sec`: the leg node follows the last message from any
       publisher, so two publishers would alternate; with `step_nav_cmd_vel_topic` set
@@ -1199,6 +1201,25 @@ class StepSkill:
         age = (self.get_clock().now() - Time.from_msg(tf.header.stamp)).nanoseconds * 1e-9
         return ((t.x, t.y, _yaw(tf.transform.rotation)), age), None
 
+    def _step_in_workspace(self, dx, dy, dyaw):
+        """
+        Raise REFUSED when the move from here leaves the operator's workspace polygon.
+
+        Nothing is refused while no polygon is confirmed (WorkspaceBounds.inside_workspace).
+        """
+        here, why = self._step_base_pose(MAP_FRAME)
+        if here is None:
+            # SAFETY: without a map pose the move cannot be checked, so it is refused when a
+            # workspace is in force: a point outside any polygon is then outside this one.
+            # It is finite: distances to an infinite one are NaN and would pass
+            ok, _ = self.inside_workspace(1e6, 1e6, 0.0)
+            if not ok:
+                raise _StepEnd(R.REFUSED, f'cannot check the workspace: {why}')
+            return
+        ok, why = self.inside_workspace(*compose(here[0], dx, dy, dyaw), start=here[0])
+        if not ok:
+            raise _StepEnd(R.REFUSED, f'outside the workspace: {why}')
+
     def _step_odom(self, cfg):
         """Return the live (x, y, yaw) in odom; raise _StepEnd HALTED when stale or missing."""
         got, why = self._step_base_pose()
@@ -1935,6 +1956,7 @@ class StepSkill:
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
                 through_nav = math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang
+            self._step_in_workspace(dx, dy, dyaw)
 
             # A forward move that ends near a mapped obstacle walks in two stages: to
             # step_approach_far from it, then creeps in pulses measured on the map

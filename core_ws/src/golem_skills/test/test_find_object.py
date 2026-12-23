@@ -358,3 +358,14 @@ def test_the_goals_explore_timeout_wins_over_the_default():
     assert s.explore_limit(s.gh.request) is None
     s.gh.request.explore_timeout.sec = 45
     assert s.explore_limit(s.gh.request) == 45.0
+
+
+@pytest.mark.parametrize('limit, left, timeout', [(12.0, 600.0, 12.0), (500.0, 30.0, 30.0)])
+def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
+    """The Nav2 goal gets the caller's limit as its timeout, or the skill's deadline if sooner."""
+    s = Skill()
+    s.goal_end, sent = left, []
+    s._navigate_cli = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
+    s._send_action = lambda *_a, result_timeout, **_k: sent.append(result_timeout)
+    assert NavigateSkill._walk_to(s, 1.0, 2.0, 0.0, s.run, s.gh, limit=limit) is not None
+    assert sent == [timeout]

@@ -14,6 +14,12 @@ footprint comes nearer the edge than the stop margin. It does not bound what doe
 through Nav2: direct velocity commands, or steps. With no workspace Nav2 is unbounded, and
 callers that need one (the skills' search) refuse to drive.
 
+The planner takes no start past its own limit, where the guard still lets the robot stand.
+While the robot stands there the planner's mask is open round it, towards the inside only.
+
+A confirmed workspace is ready only once the planner's costmap shows its keepout, and while
+/projected_map, the map both costmaps are made from, keeps coming.
+
 SAFETY: a jump of map -> odom (SLAM correcting the map under the robot) can leave the
 polygon wrong against the room. The node then cancels Nav2's goals and is no longer ready
 until the operator confirms again; the masks stay in force meanwhile. Smaller corrections
@@ -28,12 +34,16 @@ treats a state it has not heard for a second as not ready.
 ROS parameters: workspace_file (path, '' for none), confirmed (true confirms the file at
 the start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin
 (m), resolution (m, the masks' cells), rate (Hz), jump_distance (m), jump_angle (rad),
+map_timeout (s without /projected_map after which nothing is confirmed or ready),
 base_frame.
 """
+from array import array
 from datetime import datetime, timezone
 import math
 import os
 
+import numpy as np
+from scipy import ndimage
 import rclpy
 from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import Point, PointStamped
@@ -50,13 +60,23 @@ from visualization_msgs.msg import Marker, MarkerArray
 import yaml
 
 from golem_slam.dynamic_footprint import parse_polygon
-from golem_slam.workspace import BUFFER, NO_SAY, polygon_error, Workspace, WorkspaceState
+from golem_slam.workspace import (
+    BUFFER, contains, edge_distance, FORBIDDEN, MASK_BORDER, NO_SAY, polygon_error,
+    START_RADIUS, Workspace, WorkspaceState)
 
 MAP_FRAME = 'map'
 STATE_TOPIC = '/workspace/state'
+# nav2.yaml's static_layer.map_topic
+MAP_TOPIC = '/projected_map'
+PLANNER_COSTMAP = '/global_costmap/costmap'
 # the costmaps the masks go to: nav2.yaml's keepout_filter.filter_info_topic is
 # /workspace/<costmap>_keepout_info
 COSTMAPS = ('global', 'local')
+# SAFETY: the least cells of the planner's mask per side. On a new mask Nav2's KeepoutFilter
+# refreshes the costmap from the costmap's own corner over as many cells as the mask has, not
+# where the mask lies, and the global costmap refreshes the rest only with its next map: a
+# smaller mask can leave a new polygon out of the planner, or an old one in it
+MASK_CELLS = 1000
 # the Nav2 actions that drive the base; canceling an unknown one does nothing
 NAV2_ACTIONS = ('navigate_to_pose', 'navigate_through_poses', 'follow_path', 'backup', 'spin',
                 'drive_on_heading')
@@ -64,6 +84,10 @@ NAV2_ACTIONS = ('navigate_to_pose', 'navigate_through_poses', 'follow_path', 'ba
 POSE_MAX_AGE = 0.5
 # s between two cancels while the robot stays past the margin
 CANCEL_PERIOD = 0.5
+# m the robot moves past the planner's limit before the way back in is opened anew from there
+WAY_IN_STEP = 0.05
+# s between two such openings: each makes the planner refresh its costmap
+WAY_IN_PERIOD = 1.0
 
 
 def yaw_of(q):
@@ -85,6 +109,46 @@ def read_file(path):
     if error:
         raise ValueError(f'{path}: {error}')
     return [(float(x), float(y)) for x, y in points]
+
+
+def pad_mask(origin, data, resolution, fill, cells):
+    """Return the mask (origin m, cells) grown on every side to `cells` per side with `fill`."""
+    grow = [max(0, cells - n) for n in data.shape]
+    before = [n // 2 for n in grow]
+    padded = np.pad(data, [(b, g - b) for b, g in zip(before, grow)], constant_values=fill)
+    return (origin[0] - before[1] * resolution, origin[1] - before[0] * resolution), padded
+
+
+def shows_keepout(costmap, workspace, start=None):
+    """
+    Return whether a costmap (OccupancyGrid in map) forbids what the planner must not use.
+
+    That is every cell within MASK_BORDER of the polygon's extent whose centre is outside the
+    workspace or less than its centre_margin from the edge, but for a cell's width at both
+    limits. No path crosses that band, so what lies beyond it does not matter. `start`: the
+    robot's (x, y) when a way back in is open from there: it may be open there too.
+    """
+    info = costmap.info
+    data = np.array(costmap.data, dtype=np.int8).reshape(info.height, info.width)
+    x, y = np.meshgrid(
+        info.origin.position.x + (np.arange(info.width) + 0.5) * info.resolution,
+        info.origin.position.y + (np.arange(info.height) + 0.5) * info.resolution)
+    reach = MASK_BORDER - info.resolution
+    low, high = workspace.polygon.min(axis=0) - reach, workspace.polygon.max(axis=0) + reach
+    near = (x >= low[0]) & (x <= high[0]) & (y >= low[1]) & (y <= high[1])
+    data, x, y = data[near], x[near], y[near]
+    margin = workspace.centre_margin - info.resolution
+    allowed = contains(workspace.polygon, x, y) & (
+        edge_distance(workspace.polygon, x, y) >= margin)
+    if start is not None:
+        (x0, y0), mask = workspace.mask(workspace.centre_margin, info.resolution / 2, start)
+        # one costmap cell round each open one
+        opened = ndimage.binary_dilation(mask == NO_SAY, np.ones((5, 5), dtype=bool))
+        col = np.floor((x - x0) / (info.resolution / 2)).astype(int)
+        row = np.floor((y - y0) / (info.resolution / 2)).astype(int)
+        on = (row >= 0) & (row < mask.shape[0]) & (col >= 0) & (col < mask.shape[1])
+        allowed[on] |= opened[row[on], col[on]]
+    return bool((data[~allowed] == FORBIDDEN).all())
 
 
 def map_jump(before, after, robot):
@@ -118,6 +182,7 @@ class WorkspaceNode(Node):
         rate = float(self.declare_parameter('rate', 10.0).value)
         self.jump_distance = float(self.declare_parameter('jump_distance', 0.3).value)
         self.jump_angle = float(self.declare_parameter('jump_angle', 0.17).value)
+        self.map_timeout = float(self.declare_parameter('map_timeout', 5.0).value)
         self.base_frame = self.declare_parameter('base_frame', 'base_footprint').value
         if confirmed and not self.get_parameter('use_sim_time').value:
             # SAFETY: on the real robot only an operator who sees the map confirms
@@ -127,8 +192,13 @@ class WorkspaceNode(Node):
         self.draft = []
         self.workspace = None
         self.doubt = ''
+        self.confirmed_at = None  # until the planner's costmap shows the workspace
+        self.map_heard = None
+        self.costmap, self.costmap_sub = None, None
         self.map_to_odom = None
         self.last_cancel = None
+        # the robot's (x, y) the planner's mask is open round, or None; when it was opened
+        self.way_in, self.way_in_at = None, None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -146,6 +216,8 @@ class WorkspaceNode(Node):
         self.marker_pub = self.create_publisher(MarkerArray, '/workspace/markers', latched)
         self.cancels = [self.create_client(CancelGoal, f'/{name}/_action/cancel_goal')
                         for name in NAV2_ACTIONS]
+        # raw: only its arrival matters
+        self.create_subscription(OccupancyGrid, MAP_TOPIC, self._on_map, latched, raw=True)
         self.create_subscription(PointStamped, '/clicked_point', self._on_click, 10)
         self.trigger_services = [
             self.create_service(Trigger, f'~/{name}', self._service(action))
@@ -191,6 +263,36 @@ class WorkspaceNode(Node):
         if age > POSE_MAX_AGE:
             raise ValueError(f"the robot's pose in the map is {age:.1f} s old")
         return pose
+
+    def _on_map(self, _):
+        """Note that the map came."""
+        self.map_heard = self.get_clock().now()
+
+    def map_quiet(self):
+        """Return why the map the costmaps are made from is not live, or ''."""
+        if self.map_heard is None:
+            return f'no {MAP_TOPIC} has come'
+        age = (self.get_clock().now() - self.map_heard).nanoseconds * 1e-9
+        if age > self.map_timeout:
+            return f'{MAP_TOPIC} has been quiet for {age:.0f} s: is the lidar running?'
+        return ''
+
+    def _watch_costmap(self):
+        """Hear the planner's costmap from a confirm until it shows the workspace."""
+        if self.confirmed_at is None:
+            if self.costmap_sub is not None:
+                self.destroy_subscription(self.costmap_sub)
+                self.costmap, self.costmap_sub = None, None
+            return
+        if self.costmap_sub is None:
+            self.costmap_sub = self.create_subscription(
+                OccupancyGrid, PLANNER_COSTMAP, lambda msg: setattr(self, 'costmap', msg),
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        costmap, self.costmap = self.costmap, None
+        if (costmap is not None and Time.from_msg(costmap.header.stamp) >= self.confirmed_at
+                and shows_keepout(costmap, self.workspace, self.way_in)):
+            self.confirmed_at = None
+            self.get_logger().info("the planner's costmap shows the workspace")
 
     def _on_click(self, msg):
         """Add a point clicked in RViz to the draft; one in another frame is refused."""
@@ -255,6 +357,8 @@ class WorkspaceNode(Node):
         polygon = self.draft or (None if self.workspace is None else self.workspace.polygon)
         if polygon is None:
             raise ValueError('there is no draft to confirm')
+        if self.map_quiet():
+            raise ValueError(self.map_quiet())
         workspace = Workspace(polygon, self.footprint, self.stop_margin)
         x, y, yaw = self.robot_pose()
         _, mask = workspace.mask(workspace.centre_margin, self.resolution)
@@ -265,13 +369,16 @@ class WorkspaceNode(Node):
         if not ok:
             raise ValueError(f'the robot does not stand inside: {why}')
         self.workspace, self.draft, self.doubt = workspace, [], ''
+        self.confirmed_at = self.get_clock().now()
+        self.way_in = (x, y) if self._centre_room(x, y) < 0.0 else None
         self._publish_masks()
         return (f'workspace of {len(workspace.polygon)} points in force: Nav2 keeps the '
                 f"robot's centre {workspace.centre_margin:.2f} m inside its edge")
 
     def clear(self):
         """Take the workspace out of force: Nav2 is unbounded and the search will not drive."""
-        self.workspace, self.doubt = None, ''
+        self.workspace, self.doubt, self.confirmed_at = None, '', None
+        self.way_in = None
         self._publish_masks()
         return 'no workspace: Nav2 is NOT bounded'
 
@@ -280,29 +387,69 @@ class WorkspaceNode(Node):
         if self.workspace is None:
             return WorkspaceState(False, 'no workspace polygon is confirmed'
                                   + (' (a draft waits for ~/confirm)' if self.draft else ''))
-        return WorkspaceState(not self.doubt, self.doubt, self.workspace)
+        why = self.doubt or self.map_quiet() or (
+            "the planner's costmap does not show the workspace yet" if self.confirmed_at else '')
+        return WorkspaceState(not why, why, self.workspace)
 
     def _tick(self):
         """Publish the state and stop the drive past the margin or after a map jump."""
         if self.confirm_file:
             self._confirm_from_launch()
         self._watch_map()
+        self._watch_costmap()
         if self.workspace is not None:
             why = self.doubt
             try:
-                ok, outside = self.workspace.fits(*self.robot_pose())
+                pose = self.robot_pose()
+                ok, outside = self.workspace.fits(*pose)
                 why = why or ('' if ok else outside)
+                if not why:
+                    self._open_way_in(*pose[:2])
             except ValueError as error:
                 why = why or str(error)
             if why:
                 self._stop_nav2(why)
         self.state_pub.publish(String(data=self.state().to_json()))
 
+    def _centre_room(self, x, y):
+        """Return how far (m) inside the planner's limit a point of the workspace lies."""
+        return float(edge_distance(self.workspace.polygon, np.array([x]), np.array([y]))[0]
+                     ) - self.workspace.centre_margin
+
+    def _open_way_in(self, x, y):
+        """
+        Open the planner's mask round a robot past its limit, and close it once it is back.
+
+        SAFETY: only called where the guard allows the robot; what opens is no nearer the
+        edge than the robot, but for its own cell.
+        """
+        room = self._centre_room(x, y)
+        if room < 0.0:
+            if self.way_in is not None and math.dist(self.way_in, (x, y)) <= WAY_IN_STEP:
+                return
+            # on its way in, the opening it started with still holds
+            if self.way_in is not None and room > self._centre_room(*self.way_in):
+                return
+        elif self.way_in is None or room < START_RADIUS:
+            return
+        now = self.get_clock().now()
+        if (self.way_in_at is not None
+                and Duration() <= now - self.way_in_at < Duration(seconds=WAY_IN_PERIOD)):
+            return
+        if room < 0.0 and self.way_in is None:
+            self.get_logger().warn(
+                f"the robot is {-room:.2f} m past the planner's limit: Nav2 may plan from "
+                'there, but only inwards')
+        self.way_in, self.way_in_at = ((x, y) if room < 0.0 else None), now
+        self._publish_masks()
+
     def _confirm_from_launch(self):
-        """Confirm the file's draft once the robot is in the map (simulation only)."""
+        """Confirm the file's draft once the robot is in a live map (simulation only)."""
         try:
             self.robot_pose()
         except ValueError:
+            return
+        if self.map_quiet():
             return
         self.confirm_file = False
         try:
@@ -353,14 +500,17 @@ class WorkspaceNode(Node):
             msg.header.stamp = self.get_clock().now().to_msg()
             msg.info.resolution = self.resolution
             msg.info.origin.orientation.w = 1.0
+            origin, data = (0.0, 0.0), np.array([[NO_SAY]], dtype=np.int8)
             if margins:
-                origin, data = self.workspace.mask(margins[costmap], self.resolution)
-                msg.info.origin.position.x, msg.info.origin.position.y = map(float, origin)
-                msg.info.height, msg.info.width = data.shape
-                msg.data = data.ravel().tolist()
-            else:
-                msg.info.height = msg.info.width = 1
-                msg.data = [NO_SAY]
+                origin, data = self.workspace.mask(
+                    margins[costmap], self.resolution,
+                    self.way_in if costmap == 'global' else None)
+            if costmap == 'global':
+                origin, data = pad_mask(origin, data, self.resolution,
+                                        FORBIDDEN if margins else NO_SAY, MASK_CELLS)
+            msg.info.origin.position.x, msg.info.origin.position.y = map(float, origin)
+            msg.info.height, msg.info.width = data.shape
+            msg.data = array('b', data.tobytes())
             publisher.publish(msg)
 
     def _publish_markers(self):

@@ -84,11 +84,18 @@ ros2 service call /workspace/save std_srvs/srv/Trigger      # to workspace_file 
 ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded again
 ```
 
+`confirm` is refused while `/projected_map` has been quiet for `map_timeout` (5 s). A
+confirmed polygon counts as ready in `/workspace/state` only once the planner's costmap
+shows it, and not while the map is quiet. Neither stops a goal that is already running.
+
 The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
 footprint's radius inside the edge (1.13 m on the H1-2 with a 0.5 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node cancels Nav2's goals. Nav2 cannot then drive the robot back from the edge:
-walk it in by hand, or `/workspace/clear`.
+walk it in by hand, or `/workspace/clear`. Between the planner's limit and that stop Nav2
+can still drive it back in: the node opens the planner's mask round the robot, towards the
+inside only. Near the edge only the planner's limit and this
+stop protect the footprint: the controller's own mask holds little more than the centre.
 
 A file saved in another bringup is only a draft: it fits the room only if the map started
 in the same place. SLAM corrections move the robot's estimate and not the polygon. When
@@ -101,8 +108,9 @@ a few ms later. A plan made in between can leave the polygon until the next one,
 later; canceling at the stop margin still applies.
 
 **The polygon does not bound motion that does not go through Nav2**: velocity commands from
-a joystick or a script, and steps. It is not a safety barrier for people. The stop margin
-and the jump limits are unmeasured on the real robots.
+a joystick or a script. `/skill/step` checks its target against the polygon before it walks
+and refuses one outside, but nothing stops it at the edge on the way. It is not a safety
+barrier for people. The stop margin and the jump limits are unmeasured on the real robots.
 
 `/workspace/state` (`std_msgs/String`) carries the state at 10 Hz for other nodes, which
 read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not ready. In

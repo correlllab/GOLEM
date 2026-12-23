@@ -44,3 +44,17 @@ def test_gyro_lowpass_restarts_after_a_dropout():
     lp = GyroLowpass(8.0)
     lp(np.zeros(3), 0.0)
     np.testing.assert_allclose(lp(np.full(3, 2.0), 0.5), 2.0)   # gap > MAX_DT: restart at the input
+
+
+def test_gyro_lowpass_gives_the_same_values_when_a_dt_comes_again():
+    """Reusing a dt's matrices changes no bit: samples of mixed dt against the recursion solved anew for each."""
+    rng = np.random.default_rng(0)
+    lp = GyroLowpass(8.0)
+    lp(np.zeros(3), 0.0)
+    x = np.zeros((2, 3))
+    for _ in range(500):
+        u, dt = rng.normal(size=3), 1e-3 * int(rng.integers(1, 6))
+        ad, bd = lp._discrete(dt)
+        x = ad @ x + np.outer(bd, u)
+        assert np.array_equal(lp(u, dt), x[0])
+    assert lp._discrete_at.cache_info().misses == 5

@@ -285,7 +285,7 @@ global_costmap:
         plugin: "nav2_costmap_2d::KeepoutFilter"
         enabled: True
         # The filter info golem_slam's workspace node publishes, one per costmap: the
-        # global mask bounds the robot's centre, the local one its footprint.
+        # global mask bounds the robot's centre, the local one in effect too (workspace.py).
         filter_info_topic: /workspace/global_keepout_info
       # m, the robot's outline in base_footprint, a string of [x, y] points.
       footprint: "[ [0.20, 0.275], [0.20, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"

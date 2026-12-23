@@ -6,13 +6,13 @@ Start the loco-manipulation game on the real H1-2's onboard PC.
 The policy reads the torso IMU as /lowstate reports it, with the real robot's calibration
 removed (lmg_deploy's README, "IMU calibration").
 
-What it starts, all at once and INSTEAD of h12_real_robot.launch.py, never
-beside it: the drivers (h12_real_drivers: the MID-360, the head camera and the grippers,
-each of which its use_* argument can turn off), the hand cameras (use_hand_cameras, on
-by default; keep h12_real_desktop's off), the state publishers, the command
-path with the hardware estop but without frame_task_server, because marl_deploy_node owns
-both safety inputs, the policy (h12_locomanipulationgame) and navigation (use_slam). Keep
-the lower-body RL controller off.
+What it starts, all at once (the hand cameras HAND_CAMERAS_DELAY later) and INSTEAD of
+h12_real_robot.launch.py, never beside it: the drivers (h12_real_drivers: the MID-360, the
+head camera and the grippers, each of which its use_* argument can turn off), the hand
+cameras (use_hand_cameras, on by default; keep h12_real_desktop's off), the state
+publishers, the command path with the hardware estop but without frame_task_server, because
+marl_deploy_node owns both safety inputs, the policy (h12_locomanipulationgame) and
+navigation (use_slam). Keep the lower-body RL controller off.
 
 SAFETY: nothing commands the robot until both operator gates pass:
   1. start_position_verified:=true starts marl_deploy_node; it ramps all 27 joints to
@@ -32,9 +32,13 @@ from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, TimerAction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
+
+# Each camera node resets its camera as it starts, which drops it off USB while the other
+# nodes scan for theirs: start the hand cameras this long after the head camera (seconds).
+HAND_CAMERAS_DELAY = 15.0
 
 
 def generate_launch_description():
@@ -63,8 +67,9 @@ def generate_launch_description():
             for name in ('use_lidar', 'use_head_camera', 'use_grippers')}),
         # Both hand RealSense cameras and their camera -> link static TFs, for golem_skills'
         # visual_servo grasp, when their USB cables run to the onboard PC.
-        include('cl_realsense', 'h12_hand_cameras.launch.py',
-                condition=IfCondition(LaunchConfiguration('use_hand_cameras'))),
+        TimerAction(period=HAND_CAMERAS_DELAY, actions=[
+            include('cl_realsense', 'h12_hand_cameras.launch.py',
+                    condition=IfCondition(LaunchConfiguration('use_hand_cameras')))]),
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', wall_time),
         # safety_node with the hardware estop; the policy owns both of its inputs,

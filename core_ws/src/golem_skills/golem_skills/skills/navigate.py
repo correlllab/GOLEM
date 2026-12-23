@@ -1,21 +1,22 @@
 """
-Walk to where a named object was seen (/skill/navigate), and bring it into view for a pick.
+Walk until a named object is in view (/skill/navigate), and the walks of a search.
 
-NavigateSkill is a mixin of SkillsNode. An object the head camera sees needs no walk.
-Otherwise golem_object_memory's /skill/retrieve_memory ranks the remembered head-camera
-frames against the object's name; a hit is the pose the robot stood at when it took the
-frame (map frame), not the object's. The robot goes to the best of them through Nav2 and
-looks again: only a detection on arrival counts as found, because the retrieval always
-has a best frame, whether or not the object is in it, and the object may have moved.
+NavigateSkill is a mixin of SkillsNode. An object the head camera sees needs no walk;
+otherwise find_object (find_object.py) searches for it, and this module gives it its parts:
+golem_object_memory's /skill/retrieve_memory ranks the remembered head-camera frames against
+the object's name, a hit being the pose the robot stood at when it took the frame (map
+frame), not the object's; viewpoints() picks the poses worth a walk, and _walk_to() goes
+there through Nav2. Only a detection on arrival counts as found, because the retrieval
+always has a best frame, whether or not the object is in it, and the object may have moved.
 
-Grasp and pick_place walk the same way when the object is not found where the robot stands
+Grasp and pick_place search the same way when the object is not found where the robot stands
 and the node's `memory_navigate` parameter is true (default false: neither walks).
 
-SAFETY: the walk is one Nav2 goal at a time, canceled on the server when the skill is
+SAFETY: a walk is one Nav2 goal at a time, canceled on the server when the skill is
 canceled, its deadline passes or the safety heartbeat is lost (_send_action's halt_check).
-It holds the step skill's slot, so no /skill/step drives the base at the same time.
 """
 
+from collections import namedtuple
 import math
 import threading
 
@@ -49,6 +50,10 @@ ARRIVAL_LOOKS = 2
 LOOK_AGAIN_SEC = 0.5
 # s of robot time between the poses the settle is judged on
 SETTLE_POLL_SEC = 0.1
+
+# one frame of the visual memory: where the robot stood (x m, y m, yaw rad, map), how well it
+# matches the query, and its id
+RememberedFrame = namedtuple('RememberedFrame', 'pose score memory_id')
 
 
 def view_distance(a, b):
@@ -89,27 +94,27 @@ def viewpoints(hits, looked_from, min_score, limit):
 
 
 class NavigateSkill:
-    """Provide /skill/navigate's execute callback, and the walk to a remembered object."""
+    """Provide /skill/navigate's execute callback, and the parts of a search that walk."""
 
     def _navigate_init(self):
         """Declare the parameters and create the memory's and Nav2's action clients."""
         self.declare_parameter('memory_navigate', False, ParameterDescriptor(
-            description=('true: /skill/grasp and /skill/pick_place walk to where '
-                         'golem_object_memory saw an object they do not find where the robot '
-                         'stands; read per goal')))
+            description=('true: /skill/grasp and /skill/pick_place search for an object they '
+                         'do not find where the robot stands: they walk to where '
+                         'golem_object_memory saw it, then explore; read per goal')))
         self.declare_parameter('memory_min_score', 0.025, ParameterDescriptor(
             description=('the least retrieval score (SigLIP cosine) of a frame worth walking '
                          'to; read per goal (in the Blocks sim frames showing the named block '
                          'scored 0.037-0.054, the others at most 0.017)')))
         self.declare_parameter('memory_max_views', 3, ParameterDescriptor(
-            description='remembered poses one goal visits at most; read per goal'))
+            description='remembered poses one search visits before it explores; read per goal'))
         self._retrieve_cli = ActionClient(self, SkillRetrieveMemory, RETRIEVE_ACTION,
                                           callback_group=self._cb_group)
         self._navigate_cli = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
                                           callback_group=self._cb_group)
 
     def memory_navigate_on(self):
-        """Return whether grasp and pick_place may walk to a remembered object."""
+        """Return whether grasp and pick_place may walk to search for an object."""
         return bool(self.get_parameter('memory_navigate').value)
 
     def _exec_navigate(self, gh):
@@ -123,89 +128,28 @@ class NavigateSkill:
             return run.result
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before looking failed")
-        if self._head_sees(obj, run, gh):
+        if self._head_look(obj, run, gh) is not None:
             return run.succeed(f'{obj!r} is in view; no walk needed')
-        where, err = self.walk_to_remembered(obj, run, gh)
+        if not run.phase('navigating', 0.2):
+            return run.result
+        sighting, err = self.find_object(obj, run, gh, self.explore_limit(gh.request),
+                                         looked=True)
         if err:
             return run.abort(err)
-        return run.succeed(f'{obj!r} is in view from the remembered pose {where}')
-
-    def _head_sees(self, obj, run, gh):
-        """Look for `obj` with the head camera; remember it and return True when it is there."""
-        cloud, scene, err = self.detect_object_cloud(obj, run, gh)
-        if err is not None:
-            self.get_logger().info(f'navigate: {obj!r} not in view: {err}')
-            return False
-        self.remember_seen(obj, cloud, 'head', scene)
-        return True
+        x, y, yaw = sighting.robot_pose or (math.nan,) * 3
+        return run.succeed(
+            f'{obj!r} is in view from map ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} deg), '
+            + ('where it was remembered' if sighting.how == 'memory' else 'found by exploring'))
 
     def bring_into_view(self, obj, run, gh):
         """
-        Walk to a remembered view of `obj` unless it is at hand; return None or why it failed.
+        Search for `obj` unless it is at hand (find_object); return None or why it failed.
 
-        At hand: the skills' own memory can aim a hand camera at it from here, or the head
-        camera sees it. Does nothing with `memory_navigate` off.
+        Does nothing with `memory_navigate` off.
         """
         if not self.memory_navigate_on():
             return None
-        hint, _ = self.object_memory.hint(obj, self.robot_now(), self.pelvis_in_world())
-        if hint is not None or self._head_sees(obj, run, gh):
-            return None
-        return self.walk_to_remembered(obj, run, gh)[1]
-
-    def walk_to_remembered(self, obj, run, gh):
-        """
-        Walk to the poses `obj` was seen from until the head camera sees it.
-
-        Return (text of the pose, None), or (None, why). The caller has looked for it
-        from where the robot stands. The arms go to 'prep' before the first walk.
-        """
-        if not self._step_slot.acquire(False):
-            return None, 'a /skill/step is running: it drives the base'
-        try:
-            return self._walk_to_remembered(obj, run, gh)
-        finally:
-            self._step_slot.release()
-
-    def _walk_to_remembered(self, obj, run, gh):
-        """Run walk_to_remembered's body, the step slot held."""
-        here, why = self._step_base_pose(MAP_FRAME)
-        if here is None:
-            return None, f'no map pose: {why}'
-        hits, err = self._retrieve(obj, run, gh)
-        if err:
-            return None, err
-        min_score = float(self.get_parameter('memory_min_score').value)
-        views = viewpoints(hits, [here[0]], min_score,
-                           max(1, int(self.get_parameter('memory_max_views').value)))
-        if not views:
-            best = max((s for _, s in hits), default=float('nan'))
-            return None, (f'the memory has no other view of {obj!r} worth a walk '
-                          f'({len(hits)} frames, best score {best:.3f}, least '
-                          f'{min_score:.3f})')
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
-            return None, "move to 'prep' before the walk failed"
-        failed = []
-        for (x, y, yaw), score in views:
-            where = f'({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} deg)'
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, 'canceled or timed out on the way to a remembered view'
-            self.get_logger().info(
-                f'navigate: {obj!r} may have been seen from map {where}, score {score:.3f}')
-            err = self._walk_to(x, y, yaw, run, gh)
-            if err is None:
-                self._settle_after_walk(run, gh)
-                for look in range(ARRIVAL_LOOKS):
-                    if look:
-                        self._sleep_robot(LOOK_AGAIN_SEC, threading.Event())
-                    if self._head_sees(obj, run, gh):
-                        return where, None
-            halt = self.arm_halt_reason()
-            if halt is not None:
-                return None, halt
-            failed.append(f'{where}: {err or "not in view there"}')
-        return None, (f'{obj!r} not found from {len(views)} remembered view(s): '
-                      + '; '.join(failed))
+        return self.find_object(obj, run, gh, self.explore_limit(gh.request))[1]
 
     def _settle_after_walk(self, run, gh):
         """
@@ -225,8 +169,13 @@ class NavigateSkill:
                     return
             self._sleep_robot(SETTLE_POLL_SEC, threading.Event())
 
-    def _retrieve(self, obj, run, gh):
-        """Ask the memory for frames of `obj`: (((x, y, yaw), score) best first, None or why)."""
+    def _retrieve_frames(self, obj, run, gh):
+        """
+        Ask the memory for frames of `obj`; return ([RememberedFrame, ...] best first, None).
+
+        (None, why) when the memory cannot be asked. No frames, as in a memory that is
+        still empty, is an empty list.
+        """
         if not self._retrieve_cli.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
             return None, f'{RETRIEVE_ACTION} is not available (is golem_object_memory running?)'
         response = self._send_action(
@@ -236,10 +185,12 @@ class NavigateSkill:
             return None, 'the memory retrieval was rejected or did not finish'
         r = response.result
         if not r.success:
-            return None, f'memory: {r.message}'
-        return [((p.x, p.y, p.theta), float(s)) for p, s in zip(r.robot_poses, r.scores)], None
+            self.get_logger().info(f'find: the memory gives no frames of {obj!r}: {r.message}')
+            return [], None
+        return [RememberedFrame((p.x, p.y, p.theta), float(s), i) for p, s, i in zip(
+            r.robot_poses, r.scores, r.memory_ids)], None
 
-    def _walk_to(self, x, y, yaw, run, gh):
+    def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None):
         """Send one Nav2 goal to (x m, y m, yaw rad) in map; return None once there, else why."""
         if not self._navigate_cli.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
             return f'Nav2 {NAVIGATE_ACTION} is not available'
@@ -252,7 +203,7 @@ class NavigateSkill:
         response = self._send_action(
             self._navigate_cli, goal, accept_timeout=NAV_ACCEPT_SEC,
             result_timeout=min(WALK_TIMEOUT_SEC, run.remaining()), outer_gh=gh,
-            halt_check=self.arm_halt_reason)
+            halt_check=self.arm_halt_reason, feedback_cb=feedback_cb)
         if response is None:
             return 'the Nav2 goal was rejected or did not finish'
         if response.status != GoalStatus.STATUS_SUCCEEDED:

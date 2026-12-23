@@ -6,9 +6,12 @@ margin: the m kept free between the footprint and the edge, so a robot that star
 there comes to rest inside. Three limits follow from it, from the edge inwards:
 
   the footprint's    the footprint stays stop_margin inside; past it the drive is stopped
-  the controller's   BUFFER further in, a keepout for the footprint in the local costmap
+  the controller's   BUFFER further in, a keepout in the local costmap. In practice it holds
+                     the robot's centre and not the footprint: MPPI checks the footprint only
+                     where the centre's own cell has a cost, and nothing inflates a keepout
   the planner's      the footprint's radius further in, a keepout for the robot's centre in
-                     the global costmap, whose planner looks at the centre's cell alone
+                     the global costmap, whose planner looks at the centre's cell alone. It
+                     is what leaves the footprint room at every heading
 
 No ROS here: golem_slam's workspace_node publishes the masks and the state, and other
 packages read the state (from_json) and ask fits() with the same code.
@@ -19,13 +22,15 @@ import math
 
 import numpy as np
 
-# m between where the controller keeps the footprint and where the drive is stopped
+# m between the controller's limit and where the drive is stopped
 BUFFER = 0.10
 # cells of the keepout masks (nav_msgs/OccupancyGrid): forbidden, and no say (Nav2's
 # KeepoutFilter leaves such a cell as the other layers have it; 0 would clear unknown space)
 FORBIDDEN, NO_SAY = 100, -1
 # m of forbidden cells around the polygon: wide enough that no path crosses it
 MASK_BORDER = 2.0
+# m round a robot past the planner's limit that stay open: covers its cell of the costmap
+START_RADIUS = 0.1
 
 
 def _segments(polygon):
@@ -175,18 +180,28 @@ class Workspace:
             floor = max(floor, min(self.stop_margin, clearance))
         return True, ''
 
-    def mask(self, margin, resolution):
+    def mask(self, margin, resolution, start=None):
         """
         Return ((x0, y0) m, HxW int8 rows y): the cells less than margin m inside are FORBIDDEN.
 
-        The others are NO_SAY. The mask reaches MASK_BORDER past the polygon.
+        The others are NO_SAY. The mask reaches MASK_BORDER past the polygon. `start`: the
+        robot's (x, y) when it stands less than margin m inside. A way back in is left open
+        there: the START_RADIUS round it, and up to the nearest free cell those that are no
+        nearer the edge than the robot is.
         """
         low = np.floor((self.polygon.min(axis=0) - MASK_BORDER) / resolution)
         size = np.ceil((self.polygon.max(axis=0) + MASK_BORDER) / resolution) - low
         x = (low[0] + np.arange(int(size[0])) + 0.5) * resolution
         y = (low[1] + np.arange(int(size[1])) + 0.5) * resolution
         x, y = np.meshgrid(x, y)
-        free = contains(self.polygon, x, y) & (edge_distance(self.polygon, x, y) >= margin)
+        inside, distance = contains(self.polygon, x, y), edge_distance(self.polygon, x, y)
+        free = inside & (distance >= margin)
+        if start is not None and free.any():
+            away = np.hypot(x - start[0], y - start[1])
+            here = float(edge_distance(self.polygon, np.array([start[0]]),
+                                       np.array([start[1]]))[0])
+            free |= inside & (away <= away[free].min() + START_RADIUS) & (
+                (distance >= here) | (away <= START_RADIUS))
         return tuple(low * resolution), np.where(free, NO_SAY, FORBIDDEN).astype(np.int8)
 
 

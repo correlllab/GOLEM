@@ -22,7 +22,8 @@ use_sim_time, and the estop box's default port.
 SAFETY: the robot must hang from its gantry, feet clear of the ground: every motor but the
 joint under test is off for the whole run. safety_node always reads the hardware estop and
 latches until restart on a triggered, unplugged or silent box. The launch shuts itself
-down once joint_excite has exited; if it does not, Ctrl-C it.
+down once joint_excite has exited; if it does not, press the estop box first, then Ctrl-C
+it.
 """
 
 from datetime import datetime
@@ -91,8 +92,9 @@ def _actions(context: LaunchContext, sim: bool) -> list:
         # When joint_excite exits (done, refused or interrupted), shut the whole launch
         # down: the bag recorder then closes its bag and writes metadata.yaml, and
         # safety_node and estop_node stop.
-        # SAFETY: joint_excite has sent its zero command before it exits; golem_safety relays
-        # it until its own exit, then /lowcmd falls silent (as at any bringup's exit).
+        # SAFETY: joint_excite is only sure to have sent its zero command when its schedule ended.
+        # After Ctrl-C or a crash the last command may still hold the joint when golem_safety
+        # exits and /lowcmd falls silent (golem_safety's README, "Estop and exit").
         RegisterEventHandler(OnProcessExit(target_action=joint_excite, on_exit=[
             LogInfo(msg='joint_excite exited: shutting the launch down'),
             EmitEvent(event=Shutdown(reason='joint_excite exited')),

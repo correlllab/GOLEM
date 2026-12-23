@@ -16,6 +16,10 @@ cameras:
     # adds a depth camera at depth_frame, both placed through tf_static from
     # this link. Required for a camera with `color` and `depth` intrinsics.
     anchor_link: head_camera_link
+    # The colour image's topic under /realsense/<namespace>/. Optional, default
+    # color/image_raw; realsense-ros up to 4.57.3 names a D405's
+    # color/image_rect_raw.
+    color_image: color/image_raw
     # frame_id of the colour image, aligned depth and their camera_info.
     color_frame: head_color_optical_frame
     # frame_id of depth/image_rect_raw, its camera_info and depth/color/points.

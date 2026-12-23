@@ -10,6 +10,7 @@
 # pose and fovy. The mount edges are h12_hand_cameras.launch.py's; the rest is
 # a D405 driver tree, whose colour comes from the depth imager (one frame for
 # both). The gripper MJCF's camera sits 5 mm behind this tree's optical frame.
+# color_image is the name the robot's driver (realsense-ros 4.55.1) publishes.
 
 tf_rate_hz: 10.0
 
@@ -37,6 +38,7 @@ cameras:
     decimation: 2
 
   left_hand:
+    color_image: color/image_rect_raw
     color_frame: left_hand_color_optical_frame
     depth_frame: left_hand_depth_optical_frame
     tf_static:
@@ -48,6 +50,7 @@ cameras:
     decimation: 2
 
   right_hand:
+    color_image: color/image_rect_raw
     color_frame: right_hand_color_optical_frame
     depth_frame: right_hand_depth_optical_frame
     tf_static:

@@ -253,8 +253,10 @@ def main():
     required = {'/clock': Clock, '/livox/lidar': CustomMsg, '/livox/pointcloud': PointCloud2, '/livox/imu': Imu}
     for camera in ('head', 'left_hand', 'right_hand'):
         root = f'/realsense/{camera}'
-        required.update({root + '/color/image_raw': Image,
-                         root + '/color/image_raw/compressed': CompressedImage,
+        # The robot's hand cameras publish their colour as image_rect_raw.
+        color = root + ('/color/image_raw' if camera == 'head' else '/color/image_rect_raw')
+        required.update({color: Image,
+                         color + '/compressed': CompressedImage,
                          root + '/aligned_depth_to_color/image_raw': Image,
                          root + '/aligned_depth_to_color/image_raw/compressedDepth': CompressedImage,
                          root + '/color/camera_info': CameraInfo})

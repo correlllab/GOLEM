@@ -8,7 +8,8 @@ from golem_slam.workspace import Workspace
 import numpy as np
 import pytest
 
-from golem_skills.skills.find_object import _Search, FindObject, look_from_inside
+from golem_skills.skills.find_object import (_Search, FindObject, first_obstacle,
+                                              look_from_inside)
 from golem_skills.skills.frontier_explore import Grid
 from golem_skills.skills.navigate import NavigateSkill, RememberedFrame
 from golem_skills.workspace_bounds import ARRIVAL_RESERVE, plannable
@@ -299,16 +300,29 @@ def test_a_look_from_inside_avoids_obstacles():
     assert s._standable(small) == (None, None)
 
 
-def test_no_look_from_inside_at_the_wall_of_the_next_room():
-    """Behind a wall the frame's place is not looked at; the near edge of its table is."""
+@pytest.mark.parametrize('x', [5.3, 5.4, 5.5, 5.8])
+def test_no_look_from_inside_at_the_wall_of_the_next_room(x):
+    """Behind a wall, however near it, the frame's place is not looked at; a table's is."""
     small = Workspace([(0.0, 0.0), (5.0, 0.0), (5.0, 6.0), (0.0, 6.0)], FOOTPRINT, 0.3)
-    s = Skill(frames=[frame(5.5, 3.0, math.pi / 2, 0.06)], workspace=small)
+    s = Skill(frames=[frame(x, 3.0, math.pi / 2, 0.06)], workspace=small)
     grid = s._frontier_grids['map'].data
     assert s._remembered_view(s.frames, [], []) is not None
-    grid[40:48, 50:60] = 100
+    grid[40:48, 48:64] = 100
     assert s._remembered_view(s.frames, [], []) is not None, 'the table ends both views'
+    grid[42:46, 50:62] = -1
+    assert s._remembered_view(s.frames, [], []) is not None, 'nor does its unseen middle matter'
+    grid[40:48, 48:64] = 0
     grid[:, 50] = 100
     assert s._remembered_view(s.frames, [], []) is None
+
+
+def test_the_view_starts_past_the_noise_the_robot_stood_on():
+    """An occupied cell under the remembered pose does not end its view; one further on does."""
+    grid = Skill()._frontier_grids['map']
+    grid.data[30, 20:22] = 100
+    assert first_obstacle(grid, (2.05, 3.05), (4.0, 3.05)) == pytest.approx((4.0, 3.05))
+    grid.data[30, 30] = 100
+    assert first_obstacle(grid, (2.05, 3.05), (4.0, 3.05))[0] == pytest.approx(3.05, abs=0.06)
 
 
 def test_no_viewpoint_is_where_nav2_could_not_plan_from_again():

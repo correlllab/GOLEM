@@ -36,8 +36,8 @@ from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
 from .exploration import Explorer
-from .frontier_explore import (cell_centres, footprint_fits, Grid, grid_of, OCCUPIED_FROM,
-                               reachable_mask, sample, walkable_mask)
+from .frontier_explore import (cell_centres, footprint_fits, FREE_BELOW, Grid, grid_of,
+                               OCCUPIED_FROM, reachable_mask, sample, walkable_mask)
 from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
@@ -68,17 +68,37 @@ LOOK_NEAREST = 1.0
 LOOK_TURN = math.radians(60.0)
 # m between the positions tried for that
 INSIDE_STEP = 0.1
-# m between the two places where the views meet their first obstacle: more, and a wall is between
-SAME_SPOT = 0.5
+# m of open floor between an obstacle in the view and the place looked at: more, and the
+# obstacle is a wall in between, not the table or shelf the place is on
+OPEN_BEHIND = 0.15
+
+
+def line_cells(grid, start, end):
+    """Return points (n, 2) m from `start` to `end`, half a cell apart, and the cells' values."""
+    start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    steps = max(2, int(np.ceil(2 * np.hypot(*(end - start)) / grid.res)) + 1)
+    line = start + np.linspace(0.0, 1.0, steps)[:, None] * (end - start)
+    return line, sample(grid, line[:, 0], line[:, 1])
 
 
 def first_obstacle(grid, start, end):
-    """Return where the line from `start` to `end`, (x, y) m, meets an occupied cell, or `end`."""
-    start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
-    steps = max(2, int(np.ceil(2 * np.hypot(*(end - start)) / grid.res)))
-    line = start + np.linspace(0.0, 1.0, steps)[:, None] * (end - start)
-    hit = np.flatnonzero(sample(grid, line[:, 0], line[:, 1]) >= OCCUPIED_FROM)
-    return line[hit[0]] if len(hit) else end
+    """
+    Return where the view from `start` to `end`, (x, y) m, meets an occupied cell, or `end`.
+
+    Those it starts on are skipped: the robot stood there, so they are map noise.
+    """
+    line, cost = line_cells(grid, start, end)
+    occupied = cost >= OCCUPIED_FROM
+    hit = np.flatnonzero(occupied & (np.cumsum(~occupied) > 0))
+    return line[hit[0]] if len(hit) else line[-1]
+
+
+def in_sight(grid, start, spot):
+    """Return whether no wall stands between `start` and `spot`, (x, y) m (OPEN_BEHIND)."""
+    line, cost = line_cells(grid, start, spot)
+    behind = np.cumsum(cost >= OCCUPIED_FROM) > 0
+    free = (cost >= 0) & (cost < FREE_BELOW)
+    return np.count_nonzero(behind & free) * math.dist(*line[:2]) <= OPEN_BEHIND
 
 
 def look_from_inside(workspace, pose, free=None, grid=None):
@@ -88,8 +108,8 @@ def look_from_inside(workspace, pose, free=None, grid=None):
     It is the position nearest to `pose` that Nav2 plans to, turned to what the frame taken at
     `pose` showed: LOOK_NEAREST to LOOK_REACH from it, at most LOOK_TURN off that frame's view.
     `free`: a callable (x, y, yaw) that says whether the robot can go and stand there; `grid`:
-    the map, a frontier_explore Grid, in which both views must end at the same obstacle, so that
-    the robot does not look at the wall of the room next door.
+    the map, a frontier_explore Grid, in which no wall may stand between the pose and what the
+    frame showed, so that the robot does not look at the wall of the room next door.
     """
     x, y, yaw = pose
     shown = (x + SHOWN_AHEAD * math.cos(yaw), y + SHOWN_AHEAD * math.sin(yaw))
@@ -106,8 +126,7 @@ def look_from_inside(workspace, pose, free=None, grid=None):
     for i in np.argsort(np.hypot(px - x, py - y)):
         inside = (float(px[i]), float(py[i]), float(turned[i]))
         if (workspace.fits(*inside)[0] and (free is None or free(*inside))
-                and (grid is None or math.dist(first_obstacle(grid, inside[:2], spot), spot)
-                     <= SAME_SPOT)):
+                and (grid is None or in_sight(grid, inside[:2], spot))):
             return inside
     return None
 

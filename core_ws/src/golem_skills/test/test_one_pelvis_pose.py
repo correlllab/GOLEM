@@ -79,3 +79,21 @@ def test_without_the_world_tf_the_raw_poses_are_driven():
     targets = _freeze(SwayingNode(None), None, (0.4, 0.2, -0.1), None)
     assert not targets.have_world and targets.centroid_w is None
     assert targets.grasps_w == [None]
+
+
+def test_a_held_look_keeps_the_cloud_with_the_hand():
+    """What the hand holds sways with the base, so its cloud is asked for as held."""
+    asked = []
+
+    def segment_object(*_a, **kwargs):
+        """Record how the cloud is asked for; see nothing."""
+        asked.append(kwargs)
+        return None, None, 'nothing seen', None
+
+    node = SimpleNamespace(
+        goto_posture=lambda *_a, **_k: True, detect_object=lambda *_a: None,
+        segment_object=segment_object, _frame_pose_in_pelvis=lambda _f: None,
+        robot=SimpleNamespace(prep_posture={}, grasp_frames={'left': 'hand'}),
+        get_logger=lambda: SimpleNamespace(info=lambda _m: None, warn=lambda _m: None))
+    GraspSkill._held_look(node, None, None, 'left', 'cube', None)
+    assert asked == [{'held': True}]

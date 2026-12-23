@@ -4,6 +4,7 @@ import math
 from types import SimpleNamespace
 import threading
 
+from builtin_interfaces.msg import Time
 from golem_slam.workspace import Workspace
 import numpy as np
 import pytest
@@ -133,12 +134,15 @@ class Skill(NavigateSkill, FindObject):
         """Keep the marks."""
         self.stale.extend(memory_ids)
 
-    def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None):
-        """Get there, unless the place is blocked."""
+    def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
+        """Get there, unless the place is blocked or more than `limit` s away."""
         assert self._step_slot.locked()
         assert ROOM.fits(x, y, yaw)[0]
         if any(math.dist((x, y), b) < 0.6 for b in self.blocked):
             return 'the Nav2 goal ended with status 6'
+        if math.dist(self.pose[:2], (x, y)) > limit:
+            self.clock += limit
+            return 'the Nav2 goal was rejected or did not finish'
         self.clock += math.dist(self.pose[:2], (x, y))
         for px, py in (self.pose[:2], (x, y)):
             feedback_cb(SimpleNamespace(feedback=SimpleNamespace(current_pose=SimpleNamespace(
@@ -286,6 +290,20 @@ def test_each_limit_ends_the_search_and_is_named():
     assert '600 s' not in why
 
 
+def test_the_explore_limit_ends_a_walk_too():
+    """A walk still under way at the limit is cut there and not counted as a place not reached."""
+    s = Skill(explore=20.0)
+
+    def no_progress(*_a, limit, **_k):
+        """Walk on the spot for as long as it may take."""
+        s.clock += min(120.0, limit)
+        return 'the Nav2 goal was rejected or did not finish'
+    s._walk_to = no_progress
+    sighting, why = s.find()
+    assert sighting is None and 'the 20 s explore limit was reached' in why
+    assert 'did not reach' not in why and s.clock <= 25.0
+
+
 @pytest.mark.parametrize('stop, said', [
     (lambda s: setattr(s, 'halt', 'no heartbeat'), 'no heartbeat'),
     (lambda s: setattr(s.gh, 'is_cancel_requested', True), 'canceled'),
@@ -341,3 +359,15 @@ def test_the_goals_explore_timeout_wins_over_the_default():
     assert s.explore_limit(s.gh.request) is None
     s.gh.request.explore_timeout.sec = 45
     assert s.explore_limit(s.gh.request) == 45.0
+
+
+@pytest.mark.parametrize('limit, left, timeout', [(12.0, 600.0, 12.0), (500.0, 30.0, 30.0)])
+def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
+    """The Nav2 goal gets the caller's limit as its timeout, or the skill's deadline if sooner."""
+    s = Skill()
+    s.goal_end, sent = left, []
+    s.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+    s._navigate_cli = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
+    s._send_action = lambda *_a, result_timeout, **_k: sent.append(result_timeout)
+    assert NavigateSkill._walk_to(s, 1.0, 2.0, 0.0, s.run, s.gh, limit=limit) is not None
+    assert sent == [timeout]

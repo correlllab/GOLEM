@@ -218,7 +218,7 @@ class FindObject:
             if view is not None:
                 left -= 1
                 search.remembered += 1
-                sighting, arrived = self._visit(view, 'memory', obj, run, gh, search)
+                sighting, arrived = self._visit(view, 'memory', obj, run, gh, search, end)
                 if sighting is not None:
                     return sighting, None
                 if arrived and self._stopped(run, gh) is None:
@@ -245,11 +245,13 @@ class FindObject:
                 f'find: viewpoint {search.explored} at ({point.x:.2f}, {point.y:.2f}, '
                 f'{math.degrees(point.yaw):.0f} deg) should show {point.gain:.1f} m2 more; '
                 + search.text(explorer.share))
-            sighting, arrived = self._visit(pose, 'explore', obj, run, gh, search)
+            sighting, arrived = self._visit(pose, 'explore', obj, run, gh, search, end)
             if sighting is not None:
                 return sighting, None
             if not arrived:
-                explorer.failed(point)
+                # a walk the time limit cut short says nothing about the place
+                if self.robot_now() < end:
+                    explorer.failed(point)
                 continue
             looked.append(pose)
             if self._wait_observed(self._arrived, run, gh):
@@ -290,18 +292,20 @@ class FindObject:
             skipped.append(pose)
         return None
 
-    def _visit(self, pose, how, obj, run, gh, search):
+    def _visit(self, pose, how, obj, run, gh, search, end=None):
         """
         Walk to `pose` (x, y, yaw in map), settle and look; the step slot is held to the settle.
 
-        Return (ObjectSighting or None, whether the robot got there).
+        The walk is canceled at `end` (s, robot_now()'s; None: no limit), when the time for
+        exploring is over. Return (ObjectSighting or None, whether the robot got there).
         """
         if not self._step_slot.acquire(False):
             self.get_logger().warn('find: a /skill/step is running; not walking')
             return None, False
         try:
             search.new_walk()
-            why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk)
+            limit = math.inf if end is None else max(0.0, end - self.robot_now())
+            why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk, limit=limit)
             if why is not None:
                 self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
                 return None, False

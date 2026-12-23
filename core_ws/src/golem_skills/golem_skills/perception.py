@@ -9,7 +9,7 @@ from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import TransformException
 
-from .hand_camera import HandFrame, lift, make_hand_frame
+from .hand_camera import lift
 from .perception_utils import gemini_boxes, transform_to_matrix
 
 
@@ -51,14 +51,16 @@ class Perception:
     def _on_color_image(self, msg: CompressedImage):
         """Cache the latest head-camera color frame."""
         self._latest_image = msg
+        self._head_cam.add_color(msg)
 
     def _on_depth_image(self, msg: CompressedImage):
         """Cache the latest head-camera aligned-depth frame."""
-        self._latest_depth = msg
+        self._head_cam.add_depth(msg)
 
     def _on_caminfo(self, msg: CameraInfo):
         """Cache the latest head-camera color CameraInfo."""
         self._latest_caminfo = msg
+        self._head_cam.set_info(msg)
 
     def latest_image(self):
         """Return the latest head-camera color frame (CompressedImage), or None."""
@@ -181,43 +183,61 @@ class Perception:
 
     def detect_object_cloud(self, obj, run, gh):
         """
-        Locate `obj` in the head camera and return (obj_cloud, scene_cloud, None).
+        Locate `obj` in the head camera; return (obj_cloud, scene_cloud, None, seen_from).
 
         Gemini box -> SAM mask -> pelvis-frame object cloud, plus the
-        whole-frame scene cloud as obstacle context; (None, None, reason) on
-        failure. pick_place uses it for the place target (the grasp skill has
-        its own detect_object / segment_object). SAM always gets the object
-        name, and Gemini's box too when there is one, so text and box together
-        pick the right instance.
+        whole-frame scene cloud as obstacle context and the pelvis pose they
+        belong to (head_sighting); (None, None, reason, None) on failure.
+        pick_place uses it for the place target (the grasp skill has its own
+        detect_object / segment_object). SAM always gets the object name, and
+        Gemini's box too when there is one, so text and box together pick the
+        right instance. The mask and both clouds are of one frame.
         """
         box = self._gemini_box(obj, run, gh)
         # None from Gemini is also a legitimate "no box", so tell a cancel or
         # timeout apart here before spending the SAM call
         if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, None, 'detection canceled or timed out'
-        mask = self.segment(text=obj, positive_boxes=box, outer_gh=gh)
+            return None, None, 'detection canceled or timed out', None
+        frame = self.head_frame()
+        if frame is None:
+            return None, None, 'no head-camera frame', None
+        return self.head_sighting(obj, frame, box, gh)
+
+    def head_sighting(self, obj, frame, box, gh, held=False):
+        """
+        Segment `obj` on a head_frame; return (obj_cloud, scene_cloud, reason or None, seen_from).
+
+        `box`: the pixel box SAM gets beside the name, or None. Both clouds are in the pelvis
+        frame of one moment, `seen_from`: the pelvis's world pose then (_pelvis_in_world, None
+        without the world TF). Anchor or move the points with it, not with a later lookup: a
+        standing robot sways 1 to 2 cm in between. With `held` the object moves with the robot,
+        so both stay in the pelvis frame at the frame's stamp and `seen_from` is None.
+        """
+        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         if mask is None:
-            return None, None, f'no mask for {obj!r}'
-        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis')
+            return None, None, f'no mask for {obj!r}', None
+        now = None if held else self._pelvis_in_world()
+        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame, now=now)
         if obj_cloud is None:
-            return None, None, f'{obj!r} mask produced no usable cloud'
-        scene = self.scene_to_cloud(target_frame='pelvis')
-        return obj_cloud, scene, None
+            return None, None, f'{obj!r} mask produced no usable cloud', None
+        scene = self.scene_to_cloud(target_frame='pelvis', frame=frame, now=now)
+        return obj_cloud, scene, None, now
 
     def head_frame(self):
-        """Return the latest head-camera HandFrame (color, aligned depth, intrinsics), or None."""
-        color, depth_msg, info = self._latest_image, self._latest_depth, self._latest_caminfo
-        if color is None or depth_msg is None or info is None:
-            self.get_logger().error('head_frame: missing color, depth or caminfo')
-            return None
-        frame, why = make_hand_frame(color, depth_msg, info)
-        if frame is None:
-            self.get_logger().error(f'head_frame: {why}')
-            return None
-        # the depth's header names the optical frame the aligned depth is in
-        return HandFrame(color, frame.depth, info, depth_msg.header.frame_id or None)
+        """
+        Return the newest head-camera HandFrame (color, aligned depth, intrinsics), or None.
 
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True):
+        Its depth is the one stamped nearest the color frame, within
+        hand_camera.HAND_PAIR_MAX_SKEW_SEC: the two arrive apart, and while the robot
+        sways the previous depth puts the object where it was a frame ago.
+        """
+        frame, why = self._head_cam.frame()
+        if frame is None:
+            self.get_logger().error(f'head_frame: {why or "missing color, depth or caminfo"}')
+        return frame
+
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=DEPTH_MIN_M, latest_ok=True,
+                       now=None):
         """
         Back-project `mask` of a HandFrame into (N, 3) points in `target_frame`, or None.
 
@@ -225,8 +245,11 @@ class Perception:
         depth in (`min_depth`, DEPTH_MAX_M) [m]. The camera's pose is TF's at
         the frame's color stamp, so a camera that moved since is placed where
         it took the frame; with `latest_ok`, TF's latest when the stamp is not
-        (yet) in the buffer. None when TF has neither or the mask is off the
-        depth grid.
+        (yet) in the buffer. `now`: a _pelvis_in_world pose; points in the pelvis frame
+        are then carried from the pelvis at the frame's stamp to it, as a standing base
+        sways while the masks are made. Clouds that belong together share one `now`. None
+        leaves them in the pelvis at the stamp, which is right for what the robot holds.
+        None when TF has neither or the mask is off the depth grid.
         """
         cam_frame = frame.frame_id
         tf = None
@@ -242,25 +265,60 @@ class Perception:
                     f'{"the frame stamp" if when.nanoseconds else "latest"} failed: {e}')
         if tf is None:
             return None
-        pts = lift(frame, mask, transform_to_matrix(tf.transform), min_depth, DEPTH_MAX_M)
+        T = transform_to_matrix(tf.transform)
+        if target_frame == 'pelvis' and now is not None:
+            seen_from = self._pelvis_in_world(when) if when.nanoseconds else None
+            if seen_from is None:
+                self.get_logger().warn(
+                    'frame_to_cloud: no pelvis pose in the world at the frame stamp; the '
+                    'points are off by what the base swayed since')
+            T = self._pelvis_moved_since(seen_from, now) @ T
+        pts = lift(frame, mask, T, min_depth, DEPTH_MAX_M)
         if pts is None:
             self.get_logger().error(
                 f'frame_to_cloud: mask {mask.shape} != depth {frame.depth.shape}')
         return pts
 
-    def _depth_to_cloud(self, mask, target_frame):
-        """
-        Back-project `mask` with the latest head depth into (N, 3) points in `target_frame`.
+    def _pelvis_in_world(self, when=None):
+        """Return the pelvis's 4x4 pose in self.world_frame at Time `when` (None: now), or None."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', when or Time(),
+                                                 timeout=RclpyDuration(seconds=0.5))
+        except TransformException:
+            return None
+        return transform_to_matrix(tf.transform)
 
-        `mask` is bool HxW on the color grid, or None for every valid pixel.
-        Returns None when depth, intrinsics or TF are unavailable.
+    def _pelvis_moved_since(self, seen_from, now=None):
         """
-        frame = self.head_frame()
-        return None if frame is None else self.frame_to_cloud(frame, mask, target_frame)
+        Return the 4x4 that carries a pelvis-frame point seen from `seen_from` to the pelvis now.
 
-    def mask_to_cloud(self, mask_msg, target_frame='pelvis'):
+        `seen_from`: a _pelvis_in_world pose, and so is `now` (None: the latest). The
+        identity without `seen_from` or the world TF.
         """
-        Back-project a mono8 mask with the latest head depth into an (N, 3) object cloud.
+        now = self._pelvis_in_world() if now is None else now
+        if seen_from is None or now is None:
+            return np.eye(4)
+        return np.linalg.inv(now) @ seen_from
+
+    def _depth_to_cloud(self, mask, target_frame, frame=None, now=None):
+        """
+        Back-project `mask` with a head depth frame into (N, 3) points in `target_frame`.
+
+        `mask` is bool HxW on the color grid, or None for every valid pixel. `frame`: the
+        head_frame the mask was made on, None for the latest. Returns None when depth,
+        intrinsics or TF are unavailable.
+        """
+        frame = self.head_frame() if frame is None else frame
+        return None if frame is None else self.frame_to_cloud(frame, mask, target_frame, now=now)
+
+    def mask_to_cloud(self, mask_msg, target_frame='pelvis', frame=None, now=None):
+        """
+        Back-project a mono8 mask with a head depth frame into an (N, 3) object cloud.
+
+        `frame`: the head_frame the mask was made on, None for the latest. Pass it: a
+        standing robot sways while the mask is made, and a later depth image puts the
+        mask beside the object. `now`: the pelvis pose a pelvis-frame cloud is carried to
+        (frame_to_cloud).
 
         The cloud is in `target_frame`; None when fewer than MIN_GRASP_POINTS
         are valid. The mask must be on the color grid, which the aligned depth
@@ -271,7 +329,7 @@ class Perception:
             return None
         mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
                 .reshape(mask_msg.height, mask_msg.width) > 127)
-        pts = self._depth_to_cloud(mask, target_frame)
+        pts = self._depth_to_cloud(mask, target_frame, frame, now)
         if pts is None:
             return None
         if len(pts) < MIN_GRASP_POINTS:
@@ -309,9 +367,13 @@ class Perception:
             return None
         return pts
 
-    def scene_to_cloud(self, target_frame='pelvis'):
-        """Back-project the whole latest head depth frame into an (N, 3) scene cloud, or None."""
-        return self._depth_to_cloud(None, target_frame)
+    def scene_to_cloud(self, target_frame='pelvis', frame=None, now=None):
+        """
+        Back-project a whole head_frame (None: the latest) into an (N, 3) cloud, or None.
+
+        `now`: the pelvis pose a pelvis-frame cloud is carried to (frame_to_cloud).
+        """
+        return self._depth_to_cloud(None, target_frame, frame, now)
 
     def pixel_to_point(self, x_px, y_px, target_frame='pelvis',
                        radius_px=POINT_PATCH_RADIUS_PX):

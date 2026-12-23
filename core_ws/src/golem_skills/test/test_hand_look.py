@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from builtin_interfaces.msg import Time
-from geometry_msgs.msg import Point, Pose
+from geometry_msgs.msg import Point, Pose, TransformStamped
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from golem_skills.base import SKILL_ACTIONS
@@ -19,6 +19,7 @@ from golem_skills.box_sources import BoxReading
 from golem_skills.hand_camera import HandFrame, lift
 from golem_skills.robots import H12, G1
 from golem_skills.target_memory import ObjectMemory
+from golem_skills.perception import Perception
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.reach_model import ReachResult
 from golem_skills.skills.hand_look import (
@@ -85,6 +86,47 @@ def test_the_lift_places_the_points_where_the_camera_was():
     assert pts.shape == (1, 3)
     assert pts[0] == pytest.approx([0.25, -0.2, 0.15 - 0.30], abs=1e-6)
     assert len(lift(_frame(depth_m=0.10), None, T, LOOK_MIN_DEPTH_M, 3.0)) == 0
+
+
+class _Sway(Perception):
+    """Lift a frame on a pelvis that stands at x = `stamp s` / 100 in the world, now at 10 s."""
+
+    world_frame = 'camera_init'
+
+    def __init__(self):
+        """Look down from 0.4 m above the pelvis's origin."""
+        self.tf_buffer = self
+
+    def lookup_transform(self, target, _source, when, timeout=None):
+        """Return the pelvis's world pose at `when`, or the camera's fixed pose on the pelvis."""
+        t = TransformStamped().transform
+        t.rotation.w = 1.0
+        if target == 'camera_init':
+            t.translation.x = (when.nanoseconds * 1e-9 or 10.0) / 100.0
+        else:
+            t.translation.z = 0.4
+            t.rotation.x, t.rotation.w = 1.0, 0.0
+        return SimpleNamespace(transform=t)
+
+
+def test_a_cloud_without_a_pose_to_carry_it_to_stays_in_the_pelvis_of_its_frame():
+    """What the robot holds sways with it, so its points are not moved by the base's sway."""
+    mask = np.zeros((H, W), bool)
+    mask[H // 2, W // 2] = True
+    pts = _Sway().frame_to_cloud(_frame(stamp_s=5), mask, 'pelvis', LOOK_MIN_DEPTH_M)
+    assert pts[0] == pytest.approx([0.0, 0.0, 0.1], abs=1e-6)
+
+
+def test_a_point_is_anchored_with_the_pose_its_cloud_was_carried_to():
+    """The base sways on after the lift; the anchor uses the pose the cloud is expressed in."""
+    mask = np.zeros((H, W), bool)
+    mask[H // 2, W // 2] = True
+    now = np.eye(4)
+    now[0, 3] = 0.08
+    pts = _Sway().frame_to_cloud(_frame(stamp_s=5), mask, 'pelvis', LOOK_MIN_DEPTH_M, now=now)
+    assert pts[0] == pytest.approx([-0.03, 0.0, 0.1], abs=1e-6)
+    w = HandLook.pelvis_point_in_world(None, pts[0], now)
+    assert (w.position.x, w.position.y, w.position.z) == pytest.approx((0.05, 0.0, 0.1), abs=1e-6)
 
 
 class _Clock:
@@ -207,10 +249,16 @@ class _Node(HandLook):
         m[20:40, 45:65] = 255
         return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes())
 
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True):
-        """Lift with the camera 0.3 m above the pelvis origin, looking down."""
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True,
+                       now=None):
+        """Lift with the camera 0.3 m above the pelvis origin, looking down; keep `now`."""
+        self.carried_to = [*getattr(self, 'carried_to', []), now]
         T = np.diag([1.0, -1.0, -1.0, 1.0])
         return lift(frame, mask, T, min_depth, 3.0)
+
+    def _pelvis_in_world(self, when=None):
+        """Return the stub base's world pose, None unless a test sets one."""
+        return getattr(self, 'base_pose', None)
 
     def _transform_pose(self, pose, src, dst):
         """Return the hand's pose: left at +y, right at -y."""
@@ -320,6 +368,8 @@ class _Finder(_Node):
         self.world_frame = 'camera_init'
         self.head_sees, self.aimed_sees, self.fixed_sees = head_sees, aimed_sees, fixed_sees
         self.aperture = None
+        # the pelvis's world pose the head's clouds are expressed in
+        self.head_from = None
         self.calls = []
 
     def gripper_aperture(self, arm):
@@ -334,7 +384,8 @@ class _Finder(_Node):
         """Return the head camera's result."""
         self.calls.append('head')
         cloud = np.full((40, 3), 0.3)
-        return (cloud, cloud, None) if self.head_sees else (None, None, 'no mask')
+        return ((cloud, cloud, None, self.head_from) if self.head_sees
+                else (None, None, 'no mask', None))
 
     def aimed_look(self, obj, point_p, arms, run, gh):
         """Record the aim and return its sighting."""
@@ -355,6 +406,26 @@ def test_the_head_finds_it_first_and_the_memory_learns_it():
     found, why = f.find_target('cube', RUN, GH, ['left', 'right'], f.head)
     assert why is None and found.camera == 'head' and f.calls == ['head']
     assert f.object_memory.recall('cube').source == 'head'
+
+
+def test_a_head_sighting_is_anchored_with_the_pose_its_clouds_are_in():
+    """The memory and the caller get the pelvis pose of the sighting, not a later one."""
+    f = _Finder(True, True, True)
+    f.head_from = np.eye(4)
+    f.head_from[0, 3] = 0.02  # the pelvis was 2 cm ahead of where the world TF has it now
+    found, _ = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found.seen_from is f.head_from
+    assert found.entry.point == pytest.approx((0.32, 0.3, 0.3))
+
+
+def test_a_hand_sighting_carries_the_pose_its_clouds_are_in():
+    """A hand camera's sighting names the one pelvis pose its object and scene are in."""
+    node = _Node({'left': True, 'right': False})
+    node.base_pose = np.eye(4)
+    sight, _ = node.hand_look('red block', ['left'], RUN, GH)
+    assert sight.seen_from is node.base_pose
+    # the box's centre only picks the instance and stays uncarried; then the object and the scene
+    assert [now is node.base_pose for now in node.carried_to] == [False, True, True]
 
 
 def test_a_remembered_object_is_aimed_at_before_the_fixed_look():
@@ -579,7 +650,7 @@ def test_a_holding_hand_looks_last_and_never_opens():
     node.reach = lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.4, travel_joint='y')
     node.object_memory.hold('purple block', 'right', 0.0)
     found, why = node.find_target('blue block', RUN, GH, ['left'],
-                                  lambda: (None, None, 'no mask'))
+                                  lambda: (None, None, 'no mask', None))
     assert why is None and found.camera == 'right_hand'
     assert 'right' not in node.opened and 'left' in node.opened
     looks = [m for m in node.moves if m[1]['right'] != node.moves[0][1]['right']]

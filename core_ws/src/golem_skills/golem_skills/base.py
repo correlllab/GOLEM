@@ -70,7 +70,7 @@ from .perception_utils import (
 )
 from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
 from .target_memory import ObjectMemory
-from .hand_camera import HandCameraCache
+from .hand_camera import HandCameraCache, HEAD_FRAME_HISTORY
 from .grasp_synthesis import DEFAULT_METHOD, METHODS, method_name
 from model_server.model_logging import _log_root
 from .hands import DEX3_NS
@@ -588,8 +588,8 @@ class SkillsBase(SkillClients, Perception, Node):
 
         # color CompressedImage, the gemini/sam input
         self._latest_image = None
-        # aligned depth CompressedImage [mm]
-        self._latest_depth = None
+        # the recent color, aligned depth and intrinsics, paired by stamp (head_frame)
+        self._head_cam = HandCameraCache(history=HEAD_FRAME_HISTORY, depth_names_frame=True)
         # color CameraInfo (intrinsics and optical frame)
         self._latest_caminfo = None
         self.create_subscription(

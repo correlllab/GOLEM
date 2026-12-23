@@ -128,6 +128,16 @@ The launch files live under `core_ws/src/golem_bringup/launch/{h12,g1}/`.
 For sensors + SLAM/nav on the real robot with no joint commanded (no estop,
 safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`; record those runs with `ros2 run golem_slam record_slam_bag --name <name>`.
 
+A native install, such as the robot's onboard PC, lacks the Python packages that the `ros` image
+installs with pip. A node that misses one stops as it starts, and the launch goes on without it.
+Before a session, and after each update, check there in a sourced shell that the whole-body policy
+and its arm planner load; an error names the missing package. Install it with the version
+[`docker/RosDockerfile`](https://github.com/correlllab/GOLEM/blob/main/docker/RosDockerfile) pins.
+
+```bash
+python3 -c "import golem_ompl.planner_server, lmg_deploy.marl_deploy_node; print('ok')"
+```
+
 The sim bringup starts the state publishers, `estop_node` on the sim's estop box,
 `safety_node` and the `frame_task_server` IK solver with the real robot's configs and
 delays (3 s, 5 s), the Gemini/SAM/GraspGen model servers (`golem_vision_models.launch.py`),

@@ -30,8 +30,10 @@
 #   --look-guard on|off  golem_skills' place_look_guard: place's verification looks go no
 #                     wider than the hand after the climb, and stop once the legs' margin
 #                     falls under its look gate (default off)
-#   --step-profile almi|lmg  golem_skills' step_profile: lmg drives /skill/step as held commands,
-#                     a translation then a turn, for lmg_deploy's Skills policy (default almi)
+#   --step-profile almi|lmg|gait  golem_skills' step_profile: lmg drives /skill/step as held
+#                     commands, a translation then a turn, for lmg_deploy (default almi). gait uses
+#                     the shipped policy's measured settings (golem_skills' step_gait) and ignores
+#                     the --lmg-* flags
 #   --coarse-stance on|off  stance bands at least 8 cm / 0.15 rad wide (the step skill's tolerance
 #                     too), one turn and one forward or back move, no side-step, restance or reach
 #                     step: the grasp's reach check decides from there (default off)
@@ -79,6 +81,12 @@
 #   --keep            leave the sim and the stack up after the harness, until OUT/stop
 #                     exists; prints how to exec into the ros container
 #   --no-harness      start everything but the harness (implies --keep)
+#   --step-sweep rest|prep  instead of the sequences, measure how the policy answers held /cmd_vel
+#                     commands (step_sweep.py) in the empty Blank scene, the arms at rest or prep:
+#                     the numbers of golem_skills' config/h12/step_gaits.yaml. Env:
+#                     STEP_SWEEP_PASSES (2), STEP_SWEEP_REST (2.5 s of zeros after each command),
+#                     STEP_SWEEP_TURNS=N (only N turns each way), STEP_SWEEP_STOPS=N (only compare
+#                     ways to stop, N walks each)
 #   --bag             record a rosbag2 per run in OUT/<run>/bag: the /grasp_frame_target feedback
 #                     and status, /{left,right}_grasp_frame_pose, /joint_states, /lowstate,
 #                     /lowcmd, /cmd_vel, /nav_cmd_vel and the sim's /sim/ground_truth (default off)
@@ -134,8 +142,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= STOL= ARM_STACK=upper_ik SEED= BAG=0
-IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SETTLE=off REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--settle-before-prep on|off] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SWEEP= SETTLE=off REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg|gait] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--settle-before-prep on|off] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--step-sweep rest|prep] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -169,6 +177,7 @@ while [ $# -gt 0 ]; do
         --arm-stack) ARM_STACK=${2:?}; shift 2 ;;
         --shuffle-seed) SEED=${2:?}; shift 2 ;;
         --bag) BAG=1; shift ;;
+        --step-sweep) SWEEP=${2:?} IN_BRINGUP=1 TASK=Blank; shift 2 ;;
         --group) GROUP=${2:?}; shift 2 ;;
         --task) TASK=${2:?}; shift 2 ;;
         --stance-band) BAND=${2:?}; shift 2 ;;
@@ -185,7 +194,10 @@ done
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
 [[ "$OPENING" =~ ^(on|off)$ ]] || usage
 [[ "$LOOK_GUARD" =~ ^(on|off)$ ]] || usage
-[[ "$STEP_PROFILE" =~ ^(almi|lmg)$ ]] || usage
+[[ "$STEP_PROFILE" =~ ^(almi|lmg|gait)$ ]] || usage
+# the measured settings are the whole-body policy's, not the ALMI legs'
+[ "$STEP_PROFILE" != gait ] || [ "$ARM_STACK" = lmg ] || usage
+[[ "$SWEEP" =~ ^(|rest|prep)$ ]] || usage
 [[ "$COARSE" =~ ^(on|off)$ ]] || usage
 [[ "$EXTRA" =~ ^(on|off)$ ]] || usage
 [[ "$RETRIES" =~ ^[0-9]+$ ]] || usage
@@ -313,6 +325,9 @@ if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
         --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --coarse-stance $COARSE --stance-retries $RETRIES --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} ${STOL:+--stance-tol $STOL} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
 fi
+if [ "$HARNESS" = 1 ] && [ -n "$SWEEP" ]; then
+    HARNESS_CMD="python3 -u /home/code/tests/blocks/step_sweep.py --out /out/blocks --arms $SWEEP --turns ${STEP_SWEEP_TURNS:-0} --passes ${STEP_SWEEP_PASSES:-2} --rest ${STEP_SWEEP_REST:-2.5} --stops ${STEP_SWEEP_STOPS:-0}"
+fi
 if [ "$KEEP" = 1 ]; then
     echo "[test_blocks_stack] --keep: once the stack is up, call skills from: docker exec -it $ROS bash"
     echo "[test_blocks_stack]   (then: source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash)"
@@ -359,15 +374,17 @@ print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
     'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp,
     'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False),
-    'step_profile': '$STEP_PROFILE',
+    **({'step_gait': 'lmg_deploy'} if '$STEP_PROFILE' == 'gait' else {'step_profile': '$STEP_PROFILE'}),
     **({'step_nav_cmd_vel_topic': '/nav_cmd_vel'} if '$ARM_STACK' == 'lmg' else {}),
     **({'step_lin_tol': 0.08, 'step_ang_tol': 0.15} if '$COARSE' == 'on' else {}),
     **({'arm_goal_min_timeout': 15.0, 'step_still_max_wait': 12.0, 'step_stall_sec': 8.0,
         'step_lmg_stall_sec': 12.0, 'step_max_corrections': 6} if '$EXTRA' == 'on' else {}),
-    'step_lmg_hold_max': float('$HOLD_MAX'),
-    'step_lmg_heading_gain': float('$HEADING'),
-    'step_lmg_pose_gain': float('$POSE'),
-    'step_lmg_creep_tol': float('$CREEP_TOL'),
+    # with --step-profile gait the policy's own file sets these
+    **({} if '$STEP_PROFILE' == 'gait' else {
+        'step_lmg_hold_max': float('$HOLD_MAX'),
+        'step_lmg_heading_gain': float('$HEADING'),
+        'step_lmg_pose_gain': float('$POSE'),
+        'step_lmg_creep_tol': float('$CREEP_TOL')}),
     'step_settle_before_prep': $([ "$SETTLE" = on ] && echo True || echo False),
     'reach_margin_from_clip': $([ "$REACH_CLIP" = on ] && echo True || echo False),
     'contact_guard': '$GUARD',

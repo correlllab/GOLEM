@@ -46,6 +46,15 @@ def generate_launch_description():
         DeclareLaunchArgument('record_runs', default_value='true',
                               description='true: golem_skills records each grasp and '
                                           'pick_place run under its logs/runs/<skill>/'),
+        DeclareLaunchArgument('step_gait', default_value='',
+                              description="'lmg_deploy' when the robot runs lmg_real.launch.py: "
+                                          'golem_skills steps with the settings measured in the '
+                                          'sim for that policy (unmeasured on the real H1-2); '
+                                          "empty (default): with the ALMI legs' settings"),
+        DeclareLaunchArgument('step_nav_cmd_vel_topic', default_value='',
+                              description="'/nav_cmd_vel' when the robot runs "
+                                          'lmg_real.launch.py: a step waits for Nav2 to be silent '
+                                          'there; empty (default): on /cmd_vel'),
 
         # Both hand RealSense cameras and their camera -> link static TFs. They
         # run here when the wrists' USB cables do (lmg_real.launch.py starts them on the
@@ -63,6 +72,8 @@ def generate_launch_description():
             'model_visualization': LaunchConfiguration('model_visualization'),
             'model_clear_logs': LaunchConfiguration('model_clear_logs'),
             'record_runs': LaunchConfiguration('record_runs'),
+            'step_gait': LaunchConfiguration('step_gait'),
+            'step_nav_cmd_vel_topic': LaunchConfiguration('step_nav_cmd_vel_topic'),
         }),
 
         # The operator's view, and where Nav2 goals are set.

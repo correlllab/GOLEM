@@ -3,6 +3,82 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV3_100Hz` with the arm residual off: walks, arm goals and a grasp try, 2026-12-23
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `1223_paperv3_100hz_residual_off_engage` | 2026-12-23 14:22 | 337 s | `PaperV3_100Hz` agent_124800 with `arm_residual_scales` 0 (GOLEM PR #150) and the arm guard on, from the settled pre-pose: confirm at 38.3 s, two Nav2 goals (64.2 s, 86.5 s), then `/grasp_frame_target` goals from 135.7 s to 277 s; ended on the operator's estop at 331.7 s |
+| `1223_paperv3_100hz_grasp_place` | 2026-12-23 14:41 | 369 s | taken as the same policy (the bag has no `export:` line), recorded from after an engage: `/skill/locate` at 19.3 s and 111.3 s, `/skill/grasp` on a red block at 124.9 s and 171.1 s, one Nav2 goal at 220.6 s, then arm goals from 286.4 s; ended on the operator's estop at 358.7 s. No `/skill/place` ran, whatever the name says |
+
+Same topics and `npz/` extraction as the 2026-12-21 bags below. No camera topic is in either bag:
+what follows about images is from the nodes' log lines and from a live check of the topics between the two runs.
+
+**Camera topics:**
+
+- **The skills and YOLO read a hand colour topic that nothing publishes.** The D405 hand cameras publish
+  `/realsense/<left|right>_hand/color/image_rect_raw` (and `/compressed`). `golem_skills`
+  (`base.py` `COLOR_STREAM`) and `yolo_server` subscribe to `.../color/image_raw/compressed`, the head
+  camera's name. In the second bag `yolo_server` logs "no frames received yet" for both hands to the
+  end and, after the cameras reconnected, never for the head. The skills node can be started with
+  `-r /realsense/<hand>/color/image_raw/compressed:=/realsense/<hand>/color/image_rect_raw/compressed`
+  for each hand; `h12_real_desktop.launch.py` has no argument for it.
+- **All three cameras can also fail at the source.** Between the runs neither hand camera delivered
+  images, and the head delivered colour and raw depth but no `aligned_depth_to_color`, which locate and grasp
+  need, although every topic was advertised. The hand drivers logged "Frames didn't arrived within 5 seconds" up to 55 s
+  into the second bag, and the first locate failed for want of a head frame. All three devices
+  disconnected at 56-61 s and came back; the head was then complete and locate worked. The bag does
+  not say what reconnected them. This happened with the hand cameras started 15 s after the head (PR #161).
+
+What the runs showed:
+
+- Walking: all three Nav2 goals succeeded. In the first bag: largest leg-target step in the first 0.5 s
+  0.089 rad, walking mean 0.018-0.021 rad, torso pitch -6.4 to -1.0 deg.
+- Locate and detection: with the head camera back, Gemini and SAM found the red block each time (score 0.98),
+  at pelvis (0.38-0.39, -0.24, 0.07) m.
+- **Both grasps failed before the hand left for the block.** Each tried six grasps and ended "no reachable
+  grasp". The take-off, 10 cm straight up from the `prep` posture, was refused or stopped short every
+  time: "out of reach at this standing height", or 35-69 mm short. The gripper opened and never closed.
+- Arm goals in the first bag: 5 refused at 135-150 s because `/plan_arm_trajectory` was not running;
+  of the 16 after that 3 reached, 12 refused or left short as out of reach or touching the body, and 1 stopped by the arm
+  guard (wrists closing at 0.84 m/s, 170 mm apart).
+- Control ticks: at least one tick over 8 ms in nearly every second. The first bag lost 67 policy steps, 49
+  of them in one second at 262.6 s (a 141 ms tick). The second lost 212 (about 0.6 %), in bursts of up to 52 in a
+  second, one of them 1.5 s after its walk ended. None were lost during the Nav2 walks.
+- The node's IMU check, after 5 s standing in the first bag, read roll -0.06 / pitch +1.10 deg against
+  the kinematics, over its 1 deg warning.
+
+## Upper-body stops at zero torque, 2026-12-23
+
+| Bag | Start (local) | Length | What was moved |
+|---|---|---|---|
+| `1223_wrist_limits` | 2026-12-23 14:58 | 330 s | the arms, by hand: both wrists, the left arm, the right shoulder pitch and roll to their stops; **the right shoulder yaw, right elbow and torso not swept** |
+
+`ros2 launch golem_sys_id h12_zero_motors.launch.py record_bag:=false` on the onboard PC, `motor_mode` 1
+(the 2026-12-15 runs were in mode 0). The bag holds `/lowstate`, `/lowcmd`, `/safety/lowcmd_in`,
+`/safety/heartbeat`, `/estop/*` and `/rosout`; every gain and torque in `/lowcmd` is 0 and `/lowstate`
+has no drops. `npz/1223_wrist_limits.npz` is the bag through `analysis/extract.py` with `/rosout`.
+
+The furthest angle held for 0.1 s, against `golem_safety`'s `robots/h12.yaml` (rad; `short` is inside the table):
+
+| Joint | Table | Held | Lower / upper end |
+|---|---|---|---|
+| left wrist roll | -3.0334 / 2.7809 | -3.0273 / 2.7655 | 0.4 / 0.9 deg short |
+| left wrist pitch | -0.4908 / 0.4882 | -0.4864 / 0.4606 | 0.3 / 1.6 deg short |
+| left wrist yaw | -1.2227 / 1.2188 | -1.2135 / 1.2119 | 0.5 / 0.4 deg short |
+| right wrist roll | -2.7842 / 3.0150 | -2.7947 / 2.9985 | 0.6 deg past / 1.0 deg short |
+| right wrist pitch | -0.4605 / 0.4970 | -0.4531 / 0.4881 | 0.4 / 0.5 deg short |
+| right wrist yaw | -1.2086 / 1.2512 | -1.1946 / 1.2280 | 0.8 / 1.3 deg short |
+
+- No limit was changed. A stop pushed by hand is good to about 0.01-0.02 rad (0.6-1.1 deg), and a
+  softer push reads short. `golem_safety` clips 2 deg inside the table, so inside every stop measured
+  here, by 0.4 deg at the left wrist pitch's upper end.
+- To repeat: the left wrist pitch's upper stop (0.466 in `joint_limits_test_2`) and the right wrist
+  yaw's (one or two pushes here; 1.250 on 2026-12-15).
+- The left arm and the right shoulder pitch and roll repeat the table within 1 deg.
+- The right shoulder yaw moved only -0.79 to 0.48 (table -3.04 / 2.66) and the right elbow -0.22 to
+  2.63 (-0.99 / 3.14), in the last 45 s. Those are not stops. The bag does not say whether
+  they were blocked; the right shoulder yaw is the joint of `1221_paperv3_200hz_engage_2`'s torque estop.
+
 ## `PaperV3_100Hz` engage and walks, 2026-12-21
 
 | Bag | Start (local) | Length | What it is |

@@ -108,6 +108,7 @@ import numpy as np
 import rclpy
 import torch
 import yaml
+from custom_ros_messages.srv import PlanArmTrajectory
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -317,6 +318,8 @@ class MarlDeployNode(Node):
         self._state_pub = self.create_publisher(String, "~/state", latched)
         self.create_service(Trigger, "~/confirm_engage", self._on_confirm)
         self._band_cli = self.create_client(Trigger, "/elastic_band/toggle")
+        # only asked whether the server is there (_planner_missing): the goals' solver process calls it
+        self._planner_cli = self.create_client(PlanArmTrajectory, path_client.PLAN_SERVICE)
         grasp = {**GRASP_DEFAULTS, **(cfg.get("grasp_frame_target") or {})}
         unknown = set(grasp) - set(GRASP_DEFAULTS)
         if unknown:
@@ -428,7 +431,19 @@ class MarlDeployNode(Node):
         resp.success = True
         resp.message = "already engaged" if self._engaged else "confirmed: engaging once the pre-pose settles"
         self.get_logger().info(f"operator confirm: {resp.message}")
+        missing = self._planner_missing()
+        if missing:
+            self.get_logger().warn(missing)
+            resp.message += f"; WARNING: {missing}"
         return resp
+
+    def _planner_missing(self) -> str | None:
+        """Return the warning that golem_ompl's planner server is not there, or None. It holds nothing back: standing,
+        walking and direct arm goals go on without it."""
+        if self._planner_cli.service_is_ready():
+            return None
+        return (f"ARM PLANNER NOT RUNNING ({path_client.PLAN_SERVICE}): planned arm goals will be refused; see "
+                "arm_planner_server in the launch's output")
 
     def _grasp_refusal(self) -> str | None:
         """Return why a /grasp_frame_target goal may not start now, or None (read on the action server's thread)."""
@@ -705,6 +720,9 @@ class MarlDeployNode(Node):
                 f"pre-posed ({'settled' if settled else 'NOT SETTLED'}, max err {err:.3f} rad); holding. "
                 "Engage with: ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger",
                 throttle_duration_sec=5.0)
+            missing = self._planner_missing()
+            if missing:
+                self.get_logger().warn(missing, throttle_duration_sec=5.0)
             return
         self.get_logger().info(f"pre-posed ({'settled' if settled else 'timeout'}, max err {err:.3f} rad): engaging")
         ctrl.reset(state, held_target=self._last_sent)

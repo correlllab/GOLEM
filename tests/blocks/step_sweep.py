@@ -30,6 +30,8 @@ LONG_S = 3.5
 SHORT_S = (0.5, 1.0, 2.0)
 # m: a pelvis under this has fallen; the sweep stops, since every later hold is void
 FALLEN_Z = 0.8
+# s of wall time without a new ground truth after which the sweep fails
+SILENT_S = 20.0
 # rad/s and s of a --turns hold
 TURN_RATE, TURN_S = 0.3, 2.0
 ANKLES = ('left_ankle_roll_joint', 'right_ankle_roll_joint')
@@ -83,11 +85,22 @@ class Sweep:
                                                    for n, x in zip(ANKLES, q))))
 
     def hold(self, v, sec):
-        """Publish `v` for `sec` of sim time; return its (start, end)."""
+        """Publish `v` for `sec` of sim time; return its (start, end), or raise on a silent sim."""
+        seen, last = time.monotonic(), len(self.gt)
+
+        def alive():
+            """Raise RuntimeError once no ground truth has come for SILENT_S."""
+            nonlocal seen, last
+            if len(self.gt) != last:
+                seen, last = time.monotonic(), len(self.gt)
+            elif time.monotonic() - seen > SILENT_S:
+                raise RuntimeError(f'no /sim/ground_truth for {SILENT_S:.0f} s')
         while not self.gt:
+            alive()
             rclpy.spin_once(self.n, timeout_sec=.1)
         t0, nxt = self.gt[-1][0], 0.0
         while self.gt[-1][0] < t0 + sec:
+            alive()
             if time.monotonic() > nxt:
                 m = Twist()
                 m.linear.x, m.linear.y, m.angular.z = map(float, v)
@@ -189,7 +202,13 @@ def main():
             for vx in (.22, -.22):
                 recs.append(s.stop_trial(how, vx))
                 print('[step_sweep] ' + json.dumps(recs[-1]), flush=True)
-                fell = fell or recs[-1]['zmin'] < FALLEN_Z
+                fell = recs[-1]['zmin'] < FALLEN_Z
+                if fell:
+                    break
+            if fell:
+                break
+        if fell:
+            break
     if args.stops:
         json.dump(recs, open(os.path.join(args.out, 'stops.json'), 'w'))
         return int(fell)

@@ -24,7 +24,13 @@ PPO-2026-12-21_0347_PaperV3_100Hz/agent_124800:
   step_lmg_creep_tol: 0.03
   # a stop scatters 0.02-0.03 m, so walking off a smaller miss is as likely to add to it
   step_creep_band: 0.05
+  # a landing scatters by about 0.03 m and 0.15 rad, so the default 0.04 m and 0.08 rad would
+  # be corrected over and over; every run in the sim was at these
+  step_lin_tol: 0.08
+  step_ang_tol: 0.15
   # standing after a stop it sways by up to 0.04 m a second for good, and hardly goes further:
   # in 35 rests of 15 s these limits were met within 5.7 s, the defaults in 3
   step_still_lin: 0.03
   step_still_ang: 0.03
+  # above the longest of those rests
+  step_still_max_wait: 8.0

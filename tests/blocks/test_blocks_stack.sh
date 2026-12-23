@@ -195,6 +195,8 @@ done
 [[ "$OPENING" =~ ^(on|off)$ ]] || usage
 [[ "$LOOK_GUARD" =~ ^(on|off)$ ]] || usage
 [[ "$STEP_PROFILE" =~ ^(almi|lmg|gait)$ ]] || usage
+# the measured settings are the whole-body policy's, not the ALMI legs'
+[ "$STEP_PROFILE" != gait ] || [ "$ARM_STACK" = lmg ] || usage
 [[ "$SWEEP" =~ ^(|rest|prep)$ ]] || usage
 [[ "$COARSE" =~ ^(on|off)$ ]] || usage
 [[ "$EXTRA" =~ ^(on|off)$ ]] || usage

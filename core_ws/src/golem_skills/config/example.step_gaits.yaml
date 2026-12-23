@@ -25,3 +25,12 @@ PPO-2026-01-31_1200_Example/agent_100:
   step_lmg_turn_first: 0.15            # rad, a larger yaw error is turned out before the walk
   step_lmg_heading_gain: 1.0           # 1/s, steer the yaw while translating; 0: off
   step_lmg_pose_gain: 1.0              # 1/s, steer the position while translating; 0: off
+  step_lmg_pose_min_speed: 0.2         # m/s, the least command of a position-steered walk
+  step_lmg_creep_tol: 0.03             # m, how early an approach's walk may stop
+  step_creep_band: 0.05                # m, an approach may end this much off the asked distance
+  step_lin_tol: 0.08                   # m, a step within this of its target is reached; a
+                                       # shorter move is not walked at all
+  step_ang_tol: 0.15                   # rad, the same for the yaw
+  step_still_lin: 0.03                 # m the base may sway within step_still_sec and be at rest
+  step_still_ang: 0.03                 # rad, the same for the yaw
+  step_still_max_wait: 8.0             # s to wait for that rest before the step fails

@@ -1,5 +1,6 @@
 """Load the step skill's parameter values measured for one lmg_deploy policy."""
 
+import math
 from pathlib import PurePosixPath
 
 # the `step_gait` value that names the policy lmg_deploy ships
@@ -15,8 +16,9 @@ def policy_key(checkpoint):
 
 
 def _is_number(value):
-    """Return whether a YAML value is a number, not a bool."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """Return whether a YAML value is a finite number, not a bool."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
 
 
 def gait_values(gaits, key, defaults):
@@ -27,9 +29,12 @@ def gait_values(gaits, key, defaults):
     {parameter: default}. Raise ValueError when the policy has no entry, or an entry names
     an unknown parameter or holds a value of another kind.
     """
-    if key not in gaits:
-        raise ValueError(f'no step gait measured for policy {key!r} (known: {sorted(gaits)}): '
-                         'run tests/blocks/test_blocks_stack.sh --step-sweep and add one')
+    if not isinstance(gaits, dict) or key not in gaits:
+        raise ValueError(f'no step gait measured for policy {key!r} '
+                         f'(known: {sorted(gaits or [])}): run '
+                         'tests/blocks/test_blocks_stack.sh --step-sweep and add one')
+    if not isinstance(gaits[key], dict):
+        raise ValueError(f'step gait {key!r} is {gaits[key]!r}, not step_* values')
     out = {}
     for name, value in gaits[key].items():
         if name not in defaults:
@@ -42,7 +47,7 @@ def gait_values(gaits, key, defaults):
                                  f'{len(defaults[name])} numbers')
             out[name] = [float(v) for v in value]
             continue
-        if not (want is float and _is_number(value)) and type(value) is not want:
+        if not _is_number(value) if want is float else type(value) is not want:
             raise ValueError(f'step gait {key!r}: {name} is {value!r}, not a {want.__name__}')
         out[name] = want(value)
     return out

@@ -265,8 +265,8 @@ def list_places(root):
     entries = sorted(os.listdir(root)) if os.path.isdir(root) else []
     for name in (e[len(REPLACED):] for e in entries if e.startswith(REPLACED)):
         if name not in entries:
-            places[name] = ('it is being replaced, or that was interrupted: then the next bringup or '
-                            'save puts it back')
+            places[name] = ('it is being replaced, or that was interrupted: then the next '
+                            'bringup or save puts it back')
     for name in entries:
         if name_error(name) or not os.path.isdir(os.path.join(root, name)):
             continue

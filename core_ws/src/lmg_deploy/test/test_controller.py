@@ -367,11 +367,14 @@ def test_legs_action_mapping_and_last_action():
 
 
 def test_position_bounds_inside_hard_limits_and_target_limits():
-    """Targets stay target_margin inside the URDF limits, narrowed to target_limits where it names a joint.
-
-    target_limits is export.yaml's GOLEM position e-stop range; the margin is negative.
-    """
-    ctrl, cfg = _controller(target_limits={"left_hip_yaw_joint": [-0.1, 0.05], "left_elbow_joint": [-0.2, 0.3]})
+    """Targets stay target_margin (negative: inside) from the URDF limits, narrowed to target_limits where it names a
+    joint; with the shipped export every joint's bounds lie within its target_limits."""
+    ctrl, cfg = _controller()
+    assert set(cfg["target_limits"]) == set(cfg["joint_names"])
+    shipped = np.array([cfg["target_limits"][name] for name in cfg["joint_names"]])
+    assert np.all(ctrl.lower >= shipped[:, 0]) and np.all(ctrl.upper <= shipped[:, 1])
+    ctrl, cfg = _controller(target_margin=-0.001, target_limits={"left_hip_yaw_joint": [-0.1, 0.05],
+                                                                 "left_elbow_joint": [-0.2, 0.3]})
     hard = _kin(cfg).joint_limits
     np.testing.assert_allclose(ctrl.upper[1], hard[1, 1] - 0.001)
     np.testing.assert_allclose(ctrl.lower[1], hard[1, 0] + 0.001)

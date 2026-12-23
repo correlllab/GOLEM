@@ -18,6 +18,7 @@ No ROS here: golem_slam.places_node takes the map and the graph from the running
 """
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import os
 import re
@@ -134,10 +135,37 @@ def write_polygon(folder, map_id, polygon):
         'polygon': [[float(x), float(y)] for x, y in polygon]})
 
 
+@contextmanager
+def _locked(root):
+    """
+    Hold root for one save, against other processes too: ValueError when another one has it.
+
+    The lock is the system's own on the folder, so it ends with the process that holds it.
+    """
+    handle = os.open(root, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f'another save into {root} is running') from None
+        yield
+    finally:
+        os.close(handle)
+
+
 def recover(root):
-    """Put back every place a save had moved aside and not replaced; drop the replaced ones."""
-    if not os.path.isdir(root):
-        return
+    """
+    Put back every place a save had moved aside and not replaced; drop the replaced ones.
+
+    ValueError when a save is running: that save does it.
+    """
+    if os.path.isdir(root):
+        with _locked(root):
+            _recover(root)
+
+
+def _recover(root):
+    """Do recover's work on a root that is locked."""
     for entry in os.listdir(root):
         if entry.startswith(REPLACED):
             old, place = os.path.join(root, entry), os.path.join(root, entry[len(REPLACED):])
@@ -153,15 +181,23 @@ def new_place(root, name, overwrite=False):
     Give (folder, map_id) to write a place's files into; the place appears when the body ends.
 
     The caller writes the graph, the map and maybe the polygon, then finish_place(). An
-    exception in the body leaves root as it was. ValueError: the name is bad or taken.
-    One save at a time for each root.
+    exception in the body leaves root as it was. ValueError: the name is bad or taken, or
+    another save into root is running, in this process or another.
     """
     error = name_error(name)
     if error:
         raise ValueError(error)
-    place = os.path.join(root, name)
     os.makedirs(root, exist_ok=True)
-    recover(root)
+    with _locked(root):
+        with _new_place(root, name, overwrite) as made:
+            yield made
+
+
+@contextmanager
+def _new_place(root, name, overwrite):
+    """Do new_place's work on a root that is locked."""
+    place = os.path.join(root, name)
+    _recover(root)
     if os.path.lexists(place) and not overwrite:
         raise ValueError(f'the place {name!r} exists; nothing was changed. Choose another name, '
                          'or ask to overwrite it')
@@ -185,7 +221,7 @@ def new_place(root, name, overwrite=False):
         shutil.rmtree(replaced, ignore_errors=True)
     except BaseException:
         shutil.rmtree(partial, ignore_errors=True)
-        recover(root)
+        _recover(root)
         raise
 
 
@@ -234,7 +270,8 @@ def read_place(root, name):
         raise ValueError(f'{path} has format {place.get("format")!r}; this version reads '
                          f'{FORMAT}')
     files = place.get('files')
-    if (not isinstance(files, dict) or not isinstance(place.get('map_id'), str)
+    if (not isinstance(files, dict) or not all(isinstance(entry, str) for entry in files)
+            or not isinstance(place.get('map_id'), str)
             or not place['map_id'] or not place.get('saved') or 'robot' not in place
             or not {*GRAPH_FILES, MAP_IMAGE, MAP_META} <= set(files)):
         raise ValueError(f'{path}/{PLACE} lacks its map_id, robot, date or some of its files')

@@ -1,5 +1,7 @@
 """Tests of the place folders: what a save writes, refuses and leaves behind when it fails."""
 import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -95,6 +97,31 @@ def test_a_failed_save_changes_nothing(tmp_path, overwrite):
         assert places.read_place(str(tmp_path), 'kitchen')['map_id'] == first
 
 
+def test_two_processes_cannot_save_into_one_folder_at_once(tmp_path):
+    """While one saves, another process's save and recover are refused and change nothing."""
+    other = """
+import sys
+from golem_slam import places
+for run in (lambda: places.new_place(sys.argv[1], 'kitchen').__enter__(),
+            lambda: places.recover(sys.argv[1])):
+    try:
+        run()
+    except ValueError as error:
+        print(error)
+"""
+    save(tmp_path)
+    with pytest.raises(ValueError, match='not finished'), \
+            places.new_place(str(tmp_path), 'kitchen', overwrite=True) as (folder, _):
+        before = sorted(os.listdir(tmp_path))
+        said = subprocess.run([sys.executable, '-c', other, str(tmp_path)], check=True,
+                              capture_output=True, text=True,
+                              env={**os.environ, 'PYTHONPATH': os.pathsep.join(sys.path)}).stdout
+        assert said.count('is running') == 2, said
+        assert sorted(os.listdir(tmp_path)) == before and os.path.isdir(folder)
+    # the lock ends with the save, a failed one too
+    save(tmp_path, overwrite=True)
+
+
 @pytest.mark.parametrize('calls_before_death', [0, 1, 2])
 def test_a_save_killed_while_it_replaces_loses_no_place(tmp_path, monkeypatch,
                                                         calls_before_death):
@@ -112,7 +139,7 @@ def test_a_save_killed_while_it_replaces_loses_no_place(tmp_path, monkeypatch,
     with monkeypatch.context() as patch:
         patch.setattr(places.os, 'rename', rename)
         patch.setattr(places.shutil, 'rmtree', lambda *_, **__: None)
-        patch.setattr(places, 'recover', lambda _root: None)
+        patch.setattr(places, '_recover', lambda _root: None)
         try:
             save(tmp_path, overwrite=True)
         except SystemExit:

@@ -65,7 +65,7 @@ class PlacesNode(Node):
         # a place whose replacing a killed bringup left half done
         try:
             places.recover(self.root)
-        except OSError as error:
+        except (ValueError, OSError) as error:
             self.get_logger().error(f'an interrupted save could not be put right: {error}')
         self.new_map = threading.Condition()
         self.map, self.map_count = None, 0
@@ -92,8 +92,11 @@ class PlacesNode(Node):
         self.workspace_heard = self.get_clock().now()
 
     def _on_list(self, _request, response):
-        """Answer with the saved places."""
-        response.success, response.message = True, places.describe(self.root)
+        """Answer with the saved places, or why they cannot be read."""
+        try:
+            response.success, response.message = True, places.describe(self.root)
+        except OSError as error:
+            response.success, response.message = False, f'cannot read {self.root}: {error}'
         return response
 
     def _on_save(self, request, response):

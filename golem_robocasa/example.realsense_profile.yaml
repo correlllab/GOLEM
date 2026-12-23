@@ -20,6 +20,12 @@ cameras:
     # color/image_raw; realsense-ros up to 4.57.3 names a D405's
     # color/image_rect_raw.
     color_image: color/image_raw
+    # true: publish that image uncompressed beside its /compressed topic. Optional,
+    # default false. The depth images are only published compressed.
+    color_raw: false
+    # true: publish depth/color/points, unless GOLEM_CAMERA_POINTCLOUD=0. Optional,
+    # default false.
+    points: true
     # frame_id of the colour image, aligned depth and their camera_info.
     color_frame: head_color_optical_frame
     # frame_id of depth/image_rect_raw, its camera_info and depth/color/points.

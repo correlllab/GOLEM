@@ -396,7 +396,8 @@ class GraspGoalServer:
                         quat_apply_inverse(aim[3:], poses[arm, :3] - aim[:3]),
                         quat_mul(quat_conjugate(aim[3:]), poses[arm, 3:])])
                     poses[arm] = aim
-            controller.request_motion(poses, list(goal.targets), goal.motion.path, goal.motion.dt)
+            controller.request_motion(poses, list(goal.targets), goal.motion.path, goal.motion.dt,
+                                      center_torso=goal.motion.aims is None)
         goal.deadline = now + goal.timeout_s
         goal.judge, goal.near = GoalJudge(*self._tolerance), GoalJudge(*self._tolerance)
         self._active = goal

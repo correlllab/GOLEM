@@ -49,9 +49,10 @@ class StandInController:
         """Return the stance frame at the pelvis."""
         return np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0])
 
-    def request_motion(self, poses, arms, path, dt):
+    def request_motion(self, poses, arms, path, dt, center_torso=True):
         """Record a checked motion and command the targeted arms' poses."""
         self.motions.append((np.array(path), dt))
+        self.center_torso = center_torso
         for arm in arms:
             self.believed[arm] = poses[arm]
 
@@ -424,9 +425,9 @@ def test_a_queued_goal_is_planned_from_where_the_goal_before_it_ended(planned_ri
     ctrl = planned_rig.ctrl
     inner = ctrl.request_motion
 
-    def request_motion(poses, arms, path, dt):
+    def request_motion(poses, arms, path, dt, center_torso):
         """Move at once, by less than the start tolerance."""
-        inner(poses, arms, path, dt)
+        inner(poses, arms, path, dt, center_torso)
         ctrl.ik_q = ctrl.ik_q + 0.05
 
     ctrl.request_motion = request_motion
@@ -470,6 +471,7 @@ def test_a_goal_out_of_reach_ends_at_the_nearer_pose_with_the_errors_left(planne
     handle = planned_rig.send({0: (pos + [0.05, 0.0, 0.0], turned)}, feedback=lambda m: feedback.append(m.feedback))
     result = planned_rig.run(handle, 3.0).result
     np.testing.assert_allclose(planned_rig.ctrl.believed[0], aims[0], atol=1e-9)
+    assert not planned_rig.ctrl.center_torso
     assert result.outcome == Result.REACHED_APPROXIMATE and not result.success
     assert "out of reach" in result.message and "left 50.0 mm 0.300 rad" in result.message
     assert feedback[-1].left_error_m == pytest.approx(0.05, abs=1e-6)

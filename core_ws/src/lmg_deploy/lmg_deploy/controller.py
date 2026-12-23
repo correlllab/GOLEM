@@ -317,6 +317,7 @@ class MarlController:
         self.joint_hold = False   # hold_joints(): the joint solution stays where it is
         # request_motion()'s path the joint solution runs along: (waypoints (N, 15) rad, dt s, s since its start)
         self.path: tuple[np.ndarray, float, float] | None = None
+        self.center_torso = True                # each step's solve pulls the torso toward 0, as training's does
         self.seed_error = 0.0                   # m: the joint solution's wrist position error, the worse goal arm
         self.steps = 0                          # since reset: the gait clock
         self.cmd_filtered = np.zeros(3)         # the command low-pass starts from zero, as training's does
@@ -369,6 +370,7 @@ class MarlController:
         poses = np.asarray(poses, dtype=np.float64).reshape(self.num_arms, 7)
         self.joint_hold = False
         self.path = None
+        self.center_torso = True
         stance = self.stance_frame(self.last_state)
         for arm in arms:
             self.believed[arm, :3] = poses[arm, :3]
@@ -435,12 +437,13 @@ class MarlController:
                                      max(float(np.linalg.norm(r)) for _, r in errors))))
         return found
 
-    def request_motion(self, poses: np.ndarray, arms, path: np.ndarray, dt: float) -> None:
+    def request_motion(self, poses: np.ndarray, arms, path: np.ndarray, dt: float, center_torso: bool = True) -> None:
         """Start an arm goal along a checked path: request_arm_goal()'s poses and arms, and path (N, 15) rad.
 
         The wrists' commands are the goal's at once, as for any goal. The joint solution runs along the path, a waypoint
         every dt s (0: it goes to the last one at once, so the trajectory's own limits make a straight joint move), and
-        is solved for the goal again from the path's end.
+        is solved for the goal again from the path's end. center_torso False: for poses at the arms' limits, which cannot
+        make up for the torso being pulled toward 0, so that the hands would drift off them.
         """
         stance = self.stance_frame(self.last_state)
         for arm in arms:
@@ -451,6 +454,7 @@ class MarlController:
         self.mode = Mode.ARM
         self.joint_hold = False
         self.path = (np.asarray(path, dtype=np.float64), float(dt), 0.0)
+        self.center_torso = bool(center_torso)
 
     def _step_path(self) -> None:
         """Move the joint solution one step along the path; at its end the goal is solved again from there."""
@@ -484,6 +488,7 @@ class MarlController:
             arms = range(self.num_arms)
         self.joint_hold = False
         self.path = None
+        self.center_torso = True
         self.kin.update(q)
         stance = self.stance_frame(self.last_state)
         for arm in arms:
@@ -670,7 +675,7 @@ class MarlController:
             return
         start = self.default.copy()
         start[UPPER_START:] = self.seed_q
-        self.seed_q = self._solve(start, int(self.arm_ik["solve"]["step_iters"]))
+        self.seed_q = self._solve(start, int(self.arm_ik["solve"]["step_iters"]), self.center_torso)
         q = self.default.copy()
         q[UPPER_START:] = self.seed_q
         wrists = self.kin.wrist_positions(q)

@@ -548,3 +548,76 @@ def test_a_hand_that_would_have_to_turn_too_far_does_not_go_there_turned(solver)
     angle = [goal_planner.pose_error(*solver._frames.grasp_pose(0, pose[0, :3], pose[0, 3:]), place, turned)[1]
              for pose in (start, end)]
     assert angle[1] <= angle[0] + 1e-6
+
+
+def _carry_on(solver, ctrl, side, count):
+    """Carry CARRIES' block up 10 cm and then sideways (m, + left) in count 2 cm goals, the real controller ctrl running
+    each motion for 2 s; return (each reached goal's (m, rad) left, the last motion, the controller's state)."""
+    frames, left, motion = solver._frames, [], None
+    snapshot, _ = _carry(solver, *CARRIES[0])
+    q = snapshot.measured.copy()
+
+    def state():
+        """Return the robot standing level with the arms at the controller's own command."""
+        q[UPPER_START:] = ctrl.ik_q
+        return RobotState(q=q.copy(), dq=np.zeros(27), quat=np.array([1.0, 0.0, 0.0, 0.0]), gyro=np.zeros(3))
+
+    ctrl.reset(state())
+    ctrl.step(state())
+    ctrl.ik_q, ctrl.seed_q, ctrl.traj_v[:] = snapshot.joints.copy(), snapshot.joints.copy(), 0.0
+    start = solver._hands(snapshot.joints)
+    place, turn = frames.grasp_pose(0, start[0, :3], start[0, 3:])
+    for shift in ([[0.0, 0.0, 0.02 * k] for k in range(1, 6)] + [[0.0, side * 0.02 * k, 0.1] for k in range(1, 7)])[:count]:
+        at = solver._hands(ctrl.ik_q)
+        goals = at.copy()
+        goals[0] = frames.wrist_goal(0, place + shift, turn)
+        try:
+            motion = solver.motion(goals, Snapshot(ctrl.ik_q.copy(), at, ctrl.stance_frame(ctrl.last_state), q.copy()),
+                                   TOLERANCE, False)
+        except GoalRefused:
+            continue
+        ctrl.request_motion(goals if motion.aims is None else motion.aims, [0], motion.path, motion.dt,
+                            **({} if motion.aims is None else {"center_torso": False}))
+        for _ in range(200):
+            ctrl.step(state())
+        end = solver._hands(ctrl.ik_q)
+        left.append(goal_planner.pose_error(*frames.grasp_pose(0, end[0, :3], end[0, 3:]), place + shift, turn))
+    return left, motion, state
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_a_chain_of_goals_past_the_wrists_range_does_not_turn_the_hand_on_and_on(solver, side):
+    """The held block stays within NEAR_TURN_RAD of the turn asked for however many goals follow, the hand turns no more
+    than 0.12 rad further from one to the next, and it does not turn back and forth."""
+    ctrl, _ = shipped._controller()
+    left, _, _ = _carry_on(solver, ctrl, side, 11)
+    turns = np.array([turn for _, turn in left])
+    assert len(turns) >= 5 and turns.max() <= goal_planner.NEAR_TURN_RAD + 0.01
+    steps = np.diff(turns)
+    assert steps.max() < 0.12
+    ways = np.sign(steps[np.abs(steps) > 0.03])
+    assert np.count_nonzero(np.diff(ways)) <= 1
+
+
+def test_the_hand_stays_at_a_pose_at_its_limits(solver):
+    """Sent to the nearer pose of a goal out of reach, the controller keeps the pinch point there. Pulling the torso back
+    to 0 meanwhile, as for any other goal, takes it away; the next goal pulls again."""
+    ctrl, _ = shipped._controller()
+    _, motion, state = _carry_on(solver, ctrl, -1.0, 7)
+    assert motion.aims is not None and not ctrl.center_torso
+
+    def off():
+        """Return how far (m) the pinch point is from the nearer pose's."""
+        at, to = solver._hands(ctrl.ik_q)[0], motion.aims[0]
+        return np.linalg.norm(solver._frames.grasp_pose(0, at[:3], at[3:])[0] - solver._frames.grasp_pose(0, to[:3], to[3:])[0])
+
+    for _ in range(400):
+        ctrl.step(state())
+    assert off() < 0.002
+    ctrl.center_torso = True
+    for _ in range(400):
+        ctrl.step(state())
+    assert off() > 0.004
+    ctrl.center_torso = False
+    ctrl.request_arm_goal(ctrl.rest_pose)
+    assert ctrl.center_torso

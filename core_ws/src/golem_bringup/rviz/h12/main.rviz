@@ -907,7 +907,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/left_hand/color/image_rect_raw
+        Value: /realsense/left_hand/color/image_rect_raw/compressed
       Value: true
     - Class: rviz_default_plugins/Image
       Enabled: true
@@ -935,7 +935,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/right_hand/color/image_rect_raw
+        Value: /realsense/right_hand/color/image_rect_raw/compressed
       Value: true
     - Alpha: 0.699999988079071
       Class: rviz_default_plugins/Map
@@ -1330,7 +1330,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/left_hand/color/image_raw/compressed/annotated
+        Value: /realsense/left_hand/color/image_rect_raw/compressed/annotated
       Value: false
     - Class: rviz_default_plugins/Image
       Enabled: false
@@ -1344,7 +1344,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/right_hand/color/image_raw/compressed/annotated
+        Value: /realsense/right_hand/color/image_rect_raw/compressed/annotated
       Value: false
     - Class: rviz_default_plugins/Image
       Enabled: false

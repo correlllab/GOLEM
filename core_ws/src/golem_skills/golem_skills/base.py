@@ -84,9 +84,11 @@ from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
 CAMERA_NS = '/realsense/head'
-# The RealSense streams under a camera namespace, head and hands alike: color
-# (JPEG), depth aligned to the color grid (compressedDepth, uint16 mm), intrinsics
+# The RealSense streams under a camera namespace: color (JPEG), depth aligned to
+# the color grid (compressedDepth, uint16 mm), intrinsics. The hand cameras' color
+# has another name: cl_realsense's h12_hand_cameras.launch.py.
 COLOR_STREAM = 'color/image_raw/compressed'
+HAND_COLOR_STREAM = 'color/image_rect_raw/compressed'
 DEPTH_STREAM = 'aligned_depth_to_color/image_raw/compressedDepth'
 CAMERA_INFO_STREAM = 'color/camera_info'
 COLOR_IMAGE_TOPIC = f'{CAMERA_NS}/{COLOR_STREAM}'
@@ -606,7 +608,7 @@ class SkillsBase(SkillClients, Perception, Node):
         self._hand_cams = {}
         for arm, ns in self.robot.hand_camera_ns.items():
             cam = self._hand_cams[arm] = HandCameraCache()
-            for typ, stream, cb in ((CompressedImage, COLOR_STREAM, cam.add_color),
+            for typ, stream, cb in ((CompressedImage, HAND_COLOR_STREAM, cam.add_color),
                                     (CompressedImage, DEPTH_STREAM, cam.add_depth),
                                     (CameraInfo, CAMERA_INFO_STREAM, cam.set_info)):
                 self.create_subscription(typ, f'{ns}/{stream}', cb,
@@ -624,7 +626,7 @@ class SkillsBase(SkillClients, Perception, Node):
                 read_only=True)).value
         detection_topics = {
             arm: self.declare_parameter(
-                f'servo_detection_topic_{arm}', f'{ns}/{COLOR_STREAM}/{DETECTIONS_SUFFIX}',
+                f'servo_detection_topic_{arm}', f'{ns}/{HAND_COLOR_STREAM}/{DETECTIONS_SUFFIX}',
                 ParameterDescriptor(
                     description=(f'DetectionBundle topic of the {arm} hand camera, read '
                                  'with servo_box_source detections; the default is '

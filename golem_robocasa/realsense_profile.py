@@ -212,6 +212,7 @@ class CameraSpec:
     color_frame: str
     depth_frame: str
     T_color_depth: np.ndarray  # p_color_optical = T p_depth_optical
+    color_image: str = "color/image_raw"  # the colour image's topic under /realsense/<ns>/
 
 
 def camera_specs(model, cameras, profile, scale, fallback_size):
@@ -245,6 +246,7 @@ def camera_specs(model, cameras, profile, scale, fallback_size):
             depth_info=depth_info, depth_image=depth_image,
             color_frame=cam["color_frame"], depth_frame=cam["depth_frame"],
             T_color_depth=frame_transform(cam, cam["color_frame"], cam["depth_frame"]),
+            color_image=cam.get("color_image", CameraSpec.color_image),
         ))
     return specs
 

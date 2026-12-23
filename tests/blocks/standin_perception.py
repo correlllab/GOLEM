@@ -93,7 +93,9 @@ CAMERAS = {
 }
 FRAME_CAMERA = {frame: cam for cam, frame in CAMERAS.items()}
 BASE_FRAME = "pelvis"
-COLOR_TOPIC = "/realsense/{}/color/image_raw/compressed"
+# The hand cameras publish their colour under another name than the head's.
+COLOR_TOPICS = {cam: f"/realsense/{cam}/color/image_{'' if cam == 'head' else 'rect_'}raw/compressed"
+                for cam in CAMERAS}
 INFO_TOPIC = "/realsense/{}/color/camera_info"
 READY_TOPIC = "/blocks_standin/ready"
 GT_KEEP_S = 5.0  # s of sim time of ground truth kept for stamp matching
@@ -135,7 +137,7 @@ class StandinPerception(Node):
             self.create_subscription(CameraInfo, INFO_TOPIC.format(cam),
                                      lambda m, c=cam: self.info.__setitem__(c, m),
                                      qos_profile_sensor_data, callback_group=group)
-            self.create_subscription(CompressedImage, COLOR_TOPIC.format(cam),
+            self.create_subscription(CompressedImage, COLOR_TOPICS[cam],
                                      lambda m, c=cam: self.last_image.__setitem__(c, m),
                                      qos_profile_sensor_data, callback_group=group)
         from custom_ros_messages.srv import GeminiQuery, SamSegment

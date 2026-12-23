@@ -77,8 +77,8 @@
         "/realsense/left_hand/aligned_depth_to_color/image_raw": "sensor_msgs/msg/Image",
         "/realsense/left_hand/aligned_depth_to_color/image_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/realsense/left_hand/color/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/left_hand/color/image_raw": "sensor_msgs/msg/Image",
-        "/realsense/left_hand/color/image_raw/compressed": "sensor_msgs/msg/CompressedImage",
+        "/realsense/left_hand/color/image_rect_raw": "sensor_msgs/msg/Image",
+        "/realsense/left_hand/color/image_rect_raw/compressed": "sensor_msgs/msg/CompressedImage",
         "/realsense/left_hand/depth/camera_info": "sensor_msgs/msg/CameraInfo",
         "/realsense/left_hand/depth/color/points": "sensor_msgs/msg/PointCloud2",
         "/realsense/left_hand/depth/image_rect_raw": "sensor_msgs/msg/Image",
@@ -87,8 +87,8 @@
         "/realsense/right_hand/aligned_depth_to_color/image_raw": "sensor_msgs/msg/Image",
         "/realsense/right_hand/aligned_depth_to_color/image_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/realsense/right_hand/color/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/right_hand/color/image_raw": "sensor_msgs/msg/Image",
-        "/realsense/right_hand/color/image_raw/compressed": "sensor_msgs/msg/CompressedImage",
+        "/realsense/right_hand/color/image_rect_raw": "sensor_msgs/msg/Image",
+        "/realsense/right_hand/color/image_rect_raw/compressed": "sensor_msgs/msg/CompressedImage",
         "/realsense/right_hand/depth/camera_info": "sensor_msgs/msg/CameraInfo",
         "/realsense/right_hand/depth/color/points": "sensor_msgs/msg/PointCloud2",
         "/realsense/right_hand/depth/image_rect_raw": "sensor_msgs/msg/Image",
@@ -498,7 +498,7 @@
       "type": "sensor_msgs/msg/CameraInfo",
       "width": 256
     },
-    "/realsense/left_hand/color/image_raw": {
+    "/realsense/left_hand/color/image_rect_raw": {
       "encoding": "rgb8",
       "frame_id": "left_hand_color_optical_frame",
       "height": 256,
@@ -513,7 +513,7 @@
       "type": "sensor_msgs/msg/Image",
       "width": 256
     },
-    "/realsense/left_hand/color/image_raw/compressed": {
+    "/realsense/left_hand/color/image_rect_raw/compressed": {
       "encoding": "rgb8; jpeg compressed bgr8",
       "frame_id": "left_hand_color_optical_frame",
       "height": null,
@@ -673,7 +673,7 @@
       "type": "sensor_msgs/msg/CameraInfo",
       "width": 256
     },
-    "/realsense/right_hand/color/image_raw": {
+    "/realsense/right_hand/color/image_rect_raw": {
       "encoding": "rgb8",
       "frame_id": "right_hand_color_optical_frame",
       "height": 256,
@@ -688,7 +688,7 @@
       "type": "sensor_msgs/msg/Image",
       "width": 256
     },
-    "/realsense/right_hand/color/image_raw/compressed": {
+    "/realsense/right_hand/color/image_rect_raw/compressed": {
       "encoding": "rgb8; jpeg compressed bgr8",
       "frame_id": "right_hand_color_optical_frame",
       "height": null,

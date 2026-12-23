@@ -28,7 +28,10 @@ from launch import LaunchContext
 from launch.actions import (
     DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction)
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
+from launch_ros.actions import Node
 import pytest
+import rclpy
+from sensor_msgs.msg import CompressedImage, Image
 import yaml
 
 from test_g1_launch import (
@@ -154,6 +157,39 @@ def test_lmg_real_starts_the_hand_cameras_only_when_asked(use_hand_cameras):
     (include,) = timer.actions
     assert Path(_location(include)).name == 'h12_hand_cameras.launch.py'
     assert include.condition.evaluate(context) == (use_hand_cameras == 'true')
+
+
+@pytest.mark.parametrize('driver_name', ['image_rect_raw', 'image_raw'])
+@pytest.mark.parametrize('hand', ['left_hand', 'right_hand'])
+def test_the_hand_cameras_publish_the_colour_golem_reads(hand, driver_name):
+    """Whichever name the driver version has for a D405's colour, it is image_rect_raw here."""
+    path = os.path.join(get_package_share_directory('cl_realsense'), 'launch',
+                        'h12_hand_cameras.launch.py')
+    spec = importlib.util.spec_from_file_location('h12_hand_cameras', path)
+    cameras = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cameras)
+    context = LaunchContext()
+    (camera,) = [node for node in cameras.generate_launch_description().entities
+                 if isinstance(node, Node)
+                 and _text(context, node._Node__node_name) == hand]
+    args = ['--ros-args']
+    for old, new in camera._Node__remappings:
+        args += ['-r', f'{_text(context, old)}:={_text(context, new)}']
+    ros = rclpy.Context()
+    rclpy.init(args=args, context=ros)
+    try:
+        driver = rclpy.create_node(hand, namespace='/realsense', context=ros)
+        # image_transport advertises each transport as a topic of its own
+        topics = [driver.create_publisher(CompressedImage, f'~/color/{driver_name}/compressed', 1),
+                  driver.create_publisher(Image, f'~/color/{driver_name}', 1)]
+        assert [topic.topic_name for topic in topics] == [
+            f'/realsense/{hand}/color/image_rect_raw/compressed',
+            f'/realsense/{hand}/color/image_rect_raw']
+        depth = driver.create_publisher(Image, '~/depth/image_rect_raw', 1)
+        assert depth.topic_name == f'/realsense/{hand}/depth/image_rect_raw'
+        driver.destroy_node()
+    finally:
+        rclpy.shutdown(context=ros)
 
 
 def test_lmg_sim_runs_lmg_reals_operator_gates(monkeypatch):

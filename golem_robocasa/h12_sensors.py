@@ -3,7 +3,7 @@
 Each camera publishes the topics, frames and TF of the real robot's RealSense
 driver (realsense_profile.yaml / realsense_profile.py), under
 /realsense/<namespace>/* (namespaces head, left_hand, right_hand). Shown for
-`head`:
+`head`; the hands' colour image is color/image_rect_raw (CameraSpec.color_image):
   /realsense/head/color/image_raw                               sensor_msgs/Image (rgb8)
   /realsense/head/color/image_raw/compressed                    sensor_msgs/CompressedImage (jpeg)
   /realsense/head/color/camera_info                             sensor_msgs/CameraInfo
@@ -414,8 +414,8 @@ class H12Sensors:
             ids.append(cam_id)
         base = f"/realsense/{spec.ns}"
         topics = {
-            "color": (Image, "color/image_raw"),
-            "color_jpeg": (CompressedImage, "color/image_raw/compressed"),
+            "color": (Image, spec.color_image),
+            "color_jpeg": (CompressedImage, f"{spec.color_image}/compressed"),
             "color_info": (CameraInfo, "color/camera_info"),
             "aligned": (Image, "aligned_depth_to_color/image_raw"),
             "aligned_png": (CompressedImage, "aligned_depth_to_color/image_raw/compressedDepth"),

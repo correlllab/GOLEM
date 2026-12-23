@@ -50,6 +50,6 @@ def test_safety_config_loads_with_zero_gains_and_torque():
     limits = config['limits']
     assert limits['kp_max'] == 0.0 and limits['kd_max'] == 0.0, text
     assert all(tau == 0.0 for tau in limits['tau_clip']), text
-    # knee: the profile's [-0.12, 2.19] widened by 0.5 rad at each end
-    assert limits['q_estop_low'][3] == pytest.approx(-0.62), text
-    assert limits['q_estop_high'][3] == pytest.approx(2.69), text
+    # left knee: its measured stops [-0.1374, 2.0852] widened by 0.5 rad at each end
+    assert limits['q_estop_low'][3] == pytest.approx(-0.6374), text
+    assert limits['q_estop_high'][3] == pytest.approx(2.5852), text

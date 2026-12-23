@@ -320,6 +320,21 @@ def test_no_look_from_inside_at_the_wall_of_the_next_room(x):
     assert s._remembered_view(s.frames, [], []) is None
 
 
+@pytest.mark.parametrize('degrees', [10, 20, 30, 45, 60, 80])
+def test_a_thin_slanted_wall_has_no_gaps(degrees):
+    """No view crosses a wall one cell thick whose cells touch only at corners in places."""
+    grid = Skill()._frontier_grids['map']
+    along = np.array([math.cos(math.radians(degrees)), math.sin(math.radians(degrees))])
+    across, middle = np.array([-along[1], along[0]]), np.array([4.03, 3.04])
+    # one cell for each step along the wall's longer axis
+    for i in range(-20, 21):
+        x, y = middle + i * RES / max(along) * along
+        grid.data[int(y / RES), int(x / RES)] = 100
+    for offset in np.arange(-1.0, 1.0, 0.013):
+        start, end = (middle + offset * along + side * across for side in (0.5, -0.5))
+        assert math.dist(first_obstacle(grid, start, end), end) > 0.2, offset
+
+
 def test_the_view_starts_past_the_noise_the_robot_stood_on():
     """An occupied cell under the remembered pose does not end its view; one further on does."""
     grid = Skill()._frontier_grids['map']

@@ -1,13 +1,13 @@
 """
 Compute the hand-camera look poses: where a hand must be for its camera to see a point whole.
 
-The H1-2's Magpie finger links hide the hand image's columns left of about 0.5 and
-right of about 0.86 of its width (measured on the RoboCasa hand cameras, 256 px wide:
-u < 127 and u > 220), so of the 58 deg image only a band 90 px wide (the half away
-from the wrist) sees anything; along the band (the image's v) the camera sees about
-0.55 of its depth to each side. A look pose is therefore solved, not chosen: aim_pose()
-puts a pelvis-frame point at a chosen pixel of that band (AIM_PIXEL) at a chosen depth
-along the optical axis, for a hand tilted `pitch` below horizontal and turned `yaw`
+The H1-2's Magpie finger links leave the hand camera only a band of its view (the half
+away from the wrist): from the optical axis to 0.4 of the depth beside it (VISIBLE_X);
+along the band (the image's v) the camera sees about 0.55 of its depth to each side.
+The band is fixed to the hand, so it is kept as directions and turned into pixels with
+the camera's own intrinsics (visible_u). A look pose is therefore solved, not chosen:
+aim_pose() puts a pelvis-frame point in a chosen direction of that band (AIM_XY) at a
+chosen depth along the optical axis, for a hand tilted `pitch` below horizontal and turned `yaw`
 about the vertical (look_rotation(): the pinch frame's +X, the approach, is the
 camera's optical axis; its +Y, the fingers' closing axis, stays horizontal).
 cube_box() projects a cube there and says whether its box lies whole in the band.
@@ -34,15 +34,14 @@ import numpy as np
 from .robots import ARMS
 
 
-# (u, v) as fractions of the image's width and height the aimed point lands at: the
+# (x/z, y/z) in the camera's optical frame of the direction the aimed point lands in: the
 # middle of the band the fingers leave visible, a little past it so a cube's side face
 # toward the wrist (which a pitched camera sees) stays clear of the fingers' edge
-AIM_PIXEL = (0.70, 0.50)
-# fractions of the image width and height a cube's box must lie within: the band the
-# fingers leave; in v, the image (hand_look._sight refuses a box at the image's edge)
-VISIBLE_U = (0.50, 0.86)
-VISIBLE_V = (0.0, 1.0)
-# px a cube's box must keep from VISIBLE_U's and VISIBLE_V's edges (place.EDGE_MARGIN_PX)
+AIM_XY = (0.224, 0.0)
+# x/z in the camera's optical frame of the edges of the band the open fingers leave:
+# measured on the RoboCasa hand cameras, unmeasured on the real H1-2
+VISIBLE_X = (0.0, 0.40)
+# px a cube's box must keep from the band's edges and the image's (place.EDGE_MARGIN_PX)
 BOX_MARGIN_PX = 2
 # m: the depths along the optical axis a look keeps a point at: nearer, a cube's near
 # side comes within hand_look.LOOK_MIN_DEPTH_M (the fingers' reach) of the camera;
@@ -89,18 +88,21 @@ def inward_yaw(arm, yaw_in):
     return -yaw_in if arm == 'left' else yaw_in
 
 
-def aim_pose(point, R_pinch, depth, T_pinch_cam, k, size, aim=AIM_PIXEL):
+def visible_u(k):
+    """Return the (left, right) image columns, px, of the band the fingers leave (VISIBLE_X)."""
+    return k[2] + VISIBLE_X[0] * k[0], k[2] + VISIBLE_X[1] * k[0]
+
+
+def aim_pose(point, R_pinch, depth, T_pinch_cam, aim=AIM_XY):
     """
     Return the pinch pose (x, y, z, qx, qy, qz, qw), turned `R_pinch`, seeing `point` at `aim`.
 
     `point`: (x, y, z) pelvis frame, m; `depth`: m along the optical axis;
-    `T_pinch_cam`: the camera's 4x4 pose in the pinch frame; `k`: its 3x3 intrinsics,
-    row-major; `size`: the image's (width, height), px; `aim`: (u, v) fractions of it.
+    `T_pinch_cam`: the camera's 4x4 pose in the pinch frame; `aim`: the (x/z, y/z)
+    direction in the camera's optical frame.
     """
     R_cam = R_pinch @ T_pinch_cam[:3, :3]
-    w, h = size
-    p_cam = np.array([(aim[0] * w - k[2]) * depth / k[0],
-                      (aim[1] * h - k[5]) * depth / k[4], depth])
+    p_cam = np.array([aim[0] * depth, aim[1] * depth, depth])
     cam = np.asarray(point, dtype=float) - R_cam @ p_cam
     pinch = cam - R_pinch @ T_pinch_cam[:3, 3]
     return tuple(float(v) for v in pinch) + rot_to_quat(R_pinch)
@@ -108,7 +110,7 @@ def aim_pose(point, R_pinch, depth, T_pinch_cam, k, size, aim=AIM_PIXEL):
 
 def look_from_pose(hand_pose, point, cam, depth=None):
     """
-    Return the pinch pose with `hand_pose`'s orientation whose camera sees `point` at AIM_PIXEL.
+    Return the pinch pose with `hand_pose`'s orientation whose camera sees `point` at AIM_XY.
 
     `hand_pose`: the hand's pinch pose now, (x, y, z, qx, qy, qz, qw) pelvis frame;
     `point`: (x, y, z) pelvis frame, m; `cam`: (T_pinch_cam, k, size) of its camera;
@@ -117,12 +119,12 @@ def look_from_pose(hand_pose, point, cam, depth=None):
     needs no reconfiguration of the arm.
     """
     from .perception_utils import quat_to_rot
-    T, k, size = cam
+    T, k, _ = cam
     R = quat_to_rot(*hand_pose[3:])
     if depth is None:
         depth = project(point, hand_pose[:3], R, T, k)[2]
         depth = min(max(depth, LOOK_DEPTH_M[0]), LOOK_DEPTH_M[1])
-    return aim_pose(point, R, depth, T, k, size)
+    return aim_pose(point, R, depth, T)
 
 
 def project(point, pinch_pos, R_pinch, T_pinch_cam, k):
@@ -144,7 +146,7 @@ def cube_box(centre, half, pose, T_pinch_cam, k, size, min_depth):
     along the pelvis axes (a turn about the vertical of up to 45 deg stays inside the
     box of the cube's circumscribed corners, which cube_box does not test); `pose`:
     (x, y, z, qx, qy, qz, qw). Whole: every corner deeper than `min_depth` (m), the box
-    inside VISIBLE_U / VISIBLE_V by BOX_MARGIN_PX and its outline at least
+    inside the band (visible_u) and the image by BOX_MARGIN_PX and its outline at least
     MIN_BOX_AREA_PX. The box is the corners' extent; other objects hiding it are not
     tested.
     """
@@ -157,8 +159,9 @@ def cube_box(centre, half, pose, T_pinch_cam, k, size, min_depth):
     box = [float(u.min()), float(v.min()), float(u.max()), float(v.max())]
     w, h = size
     m = BOX_MARGIN_PX
-    inside = (box[0] > VISIBLE_U[0] * w + m and box[2] < VISIBLE_U[1] * w - m
-              and box[1] > VISIBLE_V[0] * h + m and box[3] < VISIBLE_V[1] * h - 1 - m)
+    left, right = visible_u(k)
+    inside = (box[0] > max(left, 0) + m and box[2] < min(right, w - 1) - m
+              and box[1] > m and box[3] < h - 1 - m)
     return box, bool(inside and _outline_area(u, v) >= MIN_BOX_AREA_PX)
 
 
@@ -213,7 +216,7 @@ def aimed_poses(point, half, ladder, cams, min_depth, rolls=(0.0,), hands=None):
         for (pitch, yaw_in, depth), roll in ((r, o) for r in ladder for o in rolls):
             R = look_rotation(math.radians(pitch), inward_yaw(arm, math.radians(yaw_in)),
                               math.radians(roll))
-            cands.append((aim_pose(point, R, depth, T, k, size), (pitch, yaw_in, depth, roll)))
+            cands.append((aim_pose(point, R, depth, T), (pitch, yaw_in, depth, roll)))
         for pose, rung in cands:
             if cube_box(point, half, pose, T, k, size, min_depth)[1]:
                 tries.append((arm, pose, rung))
@@ -282,8 +285,8 @@ def sweep_steps(designs, support_z, half, cams, near_steps=()):
     for step in sweep_targets(designs, support_z, half, list(cams), near_steps):
         solved = {}
         for arm, (point, (pitch, yaw), depth, roll) in step.items():
-            T, k, size = cams[arm]
-            solved[arm] = aim_pose(point, look_rotation(pitch, yaw, roll), depth, T, k, size)
+            T = cams[arm][0]
+            solved[arm] = aim_pose(point, look_rotation(pitch, yaw, roll), depth, T)
         out.append(solved)
     return out
 

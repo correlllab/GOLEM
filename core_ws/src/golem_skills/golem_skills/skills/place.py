@@ -222,8 +222,8 @@ RELEASE_TRACE_SEC = 1.0
 # m: the hand camera's depth to the placed object's top face for the verification
 # frame, past hand_look.LOOK_MIN_DEPTH_M (0.16), which drops what is nearer as the
 # fingers. In the Blocks sim at 0.25 m the cube's box (its top and the side facing
-# the robot) was 59 px wide of the 92 px band the fingers leave (look_aim.VISIBLE_U);
-# 0.30 m narrows it to about 49 px, so it fits the band with room for the arm's
+# the robot) took 0.26 of the 0.40 the fingers leave free (x/z, look_aim.VISIBLE_X);
+# 0.30 m narrows it to about 0.21, so it fits the band with room for the arm's
 # error. From the release the hand climbs (retreat_climb), then moves straight to
 # the pose that puts the top there (verify_pose).
 VERIFY_DEPTH_M = 0.30
@@ -267,12 +267,12 @@ VERIFY_MAX_LATERAL_M = 0.01
 VERIFY_MAX_TURN_RAD = 0.5
 # looks the verification makes at most (the first straight up from the release)
 VERIFY_MAX_LOOKS = 3
-# (u, v) image fractions the verification aims the expected top-face centre at.
-# The cube's box reaches about 16 px (0.06) toward the fingers' side past its top
-# face's centre (the side facing the robot shows): aimed at look_aim.AIM_PIXEL
-# (0.68) the box began at u 129 of 256, cut by the finger links' edge (130), in the
-# Blocks sim. 0.74 puts the box at about u 151-201, inside the band.
-VERIFY_AIM = (0.74, 0.50)
+# (x/z, y/z) in the camera's optical frame the verification aims the expected top-face
+# centre at. The side of the cube facing the robot shows as well, so its box reaches
+# about 0.07 farther toward the fingers' side than its top face does: aimed at
+# look_aim.AIM_XY the finger links' edge cuts it. 0.268 puts the box at about 0.10 to
+# 0.32 in the Blocks sim, inside the band (look_aim.VISIBLE_X).
+VERIFY_AIM = (0.268, 0.0)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera
 VERIFY_DEFAULT_HEIGHT_M = 0.05
@@ -617,21 +617,18 @@ def reach_hint(top, arm, what='target top'):
     return f'{where}: which way it is out of reach is not known'
 
 
-def verify_pose(cur, top, T_pinch_cam, k, size, aim=VERIFY_AIM, depth=VERIFY_DEPTH_M):
+def verify_pose(cur, top, T_pinch_cam, aim=VERIFY_AIM, depth=VERIFY_DEPTH_M):
     """
     Return the pinch-frame Pose, `cur`'s orientation kept, whose camera sees `top` at `aim`.
 
     `cur`: the hand's pinch pose now; `top`: the expected top-face centre, both pelvis
-    frame, m; `T_pinch_cam`: the camera's 4x4 pose in the pinch frame; `k`: its 3x3
-    intrinsics, row-major; `size`: the image's (width, height), px; `aim`: (u, v)
-    as fractions of the image (VERIFY_AIM); `depth`: m along the optical axis. Closed form: the
-    camera is placed so that `top` is at that pixel and depth.
+    frame, m; `T_pinch_cam`: the camera's 4x4 pose in the pinch frame; `aim`: the
+    (x/z, y/z) direction in the camera's optical frame (VERIFY_AIM); `depth`: m along the
+    optical axis. Closed form: the camera is placed so that `top` is there.
     """
     R = quat_to_rot(*pose_quat(cur))
     R_cam = R @ T_pinch_cam[:3, :3]
-    w, h = size
-    p_cam = np.array([(aim[0] * w - k[2]) * depth / k[0],
-                      (aim[1] * h - k[5]) * depth / k[4], depth])
+    p_cam = np.array([aim[0] * depth, aim[1] * depth, depth])
     cam = np.asarray(top, dtype=float) - R_cam @ p_cam
     pinch = cam - R @ T_pinch_cam[:3, 3]
     out = copy.deepcopy(cur)
@@ -1162,8 +1159,8 @@ class PlaceSkill(PlaceServo):
         q = self.robot.look_postures[arm][3:]
         look_q = Pose(orientation=Quaternion(x=float(q[0]), y=float(q[1]), z=float(q[2]),
                                              w=float(q[3])))
-        straight = verify_pose(cur, expected, *model)
-        tries = verify_tries(cur, straight, verify_pose(look_q, expected, *model), aimed,
+        straight = verify_pose(cur, expected, model[0])
+        tries = verify_tries(cur, straight, verify_pose(look_q, expected, model[0]), aimed,
                              max_lateral=VERIFY_MAX_LATERAL_M if guard else None)
         sight, why, stopped = None, 'no look within reach of the hand', False
         if not tries or tries[0][0] != 'straight':

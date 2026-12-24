@@ -9,9 +9,9 @@ import pytest
 import yaml
 
 from golem_skills.look_aim import (
-    AIM_PIXEL, aim_pose, aimed_poses, arm_order, cube_box, look_from_pose, look_rotation,
+    AIM_XY, aim_pose, aimed_poses, arm_order, cube_box, look_from_pose, look_rotation,
     project,
-    support_height, sweep_design, sweep_steps, VISIBLE_U)
+    support_height, sweep_design, sweep_steps, visible_u)
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.robots import H12
 
@@ -27,6 +27,11 @@ HALF = 0.025
 MIN_DEPTH = 0.16
 # the standing pelvis: 0.98 m up, pitched 2.5 deg forward
 PELVIS_Z, PELVIS_PITCH = 0.9817, math.radians(2.51)
+
+
+def direction(u, v, k=K):
+    """Return the (x/z, y/z) direction of a pixel in the camera's optical frame."""
+    return (u - k[2]) / k[0], (v - k[5]) / k[4]
 
 
 def blocks(table, edge, dy=0.0, yaw_deg=0.0):
@@ -65,13 +70,13 @@ def test_straight_down_points_the_approach_down_and_keeps_the_closing_axis_level
 
 
 @pytest.mark.parametrize('pitch, yaw, depth', [(35, 30, 0.48), (60, -45, 0.26), (90, 0, 0.3)])
-def test_the_aimed_pose_puts_the_point_at_the_aim_pixel_and_depth(pitch, yaw, depth):
-    """aim_pose's closed form lands the point exactly at AIM_PIXEL, `depth` along the axis."""
+def test_the_aimed_pose_puts_the_point_in_the_aim_direction_and_depth(pitch, yaw, depth):
+    """aim_pose's closed form lands the point exactly at AIM_XY, `depth` along the axis."""
     point = (0.45, -0.18, -0.11)
     R = look_rotation(math.radians(pitch), math.radians(yaw))
-    pose = aim_pose(point, R, depth, T_PINCH_CAM, K, SIZE)
+    pose = aim_pose(point, R, depth, T_PINCH_CAM)
     u, v, d = project(point, pose[:3], quat_to_rot(*pose[3:]), T_PINCH_CAM, K)
-    assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(AIM_PIXEL, abs=1e-6)
+    assert direction(u, v) == pytest.approx(AIM_XY, abs=1e-6)
     assert d == pytest.approx(depth, abs=1e-6)
     assert quat_to_rot(*pose[3:]) == pytest.approx(R, abs=1e-6)
 
@@ -80,12 +85,39 @@ def test_a_cube_behind_the_fingers_or_at_the_edge_is_not_whole():
     """The cube aimed at is whole; moved toward the fingers or past the image's edge it is not."""
     R = look_rotation(math.radians(45), 0.0)
     point = np.array([0.45, 0.0, -0.11])
-    pose = aim_pose(point, R, 0.32, T_PINCH_CAM, K, SIZE)
+    pose = aim_pose(point, R, 0.32, T_PINCH_CAM)
     box, whole = cube_box(point, HALF, pose, T_PINCH_CAM, K, SIZE, MIN_DEPTH)
-    assert whole and box[0] > VISIBLE_U[0] * SIZE[0]
+    assert whole and box[0] > visible_u(K)[0]
     # toward the robot the image's u falls, into the fingers
     assert not cube_box(point - (0.06, 0, 0), HALF, pose, T_PINCH_CAM, K, SIZE, MIN_DEPTH)[1]
     assert not cube_box(point + (0, 0.2, 0), HALF, pose, T_PINCH_CAM, K, SIZE, MIN_DEPTH)[1]
+
+
+# (3x3 intrinsics, (width, height)) of the hand camera as RoboCasa renders it at 256x256 and
+# 848x480, and of the real H1-2's left D405
+HAND_CAMERAS = [
+    (K, SIZE),
+    ([433.0, 0.0, 423.5, 0.0, 433.0, 239.5, 0.0, 0.0, 1.0], (848, 480)),
+    ([434.2, 0.0, 421.1, 0.0, 433.7, 241.5, 0.0, 0.0, 1.0], (848, 480))]
+
+
+@pytest.mark.parametrize('k, size, columns', [
+    (*cam, cols) for cam, cols in zip(HAND_CAMERAS, [(128, 220), (424, 597), (421, 595)])])
+def test_the_free_band_is_the_same_directions_in_every_picture(k, size, columns):
+    """The band lies between the finger links' columns, whatever the picture's size and field."""
+    assert visible_u(k) == pytest.approx(columns, abs=1.0)
+    assert 0 < visible_u(k)[0] < visible_u(k)[1] < size[0]
+
+
+@pytest.mark.parametrize('k, size', HAND_CAMERAS)
+@pytest.mark.parametrize('shift, whole', [(0.0, True), (0.02, True), (-0.02, True),
+                                          (0.06, False), (-0.06, False)])
+def test_a_wider_picture_sees_no_cube_behind_the_far_finger(k, size, shift, whole):
+    """The same cubes are whole in every picture: the wide one shows more, behind the fingers."""
+    point = np.array([0.45, 0.0, -0.11])
+    pose = aim_pose(point, look_rotation(math.radians(45), 0.0), 0.32, T_PINCH_CAM)
+    cube = point + (shift, 0.0, 0.0)
+    assert cube_box(cube, HALF, pose, T_PINCH_CAM, k, size, MIN_DEPTH)[1] is whole
 
 
 def test_the_arm_on_the_point_side_aims_first():
@@ -187,7 +219,7 @@ def test_a_roll_keeps_the_optical_axis_and_turns_the_image(roll):
 
 
 def test_the_no_turn_look_keeps_the_hand_orientation_and_aims_the_point():
-    """look_from_pose shifts the hand only, and puts the point at AIM_PIXEL."""
+    """look_from_pose shifts the hand only, and puts the point at AIM_XY."""
     hand = (0.30, -0.20, 0.05) + tuple(
         float(v) for v in __import__('golem_skills.look_aim', fromlist=['rot_to_quat'])
         .rot_to_quat(look_rotation(math.radians(60), 0.3)))
@@ -196,7 +228,7 @@ def test_the_no_turn_look_keeps_the_hand_orientation_and_aims_the_point():
         pose = look_from_pose(hand, point, CAMS['right'], depth)
         assert pose[3:] == pytest.approx(hand[3:], abs=1e-9)
         u, v, d = project(point, pose[:3], quat_to_rot(*pose[3:]), T_PINCH_CAM, K)
-        assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(AIM_PIXEL, abs=1e-6)
+        assert direction(u, v) == pytest.approx(AIM_XY, abs=1e-6)
         assert 0.26 <= d <= 0.48
 
 

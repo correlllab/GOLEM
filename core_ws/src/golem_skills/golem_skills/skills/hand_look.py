@@ -47,7 +47,7 @@ from ..perception import DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
 from ..look_aim import (
-    VISIBLE_U, aim_pose, aimed_poses, look_rotation, support_height, sweep_targets)
+    aim_pose, aimed_poses, look_rotation, support_height, sweep_targets, visible_u)
 from ..perception_utils import pose_to_matrix, quat_geodesic
 from ..robots import ARMS
 from ..target_memory import memory_key
@@ -444,10 +444,10 @@ class HandLook:
                     return None, '; '.join(why)
                 chosen, plan = {}, False
                 for arm, (point, (pitch, yaw), depth, roll) in step.items():
-                    T, k, size = cams[arm]
+                    T = cams[arm][0]
                     rolls = [roll] + [roll + math.radians(r) for r in LOOK_ROLLS_DEG if r]
-                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, r), depth, T, k,
-                                            size), ('sweep', i, round(math.degrees(r), 1)))
+                    cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, r), depth, T),
+                              ('sweep', i, round(math.degrees(r), 1)))
                              for r in rolls]
                     # the step's design is for its own roll: it is assessed first and goes
                     # first while near
@@ -776,7 +776,7 @@ class HandLook:
 
         Of several instances, the one nearest `ref` (pelvis frame; the hand when
         None). A box within EDGE_MARGIN_PX of the image's edge, or of either finger
-        link's edge (look_aim.VISIBLE_U of the width), is left out: the object may
+        link's edge (look_aim.visible_u), is left out: the object may
         be cut there, and its top face with it (in the Blocks sim a cube cut by the
         fingers to a 13 px strip put its top-face centre 4 cm off; one cut by the
         far link to a 10 px strip gave a 0-3 mm wide cloud that the grasp closed
@@ -791,8 +791,8 @@ class HandLook:
             if frame is None:
                 return None, ('the box is for a frame no longer cached, or one captured '
                               'before the hand came to rest')
-        finger_edges = (VISIBLE_U[0] * frame.info.width + EDGE_MARGIN_PX,
-                        VISIBLE_U[1] * frame.info.width - EDGE_MARGIN_PX)
+        left, right = visible_u(frame.info.k)
+        finger_edges = (left + EDGE_MARGIN_PX, right - EDGE_MARGIN_PX)
         whole = [r for r in readings
                  if not box_at_edge(r.box, frame.info.width, frame.info.height)
                  and min(r.box[0], r.box[2]) > finger_edges[0]

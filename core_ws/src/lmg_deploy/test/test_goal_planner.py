@@ -18,7 +18,6 @@ from lmg_deploy.controller import UPPER_START, RobotState
 from lmg_deploy.goal_planner import MIN_ROOM_M, REFUSED, REFUSED_RETRY, GoalPlanner, GoalRefused, Motion, Snapshot, Solver
 from shipped_policy import URDF
 
-BODY = os.path.splitext(URDF)[0] + "_sphere"
 SPHERES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "arm_guard_spheres.yaml")
 TOLERANCE = (0.015, 0.1)
 STANCE = (np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]))

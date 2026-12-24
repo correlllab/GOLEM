@@ -41,7 +41,11 @@
             b_gyr_cov: 0.0001
             fov_degree:    360.0
             det_range:     100.0
-            extrinsic_est_en:  true
+            # Not estimated online: body_to_pelvis hangs the pelvis off body by the values
+            # below, so an estimate that wanders from them moves the pelvis. Turns
+            # on the spot barely constrain it: over 15 min of them in RoboCasa it wandered
+            # 29 mm, though the file's values are exact there.
+            extrinsic_est_en:  false
             # The URDF's livox_link in livox_imu_link (h1_2_magpie_ros.urdf), under a
             # degree from identity because the points and the IMU share the inversion;
             # test_navigation_launch.py checks it against the URDF. body_to_pelvis reads

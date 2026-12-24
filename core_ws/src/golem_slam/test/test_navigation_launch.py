@@ -255,13 +255,13 @@ def test_a_profile_missing_a_key_is_refused(tmp_path):
 
 
 def test_h12_extrinsic_matches_urdf():
-    """The H1-2's FAST-LIO extrinsic is the URDF's livox_link in livox_imu_link."""
+    """The H1-2's FAST-LIO extrinsic is the URDF's livox_link in livox_imu_link, and stays fixed."""
     with open(urdf_path('h12', ros=True)) as f:
         lidar_in_imu = link_transform(f.read(), 'livox_imu_link', 'livox_link')
     path = os.path.join(CONFIG, 'h12', 'fastlio.yaml')
     np.testing.assert_allclose(fastlio_extrinsic(path), lidar_in_imu, atol=1e-6)
     with open(path) as f:
-        assert yaml.safe_load(f)['/**']['ros__parameters']['mapping']['extrinsic_est_en'] is True
+        assert yaml.safe_load(f)['/**']['ros__parameters']['mapping']['extrinsic_est_en'] is False
 
 
 def test_g1_motion_limits_and_static_map_source_agree():

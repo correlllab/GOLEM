@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Write config/arm_guard_spheres.yaml: spheres over the H1-2's forearms, grippers, pelvis, hips and thighs.
+Write config/arm_guard_spheres.yaml: spheres over the H1-2's forearms and grippers, and over what they may touch.
 
     python3 scripts/cover_links.py <CL_Assets>/mujoco_assets/h1_2_magpie.xml config/arm_guard_spheres.yaml
 
@@ -19,17 +19,21 @@ from scipy.spatial import cKDTree
 REACH_M = 0.020       # m a sphere may reach past the surface: less takes many more spheres
 SAMPLE_M = 0.003      # m between the surface's samples
 GRID_M = 0.008        # m between the candidate centres
-UNCOVERED = 0.0005    # share of the samples that may stay outside every sphere
+TORSO_GRID_M = 0.012  # m, the same for the torso, the largest mesh
+UNCOVERED = 0.0005    # share of the samples of the forearms and the lower body that may stay outside every sphere
 FOREARMS = [f"{side}_{part}_link" for side in ("left", "right")
             for part in ("elbow", "wrist_roll", "wrist_pitch", "wrist_yaw")]
 LOWER_BODY = ["pelvis"] + [f"{side}_hip_{axis}_link" for side in ("left", "right") for axis in ("yaw", "pitch", "roll")]
+# the torso with the head on it, and the upper arms, for the other arm's forearm: no sample may stay outside
+UPPER_BODY = ["torso_link"] + [f"{side}_shoulder_{axis}_link" for side in ("left", "right")
+                               for axis in ("pitch", "roll", "yaw")]
 CRANKS = (-0.04, 0.5, 1.0, 1.5)   # rad, the gripper from open to closed: a parallelogram, its fingers keep their heading
 HEADER = """\
-# The spheres the arm guard (arm_guard.py) checks the forearms and grippers with against the pelvis, the hips and the
-# thighs: per URDF link, [x, y, z, radius] in m, link frame. CL_Assets' sphere model, which the guard uses for the other
-# pairs, leaves these pairs out. Made by scripts/cover_links.py from the meshes, the gripper from open to closed. They
-# hold the whole surface and overestimate: on 306 recorded poses within 0.15 m the real gap was 16 to 36 mm wider than
-# theirs, which arm_guard.LOWER_MARGIN_M takes into account.
+# The spheres the arm guard (arm_guard.py) checks the forearms and grippers with, against the torso with the head, the
+# other arm, the pelvis, the hips and the thighs: per URDF link, [x, y, z, radius] in m, link frame. Made by
+# scripts/cover_links.py from the meshes, the gripper from open to closed. They hold the whole surface and overestimate:
+# on 306 recorded poses within 0.15 m of the lower body the real gap was 16 to 36 mm wider than theirs, which
+# arm_guard.LOWER_MARGIN_M takes into account.
 """
 
 
@@ -51,7 +55,7 @@ def owner(model, body: int) -> str:
     """Return the covered link a body belongs to: itself, or the wrist a gripper part hangs from; '' for none."""
     while body > 0:
         name = model.body(body).name
-        if name in FOREARMS or name in LOWER_BODY:
+        if name in FOREARMS + LOWER_BODY + UPPER_BODY:
             return name
         body = model.body_parentid[body]
     return ""
@@ -98,10 +102,13 @@ def inside(grid: np.ndarray, points: np.ndarray, normals: np.ndarray, poses: int
     return winding / poses > 0.5
 
 
-def cover(points: np.ndarray, normals: np.ndarray, poses: int, rng) -> np.ndarray:
-    """Return the spheres (n, 4; x y z r) that hold the surface's points."""
+def cover(points: np.ndarray, normals: np.ndarray, poses: int, rng, grid_m: float, uncovered: float) -> np.ndarray:
+    """Return the spheres (n, 4; x y z r) that hold the surface's points, but for the share uncovered of them.
+
+    grid_m: m between the candidate centres.
+    """
     tree = cKDTree(points)
-    axes = [np.arange(low, high + GRID_M, GRID_M) for low, high in zip(points.min(0), points.max(0))]
+    axes = [np.arange(low, high + grid_m, grid_m) for low, high in zip(points.min(0), points.max(0))]
     grid = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
     grid = grid[inside(grid, points, normals, poses)]
     on = points[rng.choice(len(points), min(3000, len(points)), replace=False)]
@@ -109,7 +116,7 @@ def cover(points: np.ndarray, normals: np.ndarray, poses: int, rng) -> np.ndarra
     radii = np.concatenate([tree.query(grid)[0] if len(grid) else np.empty(0), np.zeros(len(on))]) + REACH_M
     held = [np.array(rows, dtype=int) for rows in tree.query_ball_point(centres, radii - 1e-6)]
     left, spheres = np.ones(len(points), bool), []
-    while left.mean() > UNCOVERED:
+    while left.mean() > uncovered:
         best = int(np.argmax([left[rows].sum() for rows in held]))
         if not left[held[best]].any():
             break
@@ -124,9 +131,10 @@ def main() -> None:
         sys.exit(__doc__)
     model = mujoco.MjModel.from_xml_path(os.path.abspath(sys.argv[1]))
     data, rng, lines = mujoco.MjData(model), np.random.default_rng(0), [HEADER.rstrip("\n")]
-    for link in FOREARMS + LOWER_BODY:
+    for link in FOREARMS + LOWER_BODY + UPPER_BODY:
         points, normals, poses = link_surface(model, data, link, rng)
-        spheres = cover(points, normals, poses, rng)
+        spheres = cover(points, normals, poses, rng, TORSO_GRID_M if link == "torso_link" else GRID_M,
+                        0.0 if link in UPPER_BODY else UNCOVERED)
         directions = rng.normal(size=(200, 3))
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
         shells = (spheres[:, None, :3] + spheres[:, None, 3:] * directions[None]).reshape(-1, 3)

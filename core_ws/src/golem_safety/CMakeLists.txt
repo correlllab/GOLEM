@@ -49,8 +49,9 @@ install(TARGETS safety_node DESTINATION lib/${PROJECT_NAME})
 
 # robots/<robot>.yaml are the robot profiles, which golem_upper_ik reads too; config/<robot>/
 # holds the safety configs a bare config name resolves against, and config/example.yaml
-# documents their keys; launch/ starts the safety layer.
-install(DIRECTORY robots config launch DESTINATION share/${PROJECT_NAME})
+# documents their keys; layers/<robot>.yaml says what runs beside safety_node
+# (config/example.layer.yaml documents its keys); launch/ starts the safety layer.
+install(DIRECTORY robots config layers launch DESTINATION share/${PROJECT_NAME})
 
 # golem_safety (Python): builds the two launch files.
 ament_python_install_package(${PROJECT_NAME})

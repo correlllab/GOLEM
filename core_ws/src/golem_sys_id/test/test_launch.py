@@ -3,7 +3,6 @@
 import importlib.util
 import os
 
-from golem_sys_id import zero_motors_launch
 from launch import LaunchContext
 from launch.actions import IncludeLaunchDescription, TimerAction
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
@@ -46,27 +45,21 @@ def safety_layer(started):
     return name, {text(key): text(value) for key, value in include.launch_arguments}
 
 
-@pytest.mark.parametrize('name, layer, port', [
-    ('h12_zero_motors.launch.py', 'safety_real.launch.py', ''),
-    ('h12_zero_motors_sim.launch.py', 'safety_sim.launch.py', 'socket://127.0.0.1:15742'),
+@pytest.mark.parametrize('name, layer', [
+    ('h12_zero_motors.launch.py', 'safety_real.launch.py'),
+    ('h12_zero_motors_sim.launch.py', 'safety_sim.launch.py'),
 ])
-def test_the_safety_layer_is_the_platforms(name, layer, port, tmp_path, monkeypatch):
+def test_the_safety_layer_is_the_platforms(name, layer, tmp_path):
     """SAFETY: the real file runs golem_safety's real layer, the sim file its sim layer."""
-    monkeypatch.setenv('ROS_DOMAIN_ID', '42')
     started = actions(load(name), tmp_path)
     included, arguments = safety_layer(started)
     assert included == layer
-    assert (arguments['robot'], arguments['estop_serial_port']) == ('h12', port)
+    # empty is each layer's own box: USB, or the one the sim serves
+    assert (arguments['robot'], arguments['estop_serial_port']) == ('h12', '')
     assert arguments['start_delay'] == '3.0'
     assert arguments['config'].endswith('config/h12/zero_torque_full.yaml')
     timer = next(a for a in started if isinstance(a, TimerAction))
     assert isinstance(timer.actions[0], Node)
-
-
-def test_sim_estop_port_follows_the_domain(monkeypatch):
-    """The sim's estop box is on port 15700 + ROS_DOMAIN_ID."""
-    monkeypatch.setenv('ROS_DOMAIN_ID', '42')
-    assert zero_motors_launch.sim_estop_port() == 'socket://127.0.0.1:15742'
 
 
 def test_existing_bag_is_refused(tmp_path):

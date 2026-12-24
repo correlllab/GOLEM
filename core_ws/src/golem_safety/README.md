@@ -17,7 +17,9 @@ H1-2 that is `estop_node`, then `safety_node`. For the G1 it is `safety_node` al
 | `safety_sim.launch.py` | the simulator's `/clock`, `sim` true | the one the sim serves |
 | `safety_real.launch.py` | wall and boot clocks, `sim` false | the USB box |
 
-Neither takes `sim` as an argument. `golem_safety/safety_layer.py` builds both.
+Neither takes `sim` as an argument, and each refuses one that contradicts it.
+`golem_safety/safety_layer.py` builds both from `layers/<robot>.yaml`, which says what a
+robot runs beside `safety_node` ([keys](config/example.layer.yaml)).
 **Never start a second safety node on that domain.**
 
 For package development, run these commands in `core_ws` in the ROS container

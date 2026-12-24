@@ -199,6 +199,5 @@ docker/scripts/docker_run.sh ros bash -lc \
 `test/test_zero_torque.py` checks the command on every body slot, the refusals, and that
 `golem_safety_dump_config` loads the config with zero gains and torque and the widened estop
 range; `test/test_ankle_limits.py` the push detection, ranges and report on synthetic traces;
-`test/test_launch.py` that the real file passes `safety_node` `sim` and
-`use_sim_time` false and the sim file true, the sim's estop port and the refusal of an
-existing bag; flake8 and pep257 run on the package.
+`test/test_launch.py` that the real file includes `safety_real.launch.py` and the sim file
+`safety_sim.launch.py`, and the refusal of an existing bag; flake8 and pep257 run on the package.

@@ -8,12 +8,14 @@ import importlib.util
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
+from golem_safety import safety_layer
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument, TimerAction
 from launch.utilities import perform_substitutions
 from launch_ros.actions import Node
 from launch_ros.utilities import evaluate_parameters
 import pytest
+import yaml
 
 SHARE = Path(get_package_share_directory('golem_safety'))
 SIM, REAL = 'safety_sim.launch.py', 'safety_real.launch.py'
@@ -79,13 +81,11 @@ def test_the_h12_starts_its_estop_box_then_safety_node(launch_file, sim, port, m
     SAFETY: the H1-2's layer is estop_node at once and a safety_node that obeys it, later.
 
     An empty estop_serial_port is the sim's box in the sim, never a USB one, and the USB box
-    on the real robot. A file's own sim, clock and estop win over a value set around it.
+    on the real robot.
     """
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
-    around = {'sim': str(not sim).lower(), 'use_sim_time': str(not sim).lower(),
-              'use_estop': 'false'}
     estop, safety = _started(launch_file, robot='h12', config='relax_safety_split',
-                             start_delay='2.5', **around)
+                             start_delay='2.5')
     assert estop == ('estop', 'estop_node', 'estop_node', 0.0,
                      {'use_sim_time': sim, 'serial_port': port})
     assert safety == ('golem_safety', 'safety_node', 'safety_node', 2.5, {
@@ -103,6 +103,25 @@ def test_the_g1_starts_safety_node_alone(launch_file, sim):
         'robot': 'g1', 'config': 'split', 'sim': sim, 'use_estop': False, 'use_sim_time': sim})
 
 
+@pytest.mark.parametrize('launch_file, robot, around', [
+    (REAL, 'h12', {'sim': 'true'}), (SIM, 'h12', {'sim': 'false'}),
+    (REAL, 'g1', {'sim': 'true'}), (REAL, 'g1', {'use_sim_time': 'true'}),
+    (REAL, 'h12', {'use_estop': 'false'}), (SIM, 'g1', {'use_estop': 'true'})])
+def test_a_contradicting_argument_is_refused(launch_file, robot, around):
+    """SAFETY: an argument neither file declares, which ros2 launch lets through, is refused."""
+    with pytest.raises(RuntimeError, match=f'{launch_file} is not starting: {next(iter(around))}'):
+        _started(launch_file, robot=robot, config='x', **around)
+
+
+def test_agreeing_arguments_pass():
+    """A bringup's own sim and use_sim_time pass, and a sim's nodes may be on the wall clock."""
+    real = _started(REAL, robot='h12', config='x')
+    assert _started(REAL, robot='h12', config='x', sim='false', use_sim_time='false') == real
+    sim = _started(SIM, robot='h12', config='x')
+    for clock in ('true', 'false'):
+        assert _started(SIM, robot='h12', config='x', sim='true', use_sim_time=clock) == sim
+
+
 @pytest.mark.parametrize('launch_file', [SIM, REAL])
 def test_every_robot_with_a_profile_has_a_layer(launch_file):
     """The files start each robot in robots/ and refuse any other before a node starts."""
@@ -111,6 +130,23 @@ def test_every_robot_with_a_profile_has_a_layer(launch_file):
         assert _started(launch_file, robot=robot, config='x')[-1][1] == 'safety_node'
     with pytest.raises(RuntimeError, match='no robot "h1"'):
         _started(launch_file, robot='h1', config='x')
+
+
+@pytest.mark.parametrize('text', ['', 'estop_box: "true"\n', 'estop: true\n',
+                                  'estop_box: true\nother: true\n'])
+def test_a_wrong_layer_file_is_refused(text, tmp_path, monkeypatch):
+    """SAFETY: a missing, misspelt or non-boolean key stops the launch, never the estop alone."""
+    (tmp_path / 'layers').mkdir()
+    (tmp_path / 'layers' / 'h12.yaml').write_text(text)
+    monkeypatch.setattr(safety_layer, 'get_package_share_directory', lambda _: str(tmp_path))
+    with pytest.raises(RuntimeError, match='layers/h12.yaml must give estop_box'):
+        safety_layer.load_layer('h12')
+
+
+def test_the_example_layer_names_every_key():
+    """config/example.layer.yaml documents exactly the keys a layer file has."""
+    example = yaml.safe_load((SHARE / 'config' / 'example.layer.yaml').read_text())
+    assert set(example) == safety_layer.LAYER_KEYS
 
 
 def test_the_default_delay_covers_the_estop_boxs_start():

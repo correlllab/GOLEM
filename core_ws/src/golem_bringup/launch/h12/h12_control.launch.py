@@ -51,11 +51,8 @@ ROBOT = 'h12'
 
 def _safety(context: LaunchContext) -> list:
     """Return the safety layer's include, the sim's or the real robot's."""
-    def flag(name: str) -> bool:
-        """Return the launch argument `name` as a boolean."""
-        return evaluate_condition_expression(context, [LaunchConfiguration(name)])
-
-    return [include_safety(flag('sim'), flag('use_sim_time'), {
+    sim = evaluate_condition_expression(context, [LaunchConfiguration('sim')])
+    return [include_safety(sim, {
         'robot': ROBOT,
         'config': LaunchConfiguration('safety_config'),
         'estop_serial_port': LaunchConfiguration('estop_serial_port'),

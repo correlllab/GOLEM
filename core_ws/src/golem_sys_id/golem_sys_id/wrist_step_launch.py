@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from golem_sys_id.zero_motors_launch import (
-    default_bag_dir, record_bag, ROBOT, safety_actions, sim_estop_port)
+    default_bag_dir, estop_argument, record_bag, ROBOT, safety_actions)
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.actions import EmitEvent, LogInfo, OpaqueFunction, RegisterEventHandler
@@ -101,7 +101,6 @@ def _actions(context: LaunchContext, sim: bool) -> list:
 
 def wrist_step_description(sim: bool) -> LaunchDescription:
     """Declare the arguments and return the wrist step test, real (sim False) or sim."""
-    estop_port = sim_estop_port() if sim else ''
     return LaunchDescription([
         DeclareLaunchArgument(
             'joint',
@@ -123,11 +122,7 @@ def wrist_step_description(sim: bool) -> LaunchDescription:
         DeclareLaunchArgument(
             'cycles', default_value='3',
             description='repeats of [+step, 0, -step, 0]'),
-        DeclareLaunchArgument(
-            'estop_serial_port', default_value=estop_port,
-            description="estop_node's serial_port: empty to find the real box on USB "
-                        "serial, or a sim box's socket://127.0.0.1:<port> (default "
-                        f"'{estop_port}')"),
+        estop_argument(sim),
         DeclareLaunchArgument(
             'safety_delay', default_value='3.0',
             description='s (wall clock) before safety_node starts, >= 0; must cover the '

@@ -3,8 +3,8 @@ Build the whole safety layer of a robot, for safety_sim.launch.py and safety_rea
 
 In order, on the wall clock:
 
-1. at once, on a robot with an estop box (ROBOTS), estop_node, which publishes the box for
-   safety_node;
+1. at once, on a robot with an estop box (layers/<robot>.yaml), estop_node, which publishes
+   the box for safety_node;
 2. after start_delay, safety_node, the only writer of /lowcmd.
 
 The two files differ in what they fix, so neither takes sim or use_sim_time as an argument:
@@ -16,28 +16,62 @@ safety_node itself refuses a bad combination (a config that does not load for th
 sim true on ROS domain 0) by exiting 1 before it publishes.
 """
 
-from typing import NamedTuple
+from pathlib import Path
 
+from ament_index_python.packages import get_package_share_directory
 from golem_safety.sim_estop import sim_estop_url
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+import yaml
+
+LAYER_KEYS = {'estop_box'}
 
 
-class Layer(NamedTuple):
-    """Say what the safety layer of one robot runs beside safety_node."""
+def load_layer(robot: str) -> dict:
+    """
+    Return the installed layers/<robot>.yaml, whose keys config/example.layer.yaml describes.
 
-    estop_box: bool  # estop_node reads a hardware estop box, and safety_node obeys it
+    Raises RuntimeError on a robot without one, or on a file with other keys or values.
+    """
+    layers = Path(get_package_share_directory('golem_safety')) / 'layers'
+    known = sorted(path.stem for path in layers.glob('*.yaml'))
+    if robot not in known:
+        raise RuntimeError(f'golem_safety: not starting: no robot "{robot}", only '
+                           f'{", ".join(known)}')
+    layer = yaml.safe_load((layers / f'{robot}.yaml').read_text())
+    if not isinstance(layer, dict) or set(layer) != LAYER_KEYS or not all(
+            isinstance(value, bool) for value in layer.values()):
+        raise RuntimeError(f'golem_safety: not starting: layers/{robot}.yaml must give '
+                           f'{", ".join(sorted(LAYER_KEYS))} as true or false, not {layer}')
+    return layer
 
 
-# The robots with a profile in robots/.
-# SAFETY: the H1-2 always runs with its estop, so no launch argument turns it off.
-ROBOTS = {
-    'h12': Layer(estop_box=True),
-    'g1': Layer(estop_box=False),
-}
+def _refuse_contradictions(context: LaunchContext, sim: bool, estop_box: bool) -> None:
+    """
+    Raise RuntimeError when a launch argument asks for what the file or the robot rules out.
+
+    SAFETY: ros2 launch takes arguments no file declares without a word, so sim:=true given to
+    safety_real would start the real robot's layer. use_sim_time false beside safety_sim is a
+    bringup whose other nodes run on the wall clock, and passes.
+    """
+    def given(name: str) -> bool | None:
+        """Return the launch configuration `name` as a boolean, None when it is not set."""
+        value = context.launch_configurations.get(name)
+        return None if value is None else value.strip().lower() in ('true', '1', 'yes')
+
+    if given('sim') not in (None, sim):
+        wrong = f'sim is {given("sim")}'
+    elif given('use_sim_time') and not sim:
+        wrong = 'use_sim_time is True, and a real robot has no /clock'
+    elif given('use_estop') not in (None, estop_box):
+        wrong = f'use_estop is {given("use_estop")}, and the robot\'s layer decides that'
+    else:
+        return
+    name = 'safety_sim' if sim else 'safety_real'
+    raise RuntimeError(f'golem_safety: {name}.launch.py is not starting: {wrong}')
 
 
 def _start(context: LaunchContext, sim: bool) -> list:
@@ -46,19 +80,17 @@ def _start(context: LaunchContext, sim: bool) -> list:
 
     A TimerAction's actions are evaluated when it fires, and by then a later include of the
     bringup may have set robot or config for itself (Humble includes are not scoped).
-    Raises RuntimeError on a robot that is not in ROBOTS.
+    Raises RuntimeError as load_layer and _refuse_contradictions do.
     """
     def text(name: str) -> str:
         """Return the launch argument `name` as text."""
         return LaunchConfiguration(name).perform(context)
 
     robot = text('robot')
-    if robot not in ROBOTS:
-        raise RuntimeError(f'golem_safety: not starting: no robot "{robot}", only '
-                           f'{", ".join(ROBOTS)}')
-    layer = ROBOTS[robot]
+    estop_box = load_layer(robot)['estop_box']
+    _refuse_contradictions(context, sim, estop_box)
     nodes = []
-    if layer.estop_box:
+    if estop_box:
         # The hardware e-stop box, published for safety_node.
         serial_port = text('estop_serial_port') or (sim_estop_url() if sim else '')
         nodes.append(Node(
@@ -86,7 +118,7 @@ def _start(context: LaunchContext, sim: bool) -> list:
                 'robot': ParameterValue(robot, value_type=str),
                 'config': ParameterValue(text('config'), value_type=str),
                 'sim': sim,
-                'use_estop': layer.estop_box,
+                'use_estop': estop_box,
                 'use_sim_time': sim,
             }],
         ),
@@ -100,7 +132,9 @@ def safety_description(sim: bool) -> LaunchDescription:
            'the real box, found on USB serial')
     return LaunchDescription([
         DeclareLaunchArgument(
-            'robot', description=f'required: the robot, one of {", ".join(ROBOTS)}'),
+            'robot',
+            description='required: the robot, one with a profile in '
+                        'share/golem_safety/robots/ (the file name without .yaml)'),
         DeclareLaunchArgument(
             'config',
             description='required: the safety config, a name under '

@@ -256,8 +256,8 @@ def test_core_checks_the_legs_before_any_node():
 
 
 def test_real_refuses_simulation_time():
-    """SAFETY: the real robot, which has no /clock, starts no node with use_sim_time."""
-    _refused('golem_bringup: not starting: use_sim_time is true without sim',
+    """SAFETY: the real robot, which has no /clock, gets no safety layer with use_sim_time."""
+    _refused('golem_safety: safety_real.launch.py is not starting: use_sim_time is True',
              sim='false', use_sim_time='true')
 
 

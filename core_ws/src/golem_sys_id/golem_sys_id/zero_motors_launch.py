@@ -60,9 +60,13 @@ def default_bag_dir() -> Path:
     return Path(get_package_prefix('golem_sys_id')).parents[1] / 'bags'
 
 
-def sim_estop_port() -> str:
-    """Return the H1-2 sims' estop box, socket://127.0.0.1:<15700 + ROS_DOMAIN_ID>."""
-    return f"socket://127.0.0.1:{15700 + int(os.environ.get('ROS_DOMAIN_ID') or 0)}"
+def estop_argument(sim: bool) -> DeclareLaunchArgument:
+    """Declare estop_serial_port, for the real robot (sim False) or a sim."""
+    box = 'the box the sim serves' if sim else 'the real box, found on USB serial'
+    return DeclareLaunchArgument(
+        'estop_serial_port', default_value='',
+        description=f"estop_node's serial_port: empty for {box}, or a port or "
+                    'socket://<host>:<port>')
 
 
 def safety_actions(text, sim: bool, config: str) -> list:
@@ -139,13 +143,8 @@ def _actions(context: LaunchContext, sim: bool) -> list:
 
 def zero_motors_description(sim: bool) -> LaunchDescription:
     """Declare the arguments and return the zero-torque run, real (sim False) or sim."""
-    estop_port = sim_estop_port() if sim else ''
     return LaunchDescription([
-        DeclareLaunchArgument(
-            'estop_serial_port', default_value=estop_port,
-            description="estop_node's serial_port: empty to find the real box on USB "
-                        "serial, or a sim box's socket://127.0.0.1:<port> (default "
-                        f"'{estop_port}')"),
+        estop_argument(sim),
         DeclareLaunchArgument(
             'safety_delay', default_value='3.0',
             description='s (wall clock) before safety_node starts, >= 0; must cover the '

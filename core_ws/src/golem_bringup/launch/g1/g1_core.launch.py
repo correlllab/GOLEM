@@ -89,6 +89,8 @@ check (golem_lowerbody_rl.launch_check) runs before any node starts too:
   platform (its sim key), and on the real robot wait for the operator's
   confirm and release no band. A real robot whose legs are not verified starts
   no leg node, so its lowerbody_config is not checked.
+golem_safety's safety_real.launch.py, included after other nodes, stops the launch when
+use_sim_time is true: a real robot has no /clock.
 start_position_verified refuses nothing: it decides whether the real robot's
 leg node starts.
 
@@ -204,7 +206,7 @@ def _setup(context):
             'urdf_file': '',
         }),
         # The only writer of rt/lowcmd, at once.
-        include_safety(sim, use_sim_time['use_sim_time'], {
+        include_safety(sim, {
             'robot': ROBOT,
             'config': safety_config,
             'estop_serial_port': '',
@@ -264,7 +266,9 @@ def generate_launch_description():
                               description='true for the G1 sim, false for the real robot: '
                                           'picks the default configs and the leg interlock'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
-                              description='true: every node runs on the simulator /clock'),
+                              description='true: every node runs on the simulator /clock; refused '
+                                          'without sim. The safety layer always runs on /clock '
+                                          'with sim'),
         DeclareLaunchArgument('use_rviz', default_value='true',
                               description='true: start RViz on rviz/g1/g1.rviz'),
         DeclareLaunchArgument('use_hands', default_value='true',

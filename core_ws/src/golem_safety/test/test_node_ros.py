@@ -374,10 +374,15 @@ def test_sim_time_exit_finishes_the_burst_with_clock_stopped(stack, sim_clock):
     assert len(rest) > 10 and gaps[len(gaps) // 2] > 0.0015, gaps
 
 
-def test_the_launch_file_runs_the_node():
-    """ros2 launch of safety_sim.launch.py runs the node, which exits cleanly on SIGINT."""
-    command = ['ros2', 'launch', 'golem_safety', 'safety_sim.launch.py', 'robot:=g1',
-               'config:=sim_split', 'start_delay:=0.5']
+@pytest.mark.parametrize('robot, args, started', [
+    ('g1', ['config:=sim_split'], ['safety_node-1']),
+    # no box answers on this port, so estop_node publishes unplugged and safety_node holds
+    ('h12', ['config:=relax_safety_split', 'estop_serial_port:=socket://127.0.0.1:1'],
+     ['estop_node-1', 'safety_node-2'])])
+def test_the_launch_file_runs_the_layer(robot, args, started):
+    """ros2 launch of safety_sim.launch.py runs the layer; safety_node exits cleanly on SIGINT."""
+    command = ['ros2', 'launch', 'golem_safety', 'safety_sim.launch.py', f'robot:={robot}',
+               'start_delay:=0.5', *args]
     launch = subprocess.Popen(command, env=node_env(), text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, start_new_session=True)
     lines = []
@@ -402,9 +407,11 @@ def test_the_launch_file_runs_the_node():
             launch.wait()
         reader.join(timeout=5.0)
     output = ''.join(lines)
-    assert '"robot": "g1"' in output and '"sim": true' in output, output
+    assert f'"robot": "{robot}"' in output and '"sim": true' in output, output
     assert 'Exit requested (SIGINT)' in output, output
-    assert 'process has finished cleanly' in output, output
+    for process in started:
+        assert f'[{process}]: process started' in output, output
+    assert f'[{started[-1]}]: process has finished cleanly' in output, output
 
 
 @pytest.mark.parametrize('robot', ['h12', 'g1'])

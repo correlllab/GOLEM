@@ -1470,14 +1470,14 @@ class StepSkill:
 
     def _step_taken_over(self):
         """
-        Return why the operator ended this step's Nav2 leg, or None.
+        Return why the step must end if the operator has taken over since it began, or None.
 
         Known only with Nav2 on its own topic: every /cmd_vel is then the operator's.
         """
         t = self._step_operator_t
         if not self._step_to_nav or t is None or t <= self._step_started:
             return None
-        return 'the operator took over on /cmd_vel during the Nav2 leg'
+        return 'the operator took over on /cmd_vel'
 
     # --- poses ----------------------------------------------------------------
 
@@ -1576,11 +1576,13 @@ class StepSkill:
         why = refusal(self._step_onboard.stack())
         if why is not None:
             raise _StepEnd(R.HALTED, why)
-        # SAFETY: another /cmd_vel publisher alternates with this one at the leg node
+        # SAFETY: another publisher's velocities alternate with these or override them
         if not nav and self._step_foreign_since(self._step_started):
-            raise _StepEnd(R.BLOCKED, 'another publisher sent /cmd_vel (or non-zero on Nav2\'s '
-                                      'own topic) during the step (an active Nav2 goal or a '
-                                      'teleop?)')
+            raise _StepEnd(R.BLOCKED, self._step_taken_over() or (
+                f'Nav2 is sending on {cfg.nav_cmd_vel_topic} too: cancel its goal first'
+                if self._step_to_nav else
+                "another publisher sent /cmd_vel (or non-zero on Nav2's own topic) during the "
+                'step (an active Nav2 goal or a teleop?)'))
 
     def _step_guard(self, run, cfg):
         """

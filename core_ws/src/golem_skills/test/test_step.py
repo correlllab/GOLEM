@@ -526,6 +526,7 @@ def _shared(node=None):
     node = StubNode() if node is None else node
     node._step_onboard = Controllers(policy='run/agent_1', state='nav')
     node._step_nav_pub = SimpleNamespace()
+    node.params['step_nav_cmd_vel_topic'] = '/nav_cmd_vel'
 
     def send(cmd):
         """Move the stub and echo the message as DDS does."""
@@ -558,7 +559,7 @@ def test_the_joystick_takes_over_and_the_step_does_not_resume(zero):
         at.append(len(n.sent))
     node.hooks.append(_after(2.5, joystick))
     result, _ = _run(node, dy=0.3)
-    assert result.outcome == R.BLOCKED and 'another publisher' in result.message
+    assert result.outcome == R.BLOCKED and 'took over' in result.message
     assert at and len(node.sent) > at[0] and set(node.sent[at[0]:]) == {(0.0, 0.0, 0.0)}
 
 
@@ -575,6 +576,7 @@ def test_an_active_nav2_goal_on_the_shared_topic_blocks_the_step(vx, seconds):
     node.hooks.append(nav2)
     result, _ = _run(node, dy=0.3)
     assert result.outcome == R.BLOCKED, result.message
+    assert ('Nav2 is sending on /nav_cmd_vel' if seconds > 2.0 else 'Nav2') in result.message
     assert node.sent[-1] == (0.0, 0.0, 0.0)
 
 

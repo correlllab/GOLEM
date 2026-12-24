@@ -14,9 +14,11 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        # The annotated example.*.yaml configs document the keys and stay in the source tree.
+        # The annotated example.*.yaml configs document the keys and stay in the source tree. isfile: colcon's symlink
+        # build runs this in a folder that keeps links to configs the source no longer has.
         (os.path.join('share', package_name, 'config'),
-            [path for path in glob('config/*.yaml') if not os.path.basename(path).startswith('example.')]),
+            [path for path in glob('config/*.yaml')
+             if os.path.isfile(path) and not os.path.basename(path).startswith('example.')]),
     ] + [
         # Each robot's policy directory (networks, deploy config, export.yaml) installs to
         # share/lmg_deploy/policies/<robot>/.

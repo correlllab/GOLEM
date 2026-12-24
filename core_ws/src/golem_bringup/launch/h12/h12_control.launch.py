@@ -4,10 +4,10 @@ Start the H1-2's command path: estop_node, safety_node, frame_task_server, arm_p
 golem_safety's safety_node is the only writer of /lowcmd; golem_upper_ik's
 frame_task_server (use_frame_task) commands the arms and torso through it, and plans its
 planned goals through golem_ompl's arm_planner_server (use_frame_task too, on the same
-controller config). Each comes from its own package's launch file (safety.launch.py,
-upper_ik.launch.py, planner.launch.py). The order, on the wall clock: estop_node and
-arm_planner_server at once, safety_node after safety_delay, frame_task_server after
-frame_task_delay, in the sim as on the real robot.
+controller config). Each comes from its own package's launch file (safety_sim.launch.py or
+safety_real.launch.py for the first two, upper_ik.launch.py, planner.launch.py). The order,
+on the wall clock: estop_node and arm_planner_server at once, safety_node after safety_delay,
+frame_task_server after frame_task_delay, in the sim as on the real robot.
 
 arm_planner_server keeps planned paths clear of the clouds planner_obstacles names: by default
 the SLAM OctoMap's occupied centres (golem_slam's navigation) and the head camera's depth
@@ -39,16 +39,25 @@ frame_task_server waits up to its controller.startup_timeout for safety_node to 
 commands.
 """
 
-from golem_bringup.include import include
+from golem_bringup.include import include, include_safety
 from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, obstacles_text
-from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition
+from launch import LaunchContext, LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import evaluate_condition_expression, IfCondition
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 
 ROBOT = 'h12'
+
+
+def _safety(context: LaunchContext) -> list:
+    """Return the safety layer's include, the sim's or the real robot's."""
+    sim = evaluate_condition_expression(context, [LaunchConfiguration('sim')])
+    return [include_safety(sim, {
+        'robot': ROBOT,
+        'config': LaunchConfiguration('safety_config'),
+        'estop_serial_port': LaunchConfiguration('estop_serial_port'),
+        'start_delay': LaunchConfiguration('safety_delay'),
+    })]
 
 
 def generate_launch_description():
@@ -56,15 +65,16 @@ def generate_launch_description():
     args = [
         DeclareLaunchArgument(
             'use_sim_time', default_value='false',
-            description='true: every node runs on the simulator /clock'),
+            description='true: every node runs on the simulator /clock; refused without sim. '
+                        'The safety layer always runs on /clock with sim'),
         DeclareLaunchArgument(
             'sim',
             description='Required. true for a simulator (safety_node refuses it on ROS '
                         'domain 0), false for the real robot'),
         DeclareLaunchArgument(
             'estop_serial_port', default_value='',
-            description="estop_node's serial_port: empty to find the real box on USB "
-                        'serial, or the sim box\'s socket://127.0.0.1:<port>'),
+            description="estop_node's serial_port: empty for the box the sim serves with sim, "
+                        'else for the real box, found on USB serial'),
         DeclareLaunchArgument(
             'use_frame_task', default_value='true',
             description='true: start frame_task_server, the arm IK action server '
@@ -120,27 +130,7 @@ def generate_launch_description():
             'use_sim_time': use_sim_time,
             'obstacles': LaunchConfiguration('planner_obstacles'),
         }, condition=IfCondition(LaunchConfiguration('use_frame_task'))),
-        # The hardware e-stop box, published for safety_node.
-        Node(
-            package='estop',
-            executable='estop_node',
-            name='estop_node',
-            parameters=[{
-                'use_sim_time': ParameterValue(use_sim_time, value_type=bool),
-                'serial_port': ParameterValue(LaunchConfiguration('estop_serial_port'),
-                                              value_type=str),
-            }],
-            output='screen',
-            emulate_tty=True,
-        ),
-        # The only writer of /lowcmd.
-        include('golem_safety', 'safety.launch.py', {
-            'robot': ROBOT,
-            'config': safety_config,
-            'sim': sim,
-            # SAFETY: the H1-2 always runs with its estop.
-            'use_estop': 'true',
-            'use_sim_time': use_sim_time,
-            'start_delay': LaunchConfiguration('safety_delay'),
-        }),
+        # The safety layer: estop_node at once, and safety_node, the only writer of /lowcmd,
+        # after safety_delay.
+        OpaqueFunction(function=_safety),
     ])

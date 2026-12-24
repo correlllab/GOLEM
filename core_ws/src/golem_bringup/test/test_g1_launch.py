@@ -33,14 +33,15 @@ def _package_launch(package, launch_file):
     return os.path.join(get_package_share_directory(package), 'launch', launch_file)
 
 
-SAFETY_LAUNCH = _package_launch('golem_safety', 'safety.launch.py')
+SAFETY_LAUNCHES = {_package_launch('golem_safety', 'safety_sim.launch.py'),
+                   _package_launch('golem_safety', 'safety_real.launch.py')}
 UPPER_IK_LAUNCH = _package_launch('golem_upper_ik', 'upper_ik.launch.py')
 ROBOT_STATE_LAUNCH = _package_launch('golem_upper_ik', 'robot_state.launch.py')
 LOWERBODY_LAUNCH = _package_launch('golem_lowerbody_rl', 'lowerbody.launch.py')
 PLANNER_LAUNCH = _package_launch('golem_ompl', 'planner.launch.py')
 # The shared packages' launch files, which the bringups include for their nodes.
-PACKAGE_LAUNCHES = {SAFETY_LAUNCH, UPPER_IK_LAUNCH, ROBOT_STATE_LAUNCH, LOWERBODY_LAUNCH,
-                    PLANNER_LAUNCH}
+PACKAGE_LAUNCHES = SAFETY_LAUNCHES | {UPPER_IK_LAUNCH, ROBOT_STATE_LAUNCH, LOWERBODY_LAUNCH,
+                                      PLANNER_LAUNCH}
 LEGS = 'lowerbody_controller_node'
 
 
@@ -236,7 +237,7 @@ def test_legs_start_after_the_controller():
 
 def test_legs_get_their_own_arguments():
     """The leg include gets its own config and start_delay, not the ones an earlier include set."""
-    # upper_ik.launch.py and safety.launch.py set config and start_delay before it, and
+    # upper_ik.launch.py and safety_sim.launch.py set config and start_delay before it, and
     # Humble includes are not scoped
     nodes = _core_nodes(sim='true', config='sim_split', start_delay='9.0', policy='almi')
     assert nodes[LEGS] == _legs_started('sim', 4.0, False)
@@ -252,6 +253,12 @@ def test_core_checks_the_legs_before_any_node():
         actions = core._setup(_context(core.generate_launch_description(), sim=sim,
                                        start_position_verified=verified))
         assert [_location(a) for a in actions[:2]] == [UPPER_IK_LAUNCH, LOWERBODY_LAUNCH]
+
+
+def test_real_refuses_simulation_time():
+    """SAFETY: the real robot, which has no /clock, gets no safety layer with use_sim_time."""
+    _refused('golem_safety: safety_real.launch.py is not starting: use_sim_time is True',
+             sim='false', use_sim_time='true')
 
 
 def test_controller_config_follows_the_safety_config():

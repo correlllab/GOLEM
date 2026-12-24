@@ -3,17 +3,17 @@ Test that both robots' bringups start the shared packages' nodes through their l
 
 golem_bringup depends on golem_safety, golem_upper_ik and golem_lowerbody_rl. For the
 H1-2, h12_state.launch.py includes golem_upper_ik's robot_state.launch.py, and
-h12_control.launch.py, which needs sim from every top-level file and always runs
-estop_node (the sims on their own box), includes golem_upper_ik's upper_ik.launch.py
-first, whose pairing check refuses a frame_task_config that does not run with its
-safety_config, then golem_safety's safety.launch.py. For the G1, g1_core.launch.py
-includes the same three files: safety_node with robot g1, the safety config, sim as the
-top-level file says and no hardware estop, and frame_task_server and joint_state_publisher
-with robot g1. The H1-2's h12_lowerbody.launch.py includes golem_lowerbody_rl's
-lowerbody.launch.py with robot h12 and every argument it takes, behind
-start_position_verified (g1_core's include, robot g1, is in test_g1_launch.py). The nodes
-are read by walking those includes, as ros2 launch runs them. The launch tests need the
-workspace built and sourced.
+h12_control.launch.py, which needs sim from every top-level file, includes
+golem_upper_ik's upper_ik.launch.py first, whose pairing check refuses a
+frame_task_config that does not run with its safety_config, then golem_safety's
+safety_sim.launch.py or safety_real.launch.py, which always run estop_node (the sims on
+their own box). For the G1, g1_core.launch.py includes the same files: safety_node with
+robot g1, the safety config, sim as the top-level file says and no hardware estop, and
+frame_task_server and joint_state_publisher with robot g1. The H1-2's
+h12_lowerbody.launch.py includes golem_lowerbody_rl's lowerbody.launch.py with robot h12
+and every argument it takes, behind start_position_verified (g1_core's include, robot g1,
+is in test_g1_launch.py). The nodes are read by walking those includes, as ros2 launch runs
+them. The launch tests need the workspace built and sourced.
 """
 
 import importlib.util
@@ -133,11 +133,32 @@ def test_top_level_files_always_run_the_estop(launch_file, sim, estop_port, monk
     arguments = _passed_to(launch_file, 'h12_control.launch.py')
     assert arguments['sim'] == sim
     assert 'use_estop' not in arguments
-    assert arguments.get('estop_serial_port', '') == estop_port
     nodes = _walk('h12_control.launch.py', **arguments)
     assert nodes['safety_node'].parameters['sim'] == (sim == 'true')
     assert nodes['safety_node'].parameters['use_estop'] is True
     assert nodes['estop_node'].parameters['serial_port'] == estop_port
+
+
+@pytest.mark.parametrize('sim, use_sim_time, included', [
+    ('true', 'true', 'safety_sim.launch.py'), ('true', 'false', 'safety_sim.launch.py'),
+    ('false', 'false', 'safety_real.launch.py')])
+def test_control_includes_the_safety_layer_of_its_platform(sim, use_sim_time, included):
+    """
+    SAFETY: sim picks golem_safety's sim or real file, and nothing else does.
+
+    A sim's safety layer runs on /clock whatever use_sim_time says.
+    """
+    control = _load('h12_control.launch.py')
+    context = _context(control.generate_launch_description(), sim=sim,
+                       use_sim_time=use_sim_time)
+    (layer,) = control._safety(context)
+    assert Path(_location(layer)).name == included
+
+
+def test_a_real_robot_on_simulation_time_gets_no_safety_layer():
+    """SAFETY: h12_control stops on sim:=false with use_sim_time:=true: there is no /clock."""
+    with pytest.raises(RuntimeError, match='safety_real.launch.py is not starting: use_sim_time'):
+        _walk('h12_control.launch.py', sim='false', use_sim_time='true')
 
 
 def test_lmg_real_starts_the_policy_only_once_verified():

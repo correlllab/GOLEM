@@ -9,7 +9,17 @@ through `/safety/*`. The G1 Dex3 hand driver bypasses this relay.
 ## Build and launch
 
 Follow [setup](../../../docs/SETUP.md) and [paired startup](../../../docs/RUNNING.md#paired-startup).
-Both bringups start safety with the appropriate profile and estop settings.
+Every bringup starts the whole safety layer through one of two launch files. For the
+H1-2 that is `estop_node`, then `safety_node`. For the G1 it is `safety_node` alone.
+
+| Launch file | Clock | Estop box (H1-2) |
+|---|---|---|
+| `safety_sim.launch.py` | the simulator's `/clock`, `sim` true | the one the sim serves |
+| `safety_real.launch.py` | wall and boot clocks, `sim` false | the USB box |
+
+Neither takes `sim` as an argument, and each refuses one that contradicts it.
+`golem_safety/safety_layer.py` builds both from `layers/<robot>.yaml`, which says what a
+robot runs beside `safety_node` ([keys](config/example.layer.yaml)).
 **Never start a second safety node on that domain.**
 
 For package development, run these commands in `core_ws` in the ROS container
@@ -18,7 +28,7 @@ with the stack stopped. The last command lists arguments without starting a rela
 ```bash
 colcon build --packages-up-to golem_safety
 source install/setup.bash
-ros2 launch golem_safety safety.launch.py --show-args
+ros2 launch golem_safety safety_sim.launch.py --show-args
 ```
 
 Check `relay_started` for the intended robot, mode, limits and log directory.
@@ -64,10 +74,10 @@ for units, defaults and allowed fields. Match the controller using the
 | G1 simulation | [sim_split](config/g1/sim_split.yaml) | Disabled |
 | G1 hardware | [split](config/g1/split.yaml) | Disabled |
 
-The G1 bringups refuse full-body mode. For simulation set `sim:=true` and
-`use_sim_time:=true` on a dedicated nonzero domain. The node refuses sim
-on domain 0 and simulation time without sim mode. The standalone
-`use_estop` default is false. Use the H1-2 bringup to include the box.
+The G1 bringups refuse full-body mode. For simulation use
+`safety_sim.launch.py` on a dedicated nonzero domain. The node refuses sim
+on domain 0 and simulation time without sim mode. Started without the launch
+files, its `use_estop` default is false.
 
 ## Safety and limitations
 

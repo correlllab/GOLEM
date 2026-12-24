@@ -26,7 +26,6 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
-from golem_bringup.sim_estop import sim_estop_url
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -93,9 +92,9 @@ def generate_launch_description():
         include('golem_bringup', 'h12/h12_control.launch.py', {
             **sim_time,
             'sim': 'true',
-            # The real robot's configs and delays (h12_control's defaults); the
-            # sim's estop box in place of the USB one.
-            'estop_serial_port': sim_estop_url(),
+            # The real robot's configs and delays (h12_control's defaults); empty for
+            # the sim's estop box in place of the USB one.
+            'estop_serial_port': '',
         }),
         # The legs.
         include('golem_bringup', 'h12/h12_lowerbody.launch.py', legs),

@@ -3,7 +3,8 @@ Start the core G1 stack, shared by g1_real_robot.launch.py and g1_sim.launch.py.
 
 Starts robot_state_publisher and golem_upper_ik's joint_state_publisher (the
 29 body joints; golem_upper_ik's robot_state.launch.py), golem_safety's
-safety_node, the only writer of /lowcmd (golem_safety's safety.launch.py), the
+safety_node, the only writer of /lowcmd (golem_safety's safety_sim.launch.py or
+safety_real.launch.py), the
 arm controller (golem_upper_ik's frame_task_server, through its
 upper_ik.launch.py) and its planner (golem_ompl's arm_planner_server, through its
 planner.launch.py, on the controller config, at once, keeping its paths off the
@@ -88,6 +89,8 @@ check (golem_lowerbody_rl.launch_check) runs before any node starts too:
   platform (its sim key), and on the real robot wait for the operator's
   confirm and release no band. A real robot whose legs are not verified starts
   no leg node, so its lowerbody_config is not checked.
+golem_safety's safety_real.launch.py, included after other nodes, stops the launch when
+use_sim_time is true: a real robot has no /clock.
 start_position_verified refuses nothing: it decides whether the real robot's
 leg node starts.
 
@@ -100,7 +103,7 @@ is the operator's word, not a measurement.
 import os
 
 from ament_index_python.packages import get_package_share_directory
-from golem_bringup.include import include
+from golem_bringup.include import include, include_safety
 from golem_ompl.voxel_obstacles import OCTOMAP_CLOUD, obstacles_text
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -203,12 +206,10 @@ def _setup(context):
             'urdf_file': '',
         }),
         # The only writer of rt/lowcmd, at once.
-        include('golem_safety', 'safety.launch.py', {
+        include_safety(sim, {
             'robot': ROBOT,
             'config': safety_config,
-            'sim': str(sim).lower(),
-            'use_estop': 'false',
-            'use_sim_time': sim_time_arg,
+            'estop_serial_port': '',
             'start_delay': '0.0',
         }),
         # The Dex3-1 hands and their finger joint states.
@@ -265,7 +266,9 @@ def generate_launch_description():
                               description='true for the G1 sim, false for the real robot: '
                                           'picks the default configs and the leg interlock'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
-                              description='true: every node runs on the simulator /clock'),
+                              description='true: every node runs on the simulator /clock; refused '
+                                          'without sim. The safety layer always runs on /clock '
+                                          'with sim'),
         DeclareLaunchArgument('use_rviz', default_value='true',
                               description='true: start RViz on rviz/g1/g1.rviz'),
         DeclareLaunchArgument('use_hands', default_value='true',

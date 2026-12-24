@@ -49,7 +49,10 @@ settings and controller when comparing runs.
 
 1. Start with `blocks/report.md` and `blocks/summary.json`. A scored suite
    requires at least 80% of runs to pass. Inspect the failing sequence’s
-   run JSON under `blocks/runs/` in its run directory.
+   run JSON under `blocks/runs/` in its run directory. With `lmg_deploy` the
+   report also counts the control steps the leg policy lost. Treat a run that
+   lost more than a few in one second with care: the computer may have been
+   too busy.
 2. Check reset, stance and camera visibility before changing the grasp.
    The opening backoff lets the map see the edge while both hands are empty.
    A failed locate is recorded and the sequence can continue.

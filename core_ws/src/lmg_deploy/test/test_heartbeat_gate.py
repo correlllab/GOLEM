@@ -7,6 +7,7 @@ plays /lowstate and the heartbeat and records what reaches the safety layer's in
 The test publishes on the DDS domain, so it is skipped on domain 0 (the real robots' bus).
 """
 
+import importlib.util
 import os
 import threading
 import time
@@ -14,6 +15,7 @@ import time
 import numpy as np
 import pytest
 import rclpy
+import yaml
 from rclpy.executors import SingleThreadedExecutor
 from custom_ros_messages.srv import PlanArmTrajectory
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -22,6 +24,7 @@ from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
 from lmg_deploy.marl_deploy_node import MarlDeployNode
+from lmg_deploy.policy_key import policy_key
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 POLICY = os.path.join(HERE, "..", "policies", "h12", "h12.yaml")
@@ -96,6 +99,46 @@ def rig():
         yield r
     finally:
         r.close()
+
+
+@pytest.mark.parametrize("source, key", [
+    ({"checkpoint": "/logs/PPO-2026-12-21_0347_PaperV3_100Hz/checkpoints/agent_124800.pt"},
+     "PPO-2026-12-21_0347_PaperV3_100Hz/agent_124800"),
+    ({"checkpoint": "/logs/agent_124800.pt"}, ""),
+    ({"checkpoint": "checkpoints/agent_124800.pt"}, ""),
+    ({"note": "by hand"}, ""),
+    (None, ""),
+])
+def test_the_policy_is_named_by_run_and_agent(source, key):
+    """Only a <run>/checkpoints/<agent>.pt path names a policy; any other export starts unnamed."""
+    assert policy_key(source) == key
+
+
+def test_golem_skills_builds_the_same_name():
+    """The step settings are looked up by golem_skills' own policy_key, which must give this node's name."""
+    path = os.path.join(HERE, "..", "..", "golem_skills", "golem_skills", "step_gaits.py")
+    if not os.path.isfile(path):
+        pytest.skip("golem_skills' source is not beside lmg_deploy's")
+    spec = importlib.util.spec_from_file_location("step_gaits", path)
+    step_gaits = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(step_gaits)
+    with open(os.path.join(os.path.dirname(POLICY), "export.yaml")) as f:
+        source = yaml.safe_load(f)["source"]
+    assert policy_key(source) == step_gaits.policy_key(source["checkpoint"])
+
+
+def test_the_running_policy_is_told_to_who_joins_later(rig):
+    """~/policy is latched and is the key of the export the node loaded, before any heartbeat."""
+    rig.spin(0.5)
+    told = []
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                         history=HistoryPolicy.KEEP_LAST, depth=1)
+    rig.plant.create_subscription(String, "/marl_deploy_node/policy", lambda m: told.append(m.data), latched)
+    rig.spin(5.0, until=lambda: told)
+    with open(os.path.join(os.path.dirname(POLICY), "export.yaml")) as f:
+        checkpoint = yaml.safe_load(f)["source"]["checkpoint"]
+    assert told == [policy_key({"checkpoint": checkpoint})]
+    assert told[0]
 
 
 def test_silent_until_the_first_heartbeat_then_pre_poses_from_the_pose_at_the_beat(rig):

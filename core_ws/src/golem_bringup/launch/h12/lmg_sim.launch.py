@@ -33,6 +33,7 @@ scripts confirm the engage themselves), so it refuses an unset or 0 ROS_DOMAIN_I
 import os
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
 from golem_bringup.sim_estop import sim_estop_url
@@ -43,15 +44,6 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-import yaml
-
-
-def h12_footprint():
-    """Return the H1-2's Nav2 footprint, the global costmap's in golem_slam's config/h12."""
-    path = os.path.join(get_package_share_directory('golem_slam'), 'config', 'h12', 'nav2.yaml')
-    with open(path) as f:
-        config = yaml.safe_load(f)
-    return config['global_costmap']['global_costmap']['ros__parameters']['footprint']
 
 
 def generate_launch_description():

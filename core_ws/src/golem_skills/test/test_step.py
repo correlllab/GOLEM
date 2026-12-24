@@ -322,7 +322,8 @@ class StubNode(StepSkill):
         self._step_own_lock = __import__('threading').Lock()
         self._step_foreign_t = None
         self._step_nav_any_t = None
-        self._step_nav_pub, self._step_to_nav, self._step_sent_t = None, False, -math.inf
+        self._step_nav_pub, self._step_to_nav, self._step_operator_t = None, False, None
+        self._step_nav_own = __import__('collections').deque(maxlen=40)
         self.params = {k: v[0] for k, v in STEP_PARAMS.items()}
         # the timed drive; test_a_small_move_walks_in_pulses turns pulses on
         self.params['step_pulse_below'] = 0.0
@@ -520,9 +521,9 @@ def test_a_step_goes_where_the_running_controller_takes_it(said, topic, nav_topi
     assert sent[used] > 0 and sum(sent.values()) == sent[used]
 
 
-def _shared():
-    """Return a stub whose step goes out on Nav2's topic and is echoed back there."""
-    node = StubNode()
+def _shared(node=None):
+    """Return a stub (`node`) whose step goes out on Nav2's topic and is echoed back there."""
+    node = StubNode() if node is None else node
     node._step_onboard = Controllers(policy='run/agent_1', state='nav')
     node._step_nav_pub = SimpleNamespace()
 
@@ -561,10 +562,17 @@ def test_the_joystick_takes_over_and_the_step_does_not_resume(zero):
     assert at and len(node.sent) > at[0] and set(node.sent[at[0]:]) == {(0.0, 0.0, 0.0)}
 
 
-def test_an_active_nav2_goal_on_the_shared_topic_blocks_the_step():
-    """Nav2's velocities differ from the step's own, so they are told apart on one topic."""
+@pytest.mark.parametrize('vx', [0.17, 0.0])
+@pytest.mark.parametrize('seconds', [2.5, 0.5])
+def test_an_active_nav2_goal_on_the_shared_topic_blocks_the_step(vx, seconds):
+    """Nav2 beside the step ends it, also with the zeros the step itself sends at times."""
     node = _shared()
-    node.hooks.append(_after(2.5, _nav(0.17)))
+
+    def nav2(n):
+        """Send at every tick once `seconds` have passed."""
+        if n.t >= 100.0 + seconds:
+            _nav(vx)(n)
+    node.hooks.append(nav2)
     result, _ = _run(node, dy=0.3)
     assert result.outcome == R.BLOCKED, result.message
     assert node.sent[-1] == (0.0, 0.0, 0.0)
@@ -577,6 +585,51 @@ def test_nav2s_zeros_after_an_earlier_step_are_not_taken_for_its_own():
     node.t += 5.0
     _nav(0.0)(node)
     assert node._step_nav_any_t == node.t
+
+
+def test_a_message_that_never_comes_back_hides_no_later_one():
+    """An own message lost on the way is forgotten, not matched with Nav2's much later."""
+    node = _shared()
+    node._step_to_nav = True
+    node._step_nav_own.append((node.t, (0.0, 0.0, 0.0)))
+    node.t += 2.0
+    _nav(0.0)(node)
+    assert node._step_foreign_t == node.t and not node._step_nav_own
+
+
+class OperatorOnNavLeg(StubNode):
+    """Have the operator touch the joystick while Nav2 drives; `ended`: too late to cancel."""
+
+    _step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
+
+    def __init__(self, ended):
+        """Keep what the goal's halt check says."""
+        super().__init__()
+        self.ended, self.seen = ended, []
+
+    def get_clock(self):
+        """Return a clock with a stamp."""
+        return SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+
+    def _send_action(self, _client, _goal, halt_check=None, **_k):
+        """Ask the halt check before and after one /cmd_vel."""
+        self.seen.append(halt_check())
+        self.t += 1.0
+        self._step_on_cmd_vel(Twist())
+        self.seen.append(halt_check())
+        if self.ended:
+            self.pose[1] += 0.7
+            return SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED)
+
+
+@pytest.mark.parametrize('ended', [False, True])
+def test_the_joystick_ends_a_long_step_on_its_nav2_leg(ended):
+    """SAFETY: a takeover cancels the Nav2 goal, and nothing walks after the joystick rests."""
+    node = _shared(OperatorOnNavLeg(ended))
+    result, _ = _run(node, dy=0.7)
+    assert node.seen[0] is None and 'took over' in node.seen[1]
+    assert result.outcome == R.BLOCKED and 'took over' in result.message
+    assert set(node.sent) <= {(0.0, 0.0, 0.0)}
 
 
 def test_a_nav_cmd_vel_that_never_goes_quiet_blocks_the_start():

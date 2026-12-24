@@ -19,9 +19,11 @@ workspace built and sourced.
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import xml.etree.ElementTree as ElementTree
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup import hand_cameras
 from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from golem_lowerbody_rl import launch_check
@@ -60,6 +62,15 @@ def _load(launch_file):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_from(package, launch_file):
+    """Return the LaunchDescription of another package's launch file."""
+    path = Path(get_package_share_directory(package)) / 'launch' / launch_file
+    spec = importlib.util.spec_from_file_location(launch_file.split('.')[0], path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.generate_launch_description()
 
 
 def _text(context, value):
@@ -310,11 +321,72 @@ def test_the_desktop_starts_golem_skills_for_the_h12():
     assert nodes['skills'].parameters['footprint'] == h12_footprint()
 
 
-def test_the_desktop_says_what_the_robot_does_not_deliver():
-    """h12_real_desktop starts start_checks, on the wall clock."""
-    checks = _walk('h12_real_desktop.launch.py')['start_checks']
+@pytest.mark.parametrize('args, sim_time, step_gait', [
+    ({}, False, ''), ({'use_sim_time': 'true', 'step_gait': 'lmg_deploy'}, True, 'lmg_deploy')])
+def test_the_desktop_says_what_the_robot_does_not_deliver(args, sim_time, step_gait):
+    """h12_real_desktop starts start_checks with golem_skills' step_gait, which it judges."""
+    checks = _walk('h12_real_desktop.launch.py', **args)['start_checks']
     assert checks.package == 'golem_bringup'
-    assert checks.parameters['use_sim_time'] is False
+    assert checks.parameters == {'use_sim_time': sim_time, 'step_gait': step_gait}
+
+
+@pytest.mark.parametrize('choice, here, started', [
+    ('auto', {'323622271892'}, True), ('auto', {'250122072330'}, False), ('auto', set(), False),
+    ('true', set(), True), ('false', {'323622271892'}, False)])
+def test_the_desktop_starts_the_hand_cameras_that_are_plugged_in(choice, here, started,
+                                                                 monkeypatch):
+    """With auto the hands' serial numbers decide; true and false are the operator's word."""
+    module = _load('h12_real_desktop.launch.py')
+    monkeypatch.setattr(module, 'start_here', lambda value: hand_cameras.start_here(
+        value, find=lambda: here))
+    context = _context(module.generate_launch_description(), use_hand_cameras=choice)
+    said, *includes = module._hand_cameras(context)
+    assert [Path(_location(i)).name for i in includes] == (
+        ['h12_hand_cameras.launch.py'] if started else [])
+    assert ('not started' in _text(context, said.msg)) is not started
+
+
+def test_without_librealsense_no_hand_camera_starts():
+    """A failed look is said, with the argument that starts them all the same."""
+    def fail():
+        """Fail as plugged_in does without the library."""
+        raise RuntimeError('OSError: librealsense2.so: cannot open')
+    start, why = hand_cameras.start_here('auto', find=fail)
+    assert start is False
+    assert 'librealsense2.so' in why and 'use_hand_cameras:=true' in why
+    with pytest.raises(ValueError):
+        hand_cameras.start_here('yes')
+
+
+@pytest.mark.parametrize('code, words', [
+    ("raise OSError('librealsense2.so: no such file')", 'no such file'),
+    ('import os; os.abort()', 'ended with'),
+    ("import sys; print('camera busy', file=sys.stderr)", 'camera busy'),
+    ('import time; time.sleep(9)', 'timed out')])
+def test_no_failure_of_the_library_stops_the_launch(code, words, monkeypatch):
+    """An error, a crash or a hang of librealsense is a RuntimeError here, which auto says."""
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kwargs: run(
+        [cmd[0], '-c', code], **kwargs))
+    with pytest.raises(RuntimeError, match=words):
+        hand_cameras.plugged_in(timeout=1.0)
+
+
+def test_librealsense_answers():
+    """The installed library takes the calls and returns serial numbers, none without a camera."""
+    assert all(serial.isdigit() for serial in hand_cameras.plugged_in())
+
+
+def test_the_hand_cameras_serials_are_cl_realsenses():
+    """The serial numbers looked for are the ones the drivers are started with."""
+    description = _load_from('cl_realsense', 'h12_hand_cameras.launch.py')
+    context = LaunchContext()
+    asked = set()
+    for node in description.entities:
+        if isinstance(node, Node) and node.node_package == 'realsense2_camera':
+            (params,) = evaluate_parameters(context, node._Node__parameters)
+            asked.add(params['serial_no'].strip('_"'))
+    assert asked == hand_cameras.HAND_CAMERA_SERIALS
 
 
 def test_the_desktop_starts_rviz_unless_told_not_to():

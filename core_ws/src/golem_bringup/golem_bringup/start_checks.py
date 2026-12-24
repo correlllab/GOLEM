@@ -1,13 +1,19 @@
 """
 Say in the desktop's launch terminal what the skills would be missing on the real H1-2.
 
-Every CHECK_SEC the node looks at three things: the robot's clock against this computer's
-(from the stamps the robot puts on /joint_states), the arm planner's service, and the rate
-of each camera's colour and aligned depth. It logs a fault that starts, changes or clears
-once two looks in a row find one, and again every REMIND_SEC while it lasts; hand cameras
-that never started are named once, as they may be off on purpose. Rates are counted on the
-camera_info published beside each image, which adds no load to the network, so an image
-lost on the way here still counts. The node only prints: it stops nothing and commands
+Every CHECK_SEC the node looks at:
+- what drives the robot (the whole-body policy, the leg controller or neither, from their
+  latched topics), and whether step_gait fits it;
+- the map's publisher: another one means the robot's SLAM restarted (said once);
+- the robot's clock against this computer's, from the stamps it puts on /joint_states;
+- the arm planner's service;
+- the rate of each camera's colour and aligned depth, counted on the camera_info published
+  beside each image, which adds no load to the network, so an image lost on the way here
+  still counts.
+
+It logs a fault that starts, changes or clears once two looks in a row find one, and again
+every REMIND_SEC while it lasts. What may be off on purpose (OFF: hand cameras that never
+started, no controller) is named once. The node only prints: it stops nothing and commands
 nothing.
 """
 
@@ -18,18 +24,27 @@ import time
 from custom_ros_messages.srv import PlanArmTrajectory
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, JointState
+from std_msgs.msg import String
 
 # camera namespace -> its frames per second as cl_realsense's launch files set them
 CAMERAS = {'head': 15.0, 'left_hand': 30.0, 'right_hand': 30.0}
 # what is counted -> the camera_info topic under /realsense/<camera>/ beside it
 STREAMS = {'colour': 'color/camera_info', 'aligned depth': 'aligned_depth_to_color/camera_info'}
 PLAN_SERVICE = '/plan_arm_trajectory'
+# latched by lmg_deploy's marl_deploy_node (lmg_real): the policy's <run>/<agent>
+WHOLE_BODY_TOPIC = '/marl_deploy_node/policy'
+# latched by the same node, also before it named its policy: the state it is in
+WHOLE_BODY_STATE_TOPIC = '/marl_deploy_node/state'
+# latched by golem_lowerbody_rl's node (h12_real_robot): the policy driving the legs, or idle
+LEGS_TOPIC = '/lowerbody/active_policy'
 
-# the fault of a hand camera that never started, said once
+# the fault of what may be off on purpose, said once
 OFF = 'off'
+# the start of the fault of a map that replaced another, said once per map
+NEW = 'new'
 
 CHECK_SEC = 5.0       # s between looks, and the window a rate is counted over
 REMIND_SEC = 60.0     # s until something still wrong is said again
@@ -79,6 +94,29 @@ def camera_report(camera, rates, driven=True, expected=True):
     return fault, f'camera {camera}: {"; ".join(parts)}'
 
 
+def robot_report(whole_body, legs, step_gait):
+    """
+    Return (fault, text) for what drives the robot.
+
+    `whole_body`: the policy its node announces ('' when unnamed) or None without that node;
+    `legs`: whether the leg node runs; `step_gait`: golem_skills' choice of step settings.
+    """
+    if whole_body is not None and legs:
+        return 'two', ('robot: the whole-body policy and the leg controller both run. Stop one: '
+                       'they share the arm action and the command inputs')
+    if whole_body is not None:
+        text = f'robot: whole-body policy {whole_body or "without a name"}'
+        if not step_gait:
+            return 'almi steps', (f"{text}, but /skill/step uses the ALMI legs' settings; "
+                                  'step_gait:=lmg_deploy uses those measured in the sim')
+        return '', text
+    if legs:
+        return '', 'robot: leg controller (golem_lowerbody_rl)'
+    return OFF, ('robot: no controller heard. Either it is not started yet '
+                 '(start_position_verified:=true starts it) or the robot runs only sensors '
+                 '(h12_real_slam)')
+
+
 class StartChecks(Node):
     """Measure and report (module doc)."""
 
@@ -100,12 +138,37 @@ class StartChecks(Node):
                 CameraInfo, f'/realsense/{camera}/{STREAMS[name]}',
                 lambda _, key=(camera, name): self._count(key), qos_profile_sensor_data)
         self._planner = self.create_client(PlanArmTrajectory, PLAN_SERVICE)
+        self._step_gait = self.declare_parameter('step_gait', '').value
+        self._policy = ''
+        self.create_subscription(
+            String, WHOLE_BODY_TOPIC, self._on_policy,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        # the ids of every /map publisher so far, and how many came after the first
+        self._map_ids, self._map_new = set(), 0
         self.create_timer(CHECK_SEC, self.look)
 
     def _on_joints(self, msg):
         """Keep how long ago, by this computer's clock, the robot stamped msg."""
         self._delays.append(
             (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds * 1e-9)
+
+    def _on_policy(self, msg):
+        """Keep the policy the whole-body node announces."""
+        self._policy = msg.data
+
+    def _map_report(self):
+        """Return (fault, text) for the map; a new publisher's makes remembered positions wrong."""
+        ids = {tuple(info.endpoint_gid) for info in self.get_publishers_info_by_topic('/map')}
+        if self._map_ids and ids - self._map_ids:
+            self._map_new += 1
+        known, self._map_ids = bool(self._map_ids), self._map_ids | ids
+        if not ids:
+            return 'lost' if known else OFF, 'map: nothing publishes /map'
+        if not self._map_new:
+            return '', 'map: running'
+        return f'{NEW} {self._map_new}', (
+            'map: a new one, its SLAM restarted; object positions remembered before are '
+            'wrong in it')
 
     def _count(self, key):
         """Count one frame of a camera's stream."""
@@ -116,10 +179,21 @@ class StartChecks(Node):
         now = time.monotonic()
         window = max(now - self._looked, 1e-3)
         found = {'clock': clock_report(list(self._delays))}
+        found['map'] = self._map_report()
+        # A latched message outlives its publisher here, so the publisher is asked for.
+        whole_body = None
+        if self.count_publishers(WHOLE_BODY_TOPIC):
+            whole_body = self._policy
+        elif self.count_publishers(WHOLE_BODY_STATE_TOPIC):
+            whole_body = ''
+        legs = self.count_publishers(LEGS_TOPIC) > 0
+        found['robot'] = robot_report(whole_body, legs, self._step_gait)
         ready = self._planner.service_is_ready()
+        # without a controller nobody takes arm goals, so the planner may be off too
+        missing = 'missing' if legs or whole_body is not None else OFF
         found['planner'] = ('', 'arm planner: running') if ready else (
-            'missing', f'arm planner: {PLAN_SERVICE} is not there; planned arm goals will be '
-                       'refused. Start golem_ompl')
+            missing, f'arm planner: {PLAN_SERVICE} is not there; planned arm goals will be '
+                     'refused. Start golem_ompl')
         for camera in CAMERAS:
             driven = any(self.count_publishers(f'/realsense/{camera}/{topic}')
                          for topic in STREAMS.values())
@@ -145,7 +219,7 @@ class StartChecks(Node):
                 continue
             if fault and said is None and now - self._started < START_SEC:
                 continue
-            if fault == said and fault in ('', OFF):
+            if fault == said and (fault in ('', OFF) or fault.startswith(NEW)):
                 continue
             # A fault already said waits for REMIND_SEC, as does one that keeps changing.
             if said and fault and (fault == said or fault != before) and now - at < REMIND_SEC:

@@ -218,8 +218,9 @@ ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
 ```
 
 The companion desktop runs `h12_real_desktop.launch.py` for the model
-servers, skills and rviz; add `use_hand_cameras:=true` to also start the hand
-cameras.
+servers, skills and rviz, the same command for every onboard launch. It starts
+the hand cameras when they are plugged into that computer, and its
+`start check:` lines name what the robot runs. After an estop restart it too.
 
 ## The G1
 

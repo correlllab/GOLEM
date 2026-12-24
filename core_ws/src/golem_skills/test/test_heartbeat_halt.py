@@ -34,7 +34,8 @@ DDS_CONFIG = """<CycloneDDS><Domain Id="any">
 """
 SILENT = 'safety heartbeat silent for '
 NOT_YET = 'safety heartbeat not received yet'
-LATCHED = 'golem_safety estop latched'
+LATCHED = ('golem_safety estop latched; once the robot runs again, restart golem_skills '
+           '(the desktop launch) too')
 
 
 class FakeClock:

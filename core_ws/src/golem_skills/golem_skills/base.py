@@ -919,7 +919,8 @@ class SkillsBase(SkillClients, Perception, Node):
         fault (_note_arm_move_status) or a halt that canceled a move in flight.
         """
         if self._safety_latched:
-            return 'golem_safety estop latched'
+            return ('golem_safety estop latched; once the robot runs again, restart golem_skills '
+                    '(the desktop launch) too')
         if self._last_beat is None:
             return 'safety heartbeat not received yet'
         silent = self._monotonic() - self._last_beat

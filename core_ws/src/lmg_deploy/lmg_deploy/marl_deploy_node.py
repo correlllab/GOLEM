@@ -305,7 +305,6 @@ class MarlDeployNode(Node):
                                           float(self.get_parameter("cmd_vel_deadband").value))
         self._nav_cmd_vel_topic = str(self.get_parameter("nav_cmd_vel_topic").value)
         self._dead = False                  # latched: never publishes again
-        self._state_name = ""
 
         lowstate_qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
                                   history=HistoryPolicy.KEEP_LAST, depth=1)
@@ -319,6 +318,9 @@ class MarlDeployNode(Node):
         self._lower_pub = self.create_publisher(LowCmd, "/safety/lowcmd_lower_in", 10)
         self._upper_pub = self.create_publisher(LowCmd, "/safety/lowcmd_upper_in", 10)
         self._state_pub = self.create_publisher(String, "~/state", latched)
+        # SAFETY: said before anything else, so that a subscriber which heard an earlier node walk stops counting on it
+        self._state_name = ""
+        self._set_state("idle")
         self._policy_pub = self.create_publisher(String, "~/policy", latched)
         policy = policy_key(cfg.get("source"))
         if not policy:
@@ -353,7 +355,6 @@ class MarlDeployNode(Node):
                                        guard["settle_s"])
         self.get_logger().info(f"arm guard on: {guard}")
         self.create_timer(1.0 / control_hz, self._tick)
-        self._set_state("idle")
         self.get_logger().info(
             f"marl_deploy_node ready: {cfg_path}, {control_hz:.0f} Hz, "
             f"confirm={'required' if self._confirm_wait else 'auto'}, "

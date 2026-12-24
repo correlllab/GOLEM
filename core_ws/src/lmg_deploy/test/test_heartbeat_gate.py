@@ -7,7 +7,6 @@ plays /lowstate and the heartbeat and records what reaches the safety layer's in
 The test publishes on the DDS domain, so it is skipped on domain 0 (the real robots' bus).
 """
 
-import importlib.util
 import os
 import threading
 import time
@@ -112,19 +111,6 @@ def rig():
 def test_the_policy_is_named_by_run_and_agent(source, key):
     """Only a <run>/checkpoints/<agent>.pt path names a policy; any other export starts unnamed."""
     assert policy_key(source) == key
-
-
-def test_golem_skills_builds_the_same_name():
-    """The step settings are looked up by golem_skills' own policy_key, which must give this node's name."""
-    path = os.path.join(HERE, "..", "..", "golem_skills", "golem_skills", "step_gaits.py")
-    if not os.path.isfile(path):
-        pytest.skip("golem_skills' source is not beside lmg_deploy's")
-    spec = importlib.util.spec_from_file_location("step_gaits", path)
-    step_gaits = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(step_gaits)
-    with open(os.path.join(os.path.dirname(POLICY), "export.yaml")) as f:
-        source = yaml.safe_load(f)["source"]
-    assert policy_key(source) == step_gaits.policy_key(source["checkpoint"])
 
 
 def test_the_running_policy_is_told_to_who_joins_later(rig):

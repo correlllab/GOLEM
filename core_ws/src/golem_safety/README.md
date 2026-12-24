@@ -79,6 +79,15 @@ The G1 bringups refuse full-body mode. For simulation use
 on domain 0 and simulation time without sim mode. Started without the launch
 files, its `use_estop` default is false.
 
+### Arm guard model
+
+`golem_safety.arm_guard.ArmGuard` tells when an arm is about to touch the
+robot's own body. `lmg_deploy` uses it to stop its arms and to check goals. It
+takes the plain URDF and `arm_guard/<robot>_spheres.yaml` (`spheres_path()`),
+which holds spheres over each link; only the H1-2 has one. After a mesh or
+finger change renew it with `tools/cover_links.py`. It sees no held objects,
+no hand cameras and nothing below the thighs.
+
 ## Safety and limitations
 
 ### Behavior

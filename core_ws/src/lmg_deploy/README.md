@@ -186,7 +186,7 @@ closing on the body, use the same spheres over the whole torso, head, hips, thig
 fingers. They see neither the legs below the thighs nor held objects. The guard's braking distance is a middle value
 measured on one real stop and the simulator ([settings](config/example.yaml)): keep people and hands clear.
 Planned goals avoid the surroundings only with the launch's `planner_obstacles`; goals with `plan` false never do.
-After a mesh or finger change run `scripts/cover_links.py` to renew the [spheres](config/arm_guard_spheres.yaml).
+The guard's model is [golem_safety's](../golem_safety/README.md#arm-guard-model).
 
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.

@@ -51,7 +51,7 @@ install(TARGETS safety_node DESTINATION lib/${PROJECT_NAME})
 # holds the safety configs a bare config name resolves against, and config/example.yaml
 # documents their keys; layers/<robot>.yaml says what runs beside safety_node
 # (config/example.layer.yaml documents its keys); launch/ starts the safety layer.
-install(DIRECTORY robots config layers launch DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY robots arm_guard config layers launch DESTINATION share/${PROJECT_NAME})
 
 # golem_safety (Python): builds the two launch files.
 ament_python_install_package(${PROJECT_NAME})
@@ -123,6 +123,9 @@ if(BUILD_TESTING)
 
   # No installed code imports the Unitree SDK.
   ament_add_pytest_test(test_no_sdk test/test_no_sdk.py TIMEOUT 60)
+
+  # The arm guard's model on the H1-2: what it sees, how fast it is, bad settings; no ROS.
+  ament_add_pytest_test(test_arm_guard test/test_arm_guard.py TIMEOUT 120)
 
   # The matching and statistics of tools/relay_latency_probe.py, on synthetic streams; no ROS.
   ament_add_pytest_test(test_relay_latency_probe test/test_relay_latency_probe.py TIMEOUT 60)

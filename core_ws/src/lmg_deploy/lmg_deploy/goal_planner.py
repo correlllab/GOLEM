@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from lmg_deploy.arm_guard import ArmGuard
+from golem_safety.arm_guard import ArmGuard
 from lmg_deploy.grasp_goal import GRASP_FRAMES, GraspFrames, pose_error
 from lmg_deploy.rotations import axis_angle_from_quat, quat_conjugate, quat_from_rotvec, quat_mul, quat_unique
 

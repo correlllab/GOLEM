@@ -12,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 POLICY_DIR = os.path.join(HERE, "..", "policies", "h12")
 URDF = os.environ.get(
     "H12_URDF", os.path.join(HERE, "..", "..", "..", "..", "CL_Assets", "ros_assets", "h1_2_magpie.urdf"))
+# golem_safety's arm guard spheres, in the source tree
+SPHERES = os.path.join(HERE, "..", "..", "golem_safety", "arm_guard", "h12_spheres.yaml")
 # A torso-IMU calibration that removes nothing (config/imu_calibration.yaml's h12_sim): the calibrated policy needs one.
 ZERO_CALIBRATION = {"roll_deg": 0.0, "pitch_deg": 0.0, "yaw_deg": 0.0, "rotate_gyro": False}
 

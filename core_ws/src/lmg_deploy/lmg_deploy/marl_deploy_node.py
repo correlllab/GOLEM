@@ -112,6 +112,7 @@ import torch
 import yaml
 from custom_ros_messages.srv import PlanArmTrajectory
 from geometry_msgs.msg import Twist
+from golem_safety.arm_guard import ArmGuard, spheres_path
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
@@ -119,7 +120,7 @@ from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
 from lmg_deploy import path_client
-from lmg_deploy.arm_guard import ABORT_PREFIX, ArmGuard, GuardedArms
+from lmg_deploy.arm_guard import ABORT_PREFIX, GuardedArms
 from lmg_deploy.controller import (
     ARM_START,
     NUM_JOINTS,
@@ -174,7 +175,7 @@ GRASP_STALE_ABORT_S = 1.0   # s of wall clock: a /lowstate this old aborts the a
 # policy and on the real H1-2
 GRASP_DEFAULTS = {"tolerance_m": 0.015, "tolerance_rad": 0.1, "settle_s": 0.5, "default_timeout_s": 10.0}
 # The arm guard's margin, stopping distance and hold time without an arm_guard block in the deploy config (example.yaml).
-# SAFETY: a middle value from one stop on the real H1-2 and the full-stack sim's, not a bound (arm_guard.py).
+# SAFETY: a middle value from one stop on the real H1-2 and the full-stack sim's, not a bound (golem_safety/arm_guard.py).
 ARM_GUARD_DEFAULTS = {"margin_m": -0.005, "react_s": 0.06, "brake_mps2": 5.0, "settle_s": 0.5}
 
 
@@ -338,7 +339,7 @@ class MarlDeployNode(Node):
         unknown = set(guard) - set(ARM_GUARD_DEFAULTS)
         if unknown:
             raise ValueError(f"arm_guard has unknown keys {sorted(unknown)} (config/example.yaml)")
-        spheres_file = os.path.join(os.path.dirname(os.path.dirname(cfg_dir)), "config", "arm_guard_spheres.yaml")
+        spheres_file = spheres_path("h12")
         # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
         urdf_path = self.get_parameter("urdf_path").value
         self._goal_planner = GoalPlanner((cfg, urdf_path, spheres_file, guard["margin_m"], calibration,

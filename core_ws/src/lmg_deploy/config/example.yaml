@@ -48,7 +48,7 @@ grasp_frame_target:
   settle_s: 0.5             # s of robot time, both held this long, for the goal to succeed
   default_timeout_s: 10.0   # s of robot time: a goal's timeout when it gives 0
 
-# The arm guard (marl_deploy_node, arm_guard.py): holds the arms when one is about to touch the head, the torso, the
+# The arm guard (marl_deploy_node, golem_safety's arm_guard.py): holds the arms when one is about to touch the head, the torso, the
 # pelvis, a hip, a thigh or the other arm. Each key absent: marl_deploy_node.py's ARM_GUARD_DEFAULTS, the values below. export_marl.py does not write
 # this block: a policy that needs other values gets it added by hand.
 arm_guard:

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Write config/arm_guard_spheres.yaml: spheres over the H1-2's forearms and grippers, and over what they may touch.
+Write arm_guard/h12_spheres.yaml: spheres over the H1-2's forearms and grippers, and over what they may touch.
 
-    python3 scripts/cover_links.py <CL_Assets>/mujoco_assets/h1_2_magpie.xml config/arm_guard_spheres.yaml
+    python3 tools/cover_links.py <CL_Assets>/mujoco_assets/h1_2_magpie.xml arm_guard/h12_spheres.yaml
 
 Run it on a host with mujoco, numpy and scipy when those meshes change. The spheres of a link hold its whole surface:
 each is centred inside the mesh, or on it, with its distance to the surface plus REACH_M as radius, and the one that
@@ -31,7 +31,7 @@ CRANKS = (-0.04, 0.5, 1.0, 1.5)   # rad, the gripper from open to closed: a para
 HEADER = """\
 # The spheres the arm guard (arm_guard.py) checks the forearms and grippers with, against the torso with the head, the
 # other arm, the pelvis, the hips and the thighs: per URDF link, [x, y, z, radius] in m, link frame. Made by
-# scripts/cover_links.py from the meshes, the gripper from open to closed. They hold the whole surface and overestimate
+# tools/cover_links.py from the meshes, the gripper from open to closed. They hold the whole surface and overestimate
 # (arm_guard.LEAST_MARGIN_M has by how much).
 """
 

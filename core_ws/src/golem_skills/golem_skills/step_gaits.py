@@ -1,18 +1,9 @@
 """Load the step skill's parameter values measured for one lmg_deploy policy."""
 
 import math
-from pathlib import PurePosixPath
 
-# the `step_gait` value that names the policy lmg_deploy ships
-SHIPPED = 'lmg_deploy'
-
-
-def policy_key(checkpoint):
-    """Return '<run>/<checkpoint stem>' of an export's source.checkpoint path."""
-    path = PurePosixPath(checkpoint)
-    if path.parent.name != 'checkpoints' or not path.parent.parent.name:
-        raise ValueError(f'not a <run>/checkpoints/<agent>.pt path: {checkpoint!r}')
-    return f'{path.parent.parent.name}/{path.stem}'
+# the `step_gait` value that stands for whichever lmg_deploy policy the robot runs
+RUNNING_POLICY = 'lmg_deploy'
 
 
 def _is_number(value):
@@ -53,18 +44,13 @@ def gait_values(gaits, key, defaults):
     return out
 
 
-def load(gait, robot, defaults):
+def load(key, robot, defaults):
     """
-    Return (policy key, {parameter: value}) of `gait` on `robot` ('h12', 'g1').
+    Return {parameter: value} of policy `key` on `robot` ('h12', 'g1').
 
-    `gait` is a policy key, or SHIPPED for the policy in lmg_deploy's policies/<robot>.
-    Raise ValueError as gait_values, OSError when a file is missing.
+    Raise ValueError as gait_values, OSError when the file is missing.
     """
     import yaml
     from ament_index_python.packages import get_package_share_directory as share
-    key = gait
-    if gait == SHIPPED:
-        with open(f'{share("lmg_deploy")}/policies/{robot}/export.yaml') as f:
-            key = policy_key(yaml.safe_load(f)['source']['checkpoint'])
     with open(f'{share("golem_skills")}/config/{robot}/step_gaits.yaml') as f:
-        return key, gait_values(yaml.safe_load(f), key, defaults)
+        return gait_values(yaml.safe_load(f), key, defaults)

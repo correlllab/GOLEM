@@ -107,8 +107,8 @@ def safety_description(sim: bool) -> LaunchDescription:
                         'share/golem_safety/config/<robot>/ (with or without .yaml), or a path'),
         DeclareLaunchArgument(
             'estop_serial_port', default_value='',
-            description=f"estop_node's serial_port, on a robot with an estop box: empty for {box}, "
-                        'or a port or socket://<host>:<port>'),
+            description="estop_node's serial_port, on a robot with an estop box: a port or "
+                        f'socket://<host>:<port>, or empty for {box}'),
         # SAFETY: estop_node publishes nothing until its first attempt to open and probe the
         # box ends, and unplugged from a failed attempt until a retry connects. A safety_node
         # that starts meanwhile latches, so start_delay must cover the time to connect.

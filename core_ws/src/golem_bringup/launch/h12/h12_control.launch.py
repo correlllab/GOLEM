@@ -5,9 +5,9 @@ golem_safety's safety_node is the only writer of /lowcmd; golem_upper_ik's
 frame_task_server (use_frame_task) commands the arms and torso through it, and plans its
 planned goals through golem_ompl's arm_planner_server (use_frame_task too, on the same
 controller config). Each comes from its own package's launch file (safety_sim.launch.py or
-safety_real.launch.py for the first two, upper_ik.launch.py, planner.launch.py). The order, on the wall clock: estop_node and
-arm_planner_server at once, safety_node after safety_delay, frame_task_server after
-frame_task_delay, in the sim as on the real robot.
+safety_real.launch.py for the first two, upper_ik.launch.py, planner.launch.py). The order,
+on the wall clock: estop_node and arm_planner_server at once, safety_node after safety_delay,
+frame_task_server after frame_task_delay, in the sim as on the real robot.
 
 arm_planner_server keeps planned paths clear of the clouds planner_obstacles names: by default
 the SLAM OctoMap's occupied centres (golem_slam's navigation) and the head camera's depth

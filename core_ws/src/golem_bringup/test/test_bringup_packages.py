@@ -7,9 +7,9 @@ h12_control.launch.py, which needs sim from every top-level file, includes
 golem_upper_ik's upper_ik.launch.py first, whose pairing check refuses a
 frame_task_config that does not run with its safety_config, then golem_safety's
 safety_sim.launch.py or safety_real.launch.py, which always run estop_node (the sims on
-their own box). For the G1, g1_core.launch.py includes the same files: safety_node with robot g1, the safety config, sim as the
-top-level file says and no hardware estop, and frame_task_server and joint_state_publisher
-with robot g1. The H1-2's h12_lowerbody.launch.py includes golem_lowerbody_rl's
+their own box). For the G1, g1_core.launch.py includes the same files: safety_node with
+robot g1, the safety config, sim as the top-level file says and no hardware estop, and
+frame_task_server and joint_state_publisher with robot g1. The H1-2's h12_lowerbody.launch.py includes golem_lowerbody_rl's
 lowerbody.launch.py with robot h12 and every argument it takes, behind
 start_position_verified (g1_core's include, robot g1, is in test_g1_launch.py). The nodes
 are read by walking those includes, as ros2 launch runs them. The launch tests need the

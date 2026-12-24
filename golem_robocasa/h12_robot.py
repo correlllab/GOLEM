@@ -246,8 +246,8 @@ class H12Robot:
         GOLEM_CAMERA_SCALE renders the head camera at that fraction of its real 1280x720 (same
         projection, scaled camera_info). The hand cameras keep their gripper-MJCF fovy at
         GOLEM_HAND_CAMERA_RES=<W>x<H> (default 256x256; the D405's colour stream is 640x480).
-        GOLEM_CAMERA_DEPTH=0 drops depth/image_rect_raw and GOLEM_CAMERA_POINTCLOUD=0 drops
-        depth/color/points; with both off the depth render is skipped.
+        GOLEM_CAMERA_DEPTH=0 drops depth/image_rect_raw and GOLEM_CAMERA_POINTCLOUD=0 drops the
+        head's depth/color/points; with both off the depth render is skipped.
         """
         pfx = env.robots[0].robot_model.naming_prefix
         cameras_on = sim_common.env_flag('GOLEM_CAMERAS', True)

@@ -62,36 +62,26 @@
         "/clock": "rosgraph_msgs/msg/Clock",
         "/livox/imu": "sensor_msgs/msg/Imu",
         "/livox/lidar": "livox_ros_driver2/msg/CustomMsg",
-        "/livox/pointcloud": "sensor_msgs/msg/PointCloud2",
         "/realsense/head/aligned_depth_to_color/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/head/aligned_depth_to_color/image_raw": "sensor_msgs/msg/Image",
         "/realsense/head/aligned_depth_to_color/image_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/realsense/head/color/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/head/color/image_raw": "sensor_msgs/msg/Image",
         "/realsense/head/color/image_raw/compressed": "sensor_msgs/msg/CompressedImage",
         "/realsense/head/depth/camera_info": "sensor_msgs/msg/CameraInfo",
         "/realsense/head/depth/color/points": "sensor_msgs/msg/PointCloud2",
-        "/realsense/head/depth/image_rect_raw": "sensor_msgs/msg/Image",
         "/realsense/head/depth/image_rect_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/realsense/left_hand/aligned_depth_to_color/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/left_hand/aligned_depth_to_color/image_raw": "sensor_msgs/msg/Image",
         "/realsense/left_hand/aligned_depth_to_color/image_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/realsense/left_hand/color/camera_info": "sensor_msgs/msg/CameraInfo",
         "/realsense/left_hand/color/image_rect_raw": "sensor_msgs/msg/Image",
         "/realsense/left_hand/color/image_rect_raw/compressed": "sensor_msgs/msg/CompressedImage",
         "/realsense/left_hand/depth/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/left_hand/depth/color/points": "sensor_msgs/msg/PointCloud2",
-        "/realsense/left_hand/depth/image_rect_raw": "sensor_msgs/msg/Image",
         "/realsense/left_hand/depth/image_rect_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/realsense/right_hand/aligned_depth_to_color/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/right_hand/aligned_depth_to_color/image_raw": "sensor_msgs/msg/Image",
         "/realsense/right_hand/aligned_depth_to_color/image_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/realsense/right_hand/color/camera_info": "sensor_msgs/msg/CameraInfo",
         "/realsense/right_hand/color/image_rect_raw": "sensor_msgs/msg/Image",
         "/realsense/right_hand/color/image_rect_raw/compressed": "sensor_msgs/msg/CompressedImage",
         "/realsense/right_hand/depth/camera_info": "sensor_msgs/msg/CameraInfo",
-        "/realsense/right_hand/depth/color/points": "sensor_msgs/msg/PointCloud2",
-        "/realsense/right_hand/depth/image_rect_raw": "sensor_msgs/msg/Image",
         "/realsense/right_hand/depth/image_rect_raw/compressedDepth": "sensor_msgs/msg/CompressedImage",
         "/tf": "tf2_msgs/msg/TFMessage",
         "/tf_static": "tf2_msgs/msg/TFMessage"
@@ -205,64 +195,6 @@
       "type": "livox_ros_driver2/msg/CustomMsg",
       "width": null
     },
-    "/livox/pointcloud": {
-      "encoding": null,
-      "frame_id": "livox_frame",
-      "height": 1,
-      "point_fields": [
-        [
-          "x",
-          0,
-          7,
-          1
-        ],
-        [
-          "y",
-          4,
-          7,
-          1
-        ],
-        [
-          "z",
-          8,
-          7,
-          1
-        ],
-        [
-          "intensity",
-          12,
-          7,
-          1
-        ],
-        [
-          "tag",
-          16,
-          2,
-          1
-        ],
-        [
-          "line",
-          17,
-          2,
-          1
-        ],
-        [
-          "timestamp",
-          18,
-          8,
-          1
-        ]
-      ],
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "RELIABLE"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 10.0,
-      "received": true,
-      "type": "sensor_msgs/msg/PointCloud2",
-      "width": null
-    },
     "/realsense/head/aligned_depth_to_color/camera_info": {
       "encoding": null,
       "frame_id": "head_color_optical_frame",
@@ -276,21 +208,6 @@
       "rate_hz": 14.706,
       "received": true,
       "type": "sensor_msgs/msg/CameraInfo",
-      "width": 640
-    },
-    "/realsense/head/aligned_depth_to_color/image_raw": {
-      "encoding": "16UC1",
-      "frame_id": "head_color_optical_frame",
-      "height": 360,
-      "point_fields": null,
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/Image",
       "width": 640
     },
     "/realsense/head/aligned_depth_to_color/image_raw/compressedDepth": {
@@ -321,21 +238,6 @@
       "rate_hz": 14.706,
       "received": true,
       "type": "sensor_msgs/msg/CameraInfo",
-      "width": 640
-    },
-    "/realsense/head/color/image_raw": {
-      "encoding": "rgb8",
-      "frame_id": "head_color_optical_frame",
-      "height": 360,
-      "point_fields": null,
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/Image",
       "width": 640
     },
     "/realsense/head/color/image_raw/compressed": {
@@ -408,21 +310,6 @@
       "type": "sensor_msgs/msg/PointCloud2",
       "width": null
     },
-    "/realsense/head/depth/image_rect_raw": {
-      "encoding": "16UC1",
-      "frame_id": "head_depth_optical_frame",
-      "height": 180,
-      "point_fields": null,
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/Image",
-      "width": 320
-    },
     "/realsense/head/depth/image_rect_raw/compressedDepth": {
       "encoding": "16UC1; compressedDepth",
       "frame_id": "head_depth_optical_frame",
@@ -451,21 +338,6 @@
       "rate_hz": 14.706,
       "received": true,
       "type": "sensor_msgs/msg/CameraInfo",
-      "width": 256
-    },
-    "/realsense/left_hand/aligned_depth_to_color/image_raw": {
-      "encoding": "16UC1",
-      "frame_id": "left_hand_color_optical_frame",
-      "height": 256,
-      "point_fields": null,
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/Image",
       "width": 256
     },
     "/realsense/left_hand/aligned_depth_to_color/image_raw/compressedDepth": {
@@ -543,61 +415,6 @@
       "type": "sensor_msgs/msg/CameraInfo",
       "width": 256
     },
-    "/realsense/left_hand/depth/color/points": {
-      "encoding": null,
-      "frame_id": "left_hand_depth_optical_frame",
-      "height": 1,
-      "point_fields": [
-        [
-          "x",
-          0,
-          7,
-          1
-        ],
-        [
-          "y",
-          4,
-          7,
-          1
-        ],
-        [
-          "z",
-          8,
-          7,
-          1
-        ],
-        [
-          "rgb",
-          16,
-          7,
-          1
-        ]
-      ],
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/PointCloud2",
-      "width": null
-    },
-    "/realsense/left_hand/depth/image_rect_raw": {
-      "encoding": "16UC1",
-      "frame_id": "left_hand_depth_optical_frame",
-      "height": 128,
-      "point_fields": null,
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/Image",
-      "width": 128
-    },
     "/realsense/left_hand/depth/image_rect_raw/compressedDepth": {
       "encoding": "16UC1; compressedDepth",
       "frame_id": "left_hand_depth_optical_frame",
@@ -626,21 +443,6 @@
       "rate_hz": 14.706,
       "received": true,
       "type": "sensor_msgs/msg/CameraInfo",
-      "width": 256
-    },
-    "/realsense/right_hand/aligned_depth_to_color/image_raw": {
-      "encoding": "16UC1",
-      "frame_id": "right_hand_color_optical_frame",
-      "height": 256,
-      "point_fields": null,
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/Image",
       "width": 256
     },
     "/realsense/right_hand/aligned_depth_to_color/image_raw/compressedDepth": {
@@ -717,61 +519,6 @@
       "received": true,
       "type": "sensor_msgs/msg/CameraInfo",
       "width": 256
-    },
-    "/realsense/right_hand/depth/color/points": {
-      "encoding": null,
-      "frame_id": "right_hand_depth_optical_frame",
-      "height": 1,
-      "point_fields": [
-        [
-          "x",
-          0,
-          7,
-          1
-        ],
-        [
-          "y",
-          4,
-          7,
-          1
-        ],
-        [
-          "z",
-          8,
-          7,
-          1
-        ],
-        [
-          "rgb",
-          16,
-          7,
-          1
-        ]
-      ],
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/PointCloud2",
-      "width": null
-    },
-    "/realsense/right_hand/depth/image_rect_raw": {
-      "encoding": "16UC1",
-      "frame_id": "right_hand_depth_optical_frame",
-      "height": 128,
-      "point_fields": null,
-      "qos": {
-        "durability": "VOLATILE",
-        "reliability": "BEST_EFFORT"
-      },
-      "rate_clock": "sim",
-      "rate_hz": 14.706,
-      "received": true,
-      "type": "sensor_msgs/msg/Image",
-      "width": 128
     },
     "/realsense/right_hand/depth/image_rect_raw/compressedDepth": {
       "encoding": "16UC1; compressedDepth",

@@ -1,4 +1,4 @@
-"""Test that the real and sim launch files pass safety_node the right sim and clock."""
+"""Test that the real and sim launch files start their own safety layer and refuse a used bag."""
 
 import importlib.util
 import os
@@ -32,29 +32,32 @@ def actions(description, tmp_path):
     return opaque.execute(context)
 
 
-def safety_arguments(started):
-    """Return the launch arguments of the safety.launch.py include."""
+def safety_layer(started):
+    """Return the name and launch arguments of golem_safety's launch file in `started`."""
     include = next(a for a in started if isinstance(a, IncludeLaunchDescription))
     context = LaunchContext()
+    include.launch_description_source.get_launch_description(context)
 
     def text(value):
         """Return a launch argument's key or value as text."""
         return perform_substitutions(context, normalize_to_list_of_substitutions(value))
 
-    return {text(key): text(value) for key, value in include.launch_arguments}
+    name = os.path.basename(include.launch_description_source.location)
+    return name, {text(key): text(value) for key, value in include.launch_arguments}
 
 
-@pytest.mark.parametrize('name, sim', [
-    ('h12_zero_motors.launch.py', 'false'),
-    ('h12_zero_motors_sim.launch.py', 'true'),
+@pytest.mark.parametrize('name, layer, port', [
+    ('h12_zero_motors.launch.py', 'safety_real.launch.py', ''),
+    ('h12_zero_motors_sim.launch.py', 'safety_sim.launch.py', 'socket://127.0.0.1:15742'),
 ])
-def test_safety_node_sim_and_clock(name, sim, tmp_path):
-    """The real file runs safety_node with sim and use_sim_time false, the sim file true."""
+def test_the_safety_layer_is_the_platforms(name, layer, port, tmp_path, monkeypatch):
+    """SAFETY: the real file runs golem_safety's real layer, the sim file its sim layer."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '42')
     started = actions(load(name), tmp_path)
-    arguments = safety_arguments(started)
-    assert arguments['sim'] == sim
-    assert arguments['use_sim_time'] == sim
-    assert arguments['use_estop'] == 'true'
+    included, arguments = safety_layer(started)
+    assert included == layer
+    assert (arguments['robot'], arguments['estop_serial_port']) == ('h12', port)
+    assert arguments['start_delay'] == '3.0'
     assert arguments['config'].endswith('config/h12/zero_torque_full.yaml')
     timer = next(a for a in started if isinstance(a, TimerAction))
     assert isinstance(timer.actions[0], Node)

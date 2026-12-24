@@ -38,8 +38,7 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
    `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in` and `/rosout`
    (`record_bag`, default false);
 2. at once, `estop_node`, the hardware estop box, as every H1-2 bringup runs it;
-3. after `safety_delay` (3 s), `golem_safety`'s `safety_node` (its `safety.launch.py`,
-   `use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
+3. after `safety_delay` (3 s), `golem_safety`'s `safety_node` (`use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
 4. after `zero_torque_delay` (5 s), `set_zero_torque`.
 
 **Always run it with `motor_mode` 1, the launch default; do not pass `motor_mode:=0`.** In

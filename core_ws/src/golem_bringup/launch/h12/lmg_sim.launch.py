@@ -36,7 +36,6 @@ from ament_index_python.packages import get_package_share_directory
 from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
-from golem_bringup.sim_estop import sim_estop_url
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -59,7 +58,8 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='true',
-                              description='true: every node runs on the simulator /clock'),
+                              description='true: every node runs on the simulator /clock; '
+                                          'false: only the safety layer does'),
         *game_arguments(),
         DeclareLaunchArgument('use_skills', default_value='false',
                               description='true: start golem_skills (/skill/*, among them '
@@ -82,8 +82,8 @@ def generate_launch_description():
             'sim': 'true',
             'use_frame_task': 'false',
             'safety_config': LaunchConfiguration('safety_config'),
-            # The sim's estop box, as estop_node reads the real one.
-            'estop_serial_port': sim_estop_url(),
+            # Empty for the sim's estop box, as estop_node reads the real one.
+            'estop_serial_port': '',
         }),
         # The policy, on all 27 joints, behind lmg_real's operator gates.
         include('golem_bringup', 'h12/h12_locomanipulationgame.launch.py', {

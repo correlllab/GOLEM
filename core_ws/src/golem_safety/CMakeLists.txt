@@ -12,6 +12,7 @@ endif()
 # yaml-cpp reads the robot profiles and configs; zlib gives the npz writer its crc32 (the
 # archive is written stored, uncompressed).
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(unitree_hg REQUIRED)
@@ -39,7 +40,8 @@ add_executable(golem_safety_dump_config src/dump_config_main.cpp)
 target_link_libraries(golem_safety_dump_config golem_safety_core)
 install(TARGETS golem_safety_dump_config DESTINATION lib/${PROJECT_NAME})
 
-# safety_node, the only writer of /lowcmd; launch/safety.launch.py starts it.
+# safety_node, the only writer of /lowcmd; launch/safety_sim.launch.py and
+# launch/safety_real.launch.py start it.
 add_executable(safety_node src/safety_node.cpp)
 ament_target_dependencies(safety_node rclcpp std_msgs unitree_hg)
 target_link_libraries(safety_node golem_safety_core Threads::Threads)
@@ -47,8 +49,11 @@ install(TARGETS safety_node DESTINATION lib/${PROJECT_NAME})
 
 # robots/<robot>.yaml are the robot profiles, which golem_upper_ik reads too; config/<robot>/
 # holds the safety configs a bare config name resolves against, and config/example.yaml
-# documents their keys; launch/ starts the node.
+# documents their keys; launch/ starts the safety layer.
 install(DIRECTORY robots config launch DESTINATION share/${PROJECT_NAME})
+
+# golem_safety (Python): builds the two launch files.
+ament_python_install_package(${PROJECT_NAME})
 
 # combine_chunks.py: concatenates a run's .npz chunks into one file.
 install(PROGRAMS scripts/combine_chunks.py DESTINATION lib/${PROJECT_NAME})
@@ -120,6 +125,9 @@ if(BUILD_TESTING)
 
   # The matching and statistics of tools/relay_latency_probe.py, on synthetic streams; no ROS.
   ament_add_pytest_test(test_relay_latency_probe test/test_relay_latency_probe.py TIMEOUT 60)
+
+  # The nodes, parameters and delays of the two launch files, for each robot.
+  ament_add_pytest_test(test_safety_launch test/test_safety_launch.py TIMEOUT 60)
 
   # Runs the installed safety_node against a fake robot over ROS, on the package's own
   # test domain.

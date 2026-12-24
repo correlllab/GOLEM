@@ -468,7 +468,8 @@ def test_band_released_through_the_toggle_once_it_is_there(rig):
                  5.0), node.records[-5:]
     time.sleep(1.0)
     assert len(robot.toggle_calls) == 1
-    assert node.runner.resets == [[0.0, 0.0, 0.0], None]
+    # the engage reset, then the band release's, both from zero velocity
+    assert node.runner.resets == [[0.0, 0.0, 0.0]] * 2
     assert sum('not there yet' in m for _, m in node.records) == 1
     assert node.supervisor.phase is Phase.RUNNING
 

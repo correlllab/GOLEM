@@ -3,23 +3,22 @@
 Each camera publishes the topics, frames and TF of the real robot's RealSense
 driver (realsense_profile.yaml / realsense_profile.py), under
 /realsense/<namespace>/* (namespaces head, left_hand, right_hand). Shown for
-`head`; the hands' colour image is color/image_rect_raw (CameraSpec.color_image):
-  /realsense/head/color/image_raw                               sensor_msgs/Image (rgb8)
+`head`; the hands' colour image is color/image_rect_raw (CameraSpec.color_image), also
+published raw (color_raw), and they have no point cloud (points):
   /realsense/head/color/image_raw/compressed                    sensor_msgs/CompressedImage (jpeg)
   /realsense/head/color/camera_info                             sensor_msgs/CameraInfo
-  /realsense/head/aligned_depth_to_color/image_raw              sensor_msgs/Image (16UC1 mm)
   /realsense/head/aligned_depth_to_color/image_raw/compressedDepth
                                                                 sensor_msgs/CompressedImage (16UC1 png)
   /realsense/head/aligned_depth_to_color/camera_info            sensor_msgs/CameraInfo
-  /realsense/head/depth/image_rect_raw[/compressedDepth]        depth camera, decimated (depth_stream)
+  /realsense/head/depth/image_rect_raw/compressedDepth          depth camera, decimated (depth_stream)
   /realsense/head/depth/camera_info                             sensor_msgs/CameraInfo
   /realsense/head/depth/color/points                            sensor_msgs/PointCloud2 (pointcloud)
   /tf_static, /tf                                               mount + driver camera frames
-As with image_transport on the robot, the compressed topics are encoded only
-while something subscribes to them. The MID-360, in its raw (upside-down)
+The drivers' enable_pub_plugins leaves the depth images and the head's colour
+without a raw topic. As with image_transport on the robot, the compressed topics
+are encoded only while something subscribes to them. The MID-360, in its raw (upside-down)
 livox_frame:
   /livox/lidar                                                  livox_ros_driver2/CustomMsg
-  /livox/pointcloud                                             sensor_msgs/PointCloud2 (same scan, driver-native layout)
   /livox/imu                                                    sensor_msgs/Imu (the MJCF's livox_imu_site)
 
 H12Sensors is the sensor suite of the mujoco_sensors node
@@ -37,8 +36,8 @@ points/s), lines 0-3, the blind zone, maximum range and range noise, with each
 point's offset_time the time of the pose it was cast from. The rays leave
 livox_link and pass through torso_link's geoms, in which the sensor sits; a ray
 whose first hit is a self-filtered geom (self_filter_geoms) gives no return, so
-the limbs still occlude what is behind them. /livox/lidar and /livox/pointcloud
-carry the same frame, stamped at its first point, as the driver stamps them.
+the limbs still occlude what is behind them. A frame is stamped at its first
+point, as the driver stamps it.
 
 Threads. The lidar's rays are cast on the mid360_scan thread (_LidarScans, a
 mid360.ScanRing, as on the G1) through mid360.GpuCaster, from depth renders on
@@ -80,33 +79,6 @@ import mid360
 import sim_common
 import realsense_profile
 from mujoco_ros_bridge import _sim_time_to_msg
-
-
-# /livox/pointcloud's point, as livox_ros_driver2 lays it out with
-# xfer_format 0 (LivoxPointXyzrtlt in its lddc.cpp): 26 bytes, unaligned.
-PC2_DTYPE = np.dtype(
-    [
-        ("x", np.float32),
-        ("y", np.float32),
-        ("z", np.float32),
-        ("intensity", np.float32),
-        ("tag", np.uint8),
-        ("line", np.uint8),
-        ("timestamp", np.float64),
-    ],
-    align=False,
-)
-assert PC2_DTYPE.itemsize == 26
-PC2_POINT_STEP = PC2_DTYPE.itemsize
-PC2_FIELDS = [
-    PointField(name="x",         offset=0,  datatype=PointField.FLOAT32, count=1),
-    PointField(name="y",         offset=4,  datatype=PointField.FLOAT32, count=1),
-    PointField(name="z",         offset=8,  datatype=PointField.FLOAT32, count=1),
-    PointField(name="intensity", offset=12, datatype=PointField.FLOAT32, count=1),
-    PointField(name="tag",       offset=16, datatype=PointField.UINT8,   count=1),
-    PointField(name="line",      offset=17, datatype=PointField.UINT8,   count=1),
-    PointField(name="timestamp", offset=18, datatype=PointField.FLOAT64, count=1),
-]
 
 
 # livox_ros_driver2/CustomPoint in CDR: uint32 offset_time, float32 x/y/z, then
@@ -163,49 +135,24 @@ def _serialize_livox_scan(stamp, frame_id, timebase, offset_time, points, lines)
     return prefix[:-4] + struct.pack("<I", msg.point_num) + packed.tobytes()[:-1]
 
 
-def _livox_pointcloud(stamp, frame_id, offset_time, points, lines) -> PointCloud2:
-    """Return a /livox/pointcloud PointCloud2 of a scan, in the driver's xfer_format 0 layout.
-
-    timestamp is offset_time (ns, as float64); intensity and tag stay 0, as the sim has no
-    reflectivity.
-    """
-    arr = np.zeros(points.shape[0], dtype=PC2_DTYPE)
-    arr["x"], arr["y"], arr["z"] = points[:, 0], points[:, 1], points[:, 2]
-    arr["line"] = lines
-    arr["timestamp"] = offset_time.astype(np.float64)
-    msg = PointCloud2()
-    msg.header.stamp = stamp
-    msg.header.frame_id = frame_id
-    msg.height = 1
-    msg.width = int(points.shape[0])
-    msg.fields = PC2_FIELDS
-    msg.is_bigendian = False
-    msg.point_step = PC2_POINT_STEP
-    msg.row_step = PC2_POINT_STEP * msg.width
-    msg.is_dense = True
-    msg.data = _array("B", arr.tobytes())
-    return msg
-
-
 class _LidarScans(mid360.ScanRing):
-    """Cast the MID-360's scans on the mid360_scan thread (a mid360.ScanRing) and publish both lidar topics."""
+    """Cast the MID-360's scans on the mid360_scan thread (a mid360.ScanRing) and publish them on /livox/lidar."""
 
     def __init__(self, model, body_id, exclude_body_id, robot_geoms, frame_id,
-                 publish_lidar, publish_cloud, sim_lock=None,
+                 publish_lidar, sim_lock=None,
                  points_per_frame=None):
         """Build the caster GOLEM_RENDER picks (mid360.make_caster) and start the thread.
 
         The sensor's pose is body body_id's; the rays pass through body exclude_body_id's
         geoms, and a ray whose first hit is in the bool mask robot_geoms (ngeom,) gives no
-        return (a zero point). Each frame goes to publish_lidar(CustomMsg CDR bytes) and
-        publish_cloud(PointCloud2) in frame_id. sim_lock is held for the snapshot copies only.
+        return (a zero point). Each frame goes to publish_lidar(CustomMsg CDR bytes) in
+        frame_id. sim_lock is held for the snapshot copies only.
         points_per_frame is the rays a 10 Hz frame fires; None is the real sensor's 20,000.
         Raises RuntimeError when EGL fails to render.
         """
         body = int(body_id)
         self._frame_id = frame_id
         self._publish_lidar = publish_lidar
-        self._publish_cloud = publish_cloud
         render = sim_common.render_mode()
         caster = mid360.make_caster(model, exclude_body_id, LIDAR_GEOM_GROUPS, render,
                                     robot_geoms=robot_geoms)
@@ -217,13 +164,11 @@ class _LidarScans(mid360.ScanRing):
                          self._publish_frame, caster.batch_s, sim_lock, _log)
 
     def _publish_frame(self, frame):
-        """Publish a mid360.LidarFrame on /livox/lidar and /livox/pointcloud, stamped at its first point."""
+        """Publish a mid360.LidarFrame on /livox/lidar, stamped at its first point."""
         timebase = int(round(frame.timebase * 1e9))   # ns
         stamp = TimeMsg(sec=timebase // 1_000_000_000, nanosec=timebase % 1_000_000_000)
         self._publish_lidar(_serialize_livox_scan(stamp, self._frame_id, timebase, frame.offset_time,
                                                   frame.points, frame.line))
-        self._publish_cloud(_livox_pointcloud(stamp, self._frame_id, frame.offset_time, frame.points,
-                                              frame.line))
 
 
 # One RealSense camera: its realsense_profile.CameraSpec, MuJoCo camera ids,
@@ -236,7 +181,7 @@ _CameraPub = namedtuple("_CameraPub", "spec color_id depth_id color_info depth_i
 # depth-quantization words, the first 9 and the second 0.
 _COMPRESSED_DEPTH_HEADER = struct.pack("<III", 0, 9, 0)
 _JPEG_QUALITY = 95   # image_transport's compressed default, as on the robot
-# The MID-360 driver's frame_id on /livox/lidar, /livox/pointcloud and /livox/imu.
+# The MID-360 driver's frame_id on /livox/lidar and /livox/imu.
 LIVOX_FRAME = "livox_frame"
 CAMERA_RATE_HZ = 15.0   # Hz of sim time, every camera's frames
 
@@ -370,10 +315,6 @@ class H12Sensors:
             CustomMsg, "/livox/lidar",
             QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
                        history=HistoryPolicy.KEEP_LAST, depth=20))
-        self.pub_pc2 = self.node.create_publisher(
-            PointCloud2, "/livox/pointcloud",
-            QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
-                       history=HistoryPolicy.KEEP_LAST, depth=20))
         self.pub_imu = self.node.create_publisher(
             Imu, "/livox/imu",
             QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
@@ -390,11 +331,11 @@ class H12Sensors:
         # s of sim time, so the rates do not depend on the real-time factor.
         self._last_cam_sim_t = 0.0
         self._last_imu_sim_t = 0.0
-        # The scan thread publishes both lidar topics; its GPU caster makes its
+        # The scan thread publishes the lidar's topic; its GPU caster makes its
         # EGL context here, before the passive viewer's window exists.
         self._lidar = _LidarScans(model, self.lidar_body_id, self.lidar_exclude_body_id,
                                   self.geom_is_robot, LIVOX_FRAME,
-                                  self.pub_lidar.publish, self.pub_pc2.publish,
+                                  self.pub_lidar.publish,
                                   sim_lock, lidar_points)
         # The cameras render on a worker thread, through EGL, while physics runs.
         self._camera_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera")
@@ -414,20 +355,19 @@ class H12Sensors:
             ids.append(cam_id)
         base = f"/realsense/{spec.ns}"
         topics = {
-            "color": (Image, spec.color_image),
             "color_jpeg": (CompressedImage, f"{spec.color_image}/compressed"),
             "color_info": (CameraInfo, "color/camera_info"),
-            "aligned": (Image, "aligned_depth_to_color/image_raw"),
             "aligned_png": (CompressedImage, "aligned_depth_to_color/image_raw/compressedDepth"),
             "aligned_info": (CameraInfo, "aligned_depth_to_color/camera_info"),
         }
         if self.depth_stream:
             topics.update({
-                "depth": (Image, "depth/image_rect_raw"),
                 "depth_png": (CompressedImage, "depth/image_rect_raw/compressedDepth"),
                 "depth_info": (CameraInfo, "depth/camera_info"),
             })
-        if self.pointcloud:
+        if spec.color_raw:
+            topics["color"] = (Image, spec.color_image)
+        if self.pointcloud and spec.points:
             topics["points"] = (PointCloud2, "depth/color/points")
         pubs = {key: self.node.create_publisher(typ, f"{base}/{suffix}", qos_profile_sensor_data)
                 for key, (typ, suffix) in topics.items()}
@@ -680,7 +620,7 @@ class H12Sensors:
             aligned_mm = self._depth_mm(aligned)
 
             depth_mm = None
-            if self.depth_stream or self.pointcloud:
+            if self.depth_stream or "points" in pubs:
                 size = (spec.depth_image.width, spec.depth_image.height)
                 rd, (_, ddepth_buf) = self._renderer[size], self._buffers[size]
                 rd.enable_depth_rendering()
@@ -689,7 +629,8 @@ class H12Sensors:
                     depth = rd.render(out=ddepth_buf)
                 depth_mm = self._depth_mm(depth)
 
-            pubs["color"].publish(self._image_msg(stamp, spec.color_frame, rgb_u8, "rgb8", 3))
+            if "color" in pubs:
+                pubs["color"].publish(self._image_msg(stamp, spec.color_frame, rgb_u8, "rgb8", 3))
             if pubs["color_jpeg"].get_subscription_count() > 0:
                 jpeg = io.BytesIO()
                 PILImage.fromarray(rgb_u8, mode="RGB").save(jpeg, format="JPEG", quality=_JPEG_QUALITY)
@@ -701,18 +642,16 @@ class H12Sensors:
                 pubs["color_jpeg"].publish(msg)
             self._publish_info(pubs["color_info"], cam.color_info, stamp)
 
-            pubs["aligned"].publish(self._image_msg(stamp, spec.color_frame, aligned_mm, "16UC1", 2))
             if pubs["aligned_png"].get_subscription_count() > 0:
                 pubs["aligned_png"].publish(self._compressed_depth_msg(stamp, spec.color_frame, aligned_mm))
             self._publish_info(pubs["aligned_info"], cam.color_info, stamp)
 
             if self.depth_stream:
-                pubs["depth"].publish(self._image_msg(stamp, spec.depth_frame, depth_mm, "16UC1", 2))
                 if pubs["depth_png"].get_subscription_count() > 0:
                     pubs["depth_png"].publish(self._compressed_depth_msg(stamp, spec.depth_frame, depth_mm))
                 self._publish_info(pubs["depth_info"], cam.depth_info, stamp)
 
-            if self.pointcloud:
+            if "points" in pubs:
                 points = realsense_profile.colored_cloud(
                     depth_mm.astype(np.float32) / 1000.0, spec.depth_image,
                     rgb_u8, spec.color, spec.T_color_depth)

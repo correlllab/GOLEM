@@ -11,11 +11,14 @@
 # a D405 driver tree, whose colour comes from the depth imager (one frame for
 # both). The gripper MJCF's camera sits 5 mm behind this tree's optical frame.
 # color_image is the name the robot's driver (realsense-ros 4.55.1) publishes.
+# color_raw: cl_realsense's enable_pub_plugins names image_raw, so it turns the raw topic
+# off on the head only.
 
 tf_rate_hz: 10.0
 
 cameras:
   head:
+    points: true
     anchor_link: head_camera_link
     color_frame: head_color_optical_frame
     depth_frame: head_depth_optical_frame
@@ -39,6 +42,7 @@ cameras:
 
   left_hand:
     color_image: color/image_rect_raw
+    color_raw: true
     color_frame: left_hand_color_optical_frame
     depth_frame: left_hand_depth_optical_frame
     tf_static:
@@ -51,6 +55,7 @@ cameras:
 
   right_hand:
     color_image: color/image_rect_raw
+    color_raw: true
     color_frame: right_hand_color_optical_frame
     depth_frame: right_hand_depth_optical_frame
     tf_static:

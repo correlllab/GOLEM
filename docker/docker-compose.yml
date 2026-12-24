@@ -127,7 +127,7 @@ services:
       # Head camera size as a fraction of the real 1280x720 (default 0.5).
       - GOLEM_CAMERA_SCALE=${GOLEM_CAMERA_SCALE:-}
       # H1-2: 0 drops depth/image_rect_raw; 0 on GOLEM_CAMERA_POINTCLOUD drops
-      # depth/color/points.
+      # the head's depth/color/points.
       - GOLEM_CAMERA_DEPTH=${GOLEM_CAMERA_DEPTH:-}
       - GOLEM_CAMERA_POINTCLOUD=${GOLEM_CAMERA_POINTCLOUD:-}
       # H1-2: <W>x<H> of both hand cameras (default 256x256).

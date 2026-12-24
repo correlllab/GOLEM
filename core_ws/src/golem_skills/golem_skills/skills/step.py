@@ -51,8 +51,8 @@ With step_lmg_coast_* set (measured per policy, `step_gait`), each pass is inste
 so that the measured coast after its stop ends on the target (_step_drive_aimed, lmg_aim), after
 a turn in place when the yaw is far off. Only a walk whose stop and landing keep the clearances
 beside and behind and stay in the workspace is taken; a move no such walk reaches is refused. An
-approach is one such walk, and one that lands out of tolerance walks back the way it came and
-approaches again (_step_approach_aimed).
+approach is one such walk, and one that lands out of tolerance walks back the way it came, with no
+turn in place at the obstacle, and approaches again (_step_approach_aimed).
 """
 
 from collections import deque
@@ -382,7 +382,8 @@ STEP_PARAMS = {
         [0.0, 0.0, 0.0], 'm, m, rad: the same after a turn to the right'),
     'step_lmg_turn_first': (
         0.15, 'rad: with step_lmg_coast_* set, a yaw error over this is turned in place before '
-              'the walk; the walk steers out a smaller one (step_lmg_heading_gain)'),
+              'the walk; the walk steers out a smaller one (step_lmg_heading_gain), and an '
+              'approach\'s walk back one of any size'),
     'step_lmg_heading_gain': (
         0.0, '1/s: under step_profile lmg, rad/s of yaw command per rad the averaged odometry '
              'yaw is off the target\'s during a translation hold, whose linear command is also '
@@ -2204,7 +2205,7 @@ class StepSkill:
         landing out of tolerance is not corrected there, where a short walk or a turn is as
         likely to add to the miss: the base walks back LMG_RETREAT_M along the line it came on, no
         farther than where the goal started, and approaches again, at most step_max_corrections
-        times.
+        times. It steers its yaw out on the way back; a retreat with no clear walk ends the goal.
         """
         _, dy, dyaw = relative(self._step_start, self._step_target)
         goal = self._step_anchor - approach
@@ -2214,10 +2215,12 @@ class StepSkill:
         far = compose(self._step_start, back * goal, back * dy, dyaw)
         self._step_total = math.hypot(goal, dy) + abs(dyaw) * YAW_LEVER_M
         fine, tol = approach_config(cfg)
+        # SAFETY: a turn in place can carry the base 0.17 m forward, into the obstacle it stands at
+        no_turn = replace(cfg, lmg_turn_first=math.inf)
         for walk in range(cfg.max_corrections + 1):
             if walk > 0:
                 self._step_target = far
-                self._step_drive_aimed(run, cfg, 'retreat')
+                self._step_drive_aimed(run, no_turn, 'retreat')
                 self._step_lmg_gap(run, cfg, legs=True)
                 self._step_still_ahead(run, cfg, legs=True)
             self._step_target = near

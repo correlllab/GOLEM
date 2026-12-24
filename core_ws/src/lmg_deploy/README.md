@@ -181,13 +181,12 @@ pre-pose. Confirmation separately engages the policy. Inspect the
 [recorded engagement hazards](../golem_sys_id/reports/2026-12-17_sim_to_real.md)
 before any retry.
 
-**Arm goals are checked against the robot's own body only,** judged by coarse
-spheres that leave parts of the shoulders and lower torso outside. Neither the
-check nor the arm guard, which stops an arm already closing on the body, sees
-the legs below the thighs or held objects. Planned goals avoid the surroundings
-only with the launch's `planner_obstacles`; goals with `plan` false never do.
-After a mesh change run `scripts/cover_links.py` to renew the
-[lower-body spheres](config/arm_guard_spheres.yaml).
+**Arm goals are checked against the robot's own body only.** The check and the arm guard, which stops an arm already
+closing on the body, use the same spheres over the whole torso, head, hips, thighs and arms, for the standard gripper
+fingers. They see neither the legs below the thighs nor held objects. The guard's braking distance is a middle value
+measured on one real stop and the simulator ([settings](config/example.yaml)): keep people and hands clear.
+Planned goals avoid the surroundings only with the launch's `planner_obstacles`; goals with `plan` false never do.
+After a mesh or finger change run `scripts/cover_links.py` to renew the [spheres](config/arm_guard_spheres.yaml).
 
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.

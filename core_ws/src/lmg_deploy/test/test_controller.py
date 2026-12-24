@@ -391,8 +391,8 @@ def test_position_bounds_inside_hard_limits_and_target_limits():
 def test_arm_range_widens_only_the_named_ends():
     """arm_range moves the solver's and the posture's end of a named joint to its margin inside the target bounds, and
     nothing else: not the bounds, not the other end, not another joint; without it the ranges are the export's."""
-    plain, cfg = _controller()
-    empty, _ = _controller(arm_range=None)
+    plain, cfg = _controller(arm_range=None)
+    empty, _ = _controller(arm_range={})
     wide, _ = _controller(arm_range={"left_elbow_joint": [0.02, None], "right_wrist_yaw_joint": [0.03, 0.04]})
     i, j = (cfg["joint_names"].index(name) for name in ("left_elbow_joint", "right_wrist_yaw_joint"))
     ranges = ("solve_low", "solve_high", "ik_lower", "ik_upper", "lower", "upper")
@@ -427,7 +427,7 @@ def test_arm_range_solutions_use_the_wider_end():
     """A goal at an elbow angle between the export's range and arm_range's is solved to there only with arm_range, and
     no solution leaves the range."""
     name, margin = "left_elbow_joint", 0.02
-    plain, cfg = _controller()
+    plain, cfg = _controller(arm_range=None)
     wide, _ = _controller(arm_range={name: [margin, None]})
     i = cfg["joint_names"].index(name)
     q = plain.default.copy()
@@ -442,6 +442,22 @@ def test_arm_range_solutions_use_the_wider_end():
         best[key] = found[0]
     np.testing.assert_allclose(best["wide"][0][i - 12], q[i], atol=0.01)
     assert best["wide"][1][0] < 2e-3 < best["plain"][1][0]
+
+
+def test_the_shipped_arm_range_moves_only_the_wrist_rolls():
+    """The shipped policy's solutions go further than its export's at the wrist rolls alone, and never past today's cut
+    for pitch and yaw, nor nearer than 0.05 rad to any target bound."""
+    shipped, cfg = _controller()
+    plain, _ = _controller(arm_range=None)
+    names = cfg["joint_names"][12:]
+
+    def usable(ctrl):
+        """Return the range (low, high) a solution can end in."""
+        return np.maximum(ctrl.solve_low[12:], ctrl.ik_lower), np.minimum(ctrl.solve_high[12:], ctrl.ik_upper)
+    (low, high), (low0, high0) = usable(shipped), usable(plain)
+    further = {name for name, a, b, c, d in zip(names, low, low0, high0, high) if a < b - 1e-6 or d > c + 1e-6}
+    assert further == {"left_wrist_roll_joint", "right_wrist_roll_joint"}
+    assert np.all(low - shipped.lower[12:] >= 0.05 - 1e-9) and np.all(shipped.upper[12:] - high >= 0.05 - 1e-9)
 
 
 def test_example_config_builds_a_controller():

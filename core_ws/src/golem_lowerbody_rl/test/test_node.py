@@ -406,6 +406,8 @@ def test_walks_on_cmd_vel_with_the_policy_targets(rig):
     """Running, the node hands the policy /cmd_vel and publishes exactly its targets."""
     node, robot = rig('sim')
     _running(node, robot)
+    # a velocity first sent within commands.timeout of the start is ignored
+    time.sleep(0.6)
     robot.cmd = (0.5, 0.0, 0.0)
     runner = node.runner
     assert _wait(lambda: any(inp.cmd[0] == 0.5 for inp in runner.inputs), 3.0)
@@ -446,9 +448,9 @@ def test_band_reset_is_serialised_with_steps(rig):
     reply.join(timeout=2.0)
     assert not reply.is_alive()
     time.sleep(0.2)
-    # the engage reset (zero seed), then the band release's (re-seeded from the last command)
+    # the engage reset and then the band release's, both from zero velocity
     assert resets_mid_step == [[0.0, 0.0, 0.0]]
-    assert runner.resets == [[0.0, 0.0, 0.0], None]
+    assert runner.resets == [[0.0, 0.0, 0.0]] * 2
     assert runner.overlaps == 0
     assert toggle.calls == 1
     released = [m for _, m in node.records if m.startswith('elastic band released')]
@@ -467,7 +469,8 @@ def test_band_released_through_the_toggle_once_it_is_there(rig):
                  5.0), node.records[-5:]
     time.sleep(1.0)
     assert len(robot.toggle_calls) == 1
-    assert node.runner.resets == [[0.0, 0.0, 0.0], None]
+    # the engage reset, then the band release's, both from zero velocity
+    assert node.runner.resets == [[0.0, 0.0, 0.0]] * 2
     assert sum('not there yet' in m for _, m in node.records) == 1
     assert node.supervisor.phase is Phase.RUNNING
 

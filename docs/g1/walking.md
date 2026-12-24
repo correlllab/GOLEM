@@ -49,8 +49,10 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.3}}"
 velocity and the default height 0.74`, then `elastic band released
 (/elastic_band/toggle: ...): the policy restarts from an empty history`;
 terminal 1 logs `[fall-logger] elastic band released at t=...`. The leg node
-drops a `/cmd_vel` that arrives before its policy starts. Once the band is
-off, the robot walks forward while the command is published. It stops once the
+drops a `/cmd_vel` that arrives before its policy starts, and logs `IGNORING`
+for one still being sent as the policy starts or the band lets go: stop
+publishing for a second, then start again. The robot walks forward while the
+command is published. It stops once the
 last command is older than `commands.timeout`
 (`core_ws/src/golem_lowerbody_rl/config/g1/sim.yaml`), so keep publishing at a
 steady rate. `/lowerbody/height` (`std_msgs/Float32`, m for HOMIE) sets the pelvis

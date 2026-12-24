@@ -255,7 +255,7 @@ def test_a_profile_missing_a_key_is_refused(tmp_path):
 
 
 def test_h12_extrinsic_matches_urdf():
-    """The H1-2's FAST-LIO extrinsic is the URDF's livox_link in livox_imu_link, and stays fixed."""
+    """The H1-2's FAST-LIO extrinsic is the URDF's livox_link in livox_imu_link, and fixed."""
     with open(urdf_path('h12', ros=True)) as f:
         lidar_in_imu = link_transform(f.read(), 'livox_imu_link', 'livox_link')
     path = os.path.join(CONFIG, 'h12', 'fastlio.yaml')

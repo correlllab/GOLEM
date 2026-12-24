@@ -92,6 +92,8 @@ def make_hand_frame(color, depth_msg, info):
     """
     if not info.width or not info.height:
         return None, 'no camera_info yet'
+    if not (info.k[0] > 0.0 and info.k[4] > 0.0):
+        return None, 'camera_info without intrinsics'
     try:
         depth = decode_compressed_depth_image(depth_msg).astype(np.float32) / 1000.0
     except (ValueError, TypeError) as e:

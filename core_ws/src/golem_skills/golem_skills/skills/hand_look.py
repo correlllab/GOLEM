@@ -28,8 +28,8 @@ where the target and the fingers shade it. The side faces lie within the top
 face's footprint, so place.top_face_centre (its top band's extent midpoint) and
 the footprint fit hold; the support beside the near face gives the bottom
 (grasp.held_object_bottom). The head camera, further and lower, sees the sides facing the robot and
-not much of the top. The scene is narrower (the camera's 58 deg field, half of
-it hidden by the finger links) and nearer, so it holds the table near the
+not much of the top. The scene is narrower (the band the finger links leave,
+look_aim.VISIBLE_X) and nearer, so it holds the table near the
 target, which the support and reach checks read, and little else. Points
 nearer than LOOK_MIN_DEPTH_M are the hand's own fingers and are dropped.
 """
@@ -47,7 +47,8 @@ from ..perception import DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
 from ..look_aim import (
-    aim_pose, aimed_poses, look_rotation, support_height, sweep_targets, visible_u)
+    aim_pose, aimed_poses, look_rotation, min_area_px, support_height, sweep_targets,
+    visible_u)
 from ..perception_utils import pose_to_matrix, quat_geodesic
 from ..robots import ARMS
 from ..target_memory import memory_key
@@ -57,10 +58,6 @@ from ..target_memory import memory_key
 # the hand camera (150 mm, grasp_servo.FINGERTIP_REACH_M), so the fingers are
 # never object or scene; the targets lie 0.2-0.4 m away
 LOOK_MIN_DEPTH_M = 0.16
-# px: a hand-camera mask smaller than this is no sighting: the object is mostly hidden
-# (behind a held cube a near-row block showed as an 8 px strip of 152 px, its centroid
-# 2 cm off), where a whole 5 cm cube at the looks' depths gives 600-2800 px
-LOOK_MIN_MASK_PX = 300
 # s of robot time after the look posture is reached before a frame counts, so
 # the hand (and the pelvis swaying under the arm move) has stopped
 LOOK_SETTLE_SEC = 0.5
@@ -778,8 +775,8 @@ class HandLook:
         None). A box within EDGE_MARGIN_PX of the image's edge, or of either finger
         link's edge (look_aim.visible_u), is left out: the object may
         be cut there, and its top face with it (in the Blocks sim a cube cut by the
-        fingers to a 13 px strip put its top-face centre 4 cm off; one cut by the
-        far link to a 10 px strip gave a 0-3 mm wide cloud that the grasp closed
+        fingers to a strip 0.06 of the depth wide put its top-face centre 4 cm off; one
+        cut by the far link to 0.04 gave a 0-3 mm wide cloud that the grasp closed
         beside).
         """
         from .place import box_at_edge, EDGE_MARGIN_PX
@@ -814,8 +811,9 @@ class HandLook:
         if mask is None:
             return None, 'no mask'
         mask_px = mask_array(mask)
-        if int(mask_px.sum()) < LOOK_MIN_MASK_PX:
-            return None, (f'a mask of {int(mask_px.sum())} px, fewer than {LOOK_MIN_MASK_PX}: '
+        least = min_area_px(frame.info.k)
+        if int(mask_px.sum()) < least:
+            return None, (f'a mask of {int(mask_px.sum())} px, fewer than {least:.0f}: '
                           'the object is mostly hidden')
         now = self._pelvis_in_world()
         obj_cloud = self.frame_to_cloud(frame, mask_px, 'pelvis', LOOK_MIN_DEPTH_M,

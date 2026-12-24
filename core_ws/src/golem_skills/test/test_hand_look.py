@@ -504,13 +504,26 @@ def test_a_target_cut_by_the_far_finger_link_is_no_sighting():
 
 
 def test_the_far_finger_link_stays_in_its_direction_in_a_wider_picture():
-    """In an 89 deg wide picture (848x480) the link lies nearer the middle than 0.86."""
+    """In an 89 deg wide picture the link lies nearer the middle than in a 58 deg wide one."""
     node = _Node({'left': True, 'right': False})
     node.hand_frame = lambda arm, after=None, stamp=None: _frame(focal=0.51 * W)
     for u2, seen in ((52.0, True), (58.0, False)):
         node.others = {'red block': [u2 - 8.0, 20.0, u2, 40.0]}
         sight, _ = node.hand_look('red block', ['left'], RUN, GH)
         assert (sight is not None) is seen
+
+
+def test_a_mostly_hidden_target_is_no_sighting_at_any_focal_length():
+    """A 60 px mask is enough at 72 px focal length and too small a part of the view at 135."""
+    strip = np.zeros((H, W), np.uint8)
+    strip[25:31, 50:60] = 255
+    for focal, seen in ((0.9 * W, True), (1.7 * W, False)):
+        node = _Node({'left': True, 'right': False})
+        node.hand_frame = lambda arm, after=None, stamp=None, f=focal: _frame(focal=f)
+        node.segment = lambda **_kw: Image(height=H, width=W, encoding='mono8', step=W,
+                                           data=strip.tobytes())
+        sight, why = node.hand_look('red block', ['left'], RUN, GH)
+        assert (sight is not None) is seen and (seen or 'mostly hidden' in why)
 
 
 def test_a_fresh_entry_stands_in_for_a_place_detection_and_a_hint_does_not():

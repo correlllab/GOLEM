@@ -45,11 +45,14 @@ VISIBLE_X = (0.0, 0.40)
 BOX_MARGIN_PX = 2
 # m: the depths along the optical axis a look keeps a point at: nearer, a cube's near
 # side comes within hand_look.LOOK_MIN_DEPTH_M (the fingers' reach) of the camera;
-# further, a 5 cm cube shrinks below a few hundred mask pixels
+# further, a 5 cm cube nears MIN_AREA
 LOOK_DEPTH_M = (0.20, 0.48)
-# px of a cube's projection (its outline's area) below which a look is not counted on:
-# a few hundred mask pixels lift into a cloud whose top face and footprint hold
-MIN_BOX_AREA_PX = 300
+# (x/z) * (y/z) in the camera's optical frame: the least area an object must take up to be
+# counted on (min_area_px: 300 px in a 256 px, 58 deg wide picture, about 1050 px in an
+# 848 px, 89 deg wide one). A smaller one is mostly hidden: behind a held cube a near-row
+# block showed as a strip of half this area, its centroid 2 cm off, where a whole 5 cm
+# cube at the looks' depths takes up 2 to 9 times this area
+MIN_AREA = 0.0056
 
 
 def look_rotation(pitch, yaw, roll=0.0):
@@ -91,6 +94,11 @@ def inward_yaw(arm, yaw_in):
 def visible_u(k):
     """Return the (left, right) image columns, px, of the band the fingers leave (VISIBLE_X)."""
     return k[2] + VISIBLE_X[0] * k[0], k[2] + VISIBLE_X[1] * k[0]
+
+
+def min_area_px(k):
+    """Return MIN_AREA in px of the picture with the 3x3 row-major intrinsics `k`."""
+    return MIN_AREA * k[0] * k[4]
 
 
 def aim_pose(point, R_pinch, depth, T_pinch_cam, aim=AIM_XY):
@@ -147,7 +155,7 @@ def cube_box(centre, half, pose, T_pinch_cam, k, size, min_depth):
     box of the cube's circumscribed corners, which cube_box does not test); `pose`:
     (x, y, z, qx, qy, qz, qw). Whole: every corner deeper than `min_depth` (m), the box
     inside the band (visible_u) and the image by BOX_MARGIN_PX and its outline at least
-    MIN_BOX_AREA_PX. The box is the corners' extent; other objects hiding it are not
+    min_area_px. The box is the corners' extent; other objects hiding it are not
     tested.
     """
     from .perception_utils import quat_to_rot
@@ -162,7 +170,7 @@ def cube_box(centre, half, pose, T_pinch_cam, k, size, min_depth):
     left, right = visible_u(k)
     inside = (box[0] > max(left, 0) + m and box[2] < min(right, w - 1) - m
               and box[1] > m and box[3] < h - 1 - m)
-    return box, bool(inside and _outline_area(u, v) >= MIN_BOX_AREA_PX)
+    return box, bool(inside and _outline_area(u, v) >= min_area_px(k))
 
 
 def _outline_area(u, v):

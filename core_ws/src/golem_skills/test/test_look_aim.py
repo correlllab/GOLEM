@@ -10,7 +10,7 @@ import yaml
 
 from golem_skills.look_aim import (
     AIM_XY, aim_pose, aimed_poses, arm_order, cube_box, look_from_pose, look_rotation,
-    project,
+    min_area_px, project,
     support_height, sweep_design, sweep_steps, visible_u)
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.robots import H12
@@ -94,7 +94,7 @@ def test_a_cube_behind_the_fingers_or_at_the_edge_is_not_whole():
 
 
 # (3x3 intrinsics, (width, height)) of the hand camera as RoboCasa renders it at 256x256 and
-# 848x480, and of the real H1-2's left D405
+# 848x480, and of the real H1-2's left D405 (from a recording of its camera_info)
 HAND_CAMERAS = [
     (K, SIZE),
     ([433.0, 0.0, 423.5, 0.0, 433.0, 239.5, 0.0, 0.0, 1.0], (848, 480)),
@@ -113,11 +113,38 @@ def test_the_free_band_is_the_same_directions_in_every_picture(k, size, columns)
 @pytest.mark.parametrize('shift, whole', [(0.0, True), (0.02, True), (-0.02, True),
                                           (0.06, False), (-0.06, False)])
 def test_a_wider_picture_sees_no_cube_behind_the_far_finger(k, size, shift, whole):
-    """The same cubes are whole in every picture: the wide one shows more, behind the fingers."""
+    """The same cubes are whole in every picture, however far past the fingers it reaches."""
     point = np.array([0.45, 0.0, -0.11])
     pose = aim_pose(point, look_rotation(math.radians(45), 0.0), 0.32, T_PINCH_CAM)
     cube = point + (shift, 0.0, 0.0)
     assert cube_box(cube, HALF, pose, T_PINCH_CAM, k, size, MIN_DEPTH)[1] is whole
+
+
+@pytest.mark.parametrize('k, size', HAND_CAMERAS)
+@pytest.mark.parametrize('pitch', [60, 75, 90])
+def test_the_placement_check_frames_the_cube_whole_in_every_picture(k, size, pitch):
+    """A cube whose top face lies at VERIFY_AIM, VERIFY_DEPTH_M away, lies whole in the band."""
+    from golem_skills.skills.place import VERIFY_AIM, VERIFY_DEPTH_M
+    top = np.array([0.40, -0.20, -0.06])
+    pose = aim_pose(top, look_rotation(math.radians(pitch), 0.0), VERIFY_DEPTH_M, T_PINCH_CAM,
+                    VERIFY_AIM)
+    assert cube_box(top - (0, 0, HALF), HALF, pose, T_PINCH_CAM, k, size, MIN_DEPTH)[1]
+
+
+def test_a_picture_narrower_than_the_band_ends_it():
+    """Where the picture ends before the far finger link, its edge is the limit."""
+    k, size = [700.0, 0.0, 128.0, 0.0, 700.0, 128.0, 0.0, 0.0, 1.0], (256, 256)
+    point = np.array([0.45, 0.0, -0.11])
+    pose = aim_pose(point, look_rotation(math.radians(45), 0.0), 0.48, T_PINCH_CAM, (0.09, 0.0))
+    assert visible_u(k)[1] > size[0]
+    assert cube_box(point, 0.02, pose, T_PINCH_CAM, k, size, MIN_DEPTH)[1]
+    box, whole = cube_box(point + (0.05, 0, 0), 0.02, pose, T_PINCH_CAM, k, size, MIN_DEPTH)
+    assert not whole and size[0] < box[2] < visible_u(k)[1]
+
+
+def test_the_least_area_is_the_same_share_of_the_view_in_every_picture():
+    """300 px in the 256 px wide picture, and as much of the view in the wide one."""
+    assert [round(min_area_px(k)) for k, _ in HAND_CAMERAS] == [299, 1050, 1055]
 
 
 def test_the_arm_on_the_point_side_aims_first():

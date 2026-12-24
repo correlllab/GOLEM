@@ -52,7 +52,7 @@ climbed, since the climb would lift the object off the target.
 
 The verification look: the open hand moves straight to the pose whose camera
 sees the placed object's expected top (the target's top plus the object's
-height) at the aim pixel, VERIFY_DEPTH_M away (verify_pose), and the looks'
+height) at VERIFY_AIM, VERIFY_DEPTH_M away (verify_pose), and the looks'
 pipeline runs on one frame. Seen, the object is written to the object memory as
 a hand-camera sighting (so a following place onto it finds a fresh target) and
 judged by its height (place_verdict): one object height above the target's top
@@ -269,9 +269,9 @@ VERIFY_MAX_TURN_RAD = 0.5
 VERIFY_MAX_LOOKS = 3
 # (x/z, y/z) in the camera's optical frame the verification aims the expected top-face
 # centre at. The side of the cube facing the robot shows as well, so its box reaches
-# about 0.07 farther toward the fingers' side than its top face does: aimed at
-# look_aim.AIM_XY the finger links' edge cuts it. 0.268 puts the box at about 0.10 to
-# 0.32 in the Blocks sim, inside the band (look_aim.VISIBLE_X).
+# farther toward the fingers' side than its top face does: in the Blocks sim it began at
+# the finger links' edge with an aim of 0.20, and lies at about 0.10 to 0.32 with 0.268,
+# inside the band (look_aim.VISIBLE_X).
 VERIFY_AIM = (0.268, 0.0)
 # m: the object height assumed when the grasp did not measure one (a 5 cm cube),
 # only to aim the verification camera

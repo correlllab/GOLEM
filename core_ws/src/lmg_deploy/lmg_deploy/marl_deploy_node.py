@@ -177,7 +177,7 @@ GRASP_DEFAULTS = {"tolerance_m": 0.015, "tolerance_rad": 0.1, "settle_s": 0.5, "
 # Set on the shipped policy (PaperV3_100Hz agent_124800) in pelvis-fixed MuJoCo: of 240 random training goals, each arm
 # drawn on its own, none brought the guard's spheres together (closest 20 mm); 30 % do without the guard. Unmeasured on
 # the real H1-2.
-ARM_GUARD_DEFAULTS = {"margin_m": -0.005, "react_s": 0.08, "brake_mps2": 3.0, "settle_s": 0.5}
+ARM_GUARD_DEFAULTS = {"margin_m": -0.005, "react_s": 0.06, "brake_mps2": 5.0, "settle_s": 0.5}
 
 
 class MarlDeployNode(Node):

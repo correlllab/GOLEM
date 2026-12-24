@@ -14,7 +14,7 @@ from lmg_deploy.controller import UPPER_START, RobotState
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "..", "..", "..", "..", "CL_Assets", "ros_assets")
-MARGIN_M, REACT_S, BRAKE_MPS2 = -0.005, 0.08, 3.0
+MARGIN_M, REACT_S, BRAKE_MPS2 = -0.005, 0.06, 5.0   # marl_deploy_node.ARM_GUARD_DEFAULTS
 # rad, policy order: the measured joints of the real H1-2 0.2 s before its right wrist met its head (bag
 # 1221_paperv3_200hz_engage_2 at 93.30 s) and their velocities (rad/s), the upper body's
 APPROACH_Q = [-0.761, -0.761, 0.039, 0.612, -0.428, 0.846, -0.014, 0.122, -0.189, -2.318, -0.626, -0.381, 2.022, -0.311, -0.174]
@@ -114,8 +114,8 @@ def test_only_pairs_with_a_forearm_are_watched():
         assert any("elbow" in link or "wrist" in link for link in guard.links(pair))
 
 
-@pytest.mark.parametrize("settings", [(-0.006, 0.08, 3.0), (0.0, -0.1, 3.0), (0.0, 0.08, 0.0),
-                                      (float("nan"), 0.08, 3.0)])
+@pytest.mark.parametrize("settings", [(-0.006, 0.06, 5.0), (0.0, -0.1, 5.0), (0.0, 0.06, 0.0),
+                                      (float("nan"), 0.06, 5.0)])
 def test_bad_settings_are_refused(settings):
     """A guard that could never act does not start."""
     with pytest.raises(ValueError):

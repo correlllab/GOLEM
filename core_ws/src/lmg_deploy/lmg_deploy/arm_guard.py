@@ -6,9 +6,14 @@ the torso with the head, the pelvis, the hips and the thighs, which move with th
 they fold back onto of their own. Every link is a set of spheres that holds its whole mesh, the standard fingers from
 open to closed (config/arm_guard_spheres.yaml), so the real gap of a pair is never smaller than the spheres'.
 
-A pair breaches when it is closing too fast to stop with margin_m left between the spheres: closing at speed v it needs v x react_s
-to respond and v^2 / (2 x brake_mps2) to stop. An arm that slows down as it nears its goal may so come close, one that
-sweeps past may not. A pair that is near but opening does not breach, so an arm can always be moved away.
+A pair breaches when it is closing too fast to stop with margin_m left between the spheres: closing at speed v it needs
+v x react_s to respond and v^2 / (2 x brake_mps2) to stop. An arm that slows down as it nears its goal may so come
+close, one that sweeps past may not. A pair that is near but opening does not breach, so an arm can always be moved
+away.
+
+SAFETY: react_s 0.06 and brake_mps2 5 are a middle value, not a bound. The one stop on the real H1-2 (0.8 m/s) used 62 of
+the 116 mm they allow; of 125 stops in the full-stack sim 7 used up to 16 mm more, which the spheres' own overestimate
+(LEAST_MARGIN_M) mostly holds. Late control ticks add to the way: four took 0.24 s once on the robot.
 """
 
 from dataclasses import dataclass

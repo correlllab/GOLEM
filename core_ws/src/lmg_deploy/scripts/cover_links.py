@@ -31,9 +31,8 @@ CRANKS = (-0.04, 0.5, 1.0, 1.5)   # rad, the gripper from open to closed: a para
 HEADER = """\
 # The spheres the arm guard (arm_guard.py) checks the forearms and grippers with, against the torso with the head, the
 # other arm, the pelvis, the hips and the thighs: per URDF link, [x, y, z, radius] in m, link frame. Made by
-# scripts/cover_links.py from the meshes, the gripper from open to closed. They hold the whole surface and overestimate:
-# on 306 recorded poses within 0.15 m of the lower body the real gap was 16 to 36 mm wider than theirs, which
-# arm_guard.LOWER_MARGIN_M takes into account.
+# scripts/cover_links.py from the meshes, the gripper from open to closed. They hold the whole surface and overestimate
+# (arm_guard.LEAST_MARGIN_M has by how much).
 """
 
 

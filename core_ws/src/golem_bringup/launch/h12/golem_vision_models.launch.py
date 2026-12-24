@@ -70,8 +70,9 @@ def generate_launch_description():
                                           'logs/runs/<skill>/<stamp>/'),
         DeclareLaunchArgument('step_gait', default_value='',
                               description="'lmg_deploy': golem_skills steps with the settings "
-                                          'measured in the sim for the shipped whole-body policy; '
-                                          "empty (default): with the ALMI legs' settings"),
+                                          'measured in the sim for the whole-body policy the '
+                                          'robot runs (unmeasured on the real H1-2); empty '
+                                          "(default): with the ALMI legs' settings"),
         DeclareLaunchArgument('step_nav_cmd_vel_topic', default_value='',
                               description="Nav2's velocity topic, whose silence a step waits "
                                           'for, when it is not /cmd_vel; empty (default): '

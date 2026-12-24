@@ -193,17 +193,25 @@ Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
 only with feet loaded and the operator ready. A silent leg controller can
 leave the last targets active. A canceled action is not an emergency stop.
 
-Run `h12_real_desktop.launch.py` for perception and skills. When the robot
-runs `lmg_real.launch.py`, consider `step_gait:=lmg_deploy`: the default step
+Run `h12_real_desktop.launch.py` for perception and skills, with the same
+command whatever runs onboard. It starts `golem_skills` and the model servers:
+don't start another `golem_skills` by hand, or two nodes answer the same goals.
+The hand cameras start with it when they are plugged into that computer.
+
+Its `start check:` lines name the policy the robot runs and say when the
+robot's clock is off, the arm planner is missing, or a camera is lost, silent
+or slow. They stop nothing and don't see an image lost on the network, so read
+them before the first goal and still check the images.
+
+Under `lmg_real.launch.py` consider `step_gait:=lmg_deploy`: the default step
 settings were measured for the ALMI legs. The policy's own were measured in
-simulation only, so try `/skill/step` on the gantry first. This launch starts `golem_skills` and the
-model servers: don't start another `golem_skills` by hand, or two nodes answer
-the same goals. Its `start check:` lines say when the robot's clock is off, the
-arm planner is missing, or a camera's driver is off, silent or slow. They stop
-nothing and don't see an image lost on the network, so read them before the
-first goal and still check the images. Enable hand cameras for visual servoing. Wait for the arm
-server, grippers and model services. Never send example coordinates blindly
-to hardware.
+simulation only, so try `/skill/step` on the gantry first.
+
+After an estop restart the desktop launch as well as the robot: `golem_skills`
+refuses every arm move until then.
+
+Wait for the arm server, grippers and model services. Never send example
+coordinates blindly to hardware.
 
 ## Testing and troubleshooting
 

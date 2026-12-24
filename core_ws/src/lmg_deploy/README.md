@@ -69,8 +69,10 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 
 A fresh operator command, including zero, overrides Nav2. After the default
 0.5 s timeout a live Nav2 command can take over. With neither stream active
-the command goes to zero. Engagement clears prior velocity commands.
-A publisher still running can move the robot on its next message.
+the command goes to zero. At engagement prior commands are cleared, and an input
+still being sent (a held joystick, a running Nav2 goal) is ignored until it has sent
+zero, or nothing for 0.5 s, once. The robot stands meanwhile, the other input does not
+take over, and the log says `IGNORING`. A new command after that moves the robot at once.
 
 Arm targets in other TF frames resolve once, then move with the stance.
 Leave an arm’s frame ID empty to preserve it. Every goal is checked against the

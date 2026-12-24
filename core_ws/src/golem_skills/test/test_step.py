@@ -15,7 +15,9 @@ from action_msgs.msg import GoalStatus
 from builtin_interfaces.msg import Time
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
+from golem_skills import step_gaits
 from golem_skills.base import SKILL_ACTIONS
+from golem_skills.onboard import Stack
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
                                       corridor_room,
                                       cell_key, edge_cells, edge_known, edge_line_cells,
@@ -32,6 +34,9 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       TIMEOUT_SEC_PER_M, velocity_command)
 from golem_skills.step_search import STEP_CANDIDATES_M
 from golem_slam.workspace import Workspace
+import rclpy
+import rclpy.node
+from rclpy.parameter import Parameter
 from test_workspace_bounds import Bounds, SQUARE
 
 R = SkillStep.Result
@@ -252,7 +257,7 @@ class Log:
     def info(self, *_a):
         """Drop the message."""
 
-    warn = error = info
+    warn = warning = error = info
 
 
 class GoalHandle:
@@ -282,6 +287,18 @@ class GoalHandle:
         self.ended = 'canceled'
 
 
+class Controllers:
+    """Stand in for onboard.Onboard with the Stack a test sets."""
+
+    def __init__(self, **said):
+        """Start with what the controllers say."""
+        self.now = Stack(**said)
+
+    def stack(self):
+        """Return the test's Stack."""
+        return self.now
+
+
 class StubNode(StepSkill):
     """Run StepSkill on a fake clock with a base that follows /cmd_vel exactly."""
 
@@ -305,11 +322,17 @@ class StubNode(StepSkill):
         self._step_own_lock = __import__('threading').Lock()
         self._step_foreign_t = None
         self._step_nav_any_t = None
+        self._step_nav_pub, self._step_to_nav, self._step_operator_t = None, False, None
+        self._step_nav_own = __import__('collections').deque(maxlen=40)
         self.params = {k: v[0] for k, v in STEP_PARAMS.items()}
         # the timed drive; test_a_small_move_walks_in_pulses turns pulses on
         self.params['step_pulse_below'] = 0.0
         self.params['step_pulse_below_yaw'] = 0.0
+        self.params['step_gait'] = ''
         self.bounds = Bounds()
+        self.robot = SimpleNamespace(name='h12')
+        self._step_onboard = Controllers(legs='almi')
+        self._step_explicit, self._step_said = set(), None
 
     def inside_workspace(self, x, y, yaw, start=None):
         """Return the verdict of the test's workspace: none is confirmed at first."""
@@ -471,6 +494,144 @@ def test_zeros_on_nav_cmd_vel_do_not_block_the_step():
     node.hooks.append(_nav(0.0))
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.REACHED, result.message
+
+
+@pytest.mark.parametrize('said, topic', [
+    ({'policy': 'run/agent_1', 'state': 'nav'}, 'nav'), ({'legs': 'almi'}, 'cmd'),
+    ({'legs': 'almi', 'policy': 'run/agent_1', 'state': 'fault: x'}, 'cmd')])
+@pytest.mark.parametrize('nav_topic', [True, False])
+def test_a_step_goes_where_the_running_controller_takes_it(said, topic, nav_topic):
+    """The whole-body policy takes Nav2's topic; the leg controller hears only /cmd_vel."""
+    node, sent = StubNode(), {'cmd': 0, 'nav': 0}
+
+    def pub(name):
+        """Return a publisher that counts."""
+        return SimpleNamespace(publish=lambda _: sent.update({name: sent[name] + 1}))
+    node._step_onboard = Controllers(**said)
+    node._step_cmd_pub, node._step_nav_pub = pub('cmd'), pub('nav') if nav_topic else None
+
+    def send(cmd):
+        """Move the stub and publish as the skill does."""
+        StubNode._step_send(node, cmd)
+        StepSkill._step_send(node, cmd)
+    node._step_send = send
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+    used = topic if nav_topic else 'cmd'
+    assert sent[used] > 0 and sum(sent.values()) == sent[used]
+
+
+def _shared(node=None):
+    """Return a stub (`node`) whose step goes out on Nav2's topic and is echoed back there."""
+    node = StubNode() if node is None else node
+    node._step_onboard = Controllers(policy='run/agent_1', state='nav')
+    node._step_nav_pub = SimpleNamespace()
+    node.params['step_nav_cmd_vel_topic'] = '/nav_cmd_vel'
+
+    def send(cmd):
+        """Move the stub and echo the message as DDS does."""
+        StubNode._step_send(node, cmd)
+        msg = Twist()
+        msg.linear.x, msg.linear.y, msg.angular.z = cmd
+        node._step_on_nav_cmd_vel(msg)
+    node._step_send = send
+    return node
+
+
+def test_the_skills_own_echo_on_nav2s_topic_does_not_block_it():
+    """A step alone on Nav2's topic is reached, and so is the next one."""
+    node = _shared()
+    for _ in range(2):
+        result, _ = _run(node, dy=0.2)
+        assert result.outcome == R.REACHED, result.message
+
+
+@pytest.mark.parametrize('zero', [False, True])
+def test_the_joystick_takes_over_and_the_step_does_not_resume(zero):
+    """SAFETY: any /cmd_vel, a zero too, ends the step BLOCKED; only zeros go out after it."""
+    node, at = _shared(), []
+
+    def joystick(n):
+        """Send one /cmd_vel."""
+        msg = Twist()
+        msg.linear.x = 0.0 if zero else 0.3
+        n._step_on_cmd_vel(msg)
+        at.append(len(n.sent))
+    node.hooks.append(_after(2.5, joystick))
+    result, _ = _run(node, dy=0.3)
+    assert result.outcome == R.BLOCKED and 'took over' in result.message
+    assert at and len(node.sent) > at[0] and set(node.sent[at[0]:]) == {(0.0, 0.0, 0.0)}
+
+
+@pytest.mark.parametrize('vx', [0.17, 0.0])
+@pytest.mark.parametrize('seconds', [2.5, 0.5])
+def test_an_active_nav2_goal_on_the_shared_topic_blocks_the_step(vx, seconds):
+    """Nav2 beside the step ends it, also with the zeros the step itself sends at times."""
+    node = _shared()
+
+    def nav2(n):
+        """Send at every tick once `seconds` have passed."""
+        if n.t >= 100.0 + seconds:
+            _nav(vx)(n)
+    node.hooks.append(nav2)
+    result, _ = _run(node, dy=0.3)
+    assert result.outcome == R.BLOCKED, result.message
+    assert ('Nav2 is sending on /nav_cmd_vel' if seconds > 2.0 else 'Nav2') in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_nav2s_zeros_after_an_earlier_step_are_not_taken_for_its_own():
+    """The zero tail of Nav2 counts, though the last step ended with zeros of its own."""
+    node = _shared()
+    assert _run(node, dy=0.2)[0].outcome == R.REACHED
+    node.t += 5.0
+    _nav(0.0)(node)
+    assert node._step_nav_any_t == node.t
+
+
+def test_a_message_that_never_comes_back_hides_no_later_one():
+    """An own message lost on the way is forgotten, not matched with Nav2's much later."""
+    node = _shared()
+    node._step_to_nav = True
+    node._step_nav_own.append((node.t, (0.0, 0.0, 0.0)))
+    node.t += 2.0
+    _nav(0.0)(node)
+    assert node._step_foreign_t == node.t and not node._step_nav_own
+
+
+class OperatorOnNavLeg(StubNode):
+    """Have the operator touch the joystick while Nav2 drives; `ended`: too late to cancel."""
+
+    _step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
+
+    def __init__(self, ended):
+        """Keep what the goal's halt check says."""
+        super().__init__()
+        self.ended, self.seen = ended, []
+
+    def get_clock(self):
+        """Return a clock with a stamp."""
+        return SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+
+    def _send_action(self, _client, _goal, halt_check=None, **_k):
+        """Ask the halt check before and after one /cmd_vel."""
+        self.seen.append(halt_check())
+        self.t += 1.0
+        self._step_on_cmd_vel(Twist())
+        self.seen.append(halt_check())
+        if self.ended:
+            self.pose[1] += 0.7
+            return SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED)
+
+
+@pytest.mark.parametrize('ended', [False, True])
+def test_the_joystick_ends_a_long_step_on_its_nav2_leg(ended):
+    """SAFETY: a takeover cancels the Nav2 goal, and nothing walks after the joystick rests."""
+    node = _shared(OperatorOnNavLeg(ended))
+    result, _ = _run(node, dy=0.7)
+    assert node.seen[0] is None and 'took over' in node.seen[1]
+    assert result.outcome == R.BLOCKED and 'took over' in result.message
+    assert set(node.sent) <= {(0.0, 0.0, 0.0)}
 
 
 def test_a_nav_cmd_vel_that_never_goes_quiet_blocks_the_start():
@@ -1966,49 +2127,175 @@ def test_an_aimed_move_has_time_for_its_corrections():
         4 * TIMEOUT_AIMED_SEC
 
 
-def test_a_gaits_values_are_the_defaults_and_an_explicit_parameter_wins(monkeypatch):
-    """_step_init declares each parameter with the gait's value, or STEP_PARAMS' without one."""
-    from golem_skills import step_gaits
+RUN = 'run/agent_1'
+WALKING = {'policy': RUN, 'state': 'nav'}
 
-    class Declared(Exception):
-        """Stop _step_init once its parameters are declared."""
 
-    class Node(StepSkill):
-        """Declare parameters as rclpy does: an override beats the declared default."""
+def _measured(monkeypatch, **values):
+    """Let step_gaits hold `values` for RUN alone."""
+    def load(key, robot, defaults):
+        """Return RUN's values."""
+        assert robot == 'h12' and set(defaults) == set(STEP_PARAMS)
+        return step_gaits.gait_values({RUN: values}, key, defaults)
+    monkeypatch.setattr(step_gaits, 'load', load)
+
+
+@pytest.mark.parametrize('said, gait, lin_tol, why', [
+    (WALKING, 'lmg_deploy', 0.07, None),
+    (WALKING, RUN, 0.07, None),
+    (WALKING, '', CFG.lin_tol, None),
+    # a robot whose lmg_deploy does not name its policy yet steps with the defaults as before
+    ({'state': 'nav'}, '', CFG.lin_tol, None),
+    ({'legs': 'almi'}, 'lmg_deploy', CFG.lin_tol, None),
+    ({'legs': 'almi', 'policy': RUN, 'state': 'fault: x'}, 'lmg_deploy', CFG.lin_tol, None),
+    (WALKING, 'run/agent_2', CFG.lin_tol, 'the robot runs'),
+    ({'policy': 'run/agent_2', 'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'step-sweep'),
+    ({'policy': '', 'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'does not say which'),
+    ({'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'does not say which'),
+])
+def test_measured_settings_need_the_policy_they_were_measured_for(said, gait, lin_tol, why,
+                                                                  monkeypatch):
+    """They follow the policy the robot runs; without a match only /skill/step refuses."""
+    _measured(monkeypatch, step_lin_tol=0.07)
+    monkeypatch.setattr('golem_skills.skills.step.ONBOARD_WAIT_SEC', 0.0)
+    node = StubNode()
+    node._step_onboard = Controllers(**said)
+    node.params['step_gait'] = gait
+    assert node._step_config().lin_tol == lin_tol
+    result, _ = _run(node, dy=0.2)
+    if why is None:
+        assert result.outcome == R.REACHED, result.message
+        assert node.walkable_steps(((0.2, 0.0),)) == ((0.2, 0.0),)
+    else:
+        assert result.outcome == R.REFUSED and why in result.message
+        assert node.sent == []
+        assert node.walkable_steps(((0.2, 0.0),)) == ()
+
+
+def test_the_settings_change_with_the_robots_controller(monkeypatch):
+    """A robot restarted with the other stack gets that stack's settings, with no restart here."""
+    _measured(monkeypatch, step_lin_tol=0.07)
+    node = StubNode()
+    node.params['step_gait'] = 'lmg_deploy'
+    for said, want in ((WALKING, 0.07), ({'legs': 'almi'}, CFG.lin_tol), (WALKING, 0.07)):
+        node._step_onboard.now = Stack(**said)
+        assert node._step_config().lin_tol == want
+
+
+@pytest.mark.parametrize('said, why', [
+    ({'policy': RUN, 'state': 'waiting_confirm'}, 'waiting_confirm'),
+    ({'policy': RUN, 'state': 'preposing'}, 'preposing'),
+    ({'policy': RUN, 'state': 'idle'}, 'idle'),
+    ({'policy': RUN, 'state': 'fault: lowstate stale'}, 'lowstate stale'),
+    ({'legs': 'idle'}, 'idle'),
+    ({'policy': RUN, 'state': 'arm_goal', 'legs': 'almi'}, 'both active'),
+    ({}, 'no controller heard'),
+])
+def test_a_step_needs_a_controller_that_walks(said, why, monkeypatch):
+    """SAFETY: no /cmd_vel goes out before the engage, after a fault or to two controllers."""
+    monkeypatch.setattr('golem_skills.skills.step.ONBOARD_WAIT_SEC', 0.0)
+    node = StubNode()
+    node._step_onboard = Controllers(**said)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REFUSED and why in result.message
+    assert node.sent == []
+
+
+@pytest.mark.parametrize('said', [{'policy': RUN, 'state': 'fault: x'}, {}])
+def test_a_controller_that_stops_walking_ends_the_step(said):
+    """SAFETY: a fault or a node that went ends the move with zeros, not with the stall check."""
+    node = StubNode()
+    node._step_onboard = Controllers(**WALKING)
+    node.hooks.append(_after(2.0, lambda n: setattr(n._step_onboard, 'now', Stack(**said))))
+    result, _ = _run(node, dx=0.0, dy=0.3)
+    assert result.outcome == R.HALTED, result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+def test_a_fault_cancels_the_nav2_leg_of_a_long_step():
+    """SAFETY: the Nav2 goal's halt check sees the controller too, not the heartbeat alone."""
+    seen = []
+
+    class Node(StubNode):
+        """Record what the halt check says before and after a fault."""
+
+        _step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
+
+        def get_clock(self):
+            """Return a clock with a stamp."""
+            return SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+
+        def _send_action(self, _client, _goal, halt_check=None, **_k):
+            """Fault while Nav2 drives."""
+            seen.append(halt_check())
+            self._step_onboard.now = Stack(policy=RUN, state='fault: x')
+            seen.append(halt_check())
+    node = Node()
+    node._step_onboard = Controllers(**WALKING)
+    result, _ = _run(node, dy=0.7)
+    assert seen, 'the move did not go through the Nav2 leg'
+    assert seen[0] is None and 'fault: x' in seen[1]
+    assert result.outcome == R.HALTED and 'fault: x' in result.message
+
+
+def test_no_refusal_is_logged_before_the_controller_has_said_its_policy(monkeypatch):
+    """At start-up the state can come first: that is no error; an unmeasured policy is one."""
+    _measured(monkeypatch, step_lin_tol=0.07)
+    node, errors = StubNode(), []
+    monkeypatch.setattr(node, 'get_logger', lambda: SimpleNamespace(
+        info=lambda _: None, warning=lambda _: None, error=errors.append))
+    node.params['step_gait'] = 'lmg_deploy'
+    for said in ({'state': 'idle'}, {'policy': RUN, 'state': 'idle'}):
+        node._step_onboard.now = Stack(**said)
+        node._step_choice()
+    assert errors == []
+    node._step_onboard.now = Stack(policy='run/agent_2', state='idle')
+    node._step_choice()
+    node._step_choice()
+    assert len(errors) == 1 and 'step-sweep' in errors[0]
+
+
+def test_a_step_waits_for_a_controller_that_has_not_been_heard_yet():
+    """The latched messages come a moment after start-up; a step sent before them is walked."""
+    node = StubNode()
+
+    class Late(Controllers):
+        """Say nothing the first three times."""
+
+        asked = 0
+
+        def stack(self):
+            """Return the Stack once asked often enough."""
+            self.asked += 1
+            return self.now if self.asked > 3 else Stack()
+    node._step_onboard = Late(legs='almi')
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_parameter_somebody_set_beats_the_measured_value(monkeypatch):
+    """Set at launch or later, even to its default, it stays; the others follow the policy."""
+    _measured(monkeypatch, step_lin_tol=0.07, step_ang_tol=0.11, step_max_vy=0.05)
+    context = rclpy.Context()
+    rclpy.init(context=context, domain_id=97)
+
+    class Skills(StepSkill, rclpy.node.Node):
+        """Hold the step skill's parameters on a real node."""
 
         robot = SimpleNamespace(name='h12')
 
-        def __init__(self, overrides):
-            """Hold the launch's overrides."""
-            self.overrides, self.values = overrides, {}
-
-        def declare_parameter(self, name, default, _descriptor):
-            """Take the override, else the default."""
-            self.values[name] = self.overrides.get(name, default)
-
-        def get_parameter(self, name):
-            """Return the value declared."""
-            return Param(self.values[name])
-
-        def get_logger(self):
-            """Return a silent logger."""
-            return Log()
-
-        def create_publisher(self, *_a):
-            """End the test's part of _step_init."""
-            raise Declared
-
-    def load(gait, robot, defaults):
-        """Return two measured values."""
-        assert (gait, robot) == ('lmg_deploy', 'h12') and set(defaults) == set(STEP_PARAMS)
-        return 'run/agent', {'step_lin_tol': 0.07, 'step_ang_tol': 0.11}
-    monkeypatch.setattr(step_gaits, 'load', load)
-    node = Node({'step_gait': 'lmg_deploy', 'step_ang_tol': 0.2})
-    with pytest.raises(Declared):
+    node = Skills('step_parameters', context=context, start_parameter_services=False,
+                  parameter_overrides=[Parameter('step_ang_tol', value=0.2),
+                                       Parameter('step_gait', value='lmg_deploy')])
+    try:
+        node._cb_group = None
         node._step_init()
-    assert (node.values['step_lin_tol'], node.values['step_ang_tol']) == (0.07, 0.2)
-    assert node.values['step_max_vy'] == STEP_PARAMS['step_max_vy'][0]
-    node = Node({})
-    with pytest.raises(Declared):
-        node._step_init()
-    assert node.values['step_lin_tol'] == STEP_PARAMS['step_lin_tol'][0]
+        node._step_onboard = Controllers(**WALKING)
+        cfg = node._step_config()
+        assert (cfg.lin_tol, cfg.ang_tol, cfg.max_vy) == (0.07, 0.2, 0.05)
+        node.set_parameters([Parameter('step_max_vy', value=STEP_PARAMS['step_max_vy'][0])])
+        cfg = node._step_config()
+        assert (cfg.lin_tol, cfg.max_vy) == (0.07, STEP_PARAMS['step_max_vy'][0])
+    finally:
+        node.destroy_node()
+        rclpy.shutdown(context=context)

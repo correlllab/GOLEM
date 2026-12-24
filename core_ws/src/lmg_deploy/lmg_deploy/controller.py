@@ -48,7 +48,8 @@ is the numpy twin). The arms' action drives the upper body, policy joints 12-26
   - residual: integrated (residual_integrate: leak exp(-dt / leak_s), plus
     gain x a, clamped to +-clamp); held while frozen; the arms observe it as
     their last action;
-  - posture: seed_q, inside the target bounds narrowed by limit_margin;
+  - posture: seed_q, inside the target bounds narrowed by limit_margin (an elbow's or wrist's end by the deploy
+    config's arm_range where that names it, for the joint solve too);
   - trajectory: the target ik_q moves from its own last value (not the
     measured angles) to the posture, all 15 joints together at
     trajectory_max_vel / trajectory_max_acc;
@@ -125,6 +126,7 @@ from enum import Enum
 import numpy as np
 from scipy.spatial import cKDTree
 
+from lmg_deploy.arm_range import solution_ranges
 from lmg_deploy.imu_calibration import FEET, correct_imu, resolve_calibration
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.rotations import (compute_pose_error, projected_gravity, quat_apply, quat_apply_inverse, quat_conjugate,
@@ -571,8 +573,6 @@ class MarlController:
         if list(self.kin.upper_cols) != list(range(UPPER_START, NUM_JOINTS)):
             raise ValueError("the kinematics' upper body is not the policy's joints 12-26 [torso, left 7, right 7]")
         upper = slice(UPPER_START, NUM_JOINTS)
-        self.ik_lower = self.lower[upper] + float(c["limit_margin"])
-        self.ik_upper = self.upper[upper] - float(c["limit_margin"])
         # the integral's weights: both wrists' rows [position, rot_weight x rotation], the torso's column
         # torso_weight (training's torso_integral_weight; TORSO_DEFAULTS when the export has none), the arms' 1
         rot_weight = float(c["integral"]["rot_weight"])
@@ -583,12 +583,17 @@ class MarlController:
         self.solve_torso_weight = _or_default(c["solve"].get("torso_weight"), "solve_torso_weight")
         self.solve_torso_center_gain = _or_default(c["solve"].get("torso_center_gain"), "solve_torso_center_gain")
         self.settle_steps = max(1, int(round(float(c["freeze"]["settle_s"]) / self.dt)))
-        # the joint solve's range per policy joint (rad): the upper body's from the export (the soft limits less
-        # joint_range_margin, as the goal pool was built), the other joints unbounded (the solve holds them)
-        solve = c["solve"]
+        # the joint solve's range per policy joint and the range its solution is cut to (rad): the upper body's from the
+        # export (the soft limits less joint_range_margin, as the goal pool was built; the target bounds less
+        # limit_margin), widened by the deploy config's arm_range; the other joints unbounded (the solve holds them).
+        # SAFETY: the target bounds stay. What is left between them and a solution is all the gravity offset and the
+        # integral have to hold the arm up with, so at a small margin the arm may droop from where it was sent.
+        solve = [np.asarray(c["solve"][end], dtype=np.float64).reshape(-1) for end in ("low", "high")]
+        (low, high), (self.ik_lower, self.ik_upper) = solution_ranges(
+            self.cfg["joint_names"][UPPER_START:], (self.lower[upper], self.upper[upper]), solve, float(c["limit_margin"]),
+            cfg.get("arm_range"))
         self.solve_low, self.solve_high = np.full(NUM_JOINTS, -np.inf), np.full(NUM_JOINTS, np.inf)
-        self.solve_low[upper] = np.asarray(solve["low"], dtype=np.float64).reshape(-1)
-        self.solve_high[upper] = np.asarray(solve["high"], dtype=np.float64).reshape(-1)
+        self.solve_low[upper], self.solve_high[upper] = low, high
         # the goal pool's wrist poses (stance frame) and joint solutions per arm, each [torso, the arm's 7]
         # (export.yaml arm_goal_sampler.pool; marl_deploy_node makes the path absolute)
         sampler = cfg["arm_goal_sampler"]

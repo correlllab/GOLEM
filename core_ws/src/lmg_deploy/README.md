@@ -61,6 +61,7 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 | `/lowstate`, `/safety/heartbeat` | State and permission to start pre-posing |
 | `/safety/lowcmd_upper_in`, `/safety/lowcmd_lower_in` | Upper and lower body motor targets |
 | `/marl_deploy_node/state` | Latched phase or fault reason |
+| `/marl_deploy_node/policy` | Latched `<run>/<agent>` of the running policy, from its export's `source.checkpoint`; empty (unknown) when that names none. Two exports of one checkpoint have the same name |
 | `/cmd_vel`, `/nav_cmd_vel` | Operator and Nav2 `Twist` streams, m/s and rad/s |
 | `/grasp_frame_target` | `GraspFrameTarget` action, one goal at a time |
 | `/left_grasp_frame_pose`, `/right_grasp_frame_pose` | Measured grasp poses in `pelvis` |
@@ -68,8 +69,10 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 
 A fresh operator command, including zero, overrides Nav2. After the default
 0.5 s timeout a live Nav2 command can take over. With neither stream active
-the command goes to zero. Engagement clears prior velocity commands.
-A publisher still running can move the robot on its next message.
+the command goes to zero. At engagement prior commands are cleared, and an input
+still being sent (a held joystick, a running Nav2 goal) is ignored until it has sent
+zero, or nothing for 0.5 s, once. The robot stands meanwhile, the other input does not
+take over, and the log says `IGNORING`. A new command after that moves the robot at once.
 
 Arm targets in other TF frames resolve once, then move with the stance.
 Leave an arm’s frame ID empty to preserve it. Every goal is checked against the
@@ -101,6 +104,9 @@ The [deploy config](policies/h12/h12.yaml) and [export](policies/h12/export.yaml
 must come from the same iteration. See the [deploy schema](config/example.yaml)
 and [export schema](config/example.export.yaml) for control rate, observations,
 joint limits, command ranges, target tolerances and IMU conventions.
+The deploy config's optional `arm_range` lets the elbows and wrists reach nearer the
+policy's target limits than it trained. Check that the arm holds such a pose, loaded too:
+the margin left is what it holds itself up with.
 Inspect `ros2 launch golem_bringup lmg_sim.launch.py --show-args` for startup
 settings. The launch selects the robot’s policy folder directly.
 

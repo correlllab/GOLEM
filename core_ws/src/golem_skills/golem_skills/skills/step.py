@@ -16,11 +16,14 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
   wait_cmd_vel_quiet -> no /cmd_vel from another publisher (Nav2's velocity smoother, a
       teleop) for `step_quiet_sec`: the leg node follows the last message from any
       publisher, so two publishers would alternate; with `step_nav_cmd_vel_topic` set
-      (Nav2 on its own topic, as under lmg_deploy), a non-zero message there counts too;
+      (Nav2 on its own topic, as under lmg_deploy), a non-zero message there counts too.
+      The whole-body policy then takes the step's velocities from that topic, below the
+      operator's /cmd_vel: a joystick takes over at once, and the step ends BLOCKED.
+      There Nav2's zeros count too, for they would alternate with the step's velocities;
   navigate -> only a move over the direct caps (`step_max_lin`, `step_max_ang`): one Nav2
       NavigateToPose goal in `map`, then the quiet wait again, which on
       `step_nav_cmd_vel_topic` also waits out the smoother's zeros;
-  step -> /cmd_vel at STEP_RATE_HZ from the live error (velocity_command) until the base is
+  step -> velocities at STEP_RATE_HZ from the live error (velocity_command) until the base is
       within tolerance;
   settle -> zeros for `step_zero_sec`, then until odometry shows the base still for
       `step_still_sec`; the residual is measured there;
@@ -56,6 +59,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 import math
 import threading
+import time
 
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import SkillStep
@@ -67,10 +71,11 @@ import numpy as np
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from tf2_ros import TransformException
 
 from .. import step_gaits
+from ..onboard import choose, Onboard, refusal
 from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TREND_RATE_RAD_S,
                              LeanTrend, lean_warning, worst_margin)
 from ..actions.execution import MotionRun
@@ -97,11 +102,16 @@ ODOM_FRAME = 'odom'
 BASE_FRAME = 'base_footprint'
 MAP_FRAME = 'map'
 CMD_VEL_TOPIC = '/cmd_vel'
+# s of wall time a step waits for the controllers' latched messages, and between looks
+ONBOARD_WAIT_SEC = 2.0
+ONBOARD_POLL_SEC = 0.05
 NAVIGATE_ACTION = '/navigate_to_pose'
 # Hz of the command loop; the leg node zeroes a /cmd_vel older than 0.5 s
 STEP_RATE_HZ = 20.0
 # own /cmd_vel messages remembered, to tell them from another publisher's
 OWN_CMD_MEMORY = 40
+# s of robot time in which the skill's own message on Nav2's topic comes back to it
+OWN_ECHO_SEC = 1.0
 # zero Twists published on every exit, so one lost message cannot leave motion
 EXIT_ZEROS = 3
 # s of robot time the legs are watched before a straight step back is judged a recovery
@@ -255,7 +265,9 @@ STEP_PARAMS = {
                             'the move (the smoother stops about 1 s after a Nav2 goal)'),
     'step_nav_cmd_vel_topic': ('', "Nav2's velocity topic when it is not /cmd_vel (lmg_sim's "
                                    "/nav_cmd_vel, which lmg_deploy walks on while /cmd_vel is "
-                                   "quiet): a non-zero message there is another publisher for "
+                                   "quiet): under the whole-body policy the step sends its "
+                                   "velocities there too, so that /cmd_vel wins; a "
+                                   "non-zero message there is another publisher for "
                                    "the quiet wait and the move, and after the skill's own Nav2 "
                                    "goal the quiet wait also waits out its zeros; read at start; "
                                    "'' watches /cmd_vel alone"),
@@ -1230,18 +1242,29 @@ class StepSkill:
     def _step_init(self):
         """Declare the parameters, the /cmd_vel publisher and watcher, and the Nav2 client."""
         self.declare_parameter('step_gait', '', ParameterDescriptor(description=(
-            "the policy whose measured step_* values (config/<robot>/step_gaits.yaml) replace "
-            "the defaults: '<run>/<agent>', 'lmg_deploy' for the one lmg_deploy ships, or '' "
-            'for none; a step_* parameter set explicitly still wins')))
-        gait, measured = self.get_parameter('step_gait').value, {}
-        if gait:
-            key, measured = step_gaits.load(gait, self.robot.name,
-                                            {k: v[0] for k, v in STEP_PARAMS.items()})
-            self.get_logger().info(f'step: gait of {key}: {measured}')
+            "whose measured step_* values (config/<robot>/step_gaits.yaml) replace the defaults "
+            "while the whole-body policy walks: 'lmg_deploy' for the policy the robot runs, "
+            "'<run>/<agent>' for that one alone (another or an unmeasured one refuses "
+            "/skill/step), or '' for none; the leg controller always gets the defaults and a "
+            'step_* parameter set explicitly, at launch or later, wins until the node restarts; '
+            'read per step')))
         for name, (default, description) in STEP_PARAMS.items():
-            self.declare_parameter(name, measured.get(name, default),
-                                   ParameterDescriptor(description=description))
+            self.declare_parameter(name, default, ParameterDescriptor(description=description))
+        # the step_* parameters somebody set, which a measured value never replaces: at launch,
+        # or later, even to the default
+        self._step_explicit = set(self._parameter_overrides) & set(STEP_PARAMS)
+        self.add_on_set_parameters_callback(self._step_on_parameters)
+        # what the log said last of the settings in use (_step_choice)
+        self._step_said = None
+        self._step_onboard = Onboard(self, self._step_choice)
         self._step_cmd_pub = self.create_publisher(Twist, CMD_VEL_TOPIC, 10)
+        # the publisher on Nav2's own topic, or None; and whether the step sends there
+        self._step_nav_pub = None
+        self._step_to_nav = False
+        # (robot time, key) of the skill's own messages there that have not come back yet
+        self._step_nav_own = deque(maxlen=OWN_CMD_MEMORY)
+        # robot time of the operator's last /cmd_vel while the step sends on Nav2's topic
+        self._step_operator_t = None
         self._step_own = deque(maxlen=OWN_CMD_MEMORY)
         self._step_own_lock = threading.Lock()
         # robot time of the last /cmd_vel another publisher sent, or None
@@ -1252,6 +1275,7 @@ class StepSkill:
         self._step_nav_any_t = None
         nav_topic = self.get_parameter('step_nav_cmd_vel_topic').value
         if nav_topic and nav_topic != CMD_VEL_TOPIC:
+            self._step_nav_pub = self.create_publisher(Twist, nav_topic, 10)
             self.create_subscription(Twist, nav_topic, self._step_on_nav_cmd_vel, 10,
                                      callback_group=self._cb_group)
         self._step_nav = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
@@ -1298,16 +1322,76 @@ class StepSkill:
         """Return whether the edge ahead was seen as the edge from far (edge_known)."""
         return edge_known(self._step_edge, self._step_seen)
 
+    def _step_on_parameters(self, parameters):
+        """Remember the step_* parameters somebody sets; accept every one."""
+        self._step_explicit |= {p.name for p in parameters} & set(STEP_PARAMS)
+        return SetParametersResult(successful=True)
+
+    def _step_choice(self):
+        """
+        Return ({step_* parameter: measured value}, why /skill/step cannot use them or None).
+
+        Logs the settings in use whenever they change, once the controller has said all it
+        says: its state can arrive before its policy.
+        """
+        stack, gait = self._step_onboard.stack(), self.get_parameter('step_gait').value
+        key, measured, why = choose(stack, gait, lambda policy: step_gaits.load(
+            policy, self.robot.name, {k: v[0] for k, v in STEP_PARAMS.items()}))
+        almi = (stack.whole_body and not gait and self.get_parameter('step_profile').value
+                == STEP_PARAMS['step_profile'][0])
+        explicit = sorted(self._step_explicit)
+        said = (key, why, almi, stack.policy, explicit)
+        if said != self._step_said and (stack.heard or not stack.whole_body):
+            self._step_said = said
+            if why is not None:
+                self.get_logger().error(f'step: /skill/step is refused: {why}')
+            elif key:
+                kept = sorted(self._step_explicit & set(measured))
+                self.get_logger().info(f'step: gait of {key}: {measured}'
+                                       + (f'; set explicitly instead: {kept}' if kept else ''))
+            elif almi:
+                self.get_logger().warning(
+                    f"step: the ALMI legs' settings drive the whole-body policy {stack.policy!r}; "
+                    'step_gait:=lmg_deploy uses those measured for it in the sim')
+            else:
+                self.get_logger().info('step: default settings' + (
+                    f', but set explicitly: {explicit}' if explicit else ''))
+        return measured, why
+
+    def _step_refusal(self, wait=0.0):
+        """
+        Return why no step can be walked now, or None.
+
+        `wait`: s of wall time to wait for a controller's latched messages, which come a
+        moment after start-up.
+        """
+        end = time.monotonic() + wait
+        while True:
+            stack = self._step_onboard.stack()
+            why = refusal(stack) or self._step_choice()[1]
+            if why is None or stack.heard or time.monotonic() >= end:
+                return why
+            time.sleep(ONBOARD_POLL_SEC)
+
     def _step_config(self):
-        """Return the StepConfig of the current parameter values."""
+        """Return the StepConfig of the parameters set, the policy's measured values, the rest."""
+        measured, _ = self._step_choice()
         values = {}
         for name in STEP_PARAMS:
             v = self.get_parameter(name).value
+            if name in measured and name not in self._step_explicit:
+                v = measured[name]
             values[name[len('step_'):]] = tuple(v) if isinstance(v, (list, tuple)) else v
         return profile_config(StepConfig(**values))
 
     def walkable_steps(self, steps):
-        """Return those of `steps` ((dx, dy[, dyaw]) m, rad) /skill/step can walk (walkable)."""
+        """
+        Return those of `steps` ((dx, dy[, dyaw]) m, rad) /skill/step can walk (walkable).
+
+        An empty tuple while it would refuse every step.
+        """
+        if self._step_refusal() is not None:
+            return ()
         cfg = self._step_config()
         return tuple(s for s in steps if walkable(s[0], s[1], s[2] if len(s) > 2 else 0.0, cfg))
 
@@ -1318,8 +1402,18 @@ class StepSkill:
         """Return the key a Twist's (vx, vy, wz) is remembered and matched by."""
         return (round(vx, 6), round(vy, 6), round(wz, 6))
 
+    def _step_choose_topic(self):
+        """
+        Choose where this step's velocities go: Nav2's own topic when the running policy takes it.
+
+        Only the whole-body policy does; the leg controller hears /cmd_vel alone.
+        """
+        stack = self._step_onboard.stack()
+        self._step_to_nav = (self._step_nav_pub is not None and stack.whole_body
+                             and not stack.legs_walk)
+
     def _step_publish(self, cmd):
-        """Publish `cmd` (vx, vy, wz) on /cmd_vel, remembering it as the skill's own."""
+        """Publish `cmd` (vx, vy, wz) where the controller takes it; remember it as our own."""
         cmd = tuple(float(v) for v in cmd)
         if cmd != (0.0, 0.0, 0.0):
             self._step_zero_since = None
@@ -1327,33 +1421,63 @@ class StepSkill:
             self._step_zero_since = self.robot_now()
         with self._step_own_lock:
             self._step_own.append(self._step_key(*cmd))
+            if self._step_to_nav:
+                self._step_nav_own.append((self.robot_now(), self._step_key(*cmd)))
         self._step_send(cmd)
 
     def _step_send(self, cmd):
-        """Send `cmd` (vx, vy, wz) as a Twist on /cmd_vel."""
+        """Send `cmd` (vx, vy, wz) as a Twist on the topic _step_choose_topic chose."""
         msg = Twist()
         msg.linear.x, msg.linear.y, msg.angular.z = cmd
-        self._step_cmd_pub.publish(msg)
+        (self._step_nav_pub if self._step_to_nav else self._step_cmd_pub).publish(msg)
 
     def _step_on_cmd_vel(self, msg):
         """Record the time of a /cmd_vel that is not one the skill published."""
         key = self._step_key(msg.linear.x, msg.linear.y, msg.angular.z)
         with self._step_own_lock:
-            if key in self._step_own:
+            # SAFETY: with the step on Nav2's topic every /cmd_vel is the operator's, zeros too
+            if not self._step_to_nav and key in self._step_own:
                 return
-        self._step_foreign_t = self.robot_now()
+        now = self.robot_now()
+        if self._step_to_nav:
+            self._step_operator_t = now
+        self._step_foreign_t = now
 
     def _step_on_nav_cmd_vel(self, msg):
-        """Record a message on Nav2's own topic, and a non-zero one as another publisher's."""
+        """
+        Record a message on Nav2's own topic, and whether it is another publisher's velocity.
+
+        A non-zero one is; a zero too while the step sends there, where it would stop the base.
+        """
         now = self.robot_now()
+        key = self._step_key(msg.linear.x, msg.linear.y, msg.angular.z)
+        with self._step_own_lock:
+            # the skill's own come back once each: one more like them is Nav2's
+            while self._step_nav_own and now - self._step_nav_own[0][0] > OWN_ECHO_SEC:
+                self._step_nav_own.popleft()
+            own = next((sent for sent in self._step_nav_own if sent[1] == key), None)
+            if own is not None:
+                self._step_nav_own.remove(own)
+                return
         self._step_nav_any_t = now
-        if (msg.linear.x, msg.linear.y, msg.angular.z) != (0.0, 0.0, 0.0):
+        if self._step_to_nav or key != (0.0, 0.0, 0.0):
             self._step_foreign_t = now
 
     def _step_foreign_since(self, t):
         """Return whether another publisher sent /cmd_vel after robot time `t`."""
         f = self._step_foreign_t
         return f is not None and f > t
+
+    def _step_taken_over(self):
+        """
+        Return why the step must end if the operator has taken over since it began, or None.
+
+        Known only with Nav2 on its own topic: every /cmd_vel is then the operator's.
+        """
+        t = self._step_operator_t
+        if not self._step_to_nav or t is None or t <= self._step_started:
+            return None
+        return 'the operator took over on /cmd_vel'
 
     # --- poses ----------------------------------------------------------------
 
@@ -1447,11 +1571,18 @@ class StepSkill:
         halt = self.arm_halt_reason()
         if halt is not None:
             raise _StepEnd(R.HALTED, f'halted: {halt}')
-        # SAFETY: another /cmd_vel publisher alternates with this one at the leg node
+        # SAFETY: only a controller that walks may be commanded: a fault ends the move, and a
+        # command must not wait for the next engage
+        why = refusal(self._step_onboard.stack())
+        if why is not None:
+            raise _StepEnd(R.HALTED, why)
+        # SAFETY: another publisher's velocities alternate with these or override them
         if not nav and self._step_foreign_since(self._step_started):
-            raise _StepEnd(R.BLOCKED, 'another publisher sent /cmd_vel (or non-zero on Nav2\'s '
-                                      'own topic) during the step (an active Nav2 goal or a '
-                                      'teleop?)')
+            raise _StepEnd(R.BLOCKED, self._step_taken_over() or (
+                f'Nav2 is sending on {cfg.nav_cmd_vel_topic} too: cancel its goal first'
+                if self._step_to_nav else
+                "another publisher sent /cmd_vel (or non-zero on Nav2's own topic) during the "
+                'step (an active Nav2 goal or a teleop?)'))
 
     def _step_guard(self, run, cfg):
         """
@@ -1766,6 +1897,10 @@ class StepSkill:
         start = self.robot_now()
         while True:
             self._step_check(run, cfg, nav=True)
+            # SAFETY: a step the operator has taken over never walks on by itself
+            taken = self._step_taken_over() if after_nav else None
+            if taken is not None:
+                raise _StepEnd(R.BLOCKED, taken)
             now = self.robot_now()
             last = self._step_foreign_t
             nav_any = self._step_nav_any_t if after_nav else None
@@ -2166,12 +2301,17 @@ class StepSkill:
         self._step_feedback(run, 'navigate', self._step_err(cfg), self._step_total)
         self._step_walked = True
         # SAFETY: _send_action cancels the Nav2 goal on the server when the skill is
-        # canceled, the deadline passes or the heartbeat halt fires
+        # canceled, the deadline passes, the heartbeat halt fires, the controller stops walking
+        # or the operator takes over
         response = self._send_action(self._step_nav, goal, accept_timeout=NAV_ACCEPT_SEC,
                                      result_timeout=run.remaining(), outer_gh=run._gh,
-                                     halt_check=self.arm_halt_reason)
+                                     halt_check=lambda: self.arm_halt_reason() or refusal(
+                                         self._step_onboard.stack()) or self._step_taken_over())
         if response is None:
             self._step_check(run, cfg, nav=True)
+            taken = self._step_taken_over()
+            if taken is not None:
+                raise _StepEnd(R.BLOCKED, taken)
             raise _StepEnd(R.HALTED, 'the Nav2 goal was rejected or did not finish')
         if response.status != GoalStatus.STATUS_SUCCEEDED:
             raise _StepEnd(R.HALTED, f'the Nav2 goal ended with status {response.status}')
@@ -2194,6 +2334,11 @@ class StepSkill:
         self._step_anchor = None
         # whether this goal has begun to move the base (a Nav2 goal or an lmg hold)
         self._step_walked = False
+        # SAFETY: before anything is published on /cmd_vel
+        why = self._step_refusal(ONBOARD_WAIT_SEC)
+        if why is not None:
+            return self._step_finish(run, R.REFUSED, why)
+        self._step_choose_topic()
         cfg = self._step_config()
         self._step_recovery = False
         # robot time since the skill commanded zero; standing before the goal counts as rest

@@ -1,4 +1,4 @@
-"""Install golem_bringup's launch files, RViz configs, GraspFrameTargetGUI and its pose table."""
+"""Install golem_bringup's launch files, RViz configs, start_checks and GraspFrameTargetGUI."""
 import os
 from glob import glob
 
@@ -36,6 +36,7 @@ setup(
     entry_points={
         'console_scripts': [
             'grasp_frame_target_gui = golem_bringup.grasp_frame_target_gui:main',
+            'start_checks = golem_bringup.start_checks:main',
         ],
     },
     zip_safe=True,

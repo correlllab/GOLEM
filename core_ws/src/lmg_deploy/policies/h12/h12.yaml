@@ -39,3 +39,14 @@ arms:
 # frame FAST-LIO integrates /livox/imu in (h12_slam mid360.yaml; the lidar extrinsic is livox_link in it). Forward
 # kinematics takes its pose to the pelvis, through the torso joint.
 slam_frame: livox_imu_link
+
+# The wrists' rolls go 0.17 rad further at each end than the policy trained; pitch and yaw keep their ends, which the
+# solver now knows. In the full-stack sim the hands held 74 of 75 reached goals at these ends for 5 s, also with 0.5 kg,
+# at least 0.060 rad from the e-stop. Unmeasured on the real H1-2.
+arm_range:
+  left_wrist_roll_joint: [0.05, 0.05]
+  left_wrist_pitch_joint: [0.05, 0.05]
+  left_wrist_yaw_joint: [0.05, 0.05]
+  right_wrist_roll_joint: [0.05, 0.05]
+  right_wrist_pitch_joint: [0.05, 0.05]
+  right_wrist_yaw_joint: [0.05, 0.05]

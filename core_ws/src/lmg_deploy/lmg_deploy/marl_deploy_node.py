@@ -36,7 +36,9 @@ band); a fault, a /lowstate older than GRASP_STALE_ABORT_S or the episode's
 restart aborts the goal in flight. /left_grasp_frame_pose and /right_grasp_frame_pose (pelvis frame, the
 measured joints by forward kinematics) and the stance frame on TF (pelvis ->
 stance, where the controller keeps arm goals) go out at 25 Hz from the first
-/lowstate. ~/state (latched) names the current state.
+/lowstate. ~/state (latched) names the current state and ~/policy (latched) the policy:
+<run>/<agent> (policy_key), so that another computer need not trust its own export. It names
+the checkpoint only: two exports of one checkpoint with other settings have the same key.
 
 The goal's success tolerance, settle time and default timeout are the deploy
 config's grasp_frame_target block (config/example.yaml), else GRASP_DEFAULTS,
@@ -141,6 +143,7 @@ from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
+from lmg_deploy.policy_key import policy_key
 from lmg_deploy.rotations import projected_gravity
 from lmg_deploy.tick_timing import GaitTime, TickMeter, is_catch_up
 from lmg_deploy.velocity_input import VelocitySources
@@ -302,7 +305,6 @@ class MarlDeployNode(Node):
                                           float(self.get_parameter("cmd_vel_deadband").value))
         self._nav_cmd_vel_topic = str(self.get_parameter("nav_cmd_vel_topic").value)
         self._dead = False                  # latched: never publishes again
-        self._state_name = ""
 
         lowstate_qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
                                   history=HistoryPolicy.KEEP_LAST, depth=1)
@@ -316,6 +318,14 @@ class MarlDeployNode(Node):
         self._lower_pub = self.create_publisher(LowCmd, "/safety/lowcmd_lower_in", 10)
         self._upper_pub = self.create_publisher(LowCmd, "/safety/lowcmd_upper_in", 10)
         self._state_pub = self.create_publisher(String, "~/state", latched)
+        # SAFETY: said before anything else, so that a subscriber which heard an earlier node walk stops counting on it
+        self._state_name = ""
+        self._set_state("idle")
+        self._policy_pub = self.create_publisher(String, "~/policy", latched)
+        policy = policy_key(cfg.get("source"))
+        if not policy:
+            self.get_logger().warn("the export names no <run>/checkpoints/<agent>.pt: ~/policy is empty (unknown)")
+        self._policy_pub.publish(String(data=policy))
         self.create_service(Trigger, "~/confirm_engage", self._on_confirm)
         self._band_cli = self.create_client(Trigger, "/elastic_band/toggle")
         # only asked whether the server is there (_planner_missing): the goals' solver process calls it
@@ -345,7 +355,6 @@ class MarlDeployNode(Node):
                                        guard["settle_s"])
         self.get_logger().info(f"arm guard on: {guard}")
         self.create_timer(1.0 / control_hz, self._tick)
-        self._set_state("idle")
         self.get_logger().info(
             f"marl_deploy_node ready: {cfg_path}, {control_hz:.0f} Hz, "
             f"confirm={'required' if self._confirm_wait else 'auto'}, "

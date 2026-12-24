@@ -1,5 +1,6 @@
 # Step-skill settings measured per lmg_deploy policy: config/<robot>/step_gaits.yaml.
-# The skills parameter step_gait picks an entry; a policy without one is refused.
+# With the skills parameter step_gait set, the entry of the policy the robot runs is used; without
+# one /skill/step is refused.
 # Measure a policy with: tests/blocks/test_blocks_stack.sh --arm-stack lmg --step-sweep prep
 #
 # '<run>/<agent>', from source.checkpoint in the policy's export.yaml. Its keys are any step_*

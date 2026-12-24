@@ -19,9 +19,13 @@ workspace built and sourced.
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import xml.etree.ElementTree as ElementTree
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup import hand_cameras
+from golem_bringup.h12_footprint import h12_footprint
+from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from golem_lowerbody_rl import launch_check
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchContext
@@ -29,6 +33,7 @@ from launch.actions import (
     DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction)
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.actions import Node
+from launch_ros.utilities import evaluate_parameters
 import pytest
 import rclpy
 from sensor_msgs.msg import CompressedImage, Image
@@ -57,6 +62,15 @@ def _load(launch_file):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_from(package, launch_file):
+    """Return the LaunchDescription of another package's launch file."""
+    path = Path(get_package_share_directory(package)) / 'launch' / launch_file
+    spec = importlib.util.spec_from_file_location(launch_file.split('.')[0], path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.generate_launch_description()
 
 
 def _text(context, value):
@@ -284,13 +298,143 @@ def test_lmg_sim_starts_golem_skills_with_the_h12_footprint(monkeypatch):
 
 
 @pytest.mark.parametrize('args', [
-    {}, {'step_gait': 'lmg_deploy', 'step_nav_cmd_vel_topic': '/nav_cmd_vel'}])
+    {}, {'step_gait': 'lmg_deploy', 'step_nav_cmd_vel_topic': '/other'}])
 def test_the_desktop_steps_with_the_policys_settings_only_when_asked(args):
-    """step_gait and Nav2's topic are empty by default and reach golem_skills when set."""
+    """
+    step_gait reaches golem_skills only when set; Nav2's topic is lmg_real's by default.
+
+    A step always waits for /cmd_vel to be quiet, and for that topic too.
+    """
     models = 'golem_vision_models.launch.py'
     skills = _walk(models, **_passed_to('h12_real_desktop.launch.py', models, **args))['skills']
-    for name in ('step_gait', 'step_nav_cmd_vel_topic'):
-        assert skills.parameters[name] == args.get(name, '')
+    assert skills.parameters['step_gait'] == args.get('step_gait', '')
+    assert skills.parameters['step_nav_cmd_vel_topic'] == \
+        args.get('step_nav_cmd_vel_topic', NAV_CMD_VEL_TOPIC)
+
+
+def test_the_desktop_starts_golem_skills_for_the_h12():
+    """The desktop starts every model server, and skills that plan with the H1-2's footprint."""
+    models = 'golem_vision_models.launch.py'
+    nodes = _walk(models, **_passed_to('h12_real_desktop.launch.py', models))
+    assert set(nodes) == {'gemini_server', 'sam_server', 'yolo_server', 'graspgen_server',
+                          'skills'}
+    assert nodes['skills'].parameters['footprint'] == h12_footprint()
+
+
+@pytest.mark.parametrize('args, sim_time, step_gait', [
+    ({}, False, ''), ({'use_sim_time': 'true', 'step_gait': 'lmg_deploy'}, True, 'lmg_deploy')])
+def test_the_desktop_says_what_the_robot_does_not_deliver(args, sim_time, step_gait):
+    """h12_real_desktop starts start_checks with golem_skills' step_gait, which it judges."""
+    checks = _walk('h12_real_desktop.launch.py', **args)['start_checks']
+    assert checks.package == 'golem_bringup'
+    assert checks.parameters == {'use_sim_time': sim_time, 'step_gait': step_gait}
+
+
+@pytest.mark.parametrize('choice, here, started', [
+    ('auto', {'323622271892'}, True), ('auto', {'250122072330'}, False), ('auto', set(), False),
+    ('true', set(), True), ('false', {'323622271892'}, False)])
+def test_the_desktop_starts_the_hand_cameras_that_are_plugged_in(choice, here, started,
+                                                                 monkeypatch):
+    """With auto the hands' serial numbers decide; true and false are the operator's word."""
+    module = _load('h12_real_desktop.launch.py')
+    monkeypatch.setattr(module, 'start_here', lambda value: hand_cameras.start_here(
+        value, find=lambda: here))
+    context = _context(module.generate_launch_description(), use_hand_cameras=choice)
+    said, *includes = module._hand_cameras(context)
+    assert [Path(_location(i)).name for i in includes] == (
+        ['h12_hand_cameras.launch.py'] if started else [])
+    assert ('not started' in _text(context, said.msg)) is not started
+
+
+def test_without_librealsense_no_hand_camera_starts():
+    """A failed look is said, with the argument that starts them all the same."""
+    def fail():
+        """Fail as plugged_in does without the library."""
+        raise RuntimeError('OSError: librealsense2.so: cannot open')
+    start, why = hand_cameras.start_here('auto', find=fail)
+    assert start is False
+    assert 'librealsense2.so' in why and 'use_hand_cameras:=true' in why
+    with pytest.raises(ValueError):
+        hand_cameras.start_here('yes')
+
+
+@pytest.mark.parametrize('code, words', [
+    ("raise OSError('librealsense2.so: no such file')", 'no such file'),
+    ('import os; os.abort()', 'ended with'),
+    ("import sys; print('camera busy', file=sys.stderr)", 'camera busy'),
+    ('import time; time.sleep(9)', 'timed out')])
+def test_no_failure_of_the_library_stops_the_launch(code, words, monkeypatch):
+    """An error, a crash or a hang of librealsense is a RuntimeError here, which auto says."""
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kwargs: run(
+        [cmd[0], '-c', code], **kwargs))
+    with pytest.raises(RuntimeError, match=words):
+        hand_cameras.plugged_in(timeout=1.0)
+
+
+def test_librealsense_answers():
+    """The installed library takes the calls and returns serial numbers, none without a camera."""
+    assert all(serial.isdigit() for serial in hand_cameras.plugged_in())
+
+
+def test_the_hand_cameras_serials_are_cl_realsenses():
+    """The serial numbers looked for are the ones the drivers are started with."""
+    description = _load_from('cl_realsense', 'h12_hand_cameras.launch.py')
+    context = LaunchContext()
+    asked = set()
+    for node in description.entities:
+        if isinstance(node, Node) and node.node_package == 'realsense2_camera':
+            (params,) = evaluate_parameters(context, node._Node__parameters)
+            asked.add(params['serial_no'].strip('_"'))
+    assert asked == hand_cameras.HAND_CAMERA_SERIALS
+
+
+def test_the_desktop_starts_rviz_unless_told_not_to():
+    """use_rviz false leaves RViz out."""
+    assert 'rviz2' in _walk('h12_real_desktop.launch.py')
+    assert 'rviz2' not in _walk('h12_real_desktop.launch.py', use_rviz='false')
+
+
+def test_without_model_servers_only_golem_skills_starts():
+    """use_model_servers false leaves golem_skills alone, YOLO included."""
+    nodes = _walk('golem_vision_models.launch.py', use_model_servers='false', use_yolo='true')
+    assert set(nodes) == {'skills'}
+
+
+@pytest.mark.parametrize('key', ['golem_skills', '/**'])
+def test_the_skills_params_file_wins_over_the_arguments(tmp_path, key):
+    """A node given the launch's parameters reads the file's value and keeps the rest."""
+    path = tmp_path / 'skills.yaml'
+    path.write_text(yaml.safe_dump({key: {'ros__parameters': {'record_runs': False}}}))
+    launch_file = _load('golem_vision_models.launch.py')
+    description = launch_file.generate_launch_description()
+    context = _context(description, skills_params_file=str(path))
+    (skills,) = [e for e in description.entities if isinstance(e, OpaqueFunction)]
+    (node,) = skills.visit(context)
+    args = ['--ros-args', '-r', '__node:=golem_skills']
+    for i, params in enumerate(evaluate_parameters(context, node._Node__parameters)):
+        if isinstance(params, dict):
+            # as launch_ros passes a node's dictionaries, under the wildcard name
+            file = tmp_path / f'{i}.yaml'
+            file.write_text(yaml.safe_dump({'/**': {'ros__parameters': params}}))
+            params = file
+        args += ['--params-file', str(params)]
+    ros = rclpy.Context()
+    rclpy.init(args=args, context=ros)
+    try:
+        read = rclpy.create_node('unnamed', context=ros,
+                                 automatically_declare_parameters_from_overrides=True)
+        assert read.get_parameter('record_runs').value is False
+        assert read.get_parameter('footprint').value == h12_footprint()
+        read.destroy_node()
+    finally:
+        rclpy.shutdown(context=ros)
+
+
+def test_a_missing_skills_params_file_stops_the_launch():
+    """A mistyped path is refused, not skipped with a warning."""
+    with pytest.raises(FileNotFoundError, match='skills_params_file'):
+        _walk('golem_vision_models.launch.py', skills_params_file='/no/such.yaml')
 
 
 def test_control_checks_the_pair_before_any_node():

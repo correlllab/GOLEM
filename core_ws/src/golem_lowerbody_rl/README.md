@@ -41,7 +41,7 @@ The G1 sim releases the band before starting automatically.
 |---|---|
 | `/lowstate`, `/safety/heartbeat` | Robot state and relay health |
 | `/safety/lowcmd_upper_in`, `/left_grasp_frame_pose` | Arm freshness and simulated startup readiness |
-| `/cmd_vel` | `Twist` in m/s and rad/s. Stale or non-finite commands become zero velocity. |
+| `/cmd_vel` | `Twist` in m/s and rad/s. Stale or non-finite commands become zero velocity. One still being sent when the policy starts, or when the band lets go, is ignored until it has sent zero, or nothing for `commands.timeout`, once; the log says `IGNORING`. |
 | `/lowerbody/height` | `Float32` in policy-specific units. Non-finite values are ignored. |
 | `/lowerbody/confirm_engage` | `Trigger` service. Read the response for readiness or refusal. |
 | `/lowerbody/active_policy` | Latched `String` containing the active name or `idle` |

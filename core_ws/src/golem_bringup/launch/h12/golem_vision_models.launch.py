@@ -74,9 +74,10 @@ def generate_launch_description():
                                           'robot runs (unmeasured on the real H1-2); empty '
                                           "(default): with the ALMI legs' settings"),
         DeclareLaunchArgument('step_nav_cmd_vel_topic', default_value='',
-                              description="Nav2's velocity topic, whose silence a step waits "
-                                          'for, when it is not /cmd_vel; empty (default): '
-                                          '/cmd_vel'),
+                              description="Nav2's velocity topic when it is not /cmd_vel: a step "
+                                          'waits for its silence and, with the whole-body '
+                                          'policy, which must listen there, sends its '
+                                          'velocities there; empty (default): /cmd_vel'),
         DeclareLaunchArgument('skills_params_file', default_value='',
                               description='Path of a ROS parameter file for golem_skills, which '
                                           'wins over every argument here; under any node name '

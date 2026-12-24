@@ -58,3 +58,12 @@ arm_guard:
                             # confirm a breach included
   brake_mps2: 5.0           # m/s^2, > 0: how hard a held arm brakes (arm_guard.py)
   settle_s: 0.5             # s of robot time after a stop before the next arm goal starts
+
+# How far the arms' joint solutions may go toward the policy's target limits (arm_range.py; export.yaml's target_limits):
+# elbow or wrist joint -> [low, high], rad inside the target limit at each end, from 0 to what the export leaves there
+# today; null: that end stays as trained. A joint left out, or no block, stays as trained. The solver, the posture and the
+# planner share the range. SAFETY: the margin is all the arm has left to hold itself up against gravity there: too small,
+# and it droops from poses it was sent to. export_marl.py does not write this block.
+arm_range:
+  left_elbow_joint: [0.07, null]
+  right_elbow_joint: [0.07, null]

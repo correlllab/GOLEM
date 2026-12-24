@@ -47,6 +47,14 @@ def solver():
     return Solver(*_solver_args())
 
 
+@pytest.fixture(scope="module")
+def trained_solver():
+    """Return a Solver whose wrists end where the policy trained (no arm_range): the recorded carry in CARRIES is out of
+    its reach by its turn alone."""
+    cfg, *rest = _solver_args()
+    return Solver({**cfg, "arm_range": None}, *rest)
+
+
 def _snapshot(solver):
     """Return the snapshot of a robot in its default pose."""
     q = solver.controller.default
@@ -514,8 +522,9 @@ def _carry(solver, arm, goal):
 
 
 @pytest.mark.parametrize("arm, goal", CARRIES)
-def test_a_goal_whose_turn_alone_is_out_of_reach_gets_the_pinch_point_there(solver, arm, goal):
+def test_a_goal_whose_turn_alone_is_out_of_reach_gets_the_pinch_point_there(trained_solver, arm, goal):
     """The gripper is at the goal's place, turned by no more than NEAR_TURN_RAD, without a swing or a touch."""
+    solver = trained_solver
     snapshot, goals = _carry(solver, arm, goal)
     with pytest.raises(goal_planner.OutOfReach):
         solver.solve(goals, snapshot, TOLERANCE, planned=False)
@@ -529,6 +538,19 @@ def test_a_goal_whose_turn_alone_is_out_of_reach_gets_the_pinch_point_there(solv
     ctrl = solver.controller
     assert (motion.path[-1] <= ctrl.ik_upper + 1e-9).all() and (motion.path[-1] >= ctrl.ik_lower - 1e-9).all()
     solver.check_path(np.linspace(*motion.path, 20), snapshot.measured)
+
+
+@pytest.mark.parametrize("arm, goal", CARRIES)
+def test_the_shipped_wrist_range_reaches_the_carry_the_trained_one_does_not(solver, arm, goal):
+    """The recorded carry gets the hand to its goal, turn and all, without a swing, and within the solver's range."""
+    snapshot, goals = _carry(solver, arm, goal)
+    motion = solver.motion(goals, snapshot, TOLERANCE, False)
+    assert motion.aims is None and np.abs(motion.path[-1] - motion.path[0]).max() < 0.5
+    end = solver._hands(motion.path[-1])
+    distance, turn = goal_planner.pose_error(end[0, :3], end[0, 3:], goals[0, :3], goals[0, 3:])
+    assert distance <= TOLERANCE[0] and turn <= TOLERANCE[1]
+    ctrl = solver.controller
+    assert (motion.path[-1] <= ctrl.ik_upper + 1e-9).all() and (motion.path[-1] >= ctrl.ik_lower - 1e-9).all()
 
 
 def test_a_hand_that_would_have_to_turn_too_far_does_not_go_there_turned(solver):
@@ -585,11 +607,11 @@ def _carry_on(solver, ctrl, side, count):
 
 
 @pytest.mark.parametrize("side", [1.0, -1.0])
-def test_a_chain_of_goals_past_the_wrists_range_does_not_turn_the_hand_on_and_on(solver, side):
+def test_a_chain_of_goals_past_the_wrists_range_does_not_turn_the_hand_on_and_on(trained_solver, side):
     """The held block stays within NEAR_TURN_RAD of the turn asked for however many goals follow, the hand turns no more
     than 0.12 rad further from one to the next, and it does not turn back and forth."""
-    ctrl, _ = shipped._controller()
-    left, _, _ = _carry_on(solver, ctrl, side, 11)
+    ctrl, _ = shipped._controller(arm_range=None)
+    left, _, _ = _carry_on(trained_solver, ctrl, side, 11)
     turns = np.array([turn for _, turn in left])
     assert len(turns) >= 5 and turns.max() <= goal_planner.NEAR_TURN_RAD + 0.01
     steps = np.diff(turns)
@@ -598,10 +620,10 @@ def test_a_chain_of_goals_past_the_wrists_range_does_not_turn_the_hand_on_and_on
     assert np.count_nonzero(np.diff(ways)) <= 1
 
 
-def test_the_hand_stays_at_a_pose_at_its_limits(solver):
+def test_the_hand_stays_at_a_pose_at_its_limits(trained_solver):
     """Sent to the nearer pose of a goal out of reach, the controller keeps the pinch point there. Pulling the torso back
     to 0 meanwhile, as for any other goal, takes it away; the next goal pulls again."""
-    ctrl, _ = shipped._controller()
+    solver, (ctrl, _) = trained_solver, shipped._controller(arm_range=None)
     _, motion, state = _carry_on(solver, ctrl, -1.0, 7)
     assert motion.aims is not None and not ctrl.center_torso
 

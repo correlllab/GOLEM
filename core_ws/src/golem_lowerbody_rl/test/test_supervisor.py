@@ -482,6 +482,8 @@ def test_non_finite_cmd_is_zero():
     """Pass a finite /cmd_vel on raw; make a non-finite one zero velocity, with a warning."""
     rig = Rig('g1', 'sim')
     rig.to(Phase.RUNNING)
+    # a command sent as the policy starts is ignored until it pauses
+    rig.feed(round(0.6 / SAMPLE_DT))
     rig.sup.on_cmd(0.3, -0.1, 2.0, rig.mono)
     rig.feed(SAMPLES_PER_STEP)
     assert rig.runner.inputs[-1].cmd.tolist() == pytest.approx([0.3, -0.1, 2.0])
@@ -502,6 +504,7 @@ def test_stale_cmd_is_zero_after_0_5_s():
     """Hand on zero velocity once the last /cmd_vel is older than commands.timeout."""
     rig = Rig('h12', 'sim')
     rig.to(Phase.RUNNING)
+    rig.feed(round(0.6 / SAMPLE_DT))
     sent = rig.mono
     rig.sup.on_cmd(0.4, 0.0, 0.0, sent)
     first = len(rig.runner.inputs)
@@ -513,6 +516,63 @@ def test_stale_cmd_is_zero_after_0_5_s():
             assert inp.cmd.tolist() == pytest.approx([0.4, 0.0, 0.0])
         elif age > 0.501:
             assert inp.cmd.tolist() == [0.0, 0.0, 0.0]
+
+
+def _cmds(rig, vx, seconds, period=0.1):
+    """Send /cmd_vel vx every `period` s for `seconds`; return the policy's vx in that time."""
+    first = len(rig.runner.inputs)
+    for _ in range(round(seconds / period)):
+        rig.sup.on_cmd(vx, 0.0, 0.0, rig.mono)
+        rig.feed(round(period / SAMPLE_DT))
+    return {float(inp.cmd[0]) for inp in rig.runner.inputs[first:]}
+
+
+@pytest.mark.parametrize('rest', [0.0, 0.03, None])
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_a_cmd_already_moving_at_the_start_is_ignored_until_it_rests(robot, rest):
+    """SAFETY: a held joystick does not walk the robot at the engage; let go once, it does."""
+    rig = Rig(robot, 'real')
+    rig.until(Phase.HOLDING)
+    rig.feed(SAMPLES_PER_STEP)
+    assert _cmds(rig, 0.4, 1.0) == set()
+    assert rig.sup.confirm(rig.mono)[0]
+    assert _cmds(rig, 0.4, 3.0) == {0.0}
+    assert rig.sup.phase is Phase.RUNNING
+    assert sum('IGNORING /cmd_vel' in m for m in rig.messages('warn')) == 1
+    if rest is None:
+        rig.feed(round(0.6 / SAMPLE_DT))
+    else:
+        _cmds(rig, rest, 0.1)
+    assert _cmds(rig, 0.4, 1.0) == {0.4}
+
+
+@pytest.mark.parametrize('before', [None, 0.0])
+def test_a_cmd_that_starts_after_the_start_walks_at_once(before):
+    """A command first sent more than commands.timeout after the engage has its effect at once."""
+    rig = Rig('h12', 'real')
+    rig.until(Phase.HOLDING)
+    rig.feed(SAMPLES_PER_STEP)
+    if before is not None:
+        _cmds(rig, before, 1.0)
+    assert rig.sup.confirm(rig.mono)[0]
+    rig.feed(round(0.6 / SAMPLE_DT))
+    assert rig.sup.phase is Phase.RUNNING
+    assert _cmds(rig, 0.4, 1.0) == {0.4}
+
+
+def test_a_cmd_moving_when_the_band_lets_go_is_ignored_until_it_rests():
+    """SAFETY: walking in the air under the sim's band is no command for the freed robot."""
+    rig = Rig('h12', 'sim')
+    rig.to(Phase.RUNNING)
+    rig.feed(round(0.6 / SAMPLE_DT))
+    assert _cmds(rig, 0.4, 1.0) == {0.4}
+    assert rig.sup.band_due(rig.mono) is not None
+    rig.sup.on_band_reply(True, 'disabled')
+    # nor does the policy's own smoothing carry it over
+    assert rig.runner.resets[-1][1] == [0.0, 0.0, 0.0]
+    assert _cmds(rig, 0.4, 1.0) == {0.0}
+    _cmds(rig, 0.0, 0.1)
+    assert _cmds(rig, 0.4, 1.0) == {0.4}
 
 
 def test_commands_before_the_start_are_dropped():
@@ -579,7 +639,7 @@ def test_band_success_resets_the_policy_immediately():
     steps = len(rig.runner.inputs)
     assert rig.sup.band_due(rig.mono) is not None
     rig.sup.on_band_reply(True, 'disabled')
-    assert rig.runner.resets[-1] == (steps, None)
+    assert rig.runner.resets[-1] == (steps, [0.0, 0.0, 0.0])
     assert rig.messages()[-1] == ('elastic band released (/elastic_band/toggle: disabled): '
                                   'the policy restarts from an empty history')
     rig.sup.on_band_reply(True, 'disabled')

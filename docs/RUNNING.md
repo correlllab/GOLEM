@@ -128,15 +128,24 @@ The launch files live under `core_ws/src/golem_bringup/launch/{h12,g1}/`.
 For sensors + SLAM/nav on the real robot with no joint commanded (no estop,
 safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`; record those runs with `ros2 run golem_slam record_slam_bag --name <name>`.
 
-A native install, such as the robot's onboard PC, lacks the Python packages that the `ros` image
-installs with pip. A node that misses one stops as it starts, and the launch goes on without it.
-Before a session, and after each update, check there in a sourced shell that the whole-body policy
-and its arm planner load; an error names the missing package. Install it with the version
-[`docker/RosDockerfile`](https://github.com/correlllab/GOLEM/blob/main/docker/RosDockerfile) pins.
+A native install, such as the robot's onboard PC, does not get the Python packages of the `ros`
+image. A node whose package is missing or too old stops as it starts, and the launch goes on
+without it. Before a session, and after each update, build what the whole-body policy's arm
+planner builds, in a sourced shell there. It starts no node and moves nothing:
 
 ```bash
-python3 -c "import golem_ompl.planner_server, lmg_deploy.marl_deploy_node; print('ok')"
+python3 -c "
+from golem_ompl.arm_planner import ArmPlanner
+from golem_upper_ik.config import load_controller_config
+from golem_upper_ik.profile import load_profile
+import lmg_deploy.marl_deploy_node
+ArmPlanner(load_profile('h12'), load_controller_config('h12', 'safety_split'))
+print('ok')"
 ```
+
+It prints `ok`, or an error that names the missing package or the call that failed. Compare
+`pip list` with [the lock file](https://github.com/correlllab/GOLEM/blob/main/docker/locks/ros-amd64.txt)
+then, and install the version pinned there.
 
 The sim bringup starts the state publishers, `estop_node` on the sim's estop box,
 `safety_node` and the `frame_task_server` IK solver with the real robot's configs and

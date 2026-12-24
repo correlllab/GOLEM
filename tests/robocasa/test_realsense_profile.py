@@ -98,6 +98,9 @@ class ProfileTests(unittest.TestCase):
         self.assertAlmostEqual(hand.color.fx, f)
         self.assertEqual((hand.color.cx, hand.color.cy), (127.5, 127.5))
         self.assertEqual(hand.depth_camera, "hand_cam")
+        # The hands' colour has the name of the robot's driver, the head's the default.
+        self.assertEqual(head.color_image, "color/image_raw")
+        self.assertEqual(hand.color_image, "color/image_rect_raw")
         self.assertEqual((hand.depth_image.width, hand.depth_image.height), (128, 128))
         np.testing.assert_allclose(hand.T_color_depth, np.eye(4), atol=1e-12)
 

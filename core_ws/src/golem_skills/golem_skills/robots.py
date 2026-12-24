@@ -67,7 +67,7 @@ class RobotProfile:
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
     # arm -> its hand camera's RealSense namespace, under which the driver (and
-    # the sim) publish color/image_raw/compressed,
+    # the sim) publish color/image_rect_raw/compressed,
     # aligned_depth_to_color/image_raw/compressedDepth and color/camera_info;
     # empty without hand cameras
     hand_camera_ns: dict = field(default_factory=dict)

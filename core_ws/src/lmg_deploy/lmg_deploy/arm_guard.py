@@ -136,7 +136,8 @@ class ArmGuard:
             """Return the arms' links that a forearm link is watched against."""
             side, part = link.removesuffix("_link").split("_", 1)
             other = SIDES[side == SIDES[0]]
-            return {f"{other}_{p}_link" for p in UPPER_ARM + FOREARM} | {f"{side}_{p}_link" for p in OWN_ARM.get(part, ())}
+            own = OWN_ARM.get(part, ())
+            return {f"{other}_{p}_link" for p in UPPER_ARM + FOREARM} | {f"{side}_{p}_link" for p in own}
 
         forearm = [f"{side}_{part}_link" for side in SIDES for part in FOREARM]
         pairs, margins = [], []
@@ -188,7 +189,7 @@ class ArmGuard:
         kept = np.flatnonzero(nearest <= limit[pair])
         if not len(kept):
             return out
-        # each of them with every sphere of the first part: many are left at high speeds only, and go to cdist by part then
+        # each of them with every sphere of the first part: many are left at high speeds only, and go to cdist by part
         a, sphere = first[pair[kept]], sphere[kept]
         sizes = self._size[a]
         if sizes.sum() <= FLAT_PAIRS:

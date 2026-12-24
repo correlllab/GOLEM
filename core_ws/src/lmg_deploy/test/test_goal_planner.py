@@ -18,7 +18,6 @@ from lmg_deploy.controller import UPPER_START, RobotState
 from lmg_deploy.goal_planner import MIN_ROOM_M, REFUSED, REFUSED_RETRY, GoalPlanner, GoalRefused, Motion, Snapshot, Solver
 from shipped_policy import URDF
 
-BODY = os.path.splitext(URDF)[0] + "_sphere"
 SPHERES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "arm_guard_spheres.yaml")
 TOLERANCE = (0.015, 0.1)
 STANCE = (np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]))
@@ -39,7 +38,7 @@ def connect(controller):
 
 def _solver_args():
     """Return Solver's arguments on the shipped policy with the stand-in planner."""
-    return (shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", SPHERES, 0.02, shipped.ZERO_CALIBRATION, connect)
+    return (shipped._cfg(), URDF, SPHERES, -0.005, shipped.ZERO_CALIBRATION, connect)
 
 
 @pytest.fixture(scope="module")
@@ -199,12 +198,13 @@ def test_a_short_step_moves_every_joint_little(solver):
     """A hand 10 cm from its goal rarely makes a joint jump, with the torso turned as the skills' stops had it.
 
     The solution of least cost, request_arm_goal()'s, jumped by over 0.8 rad in about a quarter of such steps and swung
-    the torso and the hand the wrong way.
+    the torso and the hand the wrong way. 200 steps: the share is about 0.13, and one in four samples of 40 is over the
+    limit by chance.
     """
     ctrl, rng = solver.controller, np.random.default_rng(1)
     (_, left), (_, right) = ctrl.pool
     moves = []
-    while len(moves) < 40:
+    while len(moves) < 200:
         row = rng.integers(len(left))
         partners = np.flatnonzero(np.abs(right[:, 0] - left[row, 0]) < 0.1)
         if not 0.25 < abs(left[row, 0]) < 0.7 or not len(partners):

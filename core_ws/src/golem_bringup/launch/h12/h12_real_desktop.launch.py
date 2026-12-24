@@ -77,10 +77,12 @@ def generate_launch_description():
                                           'robot runs (unmeasured on the real H1-2); empty '
                                           "(default): with the ALMI legs' settings"),
         DeclareLaunchArgument('step_nav_cmd_vel_topic', default_value=NAV_CMD_VEL_TOPIC,
-                              description="Nav2's own velocity topic, whose silence a step waits "
-                                          'for beside that of /cmd_vel. The default is '
-                                          "lmg_real.launch.py's; with h12_real_robot.launch.py "
-                                          'nothing publishes there and it has no effect'),
+                              description="Nav2's own velocity topic. With the whole-body policy "
+                                          "a step sends its velocities there, so that an "
+                                          "operator's /cmd_vel wins, and waits for silence on "
+                                          'both. The policy must listen there: the default is '
+                                          "lmg_real.launch.py's. With h12_real_robot.launch.py "
+                                          'steps go out on /cmd_vel and it has no effect'),
         DeclareLaunchArgument('skills_params_file', default_value='',
                               description='Path of a ROS parameter file for golem_skills, which '
                                           'wins over every argument here; under any node name '

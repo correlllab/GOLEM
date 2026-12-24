@@ -61,6 +61,7 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 | `/lowstate`, `/safety/heartbeat` | State and permission to start pre-posing |
 | `/safety/lowcmd_upper_in`, `/safety/lowcmd_lower_in` | Upper and lower body motor targets |
 | `/marl_deploy_node/state` | Latched phase or fault reason |
+| `/marl_deploy_node/policy` | Latched `<run>/<agent>` of the running policy, from its export's `source.checkpoint`; empty (unknown) when that names none. Two exports of one checkpoint have the same name |
 | `/cmd_vel`, `/nav_cmd_vel` | Operator and Nav2 `Twist` streams, m/s and rad/s |
 | `/grasp_frame_target` | `GraspFrameTarget` action, one goal at a time |
 | `/left_grasp_frame_pose`, `/right_grasp_frame_pose` | Measured grasp poses in `pelvis` |

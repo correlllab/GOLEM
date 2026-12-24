@@ -30,7 +30,10 @@ Phases (Phase):
   starts on the next hold step that is ready. A failed reply, an "enabled" one or none
   at all keeps them holding for good (the policy never runs under the band).
 - RUNNING: the policy drives the legs from zero velocity and its default height, reset
-  as its spec's reset_on says. With band.release, and not band.release_before_policy, the
+  as its spec's reset_on says. A /cmd_vel still being sent when the policy starts, or when
+  the band lets go of the robot, is ignored until it has been zero (under REST_CMD) or
+  silent for commands.timeout once, as marl_deploy_node does.
+  With band.release, and not band.release_before_policy, the
   band toggle is due once, once /left_grasp_frame_pose has come or band.max_wait after the
   policy started.
 - FAULTED: silent for good. Once the legs are commanded (RAMPING, HOLDING, RUNNING): a
@@ -83,6 +86,10 @@ QUAT_NORM_TOLERANCE = 0.05
 WAIT_LOG_SECONDS = 5.0
 # how often a ready, holding node reminds the operator to confirm (s)
 CONFIRM_REMINDER_SECONDS = 5.0
+# a /cmd_vel whose norm (m/s, m/s, rad/s) is under this counts as zero where an ignored one
+# is waited for, as marl_deploy_node's cmd_vel_deadband: a released joystick may keep a small
+# offset
+REST_CMD = 0.05
 # how often the step spacing and tick lag are logged (s)
 STATS_SECONDS = 10.0
 # /elastic_band/toggle's message when the call left the band on (golem_robocasa's
@@ -217,6 +224,8 @@ class LegSupervisor:
         self._running_since: float | None = None
         self._cmd = np.zeros(3)
         self._cmd_t: float | None = None
+        # while /cmd_vel is ignored: the robot time of its last message, or of the start
+        self._cmd_ignored: float | None = None
         self._height = self._default_height
         self._band_missing_logged = False
         # timing log: step spacing (ticks) and tick lag (ms) per step
@@ -272,7 +281,8 @@ class LegSupervisor:
         """
         Take a /cmd_vel (m/s, m/s, rad/s) received at now (s of robot time).
 
-        A non-finite one is zero.
+        A non-finite one is zero. One still being sent when the robot started to walk is
+        zero until it has been zero, or silent for commands.timeout, once.
         """
         cmd = np.array([vx, vy, yaw], dtype=np.float64)
         # SAFETY: the policy never observes a non-finite command: one means stop
@@ -280,6 +290,17 @@ class LegSupervisor:
             self._log_every('warn', f'/cmd_vel is not finite ({cmd.tolist()}): zero velocity',
                             now)
             cmd = np.zeros(3)
+        if self._cmd_ignored is not None:
+            if (now - self._cmd_ignored > self._run.commands.timeout
+                    or np.linalg.norm(cmd) < REST_CMD):
+                self._cmd_ignored = None
+            else:
+                self._cmd_ignored = now
+                self._log_every('warn', 'IGNORING /cmd_vel: it was being sent already when the '
+                                        'policy engaged. The robot stands until it sends zero, '
+                                        f'or nothing for {self._run.commands.timeout:.1f} s, '
+                                        'once', now)
+                cmd = np.zeros(3)
         self._cmd, self._cmd_t = cmd, now
 
     def on_height(self, h: float, now: float) -> None:
@@ -442,6 +463,9 @@ class LegSupervisor:
                               'again. The node does not call the toggle again')
             return
         released = f'elastic band released (/elastic_band/toggle: {message})'
+        # the robot stands on its own from here on: walking starts afresh
+        if self._phase is Phase.RUNNING:
+            self._ignore_sent_cmd(self._last_t)
         if self._phase is not Phase.RUNNING or 'band_release' not in self._reset_on:
             self._log('info', released)
             return
@@ -738,12 +762,21 @@ class LegSupervisor:
         self._phase = Phase.RUNNING
         self._running_since = now
         # a /cmd_vel or height request from before the start is dropped
-        self._cmd, self._cmd_t = np.zeros(3), None
+        self._ignore_sent_cmd(now)
         self._height = self._default_height
         if 'engage' in self._reset_on and not self._reset(np.zeros(3)):
             return
         self._log('info', 'policy started at zero velocity and the default height '
                           f'{self._height:.2f}')
+
+    def _ignore_sent_cmd(self, now: float) -> None:
+        """
+        Zero the velocity command; ignore /cmd_vel from now until it was zero or silent once.
+
+        SAFETY: a publisher that keeps sending (a held joystick, a running Nav2 goal) would
+        otherwise walk the robot in the moment the operator engages it.
+        """
+        self._cmd, self._cmd_t, self._cmd_ignored = np.zeros(3), None, now
 
     def _reset(self, seed_cmd) -> bool:
         """Reset the policy; latch and return False if it fails."""

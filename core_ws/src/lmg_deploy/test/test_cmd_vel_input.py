@@ -13,6 +13,7 @@ import time
 import numpy as np
 import pytest
 from geometry_msgs.msg import Twist
+from std_srvs.srv import Trigger
 
 from lmg_deploy.velocity_input import VelocityInput, VelocitySources
 from test_heartbeat_gate import Rig
@@ -132,6 +133,56 @@ def test_cleared_commands_are_forgotten():
     assert note is None and sources.source(0.1) is None
 
 
+@pytest.mark.parametrize("source, cmd", [(OPERATOR, WALK), (NAV_SOURCE, NAV)])
+def test_an_input_sent_across_a_restart_is_ignored_until_it_lets_go(source, cmd):
+    """SAFETY: a command streamed before and after a restart never becomes the command to walk on; once it has sent
+    zero, a residue under the deadband included, the next one is."""
+    sources = VelocitySources(timeout=0.5, deadband=0.05)
+    sources.receive(source, cmd, 0.0)
+    sources.restart(0.05)
+    for k in range(1, 200):
+        sources.receive(source, cmd, 0.1 * k)
+        got, note = sources.update(0.1 * k + 0.05)
+        np.testing.assert_array_equal(got, np.zeros(3))
+        assert note is None and sources.ignoring(0.1 * k + 0.05) == source
+    sources.receive(source, [0.03, 0.0, 0.0], 20.0)
+    assert sources.ignoring(20.0) is None
+    sources.receive(source, cmd, 20.1)
+    got, note = sources.update(20.1)
+    np.testing.assert_array_equal(got, cmd)
+    assert note == source
+
+
+def test_a_silence_after_a_restart_lets_an_input_drive_again():
+    """The silence of the timeout counts from the last message; one that is shorter does not end the ignoring, and an
+    input first heard after it drives at once."""
+    sources = VelocitySources(timeout=0.5, deadband=0.05)
+    sources.restart(0.0)
+    sources.receive(OPERATOR, WALK, 0.1)
+    sources.receive(OPERATOR, WALK, 0.55)          # 0.45 s later
+    np.testing.assert_array_equal(sources.update(0.55)[0], np.zeros(3))
+    sources.receive(OPERATOR, WALK, 1.10)          # 0.55 s later
+    np.testing.assert_array_equal(sources.update(1.10)[0], WALK)
+    sources.restart(2.0)
+    sources.receive(NAV_SOURCE, NAV, 2.6)
+    np.testing.assert_array_equal(sources.update(2.6)[0], NAV)
+
+
+def test_an_ignored_operator_does_not_hand_over_to_nav2():
+    """SAFETY: while the operator's held command is ignored the robot stands, though Nav2 has let go and drives
+    again."""
+    sources = VelocitySources(timeout=0.5, deadband=0.05)
+    sources.restart(0.0)
+    sources.receive(NAV_SOURCE, [0.0, 0.0, 0.0], 0.1)
+    for k in range(2, 30):
+        sources.receive(OPERATOR, WALK, 0.1 * k)
+        sources.receive(NAV_SOURCE, NAV, 0.1 * k)
+        np.testing.assert_array_equal(sources.update(0.1 * k)[0], np.zeros(3))
+    np.testing.assert_array_equal(sources.update(2.9 + 0.4)[0], np.zeros(3))
+    sources.receive(NAV_SOURCE, NAV, 3.5)
+    np.testing.assert_array_equal(sources.update(3.5)[0], NAV)
+
+
 @pytest.mark.parametrize("timeout, deadband", [(0.0, 0.05), (-1.0, 0.05), (np.nan, 0.05), (0.5, -0.01), (0.5, np.nan)])
 def test_a_bad_limit_is_refused(timeout, deadband):
     """SAFETY: there is no way to turn the timeout off, and a negative or NaN limit is refused."""
@@ -179,4 +230,41 @@ def test_the_node_prefers_the_operator_over_nav2(rig):
     np.testing.assert_allclose(node.controller.velocity_command(), NAV)
     node._on_cmd_vel(_twist(vx=0.3))
     node._on_nav_cmd_vel(_twist(vx=0.2, wz=0.1))
+    np.testing.assert_allclose(node.controller.velocity_command(), WALK)
+
+
+@pytest.mark.parametrize("release", ["zero", "silence"])
+@pytest.mark.parametrize("topic", ["operator", "nav2"])
+def test_a_velocity_held_through_the_confirm_does_not_walk_the_robot(rig, topic, release):
+    """SAFETY: a joystick or a Nav2 goal streaming through the confirm, the engage and the restart at the band's release
+    leaves the robot standing, with a warning that names it; after a zero, or a silence, the same command walks it."""
+    node, warned = rig.node, []
+    logger = node.get_logger()
+    node.get_logger = lambda: type("Log", (), {"info": staticmethod(lambda *a, **k: None), "error": logger.error,
+                                               "warn": staticmethod(lambda text, **k: warned.append(text))})
+    send, name = {"operator": (node._on_cmd_vel, "the operator's /cmd_vel"),
+                  "nav2": (node._on_nav_cmd_vel, "Nav2's")}[topic]
+    node._confirm_wait, node._prepose_max_ticks, node._ramp_min_s, node._ramp_max_vel = True, 0, 0.01, 1e6
+    rig.beating = True
+    held = rig.plant.create_timer(0.05, lambda: send(_twist(vx=0.3)))
+    rig.spin(5.0, until=lambda: rig.states and rig.states[-1] == "waiting_confirm")
+    node._on_confirm(Trigger.Request(), Trigger.Response())
+    rig.spin(5.0, until=lambda: node._engaged)
+    assert node._engaged
+
+    def stands(seconds):
+        """Check the velocity command after each 50 ms."""
+        for _ in range(round(seconds / 0.05)):
+            rig.spin(0.05)
+            np.testing.assert_array_equal(node.controller.velocity_command(), np.zeros(3))
+    stands(1.0)
+    assert any(f"IGNORING {name}" in text for text in warned)
+    node._on_band_toggled(type("Done", (), {"result": staticmethod(lambda: type("R", (), {"message": "released"}))}))
+    stands(0.8)
+    held.cancel()
+    if release == "zero":
+        send(_twist())
+    else:
+        rig.spin(node.get_parameter("cmd_vel_timeout").value + 0.1)
+    send(_twist(vx=0.3))
     np.testing.assert_allclose(node.controller.velocity_command(), WALK)

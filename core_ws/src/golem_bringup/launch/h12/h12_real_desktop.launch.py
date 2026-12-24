@@ -8,7 +8,8 @@ step_gait:=lmg_deploy for the step settings measured in the sim for it.
 Start no golem_skills by hand beside this file: two nodes would serve the same actions.
 
 All start at once, on the wall clock: the hand RealSense cameras (use_hand_cameras), the
-model servers with YOLO and golem_skills (use_skills), and RViz (use_rviz). The state publishers,
+model servers with YOLO and golem_skills (use_skills), RViz (use_rviz), and start_checks,
+whose `start check:` lines say what the robot is not delivering. The state publishers,
 safety layer, frame_task_server and leg control run on the onboard PC
 (h12_real_robot.launch.py). Export the robot's ROS_DOMAIN_ID (0) in the launching shell.
 """
@@ -89,6 +90,17 @@ def generate_launch_description():
             'step_nav_cmd_vel_topic': LaunchConfiguration('step_nav_cmd_vel_topic'),
             'skills_params_file': LaunchConfiguration('skills_params_file'),
         }),
+
+        # Says here when the robot's clock is off, the arm planner is missing or a camera is
+        # silent or slow; it only prints.
+        Node(
+            package='golem_bringup',
+            executable='start_checks',
+            name='start_checks',
+            parameters=[{'use_sim_time': False}],
+            output='screen',
+            emulate_tty=True,
+        ),
 
         # The operator's view, and where Nav2 goals are set.
         Node(

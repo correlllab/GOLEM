@@ -310,6 +310,13 @@ def test_the_desktop_starts_golem_skills_for_the_h12():
     assert nodes['skills'].parameters['footprint'] == h12_footprint()
 
 
+def test_the_desktop_says_what_the_robot_does_not_deliver():
+    """h12_real_desktop starts start_checks, on the wall clock."""
+    checks = _walk('h12_real_desktop.launch.py')['start_checks']
+    assert checks.package == 'golem_bringup'
+    assert checks.parameters['use_sim_time'] is False
+
+
 def test_the_desktop_starts_rviz_unless_told_not_to():
     """use_rviz false leaves RViz out."""
     assert 'rviz2' in _walk('h12_real_desktop.launch.py')

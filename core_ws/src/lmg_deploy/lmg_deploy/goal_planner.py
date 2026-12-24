@@ -92,8 +92,7 @@ class Motion:
 class Solver:
     """Solve goals and check motions on kinematics and a body model of its own."""
 
-    def __init__(self, cfg: dict, urdf_path: str, sphere_urdf: str, srdf: str, spheres_file: str, margin_m: float,
-                 calibration: dict, connect):
+    def __init__(self, cfg: dict, urdf_path: str, spheres_file: str, margin_m: float, calibration: dict, connect):
         """Take the control node's config, robot files, the arm guard's margin and the IMU calibration.
 
         connect(controller): return request(start, goal, measured) -> Motion, golem_ompl's path between two upper-body
@@ -109,7 +108,7 @@ class Solver:
         self._frames = GraspFrames(kin)
         # the networks are never run here
         self.controller = MarlController(cfg, kin, None, None, imu_calibration=calibration)
-        self.guard = ArmGuard(sphere_urdf, srdf, names, margin_m, 0.0, 1.0, spheres_file)
+        self.guard = ArmGuard(urdf_path, names, margin_m, 0.0, 1.0, spheres_file)
         self._upper = slice(UPPER_START, len(names))
         self._request_path = connect(self.controller)
 

@@ -42,9 +42,9 @@
             fov_degree:    360.0
             det_range:     100.0
             # Not estimated online: body_to_pelvis hangs the pelvis off body by the values
-            # below, so an estimate that wanders from them moves the pelvis. Turns
-            # on the spot barely constrain it: over 15 min of them in RoboCasa it wandered
-            # 29 mm, though the file's values are exact there.
+            # below, so an estimate that wanders from them moves the pelvis. In RoboCasa it
+            # wandered 29 mm in 15 min of turns on the spot, though the file's values are
+            # exact there. Their error, now uncorrected, is unmeasured on the real H1-2.
             extrinsic_est_en:  false
             # The URDF's livox_link in livox_imu_link (h1_2_magpie_ros.urdf), under a
             # degree from identity because the points and the IMU share the inversion;

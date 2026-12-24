@@ -328,9 +328,11 @@ class TestReachStep(unittest.TestCase):
     """The skills' reach step request and the one retry it earns."""
 
     def test_parse(self):
-        """'step dx=+0.03 dy=+0.00' parses to metres; anything else is None."""
+        """'step dx=+0.03 dy=+0.00' parses to metres, with the turn in rad when it names one; anything else is None."""
         msg = "no reachable grasp for 'orange block' ...; step dx=+0.03 dy=-0.02 and retry"
-        self.assertEqual(H.reach_step(msg), (0.03, -0.02))
+        self.assertEqual(H.reach_step(msg), (0.03, -0.02, 0.0))
+        self.assertEqual(H.reach_step("...; after step dx=+0.00 dy=+0.00 dyaw=-0.30 an approach is reachable; ..."),
+                         (0.0, 0.0, -0.30))
         self.assertIsNone(H.reach_step("no reachable grasp for 'orange block'"))
         self.assertIsNone(H.reach_step(None))
 
@@ -347,6 +349,41 @@ class TestReachStep(unittest.TestCase):
         self.assertFalse(H.retry_for_reach({**fail, "reach_stopped": True}, (0.06, 0.0), True))
         self.assertFalse(H.retry_for_reach({"skill": "place", "success": False}, (0.0, 0.02), False))
         self.assertFalse(H.retry_for_reach({"skill": "locate", "success": False}, (0.0, 0.02), True))
+
+    def test_did_not_move(self):
+        """A step under half done did not move the robot: a turn in place by its turn, any other by its distance."""
+        self.assertFalse(H.did_not_move((0.18, 0.08, 0.0), 0.12, 0.0))
+        self.assertTrue(H.did_not_move((0.18, 0.08, 0.0), 0.05, 0.3))
+        self.assertFalse(H.did_not_move((0.0, 0.0, -0.30), 0.0, -0.25))
+        self.assertTrue(H.did_not_move((0.0, 0.0, -0.30), 0.10, -0.05))
+        self.assertTrue(H.did_not_move((0.0, 0.0, -0.30), 0.0, 0.30))
+        self.assertTrue(H.did_not_move((0.0, 0.0, 0.0), 0.01, 0.01))
+
+    def test_turn_is_sent(self):
+        """A refusal that asks for a turn sends that turn once and retries; a turn that is not made ends the retries."""
+        def pelvis(yaw):
+            T = np.eye(4)
+            T[:2, :2] = [[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]]
+            return T
+
+        for reached, sent in ((-0.28, ["step", "grasp"]), (-0.02, ["step"])):
+            h, calls, pose = H.Harness.__new__(H.Harness), [], [pelvis(0.0)]
+            h.latest = lambda pose=pose: (0.0, pose[0], {})
+
+            def run_step(step, state, ref, calls=calls, pose=pose, reached=reached):
+                calls.append(step)
+                if step["skill"] == "step":
+                    pose[0] = pelvis(reached)
+                    return {"skill": "step", "outcome": "REACHED", "message": "reached", "done": True}
+                return {"skill": "grasp", "success": True, "message": "ok"}
+
+            h.run_step = run_step
+            first = {"skill": "grasp", "success": False, "message": "after step dx=+0.00 dy=+0.00 dyaw=-0.30 an approach"}
+            out = h.step_and_retry({"skill": "grasp"}, first, H.reach_step(first["message"]), {"placed": []}, {}, None)
+            self.assertEqual([c["skill"] for c in calls], sent)
+            self.assertEqual((calls[0]["dx"], calls[0]["dy"], calls[0]["dyaw"]), (0.0, 0.0, -0.30))
+            self.assertEqual(bool(out.get("reach_stopped")), len(sent) == 1)
+            self.assertAlmostEqual(out["reach_retries"][0]["turned_gt"], reached)
 
     def test_unsteady_outcome(self):
         """SkillStep's UNSTEADY outcome (7) has its name."""

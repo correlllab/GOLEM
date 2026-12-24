@@ -469,8 +469,9 @@ class LegSupervisor:
         if self._phase is not Phase.RUNNING or 'band_release' not in self._reset_on:
             self._log('info', released)
             return
-        # the policy's history filled with band-held states: it restarts on the free robot
-        if self._reset(None):
+        # the policy's history filled with band-held states: it restarts on the free robot,
+        # from zero velocity as at the start
+        if self._reset(np.zeros(3)):
             self._log('info', f'{released}: the policy restarts from an empty history')
 
     def latch(self, reason: str) -> None:

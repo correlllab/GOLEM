@@ -568,6 +568,8 @@ def test_a_cmd_moving_when_the_band_lets_go_is_ignored_until_it_rests():
     assert _cmds(rig, 0.4, 1.0) == {0.4}
     assert rig.sup.band_due(rig.mono) is not None
     rig.sup.on_band_reply(True, 'disabled')
+    # nor does the policy's own smoothing carry it over
+    assert rig.runner.resets[-1][1] == [0.0, 0.0, 0.0]
     assert _cmds(rig, 0.4, 1.0) == {0.0}
     _cmds(rig, 0.0, 0.1)
     assert _cmds(rig, 0.4, 1.0) == {0.4}
@@ -637,7 +639,7 @@ def test_band_success_resets_the_policy_immediately():
     steps = len(rig.runner.inputs)
     assert rig.sup.band_due(rig.mono) is not None
     rig.sup.on_band_reply(True, 'disabled')
-    assert rig.runner.resets[-1] == (steps, None)
+    assert rig.runner.resets[-1] == (steps, [0.0, 0.0, 0.0])
     assert rig.messages()[-1] == ('elastic band released (/elastic_band/toggle: disabled): '
                                   'the policy restarts from an empty history')
     rig.sup.on_band_reply(True, 'disabled')

@@ -39,7 +39,7 @@ def connect(controller):
 
 def _solver_args():
     """Return Solver's arguments on the shipped policy with the stand-in planner."""
-    return (shipped._cfg(), URDF, f"{BODY}.urdf", f"{BODY}_collision.srdf", SPHERES, 0.02, shipped.ZERO_CALIBRATION, connect)
+    return (shipped._cfg(), URDF, SPHERES, -0.005, shipped.ZERO_CALIBRATION, connect)
 
 
 @pytest.fixture(scope="module")

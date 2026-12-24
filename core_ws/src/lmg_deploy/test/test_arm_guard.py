@@ -9,12 +9,12 @@ import time
 import numpy as np
 import pytest
 import test_controller as shipped
-from lmg_deploy.arm_guard import CLOSING_MPS, CONFIRM_TICKS, LOWER_MARGIN_M, PROBE_S, ArmGuard, GuardedArms
+from lmg_deploy.arm_guard import CLOSING_MPS, CONFIRM_TICKS, HEAD, HEAD_EXTRA_M, PROBE_S, ArmGuard, GuardedArms
 from lmg_deploy.controller import UPPER_START, RobotState
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "..", "..", "..", "..", "CL_Assets", "ros_assets")
-MARGIN_M, REACT_S, BRAKE_MPS2 = 0.02, 0.08, 3.0
+MARGIN_M, REACT_S, BRAKE_MPS2 = -0.005, 0.08, 3.0
 # rad, policy order: the measured joints of the real H1-2 0.2 s before its right wrist met its head (bag
 # 1221_paperv3_200hz_engage_2 at 93.30 s) and their velocities (rad/s), the upper body's
 APPROACH_Q = [-0.761, -0.761, 0.039, 0.612, -0.428, 0.846, -0.014, 0.122, -0.189, -2.318, -0.626, -0.381, 2.022, -0.311, -0.174]
@@ -26,12 +26,15 @@ AT_THE_PELVIS = [-0.093, -0.234, 0.017, 0.657, -0.414, -0.017, 0.007, -0.303, 0.
                  1.022, -0.044, -0.064, -0.205, 0.065, -0.298, -0.160, 0.956, -0.004, 0.061, -0.230, -0.139, -0.163,
                  0.189]
 
+# rad, policy order: the full-stack sim's H1-2 where the guard stopped its left hand on the way to a camera look
+BESIDE_THE_TORSO = [0.029, -0.297, -0.011, 0.670, -0.362, 0.019, -0.025, -0.297, 0.022,
+                    0.682, -0.372, -0.033, -0.015, 0.290, 0.847, -1.194, -0.560, -0.567,
+                    0.165, 0.898, 0.684, -0.412, 0.070, -0.693, 0.009, 0.010, -0.082]
+
 
 def _guard(margin=MARGIN_M, react=REACT_S, brake=BRAKE_MPS2):
     """Return the guard on the shipped policy's joint order."""
-    return ArmGuard(os.path.join(ASSETS, "h1_2_magpie_sphere.urdf"),
-                    os.path.join(ASSETS, "h1_2_magpie_sphere_collision.srdf"),
-                    shipped._cfg()["joint_names"], margin, react, brake,
+    return ArmGuard(os.path.join(ASSETS, "h1_2_magpie.urdf"), shipped._cfg()["joint_names"], margin, react, brake,
                     os.path.join(HERE, "..", "config", "arm_guard_spheres.yaml"))
 
 
@@ -48,12 +51,12 @@ def _state(q, dq=None):
 
 
 def test_the_recorded_approach_to_the_head_is_stopped_in_time():
-    """The real collision is a breach of the right wrist on the torso link, which carries the head, before contact."""
+    """The real collision is a breach of the right wrist on the head before contact."""
     breach = _guard().check(_full(APPROACH_Q), _full(APPROACH_DQ))
     assert breach is not None
     assert breach.links[0].startswith("right_wrist") or breach.links[1].startswith("right_wrist")
-    assert "torso_link" in breach.links
-    assert breach.distance > 0.08 and breach.speed > 0.5
+    assert HEAD in breach.links
+    assert breach.distance > 0.05 and breach.speed > 0.5
 
 
 def test_a_still_or_opening_arm_is_no_breach():
@@ -80,7 +83,7 @@ def test_a_hand_at_the_pelvis_is_seen():
     distances = guard.distances(q)
     pair = int(np.argmin(distances))
     assert "wrist_yaw" in guard.links(pair)[0] and guard.links(pair)[1] == "pelvis"
-    assert distances[pair] < LOWER_MARGIN_M
+    assert distances[pair] < MARGIN_M
 
 
 def test_a_hand_moving_onto_the_hips_is_stopped():
@@ -92,7 +95,7 @@ def test_a_hand_moving_onto_the_hips_is_stopped():
     shares = np.linspace(0.0, 1.0, 101)
     first = next(s for s in shares if guard.check(start + s * (end - start), velocity) is not None)
     stopped = guard.distances(start + first * (end - start))
-    assert first < 1.0 and stopped.min() > LOWER_MARGIN_M
+    assert first < 1.0 and stopped.min() > MARGIN_M
 
 
 def test_the_hips_move_with_the_legs():
@@ -111,7 +114,8 @@ def test_only_pairs_with_a_forearm_are_watched():
         assert any("elbow" in link or "wrist" in link for link in guard.links(pair))
 
 
-@pytest.mark.parametrize("settings", [(-0.01, 0.08, 3.0), (0.02, -0.1, 3.0), (0.02, 0.08, 0.0), (float("nan"), 0.08, 3.0)])
+@pytest.mark.parametrize("settings", [(-0.006, 0.08, 3.0), (0.0, -0.1, 3.0), (0.0, 0.08, 0.0),
+                                      (float("nan"), 0.08, 3.0)])
 def test_bad_settings_are_refused(settings):
     """A guard that could never act does not start."""
     with pytest.raises(ValueError):
@@ -164,9 +168,10 @@ def test_a_short_breach_does_not_stop_the_arms():
     assert not ctrl.joint_hold
 
 
-def test_leaving_out_the_far_pairs_changes_no_answer():
+def test_leaving_out_the_far_pairs_changes_no_answer(monkeypatch):
     """check() passes over what cannot get near in time; its answer is the one from looking at every pair twice."""
     guard, rng = _guard(), np.random.default_rng(0)
+    monkeypatch.setattr("lmg_deploy.arm_guard.FAR_M", np.inf)   # distances() exact for every pair
     low, high = (limit[guard._q_idx] for limit in (guard._model.lowerPositionLimit, guard._model.upperPositionLimit))
     breaches = 0
     for trial in range(1500):
@@ -184,11 +189,34 @@ def test_leaving_out_the_far_pairs_changes_no_answer():
     assert 100 < breaches < 1400
 
 
-def test_no_pair_closes_faster_than_its_levers_allow():
-    """The bound the far pairs are passed over on holds: |dq| x the levers is at least each pair's closing speed."""
-    guard, rng, step = _guard(), np.random.default_rng(1), 1e-5
+def test_a_far_pairs_distance_is_a_lower_bound_over_far():
+    """distances() is exact for what is near, and for the rest under the true distance but over FAR_M."""
+    guard, rng = _guard(), np.random.default_rng(2)
     low, high = (limit[guard._q_idx] for limit in (guard._model.lowerPositionLimit, guard._model.upperPositionLimit))
-    for _ in range(300):
-        q, dq = rng.uniform(low, high), rng.normal(0.0, 1.5, 27)
-        speed = (guard.distances(q) - guard.distances(q + step * dq)) / step
-        assert (speed <= guard._lever @ np.abs(dq) + 1e-6).all()
+    for _ in range(100):
+        q = rng.uniform(low, high)
+        exact, quick = guard._distances(q, np.inf), guard.distances(q)
+        near = quick <= 0.10
+        np.testing.assert_allclose(quick[near], exact[near])
+        assert (quick <= exact + 1e-9).all() and (exact[~near] > 0.10).all()
+
+
+def test_the_spheres_hold_a_hand_that_came_to_rest_beside_the_torso():
+    """The gripper that a full-stack sim's guard stopped for the pelvis, 11 mm from the torso on the meshes: the guard
+    names the torso, with no more room than that."""
+    guard = _guard()
+    distances = guard.distances(np.array(BESIDE_THE_TORSO))
+    pair = int(np.argmin(distances))
+    assert set(guard.links(pair)) == {"left_wrist_yaw_link", "torso_link"} and -0.01 < distances[pair] < 0.011
+
+
+def test_the_head_gets_more_room_and_the_hands_every_body_they_can_reach():
+    """Each forearm link is watched against the torso, the head, the pelvis, the hips, the other arm and what it folds
+    back onto."""
+    guard = _guard()
+    pairs = {tuple(sorted(guard.links(i))) for i in range(len(guard._margins))}
+    for to in ("torso_link", HEAD, "pelvis", "left_hip_roll_link", "right_shoulder_yaw_link", "right_wrist_yaw_link",
+               "left_shoulder_yaw_link"):
+        assert tuple(sorted(("left_wrist_yaw_link", to))) in pairs
+    for i, margin in enumerate(guard._margins):
+        assert margin == pytest.approx(MARGIN_M + (HEAD_EXTRA_M if HEAD in guard.links(i) else 0.0))

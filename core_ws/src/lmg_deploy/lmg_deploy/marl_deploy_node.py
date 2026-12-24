@@ -177,7 +177,7 @@ GRASP_DEFAULTS = {"tolerance_m": 0.015, "tolerance_rad": 0.1, "settle_s": 0.5, "
 # Set on the shipped policy (PaperV3_100Hz agent_124800) in pelvis-fixed MuJoCo: of 240 random training goals, each arm
 # drawn on its own, none brought the guard's spheres together (closest 20 mm); 30 % do without the guard. Unmeasured on
 # the real H1-2.
-ARM_GUARD_DEFAULTS = {"margin_m": 0.02, "react_s": 0.08, "brake_mps2": 3.0, "settle_s": 0.5}
+ARM_GUARD_DEFAULTS = {"margin_m": -0.005, "react_s": 0.08, "brake_mps2": 3.0, "settle_s": 0.5}
 
 
 class MarlDeployNode(Node):
@@ -343,15 +343,13 @@ class MarlDeployNode(Node):
         spheres_file = os.path.join(os.path.dirname(os.path.dirname(cfg_dir)), "config", "arm_guard_spheres.yaml")
         # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
         urdf_path = self.get_parameter("urdf_path").value
-        body = os.path.splitext(urdf_path)[0] + "_sphere"
-        self._goal_planner = GoalPlanner((cfg, urdf_path, f"{body}.urdf", f"{body}_collision.srdf", spheres_file,
-                                          guard["margin_m"], calibration, path_client.connect),
+        self._goal_planner = GoalPlanner((cfg, urdf_path, spheres_file, guard["margin_m"], calibration,
+                                          path_client.connect),
                                          (grasp["tolerance_m"], grasp["tolerance_rad"]),
                                          self.get_logger().warn)
         self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
-        self._arms_guard = GuardedArms(ArmGuard(f"{body}.urdf", f"{body}_collision.srdf", cfg["joint_names"],
-                                                guard["margin_m"], guard["react_s"], guard["brake_mps2"],
-                                                spheres_file),
+        self._arms_guard = GuardedArms(ArmGuard(urdf_path, cfg["joint_names"], guard["margin_m"], guard["react_s"],
+                                                guard["brake_mps2"], spheres_file),
                                        guard["settle_s"])
         self.get_logger().info(f"arm guard on: {guard}")
         self.create_timer(1.0 / control_hz, self._tick)

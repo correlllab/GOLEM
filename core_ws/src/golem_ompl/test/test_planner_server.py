@@ -13,16 +13,22 @@ from pathlib import Path
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from custom_ros_messages.srv import PlanArmTrajectory
+from geometry_msgs.msg import TransformStamped
 from golem_ompl.arm_planner import ArmPlanner, PlanRefused
-from golem_ompl.planner_server import PLAN_SERVICE, parse_request
+from golem_ompl.planner_server import PLAN_SERVICE, PlannerServer, parse_request
 from golem_upper_ik.config import load_controller_config
 from golem_upper_ik.profile import load_profile
 from golem_upper_ik.ros2.utility import matrix_to_pose
+from rclpy.clock import ClockType
+from rclpy.duration import Duration
+from rclpy.time import Time
+from sensor_msgs_py import point_cloud2
 
 TEST_DOMAIN = 93
 CONFIGS = {'h12': 'safety_split', 'g1': 'sim_split'}
@@ -341,6 +347,31 @@ def test_the_node_plans_a_target_out_of_reach_to_the_closest_pose(ros, planners)
     assert 0.1 < response.left_error_m < 0.4
     assert f'left {response.left_error_m:.3f} m' in response.message
     assert response.right_error_m == response.right_error_rad == 0.0
+
+
+@pytest.mark.parametrize('age, refusal', [
+    (0.0, None), (1.9, None), (2.1, 'is 2.1 s old'),
+    (-0.48, None),  # the largest lead measured, robot against desktop
+    (-1.1, 'stamped 1.1 s in the future'), (-3600.0, 'stamped 3600.0 s in the future'),
+])
+def test_only_a_cloud_of_a_known_recent_age_is_used(age, refusal):
+    """A cloud too old, or stamped further ahead than clocks differ, refuses the plan."""
+    now = Time(seconds=10000, clock_type=ClockType.ROS_TIME)
+    transform = TransformStamped()
+    transform.header.stamp = (now - Duration(seconds=age)).to_msg()
+    transform.transform.rotation.w = 1.0
+    cloud = point_cloud2.create_cloud_xyz32(transform.header, [(1.0, 2.0, 3.0)])
+    server = SimpleNamespace(
+        clouds={'/cloud': cloud}, obstacle_max_age=2.0, obstacle_inflations={'/cloud': 0.05},
+        get_clock=lambda: SimpleNamespace(now=lambda: now),
+        tf_buffer=SimpleNamespace(lookup_transform=lambda *args, **kwargs: transform))
+    if refusal:
+        with pytest.raises(PlanRefused, match=refusal):
+            PlannerServer.obstacle_sources(server)
+    else:
+        (topic, points, inflation), = PlannerServer.obstacle_sources(server)
+        assert (topic, inflation) == ('/cloud', 0.05)
+        np.testing.assert_allclose(points, [(1.0, 2.0, 3.0)])
 
 
 def test_a_robot_without_a_self_collision_model_refuses_every_request(ros, planners,

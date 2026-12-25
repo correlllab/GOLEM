@@ -63,10 +63,13 @@ def test_every_robot_has_its_fastlio_configs():
 @pytest.mark.parametrize('config', FASTLIO_CONFIGS,
                          ids=[os.path.relpath(p, CONFIG) for p in FASTLIO_CONFIGS])
 def test_fastlio_configs_have_rigid_extrinsic(config):
-    """Every FAST-LIO config's extrinsic rotation is a proper rotation."""
+    """Every FAST-LIO config's extrinsic is a proper rigid transform that FAST-LIO keeps fixed."""
     t = fastlio_extrinsic(config)
     np.testing.assert_allclose(t[:3, :3] @ t[:3, :3].T, np.eye(3), atol=1e-11)
     assert abs(np.linalg.det(t[:3, :3]) - 1.0) < 1e-11
+    with open(config) as source:
+        params = yaml.safe_load(source)['/**']['ros__parameters']
+    assert params['mapping']['extrinsic_est_en'] is False  # body_to_pelvis reads the file's value
 
 
 @pytest.mark.parametrize('robot, joint, angle', [

@@ -97,9 +97,10 @@ each cloud into the pelvis frame and `ObstacleChecker`:
 The failure names the link, the topic and where: `goal brings right_elbow_link within 0.030 m
 of an obstacle (/octomap_point_cloud_centers) near (x, y, z) in the pelvis frame`.
 
-A topic with no cloud yet, a cloud older than `obstacle_max_age` (2 s of robot time), or one TF
-cannot place refuses the request (`ERROR`, `obstacles: ...`), so a plan never runs on less than
-it was configured with. Nothing sees what lies behind an obstacle or outside the sensors' view.
+A topic with no cloud yet, a cloud older than `obstacle_max_age` (2 s of robot time) or stamped
+more than 1 s in the future, or one TF cannot place refuses the request (`ERROR`,
+`obstacles: ...`), so a plan never runs on less than it was configured with. Nothing sees what
+lies behind an obstacle or outside the sensors' view.
 
 `planner.launch.py`'s `obstacles` argument sets the topics and their inflations,
 `'<topic>=<m>,...'`, or `none`. Both default to the SLAM OctoMap's centres (inflated by half its

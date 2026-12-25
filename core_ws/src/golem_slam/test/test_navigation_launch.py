@@ -213,6 +213,20 @@ def test_arm_footprint_false_keeps_the_body_polygon():
     assert [link for link in values['arm_links'] if link]
 
 
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_stale_nav2_command_ends_within_half_a_second(robot):
+    """
+    The smoother repeats its last command for at most 0.5 s, and rides out slow control cycles.
+
+    The longest gaps between Nav2's commands recorded on the real H1-2 are 0.15 s while it
+    walks (coop150k_walk_ankleoffsets_2026-11-24_1433) and 0.29 s while it stands
+    (mid360v2_deploy).
+    """
+    with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as f:
+        smoother = yaml.safe_load(f)['velocity_smoother']['ros__parameters']
+    assert 0.3 < smoother['velocity_timeout'] <= 0.5
+
+
 def test_nav2_publishes_on_cmd_vel_unless_told_otherwise():
     """
     Nav2 publishes on /cmd_vel by default, and on nav_cmd_vel_topic when given.
@@ -260,8 +274,6 @@ def test_h12_extrinsic_matches_urdf():
         lidar_in_imu = link_transform(f.read(), 'livox_imu_link', 'livox_link')
     path = os.path.join(CONFIG, 'h12', 'fastlio.yaml')
     np.testing.assert_allclose(fastlio_extrinsic(path), lidar_in_imu, atol=1e-6)
-    with open(path) as f:
-        assert yaml.safe_load(f)['/**']['ros__parameters']['mapping']['extrinsic_est_en'] is True
 
 
 def test_g1_motion_limits_and_static_map_source_agree():

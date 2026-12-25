@@ -16,10 +16,11 @@ obstacle_max_age (s of robot time, default 2.0) how old a cloud may be, and voxe
 obstacle_padding, self_filter_padding, endpoint_clearance (m) and obstacle_region (pelvis frame,
 m) the check's settings (voxel_obstacles.ObstacleSettings). Each plan transforms each topic's
 latest cloud into the pelvis frame through TF; a topic with no cloud yet, a cloud older than
-obstacle_max_age or one TF cannot place refuses the plan (ERROR), so a plan never runs on less
-than the obstacles it was configured with. A pose goal out of reach plans to the closest pose
-the IK reached (PLANNED_APPROXIMATE) against the same clouds checked with no clearance around
-the targets, only around the grasp frames' start (ArmPlanner.plan_pose_goal).
+obstacle_max_age or stamped over MAX_CLOCK_LEAD ahead, or one TF cannot place refuses the plan
+(ERROR), so a plan never runs on less than the obstacles it was configured with. A pose goal
+out of reach plans to the closest pose the IK reached (PLANNED_APPROXIMATE) against the same
+clouds checked with no clearance around the targets, only around the grasp frames' start
+(ArmPlanner.plan_pose_goal).
 
 At start the node builds the robot's models in the config's clip range, then serves
 /plan_arm_trajectory (custom_ros_messages/PlanArmTrajectory), so the service appearing means
@@ -65,6 +66,11 @@ __all__ = ['PLAN_SERVICE', 'PlannerServer', 'main', 'parse_request']
 PLAN_SERVICE = '/plan_arm_trajectory'
 # the frame every pose goal is in
 POSE_FRAME = 'pelvis'
+# SAFETY: s a cloud's stamp may be ahead of this node's clock. One further ahead, after a clock
+# reset or from another clock, would look fresh long after its publisher stopped. The
+# largest lead measured is 0.48 s, the robot's camera stamps against the desktop's clock; the
+# planner itself runs beside the sensors. This is twice that.
+MAX_CLOCK_LEAD = 1.0
 # the response's outcome for each ArmPlan outcome
 OUTCOMES = {
     'planned': PlanArmTrajectory.Response.PLANNED,
@@ -276,8 +282,8 @@ class PlannerServer(Node):
     def obstacle_sources(self):
         """Return [(topic, points in the pelvis frame, inflation)], or None with no topics.
 
-        PlanRefused for a topic with no cloud yet, a cloud older than obstacle_max_age, or one
-        TF cannot place in the pelvis frame.
+        PlanRefused for a topic with no cloud yet, a cloud older than obstacle_max_age or
+        stamped over MAX_CLOCK_LEAD ahead, or one TF cannot place in the pelvis frame.
         """
         if not self.clouds:
             return None
@@ -290,6 +296,10 @@ class PlannerServer(Node):
             if age > self.obstacle_max_age:
                 raise PlanRefused(f'obstacles: the last cloud on {topic} is {age:.1f} s old '
                                   f'(obstacle_max_age {self.obstacle_max_age} s)')
+            if age < -MAX_CLOCK_LEAD:
+                raise PlanRefused(f'obstacles: the last cloud on {topic} is stamped {-age:.1f} s '
+                                  f'in the future (at most {MAX_CLOCK_LEAD} s), so its age is '
+                                  'unknown: check the clocks')
             try:
                 stamped = self.tf_buffer.lookup_transform(
                     POSE_FRAME, cloud.header.frame_id, Time(),

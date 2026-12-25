@@ -64,7 +64,8 @@
             # m, the lidar's range, used to move the local map cube.
             det_range:     100.0
             # true: refine the lidar-to-IMU extrinsic online, starting from the values below.
-            extrinsic_est_en:  true
+            # Keep it false here: body_to_pelvis reads the values below, not the estimate.
+            extrinsic_est_en:  false
             # m, the lidar's origin in the IMU frame: p_imu = extrinsic_R p_lidar + extrinsic_T.
             extrinsic_T: [-0.010474205546, -0.023360766595, 0.044210452410]
             # The lidar's rotation in the IMU frame, a 3x3 matrix in row-major order.

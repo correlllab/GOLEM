@@ -10,13 +10,13 @@ their executables and remaps are the same on every robot. Nav2's velocity
 smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names
 another topic.
 
-Every node starts at once, with no delays or conditions; each waits for its inputs
-(TF, clouds, the map) itself. Data flows: MID-360 -> FAST-LIO -> self_filter ->
-level_odom, OctoMap and level_cloud -> pointcloud_to_laserscan -> slam_toolbox, and
-Nav2 on OctoMap's /projected_map and the scan. The launch stops before any node
-starts when the robot has no config directory or its pipeline.yaml lacks a key.
-It needs the robot's state (robot_state_publisher with joint states) from the
-including bringup.
+Every node starts at once, with no delays or conditions, except dynamic_footprint, which
+needs arm_footprint; each waits for its inputs (TF, clouds, the map) itself. Data flows:
+MID-360 -> FAST-LIO -> self_filter -> level_odom, OctoMap and level_cloud ->
+pointcloud_to_laserscan -> slam_toolbox, and Nav2 on OctoMap's /projected_map and the
+scan. The launch stops before any node starts when the robot has no config directory or
+its pipeline.yaml lacks a key. It needs the robot's state (robot_state_publisher with
+joint states) from the including bringup.
 """
 import os
 
@@ -207,16 +207,18 @@ def _pipeline(context):
 
     # The local costmap's footprint, widened by the arms held ahead of the body (the
     # body polygon alone during an arm goal); the global costmap keeps the fixed one
-    # (golem_slam/dynamic_footprint.py).
+    # (golem_slam/dynamic_footprint.py). SAFETY: not started without the arms, when it would
+    # only repeat nav2.yaml's polygon: in Humble every footprint message sets the costmap's
+    # inscribed radius to DBL_MAX for a moment, without a lock. If MPPI reads it then, its
+    # commands are NaN and the velocity smoother repeats the last one until velocity_timeout.
+    # With the arms the node is needed, and so that can still happen.
     dynamic_footprint_node = Node(
         package='golem_slam',
         executable='dynamic_footprint',
         name='dynamic_footprint',
         output='screen',
         parameters=[{'body_footprint': body_footprint,
-                     # [''], not []: an empty list has no type for a ROS parameter
-                     'arm_links': (profile['footprint']['arm_links']
-                                   if arm_footprint else ['']),
+                     'arm_links': profile['footprint']['arm_links'],
                      'padding': profile['footprint']['padding'],
                      'use_sim_time': use_sim_time}],
         remappings=[('footprint', '/local_costmap/footprint')],
@@ -310,8 +312,8 @@ def _pipeline(context):
 
     return [livox_frame_tf, fast_lio_node, body_to_pelvis_node, level_odom_node,
             self_filter_node, level_cloud_node, octomap_node, pointcloud_to_laserscan_node,
-            slam_toolbox_node, dynamic_footprint_node, workspace_node, places_node,
-            nav2_launch]
+            slam_toolbox_node, *([dynamic_footprint_node] if arm_footprint else []),
+            workspace_node, places_node, nav2_launch]
 
 
 def _robot_file(name):
@@ -347,7 +349,8 @@ def generate_launch_description():
         DeclareLaunchArgument('arm_footprint', default_value='true',
                               description="true: the local costmap's footprint is widened by "
                                           "the arms (pipeline.yaml's footprint.arm_links); "
-                                          'false: the body polygon alone'),
+                                          "false: nav2.yaml's body polygon, with no "
+                                          'dynamic_footprint node'),
         DeclareLaunchArgument('workspace_file',
                               default_value=os.path.join(storage_dir(), 'workspace.yaml'),
                               description='the workspace polygon (path): loaded as a draft to '

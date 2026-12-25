@@ -11,8 +11,8 @@ directory.
   odometry. The bringups include it: the H1-2's with `use_nav` (`use_slam` on
   the `lmg_*` ones), the G1's `g1_core.launch.py` with `use_nav`.
   `arm_footprint` (default `true`) widens the local costmap's footprint by the
-  arms (`dynamic_footprint`, below); `false` keeps it the body polygon, as the
-  `lmg_*` bringups do.
+  arms (`dynamic_footprint`, below); `false` keeps it `nav2.yaml`'s body
+  polygon and leaves that node out, as the `lmg_*` bringups do.
   `nav_cmd_vel_topic` (default `/cmd_vel`) is the topic Nav2's velocity
   smoother publishes on; the `lmg_*` bringups pass `/nav_cmd_vel`.
 

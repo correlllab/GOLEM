@@ -27,7 +27,7 @@ def _load(*path):
 
 
 # the per-joint maps of the configs: their joint names are values, not keys
-PER_JOINT = {"arm_range", "target_limits", "joint_limits.stops", "joint_limits.estop_inset", "joint_limits.target_inset"}
+PER_JOINT = {"arm_range", "prepose_ranges", "target_limits", "joint_limits.stops", "joint_limits.estop_inset", "joint_limits.target_inset"}
 
 
 def _keys(cfg, prefix=""):

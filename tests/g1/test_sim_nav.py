@@ -524,9 +524,8 @@ class SimDriver:
         The robot's leg node asks for the release once its policy runs and frame_task_server is
         up; `refusals` are the launch's refusal lines in launch.log. With `confirm`, for a run
         config that waits for the operator (the H1-2's), it calls `confirm_service` once a second
-        until the node accepts it (the leg node refuses one before the pre-pose is ready;
-        marl_deploy_node's /marl_deploy_node/confirm_engage accepts at once and engages once
-        the pre-pose settles).
+        until the node accepts it (the leg node and marl_deploy_node, whose service is
+        /marl_deploy_node/confirm_engage, refuse one before the pre-pose is held).
         """
         from std_srvs.srv import Trigger
         client = self.node.create_client(Trigger, confirm_service) if confirm else None

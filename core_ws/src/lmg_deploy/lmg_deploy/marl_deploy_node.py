@@ -6,13 +6,17 @@ Flow
    first true /safety/heartbeat, then until the first /lowstate.
 2. Pre-pose: ramp all 27 joint targets (cosine blend) from the measured pose
    to the policy's default pose at the training gains, then wait for the joints
-   to settle there. The ramp lasts at least ``prepose_ramp_s`` and is stretched
+   to settle there, each within the range the policy's training started from
+   (prepose.PreposeGate; the deploy config's prepose_ranges). The ramp lasts at least ``prepose_ramp_s`` and is stretched
    so that no target moves faster than ``prepose_max_vel``: a target that runs
    ahead of the joint makes the PD torque spike and trips the safety layer's
    torque e-stop.
-3. With ``engage_wait_for_confirm`` (default true; lmg_real keeps it on,
-   lmg_sim turns it off and engages automatically) hold the pre-pose until an
-   operator calls ~/confirm_engage.
+3. With ``engage_wait_for_confirm`` (default true, as lmg_real and lmg_sim have
+   it) hold the pre-pose until an operator calls ~/confirm_engage. SAFETY: a
+   confirm counts only while the joints are settled, and is not remembered: any
+   other is refused with the reason. While a joint stays out of place the node
+   goes on holding (state ``not_settled``), however long, and the policy never
+   takes over.
 4. Engage: the controller starts an episode at the measured state with a zero
    velocity command (any /cmd_vel received before engaging is dropped) and runs
    at the policy's training rate (export.yaml's control_dt: 50 Hz, or 100 Hz
@@ -145,15 +149,15 @@ from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
 from lmg_deploy.policy_key import policy_key
+from lmg_deploy.prepose import PreposeGate
 from lmg_deploy.rotations import projected_gravity
 from lmg_deploy.tick_timing import GaitTime, TickMeter, is_catch_up
 from lmg_deploy.velocity_input import VelocitySources
 
 MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
 SAFETY_HEARTBEAT_TOPIC = "/safety/heartbeat"
-PREPOSE_TOL = 0.15          # rad; max |q - default| over all 27 joints to count as posed
-PREPOSE_SETTLE_S = 0.2      # s of consecutive in-tolerance ticks
-PREPOSE_MAX_S = 8.0         # s after the ramp; posed or not, stop waiting
+PREPOSE_SETTLE_S = 0.2      # s in a row with every joint in place (prepose.PreposeGate) to count as settled
+PREPOSE_MAX_S = 8.0         # s after the ramp; from then on a joint out of place is warned about
 # After a tick that overran the control period, a tick this soon after its command (a fraction of the period) sends
 # nothing: rclpy runs the missed tick at once, which sent the next targets 2-5 ms after the late ones (the 11-23 bags'
 # engage). A long tick that did not overrun skips nothing (tick_timing.is_catch_up). Between policy steps only a tick
@@ -275,7 +279,8 @@ class MarlDeployNode(Node):
         self._confirm_wait = bool(self.get_parameter("engage_wait_for_confirm").value)
         self._confirmed = False
         self._control_hz = control_hz
-        self._prepose_settle_ticks = max(1, int(round(PREPOSE_SETTLE_S * control_hz)))
+        self._prepose_gate = PreposeGate(cfg["joint_names"], cfg["default_joint_pos"], cfg.get("prepose_ranges"),
+                                         max(1, int(round(PREPOSE_SETTLE_S * control_hz))))
         self._prepose_max_ticks = int(round(PREPOSE_MAX_S * control_hz))
         self._ramp_min_s = float(self.get_parameter("prepose_ramp_s").value)
         self._ramp_max_vel = float(self.get_parameter("prepose_max_vel").value)
@@ -283,7 +288,6 @@ class MarlDeployNode(Node):
             raise ValueError(f"prepose_max_vel must be positive, not {self._ramp_max_vel}")
         self._ramp_ticks = 1   # set from the measured start pose on the first pre-pose tick
         self._prepose_ticks = 0
-        self._prepose_pass = 0
         self._prepose_start: np.ndarray | None = None
         self._last_sent: np.ndarray | None = None   # rad, the last 27 targets published (the engage blend starts there)
         self._last_publish: float | None = None     # monotonic time they went out
@@ -436,19 +440,42 @@ class MarlDeployNode(Node):
         self._hb_last = time.monotonic()
 
     def _on_confirm(self, _req, resp):
-        """Serve ~/confirm_engage: allow the engage once the pre-pose settles."""
+        """Serve ~/confirm_engage: engage on the next tick, or refuse with the reason (_confirm_refusal)."""
+        refusal = self._confirm_refusal()
+        if refusal is not None:
+            resp.success = False
+            resp.message = f"refused: {refusal}"
+            self.get_logger().warn(f"operator confirm {resp.message}")
+            return resp
         if not self._engaged:
             # A /cmd_vel that arrived before the go-ahead is not a command to walk on.
             self._zero_velocity_command()
         self._confirmed = True
         resp.success = True
-        resp.message = "already engaged" if self._engaged else "confirmed: engaging once the pre-pose settles"
+        resp.message = "already engaged" if self._engaged else "confirmed: engaging now"
         self.get_logger().info(f"operator confirm: {resp.message}")
         missing = self._planner_missing()
         if missing:
             self.get_logger().warn(missing)
             resp.message += f"; WARNING: {missing}"
         return resp
+
+    def _confirm_refusal(self) -> str | None:
+        """Return why a confirm does not count now, or None."""
+        if self._dead:
+            return f"this node is latched silent ({self._state_name}); support the robot and restart the bringup"
+        if self._engaged:
+            return None
+        if self._prepose_start is None:
+            return f"the pre-pose has not started ({self._state_name}); confirm once it is held"
+        if self._prepose_ticks < self._ramp_ticks:
+            return "the joints are still on their way to the pre-pose; confirm once it is held"
+        age = time.monotonic() - self._lowstate_time
+        if age > self._lowstate_timeout:
+            return f"/lowstate is {age:.2f} s old"
+        if not self._prepose_gate.settled:
+            return self._prepose_gate.off() or "the joints have only just come in place; confirm again"
+        return None
 
     def _planner_missing(self) -> str | None:
         """Return the warning that golem_ompl's planner server is not there, or None. It holds nothing back: standing,
@@ -461,7 +488,7 @@ class MarlDeployNode(Node):
     def _grasp_refusal(self) -> str | None:
         """Return why a /grasp_frame_target goal may not start now, or None (read on the action server's thread)."""
         if self._dead:
-            return f"marl_deploy_node is latched silent ({self._state_name}); restart it"
+            return f"marl_deploy_node is latched silent ({self._state_name}); support the robot and restart the bringup"
         if not self._engaged:
             return ("the policy is not engaged yet: it engages once pre-posed and confirmed "
                     "(/marl_deploy_node/confirm_engage)")
@@ -499,7 +526,7 @@ class MarlDeployNode(Node):
         self._set_state(f"fault: {reason}")
         self.get_logger().error(
             f"LATCHED SILENT: {reason}. No more commands on /safety/lowcmd_*_in; "
-            "restart this node once the cause is cleared.")
+            "support the robot, clear the cause and restart the bringup.")
 
     def _set_state(self, name: str) -> None:
         """Publish name on ~/state when it changes."""
@@ -703,7 +730,7 @@ class MarlDeployNode(Node):
             self.get_logger().info(line)
 
     def _prepose(self, state: RobotState, mode_machine: int) -> None:
-        """Ramp to and hold the default pose, then engage once settled and confirmed."""
+        """Ramp to and hold the default pose, then engage once settled there and confirmed."""
         ctrl = self.controller
         if self._prepose_start is None:
             self._prepose_start = state.q.copy()
@@ -722,23 +749,32 @@ class MarlDeployNode(Node):
             target = (1.0 - alpha) * self._prepose_start + alpha * target
         self._publish(JointCommand(q=target, kp=ctrl.kp.copy(), kd=ctrl.kd.copy()), mode_machine)
         self._prepose_ticks += 1
-        err = float(np.max(np.abs(state.q - ctrl.default)))
-        self._prepose_pass = self._prepose_pass + 1 if err < PREPOSE_TOL else 0
-        settled = self._prepose_pass >= self._prepose_settle_ticks
-        timed_out = self._prepose_ticks >= self._ramp_ticks + self._prepose_max_ticks
-        if not settled and not timed_out:
+        if self._prepose_ticks < self._ramp_ticks:
+            return
+        if not self._prepose_gate.update(state.q):
+            off = self._prepose_gate.off()
+            if self._confirmed:
+                # SAFETY: it held for the pose the operator saw, not for a later one
+                self._confirmed = False
+                self.get_logger().warn(f"the confirm no longer counts: {off}; confirm again once the pre-pose is held")
+            if off and self._prepose_ticks >= self._ramp_ticks + self._prepose_max_ticks:
+                self._set_state("not_settled")
+                self.get_logger().warn(
+                    f"pre-posed, NOT SETTLED: {off}; holding, the policy does not take over. See what holds the joint or "
+                    "loads it; if it does not come in place, support the robot and restart the bringup",
+                    throttle_duration_sec=5.0)
             return
         if self._confirm_wait and not self._confirmed:
             self._set_state("waiting_confirm")
             self.get_logger().info(
-                f"pre-posed ({'settled' if settled else 'NOT SETTLED'}, max err {err:.3f} rad); holding. "
+                f"pre-posed (settled, furthest {self._prepose_gate.largest}); holding. "
                 "Engage with: ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger",
                 throttle_duration_sec=5.0)
             missing = self._planner_missing()
             if missing:
                 self.get_logger().warn(missing, throttle_duration_sec=5.0)
             return
-        self.get_logger().info(f"pre-posed ({'settled' if settled else 'timeout'}, max err {err:.3f} rad): engaging")
+        self.get_logger().info(f"pre-posed (settled, furthest {self._prepose_gate.largest}): engaging")
         ctrl.reset(state, held_target=self._last_sent)
         # A /cmd_vel that arrived before engaging is not a command to walk now.
         self._zero_velocity_command()

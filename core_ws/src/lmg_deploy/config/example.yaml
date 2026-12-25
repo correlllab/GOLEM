@@ -59,6 +59,14 @@ arm_guard:
   brake_mps2: 5.0           # m/s^2, > 0: how hard a held arm brakes (arm_guard.py)
   settle_s: 0.5             # s of robot time after a stop before the next arm goal starts
 
+# rad either side of the pre-pose, joint -> [low <= 0, high >= 0]: where the policy's training started from (the run's
+# params/env.yaml, events.prepose joint_ranges). A joint is in place within its range, or within 0.15 rad where that is
+# wider; a joint left out, or no block, has 0.15 rad. SAFETY: the policy takes the robot over only with every joint in
+# place (prepose.py), so a new policy brings its own ranges. export_marl.py does not write this block.
+prepose_ranges:
+  left_ankle_pitch_joint: [-0.3, 0.15]
+  right_ankle_pitch_joint: [-0.3, 0.15]
+
 # How far the arms' joint solutions may go toward the policy's target limits (arm_range.py; export.yaml's target_limits):
 # elbow or wrist joint -> [low, high], rad inside the target limit at each end, from 0 to what the export leaves there
 # today; null: that end stays as trained. A joint left out, or no block, stays as trained. The solver, the posture and the

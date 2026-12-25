@@ -244,7 +244,7 @@ def test_a_velocity_held_through_the_confirm_does_not_walk_the_robot(rig, topic,
                                                "warn": staticmethod(lambda text, **k: warned.append(text))})
     send, name = {"operator": (node._on_cmd_vel, "the operator's /cmd_vel"),
                   "nav2": (node._on_nav_cmd_vel, "Nav2's")}[topic]
-    node._confirm_wait, node._prepose_max_ticks, node._ramp_min_s, node._ramp_max_vel = True, 0, 0.01, 1e6
+    rig.pose, node._ramp_min_s = node.controller.default.copy(), 0.01
     rig.beating = True
     held = rig.plant.create_timer(0.05, lambda: send(_twist(vx=0.3)))
     rig.spin(5.0, until=lambda: rig.states and rig.states[-1] == "waiting_confirm")

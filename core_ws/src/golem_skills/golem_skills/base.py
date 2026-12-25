@@ -531,6 +531,8 @@ class SkillsBase(SkillClients, Perception, Node):
         self._last_way_unchecked = False
         # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
         self._leg_limits = load_leg_limits(self.robot.name)
+        # self._monotonic() when a leg joint last came on /joint_states, None before the first
+        self._last_leg_reading = None
         # the least leg margin over the last seconds (the guard's trend term), and the
         # reason the guard stopped the arm move in flight (None while it has not)
         self._lean_trend = LeanTrend()
@@ -919,9 +921,10 @@ class SkillsBase(SkillClients, Perception, Node):
         sent and the one in flight is canceled, so a skill aborts rather than
         try another target. Halted after a false /safety/heartbeat (for the
         node's life: golem_safety's estop latches until restart), before the
-        first beat, while the last beat is older than `heartbeat_timeout`, and
-        for the rest of the goal after a move the controller aborted for a
-        fault (_note_arm_move_status) or a halt that canceled a move in flight.
+        first beat, while the last beat is older than `heartbeat_timeout`, before the
+        first leg reading and while the leg readings are silent (_legs_silent_reason),
+        and for the rest of the goal after a move the controller aborted for a fault
+        (_note_arm_move_status) or a halt that canceled a move in flight.
         """
         if self._safety_latched:
             return ('golem_safety estop latched; once the robot runs again, restart golem_skills '
@@ -931,7 +934,27 @@ class SkillsBase(SkillClients, Perception, Node):
         silent = self._monotonic() - self._last_beat
         if silent > self.get_parameter('heartbeat_timeout').value:
             return f'safety heartbeat silent for {silent:.1f} s'
-        return self._arm_halt_reason
+        return self._arm_halt_reason or self._legs_silent_reason()
+
+    def _legs_silent_reason(self):
+        """
+        Return why the balance guard is blind, or None.
+
+        SAFETY: without leg readings the guard stops nothing, so the arms and the steps
+        halt instead: before the first reading, and once none has come for
+        LEG_STATE_MAX_AGE_SEC of steady time, which a sim that stands still reaches too.
+        Always None without leg limits: the guard is off then.
+        """
+        if not self._leg_limits:
+            return None
+        if self._last_leg_reading is None:
+            return ('no leg reading on /joint_states received yet, so the balance guard '
+                    'cannot judge the stance')
+        silent = self._monotonic() - self._last_leg_reading
+        if silent <= LEG_STATE_MAX_AGE_SEC:
+            return None
+        return (f'no leg reading on /joint_states for {silent:.1f} s, so the balance guard '
+                'cannot judge the stance')
 
     def _worst_leg_margin(self):
         """Return balance_guard.worst_margin of the fresh leg readings, or None without any."""
@@ -968,7 +991,8 @@ class SkillsBase(SkillClients, Perception, Node):
         reach that leans the robot toward a leg joint's estop limit is undone before
         golem_safety latches. It stops inside LEG_WARN_MARGIN_RAD, or inside
         LEG_TREND_MARGIN_RAD while the margin shrinks fast (balance_guard.lean_warning).
-        It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
+        It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged;
+        None without one, which halts the arms by itself (_legs_silent_reason).
         """
         worst = self._worst_leg_margin()
         if worst is None:
@@ -1589,6 +1613,8 @@ class SkillsBase(SkillClients, Perception, Node):
     def _on_joint_state(self, msg):
         """Keep each joint's latest /joint_states position and when it arrived."""
         t = self.robot_now()
+        if any(name in self._leg_limits for name in msg.name):
+            self._last_leg_reading = self._monotonic()
         with self._joints_lock:
             for name, position in zip(msg.name, msg.position):
                 self._joints[name] = (float(position), t)

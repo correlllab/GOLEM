@@ -1,4 +1,4 @@
-"""Test that the arms halt on a false or silent /safety/heartbeat."""
+"""Test that the arms halt on a false or silent /safety/heartbeat and on silent leg readings."""
 
 import os
 import threading
@@ -16,6 +16,7 @@ import pytest
 import rclpy
 from rclpy.action import GoalResponse
 from rclpy.task import Future
+from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
 
 # a DDS domain and a loopback-only CycloneDDS config of its own, so the test
@@ -96,9 +97,18 @@ class FakeArmClient:
         return future
 
 
+def _joints(node, *names):
+    """Deliver one /joint_states message with the joints `names` at 0 rad to `node`."""
+    node._on_joint_state(JointState(name=list(names), position=[0.0] * len(names)))
+
+
 @pytest.fixture
 def skills(tmp_path):
-    """Yield a SkillsBase on the test domain with no service waits, no telemetry, a fake clock."""
+    """
+    Yield a SkillsBase on the test domain with no service waits, no telemetry, a fake clock.
+
+    One leg reading has just come, none follows by itself.
+    """
     config = tmp_path / 'cyclonedds.xml'
     config.write_text(DDS_CONFIG)
     os.environ['CYCLONEDDS_URI'] = 'file://' + str(config)
@@ -108,6 +118,7 @@ def skills(tmp_path):
                      '-p', 'record_runs:=false'])
     node = SkillsBase('heartbeat_halt_test')
     node._monotonic = FakeClock()
+    _joints(node, 'left_ankle_roll_joint')
     yield node
     node.destroy_node()
     rclpy.shutdown()
@@ -133,6 +144,7 @@ def test_halted_after_a_silent_heartbeat(skills):
     skills._monotonic.advance(0.2)
     assert skills.arm_halt_reason() == SILENT + '0.6 s'
     _beat(skills, True)
+    _joints(skills, 'left_ankle_roll_joint')
     assert skills.arm_halt_reason() is None
 
 
@@ -142,6 +154,7 @@ def test_the_silence_limit_is_a_parameter(skills):
         'heartbeat_timeout', rclpy.parameter.Parameter.Type.DOUBLE, 2.0)])
     _beat(skills, True)
     skills._monotonic.advance(1.9)
+    _joints(skills, 'left_ankle_roll_joint')
     assert skills.arm_halt_reason() is None
     skills._monotonic.advance(0.2)
     assert skills.arm_halt_reason() == SILENT + '2.1 s'
@@ -167,6 +180,72 @@ def test_a_latched_estop_wins_over_a_silent_heartbeat(skills):
     _beat(skills, False)
     skills._monotonic.advance(5.0)
     assert skills.arm_halt_reason() == LATCHED
+
+
+def test_halted_while_the_leg_readings_are_silent(skills):
+    """SAFETY: the balance guard judges nothing without them, so the arms halt until one comes."""
+    _beat(skills, True)
+    _joints(skills, 'left_ankle_roll_joint')
+    skills._monotonic.advance(0.4)
+    _beat(skills, True)
+    assert skills.arm_halt_reason() is None
+    skills._monotonic.advance(0.2)
+    _beat(skills, True)
+    assert skills.arm_halt_reason().startswith('no leg reading on /joint_states for 0.6 s')
+    _joints(skills, 'left_ankle_roll_joint')
+    assert skills.arm_halt_reason() is None
+
+
+def test_other_joints_are_no_leg_reading(skills):
+    """A hand driver that still publishes its fingers does not stand in for the legs."""
+    _beat(skills, True)
+    _joints(skills, 'left_ankle_roll_joint')
+    skills._monotonic.advance(0.6)
+    _beat(skills, True)
+    _joints(skills, 'left_wrist_yaw_joint', 'left_hand_thumb_0_joint')
+    assert skills.arm_halt_reason().startswith('no leg reading')
+
+
+def test_no_arm_goal_goes_out_before_the_first_leg_reading(skills):
+    """SAFETY: a bringup without the legs on /joint_states moves no arm, whatever else is there."""
+    client = FakeArmClient()
+    skills.grasp_target_cli = client
+    skills._last_leg_reading = None
+    _beat(skills, True)
+    _joints(skills, 'left_wrist_yaw_joint')
+    assert skills.arm_halt_reason().startswith('no leg reading on /joint_states received yet')
+    assert not skills.goto_posture('prep', POSTURE) and not client.goals
+
+
+def test_without_leg_limits_the_guard_is_off(skills):
+    """A robot whose leg limits are not known has no guard, so its arms wait for no reading."""
+    skills._leg_limits, skills._last_leg_reading = {}, None
+    _beat(skills, True)
+    skills._monotonic.advance(1.0)
+    _beat(skills, True)
+    assert skills.arm_halt_reason() is None
+
+
+def test_silent_leg_readings_cancel_the_arm_goal_in_flight(skills):
+    """SAFETY: a move on its way when the leg readings stop is canceled, and nothing retracts."""
+    client = FakeArmClient()
+    skills.grasp_target_cli = client
+    _beat(skills, True)
+    _joints(skills, 'left_ankle_roll_joint')
+    outcome = []
+    caller = threading.Thread(
+        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE)))
+    caller.start()
+    deadline = time.monotonic() + 5.0
+    while not client.goals and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    skills._monotonic.advance(0.6)
+    _beat(skills, True)
+
+    caller.join(timeout=5.0)
+    assert outcome == [False] and client.handle.canceled.is_set()
+    assert len(client.goals) == 1 and skills._balance_trip is None
 
 
 def test_no_arm_goal_is_sent_while_halted(skills):

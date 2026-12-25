@@ -1893,7 +1893,8 @@ class StepSkill:
         """
         Return (worst_margin's tuple or None, the margin's shrink rate or None) of the legs now.
 
-        (None, None) without leg limits or fresh leg readings: the balance guard is off.
+        (None, None) without leg limits, where the balance guard is off, or fresh leg readings,
+        where _step_check ends the goal (arm_halt_reason).
         """
         limits = getattr(self, '_leg_limits', None)
         if not limits:

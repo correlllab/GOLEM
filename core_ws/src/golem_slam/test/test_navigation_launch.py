@@ -227,6 +227,26 @@ def test_a_stale_nav2_command_ends_within_half_a_second(robot):
     assert 0.3 < smoother['velocity_timeout'] <= 0.5
 
 
+def test_nav2_checks_the_whole_outline_against_obstacles():
+    """
+    The local costmap's inflation reaches the H1-2's farthest footprint corner.
+
+    MPPI's ObstaclesCritic skips the footprint wherever the robot's centre has no cost, so with
+    a smaller radius it drives a corner into an obstacle the costmap holds. The critic reads
+    that costmap's cost back as a distance, so its two inflation values must be the costmap's.
+    """
+    padding = 0.01  # Nav2's default footprint_padding
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        config = yaml.safe_load(f)
+    costmap = config['local_costmap']['local_costmap']['ros__parameters']
+    inflation = costmap['inflation_layer']
+    corners = np.abs(yaml.safe_load(costmap['footprint'])) + padding
+    assert inflation['inflation_radius'] >= np.linalg.norm(corners, axis=1).max()
+    critic = config['controller_server']['ros__parameters']['FollowPath']['ObstaclesCritic']
+    for key in ('inflation_radius', 'cost_scaling_factor'):
+        assert critic[key] == inflation[key]
+
+
 def test_nav2_publishes_on_cmd_vel_unless_told_otherwise():
     """
     Nav2 publishes on /cmd_vel by default, and on nav_cmd_vel_topic when given.

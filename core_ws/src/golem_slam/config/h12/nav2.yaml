@@ -84,8 +84,8 @@ controller_server:
         collision_cost: 10000.0
         collision_margin_distance: 0.10
         near_goal_distance: 0.5
-        inflation_radius: 0.3   # = the local costmap's inflation_radius
-        cost_scaling_factor: 3.0
+        inflation_radius: 0.6     # = the local costmap's inflation_radius
+        cost_scaling_factor: 1.0  # = the local costmap's cost_scaling_factor
       GoalCritic:
         enabled: true
         cost_power: 1
@@ -265,5 +265,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 1.0
-        inflation_radius: 0.3  # >= dynamic_footprint's inscribed radius (the arms hanging behind the pelvis: up to ~0.25 m seen in the sim)
+        # SAFETY: past the body footprint's farthest corner (0.54 m with Nav2's 0.01 m
+        # footprint_padding), or MPPI drives the outline into obstacles it knows about.
+        inflation_radius: 0.6
       always_send_full_costmap: True

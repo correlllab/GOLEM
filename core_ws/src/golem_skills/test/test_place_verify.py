@@ -40,13 +40,13 @@ def _hand(z=0.05):
     return Pose(position=Point(x=0.40, y=-0.20, z=z), orientation=DOWN)
 
 
-def test_the_verification_pose_puts_the_expected_top_at_the_aim_pixel():
+def test_the_verification_pose_puts_the_expected_top_in_the_aim_direction():
     """verify_pose keeps the orientation and puts the top at VERIFY_AIM, VERIFY_DEPTH_M deep."""
     top = TARGET_TOP + [0.0, 0.0, CUBE]
-    goal = verify_pose(_hand(), top, T_PINCH_CAM, K, SIZE)
+    goal = verify_pose(_hand(), top, T_PINCH_CAM)
     np.testing.assert_allclose(pose_quat(goal), pose_quat(_hand()), atol=1e-9)
     u, v, d = project(top, pose_xyz(goal), quat_to_rot(*pose_quat(goal)), T_PINCH_CAM, K)
-    assert (u / SIZE[0], v / SIZE[1]) == pytest.approx(VERIFY_AIM, abs=1e-6)
+    assert ((u - K[2]) / K[0], (v - K[5]) / K[4]) == pytest.approx(VERIFY_AIM, abs=1e-6)
     assert d == pytest.approx(VERIFY_DEPTH_M, abs=1e-9)
     # the hand stands above the placed top
     assert pose_xyz(goal)[2] > top[2] + 0.15
@@ -232,7 +232,7 @@ def test_the_first_look_is_straight_up_from_the_release():
     on, text = _verify(node)
     assert on and 'top +50 mm' in text
     assert [c[0] for c in node.calls] == ['straight', 'sight']
-    goal = verify_pose(CLIMBED, ON_TOP, T_PINCH_CAM, K, SIZE)
+    goal = verify_pose(CLIMBED, ON_TOP, T_PINCH_CAM)
     np.testing.assert_allclose(node.calls[0][1], pose_xyz(goal), atol=1e-9)
     assert node.calls[1][2] == tuple(np.round(ON_TOP, 3))
     assert node.remembered == [('purple block', 'right_hand')]

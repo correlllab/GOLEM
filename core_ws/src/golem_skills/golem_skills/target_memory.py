@@ -36,8 +36,8 @@ import numpy as np
 # and a few grasps; a scene untouched for longer is not trusted to be unchanged
 MEMORY_MAX_AGE_SEC = 900.0
 # m: the half-width a remembered point may be off and still fall in the unoccluded
-# part of an aimed hand image (look_aim.AIM_PIXEL's margin to the occluded edge at
-# look_aim.AIM_DEPTHS_M[0]); the drift budget below is set from it
+# part of an aimed hand image (look_aim.AIM_XY's margin to the occluded edge at
+# look_aim.LOOK_DEPTH_M[0]); the drift budget below is set from it
 AIM_MARGIN_M = 0.05
 # m the pelvis may have moved in the world frame since an entry was written: 2 % drift
 # of the path walked stays under AIM_MARGIN_M up to 2.5 m

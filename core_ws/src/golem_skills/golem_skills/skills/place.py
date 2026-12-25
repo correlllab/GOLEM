@@ -285,7 +285,7 @@ VERIFY_DEFAULT_HEIGHT_M = 0.05
 # (the hand's bottom point plus the grasp's height) by 33 mm (pb/l run 0), so it is
 # not a reference.
 VERIFY_RISE_TOL_FRACTION = 0.5
-# rad: skip the optional verification look when the legs' worst margin is under this,
+# rad: skip the optional verification look when a leg is nearer its end stop than this,
 # so reaching the arm out to look does not topple a leaning stance after a good release.
 VERIFY_MIN_LEG_MARGIN_RAD = 0.21
 # m: without a measured object height, the placed top must stand at least this far
@@ -944,7 +944,7 @@ class PlaceSkill(PlaceServo):
                 margin, joint, _ = leg_fn()
                 if margin is not None and margin < VERIFY_MIN_LEG_MARGIN_RAD:
                     verdict['result'] = (
-                        None, f'not verified: {joint} {margin:.3f} rad from its limit '
+                        None, f'not verified: {joint} {margin:.3f} rad from its end stop '
                               f'(under {VERIFY_MIN_LEG_MARGIN_RAD:.2f} rad)')
                     return
             verdict['result'] = self._verify_place(
@@ -1019,7 +1019,7 @@ class PlaceSkill(PlaceServo):
         """
         margin, joint, marginal = self.leg_balance()
         text = ('no fresh leg reading' if margin is None else
-                f'{joint} {margin:.3f} rad from its limit')
+                f'{joint} {margin:.3f} rad from its end stop')
         self.get_logger().info(f'place: legs {when}: {text}'
                                + (' (marginal)' if marginal else ''))
         return marginal, text
@@ -1185,7 +1185,7 @@ class PlaceSkill(PlaceServo):
                 margin, joint, _ = self.leg_balance()
                 if margin is None or margin < VERIFY_MIN_LEG_MARGIN_RAD:
                     legs = ('no fresh leg reading' if margin is None else
-                            f'{joint} {margin:.3f} rad from its limit')
+                            f'{joint} {margin:.3f} rad from its end stop')
                     self.get_logger().warn(f'place: {label} not made: {legs} (under '
                                            f'{VERIFY_MIN_LEG_MARGIN_RAD:.2f} rad)')
                     return None, (f'not verified: looks stopped, {legs} (under '

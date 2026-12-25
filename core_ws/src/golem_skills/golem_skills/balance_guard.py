@@ -4,14 +4,16 @@ Stop an arm move when a leg joint nears its estop limit: the robot is losing its
 The arm moves of the skills shift the robot's centre of mass, and the leg policy
 answers by leaning: in the RoboCasa Blocks sim (H1-2, ALMI standing at the table)
 a settled reach moves the pelvis up to 8 cm and 8 deg and the ankle rolls up to
-0.083 rad, 0.18 rad inside their 0.262 rad limit. In stumbles and two falls an ankle
-roll ran to 0.262 rad, where golem_safety latches its estop and the robot falls. The
-guard stops the arm move in flight inside LEG_WARN_MARGIN_RAD of a limit, or inside
+0.083 rad. In stumbles and two falls an ankle roll ran on to 0.262 rad; golem_safety
+latches its estop at 0.251 to 0.287 rad, by foot and side, and the robot falls. The
+guard stops the arm move in flight inside LEG_WARN_MARGIN_RAD of the estop, or inside
 LEG_TREND_MARGIN_RAD while the margin shrinks fast (lean_warning), and the skills
 node then retracts the arm (base.SkillsBase._retract_after_trip).
 
-The limits are golem_safety's robot profile (robots/<robot>.yaml): the joints of
-slots 0-11 are the legs on both robots.
+SAFETY: every LEG_*_MARGIN_RAD is a distance to the angle where the estop latches
+(load_estop_limits), which lies inside the joint's end stop (load_leg_limits). Both come
+from golem_safety: the robot profile (robots/<robot>.yaml), whose slots 0-11 are the legs
+on both robots, and the estop's position_offset (config/<robot>/).
 """
 
 import collections
@@ -20,9 +22,9 @@ import os
 
 import yaml
 
-# rad: the margin to a leg joint's position limit inside which an arm move stops. In
+# rad: the margin to a leg joint's estop inside which an arm move stops. In
 # two falls (RoboCasa Blocks sim) a move stopped at 0.10 rad and the ankle roll still
-# ran on to its limit, 0.7 s and 1.3 s later, with the arm held where it stopped:
+# ran on to the estop, 0.7 s and 1.3 s later, with the arm held where it stopped:
 # 0.10 rad is past the point where stopping alone helps. Clean reaches keep 0.155
 # rad or more (the 16 over-stretched out-and-backs after the direct-move split, 0.178-
 # 0.155; an 11.5 min trace of looks and reaches on the 0.85 m table, 0.205 or more).
@@ -55,6 +57,13 @@ RELIEVE_MAX_TURN_RAD = 0.35
 PULL_IN_STEP_M = 0.05
 PULL_IN_MAX_M = 0.15
 PULL_IN_MIN_EXTENSION_M = 0.20
+# robot -> the golem_safety config, a name under its config/<robot>/, whose estop the guard
+# measures to: the default of its bringup. All of a robot's installed configs put the legs'
+# estop at the same angles (test_balance_guard.py); one started from another path with
+# other offsets is not followed.
+ESTOP_CONFIG = {'h12': 'relax_safety_split', 'g1': 'split'}
+# rad: golem_safety's position_offset for a config that names none (its config.cpp)
+ESTOP_DEFAULT_OFFSET_RAD = 0.01
 # the profile slots of the 12 leg joints
 LEG_SLOTS = range(12)
 # s of robot time: a leg reading older than this is not judged (its publisher is
@@ -62,23 +71,66 @@ LEG_SLOTS = range(12)
 LEG_STATE_MAX_AGE_SEC = 0.5
 
 
+def _load_safety_yaml(*path):
+    """Return golem_safety's installed share file `path`, parsed; raise when it is not there."""
+    from ament_index_python.packages import get_package_share_directory
+    with open(os.path.join(get_package_share_directory('golem_safety'), *path)) as f:
+        return yaml.safe_load(f)
+
+
 def load_leg_limits(robot):
     """
-    Return {leg joint name: (lower, upper)} [rad] from golem_safety's profile of `robot`.
+    Return {leg joint name: (lower, upper)} [rad], the end stops of golem_safety's profile.
 
     Returns {} when golem_safety is not installed, so the guard is off rather than
     the skills down.
     """
     try:
-        from ament_index_python.packages import get_package_share_directory
-        path = os.path.join(get_package_share_directory('golem_safety'),
-                            'robots', f'{robot}.yaml')
-        with open(path) as f:
-            profile = yaml.safe_load(f)
+        profile = _load_safety_yaml('robots', f'{robot}.yaml')
     except (LookupError, OSError, ImportError):
         return {}
     return {j['name']: (float(j['position'][0]), float(j['position'][1]))
             for j in profile['joints'] if j['slot'] in LEG_SLOTS}
+
+
+def estop_offsets(config, count):
+    """
+    Return how far inside each of `count` joints' end stops the estop latches [rad].
+
+    `config`: a golem_safety config, parsed. Its limits.estop.position_offset is read as
+    golem_safety reads it: one number for every joint, a list in the profile's order, or
+    ESTOP_DEFAULT_OFFSET_RAD without the key. ValueError or TypeError for anything else.
+
+    SAFETY: an offset under 0, an estop past the end stops, counts as 0: the guard never
+    measures to an angle the joint cannot reach.
+    """
+    value = config['limits']['estop'].get('position_offset', ESTOP_DEFAULT_OFFSET_RAD)
+    values = [float(v) for v in (value if isinstance(value, list) else [value] * count)]
+    if len(values) != count or not all(math.isfinite(v) for v in values):
+        raise ValueError(f'position_offset is not {count} finite numbers')
+    return [max(0.0, v) for v in values]
+
+
+def load_estop_limits(robot):
+    """
+    Return ({leg joint name: (lower, upper)} [rad] where the estop latches, problem).
+
+    SAFETY: when the estop's offsets cannot be read these are the end stops
+    (load_leg_limits), so the guard is late rather than off, and `problem` says why;
+    None otherwise. ({}, None) when golem_safety is not installed.
+    """
+    stops = load_leg_limits(robot)
+    if not stops:
+        return {}, None
+    try:
+        joints = _load_safety_yaml('robots', f'{robot}.yaml')['joints']
+        config = _load_safety_yaml('config', robot, f'{ESTOP_CONFIG[robot]}.yaml')
+        offsets = estop_offsets(config, len(joints))
+    except (LookupError, OSError, TypeError, ValueError, AttributeError, yaml.YAMLError) as e:
+        return stops, f'{type(e).__name__}: {e}'
+    inside = {j['name']: offset for j, offset in zip(joints, offsets)}
+    return {name: (lo + inside[name], hi - inside[name])
+            for name, (lo, hi) in stops.items()}, None
 
 
 def worst_margin(positions, limits):
@@ -162,7 +214,7 @@ def stance_advice(joint, margin, why=''):
     """
     dx, dy = STANCE_STEP_M
     detail = f'; {why}' if why else ''
-    return (f'the stance is marginal ({joint} {margin:.3f} rad from its limit{detail}): '
+    return (f'the stance is marginal ({joint} {margin:.3f} rad from its estop{detail}): '
             f'step to re-place the feet (step dx={dx:+.2f} dy={dy:+.2f})')
 
 

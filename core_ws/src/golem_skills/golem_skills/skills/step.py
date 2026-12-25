@@ -238,13 +238,13 @@ STEP_PARAMS = {
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
                                'stance\'s recovery walk (_step_recover)'),
-    'step_recover_floor': (0.14, 'rad: least leg margin under which the recovery walk is '
+    'step_recover_floor': (0.14, 'rad from a leg\'s end stop under which the recovery walk is '
                                  'refused (deepest start measured 0.149 rad; unmeasured below)'),
-    'step_recover_abort': (0.10, 'rad: least leg margin under which a recovery walk stops '
+    'step_recover_abort': (0.10, 'rad from a leg\'s end stop under which the walk stops '
                                  '(least during a measured walk 0.137 rad; unmeasured)'),
     'step_recover_below': (
-        0.19, 'rad: a straight step back runs as the recovery walk while the least leg margin '
-              'reads under this, steady or not. In the sim a 0.12 m step back from 0.16 rad '
+        0.19, 'rad: a straight step back runs as the recovery walk while a leg reads nearer '
+              'its end stop than this, steady or not. In the sim a 0.12 m step back from 0.16 rad '
               'that read steady ran as pulses, the margin fell to 0.128 rad, and on the zero '
               'command that followed the robot ran 2 m sideways with an ankle roll 0.007 rad '
               'from its limit; the walk restores about 0.21 rad'),
@@ -937,7 +937,7 @@ def legs_steady(worst, rate):
     Return whether the legs stand steady: the least margin and its trend inside the guard's rule.
 
     `worst`: balance_guard.worst_margin's tuple; `rate`: LeanTrend.shrink_rate() [rad/s] or
-    None. Steady at LEG_TREND_MARGIN_RAD or more from every limit, not shrinking faster than
+    None. Steady at LEG_TREND_MARGIN_RAD or more from every estop, not shrinking faster than
     LEG_TREND_RATE_RAD_S.
     """
     if worst is None:
@@ -1891,22 +1891,29 @@ class StepSkill:
 
     def _step_legs(self):
         """
-        Return (worst_margin's tuple or None, the margin's shrink rate or None) of the legs now.
+        Return (worst_margin's tuple to the estop or None, its shrink rate or None) of the legs.
 
         (None, None) without leg limits or fresh leg readings: the balance guard is off.
         """
-        limits = getattr(self, '_leg_limits', None)
-        if not limits:
+        worst = self._step_worst(getattr(self, '_estop_limits', None))
+        if worst is None:
             return None, None
+        self._step_lean.add(self.robot_now(), worst[1])
+        return worst, self._step_lean.shrink_rate()
+
+    def _step_stop_margin(self):
+        """Return worst_margin's tuple of the leg nearest its end stop, or None without one."""
+        return self._step_worst(getattr(self, '_leg_limits', None))
+
+    def _step_worst(self, limits):
+        """Return worst_margin's tuple of the fresh leg readings to `limits`, or None."""
+        if not limits:
+            return None
         now = self.robot_now()
         with self._joints_lock:
             positions = {name: v[0] for name, v in self._joints.items()
                          if name in limits and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
-        worst = worst_margin(positions, limits)
-        if worst is None:
-            return None, None
-        self._step_lean.add(now, worst[1])
-        return worst, self._step_lean.shrink_rate()
+        return worst_margin(positions, limits)
 
     def _step_leg_check(self, run, cfg):
         """
@@ -1921,9 +1928,10 @@ class StepSkill:
         if self._step_recovery:
             # SAFETY: a recovery walk starts on a marginal stance, so the guard's rule would
             # stop it at once; it stops only under step_recover_abort instead
-            if worst is None or worst[1] >= cfg.recover_abort:
+            stop = self._step_stop_margin()
+            if stop is None or stop[1] >= cfg.recover_abort:
                 return
-            why = (f'{worst[0]} {worst[1]:.3f} rad from its limit during the recovery walk, '
+            why = (f'{stop[0]} {stop[1]:.3f} rad from its end stop during the recovery walk, '
                    f'under {cfg.recover_abort:.2f} rad')
         else:
             # SAFETY: while the base walks, and until it has stood on zero commands for
@@ -1947,7 +1955,7 @@ class StepSkill:
         """
         Return whether the stance is marginal: unsteady, or low, over MARGINAL_LOOK_SEC.
 
-        Low is a least leg margin under step_recover_below at any reading.
+        Low is a leg nearer its end stop than step_recover_below at any reading.
 
         The margin sways with the stance, so one reading can look steady on a marginal one
         (in the sim 0.155 rad as a 3 s minimum read steady at the goal's start). False with
@@ -1960,8 +1968,9 @@ class StepSkill:
         while self.robot_now() < end:
             self._step_check(run, cfg, nav=True)
             worst, rate = self._step_legs()
+            stop = self._step_stop_margin()
             steady = (steady and legs_steady(worst, rate)
-                      and worst[1] >= cfg.recover_below)
+                      and stop is not None and stop[1] >= cfg.recover_below)
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
         return not steady
 
@@ -1969,7 +1978,7 @@ class StepSkill:
         """
         Walk straight back `dx` (m, negative) in one drive to re-place the feet; return the result.
 
-        SAFETY: from a marginal stance (least leg margin 0.149-0.184 rad, H1-2 on ALMI in the
+        SAFETY: from a marginal stance (a leg 0.149-0.184 rad from its limit, H1-2 on ALMI in the
         RoboCasa Blocks sim) one continuous 0.12 m walk back at 0.15 m/s ended at 0.211-0.217
         rad in 5 of 5 trials, no estop or fall, the least margin during any recovery walk
         0.137 rad. So the walk runs below the guard's warn line, from step_recover_floor
@@ -1977,15 +1986,15 @@ class StepSkill:
         walk that goes under step_recover_abort ends UNSTEADY on zero commands, and the goal
         ends REACHED only on steady legs. No corrections and no gait re-arms follow it.
         """
-        worst, _rate = self._step_legs()
-        if worst is not None and worst[1] < cfg.recover_floor:
-            raise _StepEnd(R.REFUSED, f'the stance is too marginal to walk out of: {worst[0]} '
-                                      f'{worst[1]:.3f} rad from its limit, under the recovery '
-                                      f'floor {cfg.recover_floor:.2f} rad')
+        stop = self._step_stop_margin()
+        if stop is not None and stop[1] < cfg.recover_floor:
+            raise _StepEnd(R.REFUSED, f'the stance is too marginal to walk out of: {stop[0]} '
+                                      f'{stop[1]:.3f} rad from its end stop, under the '
+                                      f'recovery floor {cfg.recover_floor:.2f} rad')
         self._step_recovery = True
         self.get_logger().info('step: recovery walk back '
-                               + ('' if worst is None else
-                                  f'from {worst[0]} {worst[1]:.3f} rad from its limit'))
+                               + ('' if stop is None else
+                                  f'from {stop[0]} {stop[1]:.3f} rad from its end stop'))
         start = self.robot_now()
         cmd = (-cfg.recover_speed, 0.0, 0.0)
         while relative(self._step_start, self._step_odom(cfg))[0] > dx:
@@ -2004,11 +2013,11 @@ class StepSkill:
             raise _StepEnd(R.UNSTEADY, 'recovery walk done, but the legs did not stand steady '
                            'for ' f'{cfg.steady_sec:.1f} s within {cfg.steady_wait:.1f} s ('
                            + ('no leg reading' if worst is None else
-                              f'{worst[0]} {worst[1]:.3f} rad from its limit') + ')')
-        worst, _rate = self._step_legs()
+                              f'{worst[0]} {worst[1]:.3f} rad from its estop') + ')')
+        stop = self._step_stop_margin()
         return self._step_finish(run, R.REACHED, 'recovered: feet re-placed by a walk back'
-                                 + ('' if worst is None else
-                                    f', {worst[0]} {worst[1]:.3f} rad from its limit'))
+                                 + ('' if stop is None else
+                                    f', {stop[0]} {stop[1]:.3f} rad from its end stop'))
 
     def _step_hold_steady(self, run, cfg):
         """
@@ -2496,7 +2505,7 @@ class StepSkill:
                     self.get_logger().warn(
                         f'step: legs not steady within {cfg.steady_wait:.1f} s before the '
                         'move to prep' + ('' if worst is None else
-                                          f' ({worst[0]} {worst[1]:.3f} rad from its limit)')
+                                          f' ({worst[0]} {worst[1]:.3f} rad from its estop)')
                         + '; moving the arms anyway')
                 if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
                     self._step_check(run, cfg, nav=True)
@@ -2651,7 +2660,7 @@ class StepSkill:
                 raise _StepEnd(R.UNSTEADY, f'{done}, but the legs did not stand steady for '
                                f'{cfg.steady_sec:.1f} s within {cfg.steady_wait:.1f} s ('
                                + ('no leg reading' if worst is None else
-                                  f'{worst[0]} {worst[1]:.3f} rad from its limit')
+                                  f'{worst[0]} {worst[1]:.3f} rad from its estop')
                                + (f', closing at {rate:.3f} rad/s' if rate else '') + ')')
             if overshoot > cfg.lin_tol:
                 return self._step_finish(run, R.OVERSHOT, f'overshot: {overshoot:.3f} m past '

@@ -81,7 +81,12 @@ HOMIE is restricted to non-commercial use. Keep its licence and README with the 
   ticks, invalid state, falls, configured excessive lag or policy failure
   can stop publication. **The safety relay keeps the last leg targets.
   The robot cannot balance on a frozen command.** Maintain support, diagnose
-  the fault and restart the bringup.
+  the fault and restart the bringup. Never restart this node alone: it
+  moves the legs as soon as it hears a heartbeat.
+- On a real robot `lowerbody.launch.py` starts only with
+  `start_position_verified:=true`, as the bringups do. A simulator's run
+  config is refused on ROS domain 0. `ros2 run` checks the domain but asks
+  for no verified pose.
 
 ## Testing and troubleshooting
 

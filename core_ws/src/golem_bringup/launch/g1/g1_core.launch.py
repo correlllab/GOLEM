@@ -185,6 +185,7 @@ def _setup(context):
             'config': lowerbody_config,
             'policy': POLICY,
             'sim': str(sim).lower(),
+            'start_position_verified': 'true',
             'use_sim_time': sim_time_arg,
             'start_delay': str(delay + locomotion_delay),
         }))

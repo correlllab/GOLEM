@@ -873,7 +873,9 @@ def test_gap_over_limit_faults_once_commanded(robot, how, phase):
         assert rig.sup.fault == '/lowstate stale: no sample for 251 ms (> 250 ms)'
     assert rig.sup.phase is Phase.FAULTED
     (error,) = rig.messages('error')
-    assert LATCH_TAIL in error and error.endswith('Restart the node to clear')
+    # SAFETY: never "restart the node", which alone ramps the legs with no operator asked
+    assert LATCH_TAIL in error and 'Restart the node' not in error
+    assert 'Keep the robot supported and restart the bringup' in error
     assert rig.feed(100) == [None] * 100
 
 

@@ -210,8 +210,9 @@ velocity_smoother:
     max_decel: [-1.0, -1.0, -1.5]
     # m/s, m/s, rad/s: commands smaller than these are sent as zero.
     deadband_velocity: [0.0, 0.0, 0.0]
-    # s without an input command after which it sends zero.
-    velocity_timeout: 1.0
+    # s without a valid input command (NaN ones are dropped) after which it slows to zero at
+    # max_decel. SAFETY: until then it repeats the last command, so the robot walks on.
+    velocity_timeout: 0.4
 
 behavior_server:
   ros__parameters:

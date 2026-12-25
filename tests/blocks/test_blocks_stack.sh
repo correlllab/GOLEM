@@ -32,7 +32,7 @@
 #                     falls under its look gate (default off)
 #   --step-profile almi|lmg|gait  golem_skills' step_profile: lmg drives /skill/step as held
 #                     commands, a translation then a turn, for lmg_deploy (default almi). gait uses
-#                     the shipped policy's measured settings (golem_skills' step_gait) and ignores
+#                     the running policy's measured settings (golem_skills' step_gait), ignoring
 #                     the --lmg-* flags
 #   --coarse-stance on|off  stance bands at least 8 cm / 0.15 rad wide (the step skill's tolerance
 #                     too), one turn and one forward or back move, no side-step, restance or reach

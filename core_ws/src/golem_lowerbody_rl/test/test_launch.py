@@ -18,9 +18,18 @@ from launch_ros.utilities import evaluate_parameters
 import pytest
 import yaml
 
+from golem_lowerbody_rl.launch_check import lowerbody_refusal
+
 LAUNCH_FILE = Path(__file__).resolve().parents[1] / 'launch' / 'lowerbody.launch.py'
-ARGUMENTS = {'robot', 'config', 'policy', 'sim', 'use_sim_time', 'start_delay'}
+ARGUMENTS = {'robot', 'config', 'policy', 'sim', 'start_position_verified', 'use_sim_time',
+             'start_delay'}
 REFUSED = '^lowerbody: not starting: '
+
+
+@pytest.fixture(autouse=True)
+def sim_domain(monkeypatch):
+    """Run each test in a shell on a simulation domain."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '97')
 
 
 def _description():
@@ -75,7 +84,7 @@ def _real_config(tmp_path, name, **changes):
 
 
 def test_every_argument_has_a_description():
-    """The launch file declares its six arguments, each with a description."""
+    """The launch file declares its seven arguments, each with a description."""
     declared = _declared(_description())
     assert set(declared) == ARGUMENTS
     for name, argument in declared.items():
@@ -125,8 +134,36 @@ def test_launch_refuses_real_config_without_confirm_or_with_band(tmp_path):
         _launch(robot='h12', config=path, sim='false')
     # the same file with neither starts
     path = _real_config(tmp_path, 'custom.yaml')
-    started, _ = _launch(robot='h12', config=path, sim='false')
+    started, _ = _launch(robot='h12', config=path, sim='false', start_position_verified='true')
     assert len(started) == 1
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_a_real_robot_needs_a_verified_start_pose(robot):
+    """SAFETY: a real robot's legs move before any confirm, so the operator's word comes first."""
+    for given in ({}, {'start_position_verified': 'false'}):
+        with pytest.raises(RuntimeError, match=REFUSED + '.*start_position_verified:=true'):
+            _launch(robot=robot, config='real', sim='false', **given)
+    assert len(_launch(robot=robot, config='real', sim='false',
+                       start_position_verified='true')[0]) == 1
+    assert len(_launch(robot=robot, config='sim', sim='true')[0]) == 1
+
+
+@pytest.mark.parametrize('domain', ['0', '', None])
+def test_a_simulators_config_is_refused_on_the_real_robots_bus(domain, monkeypatch):
+    """SAFETY: on domain 0, also with ROS_DOMAIN_ID unset, only a real-robot config starts."""
+    if domain is None:
+        monkeypatch.delenv('ROS_DOMAIN_ID')
+    else:
+        monkeypatch.setenv('ROS_DOMAIN_ID', domain)
+    for robot in ('h12', 'g1'):
+        with pytest.raises(RuntimeError, match=REFUSED + ".*ROS domain 0 is the real robots' bus"):
+            _launch(robot=robot, config='sim', sim='true')
+        # the node asks the same with the domain it is on, and does not know sim
+        assert 'domain 0' in lowerbody_refusal(robot, 'sim', '', None, 0)
+        assert lowerbody_refusal(robot, 'sim', '', None, 97) is None
+        assert lowerbody_refusal(robot, 'real', '', None, 0) is None
+    _launch(robot='h12', config='real', sim='false', start_position_verified='true')
 
 
 @pytest.mark.parametrize('robot, config, sim, policy', [
@@ -137,7 +174,8 @@ def test_launch_refuses_real_config_without_confirm_or_with_band(tmp_path):
 def test_launch_starts_the_node_after_start_delay(robot, config, sim, policy):
     """An accepted launch starts lowerbody_controller_node start_delay s later, with its args."""
     started, context = _launch(robot=robot, config=config, sim=sim, policy=policy,
-                               use_sim_time=sim, start_delay='2.5')
+                               start_position_verified='true', use_sim_time=sim,
+                               start_delay='2.5')
     (timer,) = started
     assert isinstance(timer, TimerAction)
     assert timer.period == 2.5

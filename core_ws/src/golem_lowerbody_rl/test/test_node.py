@@ -22,6 +22,7 @@ from golem_lowerbody_rl.imu import apply_trim, IDENTITY, trim_quaternion
 from golem_lowerbody_rl.node import LowerBodyControllerNode, main, make_executor
 from golem_lowerbody_rl.policy import PolicyRunner
 from golem_lowerbody_rl.profile import load_profile
+from golem_lowerbody_rl.run_config import load_run_config
 from golem_lowerbody_rl.supervisor import Phase
 import numpy as np
 import pytest
@@ -405,6 +406,8 @@ def test_walks_on_cmd_vel_with_the_policy_targets(rig):
     """Running, the node hands the policy /cmd_vel and publishes exactly its targets."""
     node, robot = rig('sim')
     _running(node, robot)
+    # a velocity first sent within commands.timeout of the start is ignored
+    time.sleep(0.6)
     robot.cmd = (0.5, 0.0, 0.0)
     runner = node.runner
     assert _wait(lambda: any(inp.cmd[0] == 0.5 for inp in runner.inputs), 3.0)
@@ -445,9 +448,9 @@ def test_band_reset_is_serialised_with_steps(rig):
     reply.join(timeout=2.0)
     assert not reply.is_alive()
     time.sleep(0.2)
-    # the engage reset (zero seed), then the band release's (re-seeded from the last command)
+    # the engage reset and then the band release's, both from zero velocity
     assert resets_mid_step == [[0.0, 0.0, 0.0]]
-    assert runner.resets == [[0.0, 0.0, 0.0], None]
+    assert runner.resets == [[0.0, 0.0, 0.0]] * 2
     assert runner.overlaps == 0
     assert toggle.calls == 1
     released = [m for _, m in node.records if m.startswith('elastic band released')]
@@ -466,7 +469,8 @@ def test_band_released_through_the_toggle_once_it_is_there(rig):
                  5.0), node.records[-5:]
     time.sleep(1.0)
     assert len(robot.toggle_calls) == 1
-    assert node.runner.resets == [[0.0, 0.0, 0.0], None]
+    # the engage reset, then the band release's, both from zero velocity
+    assert node.runner.resets == [[0.0, 0.0, 0.0]] * 2
     assert sum('not there yet' in m for _, m in node.records) == 1
     assert node.supervisor.phase is Phase.RUNNING
 
@@ -529,7 +533,8 @@ def test_imu_trim_is_live_and_bounded(rig):
     trim = [node.get_parameter(f'imu_trim_{axis}_deg').value
             for axis in ('roll', 'pitch', 'yaw')]
     # roll and yaw from the run config, pitch from the override
-    assert trim == [0.5, -3.0, 0.0]
+    roll, _, yaw = load_run_config('h12', 'real').imu_trim_deg
+    assert trim == [roll, -3.0, yaw]
     seen = []
     on_state = node.supervisor.on_state
 
@@ -546,14 +551,14 @@ def test_imu_trim_is_live_and_bounded(rig):
         return seen[-1]
 
     # the fake robot reads level: what the supervisor gets is the trim alone
-    np.testing.assert_allclose(applied(), apply_trim(IDENTITY, trim_quaternion(0.5, -3.0, 0.0)),
+    np.testing.assert_allclose(applied(), apply_trim(IDENTITY, trim_quaternion(roll, -3.0, yaw)),
                                atol=1e-7)
     (result,) = node.set_parameters([Parameter('imu_trim_pitch_deg', value=20.0)])
     assert not result.successful
     (result,) = node.set_parameters([Parameter('imu_trim_roll_deg', value=1.0)])
     assert result.successful
     assert any('IMU trim' in m and '+1.000' in m and '-3.000' in m for _, m in node.records)
-    np.testing.assert_allclose(applied(), apply_trim(IDENTITY, trim_quaternion(1.0, -3.0, 0.0)),
+    np.testing.assert_allclose(applied(), apply_trim(IDENTITY, trim_quaternion(1.0, -3.0, yaw)),
                                atol=1e-7)
 
 

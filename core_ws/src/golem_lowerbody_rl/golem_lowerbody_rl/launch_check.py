@@ -7,6 +7,8 @@ launch file is held to the same rules. A bringup that includes lowerbody.launch.
 other nodes puts its own lowerbody_check first, so a refusal still starts no node.
 """
 
+import os
+
 from launch import LaunchContext
 from launch.actions import OpaqueFunction
 from launch.condition import Condition
@@ -21,14 +23,16 @@ from golem_lowerbody_rl.run_config import load_run_config
 __all__ = ['lowerbody_check', 'lowerbody_refusal']
 
 
-def lowerbody_refusal(robot: str, config: str, policy: str, sim: bool | None) -> str | None:
+def lowerbody_refusal(robot: str, config: str, policy: str, sim: bool | None,
+                      domain: int) -> str | None:
     """
     Return why the leg node must not run policy under run config config, or None.
 
     robot must be one of known_robots(); config is a run config name or path, policy a
     policy name or path ('' for the robot's default_policy). sim (None: not checked) must
-    equal the run config's sim. Refused too: a run config that does not load, a real-robot
-    run config without the operator's confirm or with the elastic band release, and a
+    equal the run config's sim. domain is the ROS domain the node runs on. Refused too: a
+    run config that does not load, a simulator's run config on domain 0, a real-robot run
+    config without the operator's confirm or with the elastic band release, and a
     policy whose spec does not load or that the robot's robot.yaml does not list.
     """
     if robot not in known_robots():
@@ -41,6 +45,10 @@ def lowerbody_refusal(robot: str, config: str, policy: str, sim: bool | None) ->
         meant = 'a simulator' if run.sim else 'the real robot'
         return (f"run config '{config}' is for {meant} (sim: {str(run.sim).lower()}), and "
                 f'sim is {str(sim).lower()}')
+    if run.sim and domain == 0:
+        # SAFETY: a simulator's run config has its speeds, IMU trim and band, not the robot's
+        return (f"run config '{config}' is for a simulator, and ROS domain 0 is the real "
+                "robots' bus: export ROS_DOMAIN_ID=1 or another simulation domain")
     if not run.sim:
         # SAFETY: on a real robot the policy takes the legs only on the operator's confirm,
         # and no call flips a band the robot does not have
@@ -69,9 +77,9 @@ def lowerbody_check(robot: SomeSubstitutionsType, config: SomeSubstitutionsType,
     Return a launch action that raises "lowerbody: not starting: <reason>" on a refusal.
 
     robot, config, policy and sim (true|false) are text or substitutions, read when the
-    action runs, and checked by lowerbody_refusal. It starts nothing: put it before the
-    first node, so that a refusal starts none. With condition, it checks only where the
-    condition holds (where the leg node will start).
+    action runs, and checked by lowerbody_refusal for the shell's ROS_DOMAIN_ID. It starts
+    nothing: put it before the first node, so that a refusal starts none. With condition, it
+    checks only where the condition holds (where the leg node will start).
     """
     def check(context: LaunchContext) -> list:
         """Raise RuntimeError, starting nothing, when the leg node must not run."""
@@ -80,7 +88,8 @@ def lowerbody_check(robot: SomeSubstitutionsType, config: SomeSubstitutionsType,
             return perform_substitutions(context, normalize_to_list_of_substitutions(value))
         refusal = lowerbody_refusal(
             text(robot), text(config), text(policy),
-            sim=evaluate_condition_expression(context, normalize_to_list_of_substitutions(sim)))
+            sim=evaluate_condition_expression(context, normalize_to_list_of_substitutions(sim)),
+            domain=int(os.environ.get('ROS_DOMAIN_ID') or 0))
         if refusal is not None:
             raise RuntimeError(f'lowerbody: not starting: {refusal}')
         return []

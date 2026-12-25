@@ -38,8 +38,7 @@ records the bag on the sim's `/clock` and opens the sim's estop box,
    `/safety/heartbeat`, `/estop/triggered`, `/estop/plugged_in` and `/rosout`
    (`record_bag`, default false);
 2. at once, `estop_node`, the hardware estop box, as every H1-2 bringup runs it;
-3. after `safety_delay` (3 s), `golem_safety`'s `safety_node` (its `safety.launch.py`,
-   `use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
+3. after `safety_delay` (3 s), `golem_safety`'s `safety_node` (`use_estop: true`) on this package's `config/h12/zero_torque_full.yaml`;
 4. after `zero_torque_delay` (5 s), `set_zero_torque`.
 
 **Always run it with `motor_mode` 1, the launch default; do not pass `motor_mode:=0`.** In
@@ -377,6 +376,5 @@ range; `test/test_ankle_limits.py` the push detection, ranges and report on synt
 route checks, its files, its node against a fake arm server on domain 61, localhost only,
 that the board's place comes out of the yaml of a swaying robot with rendered images, and
 the solver on made-up runs with a known camera, with every fault it should report;
-`test/test_launch.py` that the real file passes `safety_node` `sim` and
-`use_sim_time` false and the sim file true, the sim's estop port and the refusal of an
-existing bag; flake8 and pep257 run on the package.
+`test/test_launch.py` that the real file includes `safety_real.launch.py` and the sim file
+`safety_sim.launch.py`, and the refusal of an existing bag; flake8 and pep257 run on the package.

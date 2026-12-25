@@ -1,8 +1,8 @@
 """Check that the packages both robots run name no robot in their code.
 
 golem_safety, golem_upper_ik, golem_slam and golem_lowerbody_rl serve both robots: what
-differs per robot is data (golem_safety's `robots/<robot>.yaml` profiles, each package's
-`config/<robot>/`), never a branch or a literal in code. The robot names are the profiles golem_safety ships.
+differs per robot is data (golem_safety's `robots/<robot>.yaml` profiles and `layers/<robot>.yaml`, each
+package's `config/<robot>/`), never a branch or a literal in code. The robot names are the profiles golem_safety ships.
 """
 import ast
 from pathlib import Path
@@ -12,11 +12,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'core_ws/src'
 
-# The code only: not the data (config/, robots/), the tests or the tools.
+# The code only: not the data (config/, layers/, robots/), the tests or the tools.
 SCANNED = [
     SRC / 'golem_safety/src',
     SRC / 'golem_safety/include',
     SRC / 'golem_safety/launch',
+    SRC / 'golem_safety/golem_safety',
     SRC / 'golem_upper_ik/golem_upper_ik',
     SRC / 'golem_upper_ik/launch',
     SRC / 'golem_upper_ik/setup.py',

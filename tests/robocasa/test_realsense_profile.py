@@ -101,6 +101,9 @@ class ProfileTests(unittest.TestCase):
         # The hands' colour has the name of the robot's driver, the head's the default.
         self.assertEqual(head.color_image, "color/image_raw")
         self.assertEqual(hand.color_image, "color/image_rect_raw")
+        # On the robot only the hands' colour is raw too, and only the head has a point cloud.
+        self.assertEqual((head.color_raw, head.points), (False, True))
+        self.assertEqual((hand.color_raw, hand.points), (True, False))
         self.assertEqual((hand.depth_image.width, hand.depth_image.height), (128, 128))
         np.testing.assert_allclose(hand.T_color_depth, np.eye(4), atol=1e-12)
 

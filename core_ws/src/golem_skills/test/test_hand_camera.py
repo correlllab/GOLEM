@@ -15,7 +15,7 @@ from builtin_interfaces.msg import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from golem_skills.hand_camera import (
-    HAND_PAIR_MAX_SKEW_SEC, HandCameraCache, box_point, mask_point)
+    box_point, HAND_PAIR_MAX_SKEW_SEC, HandCameraCache, make_hand_frame, mask_point)
 
 W, H = 64, 48
 # px, the synthetic camera's focal length and principal point
@@ -173,3 +173,12 @@ def test_a_pair_from_before_the_hand_came_to_rest_is_never_returned():
     cam = cache_with([1.52], [(1.48, flat(0.20))])
     frame, why = cam.frame(after=rest)
     assert frame is None and 'depth' in why
+
+
+@pytest.mark.parametrize('zero', [0, 4])
+def test_a_camera_info_without_a_focal_length_gives_no_frame(zero):
+    """Without fx or fy no look can be aimed or judged, so there is no frame to look with."""
+    info = info_msg()
+    info.k[zero] = 0.0
+    frame, why = make_hand_frame(color_msg(1.0), depth_msg(1.0, flat(0.3)), info)
+    assert frame is None and 'without intrinsics' in why

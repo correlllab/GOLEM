@@ -117,12 +117,12 @@ def run(description, **overrides):
     return description.entities[-1].execute(context)
 
 
-@pytest.mark.parametrize('name, sim', [
-    ('h12_joint_excite.launch.py', 'false'),
-    ('h12_joint_excite_sim.launch.py', 'true'),
+@pytest.mark.parametrize('name, layer', [
+    ('h12_joint_excite.launch.py', 'safety_real.launch.py'),
+    ('h12_joint_excite_sim.launch.py', 'safety_sim.launch.py'),
 ])
-def test_launch_runs_safety_with_the_excite_config(name, sim, tmp_path):
-    """The real file runs safety_node with sim false, the sim file true, on the excite config."""
+def test_launch_runs_safety_with_the_excite_config(name, layer, tmp_path):
+    """SAFETY: each file runs its own platform's safety layer, on the excite config."""
     started = run(load(name), joint='right_elbow_joint', bag_dir=str(tmp_path))
     include = next(a for a in started if isinstance(a, IncludeLaunchDescription))
     context = LaunchContext()
@@ -132,7 +132,9 @@ def test_launch_runs_safety_with_the_excite_config(name, sim, tmp_path):
         return perform_substitutions(context, normalize_to_list_of_substitutions(value))
 
     arguments = {text(k): text(v) for k, v in include.launch_arguments}
-    assert arguments['sim'] == sim and arguments['use_sim_time'] == sim
+    include.launch_description_source.get_launch_description(context)
+    assert include.launch_description_source.location.endswith(f'/launch/{layer}')
+    assert arguments['robot'] == 'h12'
     assert arguments['config'].endswith('config/h12/joint_excite_full.yaml')
 
 

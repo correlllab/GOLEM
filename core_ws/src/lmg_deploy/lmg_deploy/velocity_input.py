@@ -11,6 +11,11 @@ Nav2's (its velocity smoother's output, which republishes its last command for t
 velocity_timeout after Nav2 stops sending). A live operator command, zero included, wins; Nav2's
 drives only while the operator is quiet. A caller with one input uses the operator's alone.
 
+SAFETY: at a fresh start of walking (restart()) an input that is being sent already, a held joystick or a
+Nav2 goal still running, is ignored until it has sent zero or been silent for the timeout once. An ignored
+input keeps its place in the order and holds the robot still, so ignoring the operator does not hand over
+to Nav2.
+
 This module imports no ROS package; the caller supplies the times.
 """
 
@@ -57,11 +62,27 @@ class VelocitySources:
         self._cmd = {source: np.zeros(3) for source in self._PRIORITY}
         self._at: dict[str, float | None] = {source: None for source in self._PRIORITY}   # s, last receipt
         self._in_effect: str | None = None   # the input update() last reported; None: none was live
+        self._ignored: dict[str, float] = {}   # s, input -> its last sign of life: ignored since a restart()
 
     def receive(self, source: str, cmd: np.ndarray, now: float) -> None:
         """Take a command (vx, vy, wz) from source (OPERATOR or NAV), received at now (s)."""
+        self._end_silent(now)
         self._cmd[source] = self._gates[source].receive(cmd)
         self._at[source] = now
+        if source in self._ignored:
+            self._ignored[source] = now
+            if not self._cmd[source].any():
+                del self._ignored[source]
+
+    def _end_silent(self, now: float) -> None:
+        """Stop ignoring the inputs that have been silent for the timeout at now (s)."""
+        self._ignored = {source: at for source, at in self._ignored.items() if now - at <= self.timeout}
+
+    def ignoring(self, now: float) -> str | None:
+        """Return the live input whose command is ignored at now (s), so that the robot stands; None for none."""
+        self._end_silent(now)
+        source = self.source(now)
+        return source if source in self._ignored else None
 
     def source(self, now: float) -> str | None:
         """Return the input in effect at now (s): the first live one in priority order; None when neither is."""
@@ -72,10 +93,13 @@ class VelocitySources:
         return None
 
     def update(self, now: float) -> tuple[np.ndarray, str | None]:
-        """Return the command to walk on at now (s), zero when neither input is live, and, once each time the input
-        in effect changes, its name ("none" when neither is live any more); None when it has not changed."""
+        """Return the command to walk on at now (s), zero when neither input is live or the live one is ignored,
+        and, once each time the input in effect changes, its name ("none" when neither is live any more); None
+        when it has not changed or the live input is ignored."""
         source = self.source(now)
         note = None
+        if self.ignoring(now) is not None:
+            return np.zeros(3), None
         if source != self._in_effect:
             note = source or "none"
             self._in_effect = source
@@ -87,3 +111,8 @@ class VelocitySources:
             self._cmd[source] = np.zeros(3)
             self._at[source] = None
         self._in_effect = None
+
+    def restart(self, now: float) -> None:
+        """clear(), and ignore each input from now (s) on until it has sent zero or been silent for the timeout once."""
+        self.clear()
+        self._ignored = {source: now for source in self._PRIORITY}

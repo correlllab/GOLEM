@@ -3,25 +3,27 @@ Test that both robots' bringups start the shared packages' nodes through their l
 
 golem_bringup depends on golem_safety, golem_upper_ik and golem_lowerbody_rl. For the
 H1-2, h12_state.launch.py includes golem_upper_ik's robot_state.launch.py, and
-h12_control.launch.py, which needs sim from every top-level file and always runs
-estop_node (the sims on their own box), includes golem_upper_ik's upper_ik.launch.py
-first, whose pairing check refuses a frame_task_config that does not run with its
-safety_config, then golem_safety's safety.launch.py. For the G1, g1_core.launch.py
-includes the same three files: safety_node with robot g1, the safety config, sim as the
-top-level file says and no hardware estop, and frame_task_server and joint_state_publisher
-with robot g1. The H1-2's h12_lowerbody.launch.py includes golem_lowerbody_rl's
-lowerbody.launch.py with robot h12 and every argument it takes, behind
-start_position_verified (g1_core's include, robot g1, is in test_g1_launch.py). The nodes
-are read by walking those includes, as ros2 launch runs them. The launch tests need the
-workspace built and sourced.
+h12_control.launch.py, which needs sim from every top-level file, includes
+golem_upper_ik's upper_ik.launch.py first, whose pairing check refuses a
+frame_task_config that does not run with its safety_config, then golem_safety's
+safety_sim.launch.py or safety_real.launch.py, which always run estop_node (the sims on
+their own box). For the G1, g1_core.launch.py includes the same files: safety_node with
+robot g1, the safety config, sim as the top-level file says and no hardware estop, and
+frame_task_server and joint_state_publisher with robot g1. The H1-2's
+h12_lowerbody.launch.py includes golem_lowerbody_rl's lowerbody.launch.py with robot h12
+and every argument it takes, behind start_position_verified (g1_core's include, robot g1,
+is in test_g1_launch.py). The nodes are read by walking those includes, as ros2 launch runs
+them. The launch tests need the workspace built and sourced.
 """
 
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import xml.etree.ElementTree as ElementTree
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup import hand_cameras
 from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from golem_lowerbody_rl import launch_check
@@ -60,6 +62,15 @@ def _load(launch_file):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_from(package, launch_file):
+    """Return the LaunchDescription of another package's launch file."""
+    path = Path(get_package_share_directory(package)) / 'launch' / launch_file
+    spec = importlib.util.spec_from_file_location(launch_file.split('.')[0], path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.generate_launch_description()
 
 
 def _text(context, value):
@@ -115,18 +126,41 @@ def test_top_level_files_always_run_the_estop(launch_file, sim, estop_port, monk
     SAFETY: every top-level H1-2 file runs estop_node and a safety_node that obeys it.
 
     The sims point estop_node at the box the sim serves on 15700 + ROS_DOMAIN_ID; the real
-    robot finds its USB box (an empty serial_port).
+    robot finds its USB box (an empty serial_port). Only the real robot's estop_node opens its
+    raw DDS topic, which is always on domain 0, the real robot's bus.
     """
     # lmg_sim refuses an unset or 0 ROS_DOMAIN_ID.
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')
     arguments = _passed_to(launch_file, 'h12_control.launch.py')
     assert arguments['sim'] == sim
     assert 'use_estop' not in arguments
-    assert arguments.get('estop_serial_port', '') == estop_port
     nodes = _walk('h12_control.launch.py', **arguments)
     assert nodes['safety_node'].parameters['sim'] == (sim == 'true')
     assert nodes['safety_node'].parameters['use_estop'] is True
     assert nodes['estop_node'].parameters['serial_port'] == estop_port
+    assert nodes['estop_node'].parameters['raw_dds_enabled'] is (sim == 'false')
+
+
+@pytest.mark.parametrize('sim, use_sim_time, included', [
+    ('true', 'true', 'safety_sim.launch.py'), ('true', 'false', 'safety_sim.launch.py'),
+    ('false', 'false', 'safety_real.launch.py')])
+def test_control_includes_the_safety_layer_of_its_platform(sim, use_sim_time, included):
+    """
+    SAFETY: sim picks golem_safety's sim or real file, and nothing else does.
+
+    A sim's safety layer runs on /clock whatever use_sim_time says.
+    """
+    control = _load('h12_control.launch.py')
+    context = _context(control.generate_launch_description(), sim=sim,
+                       use_sim_time=use_sim_time)
+    (layer,) = control._safety(context)
+    assert Path(_location(layer)).name == included
+
+
+def test_a_real_robot_on_simulation_time_gets_no_safety_layer():
+    """SAFETY: h12_control stops on sim:=false with use_sim_time:=true: there is no /clock."""
+    with pytest.raises(RuntimeError, match='safety_real.launch.py is not starting: use_sim_time'):
+        _walk('h12_control.launch.py', sim='false', use_sim_time='true')
 
 
 def test_lmg_real_starts_the_policy_only_once_verified():
@@ -310,6 +344,74 @@ def test_the_desktop_starts_golem_skills_for_the_h12():
     assert nodes['skills'].parameters['footprint'] == h12_footprint()
 
 
+@pytest.mark.parametrize('args, sim_time, step_gait', [
+    ({}, False, ''), ({'use_sim_time': 'true', 'step_gait': 'lmg_deploy'}, True, 'lmg_deploy')])
+def test_the_desktop_says_what_the_robot_does_not_deliver(args, sim_time, step_gait):
+    """h12_real_desktop starts start_checks with golem_skills' step_gait, which it judges."""
+    checks = _walk('h12_real_desktop.launch.py', **args)['start_checks']
+    assert checks.package == 'golem_bringup'
+    assert checks.parameters == {'use_sim_time': sim_time, 'step_gait': step_gait}
+
+
+@pytest.mark.parametrize('choice, here, started', [
+    ('auto', {'323622271892'}, True), ('auto', {'250122072330'}, False), ('auto', set(), False),
+    ('true', set(), True), ('false', {'323622271892'}, False)])
+def test_the_desktop_starts_the_hand_cameras_that_are_plugged_in(choice, here, started,
+                                                                 monkeypatch):
+    """With auto the hands' serial numbers decide; true and false are the operator's word."""
+    module = _load('h12_real_desktop.launch.py')
+    monkeypatch.setattr(module, 'start_here', lambda value: hand_cameras.start_here(
+        value, find=lambda: here))
+    context = _context(module.generate_launch_description(), use_hand_cameras=choice)
+    said, *includes = module._hand_cameras(context)
+    assert [Path(_location(i)).name for i in includes] == (
+        ['h12_hand_cameras.launch.py'] if started else [])
+    assert ('not started' in _text(context, said.msg)) is not started
+
+
+def test_without_librealsense_no_hand_camera_starts():
+    """A failed look is said, with the argument that starts them all the same."""
+    def fail():
+        """Fail as plugged_in does without the library."""
+        raise RuntimeError('OSError: librealsense2.so: cannot open')
+    start, why = hand_cameras.start_here('auto', find=fail)
+    assert start is False
+    assert 'librealsense2.so' in why and 'use_hand_cameras:=true' in why
+    with pytest.raises(ValueError):
+        hand_cameras.start_here('yes')
+
+
+@pytest.mark.parametrize('code, words', [
+    ("raise OSError('librealsense2.so: no such file')", 'no such file'),
+    ('import os; os.abort()', 'ended with'),
+    ("import sys; print('camera busy', file=sys.stderr)", 'camera busy'),
+    ('import time; time.sleep(9)', 'timed out')])
+def test_no_failure_of_the_library_stops_the_launch(code, words, monkeypatch):
+    """An error, a crash or a hang of librealsense is a RuntimeError here, which auto says."""
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kwargs: run(
+        [cmd[0], '-c', code], **kwargs))
+    with pytest.raises(RuntimeError, match=words):
+        hand_cameras.plugged_in(timeout=1.0)
+
+
+def test_librealsense_answers():
+    """The installed library takes the calls and returns serial numbers, none without a camera."""
+    assert all(serial.isdigit() for serial in hand_cameras.plugged_in())
+
+
+def test_the_hand_cameras_serials_are_cl_realsenses():
+    """The serial numbers looked for are the ones the drivers are started with."""
+    description = _load_from('cl_realsense', 'h12_hand_cameras.launch.py')
+    context = LaunchContext()
+    asked = set()
+    for node in description.entities:
+        if isinstance(node, Node) and node.node_package == 'realsense2_camera':
+            (params,) = evaluate_parameters(context, node._Node__parameters)
+            asked.add(params['serial_no'].strip('_"'))
+    assert asked == hand_cameras.HAND_CAMERA_SERIALS
+
+
 def test_the_desktop_starts_rviz_unless_told_not_to():
     """use_rviz false leaves RViz out."""
     assert 'rviz2' in _walk('h12_real_desktop.launch.py')
@@ -406,7 +508,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     """
     nodes = _walk('h12_control.launch.py', sim='false')
     assert nodes['estop_node'] == Started('estop', [], 0.0,
-                                          {'use_sim_time': False, 'serial_port': ''})
+                                          {'use_sim_time': False, 'serial_port': '',
+                                           'raw_dds_enabled': True})
     assert nodes['safety_node'] == Started('golem_safety', [], 3.0, {
         'robot': 'h12', 'config': 'relax_safety_split.yaml', 'sim': False,
         'use_estop': True, 'use_sim_time': False})
@@ -422,7 +525,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     nodes = _walk('h12_control.launch.py', **sim)
     assert set(nodes) == {'estop_node', 'safety_node', 'frame_task_server', 'arm_planner_server'}
     assert nodes['estop_node'] == Started('estop', [], 0.0, {
-        'use_sim_time': True, 'serial_port': 'socket://127.0.0.1:15707'})
+        'use_sim_time': True, 'serial_port': 'socket://127.0.0.1:15707',
+        'raw_dds_enabled': False})
     assert nodes['safety_node'] == Started('golem_safety', [], 3.0, {
         'robot': 'h12', 'config': 'relax_safety_split.yaml', 'sim': True,
         'use_estop': True, 'use_sim_time': True})
@@ -564,7 +668,7 @@ def test_h12_bringups_check_the_legs_before_any_node(launch_file, args, config, 
     monkeypatch.setattr(launch_check, 'lowerbody_refusal', refuse)
     with pytest.raises(RuntimeError, match='^lowerbody: not starting: refused for the test$'):
         _started(description.entities, _context(description, **args))
-    assert calls == [(('h12', config, 'almi'), {'sim': sim})]
+    assert calls == [(('h12', config, 'almi'), {'sim': sim, 'domain': 94})]  # conftest's
 
 
 @pytest.mark.parametrize('launch_file, args', [

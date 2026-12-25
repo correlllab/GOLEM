@@ -89,12 +89,12 @@ def run(description, **overrides):
     return description.entities[-1].execute(context)
 
 
-@pytest.mark.parametrize('name, sim', [
-    ('h12_wrist_step.launch.py', 'false'),
-    ('h12_wrist_step_sim.launch.py', 'true'),
+@pytest.mark.parametrize('name, layer', [
+    ('h12_wrist_step.launch.py', 'safety_real.launch.py'),
+    ('h12_wrist_step_sim.launch.py', 'safety_sim.launch.py'),
 ])
-def test_launch_runs_safety_with_the_step_config(name, sim, tmp_path):
-    """The real file runs safety_node with sim false, the sim file true, on the step config."""
+def test_launch_runs_safety_with_the_step_config(name, layer, tmp_path):
+    """SAFETY: each file runs its own platform's safety layer, on the step config."""
     started = run(load(name), joint='right_wrist_pitch_joint', bag_dir=str(tmp_path))
     include = next(a for a in started if isinstance(a, IncludeLaunchDescription))
     context = LaunchContext()
@@ -104,9 +104,10 @@ def test_launch_runs_safety_with_the_step_config(name, sim, tmp_path):
         return perform_substitutions(context, normalize_to_list_of_substitutions(value))
 
     arguments = {text(k): text(v) for k, v in include.launch_arguments}
-    assert arguments['sim'] == sim and arguments['use_sim_time'] == sim
+    include.launch_description_source.get_launch_description(context)
+    assert include.launch_description_source.location.endswith(f'/launch/{layer}')
+    assert arguments['robot'] == 'h12'
     assert arguments['config'].endswith('config/h12/wrist_step_full.yaml')
-    assert arguments['use_estop'] == 'true'
     assert any(isinstance(a, TimerAction) for a in started)
 
 

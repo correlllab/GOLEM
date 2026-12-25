@@ -9,7 +9,8 @@ removed (lmg_deploy's README, "IMU calibration").
 What it starts, all at once (the hand cameras HAND_CAMERAS_DELAY later) and INSTEAD of
 h12_real_robot.launch.py, never beside it: the drivers (h12_real_drivers: the MID-360, the
 head camera and the grippers, each of which its use_* argument can turn off), the hand
-cameras (use_hand_cameras, on by default; keep h12_real_desktop's off), the state
+cameras (use_hand_cameras, on by default; h12_real_desktop starts none that are not plugged
+into the desktop), the state
 publishers, the command path with the hardware estop but without frame_task_server, because
 marl_deploy_node owns both safety inputs, the policy (h12_locomanipulationgame) and
 navigation (use_slam). Keep the lower-body RL controller off.
@@ -58,8 +59,8 @@ def generate_launch_description():
                               description='true: start the left and right gripper nodes'),
         DeclareLaunchArgument('use_hand_cameras', default_value='true',
                               description='true: start both hand RealSense cameras and their '
-                                          'static TFs here; leave h12_real_desktop\'s '
-                                          'use_hand_cameras false then'),
+                                          'static TFs here, where their USB cables end; '
+                                          'false when those end at the desktop'),
 
         # The MID-360, the head camera and the grippers, each unless turned off.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', {

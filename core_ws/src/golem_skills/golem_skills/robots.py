@@ -123,7 +123,7 @@ H12_LOOK_AIM_LADDER = ((45, 45, 0.32), (30, 30, 0.36), (75, 20, 0.26), (60, 45, 
 # 0.10 rad or more inside the joint limits.
 # Near steps, before the sweep's design: each hand out to its side and pitched 35-40 deg
 # below horizontal, 0.42-0.48 m from the aim point, so the table's near edge falls in the
-# image half the fingers leave. Designed offline (0.85 m table, the pelvis 0.21-0.27 m from
+# band the fingers leave. Designed offline (0.85 m table, the pelvis 0.21-0.27 m from
 # the edge, yaw +/-8 deg, 0.04 m sideways) with lmg_deploy's arm guard model: the first two
 # frame every near-row block whole with both hands looking; with the third and fourth
 # (across the midline, one hand only) the free hand frames every near-row block while the

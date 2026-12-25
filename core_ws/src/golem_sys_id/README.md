@@ -1,7 +1,7 @@
 # golem_sys_id
 
-Use this package to record H1-2 joint stops, wrist steps and single-joint
-responses. For existing bags, start with [offline analysis](analysis/README.md).
+Use this package to record H1-2 joint stops, wrist steps, single-joint
+responses and hand-camera calibration views. For existing bags, start with [offline analysis](analysis/README.md).
 
 **Before any hardware launch, follow the [preflight and stop rules](reports/2026-12-16_sysid_plan.md).**
 Each launch starts its own safety writer. Stop other controllers and support
@@ -129,6 +129,130 @@ excursion within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint
 `kd`, `amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
 launch argument's description gives units and meaning).
 
+## Hand-camera calibration views
+
+`collect_hand_calibration` moves one arm at a time so that its hand camera sees a fixed
+checkerboard from many sides, and saves the images with the robot's poses for a later hand-eye
+solve. It does not solve. It is a client of `/grasp_frame_target` on a running H1-2 simulator
+bringup (`h12_sim`, or `lmg_sim` with `start_position_verified:=true`) and sends no motor command.
+**It refuses ROS domain 0, so it does not run on the real robot.**
+
+Before starting:
+
+- fix a checkerboard with an odd (inner columns + inner rows) where both hand cameras see it whole
+  from the `home` posture, beside their fingertips. About A3 with 40 mm squares, standing upright
+  about 1 m from the cameras, does. Its place is not needed: each arm finds it by looking;
+- open both grippers: the clearances assume the fingers' widest reach, and closed fingers hide
+  more of the image;
+- set `scene` in `config/h12/hand_calibration.yaml` to the real plate and post (its defaults cover
+  a border of one square and 15 mm);
+- state what the arms could hit below the board, or the program does not start. For a table,
+  `--surface-below-mm` is its depth below the board's centre and `--surface-extent-mm` the distance
+  from there to its farthest edge, **towards the robot as well**. `--no-surface` says that none is
+  within reach. **Nothing else around the board is checked: keep the space between it and the robot
+  free;**
+- clear the way to `home`: the first move there comes before any board has been seen, and is not
+  checked.
+
+In a terminal of the ROS container, on the simulator's domain:
+
+```bash
+ros2 run golem_sys_id collect_hand_calibration --cols 8 --rows 5 --square-mm 40 --no-surface
+```
+
+It shows each move (arm, distance, closest clearance) and waits for `go`, `skip` or `stop`;
+`--auto` moves without asking. **The board stays where it is and nobody comes within reach of
+either arm until the run ends:** the second arm starts as soon as the first is home, without a
+pause. An arm that does not see the board from home ends with `board not found`.
+
+**Moving the board.** For a small board that one hand sees at a time, near its camera (10 mm squares
+at 0.35 m), give `--move-board`. When the first arm is done both arms go home and hold there, and
+the program names the hand to put the board in front of. It waits for `go`, with `--auto` too, so
+it does not start without a terminal. **The motors stay on while you are next to the hands, and only this
+program waits: other programs may still send goals. Use the estop if an arm moves. Once the board
+stands, step back out of both arms' reach before you confirm.** After `go` the arm looks from home
+and moves only once it sees the board; without it you are asked again, and `skip` ends the run
+without that arm.
+
+`--help` lists the other arguments, and `config/h12/example.hand_calibration.yaml` every setting.
+
+**Coverage.** An arm is covered with 20 different views: two tilted 35 deg or more to each of two of
+the board's sides, optical axes and rolls that span 45 and 90 deg, and three views each from the
+nearest and the farthest third of the distances. A tilt is the optical axis's against the board's
+normal, wherever the board is in the image. The arm stops after 40 attempts and reports what is
+missing. `PlannerConfig` in `view_planner.py` has these numbers, which `planner` in the settings
+replaces.
+
+It exits 0 when every arm is covered, 1 when the run ended short of that and 2 when it did not
+start.
+
+### What a run leaves
+
+`bags/hand_calibration_<YYYYmmdd-HHMMSS>/` (`--out` names another parent folder) is ignored by
+Git, since the images show the lab. The images folder's path is printed at the start and the end.
+
+| File | Contents |
+|---|---|
+| `images/<arm>/view_NNN_frame_K.jpg` | the camera's own JPEG bytes |
+| `<arm>/view_NNN.yaml` | one look: whether it was `accepted` and the `reason` if not, the commanded pose, the action's end, and per frame its image's path, stamp, poses, joints, corners and board pose |
+| `<arm>/camera_info.yaml`, `tf_static.yaml` | intrinsics with distortion, and the static transforms |
+| `run.yaml` | arguments, settings, topics, how the run ended, coverage and gaps |
+
+Lengths are m, angles rad and quaternions xyzw. A run whose outcome still says `running` was
+killed; the views it has are complete.
+
+- **Poses.** `T_a_b` is the pose of frame b in frame a: `p_a = T_a_b * p_b`. So the board in the
+  left foot's frame is
+  `inv(T_pelvis_feet.left) * T_pelvis_mount * T_mount_optical * T_cam_board`, where `cam` is the
+  optical frame (+X right, +Y down, +Z ahead). `T_mount_optical` is the nominal mount, which a
+  solve replaces. Each frame's poses and joints are those at its own stamp; an image without them
+  is dropped. `T_odom_pelvis` is null without live odometry.
+- **Board frame.** The origin is the middle of the inner corners, +X runs along the columns, +Y
+  along the rows and +Z into the board, away from the camera.
+- **Corners.** Raw pixels of the saved image, lens distortion included, row by row: corner
+  `row * cols + col` is at `((col - (cols - 1) / 2) * square, (row - (rows - 1) / 2) * square, 0)`.
+  The first one is that whose outer square, diagonally beyond it, is dark.
+- **Which frames to use.** Those of `accepted` views whose `reason` is null. An accepted view may
+  hold others: they have a `reason`, and null `corners` and `T_cam_board`.
+- **Epochs.** `board_epoch` counts the times the board's place in the foot's frame was lost. Solve
+  for one board pose per arm and epoch: the views of an epoch say nothing without others of the
+  same one, so coverage counts only epochs of at least 4 different views (`epoch_views`) and
+  `run.yaml` lists the views of each.
+- **Slip.** Within an epoch the left foot stays within 30 mm and 0.06 rad of its place at the
+  epoch's first view, by the odometry, and the feet within 15 mm and 0.05 rad of each other
+  (`move.foot_*`). The tolerance is that wide because the odometry itself drifts. Each accepted
+  view's `slip` has what had added up by then, so that a solve can correct or drop it, and
+  `odometry`: `ok`, `none` or `frozen`. With the last two nothing is known about slip.
+
+### Safety and limits
+
+- A false or lost `/safety/heartbeat`, a `/lowstate` that is silent or whose tick stands still for
+  0.5 s (a paused simulator too), Ctrl-C, `stop`, three failed goals in a row or a board whose
+  place is no longer known ends the run with the arms held where they are. A goal under way is
+  canceled first, and the program stays for up to 60 s until it has ended. **If it prints that a
+  goal was not answered, or a cancel not acknowledged, the arm may still move: use the estop.**
+  `run.yaml` then says `arms_held: false`.
+- Before a move the hand, its fingers and the arm are checked against the board, its post and the
+  surface, along the straight line of each short hop and the straight joint motion.
+- A view is only taken when, by the same check, the arm can go straight home from it, except that
+  the board may be in the way: a way home that backs off is looked for when it is time to return.
+- When the straight way home is out of the arm's reach or ends too near a joint's limit, home is
+  tried by way of the poses the arm has seen the board from, newest first, each route checked like
+  any other. Without a clear one the run ends with the arm held.
+- A move under way is canceled below `clearance.clearance_m` (30 mm) at the latest. A hand that is
+  nearer already may only move away, and the run stops when it does not.
+- The planner's obstacle map can keep the arm's own trace for some seconds and refuse a move because
+  of it. A refused view is replaced by another; a refused way home is tried again
+  `limits.return_retries` times, `return_wait_s` apart, and then ends the run with the arms held.
+- The arm servers know none of these obstacles. `h12_sim`'s planner sees only what the lidar and
+  head camera see, not near a goal; `lmg_sim`'s checks only the robot's own body. When the straight
+  motion is blocked for them they may plan another one, which nothing checked. The collector then
+  cancels the goal once the measured hand comes too near a board; the hand still needs its
+  stopping distance.
+- The board is remembered relative to the left foot. A foot that moves against the other one, or
+  in the odometry, makes the collector look for the board again. Without odometry, or with a frozen
+  one, both feet slipping together go unnoticed, which it says.
+
 ## Analysis and reports
 
 Run scripts from the package directory unless the [analysis guide](analysis/README.md)
@@ -200,6 +324,9 @@ docker/scripts/docker_run.sh ros bash -lc \
 `test/test_zero_torque.py` checks the command on every body slot, the refusals, and that
 `golem_safety_dump_config` loads the config with zero gains and torque and the widened estop
 range; `test/test_ankle_limits.py` the push detection, ranges and report on synthetic traces;
+`test/test_calibration_*.py` the hand-camera collector: its decisions on a simulated robot, its
+route checks, its files, its node against a fake arm server on domain 61, localhost only, and
+that the board's place comes out of the yaml of a swaying robot with rendered images;
 `test/test_launch.py` that the real file passes `safety_node` `sim` and
 `use_sim_time` false and the sim file true, the sim's estop port and the refusal of an
 existing bag; flake8 and pep257 run on the package.

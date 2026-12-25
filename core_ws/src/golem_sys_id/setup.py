@@ -42,6 +42,7 @@ setup(
             'ankle_limits = golem_sys_id.ankle_limits:main',
             'wrist_step = golem_sys_id.wrist_step:main',
             'joint_excite = golem_sys_id.joint_excite:main',
+            'collect_hand_calibration = golem_sys_id.hand_calibration.collector:main',
         ],
     },
 )

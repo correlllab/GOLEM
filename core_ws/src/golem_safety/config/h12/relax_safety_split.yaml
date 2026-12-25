@@ -12,7 +12,7 @@ control:
   state_lag_ms: 100.0
 
 stale:
-  upper_seconds: 0.0
+  upper_seconds: 2.0
   lower_seconds: 0.2
   state_seconds: 0.1
 

@@ -23,7 +23,8 @@ from pathlib import Path
 import pytest
 
 from conftest import (
-    HEARTBEAT, KNEE, KNEE_Q, SHOULDER_Q, Profile, SafetyNode, node_env, share_dir, write_config,
+    HEARTBEAT, KNEE, KNEE_Q, SHOULDER_Q, TEST_DOMAIN, Profile, SafetyNode, node_env, share_dir,
+    write_config,
 )
 
 UPPER = '/safety/lowcmd_upper_in'
@@ -374,13 +375,47 @@ def test_sim_time_exit_finishes_the_burst_with_clock_stopped(stack, sim_clock):
     assert len(rest) > 10 and gaps[len(gaps) // 2] > 0.0015, gaps
 
 
+def udp_ports(root: int) -> set[int]:
+    """Return the local UDP ports held by process `root` and all its descendants."""
+    children = {}
+    for stat in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            # the parent is the second field after the name, which may itself hold spaces
+            parent = int(stat.read_text().rpartition(')')[2].split()[1])
+        except (OSError, IndexError):
+            continue
+        children.setdefault(parent, []).append(int(stat.parent.name))
+    inodes, waiting = set(), [root]
+    while waiting:
+        pid = waiting.pop()
+        waiting += children.get(pid, [])
+        for fd in Path(f'/proc/{pid}/fd').glob('*'):
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            if target.startswith('socket:['):
+                inodes.add(target[len('socket:['):-1])
+    rows = [line.split() for line in Path('/proc/net/udp').read_text().splitlines()[1:]]
+    return {int(row[1].rpartition(':')[2], 16) for row in rows if row[9] in inodes}
+
+
+def domain_ports(domain: int) -> range:
+    """Return the UDP ports DDS derives from a domain number."""
+    return range(7400 + 250 * domain, 7400 + 250 * (domain + 1))
+
+
 @pytest.mark.parametrize('robot, args, started', [
     ('g1', ['config:=sim_split'], ['safety_node-1']),
     # no box answers on this port, so estop_node publishes unplugged and safety_node holds
     ('h12', ['config:=relax_safety_split', 'estop_serial_port:=socket://127.0.0.1:1'],
      ['estop_node-1', 'safety_node-2'])])
 def test_the_launch_file_runs_the_layer(robot, args, started):
-    """ros2 launch of safety_sim.launch.py runs the layer; safety_node exits cleanly on SIGINT."""
+    """
+    ros2 launch of safety_sim.launch.py runs the layer; safety_node exits cleanly on SIGINT.
+
+    SAFETY: no node of a sim's layer opens a port of domain 0, the real robot's bus.
+    """
     command = ['ros2', 'launch', 'golem_safety', 'safety_sim.launch.py', f'robot:={robot}',
                'start_delay:=0.5', *args]
     launch = subprocess.Popen(command, env=node_env(), text=True, stdout=subprocess.PIPE,
@@ -396,9 +431,12 @@ def test_the_launch_file_runs_the_layer(robot, args, started):
     reader.start()
     try:
         deadline = time.monotonic() + 30.0
-        while not any('relay_started' in line for line in lines):
+        # estop_node logs its line after it has opened everything it opens.
+        ready = ['relay_started'] + ['Started estop node'] * (robot == 'h12')
+        while not all(any(text in line for line in lines) for text in ready):
             assert time.monotonic() < deadline and launch.poll() is None, ''.join(lines)
             time.sleep(0.05)
+        ports = udp_ports(launch.pid)
         launch.send_signal(signal.SIGINT)
         launch.wait(timeout=20.0)
     finally:
@@ -406,6 +444,8 @@ def test_the_launch_file_runs_the_layer(robot, args, started):
             os.killpg(launch.pid, signal.SIGKILL)
             launch.wait()
         reader.join(timeout=5.0)
+    assert ports & set(domain_ports(TEST_DOMAIN)), ports  # the search sees the nodes' sockets
+    assert not ports & set(domain_ports(0)), ports
     output = ''.join(lines)
     assert f'"robot": "{robot}"' in output and '"sim": true' in output, output
     assert 'Exit requested (SIGINT)' in output, output

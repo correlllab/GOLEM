@@ -102,6 +102,9 @@ def _start(context: LaunchContext, sim: bool) -> list:
             parameters=[{
                 'use_sim_time': sim,
                 'serial_port': ParameterValue(serial_port, value_type=str),
+                # SAFETY: estop_node opens its raw DDS topic on domain 0, the real robot's bus,
+                # whatever ROS_DOMAIN_ID says. A sim's estop state must never reach that bus.
+                'raw_dds_enabled': not sim,
             }],
         ))
     # The only writer of /lowcmd. It streams zero gains from the moment it starts.

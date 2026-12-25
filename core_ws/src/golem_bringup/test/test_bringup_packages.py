@@ -126,7 +126,8 @@ def test_top_level_files_always_run_the_estop(launch_file, sim, estop_port, monk
     SAFETY: every top-level H1-2 file runs estop_node and a safety_node that obeys it.
 
     The sims point estop_node at the box the sim serves on 15700 + ROS_DOMAIN_ID; the real
-    robot finds its USB box (an empty serial_port).
+    robot finds its USB box (an empty serial_port). Only the real robot's estop_node opens its
+    raw DDS topic, which is always on domain 0, the real robot's bus.
     """
     # lmg_sim refuses an unset or 0 ROS_DOMAIN_ID.
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')
@@ -137,6 +138,7 @@ def test_top_level_files_always_run_the_estop(launch_file, sim, estop_port, monk
     assert nodes['safety_node'].parameters['sim'] == (sim == 'true')
     assert nodes['safety_node'].parameters['use_estop'] is True
     assert nodes['estop_node'].parameters['serial_port'] == estop_port
+    assert nodes['estop_node'].parameters['raw_dds_enabled'] is (sim == 'false')
 
 
 @pytest.mark.parametrize('sim, use_sim_time, included', [
@@ -506,7 +508,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     """
     nodes = _walk('h12_control.launch.py', sim='false')
     assert nodes['estop_node'] == Started('estop', [], 0.0,
-                                          {'use_sim_time': False, 'serial_port': ''})
+                                          {'use_sim_time': False, 'serial_port': '',
+                                           'raw_dds_enabled': True})
     assert nodes['safety_node'] == Started('golem_safety', [], 3.0, {
         'robot': 'h12', 'config': 'relax_safety_split.yaml', 'sim': False,
         'use_estop': True, 'use_sim_time': False})
@@ -522,7 +525,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     nodes = _walk('h12_control.launch.py', **sim)
     assert set(nodes) == {'estop_node', 'safety_node', 'frame_task_server', 'arm_planner_server'}
     assert nodes['estop_node'] == Started('estop', [], 0.0, {
-        'use_sim_time': True, 'serial_port': 'socket://127.0.0.1:15707'})
+        'use_sim_time': True, 'serial_port': 'socket://127.0.0.1:15707',
+        'raw_dds_enabled': False})
     assert nodes['safety_node'] == Started('golem_safety', [], 3.0, {
         'robot': 'h12', 'config': 'relax_safety_split.yaml', 'sim': True,
         'use_estop': True, 'use_sim_time': True})

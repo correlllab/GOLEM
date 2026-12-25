@@ -17,6 +17,9 @@ H1-2 that is `estop_node`, then `safety_node`. For the G1 it is `safety_node` al
 | `safety_sim.launch.py` | the simulator's `/clock`, `sim` true | the one the sim serves |
 | `safety_real.launch.py` | wall and boot clocks, `sim` false | the USB box |
 
+In a simulation `estop_node` runs without its raw DDS topic `h12/estop_status_raw`, because it
+opens that one on domain 0, the real robot's, whatever `ROS_DOMAIN_ID` says.
+
 Neither takes `sim` as an argument, and each refuses one that contradicts it.
 `golem_safety/safety_layer.py` builds both from `layers/<robot>.yaml`, which says what a
 robot runs beside `safety_node` ([keys](config/example.layer.yaml)).

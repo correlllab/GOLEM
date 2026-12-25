@@ -14,6 +14,7 @@
   <exec_depend>std_srvs</exec_depend>
   <exec_depend>custom_ros_messages</exec_depend>
   <exec_depend>golem_ompl</exec_depend>
+  <exec_depend>golem_safety</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>unitree_hg</exec_depend>

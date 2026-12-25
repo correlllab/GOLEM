@@ -117,7 +117,8 @@ class LowerBodyControllerNode(Node):
         for name, value in (('robot', robot), ('config', config)):
             if not value:
                 raise ValueError(f'parameter {name} is required')
-        refusal = lowerbody_refusal(robot, config, policy, sim=None)
+        refusal = lowerbody_refusal(robot, config, policy, sim=None,
+                                    domain=self.context.get_domain_id())
         if refusal is not None:
             raise ValueError(refusal)
         self._profile = load_profile(robot)

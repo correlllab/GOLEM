@@ -41,7 +41,7 @@ The G1 sim releases the band before starting automatically.
 |---|---|
 | `/lowstate`, `/safety/heartbeat` | Robot state and relay health |
 | `/safety/lowcmd_upper_in`, `/left_grasp_frame_pose` | Arm freshness and simulated startup readiness |
-| `/cmd_vel` | `Twist` in m/s and rad/s. Stale or non-finite commands become zero velocity. |
+| `/cmd_vel` | `Twist` in m/s and rad/s. Stale or non-finite commands become zero velocity. One still being sent when the policy starts, or when the band lets go, is ignored until it has sent zero, or nothing for `commands.timeout`, once; the log says `IGNORING`. |
 | `/lowerbody/height` | `Float32` in policy-specific units. Non-finite values are ignored. |
 | `/lowerbody/confirm_engage` | `Trigger` service. Read the response for readiness or refusal. |
 | `/lowerbody/active_policy` | Latched `String` containing the active name or `idle` |
@@ -81,7 +81,12 @@ HOMIE is restricted to non-commercial use. Keep its licence and README with the 
   ticks, invalid state, falls, configured excessive lag or policy failure
   can stop publication. **The safety relay keeps the last leg targets.
   The robot cannot balance on a frozen command.** Maintain support, diagnose
-  the fault and restart the bringup.
+  the fault and restart the bringup. Never restart this node alone: it
+  moves the legs as soon as it hears a heartbeat.
+- On a real robot `lowerbody.launch.py` starts only with
+  `start_position_verified:=true`, as the bringups do. A simulator's run
+  config is refused on ROS domain 0. `ros2 run` checks the domain but asks
+  for no verified pose.
 
 ## Testing and troubleshooting
 

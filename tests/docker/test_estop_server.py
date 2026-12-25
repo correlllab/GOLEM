@@ -23,7 +23,7 @@ SERVERS = {
     'robocasa': ROOT / 'golem_robocasa' / 'estop_server.py',
     'isaac': ROOT / 'CL_isaaclab_sim' / 'src' / 'python' / 'sensors' / 'estop_server.py',
 }
-SIM_ESTOP = ROOT / 'core_ws' / 'src' / 'golem_bringup' / 'golem_bringup' / 'sim_estop.py'
+SIM_ESTOP = ROOT / 'core_ws' / 'src' / 'golem_safety' / 'golem_safety' / 'sim_estop.py'
 SERIAL_INTERFACE = ROOT / 'core_ws' / 'src' / 'estop' / 'estop' / 'serial_interface.py'
 # s, how long a test waits for lines or a state change before it fails.
 WAIT_S = 3.0
@@ -294,7 +294,7 @@ class EstopPortContractTests(unittest.TestCase):
     """The sims and the bringup must agree on where the estop box is."""
 
     def test_both_sims_and_the_bringup_share_one_base_port(self):
-        """BASE_PORT is the same in both servers and in golem_bringup.sim_estop."""
+        """BASE_PORT is the same in both servers and in golem_safety.sim_estop."""
         ports = {name: load(path, f'port_{name}').BASE_PORT for name, path in SERVERS.items()}
         ports['bringup'] = load(SIM_ESTOP, 'sim_estop').BASE_PORT
         self.assertEqual(len(set(ports.values())), 1, ports)

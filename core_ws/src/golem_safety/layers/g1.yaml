@@ -1,0 +1,3 @@
+# The G1's safety layer beside safety_node; config/example.layer.yaml describes the keys.
+# The G1 has no hardware estop box.
+estop_box: false

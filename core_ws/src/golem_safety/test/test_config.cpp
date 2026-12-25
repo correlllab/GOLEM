@@ -328,15 +328,13 @@ TEST(Config, EstopResponseAfterIsRequired)
   EXPECT_EQ(parse("", h12()).estop_response.burst_count, 50);
 }
 
-// The H1-2 split configs' upper_seconds are 2.0 (default, tight) and 0.0 (relax, sim).
-TEST(Config, H12UpperStaleSecondsAreTheOldEffectiveValues)
+// SAFETY: every H1-2 split config reports a silent arm controller, after 2 s.
+TEST(Config, EveryH12SplitConfigReportsASilentUpperInput)
 {
-  EXPECT_DOUBLE_EQ(golem_safety::load_safety_config("default_safety_split", h12())
-    .stale.upper_seconds, 2.0);
-  EXPECT_DOUBLE_EQ(golem_safety::load_safety_config("tight_safety_split", h12())
-    .stale.upper_seconds, 2.0);
-  EXPECT_DOUBLE_EQ(golem_safety::load_safety_config("relax_safety_split", h12())
-    .stale.upper_seconds, 0.0);
+  for (const char * name : {"default_safety_split", "tight_safety_split", "relax_safety_split"}) {
+    EXPECT_DOUBLE_EQ(
+      golem_safety::load_safety_config(name, h12()).stale.upper_seconds, 2.0) << name;
+  }
 }
 
 // SAFETY: every G1 config writes the zero estop command until restart, logs, and runs

@@ -64,10 +64,10 @@ def test_the_nearest_instance_skips_ones_without_depth():
     assert nearest_index([None], (0, 0, 0)) is None
 
 
-def _frame(stamp_s=5, depth_m=0.30):
-    """Return a W x H HandFrame at `depth_m` everywhere, focal 100 px."""
+def _frame(stamp_s=5, depth_m=0.30, focal=0.9 * W):
+    """Return a W x H HandFrame at `depth_m` everywhere, `focal` px: by default 58 deg wide."""
     info = CameraInfo(width=W, height=H)
-    info.k = [100.0, 0.0, W / 2.0, 0.0, 100.0, H / 2.0, 0.0, 0.0, 1.0]
+    info.k = [focal, 0.0, W / 2.0, 0.0, focal, H / 2.0, 0.0, 0.0, 1.0]
     color = CompressedImage()
     color.header.stamp = Time(sec=stamp_s)
     color.header.frame_id = 'right_hand_color_optical_frame'
@@ -496,11 +496,34 @@ def test_a_target_cut_by_the_image_edge_is_no_sighting():
 
 
 def test_a_target_cut_by_the_far_finger_link_is_no_sighting():
-    """A box reaching the far finger link's edge (0.86 of the width) is refused."""
+    """A box reaching the far finger link's edge (0.4 of the depth off the axis) is refused."""
     node = _Node({'left': True, 'right': False})
     node.others = {'red block': [58.0, 20.0, 68.0, 40.0]}
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None and 'or the fingers' in why
+
+
+def test_the_far_finger_link_stays_in_its_direction_in_a_wider_picture():
+    """In an 89 deg wide picture the link lies nearer the middle than in a 58 deg wide one."""
+    node = _Node({'left': True, 'right': False})
+    node.hand_frame = lambda arm, after=None, stamp=None: _frame(focal=0.51 * W)
+    for u2, seen in ((52.0, True), (58.0, False)):
+        node.others = {'red block': [u2 - 8.0, 20.0, u2, 40.0]}
+        sight, _ = node.hand_look('red block', ['left'], RUN, GH)
+        assert (sight is not None) is seen
+
+
+def test_a_mostly_hidden_target_is_no_sighting_at_any_focal_length():
+    """A 60 px mask is enough at 72 px focal length and too small a part of the view at 135."""
+    strip = np.zeros((H, W), np.uint8)
+    strip[25:31, 50:60] = 255
+    for focal, seen in ((0.9 * W, True), (1.7 * W, False)):
+        node = _Node({'left': True, 'right': False})
+        node.hand_frame = lambda arm, after=None, stamp=None, f=focal: _frame(focal=f)
+        node.segment = lambda **_kw: Image(height=H, width=W, encoding='mono8', step=W,
+                                           data=strip.tobytes())
+        sight, why = node.hand_look('red block', ['left'], RUN, GH)
+        assert (sight is not None) is seen and (seen or 'mostly hidden' in why)
 
 
 def test_a_fresh_entry_stands_in_for_a_place_detection_and_a_hint_does_not():
@@ -607,8 +630,8 @@ def test_a_look_that_would_dip_to_the_support_is_dropped():
 
 
 def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
-    """Every aimed pose puts the remembered point at the aim pixel, deep enough to frame it."""
-    from golem_skills.look_aim import AIM_PIXEL, project
+    """Every aimed pose puts the remembered point where it aims, deep enough to frame it."""
+    from golem_skills.look_aim import AIM_XY, project
     node = _aim_node(_travel_by_roll)
     point = (0.50, -0.20, -0.107)
     node.aimed_look('cube', point, ['right'], RUN, GH)
@@ -616,7 +639,8 @@ def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
     for _, posture in node.moves:
         pose = posture['right']
         u, v, d = project(point, pose[:3], quat_to_rot(*pose[3:]), SIM_T, SIM_K)
-        assert (u / 256, v / 256) == pytest.approx(AIM_PIXEL, abs=1e-6) and d > 0.2
+        xy = (u - SIM_K[2]) / SIM_K[0], (v - SIM_K[5]) / SIM_K[4]
+        assert xy == pytest.approx(AIM_XY, abs=1e-6) and d > 0.2
 
 
 def test_the_aimed_look_without_the_reach_model_plans_every_move():

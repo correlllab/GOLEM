@@ -8,7 +8,7 @@ SDK's CRCs.
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
-SCANNED_DIRS = ('src', 'include', 'launch', 'scripts')
+SCANNED_DIRS = ('src', 'include', 'launch', 'scripts', 'golem_safety')
 SCANNED_FILES = ('CMakeLists.txt', 'package.xml')
 
 
@@ -16,7 +16,8 @@ def test_no_sdk_import():
     """No scanned file names unitree_sdk2py."""
     files = [PACKAGE / name for name in SCANNED_FILES]
     for directory in SCANNED_DIRS:
-        found = sorted(p for p in (PACKAGE / directory).rglob('*') if p.is_file())
+        found = sorted(p for p in (PACKAGE / directory).rglob('*') if p.is_file()
+                       and p.suffix != '.pyc')
         assert found, f'nothing to scan in {directory}/'
         files += found
     hits = [str(p.relative_to(PACKAGE)) for p in files

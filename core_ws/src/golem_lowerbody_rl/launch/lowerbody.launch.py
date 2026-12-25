@@ -3,10 +3,15 @@ Start the leg node, lowerbody_controller_node, once its robot, run config and po
 
 In order:
 1. The refusal (golem_lowerbody_rl.launch_check.lowerbody_refusal): the robot must be known,
-   the run config's sim must equal sim, a real-robot run config must wait for the
-   operator's confirm and release no band, and the policy must be one the robot lists. A
-   refusal raises "lowerbody: not starting: <reason>" before any node starts.
-2. lowerbody_controller_node, start_delay seconds (wall clock) later.
+   the run config's sim must equal sim, a simulator's must not run on ROS domain 0, a
+   real-robot run config must wait for the operator's confirm and release no band, and the
+   policy must be one the robot lists. A refusal raises "lowerbody: not starting: <reason>"
+   before any node starts.
+2. SAFETY: on a real robot (sim false) the operator's word that the start pose is safe,
+   start_position_verified:=true, or the same refusal. The node ramps the legs to the
+   pre-pose as soon as golem_safety's heartbeat comes; the operator's confirm gates only the
+   policy after that.
+3. lowerbody_controller_node, start_delay seconds (wall clock) later.
 
 Both robots' bringups include this file (golem_bringup's h12_lowerbody.launch.py and
 g1_core.launch.py); a bringup that includes it after other nodes runs the same check
@@ -35,6 +40,16 @@ def _text(context: LaunchContext, name: str) -> str:
 def _flag(context: LaunchContext, name: str) -> bool:
     """Return launch argument name as a bool (true/false, 1/0, ...)."""
     return evaluate_condition_expression(context, [LaunchConfiguration(name)])
+
+
+def _require_verified_start(context: LaunchContext) -> list:
+    """Raise RuntimeError on a real robot without start_position_verified:=true."""
+    if not _flag(context, 'sim') and not _flag(context, 'start_position_verified'):
+        raise RuntimeError(
+            'lowerbody: not starting: on a real robot the legs move to the pre-pose as soon as '
+            'golem_safety relays. Support the robot, check its start pose and pass '
+            'start_position_verified:=true')
+    return []
 
 
 def _start(context: LaunchContext) -> list:
@@ -86,6 +101,11 @@ def generate_launch_description() -> LaunchDescription:
             description='required, true|false: true for a simulator; a run config for the '
                         'other platform is refused'),
         DeclareLaunchArgument(
+            'start_position_verified', default_value='false',
+            description='true|false: on a real robot the node starts only with true, to be given '
+                        'after checking that the robot is supported and in a safe start pose; '
+                        'without effect in a simulator'),
+        DeclareLaunchArgument(
             'use_sim_time', default_value='false',
             description="true|false: true to run the node's clock on a simulator's /clock"),
         DeclareLaunchArgument(
@@ -94,5 +114,6 @@ def generate_launch_description() -> LaunchDescription:
         # the check runs first, so a refusal starts nothing
         lowerbody_check(LaunchConfiguration('robot'), LaunchConfiguration('config'),
                         LaunchConfiguration('policy'), LaunchConfiguration('sim')),
+        OpaqueFunction(function=_require_verified_start),
         OpaqueFunction(function=_start),
     ])

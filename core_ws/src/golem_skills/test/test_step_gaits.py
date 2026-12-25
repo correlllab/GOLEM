@@ -1,22 +1,17 @@
-"""Check the per-policy step settings: the key, the values' checks and the shipped files."""
+"""Check the per-policy step settings: the values' checks and the shipped files."""
 
 import glob
 import os
 
+from ament_index_python.packages import get_package_share_directory
 from golem_skills.skills.step import STEP_PARAMS
-from golem_skills.step_gaits import gait_values, load, policy_key, SHIPPED
+from golem_skills.step_gaits import gait_values, load
+from lmg_deploy.policy_key import policy_key
 import pytest
 import yaml
 
 CONFIG = os.path.join(os.path.dirname(__file__), '..', 'config')
 DEFAULTS = {name: default for name, (default, _) in STEP_PARAMS.items()}
-
-
-def test_the_key_is_the_run_and_the_checkpoint():
-    """The key names the run and the agent; another path is refused, not guessed at."""
-    assert policy_key('/x/PPO-1_Run/checkpoints/agent_5.pt') == 'PPO-1_Run/agent_5'
-    with pytest.raises(ValueError):
-        policy_key('/x/agent_5.pt')
 
 
 def test_an_unmeasured_policy_is_refused():
@@ -62,6 +57,10 @@ def test_an_empty_file_names_the_unmeasured_policy():
 
 
 def test_the_policy_lmg_deploy_ships_has_a_measured_gait():
-    """A new H1-2 export without step settings fails here, not when lmg_sim starts the skills."""
-    key, values = load(SHIPPED, 'h12', DEFAULTS)
+    """A new H1-2 export without step settings fails here, not when a robot runs it."""
+    path = os.path.join(get_package_share_directory('lmg_deploy'), 'policies', 'h12',
+                        'export.yaml')
+    with open(path) as f:
+        key = policy_key(yaml.safe_load(f)['source'])
+    values = load(key, 'h12', DEFAULTS)
     assert '/' in key and any(values['step_lmg_coast_forward'])

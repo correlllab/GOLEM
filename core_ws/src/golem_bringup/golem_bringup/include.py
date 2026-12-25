@@ -1,4 +1,4 @@
-"""Include another package's launch file: the one helper every golem_bringup launch file uses."""
+"""Include another package's launch file: the helpers every golem_bringup launch file uses."""
 
 import os
 
@@ -7,7 +7,7 @@ from launch.actions import IncludeLaunchDescription
 from launch.condition import Condition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 
-__all__ = ['include']
+__all__ = ['include', 'include_safety']
 
 
 def include(package: str, launch_file: str, launch_arguments: dict | None = None,
@@ -24,3 +24,14 @@ def include(package: str, launch_file: str, launch_arguments: dict | None = None
         launch_arguments=(launch_arguments or {}).items(),
         condition=condition,
     )
+
+
+def include_safety(sim: bool, launch_arguments: dict) -> IncludeLaunchDescription:
+    """
+    Include golem_safety's safety layer: safety_sim.launch.py with sim, else safety_real's.
+
+    launch_arguments are those files' own (robot, config, estop_serial_port, start_delay).
+    SAFETY: the real file refuses a bringup that has set use_sim_time true.
+    """
+    return include('golem_safety', 'safety_sim.launch.py' if sim else 'safety_real.launch.py',
+                   launch_arguments)

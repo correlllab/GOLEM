@@ -39,8 +39,8 @@ ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rv
 ```
 
 Open another shell with `docker exec -it golem_ros bash`. Source the workspace
-and check that the robot is settled in `waiting_confirm`. Stop velocity
-publishers and cancel navigation goals before confirming.
+and check that the state is `waiting_confirm`: the robot holds the pre-pose with every
+joint in place. Stop velocity publishers and cancel navigation goals before confirming.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -61,6 +61,7 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 | `/lowstate`, `/safety/heartbeat` | State and permission to start pre-posing |
 | `/safety/lowcmd_upper_in`, `/safety/lowcmd_lower_in` | Upper and lower body motor targets |
 | `/marl_deploy_node/state` | Latched phase or fault reason |
+| `/marl_deploy_node/policy` | Latched `<run>/<agent>` of the running policy, from its export's `source.checkpoint`; empty (unknown) when that names none. Two exports of one checkpoint have the same name |
 | `/cmd_vel`, `/nav_cmd_vel` | Operator and Nav2 `Twist` streams, m/s and rad/s |
 | `/grasp_frame_target` | `GraspFrameTarget` action, one goal at a time |
 | `/left_grasp_frame_pose`, `/right_grasp_frame_pose` | Measured grasp poses in `pelvis` |
@@ -68,8 +69,10 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 
 A fresh operator command, including zero, overrides Nav2. After the default
 0.5 s timeout a live Nav2 command can take over. With neither stream active
-the command goes to zero. Engagement clears prior velocity commands.
-A publisher still running can move the robot on its next message.
+the command goes to zero. At engagement prior commands are cleared, and an input
+still being sent (a held joystick, a running Nav2 goal) is ignored until it has sent
+zero, or nothing for 0.5 s, once. The robot stands meanwhile, the other input does not
+take over, and the log says `IGNORING`. A new command after that moves the robot at once.
 
 Arm targets in other TF frames resolve once, then move with the stance.
 Leave an arm’s frame ID empty to preserve it. Every goal is checked against the
@@ -101,6 +104,9 @@ The [deploy config](policies/h12/h12.yaml) and [export](policies/h12/export.yaml
 must come from the same iteration. See the [deploy schema](config/example.yaml)
 and [export schema](config/example.export.yaml) for control rate, observations,
 joint limits, command ranges, target tolerances and IMU conventions.
+The deploy config's optional `arm_range` lets the elbows and wrists reach nearer the
+policy's target limits than it trained. Check that the arm holds such a pose, loaded too:
+the margin left is what it holds itself up with.
 Inspect `ros2 launch golem_bringup lmg_sim.launch.py --show-args` for startup
 settings. The launch selects the robot’s policy folder directly.
 
@@ -175,13 +181,12 @@ pre-pose. Confirmation separately engages the policy. Inspect the
 [recorded engagement hazards](../golem_sys_id/reports/2026-12-17_sim_to_real.md)
 before any retry.
 
-**Arm goals are checked against the robot's own body only,** judged by coarse
-spheres that leave parts of the shoulders and lower torso outside. Neither the
-check nor the arm guard, which stops an arm already closing on the body, sees
-the legs below the thighs or held objects. Planned goals avoid the surroundings
-only with the launch's `planner_obstacles`; goals with `plan` false never do.
-After a mesh change run `scripts/cover_links.py` to renew the
-[lower-body spheres](config/arm_guard_spheres.yaml).
+**Arm goals are checked against the robot's own body only.** The check and the arm guard, which stops an arm already
+closing on the body, use the same spheres over the whole torso, head, hips, thighs and arms, for the standard gripper
+fingers. They see neither the legs below the thighs nor held objects. The guard's braking distance is a middle value
+measured on one real stop and the simulator ([settings](config/example.yaml)): keep people and hands clear.
+Planned goals avoid the surroundings only with the launch's `planner_obstacles`; goals with `plan` false never do.
+The guard's model is [golem_safety's](../golem_safety/README.md#arm-guard-model).
 
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.
@@ -205,7 +210,13 @@ for simulation coverage. The standard closed-loop H1-2 test uses different
 controllers.
 
 - `waiting_heartbeat` — check safety startup, robot identity and the estop.
-- `waiting_confirm` — check pre-pose tracking and the service response.
+- `waiting_confirm` — the pre-pose is held and the confirm will be taken.
+- `not_settled` — a joint stays out of place 8 s after the ramp. The node goes on holding and the
+  policy does not take over; the log names the joint, its error and its range every 5 s. See what
+  holds or loads it. If it does not come in place, stop: support the robot and restart the bringup.
+  There is no override.
+- The confirm is `refused` — it counts only in `waiting_confirm` and is not remembered. The answer
+  says why; confirm again once the pre-pose is held.
 - `ARM PLANNER NOT RUNNING` while waiting or in the response to the confirm — `arm_planner_server`
   did not start or has stopped. Planned arm goals will be refused; the rest works. If it stays
   after a few seconds, find the server's error in the launch's output and restart the bringup

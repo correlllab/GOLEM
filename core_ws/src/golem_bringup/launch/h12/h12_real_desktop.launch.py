@@ -1,27 +1,40 @@
 """
 Start the real H1-2's companion-desktop half: model servers, skills, RViz, hand cameras.
 
-    ros2 launch golem_bringup h12_real_desktop.launch.py [use_hand_cameras:=true]
+    ros2 launch golem_bringup h12_real_desktop.launch.py
 
-When the robot runs the whole-body policy (lmg_real.launch.py), add
-step_gait:=lmg_deploy for the step settings measured in the sim for it.
+The same command serves h12_real_robot, lmg_real and h12_real_slam, before or after them:
+start_checks names what the robot runs. step_gait:=lmg_deploy chooses the step settings
+measured in the sim for the whole-body policy (lmg_real).
+After an estop restart this file too: golem_skills keeps its arm halt until then.
 Start no golem_skills by hand beside this file: two nodes would serve the same actions.
 
-All start at once, on the wall clock: the hand RealSense cameras (use_hand_cameras), the
-model servers with YOLO and golem_skills (use_skills), and RViz (use_rviz). The state publishers,
+All start at once: the hand RealSense cameras when they are plugged in here
+(use_hand_cameras), the model servers with YOLO and golem_skills (use_skills), RViz
+(use_rviz), and start_checks, whose `start check:` lines say what the robot runs and what
+it is not delivering. The state publishers,
 safety layer, frame_task_server and leg control run on the onboard PC
 (h12_real_robot.launch.py). Export the robot's ROS_DOMAIN_ID (0) in the launching shell.
 """
 import os
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup.hand_cameras import start_here
 from golem_bringup.include import include
 from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _hand_cameras(context):
+    """Say whether the hand cameras' drivers start here, and start them if so."""
+    start, why = start_here(LaunchConfiguration('use_hand_cameras').perform(context))
+    return [LogInfo(msg=f'hand cameras {"started" if start else "not started"} here: {why}'),
+            *([include('cl_realsense', 'h12_hand_cameras.launch.py')] if start else [])]
 
 
 def generate_launch_description():
@@ -29,13 +42,20 @@ def generate_launch_description():
     bringup_share = get_package_share_directory('golem_bringup')
     default_rviz = os.path.join(bringup_share, 'rviz', 'h12', 'main.rviz')
 
-    # The real robot runs on the wall clock: there is no /clock.
-    wall_time = {'use_sim_time': 'false'}
+    sim_time = {'use_sim_time': LaunchConfiguration('use_sim_time')}
+    sim_time_param = {'use_sim_time': ParameterValue(
+        LaunchConfiguration('use_sim_time'), value_type=bool)}
 
     return LaunchDescription([
         DeclareLaunchArgument(
-            'use_hand_cameras', default_value='false',
-            description='true: start both hand RealSense cameras and their static TFs'),
+            'use_sim_time', default_value='false',
+            description='true: every node but the camera drivers runs on /clock, to try this '
+                        'file against a sim, which has the cameras itself; '
+                        'false (default): on the wall clock, as the real robot'),
+        DeclareLaunchArgument(
+            'use_hand_cameras', default_value='auto',
+            description='auto (default): start both hand RealSense cameras and their static '
+                        "TFs when one is plugged into this computer; true or false: do or don't"),
         DeclareLaunchArgument('use_skills', default_value='true',
                               description='true: start graspgen_server and golem_skills '
                                           '(/skill/*)'),
@@ -52,15 +72,17 @@ def generate_launch_description():
                               description='true: golem_skills records each grasp and '
                                           'pick_place run under its logs/runs/<skill>/'),
         DeclareLaunchArgument('step_gait', default_value='',
-                              description="'lmg_deploy' when the robot runs lmg_real.launch.py: "
-                                          'golem_skills steps with the settings measured in the '
-                                          'sim for that policy (unmeasured on the real H1-2); '
-                                          "empty (default): with the ALMI legs' settings"),
+                              description="'lmg_deploy': golem_skills steps with the settings "
+                                          'measured in the sim for the whole-body policy the '
+                                          'robot runs (unmeasured on the real H1-2); empty '
+                                          "(default): with the ALMI legs' settings"),
         DeclareLaunchArgument('step_nav_cmd_vel_topic', default_value=NAV_CMD_VEL_TOPIC,
-                              description="Nav2's own velocity topic, whose silence a step waits "
-                                          'for beside that of /cmd_vel. The default is '
-                                          "lmg_real.launch.py's; with h12_real_robot.launch.py "
-                                          'nothing publishes there and it has no effect'),
+                              description="Nav2's own velocity topic. With the whole-body policy "
+                                          "a step sends its velocities there, so that an "
+                                          "operator's /cmd_vel wins, and waits for silence on "
+                                          'both. The policy must listen there: the default is '
+                                          "lmg_real.launch.py's. With h12_real_robot.launch.py "
+                                          'steps go out on /cmd_vel and it has no effect'),
         DeclareLaunchArgument('skills_params_file', default_value='',
                               description='Path of a ROS parameter file for golem_skills, which '
                                           'wins over every argument here; under any node name '
@@ -69,16 +91,14 @@ def generate_launch_description():
         DeclareLaunchArgument('use_rviz', default_value='true',
                               description='true: start RViz on main.rviz'),
 
-        # Both hand RealSense cameras and their camera -> link static TFs. They
-        # run here when the wrists' USB cables do (lmg_real.launch.py starts them on the
-        # onboard PC instead: never both); the head camera starts with the onboard
-        # drivers (h12_real_drivers.launch.py).
-        include('cl_realsense', 'h12_hand_cameras.launch.py',
-                condition=IfCondition(LaunchConfiguration('use_hand_cameras'))),
+        # Both hand RealSense cameras and their camera -> link static TFs. They run where the
+        # wrists' USB cables end: here, or on the onboard PC (lmg_real.launch.py), never both;
+        # the head camera starts with the onboard drivers (h12_real_drivers.launch.py).
+        OpaqueFunction(function=_hand_cameras),
 
         # Perception servers, YOLO and the LLM-callable skills.
         include('golem_bringup', 'h12/golem_vision_models.launch.py', {
-            **wall_time,
+            **sim_time,
             'use_yolo': 'true',
             'use_skills': LaunchConfiguration('use_skills'),
             'model_logging': LaunchConfiguration('model_logging'),
@@ -90,13 +110,25 @@ def generate_launch_description():
             'skills_params_file': LaunchConfiguration('skills_params_file'),
         }),
 
+        # Says here what the robot runs, and when its clock is off, the arm planner is missing
+        # or a camera is silent or slow; it only prints.
+        Node(
+            package='golem_bringup',
+            executable='start_checks',
+            name='start_checks',
+            parameters=[sim_time_param, {'step_gait': ParameterValue(
+                LaunchConfiguration('step_gait'), value_type=str)}],
+            output='screen',
+            emulate_tty=True,
+        ),
+
         # The operator's view, and where Nav2 goals are set.
         Node(
             package='rviz2',
             executable='rviz2',
             name='rviz2',
             arguments=['-d', default_rviz],
-            parameters=[{'use_sim_time': False}],
+            parameters=[sim_time_param],
             output='screen',
             emulate_tty=True,
             condition=IfCondition(LaunchConfiguration('use_rviz')),

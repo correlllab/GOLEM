@@ -57,6 +57,7 @@ def generate_launch_description():
             'config': LaunchConfiguration('lowerbody_config'),
             'policy': LaunchConfiguration('policy'),
             'sim': LaunchConfiguration('sim'),
+            'start_position_verified': LaunchConfiguration('start_position_verified'),
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'start_delay': '0.0',
         }, condition=leg_node_condition(LaunchConfiguration('start_position_verified'))),

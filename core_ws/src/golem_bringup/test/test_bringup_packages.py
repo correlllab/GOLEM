@@ -664,7 +664,7 @@ def test_h12_bringups_check_the_legs_before_any_node(launch_file, args, config, 
     monkeypatch.setattr(launch_check, 'lowerbody_refusal', refuse)
     with pytest.raises(RuntimeError, match='^lowerbody: not starting: refused for the test$'):
         _started(description.entities, _context(description, **args))
-    assert calls == [(('h12', config, 'almi'), {'sim': sim})]
+    assert calls == [(('h12', config, 'almi'), {'sim': sim, 'domain': 94})]  # conftest's
 
 
 @pytest.mark.parametrize('launch_file, args', [

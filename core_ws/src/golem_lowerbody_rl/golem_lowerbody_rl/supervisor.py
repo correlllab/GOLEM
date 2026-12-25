@@ -103,7 +103,8 @@ STEADY_FILLING = '/lowstate has not been steady for long enough yet'
 LATCH_TAIL = ('Stopped commanding the legs for good; golem_safety keeps relaying their last '
               'command, which does not balance the robot (it estops instead when /lowstate '
               "has a non-finite joint value, a joint past limits.estop or another robot's "
-              'mode_machine). Restart the node to clear')
+              'mode_machine). Keep the robot supported and restart the bringup: this node, '
+              'restarted alone, moves the legs at once')
 HEARTBEAT_TAIL = 'Stopped commanding the legs for good. Restart the bringup to clear'
 
 

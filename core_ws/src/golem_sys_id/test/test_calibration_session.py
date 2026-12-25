@@ -1,6 +1,7 @@
 """Test what a hand calibration run decides, on a simulated robot and its board."""
 
 import copy
+from dataclasses import replace
 import functools
 import math
 import os
@@ -249,13 +250,15 @@ def make(tmp_path):
     made = []
 
     def build(robot=None, checker=None, answers=(), arms=ARMS, min_views=4,
-              move_board=False, config=None):
+              move_board=False, config=None, surface=(None, None)):
         """Return the parts; without `config` the planner wants `min_views` and little else."""
         parts = SimpleNamespace(robot=robot or SimRobot(), checker=checker or Clear(),
                                 operator=Asked(answers), said=[],
                                 dataset=Dataset(tmp_path / str(len(made)), {}))
         made.append(parts)
         settings = load_settings(CONFIG)
+        settings = replace(settings, scene=replace(
+            settings.scene, surface_below_m=surface[0], surface_extent_m=surface[1]))
         config = config or PlannerConfig(
             min_views=min_views, max_attempts=12, sides=1, side_views=1, min_axis_angle_deg=0.0,
             axis_span_deg=0.0, roll_span_deg=0.0, distance_views=0)
@@ -346,7 +349,17 @@ def test_arms_away_from_home_go_there_first_and_it_is_asked(make):
     run = make(robot)
     run.session.run()
     assert set(robot.moves[0]) == {'left', 'right'}
-    assert 'NOT checked' in run.operator.asked[0]
+    assert 'NOT checked against the board, its stand or any table' in run.operator.asked[0]
+
+
+@pytest.mark.parametrize('surface, words', [
+    ((None, None), 'No table or other surface is checked'),
+    ((0.25, 0.9), "0.250 m below the board's centre is checked up to 0.90 m")])
+def test_the_operator_is_told_whether_a_table_is_checked(make, surface, words):
+    """SAFETY: before the first move it is said what is checked below the board, and how far."""
+    run = make(surface=surface)
+    run.session.run()
+    assert words in run.said[1]
 
 
 def test_a_view_is_saved_with_what_was_asked_and_what_happened(make):

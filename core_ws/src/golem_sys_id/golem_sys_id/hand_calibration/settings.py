@@ -17,7 +17,8 @@ import yaml
 ARMS = ('left', 'right')
 # m, more than any stand's height: a larger surface_below_m was meant in another unit
 SURFACE_BELOW_MAX_M = 2.0
-# m, less than any surface a board stands on: a smaller surface_extent_m was too
+# m, less than any surface a board stands on: a smaller surface_extent_m was also in
+# another unit
 SURFACE_EXTENT_MIN_M = 0.1
 
 
@@ -185,8 +186,8 @@ def check_surface(scene):
         raise ValueError('scene.surface_extent_m must be a finite number of at least '
                          f'{SURFACE_EXTENT_MIN_M:g} m, not {extent:g}')
     if below is not None and extent is None:
-        raise ValueError('scene.surface_below_m needs scene.surface_extent_m too: how far the '
-                         "surface reaches from the board's centre, towards the robot as well")
+        raise ValueError('scene.surface_below_m needs scene.surface_extent_m too: the '
+                         "distance from the board's centre to the surface's farthest corner")
 
 
 def parse_settings(raw):

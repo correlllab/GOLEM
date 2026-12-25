@@ -148,13 +148,14 @@ Before starting:
   a border of one square and 15 mm);
 - state what the arms could hit below the board, or the program does not start. For a table,
   `--surface-below-mm` is its depth below the board's centre and `--surface-extent-mm` the distance
-  from there to its farthest edge, **towards the robot as well**. `--no-surface` says that none is
+  from there to its **farthest corner**, wherever the robot stands. `--no-surface` says that none is
   within reach. **Nothing else around the board is checked: keep the space between it and the robot
   free;**
-- clear the way to `home`: the first move there comes before any board has been seen, and is not
-  checked.
+- clear the way to `home`: the first move there comes before any board has been seen, and is checked
+  against neither the board nor a table.
 
-In a terminal of the ROS container, on the simulator's domain:
+In a terminal of the ROS container, on the simulator's domain, with its Calibration task, which has
+no table:
 
 ```bash
 ros2 run golem_sys_id collect_hand_calibration --cols 8 --rows 5 --square-mm 40 --no-surface
@@ -167,12 +168,12 @@ pause. An arm that does not see the board from home ends with `board not found`.
 
 **Moving the board.** For a small board that one hand sees at a time, near its camera (10 mm squares
 at 0.35 m), give `--move-board`. When the first arm is done both arms go home and hold there, and
-the program names the hand to put the board in front of. It waits for `go`, with `--auto` too, so
-it does not start without a terminal. **The motors stay on while you are next to the hands, and only this
-program waits: other programs may still send goals. Use the estop if an arm moves. Once the board
-stands, step back out of both arms' reach before you confirm.** After `go` the arm looks from home
-and moves only once it sees the board; without it you are asked again, and `skip` ends the run
-without that arm.
+the program names the hand to put the board in front of. It waits for `go`, with `--auto` too, so it
+does not start without a terminal. A stated surface must hold for both places. **The motors stay on
+while you are next to the hands, and only this program waits: other programs may still send goals.
+Use the estop if an arm moves. Once the board stands, step back out of both arms' reach before you
+confirm.** After `go` the arm looks from home and moves only once it sees the board; without it you
+are asked again, and `skip` ends the run without that arm.
 
 `--help` lists the other arguments, and `config/h12/example.hand_calibration.yaml` every setting.
 

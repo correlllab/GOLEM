@@ -99,6 +99,7 @@ def test_a_surface_that_would_not_be_checked_is_refused(surface, words):
 def test_a_stated_surface_reaches_the_clearance_check():
     """The command line's surface is an obstacle up to its edge; --no-surface leaves none."""
     def scene(*surface):
+        """Return the obstacles of a board with the command line's `surface`."""
         settings = collector.make_settings(collector.parse_arguments([*BOARD, *surface]))
         return collector.reach.board_scene(np.eye(4), 8, 5, 0.04, settings.scene)
     table = scene('--surface-below-mm=250', '--surface-extent-mm=900')
@@ -109,9 +110,10 @@ def test_a_stated_surface_reaches_the_clearance_check():
 
 def test_no_surface_contradicting_a_stated_one_is_refused(tmp_path, capsys):
     """--no-surface never switches off a surface given beside it or in the settings file."""
-    with pytest.raises(SystemExit):
-        collector.parse_arguments([*BOARD, '--no-surface', '--surface-below-mm=250'])
-    assert '--no-surface goes with neither' in capsys.readouterr().err
+    for surface in ('--surface-below-mm=250', '--surface-extent-mm=900'):
+        with pytest.raises(SystemExit):
+            collector.parse_arguments([*BOARD, '--no-surface', surface])
+        assert '--no-surface goes with neither' in capsys.readouterr().err
     path = tmp_path / 'table.yaml'
     with open(CONFIG, encoding='utf-8') as stream:
         path.write_text(stream.read().replace('surface_below_m: null', 'surface_below_m: 0.25')

@@ -79,9 +79,9 @@ scene:
   # m from the board's centre down to a table or other surface, 0 to 2. With null a run needs
   # --surface-below-mm, which replaces it, or --no-surface
   surface_below_m: null
-  # m the surface reaches from the board's centre to its farthest edge, towards the robot as
-  # well, at least 0.1: a square of twice that side is checked. Needed with surface_below_m;
-  # --surface-extent-mm replaces it
+  # m from the board's centre to the surface's farthest corner, at least 0.1: a square of twice
+  # that side is checked, which covers a table however it is turned. Needed with
+  # surface_below_m; --surface-extent-mm replaces it
   surface_extent_m: null
 
 capture:

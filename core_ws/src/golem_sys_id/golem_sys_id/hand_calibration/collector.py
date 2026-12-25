@@ -3,6 +3,8 @@ Collect hand-camera calibration views of a fixed checkerboard with the H1-2's tw
 
     ros2 run golem_sys_id collect_hand_calibration --cols 8 --rows 5 --square-mm 40 --no-surface
 
+is for the simulator's Calibration task, which has no table.
+
 Both hands see the one board from home and nobody touches it, or the operator moves it from hand
 to hand (--move-board).
 
@@ -905,11 +907,12 @@ def parse_arguments(arguments):
                              'home, to have it moved to the other hand')
     parser.add_argument('--surface-below-mm', type=float,
                         help="how far below the board's centre a table or other surface is, mm "
-                             "(default: the settings'). With --move-board it must hold for both "
-                             'places')
+                             "(default: the settings'). This and --surface-extent-mm, or "
+                             '--no-surface, must be given. With --move-board both must hold for '
+                             'both places')
     parser.add_argument('--surface-extent-mm', type=float,
-                        help="how far that surface reaches from the board's centre, mm: the "
-                             'farthest edge, towards the robot as well (default: the settings\')')
+                        help="the distance from the board's centre to that surface's farthest "
+                             "corner, mm (default: the settings')")
     parser.add_argument('--no-surface', action='store_true',
                         help="nothing but the board's stand is within reach of either arm: no "
                              'surface is checked')
@@ -926,8 +929,8 @@ def parse_arguments(arguments):
     options = parser.parse_args(arguments)
     if len(set(options.arms)) != len(options.arms):
         parser.error('--arms names an arm twice')
-    if options.no_surface and (options.surface_below_mm, options.surface_extent_mm) != (None,
-                                                                                        None):
+    surface = (options.surface_below_mm, options.surface_extent_mm)
+    if options.no_surface and surface != (None, None):
         parser.error('--no-surface goes with neither --surface-below-mm nor --surface-extent-mm')
     return options
 

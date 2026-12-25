@@ -318,7 +318,8 @@ class Session:
                          for arm, gap in away.items())
         answer = self.operator.ask(
             f'Both arms go home (away by {text}). The board has not been seen yet, so this '
-            'move is NOT checked against it: confirm only if the way is clear.')
+            'move is NOT checked against the board, its stand or any table: confirm only if the '
+            'way is clear.')
         if answer != GO:
             raise Stop('operator', 'the first move home was not confirmed')
         moved = self.robot.move(dict(self.home), self.settings.move.home_timeout_s, None)

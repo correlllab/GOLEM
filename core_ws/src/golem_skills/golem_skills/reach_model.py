@@ -19,6 +19,7 @@ from typing import Optional
 
 import numpy as np
 import pinocchio as pin
+from pink.exceptions import NoSolutionFound
 
 from golem_upper_ik.core.ik_solver import IKSolver
 from golem_upper_ik.core.robot_model import FixedState, RobotModel
@@ -249,7 +250,11 @@ class ReachModel:
         return pinch, T @ offset
 
     def follow(self, frame, T):
-        """Step the IK toward 4x4 pose `T` until it stops improving; return (m, rad) left."""
+        """
+        Step the IK toward 4x4 pose `T` until it stops improving; return (m, rad) left.
+
+        Where no step meets the IK's limits and its self-collision barrier it stops too.
+        """
         self.ik.clear_frame_tasks()
         self.ik.add_frame_task('reach', frame, target=pin.SE3(T[:3, :3], T[:3, 3]))
         task = self.ik.frame_tasks['reach']
@@ -262,7 +267,11 @@ class ReachModel:
                     len(history) > REACH_STABLE_STEPS
                     and history[-REACH_STABLE_STEPS - 1] - lin < REACH_STABLE_M):
                 break
-            self.ik.integrate(self.ik.ik_step_reduced())
+            try:
+                step = self.ik.ik_step_reduced()
+            except NoSolutionFound:
+                break
+            self.ik.integrate(step)
         err = task.compute_error(self.ik.configuration_reduced)
         return float(np.linalg.norm(err[:3])), float(np.linalg.norm(err[3:]))
 

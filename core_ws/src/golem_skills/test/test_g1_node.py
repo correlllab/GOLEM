@@ -75,6 +75,8 @@ def test_g1_grasp_frame_moves_target_the_pinch_frame(g1):
     g1._last_beat = g1._monotonic()
     T = np.eye(4)
     T[:3, 3] = (0.35, 0.15, 0.05)
+    # the hand is measured near the target, so the direct move is one goal
+    g1.measured_frame_pose = lambda _frame: matrix_to_pose(T)
     g1.move_frame_to('left_dex3_grasp_frame', matrix_to_pose(T), duration_sec=1.0)
     assert len(sent) == 1
     goal = sent[0]

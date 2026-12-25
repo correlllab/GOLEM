@@ -305,11 +305,9 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     `starts` and `targets`: arm -> Pose in one frame. Each arm's straight line is
     cut into waypoints at most `step_m` / `step_rad` apart (line_waypoints); the
     goals advance every arm together, an arm with fewer waypoints holding its
-    target, and the last goal is `targets` itself. An arm with no start keeps its
-    target in every goal.
+    target, and the last goal is `targets` itself.
     """
-    lines = {arm: (line_waypoints(starts[arm], pose, step_m, step_rad)
-                   if starts.get(arm) is not None else [pose])
+    lines = {arm: line_waypoints(starts[arm], pose, step_m, step_rad)
              for arm, pose in targets.items()}
     n = max(len(w) for w in lines.values())
     goals = [{arm: w[min(k, len(w) - 1)] for arm, w in lines.items()} for k in range(n)]
@@ -1122,8 +1120,9 @@ class SkillsBase(SkillClients, Perception, Node):
         the arm controller never runs a long direct move at full speed. The
         intermediate goals count as reached within SPLIT_LIN_TOL / SPLIT_ANG_TOL;
         the last is `_send_one_grasp_goal` with the caller's arguments, sharing
-        the `duration_sec` budget. A planned goal goes as one. An arm whose
-        pose is not measured within GRASP_POSE_WAIT_SEC is not split.
+        the `duration_sec` budget. A planned goal goes as one. When the pose of an arm
+        in `targets` is not measured within GRASP_POSE_WAIT_SEC, no unplanned goal is
+        sent: how long the move is, is not known.
 
         SAFETY: when the balance guard stops the move (balance_halt_reason), the
         arms go back to the poses the move started from (_retract_after_trip) and
@@ -1160,6 +1159,12 @@ class SkillsBase(SkillClients, Perception, Node):
         if do_plan:
             return self._send_one_grasp_goal(targets, duration_sec, outer_gh, True, tag,
                                              stable_stop_msgs, lin_tol, ang_tol)
+        unmeasured = [arm for arm in targets if starts.get(arm) is None]
+        if unmeasured:
+            self.get_logger().error(
+                f'arm move [{tag}] not sent: the pose of the {" and ".join(unmeasured)} hand is '
+                'not measured, so the move cannot be split into short goals')
+            return False
         goals = split_direct_goal(starts, targets)
         if len(goals) > 1:
             self.get_logger().info(

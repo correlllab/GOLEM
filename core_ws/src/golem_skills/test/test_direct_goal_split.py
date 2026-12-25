@@ -1,11 +1,15 @@
 """Test that a long unplanned arm goal is cut into short goals."""
 
 import math
+from types import SimpleNamespace
+from unittest.mock import Mock
 
-from golem_skills.base import DIRECT_GOAL_MAX_M, DIRECT_GOAL_MAX_RAD, split_direct_goal
+from golem_skills.base import (DIRECT_GOAL_MAX_M, DIRECT_GOAL_MAX_RAD, SkillsBase,
+                               split_direct_goal)
 from golem_skills.grasp_synthesis.common import pose_at
 from golem_skills.perception_utils import pose_quat, pose_xyz, quat_geodesic
 import numpy as np
+import pytest
 
 
 def _turned(point, q):
@@ -64,7 +68,22 @@ def test_two_arms_advance_together():
     assert all(np.allclose(pose_xyz(g['left']), pose_xyz(targets['left'])) for g in goals)
 
 
-def test_unmeasured_arm_is_not_split():
-    """An arm without a measured start goes straight to its target."""
-    targets = {'right': pose_at((0.25, -0.28, -0.30))}
-    assert split_direct_goal({'right': None}, targets) == [targets]
+@pytest.mark.parametrize('plan, starts, sent', [
+    (False, {'left': None, 'right': None}, 0),
+    # one hand measured: the other's move is as unknown
+    (False, {'left': pose_at((0.25, 0.28, 0.18)), 'right': None}, 0),
+    (False, {'left': pose_at((0.25, 0.28, 0.18)), 'right': pose_at((0.25, -0.28, 0.18))}, 1),
+    # a planned move is no direct one: the planner starts from the controller's own state
+    (True, {'left': None, 'right': None}, 1)])
+def test_a_direct_move_of_an_unmeasured_hand_is_not_sent(plan, starts, sent):
+    """SAFETY: a direct move of unknown length could be one long goal, so nothing goes out."""
+    targets = {'left': pose_at((0.25, 0.28, 0.17)), 'right': pose_at((0.25, -0.28, 0.17))}
+    goals, log = [], Mock()
+    node = SimpleNamespace(
+        _send_one_grasp_goal=lambda goal, *_a: goals.append(goal) or True,
+        get_logger=lambda: log, robot_now=lambda: 0.0)
+    ok = SkillsBase._send_split_or_planned(node, targets, starts, 5.0, None, plan, 'move',
+                                           None, None, None)
+    assert len(goals) == sent and ok == bool(sent)
+    assert log.error.called != bool(sent)
+    assert sent or 'right hand is not measured' in log.error.call_args[0][0]

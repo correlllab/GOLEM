@@ -1,7 +1,7 @@
-# FAST-LIO on the H1-2's MID-360, for the real robot and both simulators; every key is
-# described in ../example.fastlio.yaml. Values are the real-verified reference stack's
-# (correlllab/fast_lio_nav2_humanoid, fast_lio_nav2_integration/config/mid360.yaml)
-# where no comment gives another reason.
+# FAST-LIO on the H1-2's MID-360, for the real robot and RoboCasa (Isaac's lidar is
+# upright); every key is described in ../example.fastlio.yaml. Values are the
+# real-verified reference stack's (correlllab/fast_lio_nav2_humanoid,
+# fast_lio_nav2_integration/config/mid360.yaml) where no comment gives another reason.
 #
 # The MID-360 hangs upside down under the head, and /livox/lidar and /livox/imu are both
 # in its raw frame, the URDF's livox_link and livox_imu_link: the sims publish them from
@@ -44,7 +44,8 @@
             # Not estimated online: body_to_pelvis hangs the pelvis off body by the values
             # below, so an estimate that wanders from them moves the pelvis. In RoboCasa it
             # wandered 29 mm in 15 min of turns on the spot, though the file's values are
-            # exact there. Their error, now uncorrected, is unmeasured on the real H1-2.
+            # exact there. On the real H1-2 the offset is Livox's figure, the tilt is
+            # measured (see the URDF) and the yaw is assumed 0.
             extrinsic_est_en:  false
             # The URDF's livox_link in livox_imu_link (h1_2_magpie_ros.urdf), under a
             # degree from identity because the points and the IMU share the inversion;

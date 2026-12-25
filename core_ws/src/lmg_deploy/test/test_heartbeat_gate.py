@@ -58,15 +58,19 @@ class Rig:
         self._lowstate_pub = self.plant.create_publisher(LowState, "/lowstate", best_effort)
         self._beat_pub = self.plant.create_publisher(Bool, "/safety/heartbeat", 10)
         self.q0 = 0.0
+        self.pose = None   # rad, 27: every joint, over q0
         self.beating = False
         self.lowstate_timer = self.plant.create_timer(1.0 / LOWSTATE_HZ, self._publish_lowstate)
         self.plant.create_timer(1.0 / BEAT_HZ, self._publish_beat)
 
     def _publish_lowstate(self):
-        """Publish an H1-2 /lowstate with joint 0 at q0."""
+        """Publish an H1-2 /lowstate with joint 0 at q0, or every joint at pose."""
         msg = LowState()
         msg.mode_machine = H12_MODE_MACHINE
         msg.motor_state[0].q = float(self.q0)
+        if self.pose is not None:
+            for motor, q in zip(msg.motor_state, self.pose):
+                motor.q = float(q)
         self._lowstate_pub.publish(msg)
 
     def _publish_beat(self):
@@ -156,7 +160,8 @@ def test_a_planner_that_is_not_there_is_named_before_the_confirm_and_in_its_answ
     node.get_logger = lambda: type("Log", (), {
         "info": staticmethod(lambda *a, **k: None), "error": logger.error,
         "warn": staticmethod(lambda text, **k: warned.append(text))})
-    node._confirm_wait, node._prepose_max_ticks, node._ramp_min_s, node._ramp_max_vel = True, 0, 0.01, 1e6
+    rig.pose = node.controller.default.copy()
+    node._ramp_min_s = 0.01
     rig.beating = True
     rig.spin(5.0, until=lambda: rig.states and rig.states[-1] == "waiting_confirm" and warned)
     assert rig.states[-1] == "waiting_confirm" and any("ARM PLANNER NOT RUNNING" in text for text in warned)
@@ -173,6 +178,97 @@ def test_a_planner_that_is_not_there_is_named_before_the_confirm_and_in_its_answ
     assert answer.success and "ARM PLANNER NOT RUNNING" in answer.message
     rig.spin(5.0, until=lambda: node._engaged)
     assert node._engaged
+
+
+def _confirm(rig):
+    """Call the node's confirm; return whether it was taken and its answer."""
+    answer = rig.node._on_confirm(Trigger.Request(), Trigger.Response())
+    return answer.success, answer.message
+
+
+def test_a_confirm_before_the_pre_pose_is_held_is_refused_and_not_remembered(rig):
+    """SAFETY: a confirm before the heartbeat or during the ramp engages nothing, then or later; one while the pre-pose is
+    held engages."""
+    node = rig.node
+    rig.pose = node.controller.default.copy()
+    node._ramp_min_s = 1.0
+    rig.spin(0.3)
+    taken, why = _confirm(rig)
+    assert not taken and "has not started (waiting_heartbeat)" in why
+    rig.beating = True
+    rig.spin(5.0, until=lambda: rig.states[-1] == "preposing")
+    rig.spin(0.4)                         # past the settle time: the joints are at the pre-pose all along
+    assert rig.states[-1] == "preposing"
+    taken, why = _confirm(rig)
+    assert not taken and "on their way" in why
+    rig.spin(5.0, until=lambda: rig.states[-1] == "waiting_confirm")
+    rig.spin(0.5)
+    assert rig.states[-1] == "waiting_confirm" and not node._engaged
+    taken, why = _confirm(rig)
+    assert taken and why.startswith("confirmed: engaging now")
+    rig.spin(1.0, until=lambda: node._engaged)
+    assert node._engaged
+
+
+def test_a_joint_out_of_place_is_never_taken_over(rig):
+    """SAFETY: with a joint past its range the node holds the pre-pose however long, says which joint it is and refuses
+    the confirm; a confirm taken just before the joint leaves its place does not count. Loaded ankles as the policy trained
+    with are in place."""
+    node = rig.node
+    ankle = 4                             # left_ankle_pitch_joint: -0.3 to 0.15 rad
+    rig.pose = node.controller.default.copy()
+    rig.pose[ankle] -= 0.33
+    node._ramp_min_s, node._prepose_max_ticks = 0.01, 5
+    warned, logger = [], node.get_logger()
+    node.get_logger = lambda: type("Log", (), {
+        "info": staticmethod(lambda *a, **k: None), "error": logger.error,
+        "warn": staticmethod(lambda text, **k: warned.append(text))})
+    rig.beating = True
+    rig.spin(5.0, until=lambda: rig.states and rig.states[-1] == "not_settled")
+    taken, why = _confirm(rig)
+    assert not taken and "left_ankle_pitch_joint -0.330 rad" in why
+    n = len(rig.lower)
+    rig.spin(1.5)
+    assert rig.states[-1] == "not_settled" and not node._engaged
+    assert len(rig.lower) > n             # it goes on holding
+    assert rig.lower[-1].motor_cmd[ankle].q == pytest.approx(node.controller.default[ankle], abs=1e-6)
+    assert any("NOT SETTLED: left_ankle_pitch_joint" in text and "restart the bringup" in text for text in warned)
+
+    rig.pose[ankle] += 0.05               # -0.28 rad
+    rig.spin(5.0, until=lambda: rig.states[-1] == "waiting_confirm")
+    assert _confirm(rig)[0]
+    rig.pose[ankle] -= 0.05               # and out again before the next tick
+    node._on_lowstate(_lowstate(rig.pose))
+    node._tick()
+    rig.spin(0.5)
+    assert not node._engaged and any("no longer counts" in text for text in warned)
+    rig.pose[ankle] += 0.05
+    rig.spin(5.0, until=lambda: rig.states[-1] == "waiting_confirm")
+    rig.spin(0.5)
+    assert not node._engaged
+    assert _confirm(rig)[0]
+    rig.spin(1.0, until=lambda: node._engaged)
+    assert node._engaged
+
+
+def test_a_node_latched_silent_refuses_the_confirm(rig):
+    """After a false beat the confirm says that the bringup must be restarted, not success."""
+    rig.pose = rig.node.controller.default.copy()
+    rig.node._ramp_min_s = 0.01
+    rig.beating = True
+    rig.spin(5.0, until=lambda: rig.states and rig.states[-1] == "waiting_confirm")
+    rig.node._on_heartbeat(Bool(data=False))
+    taken, why = _confirm(rig)
+    assert not taken and "latched silent" in why and "restart the bringup" in why
+
+
+def _lowstate(pose):
+    """Return an H1-2 /lowstate with the joints at pose (rad)."""
+    msg = LowState()
+    msg.mode_machine = H12_MODE_MACHINE
+    for motor, q in zip(msg.motor_state, pose):
+        motor.q = float(q)
+    return msg
 
 
 def _slow_prepose(node, seconds):

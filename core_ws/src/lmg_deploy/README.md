@@ -39,8 +39,8 @@ ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rv
 ```
 
 Open another shell with `docker exec -it golem_ros bash`. Source the workspace
-and check that the robot is settled in `waiting_confirm`. Stop velocity
-publishers and cancel navigation goals before confirming.
+and check that the state is `waiting_confirm`: the robot holds the pre-pose with every
+joint in place. Stop velocity publishers and cancel navigation goals before confirming.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -210,7 +210,13 @@ for simulation coverage. The standard closed-loop H1-2 test uses different
 controllers.
 
 - `waiting_heartbeat` — check safety startup, robot identity and the estop.
-- `waiting_confirm` — check pre-pose tracking and the service response.
+- `waiting_confirm` — the pre-pose is held and the confirm will be taken.
+- `not_settled` — a joint stays out of place 8 s after the ramp. The node goes on holding and the
+  policy does not take over; the log names the joint, its error and its range every 5 s. See what
+  holds or loads it. If it does not come in place, stop: support the robot and restart the bringup.
+  There is no override.
+- The confirm is `refused` — it counts only in `waiting_confirm` and is not remembered. The answer
+  says why; confirm again once the pre-pose is held.
 - `ARM PLANNER NOT RUNNING` while waiting or in the response to the confirm — `arm_planner_server`
   did not start or has stopped. Planned arm goals will be refused; the rest works. If it stays
   after a few seconds, find the server's error in the launch's output and restart the bringup

@@ -190,7 +190,7 @@ controller_server:
 bt_navigator:
   ros__parameters:
     # The NavigateToPose behavior tree file; navigation_launch.py rewrites it to the
-    # installed behavior_trees/navigate_to_pose_humanoid.xml.
+    # installed behavior_trees/navigate_to_pose_<robot>.xml.
     default_nav_to_pose_bt_xml: ""
 
 velocity_smoother:

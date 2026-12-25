@@ -11,7 +11,10 @@ expires:
   walkable cells to the robot.
 - The goal for each frontier cluster is the cluster cell nearest its centroid
   where Nav2's footprint, facing from the robot to the cell, covers no lethal
-  costmap cell; a cluster without one is skipped.
+  costmap cell; a cluster without one is skipped. When that cell is within
+  min_goal_distance of the robot, the goal is the next one farther than that
+  from the robot and from every goal reached so far, if the cluster has one:
+  a large frontier can outlast a visit to its middle.
 - A goal in flight is checked against each new /map and costmap. If fewer than
   min_frontier_cells frontier cells remain within GOAL_FRONTIER of it, the
   robot has seen that space on the way: the goal is canceled, not blacklisted,
@@ -171,8 +174,14 @@ def footprint_fits(costmap, x, y, yaw, footprint):
     return not np.any(sample(costmap, cx[covered], cy[covered]) >= COSTMAP_LETHAL)
 
 
-def find_frontiers(grid, costmap, robot_xy, min_cells, footprint, counts=None):
-    """Return reachable frontier clusters of at least min_cells cells as Frontiers, or None."""
+def find_frontiers(grid, costmap, robot_xy, min_cells, footprint, counts=None,
+                   min_goal_distance=0.0, reached=()):
+    """
+    Return reachable frontier clusters of at least min_cells cells as Frontiers, or None.
+
+    A cluster whose goal would lie within min_goal_distance [m] of the robot gets another of
+    its cells, farther than that from the robot and from the `reached` (x, y), if one fits.
+    """
     counts = {} if counts is None else counts
     reachable = reachable_mask(walkable_mask(grid, costmap), grid, robot_xy)
     if reachable is None:
@@ -190,13 +199,26 @@ def find_frontiers(grid, costmap, robot_xy, min_cells, footprint, counts=None):
             counts['small'] += 1
             continue
         x, y = cell_centres(grid, rows, cols)
-        for k in np.argsort(np.hypot(x - x.mean(), y - y.mean()), kind='stable'):
-            yaw = math.atan2(y[k] - robot_xy[1], x[k] - robot_xy[0])
-            if footprint_fits(costmap, x[k], y[k], yaw, footprint):
-                frontiers.append(Frontier(float(x[k]), float(y[k]), yaw, len(rows)))
-                break
-        else:
+        order = np.argsort(np.hypot(x - x.mean(), y - y.mean()), kind='stable')
+
+        def first_fit(cells):
+            """Return the first of `cells` where the footprint fits, as a Frontier, or None."""
+            for k in cells:
+                yaw = math.atan2(y[k] - robot_xy[1], x[k] - robot_xy[0])
+                if footprint_fits(costmap, x[k], y[k], yaw, footprint):
+                    return Frontier(float(x[k]), float(y[k]), yaw, len(rows))
+            return None
+
+        goal = first_fit(order)
+        if goal is None:
             counts['no_fit'] += 1
+            continue
+        if math.hypot(goal.x - robot_xy[0], goal.y - robot_xy[1]) <= min_goal_distance:
+            far = np.ones(len(x), bool)
+            for px, py in (robot_xy, *reached):
+                far &= np.hypot(x - px, y - py) > min_goal_distance
+            goal = first_fit(order[far[order]]) or goal
+        frontiers.append(goal)
     return frontiers
 
 
@@ -438,7 +460,7 @@ class FrontierExploreSkill:
             f'{blacklist_radius:.2f} m, min_goal_distance {min_goal_distance:.2f} m, '
             f'goal_timeout {goal_timeout:.0f} s, timeout {run.remaining():.0f} s'
         )
-        blacklist, sent, succeeded, failed, seen = [], 0, 0, 0, 0
+        blacklist, reached, sent, succeeded, failed, seen = [], [], 0, 0, 0, 0
         last_end = None
         round_start, grid = self.now(), None
         while True:
@@ -464,7 +486,8 @@ class FrontierExploreSkill:
                 return run.result
             counts = {}
             frontiers = find_frontiers(
-                grid, costmap, robot, min_cells, self.footprint, counts)
+                grid, costmap, robot, min_cells, self.footprint, counts,
+                min_goal_distance, reached)
             if frontiers is None:
                 return run.abort(
                     f'the robot at ({robot[0]:.2f}, {robot[1]:.2f}) is not on '
@@ -506,6 +529,7 @@ class FrontierExploreSkill:
                 return run.abort(f'goal {sent}: Nav2 did not accept it')
             if status == GoalStatus.STATUS_SUCCEEDED:
                 succeeded += 1
+                reached.append((goal.x, goal.y))
                 run.result.goals_reached += 1
                 log.info(f'goal {sent}: reached after {last_end - start:.1f} s')
             elif why == 'seen':

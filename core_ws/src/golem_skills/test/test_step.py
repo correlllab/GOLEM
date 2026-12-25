@@ -2110,6 +2110,43 @@ def test_a_retreat_goes_back_along_the_way_the_approach_came():
         assert y == pytest.approx(x * 0.2 / 0.65, abs=0.01) and 0.0 <= x < 0.35
 
 
+def _turns_in_place(sent):
+    """Return the commands of `sent` that turn the base without walking it."""
+    return [c for c in sent if c[2] and c[:2] == (0.0, 0.0)]
+
+
+@pytest.mark.parametrize('twist', [0.5, -0.5])
+def test_a_twisted_approach_never_turns_in_place_at_the_table(twist):
+    """With legs that walk forward while they turn, a twisted landing still ends REACHED."""
+    node = _coarse_node()
+    node.table_x = 0.9
+    node.hooks.append(_after_first_stop(0.0, 0.0, twist))
+    rooms = []
+
+    def creep(n):
+        """Walk the base 0.1 m/s forward while it turns in place; record the room ahead."""
+        if _turns_in_place([n.cmd]):
+            rooms.append(n.table_x - n.pose[0])
+            n.pose[0] += 0.005
+    node.hooks.append(creep)
+    result, gh = _run(node, dx=0.6)
+    assert result.outcome == R.REACHED and 'retreat' in gh.feedback, result.message
+    assert all(room > 0.45 for room in rooms), min(rooms)
+
+
+def test_a_retreat_with_no_clear_walk_ends_the_goal_without_a_turn():
+    """A twisted landing that cannot be walked back from is STALLED where it stands."""
+    node = _coarse_node()
+    node.table_x = 0.9
+    node.hooks.append(_after_first_stop(0.0, 0.0, 0.5))
+    clear = node._step_clear
+    node._step_clear = lambda cfg, slack: (
+        (lambda *_: False) if _at_rest_after_a_walk(node.sent) else clear(cfg, slack))
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.STALLED and 'retreat' in result.message, result.message
+    assert not _turns_in_place(node.sent) and node.sent[-1] == (0.0, 0.0, 0.0)
+
+
 def test_a_correction_no_walk_reaches_ends_stalled_with_its_residual():
     """A miss the aimed walks cannot mend is reported, not walked at in another direction."""
     node = _coarse_node()

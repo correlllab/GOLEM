@@ -221,18 +221,29 @@ def stance_marginal(stance, band):
             and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= MARGINAL_YAW)
 
 
-REACH_STEP = re.compile(r"step dx=([-+0-9.]+) dy=([-+0-9.]+)")
+REACH_STEP = re.compile(r"step dx=([-+0-9.]+) dy=([-+0-9.]+)(?: dyaw=([-+0-9.]+))?")
 
 
 def reach_step(message):
-    """Return the (dx, dy) step (m, robot frame) a grasp's or place's reach refusal asks for, or None."""
+    """Return the (dx, dy, dyaw) step (m, rad, robot frame) a grasp's or place's reach refusal asks for, or None."""
     m = REACH_STEP.search(message or "")
     if not m:
         return None
     try:
-        return float(m.group(1)), float(m.group(2))
+        return float(m.group(1)), float(m.group(2)), float(m.group(3) or 0.0)
     except ValueError:
         return None
+
+
+def did_not_move(vec, moved, turned):
+    """Return whether the robot did under half of a reach step (dx, dy, dyaw): `moved` m, `turned` rad.
+
+    A turn in place is judged by the turn alone. A step of nothing never moves the robot.
+    """
+    if not any(vec):
+        return True
+    asked = math.hypot(vec[0], vec[1])
+    return moved < 0.5 * asked if asked else turned * math.copysign(1.0, vec[2]) < 0.5 * abs(vec[2])
 
 
 MAX_REACH_RETRIES = 4  # step-and-retries per sequence step: the skill's hint may need two or three steps
@@ -1479,12 +1490,13 @@ class Harness:
         one (the attempt it follows, the step's record, the stance before and after it).
         """
         hinted = vec
-        vec = scale_reach(vec)  # a step inside the skill's tolerance is answered at once, unmoved
+        # a step inside the skill's tolerance is answered at once, unmoved
+        vec = (*scale_reach(vec[:2]), vec[2])
         stance0, p0 = stance_of(self.latest()[1]), self.latest()[1][:2, 3].copy()
-        st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": 0.0}, {"held": None, "placed": []},
+        st = self.run_step({"skill": "step", "dx": vec[0], "dy": vec[1], "dyaw": vec[2]}, {"held": None, "placed": []},
                            (None, None))
         sends = 1
-        while (sends < REACH_STEP_SENDS and st.get("outcome") not in (None, "REFUSED", "HALTED", "UNSTEADY")
+        while (any(vec[:2]) and sends < REACH_STEP_SENDS and st.get("outcome") not in (None, "REFUSED", "HALTED", "UNSTEADY")
                and not needs_edge_backoff(st.get("outcome"), st.get("message"), vec[0])):
             # what is left of the step, in the frame the robot stands in now (ground truth, the
             # caller's stand-in for its own odometry)
@@ -1493,7 +1505,7 @@ class Harness:
             gx = p0[0] + math.cos(yaw0) * vec[0] - math.sin(yaw0) * vec[1]
             gy = p0[1] + math.sin(yaw0) * vec[0] + math.cos(yaw0) * vec[1]
             rem = P.invert(pelvis) @ np.array([gx, gy, pelvis[2, 3], 1.0])
-            if math.hypot(rem[0], rem[1]) < max(STEP_MIN_MOVE, 0.5 * math.hypot(*vec)):
+            if math.hypot(rem[0], rem[1]) < max(STEP_MIN_MOVE, 0.5 * math.hypot(*vec[:2])):
                 break
             left = scale_reach((float(rem[0]), float(rem[1])))
             print(f"[stack_harness] reach step landed short; sending the rest ({left[0]:+.3f}, {left[1]:+.3f})",
@@ -1506,11 +1518,12 @@ class Harness:
             st = {**st, "outcome": "EDGE_SEEN_BACKOFF"}  # the move was made through the back-off
         stance1 = stance_of(self.latest()[1])
         moved = float(np.linalg.norm(self.latest()[1][:2, 3] - p0))  # m, ground truth
-        print(f"[stack_harness] stepped ({vec[0]:+.3f}, {vec[1]:+.3f}) for reach: {st.get('outcome')}; "
+        turned = math.remainder(stance1["yaw"] - stance0["yaw"], 2 * math.pi)  # rad, ground truth
+        print(f"[stack_harness] stepped ({vec[0]:+.3f}, {vec[1]:+.3f}, {vec[2]:+.2f} rad) for reach: {st.get('outcome')}; "
               f"retrying {step['skill']}", flush=True)
         entry = {
-            "vector": list(vec), "hinted": list(hinted), "moved_gt": moved,
-            "did_not_move": moved < 0.5 * math.hypot(*vec), "sends": sends,
+            "vector": list(vec), "hinted": list(hinted), "moved_gt": moved, "turned_gt": turned,
+            "did_not_move": did_not_move(vec, moved, turned), "sends": sends,
             "after": {"success": first["success"], "message": first["message"]},
             "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
             "stance_before": stance0, "stance_after": stance1}
@@ -1807,8 +1820,10 @@ def step_line(x):
     if x.get("found_by"):
         out += f", found by the {x['found_by']}"
     for rr in x.get("reach_retries", []):
-        out += (f", after a reach step ({rr['vector'][0]:+.2f}, {rr['vector'][1]:+.2f}) m: {rr['step'].get('outcome')}"
-                + (" (did not move)" if rr.get("did_not_move") else f" (moved {rr.get('moved_gt', 0) * 100:.0f} cm)"))
+        out += (f", after a reach step ({rr['vector'][0]:+.2f}, {rr['vector'][1]:+.2f}) m {rr['vector'][2]:+.2f} rad: "
+                f"{rr['step'].get('outcome')}"
+                + (" (did not move)" if rr.get("did_not_move") else
+                   f" (moved {rr.get('moved_gt', 0) * 100:.0f} cm, {rr.get('turned_gt', 0):+.2f} rad)"))
     if x.get("reach_direction"):
         out += f", reach: {x['reach_direction']}"
     r = x.get("release")

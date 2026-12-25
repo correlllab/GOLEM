@@ -179,6 +179,27 @@ def test_the_check_rejects_a_waypoint_below_the_extended_support(reach):
     assert model.check(q, 'left_graspgenx_frame', [(T, 'pre-grasp', None, False)], table) is None
 
 
+def test_an_approach_the_ik_finds_no_step_along_falls_short_alone(reach, monkeypatch):
+    """A step without an IK solution fails that approach, with its miss; the next is checked."""
+    from pink.exceptions import NoSolutionFound
+    model, q = reach
+    frame = 'left_graspgenx_frame'
+
+    def no_step():
+        """Raise as the IK does when no step meets its limits and its barrier."""
+        raise NoSolutionFound(None, None)
+
+    model.start(q)
+    ahead = model.frame_pose(frame)
+    ahead[0, 3] += 0.05
+    waypoints = [(ahead, 'pre-grasp', (APPROACH_LIN_TOL, 0.10), False)]
+    with monkeypatch.context() as m:
+        m.setattr(model.ik, 'ik_step_reduced', no_step)
+        failed = model.assess(q, frame, waypoints, None)
+    assert 'short of the pre-grasp' in failed.why and abs(failed.residual[0] - 0.05) < 1e-3
+    assert model.assess(q, frame, waypoints, None).why is None
+
+
 def test_a_cross_body_grasp_is_not(reach):
     """The left hand cannot come at a part from the robot's right."""
     frame = 'left_graspgenx_frame'

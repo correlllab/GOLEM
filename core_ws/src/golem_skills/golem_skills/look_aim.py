@@ -168,7 +168,7 @@ def cube_box(centre, half, pose, T_pinch_cam, k, size, min_depth):
     w, h = size
     m = BOX_MARGIN_PX
     left, right = visible_u(k)
-    inside = (box[0] > max(left, 0) + m and box[2] < min(right, w - 1) - m
+    inside = (box[0] > left + m and box[2] < min(right, w - 1) - m
               and box[1] > m and box[3] < h - 1 - m)
     return box, bool(inside and _outline_area(u, v) >= min_area_px(k))
 

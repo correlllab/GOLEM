@@ -142,8 +142,8 @@ def test_a_picture_narrower_than_the_band_ends_it():
     assert not whole and size[0] < box[2] < visible_u(k)[1]
 
 
-def test_the_least_area_is_the_same_share_of_the_view_in_every_picture():
-    """300 px in the 256 px wide picture, and as much of the view in the wide one."""
+def test_the_least_area_covers_the_same_directions_in_every_picture():
+    """300 px in the 256 px wide picture, and as wide an angle at the wide one's finer pixels."""
     assert [round(min_area_px(k)) for k, _ in HAND_CAMERAS] == [299, 1050, 1055]
 
 

@@ -43,6 +43,7 @@ setup(
             'wrist_step = golem_sys_id.wrist_step:main',
             'joint_excite = golem_sys_id.joint_excite:main',
             'collect_hand_calibration = golem_sys_id.hand_calibration.collector:main',
+            'solve_hand_calibration = golem_sys_id.hand_calibration.solve_report:main',
         ],
     },
 )

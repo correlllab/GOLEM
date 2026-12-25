@@ -49,6 +49,14 @@ def transform(T):
             'rotation_xyzw': plain(Rotation.from_matrix(np.asarray(T)[:3, :3]).as_quat())}
 
 
+def matrix(saved):
+    """Return the 4x4 pose that transform() returned as `saved`."""
+    T = np.eye(4)
+    T[:3, 3] = saved['translation']
+    T[:3, :3] = Rotation.from_quat(saved['rotation_xyzw']).as_matrix()
+    return T
+
+
 def _write(path, data):
     """Write bytes `data` to `path`, which appears whole or not at all, and reach the disk."""
     part = path.with_name(f'.{path.name}.part')
@@ -57,6 +65,12 @@ def _write(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(part, path)
+
+
+def write_yaml(path, value):
+    """Write `value` to the YAML file `path`, which appears whole or not at all."""
+    text = yaml.safe_dump(plain(value), sort_keys=False, default_flow_style=None, width=100)
+    _write(path, text.encode())
 
 
 class Dataset:
@@ -83,14 +97,9 @@ class Dataset:
         """Return the folder that holds the images, one folder per arm."""
         return self.root / IMAGES
 
-    def _yaml(self, path, value):
-        """Write `value` to the YAML file `path`."""
-        text = yaml.safe_dump(plain(value), sort_keys=False, default_flow_style=None, width=100)
-        _write(path, text.encode())
-
     def _save_run(self):
         """Write run.yaml."""
-        self._yaml(self.root / 'run.yaml', self._run)
+        write_yaml(self.root / 'run.yaml', self._run)
 
     def update(self, **info):
         """Add `info` to run.yaml."""
@@ -99,7 +108,7 @@ class Dataset:
 
     def static_transforms(self, transforms):
         """Write tf_static.yaml from [(parent, child, 4x4)]."""
-        self._yaml(self.root / 'tf_static.yaml',
+        write_yaml(self.root / 'tf_static.yaml',
                    [{'parent': parent, 'child': child, **transform(T)}
                     for parent, child, T in transforms])
 
@@ -112,7 +121,7 @@ class Dataset:
 
     def camera(self, arm, info):
         """Write `arm`'s camera_info.yaml from dict `info`."""
-        self._yaml(self._arm(arm) / 'camera_info.yaml', info)
+        write_yaml(self._arm(arm) / 'camera_info.yaml', info)
 
     def add_view(self, arm, view, frames):
         """
@@ -129,7 +138,7 @@ class Dataset:
             image = Path(IMAGES) / arm / f'view_{number:03d}_frame_{k}.{extension}'
             _write(self.root / image, data)
             saved.append({'image': str(image), **frame})
-        self._yaml(folder / f'view_{number:03d}.yaml',
+        write_yaml(folder / f'view_{number:03d}.yaml',
                    {'view': number, 'arm': arm, **view, 'frames': saved})
         return number
 

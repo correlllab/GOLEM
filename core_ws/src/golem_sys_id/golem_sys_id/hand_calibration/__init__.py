@@ -1,1 +1,1 @@
-"""Collect views of a fixed checkerboard with the hand cameras, for a later hand-eye solve."""
+"""Collect views of a fixed checkerboard with the hand cameras and solve where they sit."""

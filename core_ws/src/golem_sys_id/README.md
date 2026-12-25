@@ -132,16 +132,20 @@ launch argument's description gives units and meaning).
 ## Hand-camera calibration views
 
 `collect_hand_calibration` moves one arm at a time so that its hand camera sees a fixed
-checkerboard from many sides, and saves the images with the robot's poses for a later hand-eye
-solve. It does not solve. It is a client of `/grasp_frame_target` on a running H1-2 simulator
-bringup (`h12_sim`, or `lmg_sim` with `start_position_verified:=true`) and sends no motor command.
-**It refuses ROS domain 0, so it does not run on the real robot.**
+checkerboard from many sides, and saves the images with the robot's poses. Then
+[`solve_hand_calibration`](#solve-a-run) works out where the cameras sit.
+
+The collector is a client of `/grasp_frame_target` on a running H1-2 simulator bringup (`h12_sim`,
+or `lmg_sim` with `start_position_verified:=true`) and sends no motor command. **It refuses ROS
+domain 0, so it does not run on the real robot.**
 
 Before starting:
 
 - fix a checkerboard with an odd (inner columns + inner rows) where both hand cameras see it whole
   from the `home` posture, beside their fingertips. About A3 with 40 mm squares, standing upright
   about 1 m from the cameras, does. Its place is not needed: each arm finds it by looking;
+- measure its squares over a whole row and give their real size: 0.7 mm in 280 mm moved the solved
+  cameras by up to 1.7 mm, twice that by up to 3 mm, and mostly without a warning;
 - open both grippers: the clearances assume the fingers' widest reach, and closed fingers hide
   more of the image;
 - set `scene` in `config/h12/hand_calibration.yaml` to the real plate and post (its defaults cover
@@ -152,7 +156,9 @@ Before starting:
   within reach. **Nothing else around the board is checked: keep the space between it and the robot
   free;**
 - clear the way to `home`: the first move there comes before any board has been seen, and is checked
-  against neither the board nor a table.
+  against neither the board nor a table;
+- let the robot balance for about 75 s first. Its feet creep most at the start, and in the one
+  simulator run that waited the solved cameras came out better.
 
 In a terminal of the ROS container, on the simulator's domain, with its Calibration task, which has
 no table:
@@ -198,6 +204,7 @@ Git, since the images show the lab. The images folder's path is printed at the s
 | `<arm>/view_NNN.yaml` | one look: whether it was `accepted` and the `reason` if not, the commanded pose, the action's end, and per frame its image's path, stamp, poses, joints, corners and board pose |
 | `<arm>/camera_info.yaml`, `tf_static.yaml` | intrinsics with distortion, and the static transforms |
 | `run.yaml` | arguments, settings, topics, how the run ended, coverage and gaps |
+| `solution.yaml` | where the cameras sit, once the run was solved |
 
 Lengths are m, angles rad and quaternions xyzw. A run whose outcome still says `running` was
 killed; the views it has are complete.
@@ -215,15 +222,56 @@ killed; the views it has are complete.
   The first one is that whose outer square, diagonally beyond it, is dark.
 - **Which frames to use.** Those of `accepted` views whose `reason` is null. An accepted view may
   hold others: they have a `reason`, and null `corners` and `T_cam_board`.
-- **Epochs.** `board_epoch` counts the times the board's place in the foot's frame was lost. Solve
-  for one board pose per arm and epoch: the views of an epoch say nothing without others of the
-  same one, so coverage counts only epochs of at least 4 different views (`epoch_views`) and
+- **Epochs.** `board_epoch` counts the times the board's place in the foot's frame was lost: the
+  foot may have stepped there. Coverage counts only epochs of at least 4 different views
+  (`epoch_views`), since the views of an epoch say little without others of the same one, and
   `run.yaml` lists the views of each.
 - **Slip.** Within an epoch the left foot stays within 30 mm and 0.06 rad of its place at the
   epoch's first view, by the odometry, and the feet within 15 mm and 0.05 rad of each other
   (`move.foot_*`). The tolerance is that wide because the odometry itself drifts. Each accepted
-  view's `slip` has what had added up by then, so that a solve can correct or drop it, and
-  `odometry`: `ok`, `none` or `frozen`. With the last two nothing is known about slip.
+  view's `slip` has what had added up by then, which the solver does not use, and `odometry`: `ok`,
+  `none` or `frozen`. With the last two nothing is known about slip.
+
+### Solve a run
+
+```bash
+ros2 run golem_sys_id solve_hand_calibration <the run's folder>
+```
+
+It needs no robot. It prints the static transform from each hand's mount to its camera's link, how
+far off it may be and whether it is reliable, and writes this to `solution.yaml` in that folder. It
+exits 0 when every hand is reliable, 1 when one is not and 2 when nothing was solved or written.
+
+**Nothing uses the result by itself. A person copies the values of a reliable hand** into the static
+transforms of `cl_realsense/launch/h12_hand_cameras.launch.py`, **and only from a run on the real
+robot, which the collector does not do yet:** a simulator run gives the simulator's cameras.
+
+It allows for a left foot that creeps between the views or stepped at a new epoch, for noise in the
+arm's reading, and for small errors of `camera_info`. It drops views that disagree with the rest, at
+most a fifth. `solve.py` has the method.
+
+- **`reliable` means that the views fit together, and that both hands place the board alike.** It
+  takes at least 8 views, a predicted error of at most 1.5 mm and 0.2 deg, an arm that repeats
+  within 0.1 deg, camera numbers near `camera_info`'s, and hands that place the board within 3 mm of
+  each other. Dropped views that are neighbours, or in the last quarter, mean a possible knock.
+  `reasons` says what failed.
+- **The hands are not compared** after `--move-board`, with one arm only, or when one hand is not
+  reliable by itself. Then nothing checks the zeros of the arm's joints, the square size, or a
+  camera that shifted during the run: such hands passed up to 6 mm off.
+- **Three errors show in no view:** a wrong zero of the last wrist joint, which turns the solved
+  camera by as much, a wrong zero of the torso, and a bowed board (3 mm cost 1.4 mm). Check them by
+  hand. A wrist pitch zero 0.5 deg off is often missed too, and cost up to 2.2 mm.
+- **The real error can be larger than the predicted one.** In seven simulator runs the cameras were
+  0.1 to 1.6 mm off; one hand 1.6 mm off was predicted at 0.7 mm and called reliable. A step of
+  20 mm that nobody noticed, or a camera knocked by 3 mm, can pass too.
+
+| In `solution.yaml`, per hand | Meaning |
+|---|---|
+| `T_mount_optical` | the camera's optical frame in the hand's mount |
+| `static_transform` | the same place for the camera's link, to copy |
+| `covariance` | 6x6, m and rad, of a small motion in the optical frame: x, y, z, then the turns about them |
+| `camera_correction` | what the views say `camera_info` is off by: focal length (share), centre (px), k1 and k2 |
+| `noise` | the foot's creep, the arm's repeatability, and whether the foot jumped at a new epoch |
 
 ### Safety and limits
 
@@ -326,8 +374,9 @@ docker/scripts/docker_run.sh ros bash -lc \
 `golem_safety_dump_config` loads the config with zero gains and torque and the widened estop
 range; `test/test_ankle_limits.py` the push detection, ranges and report on synthetic traces;
 `test/test_calibration_*.py` the hand-camera collector: its decisions on a simulated robot, its
-route checks, its files, its node against a fake arm server on domain 61, localhost only, and
-that the board's place comes out of the yaml of a swaying robot with rendered images;
+route checks, its files, its node against a fake arm server on domain 61, localhost only,
+that the board's place comes out of the yaml of a swaying robot with rendered images, and
+the solver on made-up runs with a known camera, with every fault it should report;
 `test/test_launch.py` that the real file passes `safety_node` `sim` and
 `use_sim_time` false and the sim file true, the sim's estop port and the refusal of an
 existing bag; flake8 and pep257 run on the package.

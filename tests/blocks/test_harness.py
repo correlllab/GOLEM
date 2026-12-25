@@ -436,7 +436,8 @@ class TestGather(unittest.TestCase):
     """One-run bringups are summarised together."""
 
     def test_gather(self):
-        """gather reads <out>/*/blocks/runs/*.json, names each run by its bringup, and writes the report."""
+        """gather reads <out>/*/blocks/runs/*.json and each bringup's launch.log, names each run by its bringup, and
+        writes the report."""
         import argparse
         import tempfile
         with tempfile.TemporaryDirectory() as out:
@@ -446,6 +447,9 @@ class TestGather(unittest.TestCase):
                 with open(os.path.join(d, "left_only-0.json"), "w") as f:
                     json.dump({"sequence": "left_only", "run": 0, "passed": passed, "failure": None if passed else
                                "stance", "steps": []}, f)
+            tick = "[WARN] [1.5] [marl_deploy_node]: control ticks, {}: {} of 100 policy steps lost (1.0 %), a tick takes 4 ms\n"
+            with open(os.path.join(out, "left_only-1", "launch.log"), "w") as f:
+                f.write(tick.format("last 1.0 s", 3) + tick.format("first 30 s", 3) + tick.format("last 1.0 s", 19))
             args = argparse.Namespace(out=out, task="Blocks", visual_servo=False, no_stance=False)
             with open(os.devnull, "w") as null:
                 import contextlib
@@ -455,7 +459,18 @@ class TestGather(unittest.TestCase):
             with open(os.path.join(out, "blocks", "summary.json")) as f:
                 summary = json.load(f)
             self.assertEqual((summary["runs"], summary["passed"]), (2, 1))
-            self.assertEqual({r["run"] for r in summary["run_list"]}, {"left_only#left_only-1", "left_only#left_only-2"})
+            self.assertEqual({r["run"]: r["lost_steps"] for r in summary["run_list"]},
+                             {"left_only#left_only-1": {"total": 22, "worst": 19}, "left_only#left_only-2": None})
+            with open(os.path.join(out, "blocks", "report.md")) as f:
+                report = f.read()
+            self.assertIn("| left_only#left_only-1 | 22 | 19 |", report)
+            self.assertIn("| left_only#left_only-2 | not recorded | |", report)
+
+    def test_lost_steps(self):
+        """The summary after an engage counts no step twice; a log without counts says nothing, one without losses 0."""
+        first = "control ticks, first 30 s: 5 of 3000 policy steps lost (0.2 %), a tick takes 4.0 ms (median), 9 ms at worst"
+        self.assertEqual(H.lost_steps(first), {"total": 0, "worst": 0})
+        self.assertIsNone(H.lost_steps("[INFO] [1.0] [safety_node]: engaged"))
 
 
 def simulate_arms(seq):

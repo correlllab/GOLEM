@@ -1934,6 +1934,7 @@ def summarise(records):
             "pass_rate": sum(r["passed"] for r in records) / n if n else 0.0,
             "sequences": seqs, "failures": failures, "medians": m, "stance": stance_stats(records),
             "run_list": [{"run": f"{r['sequence']}#{r['run']}", "passed": r["passed"], "failure": r.get("failure"),
+                          "lost_steps": r.get("lost_steps"),
                           "head_sees": (r.get("head_view") or {}).get("sees"),
                           "head_misses": (r.get("head_view") or {}).get("misses"),
                           "stances": [stance_line(st) for st in r.get("stances", [])],
@@ -1961,6 +1962,10 @@ def report_text(summary):
     lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
     lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
               f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
+    if any(r.get("lost_steps") for r in summary["run_list"]):
+        lines += ["", "| run | control steps the leg policy lost | in the worst second |", "|---|---|---|"]
+        lines += [f"| {r['run']} | {r['lost_steps']['total']} | {r['lost_steps']['worst']} |"
+                  if r.get("lost_steps") else f"| {r['run']} | not recorded | |" for r in summary["run_list"]]
     lines += ["", "Runs by the reach steps they needed (a skill's 'step dx= dy=' request, then a retry): "
               + "; ".join(f"{k}: {v['runs']} runs, {v['passed']} passed"
                           for k, v in sorted(summary.get("reach_steps", {}).items())) + "."]
@@ -2141,6 +2146,20 @@ def write_summary(records, args, out):
     return summary
 
 
+LOST_STEPS = re.compile(r"control ticks, last [0-9.]+ s: ([0-9]+) of [0-9]+ policy steps lost")
+
+
+def lost_steps(log):
+    """Return {"total", "worst"}: the control steps lmg_deploy's log says it lost, in all and in the worst second.
+
+    None when the log has no count, as with a leg policy that keeps none.
+    """
+    if "control ticks" not in log:
+        return None
+    lost = [int(n) for n in LOST_STEPS.findall(log)]
+    return {"total": sum(lost), "worst": max(lost, default=0)}
+
+
 def gather(args):
     """Summarise the run records under args.out/*/blocks/runs (one bringup each) into args.out/blocks; return the exit code."""
     import glob
@@ -2154,7 +2173,11 @@ def gather(args):
             except ValueError as error:
                 print(f"[stack_harness] {path}: {error}", file=sys.stderr)
                 return 2
-        rec["run"] = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))  # the bringup
+        bringup = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+        rec["run"] = os.path.basename(bringup)
+        if os.path.exists(log := os.path.join(bringup, "launch.log")):
+            with open(log, errors="replace") as f:
+                rec["lost_steps"] = lost_steps(f.read())
         records.append(rec)
     summary = write_summary(records, args, os.path.join(args.out, "blocks"))
     return 0 if records and summary["pass_rate"] >= PASS_RATE else 1

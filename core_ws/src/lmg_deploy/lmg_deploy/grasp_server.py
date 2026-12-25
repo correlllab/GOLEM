@@ -6,7 +6,7 @@ comments are the contract.
 
 Threads: the action server runs on a node and a multi-threaded executor of its own, on threads of their own, so a
 goal's execute callback (which resolves its targets through TF, then waits for its end) never blocks the control
-loop, nor the cancels and goals that come in meanwhile.
+loop, nor, with at most GOALS_IN_FLIGHT of them, the cancels and goals that come in meanwhile: a further goal is refused.
 marl_deploy_node's control tick owns the goals: step() starts the goal at the head of the queue, steps it, and ends
 it; the execute callback publishes its feedback and ends its handle with the outcome. The queue and each goal's
 outcome and errors are shared under one lock.
@@ -68,6 +68,8 @@ POSE_FRAME = "pelvis"      # the frame every target is held in and every pose is
 # The TF frame of the controller's stance frame (MarlController.stance_frame), a child of the pelvis: where a goal is
 # kept, so a target given in it keeps its height over the ground whatever the pelvis's height when it arrives.
 STANCE_FRAME = "stance"
+# goals that may run or wait at once; every one holds a thread of the server's until it ends
+GOALS_IN_FLIGHT = 3
 FEEDBACK_PERIOD_S = 0.04   # s of steady time between a waiting goal's feedback messages (25 Hz)
 TF_WAIT_S = 1.0            # s of steady time a goal with a world-frame target listens to TF for its transforms
 TF_MAX_AGE_S = 0.5         # s of robot time: a world-frame target whose newest transform is older is refused
@@ -129,6 +131,7 @@ class GraspGoalServer:
         self._lock = threading.Lock()
         self._queue: deque[_Goal] = deque()
         self._active: _Goal | None = None
+        self._in_flight = 0                      # execute callbacks under way
         self._walked_at = -np.inf                # monotonic s of the last control tick with a velocity command
         self._pose_pubs = tuple(node.create_publisher(PoseStamped, topic, 10) for topic in GRASP_POSE_TOPICS)
         self._tf_broadcaster = TransformBroadcaster(node)
@@ -140,7 +143,8 @@ class GraspGoalServer:
                                     execute_callback=self._execute, goal_callback=lambda _: GoalResponse.ACCEPT,
                                     cancel_callback=lambda _: CancelResponse.ACCEPT,
                                     callback_group=ReentrantCallbackGroup())
-        self._executor = MultiThreadedExecutor(num_threads=4, context=node.context)
+        # SAFETY: one thread more than goals may hold, or no cancel is taken until one of them ends
+        self._executor = MultiThreadedExecutor(num_threads=GOALS_IN_FLIGHT + 1, context=node.context)
         self._executor.add_node(self._server_node)
         self._thread = threading.Thread(target=self._executor.spin, name="grasp_frame_target", daemon=True)
         self._thread.start()
@@ -156,6 +160,20 @@ class GraspGoalServer:
     # -- the action server's thread ---------------------------------------------
 
     def _execute(self, goal_handle):
+        """Run one goal (_run), or refuse it when GOALS_IN_FLIGHT others run or wait; return its result."""
+        with self._lock:
+            self._in_flight += 1
+            full = self._in_flight > GOALS_IN_FLIGHT
+        try:
+            if full:
+                return self._end(goal_handle, Result.FAILED, f"{GOALS_IN_FLIGHT} goals already run or wait: cancel "
+                                 "them, or send this one when they have ended")
+            return self._run(goal_handle)
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+
+    def _run(self, goal_handle):
         """Run one goal: refuse it or resolve its targets, queue it for the control tick, publish its feedback until
         the tick ends it, then end its handle; return its result."""
         try:

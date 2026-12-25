@@ -23,7 +23,7 @@ from tf2_ros import StaticTransformBroadcaster
 from lmg_deploy import rotations as R
 from lmg_deploy.goal_planner import REFUSED_RETRY, GoalRefused, Motion
 from lmg_deploy.grasp_goal import GRASP_FRAMES
-from lmg_deploy.grasp_server import GraspGoalServer
+from lmg_deploy.grasp_server import GOALS_IN_FLIGHT, GraspGoalServer
 from lmg_deploy.kinematics import ArmKinematics
 from shipped_policy import URDF, shipped_cfg
 
@@ -234,6 +234,25 @@ def test_a_queued_goal_canceled_before_it_starts_ends_canceled(rig):
     assert [arms for _, arms in rig.ctrl.goals] == [[0]]
     rig.server.abort_all("test over")
     rig.run(first, 0.1)
+
+
+def test_with_a_full_queue_a_further_goal_is_refused_and_every_cancel_is_taken(rig):
+    """SAFETY: however many goals are sent, the cancels of those that run or wait end them within a moment; a goal too
+    many ends FAILED with the reason and moves nothing, and once the others have ended a new one runs."""
+    pos, quat = rig.grasp_pose(0)
+    sent = [rig.send({0: (pos + [0.1, 0.0, 0.0], quat)}, timeout=30.0) for _ in range(GOALS_IN_FLIGHT)]
+    rig.tick(0.1)
+    for _ in range(3):
+        wrapped = rig.run(rig.send({1: rig.grasp_pose(1)}), 1.0)
+        assert wrapped.status == 6 and wrapped.result.outcome == Result.FAILED
+        assert "already run or wait" in wrapped.result.message
+    ends = [handle.get_result_async() for handle in sent]
+    for handle in reversed(sent):
+        handle.cancel_goal_async()
+    rig.tick(1.0, until=lambda: all(end.done() for end in ends))
+    assert [end.result().result.outcome for end in ends if end.done()] == [Result.CANCELED] * GOALS_IN_FLIGHT
+    assert [arms for _, arms in rig.ctrl.goals] == [[0]]
+    assert rig.run(rig.send({1: rig.grasp_pose(1)}), 2.0).result.outcome == Result.REACHED
 
 
 def test_goals_run_one_at_a_time_in_order(rig):

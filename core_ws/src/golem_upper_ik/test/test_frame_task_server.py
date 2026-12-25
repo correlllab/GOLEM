@@ -951,6 +951,35 @@ def test_canceled_grasp_frame_target_holds_where_it_is(ros, models, tmp_path, pl
     assert 0.002 < moved < 0.045, moved
 
 
+def test_canceling_overlapping_goals_stops_the_arms_for_good(ros, models, tmp_path):
+    """SAFETY: with goals waiting behind a running one, canceling all of them ends every motion.
+
+    The waiting goals end canceled without moving their arm.
+    """
+    config = edited_config(tmp_path, 'h12', CONFIGS['h12'], v_lim=0.02)
+    following, _, _, poses = grasp_server(ros, models, 'h12', config=config)
+    start = {arm: _matrix(poses[arm].poses[-1]) for arm in ('left', 'right')}
+    client = GraspClient(ros)
+    begun = following.measured()
+    first = client.send(grasp_goal(left=_shifted(start['left'], (0.05, 0.0, 0.0)), timeout=30.0))
+    waiting = [client.send(grasp_goal(right=_shifted(start['right'], (0.05, 0.0, 0.0)), timeout=30.0))
+               for _ in range(3)]
+    assert wait_for(lambda: np.max(np.abs(following.measured() - begun)) > 0.005, 60.0)
+    time.sleep(0.5)
+    for handle in (*reversed(waiting), first):
+        handle.cancel_goal_async()
+    for handle in (first, *waiting):
+        status, result = client.outcome(handle)
+        assert status == GoalStatus.STATUS_CANCELED, result.message
+        assert result.outcome == grasp_outcome('CANCELED')
+    time.sleep(0.1)
+    held = following.measured()
+    time.sleep(0.5)
+    np.testing.assert_array_equal(following.measured(), held)
+    moved = np.linalg.norm(_matrix(poses['right'].poses[-1])[:3, 3] - start['right'][:3, 3])
+    assert moved < 0.003, moved
+
+
 def test_a_cancel_while_planning_ends_the_goal_and_drops_the_late_reply(ros, models):
     """A cancel while the planner works ends the goal at once; its late reply moves nothing.
 

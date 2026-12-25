@@ -1,6 +1,6 @@
 # The spheres the arm guard (arm_guard.py) checks the forearms and grippers with, against the torso with the head, the
 # other arm, the pelvis, the hips and the thighs: per URDF link, [x, y, z, radius] in m, link frame. Made by
-# scripts/cover_links.py from the meshes, the gripper from open to closed. They hold the whole surface and overestimate
+# tools/cover_links.py from the meshes, the gripper from open to closed. They hold the whole surface and overestimate
 # (arm_guard.LEAST_MARGIN_M has by how much).
 left_elbow_link:
   - [0.1002, -0.0339, -0.0120, 0.0373]

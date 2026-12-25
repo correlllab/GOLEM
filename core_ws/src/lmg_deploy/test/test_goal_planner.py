@@ -16,9 +16,8 @@ import test_controller as shipped
 from lmg_deploy import goal_planner
 from lmg_deploy.controller import UPPER_START, RobotState
 from lmg_deploy.goal_planner import MIN_ROOM_M, REFUSED, REFUSED_RETRY, GoalPlanner, GoalRefused, Motion, Snapshot, Solver
-from shipped_policy import URDF
+from shipped_policy import SPHERES, URDF
 
-SPHERES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "arm_guard_spheres.yaml")
 TOLERANCE = (0.015, 0.1)
 STANCE = (np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]))
 # the training pool's rows of the goal that hit the real robot's head (bag 1221_paperv3_200hz_engage_2)

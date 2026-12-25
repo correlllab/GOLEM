@@ -259,7 +259,7 @@ def test_the_near_steps_frame_the_near_row_from_close_stances(arms):
 def test_the_near_steps_keep_the_wrist_off_the_pelvis(arm):
     """At every near step the hand is over 40 mm from the pelvis by the arm guard's own spheres."""
     share = pytest.importorskip('ament_index_python.packages').get_package_share_directory
-    with open(os.path.join(share('lmg_deploy'), 'config', 'arm_guard_spheres.yaml')) as f:
+    with open(os.path.join(share('golem_safety'), 'arm_guard', 'h12_spheres.yaml')) as f:
         spheres = {link: np.array(rows) for link, rows in yaml.safe_load(f).items()}
     wrist, pelvis = spheres[f'{arm}_wrist_yaw_link'], spheres['pelvis']
     steps = sweep_steps(H12.look_sweep_designs, -0.132, HALF, {arm: CAMS[arm]},

@@ -147,8 +147,10 @@ def safety_description(sim: bool) -> LaunchDescription:
             description="estop_node's serial_port, on a robot with an estop box: a port or "
                         f'socket://<host>:<port>, or empty for {box}'),
         # SAFETY: estop_node publishes nothing until its first attempt to open and probe the
-        # box ends, and unplugged from a failed attempt until a retry connects. A safety_node
-        # that starts meanwhile latches, so start_delay must cover the time to connect.
+        # box ends and, once connected, until it has read the button; safety_node waits for
+        # that. From a failed attempt until a retry connects it publishes unplugged. A
+        # safety_node that starts meanwhile latches, so start_delay must cover the time to
+        # connect.
         DeclareLaunchArgument(
             'start_delay', default_value='3.0',
             description='s of wall time before safety_node starts, >= 0; on a robot with an '

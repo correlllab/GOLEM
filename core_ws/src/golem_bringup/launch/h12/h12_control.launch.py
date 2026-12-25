@@ -29,7 +29,8 @@ README), so the sim runs the real robot's estop path.
 SAFETY: safety_node always reads the estop (use_estop true) and engages no input before
 estop_node's first sample, and latches until restart on a sample that says triggered or
 unplugged. estop_node publishes nothing until its first attempt to open and probe the
-serial port ends; when that attempt fails it publishes unplugged and triggered
+serial port ends and, once connected, until it has read the button, about 1.5 s after it
+opened the port; when that attempt fails it publishes unplugged and triggered
 (fail_safe_triggered_on_disconnect) until a retry connects. A safety_node that starts
 while estop_node is retrying latches, so safety_delay must cover the time estop_node takes
 to connect. A first attempt that outlasts safety_delay and then connects only delays the

@@ -248,6 +248,19 @@ def test_nav2_checks_the_whole_outline_against_obstacles():
         assert critic[key] == inflation[key]
 
 
+def test_the_h12_local_costmap_is_in_the_static_maps_frame():
+    """
+    The H1-2's local costmap and its recoveries are in the frame of /projected_map.
+
+    Humble's static layer clears the footprint in the map's grid at the pose it has in the
+    costmap's frame. In odom that left a counter under the footprint, and Nav2 stood still.
+    """
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        config = yaml.safe_load(f)
+    assert config['local_costmap']['local_costmap']['ros__parameters']['global_frame'] == 'map'
+    assert config['behavior_server']['ros__parameters']['global_frame'] == 'map'
+
+
 def test_a_walk_survives_the_footprint_touching_an_obstacle():
     """
     The H1-2's behavior tree retries FollowPath 10 times, the G1's once; they are else the same.

@@ -102,6 +102,51 @@ def home_values(robot):
             for arm, frame in zip(ARMS, profile.grasp_frames)}
 
 
+class GoalsInFlight:
+    """
+    Keep every goal from its sending to its end, so that cancel() reaches all of them.
+
+    SAFETY: the arm servers queue goals, so with only the newest one canceled the arms would go
+    on, or start again with the next.
+    """
+
+    def __init__(self):
+        """Start with no goal."""
+        self._goals = []  # [goal handle, or None until it is accepted; whether to cancel it]
+
+    def __len__(self):
+        """Return how many goals have not ended."""
+        return len(self._goals)
+
+    def sent(self):
+        """Note a goal as it is sent; return its entry, for accepted() and ended()."""
+        entry = [None, False]
+        self._goals.append(entry)
+        return entry
+
+    def accepted(self, entry, handle):
+        """Keep the goal's handle; cancel it now if that was asked for in the meantime."""
+        entry[0] = handle
+        if entry[1]:
+            handle.cancel_goal_async()
+
+    def ended(self, entry):
+        """Forget a goal that was rejected or has ended."""
+        self._goals = [goal for goal in self._goals if goal is not entry]
+
+    def cancel(self):
+        """
+        Cancel every goal, one not yet accepted as soon as it is; return how many.
+
+        The newest first, so that no waiting goal starts when the running one ends.
+        """
+        for entry in reversed(self._goals):
+            entry[1] = True
+            if entry[0] is not None:
+                entry[0].cancel_goal_async()
+        return len(self._goals)
+
+
 def main(args=None):
     """Run the GUI until its window closes."""
     import rclpy
@@ -133,7 +178,7 @@ def main(args=None):
                     PoseStamped, f'/{arm}_grasp_frame_pose',
                     lambda msg, a=arm: self.measured.__setitem__(a, msg.pose), 10)
             self.client = ActionClient(self, GraspFrameTarget, '/grasp_frame_target')
-            self.goal_handle = None
+            self.goals = GoalsInFlight()
             self.status = 'idle'
 
         def send(self, targets, plan, timeout_s):
@@ -150,23 +195,26 @@ def main(args=None):
             goal.timeout.sec = int(timeout_s)
             goal.timeout.nanosec = int((timeout_s % 1) * 1e9)
             self.status = 'sending'
+            entry = self.goals.sent()
             future = self.client.send_goal_async(goal, feedback_callback=self._on_feedback)
-            future.add_done_callback(self._on_accepted)
+            future.add_done_callback(lambda done: self._on_accepted(entry, done))
 
         def cancel(self):
-            """Cancel the goal in flight, if any."""
-            if self.goal_handle is not None:
-                self.goal_handle.cancel_goal_async()
+            """Cancel every goal sent that has not ended."""
+            count = self.goals.cancel()
+            self.status = f'canceling {count} goal(s)' if count else 'no goal to cancel'
 
-        def _on_accepted(self, future):
+        def _on_accepted(self, entry, future):
             """Record the goal handle and wait for its result."""
             handle = future.result()
             if not handle.accepted:
+                self.goals.ended(entry)
                 self.status = 'goal rejected'
                 return
-            self.goal_handle = handle
             self.status = 'running'
-            handle.get_result_async().add_done_callback(self._on_result)
+            handle.get_result_async().add_done_callback(
+                lambda done: self._on_result(entry, done))
+            self.goals.accepted(entry, handle)
 
         def _on_feedback(self, msg):
             """Show each arm's error from its target."""
@@ -176,11 +224,13 @@ def main(args=None):
                            f'right {f.right_error_m * 100:.1f} cm '
                            f'{math.degrees(f.right_error_rad):.1f} deg')
 
-        def _on_result(self, future):
-            """Show how the goal ended."""
+        def _on_result(self, entry, future):
+            """Show how the goal ended, and how many are still to run."""
+            self.goals.ended(entry)
             r = future.result().result
-            self.goal_handle = None
             self.status = f'{OUTCOMES.get(r.outcome, r.outcome)}: {r.message}'
+            if self.goals:
+                self.status += f'   ({len(self.goals)} more goal(s) to run)'
 
     class ArmPanel(QtWidgets.QGroupBox):
         """Six sliders, each with a number field, and a tick box for one arm."""

@@ -382,8 +382,8 @@ STEP_PARAMS = {
         [0.0, 0.0, 0.0], 'm, m, rad: the same after a turn to the right'),
     'step_lmg_turn_first': (
         0.15, 'rad: with step_lmg_coast_* set, a yaw error over this is turned in place before '
-              'the walk; the walk steers out a smaller one (step_lmg_heading_gain), and an '
-              'approach\'s walk back one of any size'),
+              'the walk, except before an approach\'s walk back; the walk steers out a smaller '
+              'one (step_lmg_heading_gain)'),
     'step_lmg_heading_gain': (
         0.0, '1/s: under step_profile lmg, rad/s of yaw command per rad the averaged odometry '
              'yaw is off the target\'s during a translation hold, whose linear command is also '
@@ -2205,7 +2205,9 @@ class StepSkill:
         landing out of tolerance is not corrected there, where a short walk or a turn is as
         likely to add to the miss: the base walks back LMG_RETREAT_M along the line it came on, no
         farther than where the goal started, and approaches again, at most step_max_corrections
-        times. It steers its yaw out on the way back; a retreat with no clear walk ends the goal.
+        times. No turn precedes the walk back: the yaw it ends with, often as far off to the
+        other side, is turned out before the next approach. A retreat with no clear walk ends the
+        goal.
         """
         _, dy, dyaw = relative(self._step_start, self._step_target)
         goal = self._step_anchor - approach

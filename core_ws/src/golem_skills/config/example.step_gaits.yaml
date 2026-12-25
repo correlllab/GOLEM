@@ -23,7 +23,8 @@ PPO-2026-01-31_1200_Example/agent_100:
   step_lmg_coast_right: [0.05, -0.1, 0.0]
   step_lmg_coast_turn_left: [0.1, -0.05, 0.1]
   step_lmg_coast_turn_right: [0.1, -0.05, -0.1]
-  step_lmg_turn_first: 0.15            # rad, a larger yaw error is turned out before the walk
+  step_lmg_turn_first: 0.15            # rad, a larger yaw error is turned out before the walk,
+                                       # except before an approach's walk back
   step_lmg_heading_gain: 1.0           # 1/s, steer the yaw while translating; 0: off
   step_lmg_pose_gain: 1.0              # 1/s, steer the position while translating; 0: off
   step_lmg_pose_min_speed: 0.2         # m/s, the least command of a position-steered walk

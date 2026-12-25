@@ -157,7 +157,8 @@ required: `lidar_link` (the URDF link of the raw sensor frame), `scan`
 `level_odom` (`min_floor_depth`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
 and the m of padding `dynamic_footprint` widens the local footprint by). The H1-2's FAST-LIO extrinsic is the URDF's
 `livox_link` in `livox_imu_link`; `test/test_navigation_launch.py` checks it
-against the URDF.
+against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: false`), as
+`body_to_pelvis` reads the file's value, not an estimate.
 
 ## Before the first real H1-2 run
 

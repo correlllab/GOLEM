@@ -1650,13 +1650,15 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 f'grasp: axis approach stopped at step {k}/{n} ({where}); closing here')
             return _Contact(idx, contact_p, contact_w), None
         if targets.have_world and self.arm_halt_reason() is None:
-            self.servo_frame_to_world(
+            reached = self.servo_frame_to_world(
                 frame, contact_w, contact_p, outer_gh=gh,
                 duration_sec=SERVO_DURATION_SEC, max_iter=SERVO_MAX_ITER,
                 lin_tol=SERVO_LIN_TOL, ang_tol=SERVO_ANG_TOL, do_plan=False,
                 stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                 label='world-frame contact correction',
                 progress_min=CONTACT_PROGRESS_M, max_shift=CONTACT_MAX_SHIFT_M)
+            if not reached and self._last_move_tripped:
+                return None, 'the balance guard stopped the correction at the contact'
         halt = self.arm_halt_reason()
         if halt is not None:
             return None, f'arm halted during the contact approach: {halt}'

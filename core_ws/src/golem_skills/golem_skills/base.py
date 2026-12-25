@@ -535,6 +535,7 @@ class SkillsBase(SkillClients, Perception, Node):
         # reason the guard stopped the arm move in flight (None while it has not)
         self._lean_trend = LeanTrend()
         self._balance_trip = None
+        self._last_move_tripped = False
         self._stance_halt = None
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
@@ -1139,6 +1140,7 @@ class SkillsBase(SkillClients, Perception, Node):
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
                                          stable_stop_msgs, lin_tol, ang_tol)
         if self._balance_trip is not None:
+            self._last_move_tripped = True
             self._retract_after_trip(starts, outer_gh, tag)
             self._balance_trip = None
             return False
@@ -1487,6 +1489,10 @@ class SkillsBase(SkillClients, Perception, Node):
         leaves the frame far from the target (unreachable: the caller tries
         its next candidate).
 
+        SAFETY: False as well once the balance guard stops a move (_last_move_tripped is True
+        then): the hand was pulled in from where it stopped, so it is not at the target, and
+        the caller must not open or close it as if it were.
+
         With `world_pose` None (no world anchor: navigation or odometry down),
         or when the world TF drops mid-servo, it makes ONE direct pelvis-frame
         move to `fallback_pose` without drift compensation.
@@ -1520,6 +1526,7 @@ class SkillsBase(SkillClients, Perception, Node):
         ok, lin, ang = False, None, None
         best_lin = None
         anchor = None  # the first move's pelvis-frame target position (m)
+        self._last_move_tripped = False
         for i in range(int(max_iter)):
             if outer_gh is not None and outer_gh.is_cancel_requested:
                 return False
@@ -1544,6 +1551,10 @@ class SkillsBase(SkillClients, Perception, Node):
                                     duration_sec=dur, do_plan=do_plan,
                                     label=iter_label,
                                     stable_stop_msgs=stable_stop_msgs)
+            if self._last_move_tripped:
+                self.get_logger().warn(
+                    f'servo[{tag}]: the balance guard stopped the move; not at the target')
+                return False
             lin, ang = self._world_frame_error(frame, tp, tq)
             # unmeasurable in the world frame: report the pelvis-frame result
             if lin is None:

@@ -206,6 +206,28 @@ def test_the_costmap_can_differ_from_the_map_in_extent():
     assert (goal.x, goal.y) == pytest.approx(_centre(29, 78))
 
 
+def test_a_wide_frontier_outlasts_a_visit_to_its_middle():
+    """At a wide frontier's middle the goal is another cell of it, until none is left."""
+    room = _room(100, 80, openings=[(slice(15, 85), 79)])
+    costmap = _costmap(room)
+    robot, reached = (1.0, 2.475), []
+    for _ in range(20):
+        found = fe.find_frontiers(
+            room, costmap, robot, 6, FOOTPRINT, None, 0.7, reached)
+        goal, _ = fe.choose(found, robot, [], 0.6, 0.7)
+        if goal is None:
+            break
+        robot = (goal.x, goal.y)
+        reached.append(robot)
+    assert goal is None
+    middle = pytest.approx(_centre(49, 78))
+    assert reached[0] == middle and len(reached) >= 3
+    others = [p for p in reached if p != middle]
+    assert len(others) >= 2
+    for i, a in enumerate(others):
+        assert all(math.dist(a, b) > 0.7 for b in [reached[0], *others[:i]])
+
+
 def test_choose_the_nearest_not_blacklisted_and_not_too_near():
     """The nearest frontier is chosen, unless blacklisted or too near."""
     frontiers = [fe.Frontier(x, 0.0, 0.0, 10) for x in (1.0, 2.0, 3.0, 6.0)]

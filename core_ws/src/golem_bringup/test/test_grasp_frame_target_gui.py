@@ -98,3 +98,13 @@ def test_a_goal_on_its_way_is_canceled_once_it_is_accepted():
     goals.accepted(late, _Handle('late', canceled))
     goals.accepted(after, _Handle('after', canceled))
     assert canceled == ['late']
+
+
+def test_a_gone_servers_goals_are_forgotten():
+    """Goals whose server has gone never end; after clear() Cancel reaches only new ones."""
+    goals, entries, canceled = _goals(2)
+    goals.clear()
+    assert not goals and goals.cancel() == 0 and canceled == []
+    goals.ended(entries[0])  # a late answer does no harm
+    goals.accepted(goals.sent(), _Handle('new', canceled))
+    assert goals.cancel() == 1 and canceled == ['new']

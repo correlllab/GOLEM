@@ -146,6 +146,10 @@ class GoalsInFlight:
                 entry[0].cancel_goal_async()
         return len(self._goals)
 
+    def clear(self):
+        """Forget every goal: the server that had them is gone, and no result will come."""
+        self._goals = []
+
 
 def main(args=None):
     """Run the GUI until its window closes."""
@@ -183,8 +187,7 @@ def main(args=None):
 
         def send(self, targets, plan, timeout_s):
             """Send one goal: targets maps a ticked arm to its slider values."""
-            if not self.client.server_is_ready():
-                self.status = 'no /grasp_frame_target server'
+            if self._server_gone():
                 return
             goal = GraspFrameTarget.Goal()
             for arm, values in targets.items():
@@ -199,8 +202,18 @@ def main(args=None):
             future = self.client.send_goal_async(goal, feedback_callback=self._on_feedback)
             future.add_done_callback(lambda done: self._on_accepted(entry, done))
 
+        def _server_gone(self):
+            """Return whether no arm server runs; then say so and forget the goals it had."""
+            if self.client.server_is_ready():
+                return False
+            self.goals.clear()
+            self.status = 'no /grasp_frame_target server'
+            return True
+
         def cancel(self):
             """Cancel every goal sent that has not ended."""
+            if self._server_gone():
+                return
             count = self.goals.cancel()
             self.status = f'canceling {count} goal(s)' if count else 'no goal to cancel'
 

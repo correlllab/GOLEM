@@ -81,13 +81,15 @@ def test_the_h12_starts_its_estop_box_then_safety_node(launch_file, sim, port, m
     SAFETY: the H1-2's layer is estop_node at once and a safety_node that obeys it, later.
 
     An empty estop_serial_port is the sim's box in the sim, never a USB one, and the USB box
-    on the real robot.
+    on the real robot. The sim's estop_node keeps off its raw DDS topic, which is always on
+    domain 0, the real robot's bus.
     """
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
     estop, safety = _started(launch_file, robot='h12', config='relax_safety_split',
                              start_delay='2.5')
     assert estop == ('estop', 'estop_node', 'estop_node', 0.0,
-                     {'use_sim_time': sim, 'serial_port': port})
+                     {'use_sim_time': sim, 'serial_port': port,
+                      'raw_dds_enabled': not sim})
     assert safety == ('golem_safety', 'safety_node', 'safety_node', 2.5, {
         'robot': 'h12', 'config': 'relax_safety_split', 'sim': sim, 'use_estop': True,
         'use_sim_time': sim})

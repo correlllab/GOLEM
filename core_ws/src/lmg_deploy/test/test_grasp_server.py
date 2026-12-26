@@ -62,9 +62,9 @@ class StandInController:
         for arm in arms:
             self.believed[arm] = poses[arm]
 
-    def hold_arms(self, q, arms):
-        """Record a hold of the arms."""
-        self.holds.append(list(arms))
+    def hold_joints(self, q):
+        """Record a hold of the upper body."""
+        self.holds.append(np.array(q))
 
 
 class Rig:
@@ -179,19 +179,20 @@ def test_a_goal_on_the_grasp_frame_succeeds_after_the_settle_and_sends_its_wrist
     assert rig.ctrl.holds == []
 
 
-def test_a_goal_off_reach_times_out_and_holds_its_arm(rig):
-    """A target the arm does not reach aborts at the timeout (robot time) and stops the targeted arm where it is."""
+def test_a_goal_off_reach_times_out_and_holds_the_measured_joints(rig):
+    """A target the arm does not reach aborts at the timeout (robot time) and stops the upper body where it is."""
     pos, quat = rig.grasp_pose(1)
     start = rig.now
     wrapped = rig.run(rig.send({1: (pos + [0.1, 0.0, 0.0], quat)}, timeout=0.5), 2.0)
     assert wrapped.status == 6 and "timed out after 0.5 s" in wrapped.result.message   # ABORTED
     assert wrapped.result.outcome == Result.NOT_REACHED and not wrapped.result.success
     assert rig.now - start == pytest.approx(0.5, abs=2 * DT)
-    assert rig.ctrl.holds == [[1]]
+    (held,) = rig.ctrl.holds
+    np.testing.assert_array_equal(held, rig.q)
 
 
-def test_a_cancel_holds_the_targeted_arms(rig):
-    """A cancel mid-goal ends it canceled and stops its arms where they are."""
+def test_a_cancel_holds_the_measured_joints(rig):
+    """A cancel mid-goal ends it canceled and stops the upper body where it is."""
     pos, quat = rig.grasp_pose(0)
     handle = rig.send({0: (pos + [0.1, 0.0, 0.0], quat), 1: rig.grasp_pose(1)}, timeout=5.0)
     rig.tick(0.2)
@@ -199,7 +200,8 @@ def test_a_cancel_holds_the_targeted_arms(rig):
     wrapped = rig.run(handle, 1.0)
     assert wrapped.status == 5 and "canceled" in wrapped.result.message   # CANCELED
     assert wrapped.result.outcome == Result.CANCELED and not wrapped.result.success
-    assert rig.ctrl.holds == [[0, 1]]
+    (held,) = rig.ctrl.holds
+    np.testing.assert_array_equal(held, rig.q)
 
 
 def test_a_world_frame_target_is_resolved_through_tf_and_a_missing_frame_aborts(rig):
@@ -527,4 +529,4 @@ def test_a_goal_out_of_reach_that_stops_short_of_the_nearer_pose_times_out(plann
     aims[0] = planned_rig.server.frames.wrist_goal(0, pos + [0.04, 0.0, 0.0], quat)
     planned_rig.planner.aims = aims
     result = planned_rig.run(planned_rig.send({0: (pos + [0.08, 0.0, 0.0], quat)}), 3.0).result
-    assert result.outcome == Result.NOT_REACHED and planned_rig.ctrl.holds == [[0]]
+    assert result.outcome == Result.NOT_REACHED and len(planned_rig.ctrl.holds) == 1

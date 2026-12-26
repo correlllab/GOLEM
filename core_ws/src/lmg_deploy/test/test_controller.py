@@ -16,7 +16,8 @@ import pytest
 import yaml
 
 from lmg_deploy import rotations as R
-from lmg_deploy.controller import ARMS_OBS_TERMS, LEGS_OBS_TERMS, MarlController, Mode, RobotState, TORSO_DEFAULTS, _relative
+from lmg_deploy.controller import (
+    ARMS_OBS_TERMS, HOLD_TORQUE, LEGS_OBS_TERMS, MarlController, Mode, RobotState, TORSO_DEFAULTS, _relative)
 from lmg_deploy.imu_calibration import FEET
 from lmg_deploy.kinematics import ArmKinematics
 from shipped_policy import POLICY_DIR, URDF, ZERO_CALIBRATION, shipped_cfg
@@ -747,35 +748,46 @@ def test_upper_cost_is_the_wrist_errors_plus_a_torso_term():
     assert ctrl.kin.upper_cost(goal, q, 0.5) == pytest.approx(0.0104, abs=1e-9)
 
 
-def test_hold_arms_stops_an_arm_and_the_torso_where_they_are():
-    """hold_arms: the arm's command is its measured wrist pose, its and the torso's posture and trajectory their
-    measured angles (at rest); the other arm keeps its command and posture. The held wrist then stays where it was,
-    while the solve may turn the torso back toward 0 with the arm taking up the motion."""
+def test_hold_joints_keeps_the_whole_upper_body_where_it_is():
+    """SAFETY: with the torso turned and one arm on its way, every upper-body target stays at the measured joints: the
+    torso does not turn back, and no elbow swings around its hand. The wrists' commands are the held hands'."""
     ctrl, cfg = _controller(torque_headroom=None)
-    state = _state(cfg)
-    ctrl.reset(state)
+    ctrl.reset(_state(cfg))
     goal = ctrl.rest_pose.copy()
     goal[:, :3] += [0.08, 0.0, 0.12]
-    ctrl.request_arm_goal(goal)
-    right_cmd, right_seed = ctrl.believed[1].copy(), ctrl.seed_q[8:].copy()
+    ctrl.request_arm_goal(goal, [0])
     q = np.array(cfg["default_joint_pos"], dtype=np.float64)
-    q[12] = 0.2
+    q[12] = 0.4
     q[13:20] += np.array([-0.3, 0.2, 0.1, 0.4, 0.0, -0.1, 0.05])
-    ctrl.hold_arms(q, [0])
-    ctrl.kin.update(q)
-    held_pose = np.concatenate(ctrl.kin.wrist_pose(0))
-    np.testing.assert_allclose(ctrl.believed[0], held_pose, atol=1e-12)
-    np.testing.assert_array_equal(ctrl.seed_q[:8], q[12:20])
-    np.testing.assert_array_equal(ctrl.ik_q[:8], q[12:20])
-    np.testing.assert_array_equal(ctrl.traj_v[:8], 0.0)
-    np.testing.assert_array_equal(ctrl.believed[1], right_cmd)
-    np.testing.assert_array_equal(ctrl.seed_q[8:], right_seed)
-    held = _state(cfg, q)
+    ctrl.hold_joints(q)
     for _ in range(300):
-        ctrl.step(held)
-    target = ctrl.default.copy()
-    target[12:] = ctrl.ik_q
-    np.testing.assert_allclose(ctrl.kin.wrist_positions(target)[0], held_pose[:3], atol=1e-4)
+        ctrl.step(_state(cfg, q))
+        np.testing.assert_array_equal(ctrl.ik_q, q[12:])
+    ctrl.kin.update(q)
+    for arm in range(2):
+        np.testing.assert_allclose(ctrl.believed[arm], np.concatenate(ctrl.kin.wrist_pose(arm)), atol=1e-9)
+
+
+@pytest.mark.parametrize("before, now, held", [
+    (0.02, 0.02, 0.02),      # a load held since before the goal
+    (0.0, 0.3, 0.0),         # wound up against something during the goal, or a load picked up
+    (0.02, 0.0, 0.0),        # a load put down: the hand must not rise
+    (0.02, -0.3, 0.0),       # pushed the other way
+    (-0.02, -0.3, -0.02),
+    (0.3, 0.3, None),        # wound up already when the goal began: the bound
+])
+def test_a_hold_carries_the_load_but_does_not_go_on_pressing(before, now, held):
+    """SAFETY: hold_joints keeps the smaller integral of the goal's start and now, at most HOLD_TORQUE, and keeps it."""
+    ctrl, cfg = _controller()
+    state = _state(cfg)
+    ctrl.reset(state)
+    ctrl.integral[:] = before
+    ctrl.request_arm_goal(ctrl.rest_pose)
+    ctrl.integral[:] = now
+    ctrl.hold_joints(state.q)
+    ctrl.step(state)
+    bound = HOLD_TORQUE / ctrl.kp[12:]
+    np.testing.assert_allclose(ctrl.integral, bound if held is None else np.clip(held, -bound, bound), atol=1e-12)
 
 
 # -- action terms ------------------------------------------------------------------------

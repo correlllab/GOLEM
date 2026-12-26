@@ -66,3 +66,14 @@ def test_a_short_breach_does_not_stop_the_arms():
         dq = _full(APPROACH_DQ) if tick % CONFIRM_TICKS else np.zeros(27)
         assert arms.step(ctrl, _state(q, dq), 0.01 * tick) is None
     assert not ctrl.joint_hold
+
+
+def test_the_guard_watches_a_canceled_goals_hold():
+    """SAFETY: arms held by a cancel are still checked, and stopped anew where they breach."""
+    ctrl, _ = shipped._controller()
+    arms = GuardedArms(_guard(), settle_s=0.5)
+    q = _full(APPROACH_Q)
+    ctrl.reset(_state(q))
+    ctrl.hold_joints(q)
+    breaches = [arms.step(ctrl, _state(q, _full(APPROACH_DQ)), 0.01 * tick) for tick in range(CONFIRM_TICKS + 3)]
+    assert [breach is not None for breach in breaches] == [False] * (CONFIRM_TICKS - 1) + [True] + [False] * 3

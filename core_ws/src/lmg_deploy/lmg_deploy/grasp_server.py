@@ -19,8 +19,8 @@ pelvis. The goals run one at a time, in the order they came. A running goal move
 to put the grasp frames on their targets (grasp_goal.GraspFrames), succeeds once every targeted grasp frame has stayed
 within the tolerance of its target as the controller keeps it for settle_s (robot time; the controller holds a goal's
 height over the ground, so a target accepted in the pelvis frame moves in it as the pelvis rises and lowers), and
-aborts at its timeout (robot time from its start; 0: the default); a cancel or the timeout stops the targeted arms
-where they are (MarlController.hold_arms). abort_all() aborts the running and the queued goals (a fault, a stale
+aborts at its timeout (robot time from its start; 0: the default); a cancel or the timeout stops the torso and both arms
+where they are (MarlController.hold_joints). abort_all() aborts the running and the queued goals (a fault, a stale
 /lowstate, the episode's restart). Without a planner ``plan`` is ignored and the policy moves directly, unchecked. The result's outcome
 is REACHED on success, NOT_REACHED at the timeout, CANCELED on a cancel (running or queued) and FAILED for every other
 abort (a goal refused or that cannot run, abort_all()).
@@ -371,7 +371,7 @@ class GraspGoalServer:
             goal.errors = errors
         text = self._error_text(goal, errors)
         if goal.handle.is_cancel_requested:
-            controller.hold_arms(q, list(goal.targets))
+            controller.hold_joints(q)
             self._end_active(Result.CANCELED, f"canceled; the arms hold where they are ({text})")
         elif goal.judge.reached(now, [errors[arm] for arm in goal.targets]):
             self._end_active(Result.REACHED, f"reached ({text})")
@@ -380,7 +380,7 @@ class GraspGoalServer:
             self._end_active(Result.REACHED_APPROXIMATE,
                              f"the goal is out of reach; the arms are as near as is safe ({text} from it)")
         elif now >= goal.deadline:
-            controller.hold_arms(q, list(goal.targets))
+            controller.hold_joints(q)
             near = "; the goal is out of reach, the arms went as near as is safe" if goal.beyond else ""
             self._end_active(Result.NOT_REACHED,
                              f"timed out after {goal.timeout_s:.1f} s; the arms hold where they are ({text}){near}")

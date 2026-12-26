@@ -92,6 +92,12 @@ The wrist can swing away from the path and walking continues during arm motion. 
 `NOT_REACHED`. A fault, episode restart or state older than one second aborts
 an active goal. Cancellation does not cancel navigation.
 
+A cancel or a timeout holds the torso and both arms at their measured joints. A hand
+that was pressing on something lets go, down to a few newtons, or to about 25 N if it
+pressed already when the goal began. **A load picked up during the canceled goal can sag**,
+by about 4 cm for 0.5 kg and 7 cm for 1 kg. While a goal is active or after `REACHED`, a blocked hand
+goes on pressing with up to 60 N: cancel it.
+
 The arm guard watches the measured joints. When an arm is about to touch the
 head, the torso, the pelvis, a hip, a thigh or the other arm, it holds the torso and both arms, and the goal
 ends `FAILED` with a `message` that starts with `arm guard: ` and names the two

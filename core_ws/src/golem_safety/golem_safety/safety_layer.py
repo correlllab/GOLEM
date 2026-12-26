@@ -12,13 +12,15 @@ safety_sim runs both nodes on the simulator's /clock, safety_node with sim true,
 box the sim serves; safety_real runs them on the wall and boot clocks, with sim false, on the
 USB estop box.
 
-safety_node itself refuses a bad combination (a config that does not load for the robot,
+safety_real starts nothing on a robot that another safety layer drives already
+(running_stack.py). safety_node itself refuses a bad combination (a config that does not load for the robot,
 sim true on ROS domain 0) by exiting 1 before it publishes.
 """
 
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
+from golem_safety.running_stack import refuse_a_second_stack
 from golem_safety.sim_estop import sim_estop_url
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
@@ -80,7 +82,8 @@ def _start(context: LaunchContext, sim: bool) -> list:
 
     A TimerAction's actions are evaluated when it fires, and by then a later include of the
     bringup may have set robot or config for itself (Humble includes are not scoped).
-    Raises RuntimeError as load_layer and _refuse_contradictions do.
+    Raises RuntimeError as load_layer and _refuse_contradictions do, and on a real robot that
+    another safety layer drives already.
     """
     def text(name: str) -> str:
         """Return the launch argument `name` as text."""
@@ -89,6 +92,8 @@ def _start(context: LaunchContext, sim: bool) -> list:
     robot = text('robot')
     estop_box = load_layer(robot)['estop_box']
     _refuse_contradictions(context, sim, estop_box)
+    if not sim:
+        refuse_a_second_stack(context)
     nodes = []
     if estop_box:
         # The hardware e-stop box, published for safety_node.

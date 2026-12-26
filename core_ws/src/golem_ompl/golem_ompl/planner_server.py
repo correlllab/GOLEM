@@ -56,6 +56,7 @@ from golem_ompl.arm_planner import (  # noqa: E402
     ARMS, ArmPlanner, NoSolutionFound, PlanRefused, unavailable_reason,
 )
 from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, ObstacleSettings  # noqa: E402
+from golem_safety.console import never_wait_for_terminal  # noqa: E402
 from golem_upper_ik.config import load_controller_config  # noqa: E402
 from golem_upper_ik.profile import load_profile  # noqa: E402
 from golem_upper_ik.ros2.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
@@ -409,6 +410,7 @@ class PlannerServer(Node):
 
 def main(args=None):
     """Run the node until SIGINT or SIGTERM (golem_upper_ik's utility.run)."""
+    never_wait_for_terminal(1)  # OMPL's own lines; run() sees to stderr
     run('arm_planner_server', PlannerServer, args=args)
 
 

@@ -117,6 +117,8 @@ import yaml
 from custom_ros_messages.srv import PlanArmTrajectory
 from geometry_msgs.msg import Twist
 from golem_safety.arm_guard import ArmGuard, spheres_path
+from golem_safety.console import never_wait_for_terminal
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
@@ -192,6 +194,7 @@ class MarlDeployNode(Node):
         Raises ValueError on a missing or inconsistent config or a bad parameter.
         """
         super().__init__("marl_deploy_node")
+        self._sim_time = bool(self.get_parameter("use_sim_time").value)   # whether time is the sim's /clock
         self.declare_parameter("config", "")   # the policy's yaml, policies/<robot>/<robot>.yaml
         self.declare_parameter("urdf_path", "/home/code/CL_Assets/ros_assets/h1_2_magpie.urdf")
         self.declare_parameter("control_hz", 0.0)         # Hz; 0: the policy's, 1 / control_dt, else it must match
@@ -355,7 +358,10 @@ class MarlDeployNode(Node):
                                                 guard["brake_mps2"], spheres_file),
                                        guard["settle_s"])
         self.get_logger().info(f"arm guard on: {guard}")
-        self.create_timer(1.0 / control_hz, self._tick)
+        # SAFETY: on the wall clock the control loop would pause, legs included, while a clock that was set back
+        # catches up. In a simulation it stays on /clock.
+        clock = self.get_clock() if self._sim_time else Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(1.0 / control_hz, self._tick, clock=clock)
         self.get_logger().info(
             f"marl_deploy_node ready: {cfg_path}, {control_hz:.0f} Hz, "
             f"confirm={'required' if self._confirm_wait else 'auto'}, "
@@ -497,12 +503,12 @@ class MarlDeployNode(Node):
         return None
 
     def _robot_time(self) -> float:
-        """Return the node's clock in s: the arm goals' time base."""
-        return self.get_clock().now().nanoseconds * 1e-9
+        """Return s of the sim's /clock, or of the steady clock on a real robot: the arm goals' time base."""
+        return self.get_clock().now().nanoseconds * 1e-9 if self._sim_time else time.monotonic()
 
     def _gait_now(self, now: float) -> float:
         """Return the gait clock's time in s: sim time in sim, else now (monotonic), which no clock change moves."""
-        return self._robot_time() if self.get_parameter("use_sim_time").value else now
+        return self._robot_time() if self._sim_time else now
 
     def _guard_arms(self, state: RobotState) -> None:
         """Hold the arms and abort their goals when one is about to touch the body or the other arm."""
@@ -785,6 +791,7 @@ class MarlDeployNode(Node):
 
 def main():
     """Spin marl_deploy_node until interrupted."""
+    never_wait_for_terminal()
     rclpy.init()
     node = MarlDeployNode()
     try:

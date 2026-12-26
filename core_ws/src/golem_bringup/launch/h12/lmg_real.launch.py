@@ -32,6 +32,7 @@ command bus; ROS uses 0 when it is unset.
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
 from golem_ros2_models.paths import urdf_path
+from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, TimerAction
 from launch.conditions import IfCondition
@@ -48,6 +49,8 @@ def generate_launch_description():
     wall_time = {'use_sim_time': 'false'}
 
     return LaunchDescription([
+        # SAFETY: first, so that a second bringup on a driven robot starts no node.
+        one_stack_only(),
         *game_arguments(),
         # The MID-360 is SLAM's lidar and IMU.
         DeclareLaunchArgument('use_lidar', default_value='true',

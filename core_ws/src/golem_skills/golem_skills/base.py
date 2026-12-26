@@ -592,7 +592,8 @@ class SkillsBase(SkillClients, Perception, Node):
         self._latest_image, self._latest_image_at = None, -math.inf
         self.declare_parameter('head_frame_max_age', 1.0, ParameterDescriptor(
             description=('s of robot time since the last head-camera picture came after which '
-                         'it is not used; 0 uses any')))
+                         'it is not used; 0 uses any. It counts from the arrival, so pictures '
+                         'that come late but steadily pass')))
         # the recent color, aligned depth and intrinsics, paired by stamp (head_frame)
         self._head_cam = HandCameraCache(history=HEAD_FRAME_HISTORY, depth_names_frame=True)
         # color CameraInfo (intrinsics and optical frame)

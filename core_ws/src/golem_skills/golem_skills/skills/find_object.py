@@ -269,6 +269,9 @@ class FindObject:
         halt = self.arm_halt_reason()
         if halt is not None:
             return halt
+        # a look without a picture says nothing about the place, nor that a memory is stale
+        if self.latest_image() is None:
+            return 'the head camera sends no picture'
         workspace, why = self.workspace_bounds.ready()
         if workspace is None:
             return why

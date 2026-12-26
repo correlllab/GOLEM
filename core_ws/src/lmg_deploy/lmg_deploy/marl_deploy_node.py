@@ -150,6 +150,7 @@ from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
 from lmg_deploy.networks import load_network
+from lmg_deploy.pause_log import PAUSE_LOG_ENV, PauseLog
 from lmg_deploy.policy_key import policy_key
 from lmg_deploy.prepose import PreposeGate
 from lmg_deploy.rotations import projected_gravity
@@ -361,6 +362,9 @@ class MarlDeployNode(Node):
         # SAFETY: on the wall clock the control loop would pause, legs included, while a clock that was set back
         # catches up. In a simulation it stays on /clock.
         clock = self.get_clock() if self._sim_time else Clock(clock_type=ClockType.STEADY_TIME)
+        if os.environ.get(PAUSE_LOG_ENV):
+            self._tick = PauseLog(os.environ[PAUSE_LOG_ENV]).timed(self._tick)
+            self.get_logger().info(f"pauses are logged in {os.environ[PAUSE_LOG_ENV]}")
         self.create_timer(1.0 / control_hz, self._tick, clock=clock)
         self.get_logger().info(
             f"marl_deploy_node ready: {cfg_path}, {control_hz:.0f} Hz, "

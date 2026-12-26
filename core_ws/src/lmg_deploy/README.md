@@ -228,6 +228,10 @@ controllers.
   after a few seconds, find the server's error in the launch's output and restart the bringup
   before engaging.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
+- `GOLEM_PAUSE_LOG=<folder>` in the environment, simulation only — a process beside the
+  node reports each pause of the control tick over 50 ms and what it went to
+  (`pauses_<pid>.jsonl`), and over 100 ms every Python thread's line (`stacks_<pid>.txt`).
+  See `lmg_deploy/pause_log.py`. Off by default, unmeasured on the real H1-2.
 - `control ticks` in the log — the node reports each second in which it lost a
   policy step or a tick took over 8 ms, and always the first 30 s after an
   engage. After a tick of 10 to 20 ms the next step runs as soon as it has a

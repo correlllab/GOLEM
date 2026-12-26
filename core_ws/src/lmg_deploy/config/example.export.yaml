@@ -37,8 +37,7 @@ imu:
   gyro_lowpass_hz: 8.0      # Hz, cutoff of the GyroLowpass on the angular velocity; absent: none
   acc: dropped              # its actors don't observe the accelerometer; not read
 
-control_dt: 0.01            # s, the policy step; marl_deploy_node runs at its inverse (a control_hz other than 0 must
-                            # equal it)
+control_dt: 0.01            # s, the policy step; marl_deploy_node runs at its inverse
 # Nm/rad, 27 values: the PD stiffness sent with every target, the pre-pose's included
 kp: [250, 250, 250, 400, 80, 40, 250, 250, 250, 400, 80, 40, 500, 250, 400, 80, 80, 20, 20, 20, 250, 400, 80,
      80, 20, 20, 20]

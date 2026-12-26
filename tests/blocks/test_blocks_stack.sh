@@ -321,9 +321,12 @@ case "$ARM_STACK" in
     *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
 esac
 HARNESS_CMD=true
+# the longest single step golem_skills takes: step_max_lin, or step_lmg_max_lin for lmg_deploy
+APPROACH_MAX=0.5
+[ "$STEP_PROFILE" = almi ] || APPROACH_MAX=0.7
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --coarse-stance $COARSE --stance-retries $RETRIES --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} ${STOL:+--stance-tol $STOL} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --coarse-stance $COARSE --stance-retries $RETRIES --approach-max $APPROACH_MAX --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} ${STOL:+--stance-tol $STOL} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
 fi
 if [ "$HARNESS" = 1 ] && [ -n "$SWEEP" ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/step_sweep.py --out /out/blocks --arms $SWEEP --turns ${STEP_SWEEP_TURNS:-0} --passes ${STEP_SWEEP_PASSES:-2} --rest ${STEP_SWEEP_REST:-2.5} --stops ${STEP_SWEEP_STOPS:-0}"

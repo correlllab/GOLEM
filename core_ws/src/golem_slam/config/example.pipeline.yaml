@@ -19,6 +19,13 @@ level_odom:
   # tops near lidar height, shallower than the floor in every stance. > 0.
   min_floor_depth: 1.0
 
+# What golem_slam/self_filter.py takes out of the cloud beyond the links' own boxes.
+self_filter:
+  # URDF links two by two: the gap between the boxes of the first and the second, of the
+  # third and the fourth, ... is taken out too. For fingers the URDF holds open. The two
+  # links of a pair must be joined by fixed joints. Link names; []: none.
+  finger_pairs: [lg_left_finger, lg_right_finger]
+
 # The local costmap's footprint (golem_slam/dynamic_footprint.py): the convex hull of
 # the local costmap's footprint in nav2.yaml (the body) and these links' collision
 # boxes on the floor, the body alone while an arm goal is in flight. The global

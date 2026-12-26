@@ -13,6 +13,14 @@ and logged once, once ``unseen_link_grace`` has passed since the first cloud in
 which any link had a TF; until then the cloud is dropped, so the TF tree has
 time to come up. A link that had a TF and has none now always drops the cloud.
 
+The H1-2's description holds the gripper's fingers wide open, so between their boxes there
+is a slot, where closed fingers and a held object are. finger_pairs closes it.
+
+SAFETY: whatever is inside a box is no obstacle to anything that reads the filtered cloud, Nav2
+and /skill/step among them: a person's fingers within ``padding`` of the robot, or in the space
+between a gripper's open fingers. An object held in the gripper is hidden only as far as the
+fingers' boxes reach: 5 cm is, 10 cm is not and is mapped as an obstacle that the robot carries.
+
 Subscribes ``cloud_in`` (sensor_msgs/PointCloud2) and ``/robot_description``
 (std_msgs/String, transient local, from robot_state_publisher); publishes
 ``cloud_out`` in the input cloud's frame.
@@ -21,6 +29,8 @@ ROS parameters:
   padding         m added on every side of each link box; covers TF latency
                   while the arms move and lidar range noise
   exclude_links   links never filtered
+  finger_pairs    links two by two, [a, b, c, d]: the gap between a's and b's box, and
+                  between c's and d's, is filtered too (robot_geometry.close_gap)
   max_tf_age      s; if TF at the cloud stamp is unavailable, the latest
                   transform is used as long as it is at most this old
   unseen_link_grace
@@ -39,7 +49,7 @@ from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from golem_slam.robot_geometry import link_boxes, points_in_box, transform_to_rt
+from golem_slam.robot_geometry import close_gap, link_boxes, points_in_box, transform_to_rt
 
 # sensor_msgs/PointField datatype -> numpy type.
 _FIELD_TYPES = {1: 'i1', 2: 'u1', 3: 'i2', 4: 'u2', 5: 'i4', 6: 'u4', 7: 'f4', 8: 'f8'}
@@ -73,6 +83,9 @@ class SelfFilter(Node):
         super().__init__('self_filter')
         self.padding = self.declare_parameter('padding', 0.05).value
         self.exclude = set(self.declare_parameter('exclude_links', ['']).value) - {''}
+        self.finger_pairs = [n for n in self.declare_parameter('finger_pairs', ['']).value if n]
+        if len(self.finger_pairs) % 2:
+            raise ValueError(f'finger_pairs has a link without a partner: {self.finger_pairs}')
         self.max_tf_age = Duration(
             seconds=self.declare_parameter('max_tf_age', 0.2).value)
 
@@ -93,9 +106,11 @@ class SelfFilter(Node):
                                  qos_profile_sensor_data)
 
     def _on_description(self, msg):
-        """Build the link boxes from the URDF, leaving out exclude_links."""
+        """Build the link boxes from the URDF, leaving out exclude_links; join finger_pairs."""
         try:
             boxes = link_boxes(msg.data, self.padding)
+            for link, other in zip(self.finger_pairs[::2], self.finger_pairs[1::2]):
+                close_gap(boxes, msg.data, link, other)
         except (OSError, ValueError, KeyError) as e:
             self.get_logger().error(f'cannot build link boxes from robot_description: {e}')
             return

@@ -130,6 +130,9 @@ if(BUILD_TESTING)
   # The matching and statistics of tools/relay_latency_probe.py, on synthetic streams; no ROS.
   ament_add_pytest_test(test_relay_latency_probe test/test_relay_latency_probe.py TIMEOUT 60)
 
+  # The check that a real robot runs no other stack, against real publishers.
+  ament_add_pytest_test(test_running_stack test/test_running_stack.py TIMEOUT 60)
+
   # The nodes, parameters and delays of the two launch files, for each robot.
   ament_add_pytest_test(test_safety_launch test/test_safety_launch.py TIMEOUT 60)
 

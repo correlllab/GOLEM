@@ -28,6 +28,7 @@ from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from golem_lowerbody_rl import launch_check
 from golem_ros2_models.paths import urdf_path
+from golem_safety import running_stack
 from launch import LaunchContext
 from launch.actions import (
     DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction)
@@ -139,6 +140,20 @@ def test_top_level_files_always_run_the_estop(launch_file, sim, estop_port, monk
     assert nodes['safety_node'].parameters['use_estop'] is True
     assert nodes['estop_node'].parameters['serial_port'] == estop_port
     assert nodes['estop_node'].parameters['raw_dds_enabled'] is (sim == 'false')
+
+
+@pytest.mark.parametrize('launch_file', [
+    'h12_real_robot.launch.py', 'lmg_real.launch.py', 'h12_safety_grippers.launch.py',
+    'g1_real_robot.launch.py'])
+def test_a_second_bringup_on_a_driven_robot_starts_nothing(launch_file, monkeypatch):
+    """SAFETY: the look for a running stack comes before every node, include and timer."""
+    monkeypatch.setattr(running_stack, 'other_writers', lambda: {'/lowcmd': 'safety_node'})
+    description = _load(launch_file).generate_launch_description()
+    context = _context(description)
+    with pytest.raises(RuntimeError, match='already being driven'):
+        for entity in description.entities:
+            assert isinstance(entity, (DeclareLaunchArgument, OpaqueFunction))
+            entity.visit(context)
 
 
 @pytest.mark.parametrize('sim, use_sim_time, included', [

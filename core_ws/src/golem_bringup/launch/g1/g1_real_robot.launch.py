@@ -97,6 +97,7 @@ Hazards not handled in code:
 """
 
 from golem_bringup.include import include
+from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -105,6 +106,8 @@ from launch.substitutions import LaunchConfiguration
 def generate_launch_description():
     """Declare the real bringup's arguments and include g1_core with sim:=false."""
     return LaunchDescription([
+        # SAFETY: first, so that a second bringup on a driven robot starts no node.
+        one_stack_only(),
         DeclareLaunchArgument('use_rviz', default_value='true',
                               description='true: start RViz'),
         DeclareLaunchArgument('use_hands', default_value='true',

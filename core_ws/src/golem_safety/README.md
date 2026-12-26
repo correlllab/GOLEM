@@ -23,7 +23,10 @@ opens that one on domain 0, the real robot's, whatever `ROS_DOMAIN_ID` says.
 Neither takes `sim` as an argument, and each refuses one that contradicts it.
 `golem_safety/safety_layer.py` builds both from `layers/<robot>.yaml`, which says what a
 robot runs beside `safety_node` ([keys](config/example.layer.yaml)).
-**Never start a second safety node on that domain.**
+**Never start a second safety node on that domain.** On a real robot its estop node
+publishes "pressed" and the running relay latches. `safety_real` and the real bringups
+therefore look for 2 s for publishers of `/lowcmd` and `/estop/*` and refuse to start when
+they find one (`running_stack.py`). A node started by hand with `ros2 run` is not checked.
 
 For package development, run these commands in `core_ws` in the ROS container
 with the stack stopped. The last command lists arguments without starting a relay.

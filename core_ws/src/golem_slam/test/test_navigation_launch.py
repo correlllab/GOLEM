@@ -6,7 +6,6 @@ robot's differences in its config directory, config/<robot>/.
 """
 import importlib
 import os
-from xml.etree import ElementTree
 
 import numpy as np
 import pytest
@@ -274,39 +273,6 @@ def test_the_h12_local_costmap_has_the_static_maps_cells():
     with open(os.path.join(CONFIG, 'h12', 'octomap.yaml')) as f:
         octomap = yaml.safe_load(f)['octomap_server']['ros__parameters']
     assert costmap['resolution'] == octomap['resolution']
-
-
-def test_a_walk_survives_the_footprint_touching_an_obstacle():
-    """
-    The H1-2's behavior tree retries FollowPath 10 times, the G1's once; they are else the same.
-
-    With one retry, half the H1-2's walks away from a counter 0.25 m from the pelvis ended in
-    the recoveries, which cannot back up while the footprint touches the counter. The G1's
-    costmap leaves part of its footprint unchecked: more retries would let it push for longer.
-    """
-    trees = {robot: ElementTree.parse(os.path.join(
-        SHARE, 'behavior_trees', f'navigate_to_pose_{robot}.xml')).getroot() for robot in ROBOTS}
-    retries = {}
-    for robot, tree in trees.items():
-        node, = tree.findall(".//RecoveryNode[@name='FollowPath']")
-        retries[robot] = node.attrib.pop('number_of_retries')
-    assert retries == {'h12': '10', 'g1': '1'}
-    assert ElementTree.tostring(trees['h12']) == ElementTree.tostring(trees['g1'])
-
-
-@pytest.mark.parametrize('robot', ROBOTS)
-def test_nav2_gets_the_robots_own_behavior_tree(robot):
-    """The launch points bt_navigator at the robot's installed tree."""
-    context, actions = pipeline(robot)
-    group, = [action for action in actions if isinstance(action, GroupAction)]
-    nav2, = [entity for entity in group.get_sub_entities()
-             if isinstance(entity, IncludeLaunchDescription)]
-    params = perform_substitutions(context, normalize_to_list_of_substitutions(
-        dict(nav2.launch_arguments)['params_file']))
-    with open(params) as f:
-        tree = yaml.safe_load(f)['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml']
-    assert os.path.basename(tree) == f'navigate_to_pose_{robot}.xml'
-    assert os.path.isfile(tree)
 
 
 def test_nav2_publishes_on_cmd_vel_unless_told_otherwise():

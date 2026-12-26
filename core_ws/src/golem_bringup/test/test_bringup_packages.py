@@ -79,12 +79,13 @@ def _text(context, value):
 
 
 def _context(description, **args):
-    """Return a LaunchContext with description's defaults, overridden by args."""
+    """Return a LaunchContext with args and, as launch sets them, description's defaults."""
     context = LaunchContext()
+    # args first: a default may follow another argument
+    context.launch_configurations.update(args)
     for entity in description.entities:
         if isinstance(entity, DeclareLaunchArgument) and entity.default_value is not None:
-            context.launch_configurations[entity.name] = _text(context, entity.default_value)
-    context.launch_configurations.update(args)
+            entity.execute(context)
     return context
 
 

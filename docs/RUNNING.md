@@ -193,7 +193,9 @@ result of each goal before continuing.
 
 **Coordinate with the operator and physically verify the starting pose before
 setting `start_position_verified:=true`.** This section covers the H1-2. See
-[The G1](#the-g1). The onboard PC runs natively, without Docker:
+[The G1](#the-g1). The onboard PC runs natively, without Docker. **Start the
+bringup inside `tmux` there**: a lost SSH connection ends it otherwise, and a standing
+robot goes limp. Don't press Ctrl-S in its terminal.
 
 ```bash
 export ROS_DOMAIN_ID=0

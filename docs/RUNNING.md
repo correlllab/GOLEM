@@ -68,7 +68,8 @@ The default launchers are `docker/scripts/launch_{robocasa,isaac,ros}.sh`.
 bringup automatically. To run an initialized custom command, invoke
 `docker_run.sh ros /home/code/h12_sim_scripts/launch_ros.sh <cmd> <args>`.
 Existing containers require an explicit `--restart` immediately after the
-service name; otherwise attach with `docker exec`.
+service name; otherwise attach with `docker exec`. Stopping or replacing a running
+container on domain 0, the real robot's, asks first, whatever domain the shell selects.
 
 ### RoboCasa
 

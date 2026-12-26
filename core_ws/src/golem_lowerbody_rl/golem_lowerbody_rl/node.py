@@ -52,7 +52,7 @@ import time
 
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped, Twist
-from golem_safety.console import never_block_on_stderr
+from golem_safety.console import never_wait_for_terminal
 import numpy as np
 from rcl_interfaces.msg import FloatingPointRange, ParameterDescriptor, SetParametersResult
 import rclpy
@@ -387,7 +387,7 @@ def make_executor(node: Node, context=None) -> MultiThreadedExecutor:
 
 def main(args=None) -> int:
     """Run the leg node until shutdown; return 1 when it refuses to start."""
-    never_block_on_stderr()
+    never_wait_for_terminal()
     rclpy.init(args=args)
     try:
         node = LowerBodyControllerNode()

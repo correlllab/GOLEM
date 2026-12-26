@@ -9,7 +9,7 @@ import threading
 import warnings
 
 from geometry_msgs.msg import Pose
-from golem_safety.console import never_block_on_stderr
+from golem_safety.console import never_wait_for_terminal
 import numpy as np
 from pyquaternion import Quaternion
 import rclpy
@@ -150,7 +150,7 @@ def run(name, make_node, args=None):
     process. So once the executor has stopped and the context is shut down (which also
     flushes the ROS log files), the process ends with os._exit.
     """
-    never_block_on_stderr()
+    never_wait_for_terminal()
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     signal.signal(signal.SIGINT, _interrupt)
     signal.signal(signal.SIGTERM, _interrupt)

@@ -5,16 +5,16 @@ import pty
 import subprocess
 import sys
 
-from golem_safety.console import never_block_on_stderr
+from golem_safety.console import never_wait_for_terminal
 import pytest
 
 LINES = 2000        # of 100 characters: ten times what a terminal or a pipe holds
 WAIT = 20.0         # s for them; a blocked child never ends
 LOOP = """
 import sys
-from golem_safety.console import never_block_on_stderr
+from golem_safety.console import never_wait_for_terminal
 if sys.argv[1] == 'safe':
-    assert never_block_on_stderr()
+    assert never_wait_for_terminal()
 import rclpy
 from rclpy.logging import get_logger
 rclpy.init()
@@ -62,7 +62,7 @@ def test_the_setting_stays_with_the_descriptor(kind):
     reader, writer = _unread(kind)
     shared = os.dup(writer)
     try:
-        assert never_block_on_stderr(writer)
+        assert never_wait_for_terminal(writer)
         assert not os.get_blocking(writer)
         assert os.get_blocking(shared)
         os.write(writer, b'line')
@@ -76,8 +76,8 @@ def test_a_file_and_a_closed_stderr_are_left_alone(tmp_path):
     """A log file is written on where it was, and a missing stderr is no error."""
     fd = os.open(tmp_path / 'log', os.O_WRONLY | os.O_CREAT)
     os.write(fd, b'first ')
-    assert not never_block_on_stderr(fd)
+    assert not never_wait_for_terminal(fd)
     os.write(fd, b'second')
     os.close(fd)
     assert (tmp_path / 'log').read_text() == 'first second'
-    assert not never_block_on_stderr(fd)
+    assert not never_wait_for_terminal(fd)

@@ -117,7 +117,7 @@ import yaml
 from custom_ros_messages.srv import PlanArmTrajectory
 from geometry_msgs.msg import Twist
 from golem_safety.arm_guard import ArmGuard, spheres_path
-from golem_safety.console import never_block_on_stderr
+from golem_safety.console import never_wait_for_terminal
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
@@ -786,7 +786,7 @@ class MarlDeployNode(Node):
 
 def main():
     """Spin marl_deploy_node until interrupted."""
-    never_block_on_stderr()
+    never_wait_for_terminal()
     rclpy.init()
     node = MarlDeployNode()
     try:

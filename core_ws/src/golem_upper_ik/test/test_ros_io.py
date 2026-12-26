@@ -379,7 +379,7 @@ def test_run_lets_no_log_line_wait_for_the_terminal(monkeypatch):
         calls.append('init')
         raise RuntimeError('far enough')
 
-    monkeypatch.setattr(utility, 'never_block_on_stderr', lambda: calls.append('console'))
+    monkeypatch.setattr(utility, 'never_wait_for_terminal', lambda: calls.append('console'))
     monkeypatch.setattr(rclpy, 'init', init)
     with pytest.raises(RuntimeError, match='far enough'):
         utility.run('any', None)

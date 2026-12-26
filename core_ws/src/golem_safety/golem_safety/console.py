@@ -4,15 +4,16 @@ import os
 import stat
 
 
-def never_block_on_stderr(fd: int = 2) -> bool:
+def never_wait_for_terminal(fd: int = 2) -> bool:
     """
-    Let writes to stderr drop what a full terminal or pipe cannot take, instead of waiting.
+    Let writes to stderr, or to fd, drop what a full terminal or pipe cannot take.
 
     SAFETY: ros2 launch stops reading its nodes while its own terminal is paused (Ctrl-S). The
     node's terminal fills up within minutes, and the next log line would then wait inside the
     control loop, with the motors held at the last targets. Call it before rclpy.init().
 
-    fd: the descriptor to change. The file behind it is opened anew, so that the setting stays in
+    fd: the descriptor to change; 1 (stdout) only where Python prints nothing to it, whose print()
+    would raise once the terminal is full. The file behind it is opened anew, so that the setting stays in
     this process: a shell or another node that shares the terminal keeps waiting writes. A file
     or a socket stays as it is. Returns whether fd no longer waits.
     """
@@ -27,6 +28,6 @@ def never_block_on_stderr(fd: int = 2) -> bool:
         else:
             os.dup2(own, fd, inheritable=True)
             os.close(own)
-    except OSError:  # no stderr at all
+    except OSError:  # fd is closed
         return False
     return True

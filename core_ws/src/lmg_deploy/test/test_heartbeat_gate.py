@@ -448,7 +448,7 @@ def test_main_lets_no_log_line_wait_for_the_terminal(monkeypatch):
         calls.append('init')
         raise RuntimeError('far enough')
 
-    monkeypatch.setattr(marl_deploy_node, 'never_block_on_stderr', lambda: calls.append('console'))
+    monkeypatch.setattr(marl_deploy_node, 'never_wait_for_terminal', lambda: calls.append('console'))
     monkeypatch.setattr(rclpy, 'init', init)
     with pytest.raises(RuntimeError, match='far enough'):
         marl_deploy_node.main()

@@ -127,9 +127,9 @@ controller_server:
         # m from the goal inside which the repulsion is turned off.
         near_goal_distance: 0.5
         # m, equal to the local costmap's inflation_radius (the critic reads the local costmap).
-        inflation_radius: 0.3
-        # Equal to the costmaps' inflation layer cost_scaling_factor.
-        cost_scaling_factor: 3.0
+        inflation_radius: 0.6
+        # Equal to the local costmap's inflation layer cost_scaling_factor.
+        cost_scaling_factor: 1.0
       GoalCritic:
         # Pulls trajectories toward the goal position.
         enabled: true
@@ -190,7 +190,7 @@ controller_server:
 bt_navigator:
   ros__parameters:
     # The NavigateToPose behavior tree file; navigation_launch.py rewrites it to the
-    # installed behavior_trees/navigate_to_pose_humanoid.xml.
+    # installed behavior_trees/navigate_to_pose_<robot>.xml.
     default_nav_to_pose_bt_xml: ""
 
 velocity_smoother:
@@ -315,7 +315,9 @@ local_costmap:
     ros__parameters:
       update_frequency: 5.0
       publish_frequency: 5.0
-      global_frame: odom
+      # map or odom. In odom, Humble's static layer clears the footprint as far from the robot
+      # as map and odom are apart, and behavior_server's global_frame no longer fits.
+      global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: ${use_sim_time}
       # true: the costmap moves with the robot.
@@ -369,7 +371,9 @@ local_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         # Steepness of the cost's fall-off with distance from an obstacle.
         cost_scaling_factor: 1.0
-        # m around obstacles that carries cost; at least the largest inscribed
-        # radius dynamic_footprint publishes, or Nav2 logs an error per footprint.
-        inflation_radius: 0.3
+        # m around obstacles that carries cost. SAFETY: at least the distance from the robot's
+        # centre to its footprint's farthest corner plus footprint_padding (0.01 m). MPPI checks
+        # the footprint only where the centre has a cost, so an obstacle between this radius and
+        # that corner goes unchecked, and footprint_clearing_enabled then erases it.
+        inflation_radius: 0.6
       always_send_full_costmap: True

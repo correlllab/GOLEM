@@ -84,8 +84,8 @@ controller_server:
         collision_cost: 10000.0
         collision_margin_distance: 0.10
         near_goal_distance: 0.5
-        inflation_radius: 0.3   # = the local costmap's inflation_radius
-        cost_scaling_factor: 3.0
+        inflation_radius: 0.6     # = the local costmap's inflation_radius
+        cost_scaling_factor: 1.0  # = the local costmap's cost_scaling_factor
       GoalCritic:
         enabled: true
         cost_power: 1
@@ -127,7 +127,7 @@ controller_server:
         cost_power: 1
         cost_weight: 10.0
 # The default behavior tree, minus the Spin recovery and with a BackUp fast
-# enough for ALMI to act on; see behavior_trees/navigate_to_pose_humanoid.xml.
+# enough for ALMI to act on; see behavior_trees/navigate_to_pose_h12.xml.
 # golem_slam/navigation_launch.py rewrites this key to the installed path.
 bt_navigator:
   ros__parameters:
@@ -217,7 +217,9 @@ local_costmap:
     ros__parameters:
       update_frequency: 5.0
       publish_frequency: 5.0
-      global_frame: odom
+      # map, not odom: Humble's static layer clears the footprint in the map's grid at the pose
+      # it has in this frame, and the recoveries check their poses in map against this costmap.
+      global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: ${use_sim_time}
       rolling_window: true
@@ -267,5 +269,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 1.0
-        inflation_radius: 0.3  # >= dynamic_footprint's inscribed radius (the arms hanging behind the pelvis: up to ~0.25 m seen in the sim)
+        # SAFETY: past the body footprint's farthest corner (0.54 m with Nav2's 0.01 m
+        # footprint_padding), or MPPI drives the outline into obstacles it knows about.
+        inflation_radius: 0.6
       always_send_full_costmap: True

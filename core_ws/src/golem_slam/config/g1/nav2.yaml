@@ -121,7 +121,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 10.0
-# Shared humanoid recovery tree, without Spin; see behavior_trees/navigate_to_pose_humanoid.xml.
+# Recovery tree, without Spin; see behavior_trees/navigate_to_pose_g1.xml.
 # golem_slam/navigation_launch.py rewrites this key to the installed path.
 bt_navigator:
   ros__parameters:

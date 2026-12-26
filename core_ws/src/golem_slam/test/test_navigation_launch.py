@@ -6,6 +6,7 @@ robot's differences in its config directory, config/<robot>/.
 """
 import importlib
 import os
+from xml.etree import ElementTree
 
 import numpy as np
 import pytest
@@ -230,6 +231,72 @@ def test_a_stale_nav2_command_ends_within_half_a_second(robot):
     with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as f:
         smoother = yaml.safe_load(f)['velocity_smoother']['ros__parameters']
     assert 0.3 < smoother['velocity_timeout'] <= 0.5
+
+
+def test_nav2_checks_the_whole_outline_against_obstacles():
+    """
+    The local costmap's inflation reaches the H1-2's farthest footprint corner.
+
+    MPPI's ObstaclesCritic skips the footprint wherever the robot's centre has no cost, so with
+    a smaller radius it drives a corner into an obstacle the costmap holds. The critic reads
+    that costmap's cost back as a distance, so its two inflation values must be the costmap's.
+    """
+    padding = 0.01  # Nav2's default footprint_padding
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        config = yaml.safe_load(f)
+    costmap = config['local_costmap']['local_costmap']['ros__parameters']
+    inflation = costmap['inflation_layer']
+    corners = np.abs(yaml.safe_load(costmap['footprint'])) + padding
+    assert inflation['inflation_radius'] >= np.linalg.norm(corners, axis=1).max()
+    critic = config['controller_server']['ros__parameters']['FollowPath']['ObstaclesCritic']
+    for key in ('inflation_radius', 'cost_scaling_factor'):
+        assert critic[key] == inflation[key]
+
+
+def test_the_h12_local_costmap_is_in_the_static_maps_frame():
+    """
+    The H1-2's local costmap and its recoveries are in the frame of /projected_map.
+
+    Humble's static layer clears the footprint in the map's grid at the pose it has in the
+    costmap's frame. In odom that left a counter under the footprint, and Nav2 stood still.
+    """
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        config = yaml.safe_load(f)
+    assert config['local_costmap']['local_costmap']['ros__parameters']['global_frame'] == 'map'
+    assert config['behavior_server']['ros__parameters']['global_frame'] == 'map'
+
+
+def test_a_walk_survives_the_footprint_touching_an_obstacle():
+    """
+    The H1-2's behavior tree retries FollowPath 10 times, the G1's once; they are else the same.
+
+    With one retry, half the H1-2's walks away from a counter 0.25 m from the pelvis ended in
+    the recoveries, which cannot back up while the footprint touches the counter. The G1's
+    costmap leaves part of its footprint unchecked: more retries would let it push for longer.
+    """
+    trees = {robot: ElementTree.parse(os.path.join(
+        SHARE, 'behavior_trees', f'navigate_to_pose_{robot}.xml')).getroot() for robot in ROBOTS}
+    retries = {}
+    for robot, tree in trees.items():
+        node, = tree.findall(".//RecoveryNode[@name='FollowPath']")
+        retries[robot] = node.attrib.pop('number_of_retries')
+    assert retries == {'h12': '10', 'g1': '1'}
+    assert ElementTree.tostring(trees['h12']) == ElementTree.tostring(trees['g1'])
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_nav2_gets_the_robots_own_behavior_tree(robot):
+    """The launch points bt_navigator at the robot's installed tree."""
+    context, actions = pipeline(robot)
+    group, = [action for action in actions if isinstance(action, GroupAction)]
+    nav2, = [entity for entity in group.get_sub_entities()
+             if isinstance(entity, IncludeLaunchDescription)]
+    params = perform_substitutions(context, normalize_to_list_of_substitutions(
+        dict(nav2.launch_arguments)['params_file']))
+    with open(params) as f:
+        tree = yaml.safe_load(f)['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml']
+    assert os.path.basename(tree) == f'navigate_to_pose_{robot}.xml'
+    assert os.path.isfile(tree)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)

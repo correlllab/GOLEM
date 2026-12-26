@@ -95,6 +95,8 @@ POSE_MAX_AGE = 0.5
 CLOCK_SLACK = 0.1
 # s without a moving command after which a stopped drive of Nav2 is over
 DRIVE_OVER = 1.0
+# m a hand may be from its place in `hands`: over the arms' swing, under any other posture
+HAND_SLACK = 0.1
 # s between two cancels while the robot stays past the margin
 CANCEL_PERIOD = 0.5
 # m the robot moves past the planner's limit before the way back in is opened anew from there
@@ -193,6 +195,7 @@ class WorkspaceNode(Node):
             '[-0.2, 0.275], [0.41, 0.33]]').value)
         self.stop_margin = float(self.declare_parameter('stop_margin', 0.5).value)
         self.resolution = float(self.declare_parameter('resolution', 0.05).value)
+        self.hands = yaml.safe_load(self.declare_parameter('hands', '{}').value)
         rate = float(self.declare_parameter('rate', 10.0).value)
         self.jump_distance = float(self.declare_parameter('jump_distance', 0.3).value)
         self.jump_angle = float(self.declare_parameter('jump_angle', 0.17).value)
@@ -458,7 +461,20 @@ class WorkspaceNode(Node):
             self.held = False
         if msg.linear.x or msg.linear.y or msg.angular.z:
             self.moved_at = now
+            self._watch_hands()
         self.commands.publish(Twist() if self.held else msg)
+
+    def _watch_hands(self):
+        """Warn when Nav2 drives with a hand outside its outline: nothing keeps it off a wall."""
+        for frame, home in self.hands.items():
+            try:
+                (x, y, _), _ = self._lookup(self.base_frame, frame)
+            except ValueError:
+                continue
+            if math.dist((x, y), home) > HAND_SLACK:
+                self.get_logger().warn(
+                    f"Nav2 drives with {frame} outside its outline: the arms are not at home",
+                    throttle_duration_sec=5.0)
 
     def _hold(self, why):
         """Hold Nav2's commands at zero until its drive is over, and cancel its goals."""

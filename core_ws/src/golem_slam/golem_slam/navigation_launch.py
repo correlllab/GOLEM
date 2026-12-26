@@ -41,7 +41,8 @@ DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
                  ('level_odom', 'min_floor_depth'), ('footprint', 'arm_links'),
-                 ('footprint', 'padding'), ('workspace', 'stop_margin'))
+                 ('footprint', 'padding'), ('workspace', 'stop_margin'),
+                 ('workspace', 'hands'))
 
 
 def _config_dir():
@@ -236,6 +237,8 @@ def _pipeline(context):
                                                  value_type=bool),
                      'footprint': ParameterValue(body_footprint, value_type=str),
                      'stop_margin': float(profile['workspace']['stop_margin']),
+                     'hands': ParameterValue(yaml.safe_dump(profile['workspace']['hands']),
+                                             value_type=str),
                      'use_sim_time': use_sim_time}],
     )
 

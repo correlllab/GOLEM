@@ -33,6 +33,10 @@ PROFILES = {
     'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5},
 }
 
+# where each robot's hands are inside Nav2's outline, m in base_footprint
+HANDS = {'h12': {'left_grasp_frame': [0.466, 0.2095], 'right_grasp_frame': [0.466, -0.2095]},
+         'g1': {}}
+
 
 def _description():
     """Return the installed navigation.launch.py's launch description."""
@@ -143,6 +147,7 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
     assert values['footprint'] == local_footprint(nav2)
     assert values['confirmed'] is False
     assert values['stop_margin'] > 0.0
+    assert yaml.safe_load(values['hands']) == HANDS[robot]
     with open(nav2) as source:
         params = yaml.safe_load(source)
     for name in ('global', 'local'):
@@ -175,7 +180,7 @@ def test_profiles_drive_the_differences(robot):
         'lidar_link': profile['lidar_link'],
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
-        'workspace': {'stop_margin': 0.5},
+        'workspace': {'stop_margin': 0.5, 'hands': HANDS[robot]},
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)

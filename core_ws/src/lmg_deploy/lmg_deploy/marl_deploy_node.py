@@ -757,7 +757,8 @@ class MarlDeployNode(Node):
         if self._gait_time.left_out > 0.0:
             self.get_logger().warn("no policy step for a while: the gait clock left out "
                                    f"{1e3 * self._gait_time.left_out:.0f} ms of it", throttle_duration_sec=1.0)
-        self.controller.set_base_poses(self._base_poses, self._robot_time())
+        # ROS time, as the poses' stamps: _robot_time() is another clock on a real robot
+        self.controller.set_base_poses(self._base_poses, self.get_clock().now().nanoseconds * 1e-9)
         self._base_poses.clear()
         cmd = self.controller.step(state, periods, self._gait_time.left_out * self._control_hz)
         for name, obs in self.controller.last_obs.items():

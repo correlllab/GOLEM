@@ -29,6 +29,7 @@ from custom_ros_messages.action import SkillNavigate, SkillRetrieveMemory
 
 from ..actions.execution import MotionRun
 from .step import MAP_FRAME, NAV_ACCEPT_SEC, NAVIGATE_ACTION, is_still, wrap_angle
+from ..robots import ARMS
 
 
 RETRIEVE_ACTION = '/skill/retrieve_memory'
@@ -190,6 +191,28 @@ class NavigateSkill:
         return [RememberedFrame((p.x, p.y, p.theta), float(s), i) for p, s, i in zip(
             r.robot_poses, r.scores, r.memory_ids)], None
 
+    def arms_ready_to_walk(self, gh):
+        """
+        Bring the arms to the robot's walk_posture; return None, or why Nav2 may not drive.
+
+        SAFETY: Nav2 keeps only its outline away from obstacles, and the outline covers the
+        hands in this posture alone. A hand that holds something, or may (a silent gripper,
+        or one neither open nor shut), is not moved: what it holds would stick out too.
+        """
+        posture = self.robot.walk_posture
+        if posture is None:
+            return None
+        for arm in ARMS:
+            held = self.object_memory.held_by(arm)
+            if held is not None:
+                return f'the {arm} hand holds {held!r}'
+            if not self._hand_empty(arm):
+                return (f'the {arm} hand may hold something: its gripper reads neither open '
+                        'nor shut; open it first')
+        if self.arms_at(posture) or self.goto_posture('home', posture, outer_gh=gh):
+            return None
+        return "the arms did not reach 'home', where Nav2's outline covers the hands"
+
     def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
         """
         Send one Nav2 goal to (x m, y m, yaw rad) in map; return None once there, else why.
@@ -199,6 +222,9 @@ class NavigateSkill:
         """
         if not self._navigate_cli.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
             return f'Nav2 {NAVIGATE_ACTION} is not available'
+        why = self.arms_ready_to_walk(gh)
+        if why is not None:
+            return why
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = MAP_FRAME
         goal.pose.header.stamp = self.get_clock().now().to_msg()

@@ -420,6 +420,7 @@ class Explorer(Node, fe.FrontierExploreSkill):
         """Create the node and serve /skill/frontier_explore on it."""
         super().__init__('frontier_explore')
         self._frontier_init()
+        self.arms_ready_to_walk = lambda _gh: None  # SkillsNode's, from NavigateSkill
         self.server = ActionServer(
             self, SkillFrontierExplore, '/skill/frontier_explore',
             execute_callback=self._exec_frontier_explore,

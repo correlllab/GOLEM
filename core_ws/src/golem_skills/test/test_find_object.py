@@ -465,6 +465,7 @@ def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
     s = Skill()
     s.goal_end, sent = left, []
     s.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+    s.arms_ready_to_walk = lambda _gh: None
     s._navigate_cli = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
     s._send_action = lambda *_a, result_timeout, **_k: sent.append(result_timeout)
     assert NavigateSkill._walk_to(s, 1.0, 2.0, 0.0, s.run, s.gh, limit=limit) is not None

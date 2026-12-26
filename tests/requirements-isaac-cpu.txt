@@ -7,3 +7,7 @@ Pillow>=10,<12
 cyclonedds==0.10.2
 # robot.yaml, read by tests/docker/test_sim_startup_poses.py.
 PyYAML>=6,<7
+# The estop package reads the box through it; the version the images lock.
+pyserial==3.5
+# colcon, for tests/docker/test_launch_ros_cache.py's real rebuild.
+colcon-common-extensions==0.3.0

@@ -3,6 +3,8 @@ Start the whole real H1-2 on its onboard PC, on the wall clock.
 
     ros2 launch golem_bringup h12_real_robot.launch.py [start_position_verified:=true]
 
+Put the robot in Unitree's debug mode first, so that nothing but this software commands it.
+
 Every node joins the launching shell's ROS_DOMAIN_ID, which must be 0, the real robot's
 command bus; ROS uses 0 when it is unset. The leg node's check
 (golem_bringup.h12_legs.leg_check) runs first, where the leg node will start, so a refused
@@ -11,10 +13,14 @@ policy starts no node; then the includes start at once: the sensor drivers and g
 (h12_control with the hardware estop: estop_node, then safety_node and frame_task_server
 after h12_control's default delays) and the leg controller (h12_lowerbody).
 
-SAFETY: the legs are behind two operator gates:
-  1. start_position_verified:=true starts the policy:= policy, which ramps the legs
-     to the policy's pre-pose crouch and holds there;
-  2. ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger engages it.
+SAFETY: a bare launch commands no joint. The legs and the arms are behind
+start_position_verified:=true:
+  1. it starts the policy:= policy, which ramps the legs to the policy's pre-pose crouch
+     and holds there, and the arm controller (use_arms, which follows it), which about 5 s
+     after the launch swings BOTH ARMS back, then forward to home, with no confirmation:
+     keep clear of them, about 0.4 m behind to 0.6 m ahead of the pelvis;
+  2. ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger engages the policy.
+     The leg node refuses it while no arm controller commands, so not with use_arms:=false.
 
 Before the first real run, besides measuring the leg node's worst /lowstate gap
 (golem_lowerbody_rl's README), replay at least 3 recorded real-robot bags
@@ -28,6 +34,7 @@ so lidar and joint-state stamps share one clock), or check that level_odom logs 
 
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
+from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -47,10 +54,20 @@ def generate_launch_description():
     }
 
     return LaunchDescription([
-        # SAFETY: false by default, so a bare launch never commands the legs.
+        # SAFETY: false by default, so a bare launch never commands the legs or the arms.
         DeclareLaunchArgument('start_position_verified', default_value='false',
                               description='true only after checking the robot is in a '
-                                          'safe start pose: starts the leg controller'),
+                                          'safe start pose: starts the leg controller '
+                                          'and, unless use_arms is set, the arm controller'),
+        # SAFETY: the arms move by themselves once their controller runs, so it starts only
+        # with the operator's check of the start pose, as the legs do.
+        DeclareLaunchArgument('use_arms',
+                              default_value=LaunchConfiguration('start_position_verified'),
+                              description='true: start the arm controller and its planner, '
+                                          'which moves both arms to home about 5 s after the '
+                                          'launch; false: the arms stay limp and the legs '
+                                          'cannot engage. Follows start_position_verified '
+                                          'unless set'),
         DeclareLaunchArgument('policy', default_value='almi',
                               description='The policy golem_lowerbody_rl runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
@@ -59,16 +76,19 @@ def generate_launch_description():
         # block, which checks them too, is included after the others. It checks only
         # where the leg node starts (start_position_verified).
         leg_check(legs),
+        # SAFETY: before any node, so that a second bringup on a driven robot starts none.
+        one_stack_only(),
         # The MID-360, the head RealSense and the grippers.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py'),
         # SLAM and Nav2, driving the legs on /cmd_vel.
         include('golem_slam', 'navigation.launch.py', {**wall_time, 'robot': 'h12'}),
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', wall_time),
-        # The command path, with the hardware estop.
+        # The command path, with the hardware estop; the arm controller only with use_arms.
         include('golem_bringup', 'h12/h12_control.launch.py', {
             **wall_time,
             'sim': 'false',
+            'use_frame_task': LaunchConfiguration('use_arms'),
         }),
         # The legs.
         include('golem_bringup', 'h12/h12_lowerbody.launch.py', legs),

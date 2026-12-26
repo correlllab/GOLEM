@@ -124,11 +124,17 @@ if(BUILD_TESTING)
   # No installed code imports the Unitree SDK.
   ament_add_pytest_test(test_no_sdk test/test_no_sdk.py TIMEOUT 60)
 
+  # The nodes' log lines while nobody reads their terminal.
+  ament_add_pytest_test(test_console test/test_console.py TIMEOUT 120)
+
   # The arm guard's model on the H1-2: what it sees, how fast it is, bad settings; no ROS.
   ament_add_pytest_test(test_arm_guard test/test_arm_guard.py TIMEOUT 120)
 
   # The matching and statistics of tools/relay_latency_probe.py, on synthetic streams; no ROS.
   ament_add_pytest_test(test_relay_latency_probe test/test_relay_latency_probe.py TIMEOUT 60)
+
+  # The check that a real robot runs no other stack, against real publishers.
+  ament_add_pytest_test(test_running_stack test/test_running_stack.py TIMEOUT 60)
 
   # The nodes, parameters and delays of the two launch files, for each robot.
   ament_add_pytest_test(test_safety_launch test/test_safety_launch.py TIMEOUT 60)

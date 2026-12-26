@@ -5,14 +5,21 @@ The move (dx, dy, dyaw) is in base_footprint as it is when the goal is accepted
 (x forward, y left), and its target is anchored in `odom` then: golem_slam's level_odom
 publishes odom -> base_footprint, smooth where `map` can jump. The skill:
 
+  map -> golem_slam's OctoMap must have arrived within `step_map_max_age` and the base must have a
+      place in it as fresh as that, or the goal is refused: a missing or an old map would read as
+      nothing being near (_step_await_map);
   prep -> both arms to 'prep' (a held object rides there), unless they are already there;
   room -> the move is shortened, or refused when nothing is left, so the pelvis keeps
       `step_forward_clearance` from the nearest obstacle ahead in golem_slam's OctoMap
       (corridor_room) or the head camera (reach_model.support_edges, only beyond its blind
       range), `step_back_clearance` behind and `step_side_clearance` beside (bound_move);
       with no evidence ahead, a forward move is capped at `step_forward_blind_max`;
+  way -> a move whose straight way would bring the body (step_way.py: the legs, and the arms
+      as the elbows stand) into anything mapped is refused, sideways, diagonal and turning
+      included;
   workspace -> with an operator's polygon confirmed, a move that leaves it is refused
       (_step_in_workspace); without one nothing is checked;
+  length -> what is left over the caps (`step_max_lin`, `step_max_ang`) is refused;
   wait_cmd_vel_quiet -> no /cmd_vel from another publisher (Nav2's velocity smoother, a
       teleop) for `step_quiet_sec`: the leg node follows the last message from any
       publisher, so two publishers would alternate; with `step_nav_cmd_vel_topic` set
@@ -20,9 +27,6 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
       The whole-body policy then takes the step's velocities from that topic, below the
       operator's /cmd_vel: a joystick takes over at once, and the step ends BLOCKED.
       There Nav2's zeros count too, for they would alternate with the step's velocities;
-  navigate -> only a move over the direct caps (`step_max_lin`, `step_max_ang`): one Nav2
-      NavigateToPose goal in `map`, then the quiet wait again, which on
-      `step_nav_cmd_vel_topic` also waits out the smoother's zeros;
   step -> velocities at STEP_RATE_HZ from the live error (velocity_command) until the base is
       within tolerance;
   settle -> zeros for `step_zero_sec`, then until odometry shows the base still for
@@ -30,7 +34,8 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
   correct -> more steps and settles while the residual is outside tolerance.
 
 While the skill drives, an obstacle in the map nearer ahead than `step_stop_distance` makes
-it step back and end BLOCKED (_step_guard).
+it step back, unless something is behind, and end BLOCKED; so does anything that comes into the
+rest of the way. A map that no longer comes ends it HALTED (_step_guard).
 
 The command law, the error, the stop and settle decisions and the forward bound are pure
 functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
@@ -45,7 +50,7 @@ commands held for seconds: each pass is lmg_holds' translation hold, then its tu
 fixed command each, stopped on the predicted position (lmg_hold_done) with the stop lag of
 its axis (lmg_stop_lag); an approach's last stage is one such hold instead of pulses
 (_step_creep_lmg). Under lmg the direct cap on a translation is `step_lmg_max_lin`, so a
-table approach is one direct hold, not a Nav2 leg, whose turning the turn holds then fight.
+table approach is one hold.
 
 With step_lmg_coast_* set (measured per policy, `step_gait`), each pass is instead one walk aimed
 so that the measured coast after its stop ends on the target (_step_drive_aimed, lmg_aim), after
@@ -61,14 +66,11 @@ import math
 import threading
 import time
 
-from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Pose, Quaternion, Twist
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
-from nav2_msgs.action import NavigateToPose
 import numpy as np
-from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
@@ -83,6 +85,7 @@ from ..base import POSTURE_ANG_TOL, POSTURE_LIN_TOL
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
+from ..step_way import arms_outline, cell_in_the_way, Outline
 
 
 # m: cells within this of the nearest in the forward corridor form the near edge
@@ -105,7 +108,6 @@ CMD_VEL_TOPIC = '/cmd_vel'
 # s of wall time a step waits for the controllers' latched messages, and between looks
 ONBOARD_WAIT_SEC = 2.0
 ONBOARD_POLL_SEC = 0.05
-NAVIGATE_ACTION = '/navigate_to_pose'
 # Hz of the command loop; the leg node zeroes a /cmd_vel older than 0.5 s
 STEP_RATE_HZ = 20.0
 # own /cmd_vel messages remembered, to tell them from another publisher's
@@ -119,12 +121,16 @@ MARGINAL_LOOK_SEC = 1.0
 # s of robot time the safety back-off may last, and m past the stop distance it ends at
 BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
+# m that must be free behind for the guard's step back to go on: what the legs walk on after it
+# (0.06-0.15 m)
+BACKOFF_ROOM_M = 0.15
 # s of robot time the quiet wait may last before the goal fails
 QUIET_MAX_WAIT_SEC = 6.0
+# s of robot time a goal waits for a fresh map before it is refused: a node that has just started
+# gets the latched one within moments
+MAP_WAIT_SEC = 3.0
 # translation holds one lmg drive may walk under step_lmg_hold_max before the settle judges it
 LMG_MAX_SEGMENTS = 6
-# s of steady time a Nav2 goal may take to be accepted
-NAV_ACCEPT_SEC = 10.0
 # m above the floor (base_footprint z) a scene point must be to count as an obstacle
 # ahead: above the floor's depth noise, below the head
 OBSTACLE_MIN_Z = 0.10
@@ -138,8 +144,6 @@ SELF_X_M = 0.05
 TIMEOUT_BASE_SEC = 45.0
 TIMEOUT_SEC_PER_M = 20.0
 TIMEOUT_SEC_PER_RAD = 10.0
-# extra s of robot time for a move through Nav2
-TIMEOUT_NAV_SEC = 60.0
 # extra s of robot time per correction of an aimed move: a walk back, a walk and two rests
 TIMEOUT_AIMED_SEC = 20.0
 
@@ -168,9 +172,9 @@ STEP_PARAMS = {
         'command is scaled up, keeping its direction, until one axis reaches its minimum, '
         'or the robot stands short of the target'),
     'step_max_lin': (0.5, 'm: longest translation driven on /cmd_vel directly; longer moves '
-                          'go through Nav2'),
-    'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
-                          'through Nav2'),
+                          'are refused'),
+    'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones '
+                          'are refused'),
     'step_odom_timeout': (0.5, 's of robot time: odom -> base_footprint older than this '
                                'stops the move'),
     'step_stall_sec': (4.0, 's of robot time of commanded motion without progress that '
@@ -268,13 +272,17 @@ STEP_PARAMS = {
                                    "quiet): under the whole-body policy the step sends its "
                                    "velocities there too, so that /cmd_vel wins; a "
                                    "non-zero message there is another publisher for "
-                                   "the quiet wait and the move, and after the skill's own Nav2 "
-                                   "goal the quiet wait also waits out its zeros; read at start; "
+                                   "the quiet wait and the move; read at start; "
                                    "'' watches /cmd_vel alone"),
     'step_map_topic': ('/octomap_point_cloud_centers',
                        'occupied cell centres (sensor_msgs/PointCloud2) the move is bounded by; '
                        'golem_slam\'s OctoMap keeps the table in front of the robot where the '
                        'head camera and the lidar scan no longer see it'),
+    'step_map_max_age': (
+        2.0, 's of robot time: SAFETY: with no map, or the last one longer ago than this, or the '
+             'base\'s place in it older, nothing is known of what is near: a step is refused, and '
+             'one under way ends on zero velocity, but not a recovery walk (golem_slam sends the '
+             'map at the scan\'s 10 Hz). 0 steps without asking'),
     'step_map_offset': (
         0.0, 'm subtracted from a mapped cell centre\'s distance (measured in the sim: the '
              'OctoMap\'s nearest centre reads 0.005-0.026 m nearer than a table\'s true near '
@@ -306,6 +314,23 @@ STEP_PARAMS = {
         0.08, 'm: SAFETY: when a mapped obstacle comes this near ahead of the pelvis while the '
               'skill drives, it steps back and the goal ends BLOCKED (in the sim the pelvis '
               '0.08 m from a 0.75 m table edge is clear of it, at the edge the thighs touch)'),
+    'step_way_check': (
+        True, 'SAFETY: refuse a step, and end one, whose straight way to the target would bring '
+              'the body into anything mapped, diagonal and turning moves included. Not covered: '
+              'the hands, which reach farther ahead, and a recovery walk once it '
+              'has begun: from a marginal stance a stop is the greater danger'),
+    'step_way_legs': (
+        [0.15, 0.25], 'm the legs and hips reach behind and beside the pelvis below '
+                      'step_arm_low_z (the H1-2\'s collision model over 217 poses of walking in '
+                      'the sim: 0.15 behind at the feet, 0.24-0.28 beside; unmeasured on the G1). '
+                      'Ahead they count as step_stop_distance'),
+    'step_way_arms': (
+        [0.11, 0.28, 0.55], 'm the torso and the arms at prep reach ahead, behind and beside '
+                            'above step_arm_low_z while an elbow\'s own place is unknown: '
+                            'the farthest in the same poses'),
+    'step_way_elbow': (0.07, 'm the arm reaches past the elbow\'s frame, behind and beside (0.05 '
+                             'in the same poses)'),
+    'step_way_clearance': (0.05, 'm more a step needs behind and beside the body to start'),
     'step_forward_clearance': (
         0.17, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
               'it ends there, so asking for more than the room is how a caller walks up to a '
@@ -320,7 +345,6 @@ STEP_PARAMS = {
                                      'support ahead'),
     'step_body_half_width': (0.30, 'm: half the width of the corridor ahead checked for a '
                                    'support (unmeasured)'),
-    'step_nav_wait': (2.0, 's of steady time to wait for the Nav2 action server'),
     'step_profile': (
         'almi', 'how the skill drives /cmd_vel: almi (the default: a command re-aimed at every '
                 'tick, scaled to step_min_cmd, pulses for small moves) or lmg (lmg_deploy\'s '
@@ -354,8 +378,7 @@ STEP_PARAMS = {
         -1.0, 's: step_lmg_stop_lag_turn for a clockwise turn; negative: the same as '
               'counterclockwise'),
     'step_lmg_max_lin': (0.7, 'm: step_max_lin under step_profile lmg: a table approach of '
-                              'about 0.5 m is one direct hold (a Nav2 leg turned the base by '
-                              '0.3-0.65 rad); the forward clearance still bounds it'),
+                              'about 0.5 m is one hold; the forward clearance still bounds it'),
     'step_lmg_stall_sec': (6.0, 's of robot time without progress that stops a move as '
                                 'stalled under step_profile lmg (the walk took 0.8-1.8 s to '
                                 'reach half its command in the sim)'),
@@ -489,6 +512,7 @@ class StepConfig:
     quiet_sec: float
     nav_cmd_vel_topic: str
     map_topic: str
+    map_max_age: float
     map_offset: float
     map_seen_distance: float
     side_clearance: float
@@ -498,11 +522,15 @@ class StepConfig:
     body_front: float
     body_back: float
     stop_distance: float
+    way_check: bool
+    way_legs: tuple
+    way_arms: tuple
+    way_elbow: float
+    way_clearance: float
     forward_clearance: float
     forward_blind_max: float
     forward_view_near: float
     body_half_width: float
-    nav_wait: float
     profile: str
     lmg_speed: float
     lmg_max_vy: float
@@ -1208,7 +1236,28 @@ def bound_move(dx, dy, room, edge_x, trusted, cfg):
     return dx, dy, why
 
 
-def default_timeout(dx, dy, dyaw, through_nav, corrections=0):
+def way_poses(dx, dy, dyaw, cfg):
+    """
+    Return the poses the base goes through to (dx, dy, dyaw), from where it stands.
+
+    With the coasts known a yaw over step_lmg_turn_first is turned in place first, and the stop of
+    that turn carries the base on before it walks (_step_drive_aimed).
+    """
+    goal = (dx, dy, dyaw)
+    if not lmg_coasts_set(cfg) or abs(dyaw) <= max(cfg.ang_tol, cfg.lmg_turn_first):
+        return (goal,)
+    coast = cfg.lmg_coast_turn_left if dyaw > 0.0 else cfg.lmg_coast_turn_right
+    turned = (0.0, 0.0, dyaw - coast[2])
+    return turned, compose(turned, *coast), goal
+
+
+def too_long(lin, ang, cfg):
+    """Return the refusal of a step of `lin` m and `ang` rad that is over a cap."""
+    return (f'too long for one step: {lin:.2f} m and {ang:.2f} rad asked, at most '
+            f'{cfg.max_lin:.2f} m and {cfg.max_ang:.2f} rad at a time; send several short steps')
+
+
+def default_timeout(dx, dy, dyaw, corrections=0):
     """
     Return the goal deadline (s of robot time) used when goal.timeout is zero.
 
@@ -1216,7 +1265,7 @@ def default_timeout(dx, dy, dyaw, through_nav, corrections=0):
     """
     t = (TIMEOUT_BASE_SEC + TIMEOUT_SEC_PER_M * math.hypot(dx, dy)
          + TIMEOUT_SEC_PER_RAD * abs(dyaw))
-    return t + (TIMEOUT_NAV_SEC if through_nav else 0.0) + TIMEOUT_AIMED_SEC * corrections
+    return t + TIMEOUT_AIMED_SEC * corrections
 
 
 def _yaw(q):
@@ -1241,7 +1290,7 @@ class StepSkill:
     """Provide /skill/step's execute callback to SkillsNode."""
 
     def _step_init(self):
-        """Declare the parameters, the /cmd_vel publisher and watcher, and the Nav2 client."""
+        """Declare the parameters, and the /cmd_vel publisher and watcher."""
         self.declare_parameter('step_gait', '', ParameterDescriptor(description=(
             "whose measured step_* values (config/<robot>/step_gaits.yaml) replace the defaults "
             "while the whole-body policy walks: 'lmg_deploy' for the policy the robot runs, "
@@ -1272,19 +1321,17 @@ class StepSkill:
         self._step_foreign_t = None
         self.create_subscription(Twist, CMD_VEL_TOPIC, self._step_on_cmd_vel, 10,
                                  callback_group=self._cb_group)
-        # robot time of the last message, zero or not, on Nav2's own topic, or None
-        self._step_nav_any_t = None
         nav_topic = self.get_parameter('step_nav_cmd_vel_topic').value
         if nav_topic and nav_topic != CMD_VEL_TOPIC:
             self._step_nav_pub = self.create_publisher(Twist, nav_topic, 10)
             self.create_subscription(Twist, nav_topic, self._step_on_nav_cmd_vel, 10,
                                      callback_group=self._cb_group)
-        self._step_nav = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
-                                      callback_group=self._cb_group)
         # the least leg margin over the last seconds, for the step's own leg checks
         self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
         self._step_map = None
+        # robot time (s) the latest map arrived
+        self._step_map_at = -math.inf
         # cell_key()s of near-edge cells the map held while the base stood far from them
         self._step_seen = set()
         # the near edge's cells ahead at the last _step_map_room, map frame
@@ -1298,19 +1345,105 @@ class StepSkill:
         """Keep the map's occupied cell centres in its own frame."""
         pts = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True)
         self._step_map = (msg.header.frame_id, np.asarray(pts, dtype=float).reshape(-1, 3))
+        self._step_map_at = self.robot_now()
 
-    def _step_map_room(self, cfg):
-        """Return corridor_room of the map as the base stands now (every side None without one)."""
+    def _step_map_fault(self, cfg):
+        """
+        Return why the map cannot tell what is near the base now, or None when it can.
+
+        SAFETY: corridor_room reads the same without a map as with one that has nothing near, so
+        whoever takes a free side for free asks here first. The map's age counts from its arrival:
+        it is sent again with every scan, changed or not.
+        """
+        if cfg.map_max_age <= 0.0:
+            return None
         got = self._step_map
         if got is None:
-            return corridor_room(None, cfg)
+            return 'no map has arrived'
+        age = self.robot_now() - self._step_map_at
+        if age > cfg.map_max_age:
+            return f'the last map arrived {age:.1f} s ago (limit {cfg.map_max_age:.1f} s)'
+        base, why = self._step_base_pose(got[0])
+        if base is None:
+            return f'the base has no place in the map: {why}'
+        if base[1] > cfg.map_max_age:
+            return (f'the base\'s place in the map is {base[1]:.1f} s old '
+                    f'(limit {cfg.map_max_age:.1f} s)')
+        return None
+
+    def _step_await_map(self, run, cfg):
+        """Return once the map tells what is near; raise REFUSED after MAP_WAIT_SEC without."""
+        end = self.robot_now() + MAP_WAIT_SEC
+        while True:
+            why = self._step_map_fault(cfg)
+            if why is None:
+                return
+            if self.robot_now() >= end:
+                raise _StepEnd(R.REFUSED, f'cannot see what is near: {why}')
+            self._step_check(run, cfg, nav=True)
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_map_cells(self):
+        """Return the map's cell centres in base_footprint now and in its own frame, or None."""
+        got = self._step_map
+        if got is None:
+            return None
         frame, pts = got
         try:
             tf = self.tf_buffer.lookup_transform(BASE_FRAME, frame, Time())
         except TransformException:
-            return corridor_room(None, cfg)
+            return None
         T = transform_to_matrix(tf.transform)
-        base_pts = pts @ T[:3, :3].T + T[:3, 3]
+        return pts @ T[:3, :3].T + T[:3, 3], pts
+
+    def _step_elbows(self):
+        """Return the left and the right elbow's (x, y) in base_footprint, None for one unknown."""
+        out = []
+        for arm in ('left', 'right'):
+            try:
+                at = self.tf_buffer.lookup_transform(
+                    BASE_FRAME, f'{arm}_elbow_link', Time()).transform.translation
+                out.append((at.x, at.y))
+            except TransformException:
+                out.append(None)
+        return out
+
+    def _step_way(self, cfg, clearance):
+        """
+        Return what tells of a way (poses from the base as it stands now) whether it is free.
+
+        The answer is None on a free way, else (why not, the last free pose); None always without
+        step_way_check or a map.
+        SAFETY: an elbow at prep stands 0.3 to 0.5 m beside the pelvis, a different one after each
+        arm move, so where it is counts, not where it was measured.
+        """
+        got = self._step_map_cells() if cfg.way_check else None
+        if got is None:
+            return lambda *_way: None
+        cells = got[0]
+        cells = cells[np.all(np.isfinite(cells), axis=1) & (cells[:, 2] > OBSTACLE_MIN_Z)
+                      & (cells[:, 2] < OBSTACLE_MAX_Z)]
+        behind, beside = cfg.way_legs
+        legs = Outline(cfg.stop_distance, behind, beside, beside).grown(clearance)
+        arms = arms_outline(*cfg.way_arms, self._step_elbows(), cfg.way_elbow).grown(clearance)
+
+        def in_the_way(*way):
+            """Return the text about the first cell on `way` and the last free pose, or None."""
+            hit = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset)
+            if hit is None:
+                return None
+            x, y, z = hit.cell
+            return (f'something mapped {abs(x):.2f} m {"ahead" if x >= 0.0 else "behind"} and '
+                    f'{abs(y):.2f} m to the {"left" if y >= 0.0 else "right"}, {z:.2f} m up, is '
+                    'in the way'), hit.free
+        return in_the_way
+
+    def _step_map_room(self, cfg):
+        """Return corridor_room of the map as the base stands now (every side None without one)."""
+        got = self._step_map_cells()
+        if got is None:
+            return corridor_room(None, cfg)
+        base_pts, pts = got
         room = corridor_room(base_pts, cfg)
         # a table's near edge stays where it is when the base moves: remember its cells
         # once seen from far, and trust the map wherever the edge ahead is made of them
@@ -1460,7 +1593,6 @@ class StepSkill:
             if own is not None:
                 self._step_nav_own.remove(own)
                 return
-        self._step_nav_any_t = now
         if self._step_to_nav or key != (0.0, 0.0, 0.0):
             self._step_foreign_t = now
 
@@ -1562,7 +1694,7 @@ class StepSkill:
         """
         Raise _StepEnd when the move must stop: cancel, deadline, heartbeat, another publisher.
 
-        `nav`: while Nav2 drives, its /cmd_vel is expected and not checked.
+        `nav`: before the quiet wait has passed, another publisher's /cmd_vel does not count.
         """
         if run._gh.is_cancel_requested:
             raise _StepEnd(R.CANCELED, 'canceled')
@@ -1585,6 +1717,17 @@ class StepSkill:
                 "another publisher sent /cmd_vel (or non-zero on Nav2's own topic) during the "
                 'step (an active Nav2 goal or a teleop?)'))
 
+    def _step_guard_map(self, cfg):
+        """
+        Raise HALTED when the map no longer tells what is near (_step_map_fault).
+
+        SAFETY: not once a recovery walk has begun: a stop in a marginal stance is the greater
+        danger, and that walk is short and straight back.
+        """
+        why = None if self._step_recovery else self._step_map_fault(cfg)
+        if why is not None:
+            raise _StepEnd(R.HALTED, f'stopped, cannot see what is near: {why}')
+
     def _step_guard(self, run, cfg):
         """
         Step back and raise BLOCKED when a mapped obstacle is nearer ahead than cfg.stop_distance.
@@ -1593,16 +1736,31 @@ class StepSkill:
         that walks the thighs into its edge. While the skill drives, an obstacle in the map
         nearer ahead of the pelvis than step_stop_distance makes it command its slowest walk
         backward until the obstacle is BACKOFF_MARGIN_M farther, for at most BACKOFF_MAX_SEC, and
-        end the goal; the exit's zero commands follow.
+        end the goal; the exit's zero commands follow. It stops, and walks no step back, where
+        the body has not BACKOFF_ROOM_M behind it. Anything that comes into the rest of the way
+        to the target ends the goal too, but not a recovery walk: standing still in a marginal
+        stance is the greater danger there.
+        Once the map no longer tells what is near it raises HALTED, and walks no step back.
         """
+        self._step_guard_map(cfg)
         ahead = self._step_map_room(cfg)['+x']
         if ahead is None or ahead >= cfg.stop_distance:
+            if not self._step_recovery:
+                blocked = self._step_way(cfg, 0.0)(*way_poses(*self._step_err(cfg), cfg))
+                if blocked is not None:
+                    raise _StepEnd(R.BLOCKED, f'stopped: {blocked[0]}')
             return
         self.get_logger().warn(f'step: an obstacle {ahead:.2f} m ahead of the pelvis, under '
                                f'{cfg.stop_distance:.2f} m: stepping back')
         end = self.robot_now() + BACKOFF_MAX_SEC
         while self.robot_now() < end:
             self._step_check(run, cfg)
+            self._step_guard_map(cfg)
+            blocked = self._step_way(cfg, 0.0)((-BACKOFF_ROOM_M, 0.0, 0.0))
+            if blocked is not None:
+                raise _StepEnd(R.BLOCKED, 'stopped: an obstacle came '
+                                          f'{cfg.stop_distance:.2f} m or nearer ahead of the '
+                                          f'pelvis; no step back: {blocked[0]}')
             self._step_publish((-cfg.min_cmd[1], 0.0, 0.0))
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
             ahead = self._step_map_room(cfg)['+x']
@@ -1887,26 +2045,14 @@ class StepSkill:
         fb.progress = float(min(1.0, max(0.0, 1.0 - left / total))) if total > 0 else 1.0
         run._gh.publish_feedback(fb)
 
-    def _step_wait_quiet(self, run, cfg, after_nav=False):
-        """
-        Wait until no other publisher has sent /cmd_vel for cfg.quiet_sec, else raise.
-
-        `after_nav`: after the skill's own Nav2 goal, every message on Nav2's own topic
-        (step_nav_cmd_vel_topic), its zeros included, must have stopped too.
-        """
+    def _step_wait_quiet(self, run, cfg):
+        """Wait until no other publisher has sent /cmd_vel for cfg.quiet_sec, else raise."""
         self._step_feedback(run, 'wait_cmd_vel_quiet', self._step_err(cfg), self._step_total)
         start = self.robot_now()
         while True:
             self._step_check(run, cfg, nav=True)
-            # SAFETY: a step the operator has taken over never walks on by itself
-            taken = self._step_taken_over() if after_nav else None
-            if taken is not None:
-                raise _StepEnd(R.BLOCKED, taken)
             now = self.robot_now()
             last = self._step_foreign_t
-            nav_any = self._step_nav_any_t if after_nav else None
-            if nav_any is not None and (last is None or nav_any > last):
-                last = nav_any
             quiet_from = start if last is None or last < start else last
             if now - quiet_from >= cfg.quiet_sec:
                 self._step_started = now
@@ -2068,7 +2214,9 @@ class StepSkill:
             raise _StepEnd(R.STALLED if self._step_walked else R.REFUSED,
                            f'{why}: {phase} from error {_fmt(err)}; step away from what is near, '
                            'or ask for a longer move')
-        self._step_lmg_hold(run, cfg, phase, 'translate', *aim[:2], lag=0.0)
+        # the turn is behind it: the way check must not add one more at the table
+        walk = replace(cfg, lmg_turn_first=math.inf)
+        self._step_lmg_hold(run, walk, phase, 'translate', *aim[:2], lag=0.0)
 
     def _step_clear(self, cfg, slack):
         """
@@ -2076,9 +2224,10 @@ class StepSkill:
 
         SAFETY: an aimed walk goes beside the line to its target, and a short one another way
         altogether, so its stop and its landing are held to the clearances beside and behind
-        (keeps_clearance) and to the operator's workspace, as the goal itself was.
+        (keeps_clearance) and to the operator's workspace, and the way there to _step_way, as the
+        goal itself was.
         """
-        room = self._step_map_room(cfg)
+        room, way = self._step_map_room(cfg), self._step_way(cfg, cfg.way_clearance)
         here, _ = self._step_base_pose(MAP_FRAME)
 
         def clear(*points):
@@ -2091,7 +2240,7 @@ class StepSkill:
                          self.inside_workspace(*compose(here[0], *point), start=here[0]))
                 if not ok:
                     return False
-            return True
+            return way(*points) is None
         return clear
 
     def _step_lmg_gap(self, run, cfg, legs=False):
@@ -2217,7 +2366,8 @@ class StepSkill:
         far = compose(self._step_start, back * goal, back * dy, dyaw)
         self._step_total = math.hypot(goal, dy) + abs(dyaw) * YAW_LEVER_M
         fine, tol = approach_config(cfg)
-        # SAFETY: a turn in place can carry the base 0.17 m forward, into the obstacle it stands at
+        # SAFETY: a turn in place can carry the base 0.17 m forward, into the obstacle it stands
+        # at. The landing is left without one, and _step_guard expects none there
         no_turn = replace(cfg, lmg_turn_first=math.inf)
         for walk in range(cfg.max_corrections + 1):
             if walk > 0:
@@ -2227,8 +2377,8 @@ class StepSkill:
                 self._step_still_ahead(run, cfg, legs=True)
             self._step_target = near
             self._step_drive_aimed(run, fine, 'approach', tol)
-            self._step_lmg_gap(run, cfg, legs=True)
-            ahead = self._step_still_ahead(run, cfg, legs=True)
+            self._step_lmg_gap(run, no_turn, legs=True)
+            ahead = self._step_still_ahead(run, no_turn, legs=True)
             err = self._step_err(cfg)
             self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead '
                                    f'(asked {approach:.2f} m) after {walk + 1} walks: '
@@ -2286,41 +2436,6 @@ class StepSkill:
                 raise _StepEnd(R.STALLED, 'the base did not come to rest after the step')
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
-    def _step_navigate(self, run, cfg, dx, dy, dyaw):
-        """Move most of the way with one Nav2 goal in `map`; raise _StepEnd when it fails."""
-        got, why = self._step_base_pose(MAP_FRAME)
-        if got is None:
-            raise _StepEnd(R.HALTED, f'no map pose for the Nav2 goal: {why}')
-        if not self._step_nav.wait_for_server(timeout_sec=cfg.nav_wait):
-            raise _StepEnd(R.HALTED, f'Nav2 {NAVIGATE_ACTION} is not available; a move of '
-                                     f'{math.hypot(dx, dy):.2f} m / {abs(dyaw):.2f} rad is over '
-                                     f'the direct caps ({cfg.max_lin:.2f} m, {cfg.max_ang:.2f} '
-                                     'rad)')
-        x, y, yaw = compose(got[0], dx, dy, dyaw)
-        goal = NavigateToPose.Goal()
-        goal.pose.header.frame_id = MAP_FRAME
-        goal.pose.header.stamp = self.get_clock().now().to_msg()
-        goal.pose.pose.position.x, goal.pose.pose.position.y = x, y
-        goal.pose.pose.orientation.z = math.sin(yaw / 2.0)
-        goal.pose.pose.orientation.w = math.cos(yaw / 2.0)
-        self._step_feedback(run, 'navigate', self._step_err(cfg), self._step_total)
-        self._step_walked = True
-        # SAFETY: _send_action cancels the Nav2 goal on the server when the skill is
-        # canceled, the deadline passes, the heartbeat halt fires, the controller stops walking
-        # or the operator takes over
-        response = self._send_action(self._step_nav, goal, accept_timeout=NAV_ACCEPT_SEC,
-                                     result_timeout=run.remaining(), outer_gh=run._gh,
-                                     halt_check=lambda: self.arm_halt_reason() or refusal(
-                                         self._step_onboard.stack()) or self._step_taken_over())
-        if response is None:
-            self._step_check(run, cfg, nav=True)
-            taken = self._step_taken_over()
-            if taken is not None:
-                raise _StepEnd(R.BLOCKED, taken)
-            raise _StepEnd(R.HALTED, 'the Nav2 goal was rejected or did not finish')
-        if response.status != GoalStatus.STATUS_SUCCEEDED:
-            raise _StepEnd(R.HALTED, f'the Nav2 goal ended with status {response.status}')
-
     # --- the goal -------------------------------------------------------------
 
     def _exec_step(self, gh):
@@ -2337,7 +2452,7 @@ class StepSkill:
         self._step_start = None
         self._step_cut = None
         self._step_anchor = None
-        # whether this goal has begun to move the base (a Nav2 goal or an lmg hold)
+        # whether this goal has begun to move the base with an lmg hold
         self._step_walked = False
         # SAFETY: before anything is published on /cmd_vel
         why = self._step_refusal(ONBOARD_WAIT_SEC)
@@ -2354,9 +2469,11 @@ class StepSkill:
         if lin <= cfg.lin_tol and ang <= cfg.ang_tol:
             return self._step_finish(run, R.REACHED, 'nothing to move: the move is inside '
                                                      'the tolerance')
-        through_nav = lin > cfg.max_lin or ang > cfg.max_ang
+        if ang > cfg.max_ang:
+            # what is near can shorten a walk under its cap, but no turn
+            return self._step_finish(run, R.REFUSED, too_long(lin, ang, cfg))
         timeout = self._timeout_sec(goal, default=default_timeout(
-            dx, dy, dyaw, through_nav, cfg.max_corrections if lmg_coasts_set(cfg) else 0))
+            dx, dy, dyaw, cfg.max_corrections if lmg_coasts_set(cfg) else 0))
         run.deadline = self.robot_now() + timeout
         self._step_total = lin + ang * YAW_LEVER_M
         self._step_started = self.robot_now()
@@ -2369,6 +2486,7 @@ class StepSkill:
             self._step_target = compose(got[0], dx, dy, dyaw)
 
             self._step_check(run, cfg, nav=True)
+            self._step_await_map(run, cfg)
             self._step_feedback(run, 'prep', (dx, dy, dyaw), self._step_total)
             if not self._step_arms_at_prep():
                 # SAFETY: an arm move that starts while the legs still sway out of the last
@@ -2383,6 +2501,8 @@ class StepSkill:
                 if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
                     self._step_check(run, cfg, nav=True)
                     raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
+            # the arms may have moved for long since it was last asked for
+            self._step_await_map(run, cfg)
             room = self._step_map_room(cfg)
             edge = self._step_edge_ahead(dy, cfg) if dx > 0.0 else None
             if edge is not None:
@@ -2402,8 +2522,27 @@ class StepSkill:
                 self._step_target = compose(self._step_start, dx, dy, dyaw)
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
-                through_nav = math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang
             self._step_in_workspace(dx, dy, dyaw)
+            blocked = self._step_way(cfg, cfg.way_clearance)(*way_poses(dx, dy, dyaw, cfg))
+            if blocked is not None:
+                why, free = blocked
+                several = sum(abs(v) > tol for v, tol in (
+                    (dx, cfg.lin_tol), (dy, cfg.lin_tol), (dyaw, cfg.ang_tol))) > 1
+                if (several or abs(dyaw) > cfg.ang_tol
+                        or math.hypot(free[0], free[1]) <= cfg.lin_tol):
+                    raise _StepEnd(R.REFUSED, f'no room on the way: {why}' + (
+                        '; one direction after the other may be free' if several else ''))
+                # a straight move ends where its way is still free, as one cut to the room does
+                text = (f'the way of {math.hypot(dx, dy):.2f} m cut to '
+                        f'{math.hypot(free[0], free[1]):.2f} m ({why})')
+                self._step_cut = (f'shortened: {text}' if self._step_cut is None
+                                  else f'{self._step_cut}; {text}')
+                dx, dy = free[0], free[1]
+                self._step_target = compose(self._step_start, dx, dy, dyaw)
+                self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
+                self.get_logger().info(f'step: {self._step_cut}')
+            if math.hypot(dx, dy) > cfg.max_lin:
+                raise _StepEnd(R.REFUSED, too_long(math.hypot(dx, dy), ang, cfg))
 
             # A forward move that ends near a mapped obstacle walks in two stages: to
             # step_approach_far from it, then creeps in pulses measured on the map
@@ -2424,14 +2563,6 @@ class StepSkill:
                                        f'{near:.2f} m ahead ({source}): first {dx:.2f} m')
 
             self._step_wait_quiet(run, cfg)
-            if through_nav:
-                self._step_navigate(run, cfg, dx, dy, dyaw)
-                self._step_wait_quiet(run, cfg, after_nav=True)
-                err = self._step_err(cfg)
-                if math.hypot(err[0], err[1]) > cfg.max_lin or abs(err[2]) > cfg.max_ang:
-                    raise _StepEnd(R.HALTED, 'Nav2 ended over the direct caps from the target '
-                                             f'({math.hypot(err[0], err[1]):.2f} m, '
-                                             f'{abs(err[2]):.2f} rad)')
             corrections = 0
             phase = 'step'
             aimed_approach = approach is not None and lmg_coasts_set(cfg)

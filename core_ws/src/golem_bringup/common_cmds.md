@@ -29,7 +29,8 @@ For the separate whole-body policy use [LMG startup](../lmg_deploy/README.md#run
 
 Walk relative to the starting base frame. Positive x is forward, y is left
 and yaw is counterclockwise. Stop competing velocity publishers and leave
-Nav2 idle. Check the path and mapped edge before moving.
+Nav2 idle. Check the path and mapped edge before moving. A step over 0.5 m (0.7 m
+with the whole-body policy) or 1 rad is refused. Send several short ones.
 
 ```bash
 ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \

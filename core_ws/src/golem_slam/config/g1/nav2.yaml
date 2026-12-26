@@ -121,7 +121,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 10.0
-# Shared humanoid recovery tree, without Spin; see behavior_trees/navigate_to_pose_humanoid.xml.
+# Recovery tree, without Spin; see behavior_trees/navigate_to_pose_g1.xml.
 # golem_slam/navigation_launch.py rewrites this key to the installed path.
 bt_navigator:
   ros__parameters:
@@ -137,7 +137,7 @@ velocity_smoother:
     max_accel: [1.0, 1.0, 1.5]
     max_decel: [-1.0, -1.0, -1.5]
     deadband_velocity: [0.0, 0.0, 0.0]
-    velocity_timeout: 1.0
+    velocity_timeout: 0.4  # the H1-2's; unmeasured on the real G1
 behavior_server:
   ros__parameters:
     use_sim_time: ${use_sim_time}
@@ -243,6 +243,8 @@ local_costmap:
         observation_sources: scan
         scan:
           topic: /converted_scan
+          # SAFETY: without scans the controller waits instead of driving on old obstacles
+          expected_update_rate: 0.5
           data_type: "LaserScan"
           marking: True
           clearing: True

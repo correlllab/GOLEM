@@ -3,8 +3,9 @@
 import importlib.util
 import os
 
+from golem_safety import running_stack
 from launch import LaunchContext
-from launch.actions import IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.actions import Node
 import pytest
@@ -74,3 +75,14 @@ def test_existing_bag_is_refused(tmp_path):
         {'record_bag': 'true', 'bag_dir': str(tmp_path), 'bag_name': 'taken'})
     with pytest.raises(RuntimeError, match='already exists'):
         description.entities[-1].execute(context)
+
+
+@pytest.mark.parametrize('name', [
+    'h12_zero_motors.launch.py', 'h12_wrist_step.launch.py', 'h12_joint_excite.launch.py'])
+def test_nothing_starts_on_a_robot_that_is_being_driven(name, monkeypatch):
+    """SAFETY: the look for a running stack comes before every process, the bag recorder's too."""
+    monkeypatch.setattr(running_stack, 'other_writers', lambda: {'/lowcmd': 'safety_node'})
+    first = next(entity for entity in load(name).entities
+                 if not isinstance(entity, DeclareLaunchArgument))
+    with pytest.raises(RuntimeError, match='already being driven'):
+        first.execute(LaunchContext())

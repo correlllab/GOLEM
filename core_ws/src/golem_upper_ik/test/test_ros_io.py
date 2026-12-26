@@ -366,3 +366,21 @@ def test_command_publisher_refuses_bad_commands(ros):
     publisher.stop()
     with pytest.raises(RuntimeError, match='stopped'):
         publisher.set(*good)
+
+
+def test_run_lets_no_log_line_wait_for_the_terminal(monkeypatch):
+    """run(), which starts every node of the arms and the planner, stops waiting for its terminal before ROS starts: a paused one cannot stop it."""
+    import rclpy
+
+    from golem_upper_ik.ros2 import utility
+    calls = []
+
+    def init(**_):
+        calls.append('init')
+        raise RuntimeError('far enough')
+
+    monkeypatch.setattr(utility, 'never_wait_for_terminal', lambda: calls.append('console'))
+    monkeypatch.setattr(rclpy, 'init', init)
+    with pytest.raises(RuntimeError, match='far enough'):
+        utility.run('any', None)
+    assert calls == ['console', 'init']

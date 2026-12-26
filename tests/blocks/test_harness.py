@@ -707,6 +707,47 @@ class TestNextBatchArms(unittest.TestCase):
         self.assertEqual(H.near_row_base(["block_red", "block_orange"]), ["block_red", "block_orange"])
 
 
+class LongApproachTest(unittest.TestCase):
+    """An approach longer than one step may be goes in several walks."""
+
+    def _harness(self, edge, longest, short=()):
+        """Return a Harness stub `edge` m from the table whose n-th step ends short[n] m short."""
+        h = object.__new__(H.Harness)
+        h.at, h.sent = edge, []
+        h.approach_max, h.coarse_stance, h.stance_retries = longest, False, 0
+        h.backed_off, h.base_wandered = True, False
+        h.latest = lambda: (0.0, pelvis(0.20 - h.at, 0.0, 0.0))
+        h.check_wandered = lambda *a: None
+
+        def run_step(step, *_):
+            """Walk the step, or refuse one over the cap as golem_skills does."""
+            h.sent.append(round(step["dx"], 3))
+            if step["dx"] > longest:
+                return {"outcome": "REFUSED", "message": "too long for one step", "pelvis_disp": 0.0}
+            moved = step["dx"] - dict(enumerate(short, 1)).get(len(h.sent), 0.0)
+            h.at -= moved
+            return {"outcome": "REACHED", "message": "reached", "pelvis_disp": moved}
+
+        h.run_step = run_step
+        return h
+
+    def test_a_long_approach_takes_two_walks_and_keeps_its_second_try(self):
+        """0.85 m from the edge under the 0.5 m cap: the cut walk is not one of the two tries."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        h = self._harness(0.85, 0.5)
+        self.assertTrue(h.reach_stance(band, backoff=False)["reached"])
+        self.assertEqual(h.sent, [0.5, 0.07])
+        h = self._harness(0.95, 0.5, short=(0.0, 0.1))
+        self.assertTrue(h.reach_stance(band, backoff=False)["reached"])
+        self.assertEqual(h.sent, [0.5, 0.17, 0.1])
+
+    def test_one_walk_where_the_cap_allows_it(self):
+        """Under the whole-body policy's 0.7 m the same approach is one walk."""
+        h = self._harness(0.85, 0.7)
+        self.assertTrue(h.reach_stance(H.load_sequences(task="Blocks")[0]["stance"], backoff=False)["reached"])
+        self.assertEqual(h.sent, [0.57])
+
+
 class StanceRetryGateTest(unittest.TestCase):
     """The stance retry starts only on steady legs."""
 

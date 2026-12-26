@@ -8,6 +8,7 @@ on:
       - 'docker/**'
       - 'core_ws/**'
       - 'CL_Assets'
+      - 'unitree_sdk2_python'
       - '.gitmodules'
       - 'tests/**'
       - '.github/workflows/simulator-tests.yml'
@@ -24,10 +25,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Initialize code submodules (no large asset downloads)
-        # .gitmodules uses SSH URLs; the runner has no SSH key, and both are public
+        # .gitmodules uses SSH URLs; the runner has no SSH key, and all four are public.
+        # The CL_Assets files the tests read are plain text, so its LFS files stay pointers.
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
         run: |
           git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init CL_isaaclab_sim unitree_sdk2_python
+          git submodule update --init CL_isaaclab_sim unitree_sdk2_python \
+            CL_Assets core_ws/src/estop
       - uses: actions/setup-python@v5
         with:
           # cyclonedds 0.10.2 ships wheels (with its C library) up to 3.10, the
@@ -51,8 +56,17 @@ jobs:
         env:
           PYTHONPATH: golem_robocasa
         run: python -m unittest discover -s tests/robocasa -p test_robot_select.py -v
+      - name: Everything the next two steps would skip a test without
+        # SAFETY: a missing one would silently skip the estop reader's tests.
+        run: |
+          python -c 'import serial'
+          for program in colcon cmake c++ docker; do command -v $program; done
+          test -f core_ws/src/estop/estop/serial_interface.py
+          test -f CL_Assets/robots/h1_2/joint_dynamics.yaml
       - name: Docker workflow regressions
         run: python -m unittest discover -s tests/docker -v
+      - name: H1-2 joint limits and dynamics agree across the packages
+        run: python -m unittest discover -s tests/model -v
       - name: Controller integration acceptance scoring
         run: python -m unittest discover -s tests/stack -p 'test_*.py' -v
 

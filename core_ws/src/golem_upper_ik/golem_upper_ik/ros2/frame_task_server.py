@@ -45,6 +45,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
 from golem_upper_ik.config import load_controller_config  # noqa: E402
 from golem_upper_ik.core.controller.frame_controller import FrameController  # noqa: E402
+from golem_upper_ik.core.robot_clock import robot_timer  # noqa: E402
 from golem_upper_ik.core.ros_io import StaleStateError  # noqa: E402
 from golem_upper_ik.pairing import safety_torque_limits  # noqa: E402
 from golem_upper_ik.profile import load_profile  # noqa: E402
@@ -169,7 +170,7 @@ class FrameTaskServer(Node):
         self.frame_poses_publisher = self.create_publisher(PoseArray, 'frame_poses', 10)
         self.grasp_pose_publishers = tuple(self.create_publisher(PoseStamped, topic, 10)
                                            for topic in GRASP_POSE_TOPICS)
-        self.publisher_timer = self.create_timer(1.0 / PUBLISH_HZ, self.publisher_callback)
+        self.publisher_timer = robot_timer(self, 1.0 / PUBLISH_HZ, self.publisher_callback)
 
         self.grasp_frame_target_server = ActionServer(
             self, GraspFrameTarget, GRASP_ACTION,

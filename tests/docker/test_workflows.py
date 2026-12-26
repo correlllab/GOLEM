@@ -17,8 +17,8 @@ class Workflows(unittest.TestCase):
     def setUp(self):
         """Copy docker/ into a fixture checkout with stand-in files and put the stub docker on PATH.
 
-        The stub logs every call, answers `inspect` (EXISTING set: the container exists) and
-        runs the real `docker compose config`.
+        The stub logs every call, answers `inspect` (EXISTING set: the container exists; it is
+        printed as whether it runs, and EXISTING_ENV as its environment) and runs the real `docker compose config`.
         """
         self.tmp = tempfile.TemporaryDirectory(prefix='golem test ')
         self.addCleanup(self.tmp.cleanup)
@@ -44,7 +44,8 @@ with open(os.environ['CALLS'], 'a') as f:
     f.write(json.dumps(sys.argv[1:]) + '\\n')
 if sys.argv[1] == 'inspect':
     if os.environ.get('EXISTING'):
-        print('true')
+        env = 'Config.Env' in ' '.join(sys.argv)
+        print(os.environ.get('EXISTING_ENV', 'ROS_DOMAIN_ID=1') if env else os.environ['EXISTING'])
     else:
         sys.exit(1)
 if 'config' in sys.argv:
@@ -193,13 +194,13 @@ if 'config' in sys.argv:
 
     def test_existing_container_requires_explicit_restart(self):
         """An existing container refuses a new run without --restart and is not removed."""
-        r = self.run_script('docker/scripts/docker_run.sh', 'robocasa', EXISTING='1')
+        r = self.run_script('docker/scripts/docker_run.sh', 'robocasa', EXISTING='true')
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(any(c[0] == 'rm' or 'run' in c for c in self.calls()))
 
     def test_explicit_restart_removes_only_selected_container(self):
         """--restart removes only the selected service's container."""
-        r = self.run_script('docker/scripts/docker_run.sh', 'robocasa', '--restart', EXISTING='1')
+        r = self.run_script('docker/scripts/docker_run.sh', 'robocasa', '--restart', EXISTING='true')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(['rm', '-f', 'golem_sim_robocasa'], self.calls())
 
@@ -225,7 +226,7 @@ if 'config' in sys.argv:
 
     def test_stack_restart_replaces_single_service_containers(self):
         """docker_stack.sh restart removes both single-service containers before it starts the pair."""
-        r = self.run_script('docker/scripts/docker_stack.sh', 'restart', 'robocasa', EXISTING='1')
+        r = self.run_script('docker/scripts/docker_stack.sh', 'restart', 'robocasa', EXISTING='true')
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self.calls()
         for name in ('golem_ros', 'golem_sim_robocasa'):
@@ -239,6 +240,38 @@ if 'config' in sys.argv:
         r = self.run_script('docker/scripts/docker_stack.sh', 'stop', 'robocasa', GOLEM_DISPLAY='gui')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(any('run' in c or 'up' in c for c in self.calls()))
+
+    # every way to end an existing ros container: script, arguments, docker's subcommand
+    ENDS_ROS = (('docker/scripts/docker_stack.sh', ('stop', 'robocasa'), 'stop'),
+                ('docker/scripts/docker_stack.sh', ('restart', 'robocasa'), 'rm'),
+                ('docker/scripts/docker_run.sh', ('ros', '--restart'), 'rm'))
+
+    def test_a_running_domain0_container_ends_only_after_a_yes(self):
+        """SAFETY: from a simulation domain's shell, no wrapper ends the real robot's container unasked.
+
+        An environment without ROS_DOMAIN_ID is domain 0 too.
+        """
+        for script, args, verb in self.ENDS_ROS:
+            for env in ('PATH=/bin\nROS_DOMAIN_ID=0', 'PATH=/bin'):
+                for reply in ('n\n', '', 'y\n'):
+                    with self.subTest(args=args, env=env, reply=reply):
+                        (self.root / 'calls').unlink(missing_ok=True)
+                        # a second y for docker_stack.sh's simulator, which the stub gives the same environment
+                        r = self.run_with_input(script, *args, stdin=reply * 2, EXISTING='true', EXISTING_ENV=env)
+                        self.assertIn('golem_ros is running on domain 0', r.stderr)
+                        self.assertEqual(r.returncode == 0, reply == 'y\n', r.stderr)
+                        self.assertEqual(any(c[0] == verb for c in self.calls()), reply == 'y\n')
+
+    def test_no_prompt_for_simulation_or_stopped_containers(self):
+        """A container on a simulation domain, or one that no longer runs, ends without a question."""
+        for script, args, verb in self.ENDS_ROS:
+            for running, env in (('true', 'ROS_DOMAIN_ID=42'), ('false', 'ROS_DOMAIN_ID=0')):
+                with self.subTest(args=args, running=running, env=env):
+                    (self.root / 'calls').unlink(missing_ok=True)
+                    r = self.run_with_input(script, *args, EXISTING=running, EXISTING_ENV=env)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertNotIn('REAL ROBOT', r.stderr)
+                    self.assertTrue(any(c[0] == verb for c in self.calls()))
 
     # The CL_Assets/g1 files the wrappers check: every ros container builds both robots'
     # models (golem_ros2_models), so setUp gives every fixture them; the G1 sim reads the MJCF.
@@ -338,7 +371,7 @@ if 'config' in sys.argv:
         for args in (('robocasa', '--g1', '--restart'), ('robocasa', '--restart', '--g1')):
             with self.subTest(args=args):
                 (self.root / 'calls').unlink(missing_ok=True)
-                r = self.run_script('docker/scripts/docker_run.sh', *args, EXISTING='1')
+                r = self.run_script('docker/scripts/docker_run.sh', *args, EXISTING='true')
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn(['rm', '-f', 'golem_sim_robocasa'], self.calls())
                 self.assertIn(self.overlay(), self.compose_files(self.run_calls()[-1]))

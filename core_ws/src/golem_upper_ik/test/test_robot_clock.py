@@ -186,3 +186,17 @@ def test_concurrent_reads_never_count_a_step_twice(ros):
     slow.join(1.0)
     fast.join(1.0)
     assert clock.now() == 3.0
+
+
+@pytest.mark.parametrize('sim_time', [False, True])
+def test_robot_timer_waits_for_the_sims_clock_alone(ros, sim_time):
+    """A standing node clock, a set-back wall clock's or a paused sim's, stops only a sim's timer."""
+    from golem_upper_ik.core.robot_clock import robot_timer
+    from rclpy.time import Time
+    node, calls = ros.node('controller', sim_time=sim_time), []
+    clock = node.get_clock()
+    clock._set_ros_time_is_active(True)
+    clock.set_ros_time_override(Time(seconds=1000, clock_type=clock.clock_type))
+    robot_timer(node, 0.01, lambda: calls.append(1))
+    time.sleep(0.5)
+    assert len(calls) == 0 if sim_time else len(calls) > 25

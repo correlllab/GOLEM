@@ -141,7 +141,8 @@ with step 9 first: `--restart` removes the old container with `docker rm -f`,
 which kills every node at once, without the controller's last command
 ([Safety layer](safety.md), Stopping). Then start this one with
 `docker/scripts/docker_run.sh ros --restart` under the same
-`systemd-inhibit`.
+`systemd-inhibit`. If the old container still runs, it asks once more before
+it ends it.
 
 The container builds `core_ws` with the G1's packages before it opens the
 shell (`launch_ros.sh`, an incremental colcon build that checks every

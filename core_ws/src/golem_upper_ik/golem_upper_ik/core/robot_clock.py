@@ -15,10 +15,10 @@ true it is the node's ROS clock, which follows the sim's /clock:
 import threading
 import time
 
-from rclpy.clock import JumpThreshold
+from rclpy.clock import Clock, ClockType, JumpThreshold
 from rclpy.duration import Duration
 
-__all__ = ['RobotClock', 'uses_sim_time']
+__all__ = ['RobotClock', 'robot_timer', 'uses_sim_time']
 
 # s of steady time: the longest a robot-time wait goes without checking its stop event
 WAIT_SLICE_S = 0.01
@@ -27,6 +27,17 @@ WAIT_SLICE_S = 0.01
 def uses_sim_time(node) -> bool:
     """Return node's use_sim_time parameter."""
     return bool(node.get_parameter('use_sim_time').value)
+
+
+def robot_timer(node, period: float, callback):
+    """
+    Return a timer of node that calls callback every period s of robot time.
+
+    A timer on the node's own clock, the wall clock of a real robot, would pause while a clock
+    that was set back catches up.
+    """
+    clock = node.get_clock() if uses_sim_time(node) else Clock(clock_type=ClockType.STEADY_TIME)
+    return node.create_timer(period, callback, clock=clock)
 
 
 class RobotClock:

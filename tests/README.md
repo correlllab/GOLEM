@@ -18,7 +18,7 @@ its `cpu` job as a required branch-protection check to gate merges.
 | `tests/sim/` | one closed-loop test of either robot: sim + whole bringup with navigation (standing, walking to a goal, arm moves, SLAM); and the H1-2's frontier exploration on `lmg_deploy`'s policy | [Suite guide](sim/README.md) |
 | `tests/blocks/` | H1-2 stacking with simulated perception | [Suite guide](blocks/README.md) |
 | `tests/docker/` | the wrappers, compose files, launchers and pins (CPU) | this page |
-| `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_upper_ik`, `lmg_deploy`, `golem_lowerbody_rl`) against `CL_Assets/robots/h1_2/joint_limits.yaml` (CPU, PyYAML only) | this page |
+| `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_upper_ik`, `lmg_deploy`, `golem_lowerbody_rl`) against `CL_Assets/robots/h1_2/joint_limits.yaml`, and of its joint dynamics (CPU, NumPy and PyYAML) | this page |
 
 Keep tests off domain 0. Check each suite’s guide for its DDS domain
 and isolation requirements.
@@ -32,8 +32,10 @@ See the workflow for the exact dependency setup.
 ```bash
 PYTHONPATH=CL_isaaclab_sim:unitree_sdk2_python python -m unittest discover -s tests/isaaclab -p 'test_*.py' -v
 PYTHONPATH=golem_robocasa python -m unittest discover -s tests/robocasa -p test_loop_timing.py -v
+PYTHONPATH=golem_robocasa python -m unittest discover -s tests/robocasa -p test_robot_select.py -v
 python -m unittest discover -s tests/docker -v
 python -m unittest discover -s tests/model -v
+python -m unittest discover -s tests/stack -p 'test_*.py' -v
 ```
 
 `tests/docker/test_estop_server.py` checks the estop box both H1-2 sims serve, on a free local

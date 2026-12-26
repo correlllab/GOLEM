@@ -115,8 +115,8 @@ and step() all see the corrected attitude.
 
 Modes follow the training command schedule: navigation (arms holding the rest
 pose) until the first arm goal, then the arm goal. A goal may target one arm;
-the other keeps its command and joint solution. hold_arms() stops arms where
-they are (a canceled or timed-out goal).
+the other keeps its command and joint solution. hold_joints() stops the whole
+upper body where it is (a canceled or timed-out goal, the arm guard).
 """
 
 import logging
@@ -149,6 +149,11 @@ ARMS_OBS_TERMS = COMMON_OBS_TERMS + ["actions", "wrist_poses", "wrist_errors", "
 GRAVITY = 9.81             # m/s^2, the training sim's
 SOLE_Z = -0.045            # m: the sole's height in each foot's ankle_roll_link frame (the collision mesh's bottom)
 REWARD_SHARE = 0.5         # each agent's lambda unless set_reward_share sets another, kept inside its trained range
+# N m, torso and both arms (wrists 2.5): what the integral of an arm that is held off by something may go on asking
+# for. The hand pushes with about 25 N then, if the arm was wound up already when its goal began.
+HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
+STOPPED_SHORT = 0.015      # m: a hand farther from where its arm's trajectory has arrived is held off by something
+AT_REST = 0.01             # rad/s: an arm whose trajectory is slower has arrived
 LOG = logging.getLogger(__name__)
 
 
@@ -269,6 +274,7 @@ class MarlController:
         self.default = np.asarray(cfg["default_joint_pos"], dtype=np.float64)
         self.kp = np.asarray(cfg["kp"], dtype=np.float64)
         self.kd = np.asarray(cfg["kd"], dtype=np.float64)
+        self.hold_integral = HOLD_TORQUE / self.kp[UPPER_START:]   # rad: hold_joints()'s bound on the integral
         self.clip = float(cfg["clip_actions"])
         self.lower, self.upper = self._position_bounds(kinematics.joint_limits, float(cfg["target_margin"]),
                                                        cfg.get("target_limits"))
@@ -317,6 +323,8 @@ class MarlController:
         self.goal_v = self.rest_pose.copy()     # (arms, 7) stance frame, wxyz: each goal arm's goal
         self.goal_arm = np.zeros(self.num_arms, dtype=bool)   # the arm has a goal (else its rest pose)
         self.joint_hold = False   # hold_joints(): the joint solution stays where it is
+        self.integral_before = np.zeros(NUM_UPPER)   # rad: the integral when the running arm goal began
+        self.holds = 0            # hold_joints() calls so far, by which the arm guard knows its own hold
         # request_motion()'s path the joint solution runs along: (waypoints (N, 15) rad, dt s, s since its start)
         self.path: tuple[np.ndarray, float, float] | None = None
         self.center_torso = True                # each step's solve pulls the torso toward 0, as training's does
@@ -372,6 +380,7 @@ class MarlController:
         arms = list(range(self.num_arms)) if arms is None else list(arms)
         poses = np.asarray(poses, dtype=np.float64).reshape(self.num_arms, 7)
         self.joint_hold = False
+        self.integral_before = self.integral.copy()
         self.path = None
         self.center_torso = True
         stance = self.stance_frame(self.last_state)
@@ -456,6 +465,7 @@ class MarlController:
             self.goal_arm[arm] = True
         self.mode = Mode.ARM
         self.joint_hold = False
+        self.integral_before = self.integral.copy()
         self.path = (np.asarray(path, dtype=np.float64), float(dt), 0.0)
         self.center_torso = bool(center_torso)
 
@@ -481,43 +491,47 @@ class MarlController:
         q[UPPER_START:] = upper
         return self.kin.upper_cost(self.believed, q, rot_weight)
 
-    def hold_arms(self, q: np.ndarray, arms) -> None:
-        """Stop the arms (indices) where they are: each one's command to its measured wrist pose (kept in the stance
-        frame from now on), its joint solution to its measured joint angles (q: rad, policy order), and its trajectory
-        stopped there (ik_q at q, at rest), so its target holds the measured pose instead of running on ahead of the
-        lagging arm. The torso, which both arms hang from, stops at its measured angle too. The other arm keeps its
-        command and trajectory, except on a planned path, which moves both arms: they stop together."""
-        if self.path is not None and self.path[1] > 0.0:
-            arms = range(self.num_arms)
-        self.joint_hold = False
+    def hold_joints(self, q: np.ndarray, arms=None) -> None:
+        """Stop the torso and the arms (indices, default both) at the measured joint angles q (rad, policy order) until
+        the next arm goal. Another arm keeps its commanded joints and what it carries if it was at rest, so that a hand
+        holding something does not sink a little with every cancel of the other; else it stops too.
+
+        The joint solution, the trajectory and so the targets stay where they are, and the wrists' commands follow them.
+        A hold of the wrists' poses instead would let the solve turn the torso back and swing the elbows around the hands.
+
+        SAFETY: the integral carries the arm's load, but winds up against anything the hand is stopped by, and would go on
+        pressing. An arm whose trajectory has arrived, but whose hand is STOPPED_SHORT of it, therefore keeps only the
+        smaller of what each joint carried when the goal began and carries now, at most hold_integral. A hand on its way
+        or in place keeps what it carries. The price: a load picked up a second or two ago can sag.
+        """
+        arrived = np.concatenate([self.default[:UPPER_START], self.ik_q])
+        wanted = self.kin.wrist_poses_at(arrived)
+        self.kin.update(q)
+        joints = [np.array([0])]   # columns of the upper body
+        for arm in range(self.num_arms):
+            cols = self.kin.arm_cols[arm] - UPPER_START
+            if arms is not None and arm not in arms and np.abs(self.traj_v[cols]).max() < AT_REST:
+                continue
+            joints.append(cols)
+            short = np.linalg.norm(self.kin.wrist_pose(arm)[0] - wanted[arm][:3])
+            if short > STOPPED_SHORT and np.abs(self.traj_v[cols]).max() < AT_REST:
+                before, now = self.integral_before[cols], self.integral[cols]
+                carried = np.minimum(np.minimum(np.abs(before), np.abs(now)), self.hold_integral[cols])
+                self.integral[cols] = np.where(before * now > 0.0, np.sign(now) * carried, 0.0)
+        cols = np.concatenate(joints)
+        # SAFETY: the target steps back onto the measured angles, which only lowers the PD torque it asks for
+        self.ik_q[cols] = q[UPPER_START:][cols]
+        self.seed_q = self.ik_q.copy()
+        self.traj_v[:] = 0.0
         self.path = None
         self.center_torso = True
-        self.kin.update(q)
-        stance = self.stance_frame(self.last_state)
-        for arm in arms:
-            pos, quat = self.kin.wrist_pose(arm)
-            self.believed[arm] = np.concatenate([pos, quat])
-            self.goal_v[arm] = _relative(stance, self.believed[arm])
-            self.goal_arm[arm] = True
-        for cols in [np.array([UPPER_START])] + [self.kin.arm_cols[arm] for arm in arms]:
-            # SAFETY: the target steps back onto the measured angles, which only lowers the PD torque it asks for
-            self.seed_q[cols - UPPER_START] = q[cols]
-            self.ik_q[cols - UPPER_START] = q[cols]
-            self.traj_v[cols - UPPER_START] = 0.0
-        self.mode = Mode.ARM
-
-    def hold_joints(self, q: np.ndarray) -> None:
-        """Stop the torso and both arms at the joint angles q (rad, policy order) until the next arm goal or hold_arms().
-
-        hold_arms() keeps the wrists' poses, so its joint solution may still turn the torso or an elbow toward a body
-        it was stopped from, and the policy's residual and the integral go on correcting. Here the joint solution
-        itself stays at q, and the residual and the integral are zero until the hold ends.
-        """
-        self.hold_arms(q, range(self.num_arms))
-        self.integral[:] = 0.0
+        self.goal_arm[:] = True
         self.residual[:] = 0.0
         self.frozen, self.settled_steps = False, 0
         self.joint_hold = True
+        self.holds += 1
+        self.mode = Mode.ARM
+        self._command_held_joints(self.last_state)
 
     def step(self, state: RobotState, periods: float = 1.0) -> JointCommand:
         """Run one env step at the measured state and return the joint command.
@@ -672,12 +686,7 @@ class MarlController:
             return
         stance = self.stance_frame(state)
         if self.joint_hold:
-            # the wrists' command follows the held joints, so the arms' policy sees no error to work off
-            held = state.q.copy()
-            held[UPPER_START:] = self.seed_q
-            for arm, pose in enumerate(self.kin.wrist_poses_at(held)):
-                self.believed[arm] = pose
-                self.goal_v[arm] = _relative(stance, pose)
+            self._command_held_joints(state)
             return
         for arm in arms:
             self.believed[arm] = _apply(stance, self.goal_v[arm])
@@ -692,6 +701,14 @@ class MarlController:
         q[UPPER_START:] = self.seed_q
         wrists = self.kin.wrist_positions(q)
         self.seed_error = float(max(np.linalg.norm(wrists[arm] - self.believed[arm, :3]) for arm in arms))
+
+    def _command_held_joints(self, state: RobotState | None) -> None:
+        """Command the wrists' poses of the held joints, so that the arms' policy sees no error to work off."""
+        held = np.concatenate([self.default[:UPPER_START], self.seed_q])   # the legs don't move the wrists in the pelvis
+        stance = self.stance_frame(state)
+        for arm, pose in enumerate(self.kin.wrist_poses_at(held)):
+            self.believed[arm] = pose
+            self.goal_v[arm] = _relative(stance, pose)
 
     def _posture_arms(self, state: RobotState, action: np.ndarray) -> np.ndarray:
         """Return the upper body's 15 targets (torso, both arms) from the arms' action,

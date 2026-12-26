@@ -27,6 +27,7 @@ exited; if it does not, press the estop box first, then Ctrl-C it.
 from datetime import datetime
 from pathlib import Path
 
+from golem_safety.running_stack import one_stack_only
 from golem_sys_id.zero_motors_launch import (
     default_bag_dir, estop_argument, record_bag, ROBOT, safety_actions)
 from launch import LaunchContext, LaunchDescription
@@ -140,5 +141,7 @@ def wrist_step_description(sim: bool) -> LaunchDescription:
             'bag_name', default_value='',
             description="the bag's name, a directory <bag_dir>/<bag_name> that must not "
                         'exist yet; empty for h12_wrist_step_<joint>_<YYYYmmdd-HHMMSS>'),
+        # SAFETY: before any process, the bag recorder's too, on a robot that is being driven.
+        *([] if sim else [one_stack_only()]),
         OpaqueFunction(function=_actions, args=[sim]),
     ])

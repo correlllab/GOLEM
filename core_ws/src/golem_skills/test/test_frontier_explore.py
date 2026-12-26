@@ -206,6 +206,28 @@ def test_the_costmap_can_differ_from_the_map_in_extent():
     assert (goal.x, goal.y) == pytest.approx(_centre(29, 78))
 
 
+def test_a_wide_frontier_outlasts_a_visit_to_its_middle():
+    """At a wide frontier's middle the goal is another cell of it, until none is left."""
+    room = _room(100, 80, openings=[(slice(15, 85), 79)])
+    costmap = _costmap(room)
+    robot, reached = (1.0, 2.475), []
+    for _ in range(20):
+        found = fe.find_frontiers(
+            room, costmap, robot, 6, FOOTPRINT, None, 0.7, reached)
+        goal, _ = fe.choose(found, robot, [], 0.6, 0.7)
+        if goal is None:
+            break
+        robot = (goal.x, goal.y)
+        reached.append(robot)
+    assert goal is None
+    middle = pytest.approx(_centre(49, 78))
+    assert reached[0] == middle and len(reached) >= 3
+    others = [p for p in reached if p != middle]
+    assert len(others) >= 2
+    for i, a in enumerate(others):
+        assert all(math.dist(a, b) > 0.7 for b in [reached[0], *others[:i]])
+
+
 def test_choose_the_nearest_not_blacklisted_and_not_too_near():
     """The nearest frontier is chosen, unless blacklisted or too near."""
     frontiers = [fe.Frontier(x, 0.0, 0.0, 10) for x in (1.0, 2.0, 3.0, 6.0)]
@@ -273,11 +295,16 @@ class FakeStack(Node):
     # m the fake robot sees around itself
     SEE = 1.5
 
-    def __init__(self, world, start, trap=None, hold=False, slow=False, block=None):
-        """Serve /map, the costmap, map -> pelvis TF and /navigate_to_pose over `world`."""
+    def __init__(self, world, start, trap=None, hold=False, slow=False, block=None, unseen=0):
+        """
+        Serve /map, the costmap, map -> pelvis TF and /navigate_to_pose over `world`.
+
+        The first `unseen` arrivals add nothing to the map, as when slam_toolbox has taken
+        no new scan by the time Nav2 is done.
+        """
         super().__init__('fake_stack')
         self.world, self.robot, self.trap, self.hold = world, start, trap, hold
-        self.slow, self.block = slow, block
+        self.slow, self.block, self.unseen = slow, block, unseen
         self.known = np.zeros(world.data.shape, bool)
         self.goals, self.results = [], []
         self.lock = threading.Lock()
@@ -375,7 +402,10 @@ class FakeStack(Node):
             time.sleep(0.1)
             with self.lock:
                 self.robot = (p.x, p.y)
-                self._see()
+                if self.unseen:
+                    self.unseen -= 1
+                else:
+                    self._see()
             gh.succeed()
             status = GoalStatus.STATUS_SUCCEEDED
         with self.lock:
@@ -487,6 +517,19 @@ def test_node_explores_both_rooms_and_says_when_it_is_done(ros):
     assert _until(lambda: feedbacks and feedbacks[-1].phase == 'done', 2.0)
     assert 'navigating' in [f.phase for f in feedbacks]
     assert feedbacks[-1].frontiers_remaining == 0
+
+
+def test_node_explores_on_when_the_map_has_not_changed_at_the_goal(ros):
+    """Standing at a wide frontier that is still in the map, the node goes on to the rest of it."""
+    world = _room(80, 120)
+    fake = FakeStack(world, (1.0, 1.0), unseen=1)
+    _, handle, _ = _explore(ros, fake)
+    result = handle.get_result_async()
+    assert _done(result, 60.0), 'no result in 60 s'
+    message = result.result().result.message
+    assert result.result().status == GoalStatus.STATUS_SUCCEEDED, message
+    seen = fake.known[_reachable(world, (1.0, 1.0))].mean()
+    assert seen > 0.97, (seen, message)
 
 
 def test_node_blacklists_a_goal_that_fails(ros):

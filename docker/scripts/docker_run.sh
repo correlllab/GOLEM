@@ -5,7 +5,8 @@
 #   SERVICE     robocasa, ros or isaac; the container is
 #               golem_ros or golem_sim_<SERVICE>
 #   --restart   replace an existing container of that name; without it an
-#               existing container is an error
+#               existing container is an error; a running one on domain 0,
+#               the real robot's, is replaced only after a prompt on stdin
 #   command     run instead of the image's launcher (e.g. bash)
 #   flags       a first argument starting with - runs the service's launcher
 #               (launch_<SERVICE>.sh) with all the arguments, e.g. --headless
@@ -15,7 +16,7 @@
 # and ros are pinned to; on a hybrid CPU, the performance and efficiency
 # cores), ROS_DOMAIN_ID and the rest of docker_common.sh. Prints the robot and
 # the CPUs it pinned to (`cpus: ...`) on stderr.
-# Exit status: 1 when a check fails or the domain-0 prompt is declined;
+# Exit status: 1 when a check fails or a domain-0 prompt is declined;
 # otherwise the container command's.
 set -eo pipefail
 source "$(dirname "$0")/docker_common.sh"
@@ -47,6 +48,7 @@ prepare_mounts "$SIM"
 NAME=$(container_name "$SIM")
 if docker inspect --type container "$NAME" >/dev/null 2>&1; then
     [ "$RESTART" = 1 ] || fail "$NAME already exists. Use --restart explicitly, or attach with docker exec -it $NAME bash."
+    confirm_stopping "$NAME"
     docker rm -f "$NAME"
 fi
 if [ $# -gt 0 ] && [ "${1#-}" != "$1" ]; then

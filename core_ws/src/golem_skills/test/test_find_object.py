@@ -40,6 +40,7 @@ class Skill(NavigateSkill, FindObject):
         self.clock, self.goal_end, self.halt = 0.0, 1e9, None
         self.walked, self.looks, self.stale, self.blocked = [], [], [], ()
         self.recording, self.held, self.prep = True, {}, 0
+        self.silent = False
         self.params = {'memory_navigate': enabled, 'memory_min_score': 0.025,
                        'memory_max_views': 3, 'explore_timeout': explore}
         self.robot = SimpleNamespace(prep_posture={})
@@ -77,6 +78,10 @@ class Skill(NavigateSkill, FindObject):
     def pelvis_in_world(self):
         """Return no pose."""
         return None
+
+    def latest_image(self):
+        """Return a picture, or None while the camera is silent."""
+        return None if self.silent else object()
 
     def latest_caminfo(self):
         """Return no camera_info yet."""
@@ -404,6 +409,7 @@ def test_the_explore_limit_ends_a_walk_too():
 
 @pytest.mark.parametrize('stop, said', [
     (lambda s: setattr(s, 'halt', 'no heartbeat'), 'no heartbeat'),
+    (lambda s: setattr(s, 'silent', True), 'the head camera sends no picture'),
     (lambda s: setattr(s.gh, 'is_cancel_requested', True), 'canceled'),
     (lambda s: setattr(s.workspace_bounds, 'ready', lambda: (None, 'the map moved')),
      'the map moved')])
@@ -415,6 +421,15 @@ def test_a_halt_a_cancel_or_a_lost_workspace_stops_it_where_it_is(stop, said):
     sighting, why = s.find()
     assert sighting is None and said in why and len(s.walked) == 1
     assert not s.stale
+
+
+def test_nothing_walks_while_the_head_camera_is_silent():
+    """An object not found without a picture is no reason to walk to where it was seen."""
+    s = Skill(frames=[frame(5.0, 3.0, 0.0, 0.05, 'here')])
+    s.silent = True
+    sighting, why = s.find()
+    assert sighting is None and 'the head camera sends no picture' in why
+    assert not s.walked and not s.stale
 
 
 def test_a_place_nav2_does_not_reach_is_not_called_empty():

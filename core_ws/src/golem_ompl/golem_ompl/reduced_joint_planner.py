@@ -8,6 +8,7 @@ needs a self-collision model; ArmPlanner refuses a robot without one.
 import numpy as np
 from ompl import base as ob
 from ompl import geometric as og
+from rclpy.logging import get_logger
 from dataclasses import dataclass
 
 # two arms of seven IK joints each, left first: an arm whose start and goal differ by less
@@ -317,10 +318,9 @@ class ReducedJointPlanner:
                 f'{start[i]:.4f}->{result[i]:.4f}'
                 for i in np.where(moved)[0]
             )
-            print(
+            get_logger('arm_planner').info(
                 f'[planner] clamped start into joint limits (tol={tol:.4f}): '
                 f'{detail}',
-                flush=True,
             )
         return result
 
@@ -432,15 +432,14 @@ class ReducedJointPlanner:
             f'rot={metadata["frame_rotation_lengths"][name]:.4f})'
             for name, length in metadata['frame_path_lengths'].items()
         )
-        print(
+        get_logger('arm_planner').info(
             f'[planner] {label}: '
             f'waypoints={metadata["waypoint_count"]}, '
             f'duration={metadata["duration"]:.3f}s, '
             f'effective_speed={metadata["effective_speed"]:.4f}m/s, '
             f'path_length={metadata["path_length"]:.4f}m, '
             f'samples={metadata["length_estimate_samples"]}, '
-            f'{frame_lengths}',
-            flush=True,
+            f'{frame_lengths}'
         )
 
     def _workspace_constraint_failure(self, q_reduced, name):
@@ -758,8 +757,9 @@ class ReducedJointPlanner:
                                   int(np.ceil((len(path) - 1) * np.sqrt(peak / limit))) + 1))
             path = timed(steps)
             peak = self._peak_acceleration(path)
-            print(f'[planner] {label}: {len(path)} waypoints for max_acceleration '
-                  f'{limit:.1f} rad/s^2 (peak {peak:.2f})', flush=True)
+            get_logger('arm_planner').info(
+                f'[planner] {label}: {len(path)} waypoints for max_acceleration '
+                f'{limit:.1f} rad/s^2 (peak {peak:.2f})')
         return path
 
     def _shorten_path(self, path):

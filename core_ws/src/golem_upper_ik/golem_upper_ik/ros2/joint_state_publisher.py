@@ -17,6 +17,7 @@ os.environ['OMP_NUM_THREADS'] = '1'
 from rclpy.node import Node  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
 
+from golem_upper_ik.core.robot_clock import robot_timer  # noqa: E402
 from golem_upper_ik.core.ros_io import StateSubscriber  # noqa: E402
 from golem_upper_ik.profile import load_profile  # noqa: E402
 from golem_upper_ik.ros2.utility import robot_parameter, run  # noqa: E402
@@ -45,7 +46,7 @@ class JointStatePublisher(Node):
     def start(self):
         """Start publishing /joint_states at PUBLISH_HZ."""
         self._publisher = self.create_publisher(JointState, 'joint_states', 10)
-        self.timer = self.create_timer(1.0 / PUBLISH_HZ, self.publish_joint_states)
+        self.timer = robot_timer(self, 1.0 / PUBLISH_HZ, self.publish_joint_states)
         self.get_logger().info(f'publishing /joint_states ({self.summary})')
 
     def publish_joint_states(self):

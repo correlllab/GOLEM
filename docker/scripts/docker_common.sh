@@ -167,6 +167,27 @@ check_domain() {
     fi
 }
 
+# SAFETY: a running container on domain 0 may be the real robot's safety node and leg
+# policy, whatever domain this shell selects. Ask on stdin before one of the containers
+# named in the arguments is stopped or replaced; call it before touching any of them. The
+# domain is read from the container; one that shows none counts as 0, ROS's default.
+confirm_stopping() {
+    local name domain reply
+    for name in "$@"; do
+        [ "$(docker inspect --type container -f '{{.State.Running}}' "$name" 2>/dev/null || true)" = true ] || continue
+        domain=$(docker inspect --type container -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" |
+            sed -n 's/^ROS_DOMAIN_ID=//p')
+        [[ ${domain:-0} =~ ^0+$ ]] || continue
+        {
+            echo "$name is running on domain 0, the REAL ROBOT bus. Stopping it can leave the robot"
+            echo 'without its safety node and leg policy: support the robot first.'
+            printf 'Stop it? [y/N] '
+        } >&2
+        read -r reply || true
+        case "$reply" in y|Y|yes|YES) ;; *) fail "$name left running.";; esac
+    done
+}
+
 # Resolve GOLEM_DISPLAY (auto: gui when DISPLAY is set) and, for gui, check
 # the X socket and Xauthority file and add docker-compose.gui.yml; headless
 # clears DISPLAY.

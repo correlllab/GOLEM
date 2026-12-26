@@ -1,5 +1,7 @@
 """Read camera frames, call vision models and project detections into robot frames."""
 
+import threading
+
 from custom_ros_messages.srv import GeminiPoint, GeminiQuery, GraspGen, SamSegment
 import numpy as np
 from rclpy.duration import Duration as RclpyDuration
@@ -41,6 +43,8 @@ MIN_GRASP_POINTS = 30
 # px: half-size of the square depth patch sampled around a /gemini_point pixel
 # (9x9 pixels: smooths depth speckle while staying tight on a surface spot)
 POINT_PATCH_RADIUS_PX = 4
+# s of robot time between two looks for a late head picture
+HEAD_POLL_SEC = 0.02
 # Fewest valid depth pixels required in that patch to accept a 3-D place point
 MIN_POINT_PATCH_SAMPLES = 5
 
@@ -49,8 +53,9 @@ class Perception:
     """Use the skill node's camera caches, TF buffer and ROS service clients."""
 
     def _on_color_image(self, msg: CompressedImage):
-        """Cache the latest head-camera color frame."""
+        """Cache the latest head-camera color frame and when it came (s of robot time)."""
         self._latest_image = msg
+        self._latest_image_at = self.robot_now()
         self._head_cam.add_color(msg)
 
     def _on_depth_image(self, msg: CompressedImage):
@@ -63,8 +68,30 @@ class Perception:
         self._head_cam.set_info(msg)
 
     def latest_image(self):
-        """Return the latest head-camera color frame (CompressedImage), or None."""
-        return self._latest_image
+        """Return the latest head-camera color frame (CompressedImage), or None (_head_silent)."""
+        return None if self._head_silent() else self._latest_image
+
+    def _head_silent(self):
+        """
+        Return whether the head camera has been silent for head_frame_max_age, and log it.
+
+        SAFETY: a silent camera's last picture shows the scene from where the robot stood
+        then, and TF's latest pose would place it from where it stands now. The age counts from
+        the picture's arrival, since its stamp may run ahead of TF. A late picture is waited
+        for as long again.
+        """
+        limit = float(self.get_parameter('head_frame_max_age').value)
+        if self._latest_image is None or limit <= 0.0:
+            return False
+        end = self.robot_now() + limit
+        while self.robot_now() - self._latest_image_at > limit:
+            if self.robot_now() >= end:
+                age = self.robot_now() - self._latest_image_at
+                self.get_logger().error(f'head camera: the last picture came {age:.1f} s ago '
+                                        f'(head_frame_max_age {limit:.1f} s); not used')
+                return True
+            self._sleep_robot(HEAD_POLL_SEC, threading.Event())
+        return False
 
     def latest_caminfo(self):
         """Return the latest head-camera color CameraInfo, or None."""
@@ -229,8 +256,11 @@ class Perception:
 
         Its depth is the one stamped nearest the color frame, within
         hand_camera.HAND_PAIR_MAX_SKEW_SEC: the two arrive apart, and while the robot
-        sways the previous depth puts the object where it was a frame ago.
+        sways the previous depth puts the object where it was a frame ago. None too while
+        the camera is silent (_head_silent).
         """
+        if self._head_silent():
+            return None
         frame, why = self._head_cam.frame()
         if frame is None:
             self.get_logger().error(f'head_frame: {why or "missing color, depth or caminfo"}')

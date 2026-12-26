@@ -99,10 +99,56 @@ class HeadCamera(Perception):
     def __init__(self):
         """Start with an empty head camera and a log."""
         self._head_cam, self.errors = HandCameraCache(depth_names_frame=True), []
+        self._latest_image, self.t, self.limit, self.late = None, 100.0, 1.0, None
+
+    def robot_now(self):
+        """Return the fake robot time (s)."""
+        return self.t
+
+    def get_parameter(self, name):
+        """Return the test's limit."""
+        assert name == 'head_frame_max_age'
+        return SimpleNamespace(value=self.limit)
+
+    def _sleep_robot(self, seconds, _stop):
+        """Advance the time; the late picture comes at its time."""
+        self.t += seconds
+        if self.late is not None and self.t >= self.late:
+            self.late = None
+            _picture(self, 9.0)
 
     def get_logger(self):
         """Return a logger that notes the errors."""
         return SimpleNamespace(error=self.errors.append)
+
+
+def _picture(head, stamp):
+    """Deliver one whole picture."""
+    head._on_caminfo(info_msg())
+    head._on_color_image(color_msg(stamp))
+    head._on_depth_image(depth_msg(stamp, flat(0.5)))
+
+
+@pytest.mark.parametrize('age, limit, used', [
+    (0.9, 1.0, True), (1.1, 1.0, False), (60.0, 1.0, False), (60.0, 0.0, True)])
+def test_a_silent_cameras_last_picture_is_not_used(age, limit, used):
+    """SAFETY: only a picture that came within the limit is one; its stamp does not matter."""
+    head = HeadCamera()
+    head.limit = limit
+    _picture(head, 1.0)
+    head.t += age
+    assert (head.latest_image() is not None) == used
+    assert (head.head_frame() is not None) == used
+    assert any('not used' in text for text in head.errors) != used
+
+
+def test_a_late_picture_is_waited_for():
+    """A gap in the stream costs a moment, not the detection."""
+    head = HeadCamera()
+    _picture(head, 1.0)
+    head.t += 1.2
+    head.late = head.t + 0.5
+    assert head.head_frame().stamp == (9, 0) and not head.errors
 
 
 def test_a_colour_image_is_never_paired_with_the_depth_before_it():

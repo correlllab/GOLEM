@@ -568,3 +568,18 @@ def test_out_of_range_trim_override_does_not_start(monkeypatch):
     monkeypatch.setenv('ROS_DOMAIN_ID', str(TEST_DOMAIN))
     assert main(['--ros-args', '-p', 'robot:=h12', '-p', 'config:=real',
                  '-p', 'imu_trim_pitch_deg:=20.0']) == 1
+
+
+def test_main_lets_no_log_line_wait_for_the_terminal(monkeypatch):
+    """The leg node stops waiting for its terminal before ROS starts, so a pause cannot stop it."""
+    calls = []
+
+    def init(**_):
+        calls.append('init')
+        raise RuntimeError('far enough')
+
+    monkeypatch.setattr(node_module, 'never_wait_for_terminal', lambda: calls.append('console'))
+    monkeypatch.setattr(rclpy, 'init', init)
+    with pytest.raises(RuntimeError, match='far enough'):
+        main([])
+    assert calls == ['console', 'init']

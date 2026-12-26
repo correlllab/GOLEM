@@ -672,9 +672,6 @@ class UpperController:
         if self.profile.collision is None:
             return PLANNER_UNAVAILABLE.format(
                 robot=robot_config(self.profile.robot)['display_name'], module=self.profile.robot)
-        if not self.config['planner']['enabled']:
-            return (f"Planning is turned off: the controller config {self.config['source']} "
-                    'sets planner.enabled: false; send the goal with plan=false')
         return None
 
     def _check_planning(self):
@@ -802,6 +799,42 @@ class UpperController:
             self.update_robot_model()
             clock.sleep(max(0.0, self.dt - (clock.now() - start)))
         return True
+
+    def add_frame_task(self, task_name: str, frame_name: str, target: np.ndarray):
+        """Add a task pulling frame_name to target, a 4x4 placement in the pelvis frame."""
+        target = np.asarray(target, dtype=np.float64)
+        if target.shape != (4, 4):
+            raise ValueError(f'the target of {frame_name} must be a 4x4 transformation, not '
+                             f'shape {target.shape}')
+        self.ik_solver.add_frame_task(task_name, frame_name, target=pin.SE3(target))
+
+    def frame_pose_error(self, frame_name: str, target: np.ndarray):
+        """Return a frame's distance from target (m) and the angle between their rotations (rad).
+
+        target is a 4x4 pose in the pelvis frame. The frame's pose is the IK's own view: the
+        reduced model at the measured IK joints, the frozen joints at the angles the last goal
+        locked them at.
+        """
+        pose = self.robot_model.get_frame_transformation_reduced(
+            frame_name, self.robot_model.state_reduced['q'])
+        target = np.asarray(target, dtype=np.float64)
+        distance = float(np.linalg.norm(pose[:3, 3] - target[:3, 3]))
+        cosine = (np.trace(target[:3, :3].T @ pose[:3, :3]) - 1.0) / 2.0
+        return distance, float(np.arccos(np.clip(cosine, -1.0, 1.0)))
+
+    def clear_frame_tasks(self):
+        """Remove every frame task."""
+        self.ik_solver.clear_frame_tasks()
+
+    def get_frame_transformation(self, frame_name: str):
+        """Return a frame's 4x4 placement in the pelvis frame at the measured state.
+
+        Every body joint is measured and the IMU orientation plays no part: this is the frame
+        of the IK's targets. Computed on data of its own, so a call from another thread
+        leaves the IK's data alone.
+        """
+        return self.robot_model.get_frame_transformation_body(frame_name,
+                                                              self.robot_model.state['q'])
 
     def update_robot_model(self):
         """Update the robot model's kinematics from the measured state."""

@@ -44,7 +44,7 @@ from rclpy.time import Time  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
 from golem_upper_ik.config import load_controller_config  # noqa: E402
-from golem_upper_ik.core.controller.frame_controller import FrameController  # noqa: E402
+from golem_upper_ik.core.controller.upper_controller import UpperController  # noqa: E402
 from golem_upper_ik.core.robot_clock import robot_timer  # noqa: E402
 from golem_upper_ik.core.ros_io import StaleStateError  # noqa: E402
 from golem_upper_ik.pairing import safety_torque_limits  # noqa: E402
@@ -161,7 +161,7 @@ class FrameTaskServer(Node):
         /left_grasp_frame_pose appearing tells the robot's other nodes the controller is up.
         The node must be spinning, since the start-up waits on its /lowstate subscription.
         """
-        self.controller = FrameController(self, self.profile, self.config,
+        self.controller = UpperController(self, self.profile, self.config,
                                           robot_model=self._robot_model, init=self._init,
                                           tau_limit=self.tau_limit)
 

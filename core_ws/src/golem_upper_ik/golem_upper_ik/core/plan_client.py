@@ -25,7 +25,7 @@ POLL_PERIOD = 0.01
 
 
 class PlannerUnavailableError(RuntimeError):
-    """Signal that the controller cannot plan: no self-collision model, or planning is off."""
+    """Signal that the controller cannot plan: the robot has no self-collision model."""
 
 
 class PlanClient:

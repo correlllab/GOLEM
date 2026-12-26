@@ -80,13 +80,13 @@ def config_of(robot, name, **controller):
 
 
 def build(ros, model, config, init=True, sim_time=False, tau_limit=None):
-    """Return a FrameController built (with init, its start-up run) on a new node.
+    """Return an UpperController built (with init, its start-up run) on a new node.
 
     sim_time: the node runs with use_sim_time. tau_limit: the controller's (N*m per body
     joint), default the profile's effort.
     """
-    from golem_upper_ik.core.controller.frame_controller import FrameController
-    controller = FrameController(ros.node('controller', sim_time=sim_time), model.profile,
+    from golem_upper_ik.core.controller.upper_controller import UpperController
+    controller = UpperController(ros.node('controller', sim_time=sim_time), model.profile,
                                  config, robot_model=model, init=init, tau_limit=tau_limit)
     ros.on_close(controller.shutdown)
     return controller
@@ -102,9 +102,9 @@ def build_in_thread(ros, model, config):
 
     def run():
         """Build the controller, keeping it or the error."""
-        from golem_upper_ik.core.controller.frame_controller import FrameController
+        from golem_upper_ik.core.controller.upper_controller import UpperController
         try:
-            built['controller'] = FrameController(node, model.profile, config,
+            built['controller'] = UpperController(node, model.profile, config,
                                                   robot_model=model)
         except BaseException as error:  # reported by the test's thread
             built['error'] = error
@@ -310,14 +310,13 @@ def test_a_planned_goals_request_carries_the_controllers_state(ros, models, robo
     below it, the clip range, each target in the pelvis frame, the control period, the
     planner section's speed and budget, and the acceleration limit.
     """
-    from golem_upper_ik.core.controller.frame_controller import FrameController
-    from golem_upper_ik.core.controller.upper_controller import ACCEL_LIMIT
+    from golem_upper_ik.core.controller.upper_controller import ACCEL_LIMIT, UpperController
     profile = profile_of(robot)
     config = config_of(robot, CONFIGS[robot])
     robot_ = FollowingRobot(ros, profile, body_pose(profile, 'prep' if robot == 'h12' else 'home'),
                             '/lowcmd')
     model = shared_model(ros, models, robot)
-    controller = FrameController(ros.node('controller'), profile, config, robot_model=model,
+    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
                                  init=False)
     ros.on_close(controller.shutdown)
     assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
@@ -363,7 +362,7 @@ def test_a_robot_without_a_self_collision_model_does_not_plan(robot):
     from golem_upper_ik.profile import robot_config
     controller = UpperController.__new__(UpperController)
     controller.profile = replace(profile_of(robot), collision=None)
-    controller.config = {'planner': {'enabled': True}, 'source': 'test'}
+    controller.config = {'planner': {}, 'source': 'test'}
     controller.planner = None  # a request would fail on it
     display = robot_config(robot)['display_name']
     with pytest.raises(PlannerUnavailableError) as error:

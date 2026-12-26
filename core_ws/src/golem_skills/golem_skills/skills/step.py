@@ -159,8 +159,8 @@ STEP_PARAMS = {
         'or the robot stands short of the target'),
     'step_max_lin': (0.5, 'm: longest translation driven on /cmd_vel directly; longer moves '
                           'are refused'),
-    'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones go '
-                          'refused'),
+    'step_max_ang': (1.0, 'rad: largest turn driven on /cmd_vel directly; larger ones '
+                          'are refused'),
     'step_odom_timeout': (0.5, 's of robot time: odom -> base_footprint older than this '
                                'stops the move'),
     'step_stall_sec': (4.0, 's of robot time of commanded motion without progress that '
@@ -1192,6 +1192,12 @@ def bound_move(dx, dy, room, edge_x, trusted, cfg):
             else:
                 dy = sign * limit
     return dx, dy, why
+
+
+def too_long(lin, ang, cfg):
+    """Return the refusal of a step of `lin` m and `ang` rad that is over a cap."""
+    return (f'too long for one step: {lin:.2f} m and {ang:.2f} rad asked, at most '
+            f'{cfg.max_lin:.2f} m and {cfg.max_ang:.2f} rad at a time; send several short steps')
 
 
 def default_timeout(dx, dy, dyaw, corrections=0):
@@ -2288,6 +2294,9 @@ class StepSkill:
         if lin <= cfg.lin_tol and ang <= cfg.ang_tol:
             return self._step_finish(run, R.REACHED, 'nothing to move: the move is inside '
                                                      'the tolerance')
+        if ang > cfg.max_ang:
+            # what is near can shorten a walk under its cap, but no turn
+            return self._step_finish(run, R.REFUSED, too_long(lin, ang, cfg))
         timeout = self._timeout_sec(goal, default=default_timeout(
             dx, dy, dyaw, cfg.max_corrections if lmg_coasts_set(cfg) else 0))
         run.deadline = self.robot_now() + timeout
@@ -2336,11 +2345,8 @@ class StepSkill:
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
             self._step_in_workspace(dx, dy, dyaw)
-            if math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang:
-                raise _StepEnd(R.REFUSED, (
-                    f'too long for one step: {math.hypot(dx, dy):.2f} m and {abs(dyaw):.2f} rad '
-                    f'asked, at most {cfg.max_lin:.2f} m and {cfg.max_ang:.2f} rad at a time; '
-                    'send several short steps'))
+            if math.hypot(dx, dy) > cfg.max_lin:
+                raise _StepEnd(R.REFUSED, too_long(math.hypot(dx, dy), ang, cfg))
 
             # A forward move that ends near a mapped obstacle walks in two stages: to
             # step_approach_far from it, then creeps in pulses measured on the map

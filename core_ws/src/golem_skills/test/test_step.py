@@ -1119,6 +1119,13 @@ def test_a_step_over_the_caps_is_refused(make, goal, limit):
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent) and node.pose == [0.0, 0.0, 0.0]
 
 
+def test_a_turn_over_its_cap_is_refused_before_the_arms_move():
+    """Nothing near can shorten a turn, so nothing has to be looked at first."""
+    node = StubNode()
+    node._step_arms_at_prep = lambda: pytest.fail('the arms were asked for')
+    assert _run(node, dx=-0.2, dyaw=1.2)[0].outcome == R.REFUSED
+
+
 def test_a_long_step_the_table_cuts_under_the_cap_is_walked():
     """A forward goal over the cap that ends at the clearance before a table stays allowed."""
     node = StubNode()

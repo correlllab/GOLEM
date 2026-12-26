@@ -195,7 +195,7 @@ class WorkspaceNode(Node):
             '[-0.2, 0.275], [0.41, 0.33]]').value)
         self.stop_margin = float(self.declare_parameter('stop_margin', 0.5).value)
         self.resolution = float(self.declare_parameter('resolution', 0.05).value)
-        self.hands = yaml.safe_load(self.declare_parameter('hands', '{}').value)
+        self.hands = yaml.safe_load(self.declare_parameter('hands', '[]').value)
         rate = float(self.declare_parameter('rate', 10.0).value)
         self.jump_distance = float(self.declare_parameter('jump_distance', 0.3).value)
         self.jump_angle = float(self.declare_parameter('jump_angle', 0.17).value)
@@ -466,7 +466,7 @@ class WorkspaceNode(Node):
 
     def _watch_hands(self):
         """Warn when Nav2 drives with a hand outside its outline: nothing keeps it off a wall."""
-        for frame, home in self.hands.items():
+        for frame, *home in self.hands:
             try:
                 (x, y, _), _ = self._lookup(self.base_frame, frame)
             except ValueError:

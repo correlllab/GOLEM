@@ -317,7 +317,7 @@ def test_a_drive_with_the_arms_away_from_home_is_logged(world, monkeypatch):
     """Nav2's outline covers the hands only at home: elsewhere each drive says so, and goes on."""
     logged, hand = [], [0.466, 0.21]
     lookup = world.node._lookup
-    monkeypatch.setattr(world.node, 'hands', {'left_grasp_frame': [0.466, 0.2095]})
+    monkeypatch.setattr(world.node, 'hands', [['left_grasp_frame', 0.466, 0.2095]])
     monkeypatch.setattr(world.node, '_lookup', lambda parent, child: (
         ((*hand, 0.0), None) if child == 'left_grasp_frame' else lookup(parent, child)))
     monkeypatch.setattr(world.node, 'get_logger', lambda: SimpleNamespace(

@@ -34,6 +34,6 @@ workspace:
   # still travels, in any direction, once its command drops to zero, and how far off
   # its pose in the map may be. Nav2's goals are canceled past it.
   stop_margin: 0.5
-  # TF frame of each hand -> its [x, y], m in base_footprint, where Nav2's footprint covers
-  # the hand. A warning is logged while Nav2 drives with one elsewhere. {}: no check.
-  hands: {}
+  # [TF frame, x, y] of each hand, m in base_footprint, where Nav2's footprint covers
+  # the hand. A warning is logged while Nav2 drives with one elsewhere. []: no check.
+  hands: []

@@ -34,8 +34,8 @@ PROFILES = {
 }
 
 # where each robot's hands are inside Nav2's outline, m in base_footprint
-HANDS = {'h12': {'left_grasp_frame': [0.466, 0.2095], 'right_grasp_frame': [0.466, -0.2095]},
-         'g1': {}}
+HANDS = {'h12': [['left_grasp_frame', 0.466, 0.2095], ['right_grasp_frame', 0.466, -0.2095]],
+         'g1': []}
 
 
 def _description():

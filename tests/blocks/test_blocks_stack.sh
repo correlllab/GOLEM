@@ -16,6 +16,11 @@
 #   --side-step-max M the longest arm-side step, m (default 0.15)
 #   --arm-side-stance on|off  before a grasp or place, side-step so the target stands on the
 #                     working arm's side and bring a far-row target within 0.30 m (default on)
+#   --stand turns|carry  how the stance of a grasp and its place is chosen. turns (default): the
+#                     sequence's one stance, then the --arm-side-stance turns at the table. carry:
+#                     golem_skills.stand's one stand and arm for both, walked to from a distance,
+#                     with no turn or side-step at the table. It changes the task, not a limit:
+#                     compare a run only with runs of the same --stand
 #   --step-timeout S  s of robot time per skill goal (default 120)
 #   --task NAME       the sim's Blocks task (default Blocks, the 0.85 m table; Blocks75, ...:
 #                     golem_robocasa/blocks_env.py TABLE_HEIGHTS); the harness picks the stance
@@ -142,8 +147,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= STOL= ARM_STACK=upper_ik SEED= BAG=0
-IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SWEEP= SETTLE=off REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg|gait] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--settle-before-prep on|off] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--step-sweep rest|prep] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on STAND=turns OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SWEEP= SETTLE=off REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--stand turns|carry] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg|gait] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--settle-before-prep on|off] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--step-sweep rest|prep] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -152,6 +157,7 @@ while [ $# -gt 0 ]; do
         --grasp-timeout) GRASP_TIMEOUT=${2:?}; shift 2 ;;
         --in-bringup) IN_BRINGUP=1; shift ;;
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
+        --stand) STAND=${2:?}; shift 2 ;;
         --opening-backoff) OPENING=${2:?}; shift 2 ;;
         --look-guard) LOOK_GUARD=${2:?}; shift 2 ;;
         --step-profile) STEP_PROFILE=${2:?}; shift 2 ;;
@@ -192,6 +198,8 @@ done
 [[ "$STEP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$GRASP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
+[[ "$STAND" =~ ^(turns|carry)$ ]] || usage
+[ "$STAND" != carry ] || { [ -z "$NOSTANCE" ] && [ "$COARSE" = off ]; } || usage
 [[ "$OPENING" =~ ^(on|off)$ ]] || usage
 [[ "$LOOK_GUARD" =~ ^(on|off)$ ]] || usage
 [[ "$STEP_PROFILE" =~ ^(almi|lmg|gait)$ ]] || usage
@@ -238,7 +246,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --step-profile "$STEP_PROFILE" --coarse-stance "$COARSE" --extra-time "$EXTRA" --stance-retries "$RETRIES" --lmg-hold-max "$HOLD_MAX" --lmg-heading-gain "$HEADING" --lmg-pose-gain "$POSE" --lmg-creep-tol "$CREEP_TOL" --settle-before-prep "$SETTLE" --reach-margin-from-clip "$REACH_CLIP" --contact-guard "$GUARD" --contact-guard-depth "$GUARD_DEPTH" --contact-guard-sec "$GUARD_SEC" --visual-servoing "$VSERVO" --reoriented-releases "$REORIENT" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --stand "$STAND" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --step-profile "$STEP_PROFILE" --coarse-stance "$COARSE" --extra-time "$EXTRA" --stance-retries "$RETRIES" --lmg-hold-max "$HOLD_MAX" --lmg-heading-gain "$HEADING" --lmg-pose-gain "$POSE" --lmg-creep-tol "$CREEP_TOL" --settle-before-prep "$SETTLE" --reach-margin-from-clip "$REACH_CLIP" --contact-guard "$GUARD" --contact-guard-depth "$GUARD_DEPTH" --contact-guard-sec "$GUARD_SEC" --visual-servoing "$VSERVO" --reoriented-releases "$REORIENT" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} ${STOL:+--stance-tol "$STOL"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" $([ "$BAG" = 1 ] && echo --bag) > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
@@ -326,7 +334,7 @@ APPROACH_MAX=0.5
 [ "$STEP_PROFILE" = almi ] || APPROACH_MAX=0.7
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --coarse-stance $COARSE --stance-retries $RETRIES --approach-max $APPROACH_MAX --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} ${STOL:+--stance-tol $STOL} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --stand $STAND --opening-backoff $OPENING --coarse-stance $COARSE --stance-retries $RETRIES --approach-max $APPROACH_MAX --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} ${STOL:+--stance-tol $STOL} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
 fi
 if [ "$HARNESS" = 1 ] && [ -n "$SWEEP" ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/step_sweep.py --out /out/blocks --arms $SWEEP --turns ${STEP_SWEEP_TURNS:-0} --passes ${STEP_SWEEP_PASSES:-2} --rest ${STEP_SWEEP_REST:-2.5} --stops ${STEP_SWEEP_STOPS:-0}"

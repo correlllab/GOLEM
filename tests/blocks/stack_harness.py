@@ -37,6 +37,10 @@
           STANCE_MARGIN beyond the band's far limit or of its y, STANCE_NEAR_MARGIN inside
           its near limit, yaw inside): then the sequence runs and the record says "stance_marginal". A "step" step counts as done when it
           ends within STEP_DONE_TOL of its target by ground truth, whatever its outcome.
+          With --stand carry the stance of every grasp that names no arm, and of its place, is
+          golem_skills.stand's instead: one stand and arm for both, walked to from a distance
+          (stand_action), with no turn or side-step at the table; each record's "stands" says
+          which. This changes the task, not a limit: the caller places the robot better.
 
 Ground truth comes from /sim/ground_truth, the sim's opt-in experiment surface
 (GOLEM_SIM_EXPERIMENT=1, test side only); the robot stack never reads it. Durations
@@ -208,9 +212,9 @@ def stance_marginal(stance, band):
 
     Marginal: at most STANCE_MARGIN beyond the band's far limit or STANCE_NEAR_MARGIN inside
     its near limit (the hand-camera looks miss blocks nearer), y within y_tol + STANCE_MARGIN,
-    yaw within MARGINAL_YAW (the skills coped up to there; the phase still squares a yaw
-    beyond the band's yaw_tol once). A band's own marginal_min/marginal_max (m) replace the
-    edge limits.
+    yaw within MARGINAL_YAW or a wider yaw_tol (the skills coped up to there; the phase still
+    squares a yaw beyond the band's yaw_tol once). A band's own marginal_min/marginal_max (m)
+    replace the edge limits.
     """
     e = stance["edge_distance"]
     lo = band.get("marginal_min", band["edge_min"] - STANCE_NEAR_MARGIN)
@@ -218,7 +222,7 @@ def stance_marginal(stance, band):
     dy = abs(band["y"] - stance["y"])
     dyaw = abs(math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi))
     return (lo <= e <= hi
-            and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= MARGINAL_YAW)
+            and dy <= band["y_tol"] + STANCE_MARGIN and dyaw <= max(MARGINAL_YAW, band["yaw_tol"]))
 
 
 REACH_STEP = re.compile(r"step dx=([-+0-9.]+) dy=([-+0-9.]+)(?: dyaw=([-+0-9.]+))?")
@@ -374,6 +378,20 @@ def split_goal(dx, dy, dyaw):
         return [(dx, dy, dyaw)]
     c, s = math.cos(-dyaw), math.sin(-dyaw)
     return [(0.0, 0.0, dyaw), (c * dx - s * dy, s * dx + c * dy, 0.0)]
+
+
+def rest_of_goal(dx, dy, before, after, longest=math.inf):
+    """Return what is left of the way (dx, dy) that began at `before`, from `after` (m, base frame of `after`).
+
+    before, after: the pelvis (x, y, yaw) in the world. A turn in place carries the base too, up to
+    0.35 m toward the table in the Blocks sim, so the walk after it starts elsewhere. What is left
+    is cut to `longest` or, where that was longer, to the way asked for.
+    """
+    c, s = math.cos(before[2]), math.sin(before[2])
+    X, Y = before[0] + c * dx - s * dy - after[0], before[1] + s * dx + c * dy - after[1]
+    cut = min(1.0, max(longest, math.hypot(dx, dy)) / max(math.hypot(X, Y), 1e-9))
+    c, s = math.cos(after[2]), math.sin(after[2])
+    return cut * (c * X + s * Y), cut * (-s * X + c * Y)
 
 
 def far_row_move(edge, aim=FAR_ROW_AIM, edge_max=FAR_ROW_EDGE):
@@ -560,6 +578,110 @@ def stance_action(stance, band, done=None, edge_only=False, coarse=False, longes
         dY = executable(dY) or math.copysign(STEP_MIN_MOVE, dY)
         return "y", (s * dY, c * dY, 0.0)
     return "stop", (0.0, 0.0, 0.0)
+
+
+# --stand carry: how the robot gets from one stand at the table to the next. Never turned or
+# corrected at the table: a turn there carries the hips to its edge.
+# m from the edge: a robot nearer than this first walks straight back to STAND_BACK_TO, where
+# the map sees the edge (step_map_seen_distance, 0.55 m) wherever the step lands
+STAND_FAR = 0.72
+STAND_BACK_TO = 0.80  # the walk in is then as long as those /skill/step's coasts are centred on
+STAND_SIDE_MIN = 0.20  # m: a longer way sideways is walked first, at a distance; a shorter one within the walk in
+STAND_WALK_MAX = 0.60  # m, one goal at most; --approach-max, what /skill/step refuses beyond, where that is less
+STAND_ROUNDS = 2  # walks in to one stand at most
+STAND_YAW_TOL = 0.30  # rad: a turned stand is kept; the arm's reach from one turned this far was computed
+STAND_KINDS = ("stand_back", "stand_side", "stand_approach")
+
+
+def stand_action(stance, band, done=None, longest=STAND_WALK_MAX):
+    """Return the next move to a --stand carry stand: (kind, (dx, dy, dyaw) base frame).
+
+    kind: "ok" (inside the band), one of STAND_KINDS, or "stop": the stance is marginal
+    (stance_marginal) and runs flagged, since another walk in lands no better, or nothing more may
+    be tried. In order:
+      1. "stand_back": from nearer than STAND_FAR, straight back to STAND_BACK_TO, unturned;
+      2. "stand_side": a way sideways over STAND_SIDE_MIN, squared to the table, at STAND_BACK_TO;
+      3. "stand_approach": one walk to the band's aim, y and yaw. One that lands outside starts
+         over, STAND_ROUNDS walks in at most.
+    `done`: what this phase has sent, {"rounds": walks in, "stand_back", "stand_side": sent in this
+    round}. No goal is longer than `longest` (m); what is left is walked with the next one.
+    """
+    done = done or {}
+    if stance_ok(stance, band):
+        return "ok", (0.0, 0.0, 0.0)
+    rounds, e = done.get("rounds", 0), stance["edge_distance"]
+    if rounds >= STAND_ROUNDS or stance_marginal(stance, band):
+        return "stop", (0.0, 0.0, 0.0)
+    c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
+    dyaw = math.remainder(band.get("yaw", 0.0) - stance["yaw"], 2 * math.pi)
+
+    def move(kind, dX, dY, turn):
+        """Return the goal for a way (dX toward the table, dY to its left; m, world), cut to one walk."""
+        cut = min(1.0, longest / max(math.hypot(dX, dY), 1e-9))
+        dX, dY = cut * dX, cut * dY
+        return kind, (c * dX + s * dY, -s * dX + c * dY, turn)
+
+    if e < STAND_FAR and not done.get("stand_back"):
+        return move("stand_back", e - STAND_BACK_TO, 0.0, 0.0)
+    if e < TURN_EDGE:
+        return "stop", (0.0, 0.0, 0.0)  # the walk back did not get clear of the table
+    dY = band["y"] - stance["y"]
+    if abs(dY) > STAND_SIDE_MIN and not done.get("stand_side"):
+        # back to STAND_BACK_TO as well, never nearer: the walk in keeps its length
+        return move("stand_side", min(0.0, e - STAND_BACK_TO), dY, dyaw)
+    return move("stand_approach", e - band["aim"], dY, dyaw)
+
+
+def stand_done(done, kind):
+    """Return `done` (stand_action's) after a move of `kind` was sent; a walk in opens a new round."""
+    if kind == "stand_approach":
+        return {"rounds": done.get("rounds", 0) + 1}
+    return {**done, kind: True}
+
+
+def next_pick(steps, k):
+    """Return the indices (grasp, place) of the pick step `k` opens, or None.
+
+    A pick opens at the first step and after every place: any locates, a grasp that names no arm,
+    then its place. None for anything else (a grasp with its arm named keeps its own stance).
+    """
+    if k > 0 and steps[k - 1]["skill"] != "place":
+        return None
+    g = next((i for i in range(k, len(steps)) if steps[i]["skill"] != "locate"), None)
+    if g is None or g + 1 >= len(steps) or steps[g]["skill"] != "grasp" or steps[g + 1]["skill"] != "place":
+        return None
+    return None if steps[g].get("arm") or steps[g].get("stance") else (g, g + 1)
+
+
+def locates_with_picks(steps):
+    """Return the steps with each leading locate moved to the first pick that uses its object.
+
+    From a stand at one end of the table the head camera does not see the other end. A locate no
+    pick uses stays first; the order within a pick is the sequence's.
+    """
+    n = next((i for i, x in enumerate(steps) if x["skill"] != "locate"), len(steps))
+    before = {}  # step index -> the locates that go in front of it
+    for x in steps[:n]:
+        i = next((i for i in range(n, len(steps))
+                  if x["target_object"] in (steps[i].get("target_object"), steps[i].get("place_target"))), n)
+        if i > n and steps[i]["skill"] == "place":
+            i -= 1  # its grasp
+        before.setdefault(i, []).append(x)
+    return before.get(n, []) + [y for i in range(n, len(steps))
+                                for y in (before.get(i, []) if i > n else []) + [steps[i]]]
+
+
+def stand_band(stance, x, y, yaw):
+    """Return the sequence's stance band moved to a stand: aim -x (m from the edge), y (m along it), yaw (rad).
+
+    The yaw_tol is at least STAND_YAW_TOL, every other tolerance the band's. ValueError when the
+    aim lies outside its edge limits (the table is of another height than the stand is meant for).
+    """
+    if not stance["edge_min"] <= -x <= stance["edge_max"]:
+        raise ValueError(f"the stand {-x:.2f} m from the edge is outside this task's band "
+                         f"({stance['edge_min']:.2f} to {stance['edge_max']:.2f} m)")
+    return {**stance, "aim": -x, "y": y, "yaw": yaw, "yaw_tol": max(stance["yaw_tol"], STAND_YAW_TOL),
+            "stand": True}
 
 
 RETRY_OUTCOMES = ("BLOCKED", "STALLED")  # a forward approach ending so out of the band is retried
@@ -750,6 +872,7 @@ class Harness:
         self.rest_z = None  # m, a block's centre resting on the table, measured at each reset
         self.side_step_max = ARM_SIDE_MAX_STEP  # m, --side-step-max
         self.arm_side = True  # --arm-side-stance: side-step so the target is on the working arm's side
+        self.stand = "turns"  # --stand: how a grasp's and its place's stance is chosen
         self.runs_started = 0  # runs this bringup has started (the first starts from the spawn)
         self.base_wandered = False  # set by a base move that went astray, per run
         self.turned = 0.0  # rad (+ CCW): the arm-side turns asked for this run
@@ -1096,18 +1219,18 @@ class Harness:
         """Run one step; return its record. state: the held block, its arm and the tower placed so far.
 
         A step goal that both turns and translates is sent as two goals (split_goal), turn first,
-        the translation re-expressed in the measured frame after the turn; the record is the
-        translation's, with the turn's under "split_turn".
+        the translation to the same point on the floor from where the turn left the pelvis
+        (rest_of_goal); the record is the translation's, with the turn's under "split_turn".
         """
         if step["skill"] == "step":
             parts = split_goal(*(float(step.get(k, 0.0)) for k in ("dx", "dy", "dyaw")))
             if len(parts) == 2:
-                y0 = P.yaw(self.latest()[1])
+                before = self.latest()[1]
                 turn = self.run_step({**step, "dx": 0.0, "dy": 0.0, "dyaw": parts[0][2]}, state, ref)
-                turned = math.remainder(P.yaw(self.latest()[1]) - y0, 2 * math.pi)  # rad, measured
-                dx, dy = float(step.get("dx", 0.0)), float(step.get("dy", 0.0))
-                c, s = math.cos(-turned), math.sin(-turned)
-                rec = self.run_step({**step, "dx": c * dx - s * dy, "dy": s * dx + c * dy, "dyaw": 0.0}, state, ref)
+                after = self.latest()[1]
+                dx, dy = rest_of_goal(float(step.get("dx", 0.0)), float(step.get("dy", 0.0)),
+                                      *((p[0, 3], p[1, 3], P.yaw(p)) for p in (before, after)), self.approach_max)
+                rec = self.run_step({**step, "dx": dx, "dy": dy, "dyaw": 0.0}, state, ref)
                 rec["split_turn"] = {k: turn.get(k) for k in ("outcome", "message", "moved", "residual_gt")}
                 return rec
         t0, pelvis0, cubes0 = self.latest()
@@ -1285,8 +1408,12 @@ class Harness:
         retries = 0 if edge_only else self.stance_retries
         max_steps += 3 * retries
         while len(rec["steps"]) < max_steps and not self.base_wandered:
-            kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only, self.coarse_stance,
-                                                 self.approach_max)
+            if band.get("stand") and not edge_only:
+                kind, (dx, dy, dyaw) = stand_action(stance_of(self.latest()[1]), band, done,
+                                                    min(STAND_WALK_MAX, self.approach_max))
+            else:
+                kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only,
+                                                     self.coarse_stance, self.approach_max)
             if kind in ("ok", "stop"):
                 break
             # The step back that lets the map see the edge: only before a forward edge move (a
@@ -1298,7 +1425,10 @@ class Harness:
             else:
                 s = send(kind, dx, dy, dyaw)
                 stale = "odometry" in (s["message"] or "")
-                if kind in ("y", "edge"):
+                if kind in STAND_KINDS:
+                    done = done if stale else stand_done(done, kind)
+                    self.backed_off = True  # stand_back shows the map the edge
+                elif kind in ("y", "edge"):
                     # a walk cut to the longest one is only a part of the approach
                     part = (kind == "edge" and dx > 0 and s.get("outcome") == "REACHED"
                             and math.hypot(dx, dy) >= self.approach_max - 1e-6)
@@ -1359,11 +1489,31 @@ class Harness:
         intended = band.get("yaw", 0.0) + getattr(self, "turned", 0.0)
         yaw = abs(math.remainder(intended - stance["yaw"], 2 * math.pi))
         out = stance_error(stance, band)["edge_distance"] or abs(band["y"] - stance["y"]) > band["y_tol"]
-        if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn", "recover", "arm-side-turn", "far-row", "arm-side back") and out and yaw > MARGINAL_YAW):
+        if (request > 0 and moved > 2 * request) or (kind not in ("backoff", "back_to_turn", "recover", "arm-side-turn", "far-row", "arm-side back", "stand_back", "stand_side") and out and yaw > max(MARGINAL_YAW, band["yaw_tol"])):
             if not self.base_wandered:
                 print(f"[stack_harness] base_wandered after a {kind} move: requested {request:.3f} m, moved "
                       f"{moved:.3f} m, yaw {yaw:.3f} rad; no further base move this run", flush=True)
             self.base_wandered = True
+
+    def pick_stand(self, seq, pick):
+        """Return the stand for a pick (next_pick's indices): (its band, the arm, a record of the choice).
+
+        From the blocks' and the pelvis's true places, as the caller's stand-in for its own
+        perception; the choice itself is golem_skills.stand.carry_stand's, for the H1-2.
+        """
+        from golem_skills.robots import H12
+        from golem_skills.stand import carry_stand
+        cubes, pelvis = self.latest()[2], self.latest()[1]
+        names = seq["steps"][pick[0]]["target_object"], seq["steps"][pick[1]]["place_target"]
+        block, target = ((float(cubes[target_body(n)][0, 3] - TABLE_NEAR_X), float(cubes[target_body(n)][1, 3]))
+                         for n in names)
+        s = carry_stand(block, target, float(pelvis[1, 3]), H12)
+        if s is None:
+            raise ValueError(f"--stand carry has no stand for {names[0]} onto {names[1]}: the target lies "
+                             f"{abs(target[1] - block[1]):.2f} m to the side of the block")
+        return stand_band(seq["stance"], s.x, s.y, s.yaw), s.arm, {
+            "at_step": pick[0], "object": names[0], "target": names[1], "object_xy": block, "target_xy": target,
+            "edge_distance": -s.x, "y": s.y, "yaw": s.yaw, "arm": s.arm}
 
     def arm_side_stance(self, step, state, rec, k, band):
         """Before a grasp or place, side-step so the target stands on the working arm's side, and
@@ -1630,8 +1780,10 @@ class Harness:
             seq = shuffled_tower(seq, seed)
             print(f"[stack_harness] {seq['name']}#{index} random order (seed {seed}): {' <- '.join(seq['tower'])}",
                   flush=True)
+        if self.stand == "carry":
+            seq = {**seq, "steps": locates_with_picks(seq["steps"])}
         rec = {"sequence": seq["name"], "run": index, "shuffle_seed": seed, "tower": seq["tower"], "steps": [], "passed": False,
-               "stances": []}
+               "stances": [], "stand": self.stand, "stands": []}
         self.runs_started += 1
         self.base_wandered = False  # set by a base move that went astray: no further base move this run
         self.turned = 0.0
@@ -1652,13 +1804,23 @@ class Harness:
         state = {"held": None, "placed": []}
         rec["restances"] = []
         band = seq["stance"]  # the stance the robot holds to now (a step may move it)
+        pick, arm_rule = None, None  # --stand carry: the pick at hand (next_pick) and its stand's arm
         for k, step in enumerate(seq["steps"]):
             want = seq["stance"] if k == 0 else step.get("stance")
+            if self.stand == "carry" and (k == 0 or seq["steps"][k - 1]["skill"] == "place"):
+                pick = next_pick(seq["steps"], k)
+                if pick:
+                    want, arm_rule, choice = self.pick_stand(seq, pick)
+                    rec["stands"].append(choice)
+                    print(f"[stack_harness] stand for {choice['object']} -> {choice['target']}: {arm_rule} arm, "
+                          f"{choice['edge_distance']:.2f} m from the edge, y {choice['y']:+.2f}", flush=True)
             if want is not None and self.coarse_stance:
                 want = coarse_band(want)
             if want is not None:
                 band = want
-            if step["skill"] == "grasp" and not step.get("arm"):
+            if pick and k == pick[0]:
+                step = {**step, "arm": arm_rule, "arm_rule": "golem_skills.stand.carry_stand"}
+            elif step["skill"] == "grasp" and not step.get("arm"):
                 # The caller picks the hand for the later place: from where the blocks stand now.
                 place = next((x for x in seq["steps"][k + 1:] if x["skill"] == "place"), None)
                 cubes = self.latest()[2]
@@ -1668,7 +1830,7 @@ class Harness:
                     if arm:
                         step = {**step, "arm": arm, "arm_rule": f"{target} stands in the {arm} column"}
             self.holding = bool(state.get("held"))
-            if use_stance and self.arm_side and step["skill"] in ("grasp", "place"):
+            if use_stance and self.arm_side and not pick and step["skill"] in ("grasp", "place"):
                 self.arm_side_stance(step, state, rec, k, band)
             if step["skill"] in ("grasp", "place"):
                 # What the skill will cope with: the stance before it, and whether it drifted.
@@ -1762,7 +1924,8 @@ class Harness:
         rec["base_wandered"] = self.base_wandered
         rec["corrections"] = {"side_steps": kinds.count("y"), "turns": kinds.count("yaw"),
                               "back": kinds.count("back") + kinds.count("back_to_turn") + kinds.count("backoff"),
-                              "edge": kinds.count("edge"), "steps": len(kinds)}
+                              "edge": kinds.count("edge"), "steps": len(kinds),
+                              **{kind: kinds.count(kind) for kind in STAND_KINDS if kind in kinds}}
         locates = [x for x in rec["steps"] if x["skill"] == "locate" and not x.get("not_run")]
         rec["locates"] = {"sent": len(locates), "found": sum(bool(x["success"]) for x in locates)}
         if not self.wait_sim(SETTLE_S):
@@ -1959,7 +2122,8 @@ def report_text(summary):
              f"{'unknown' if top is None else f'{top:.3f} m'}.", "",
              f"{summary['passed']}/{summary['runs']} runs passed ({summary['pass_rate']:.0%}; gate {PASS_RATE:.0%}); "
              f"visual servo {'on' if summary.get('visual_servo') else 'off'}; "
-             f"stance phase {'on' if summary.get('stance_phase', True) else 'off'}.", ""]
+             f"stance phase {'on' if summary.get('stance_phase', True) else 'off'}, "
+             f"stand {' and '.join(summary.get('stand') or ['unknown'])}.", ""]
     views = {(tuple(r["head_sees"]), tuple(r["head_misses"])) for r in summary["run_list"] if r["head_sees"] is not None}
     for sees, misses in sorted(views):
         lines.append(f"Head camera sees: {', '.join(sees) or 'none'}; not fully: {', '.join(misses) or 'none'}.")
@@ -2095,12 +2259,16 @@ def run(args):
     except KeyError as e:
         print(f"[stack_harness] unknown sequences: {e.args[0]}", file=sys.stderr)
         return 2
+    if args.stand == "carry" and (args.no_stance or args.coarse_stance == "on"):
+        print("[stack_harness] --stand carry needs the stance phase, without --coarse-stance", file=sys.stderr)
+        return 2
     os.makedirs(os.path.join(args.out, "runs"), exist_ok=True)
     global SHUFFLE_SEED, NEAR_ROW_BASE
     SHUFFLE_SEED = args.shuffle_seed
     NEAR_ROW_BASE = args.base_row == "near"
     h = Harness(args.out, args.step_timeout, args.visual_servo, args.task, args.grasp_timeout)
     h.arm_side = args.arm_side_stance == "on"
+    h.stand = args.stand
     h.opening_backoff = args.opening_backoff == "on"
     h.coarse_stance = args.coarse_stance == "on"
     h.approach_max = args.approach_max
@@ -2143,6 +2311,7 @@ def write_summary(records, args, out):
     summary["task"] = args.task
     summary["table_top"] = median([r.get("table_top") for r in records])
     summary["stance_phase"] = not args.no_stance
+    summary["stand"] = sorted({r.get("stand", "turns") for r in records})
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1, default=to_json)
@@ -2205,6 +2374,10 @@ def main():
     parser.add_argument("--arm-side-stance", choices=["on", "off"], default="on",
                         help="before a grasp or place, side-step so the target stands on the working arm's side "
                              "and bring a far-row target within 0.30 m of the edge (default on)")
+    parser.add_argument("--stand", choices=["turns", "carry"], default="turns",
+                        help="how a grasp's and its place's stance is chosen. turns: the sequence's one stance, then "
+                             "the --arm-side-stance turns at the table. carry: golem_skills.stand's one stand and arm "
+                             "for both, walked to from a distance, never turned at the table")
     parser.add_argument("--side-step-max", type=float, default=ARM_SIDE_MAX_STEP,
                         help="m, the longest arm-side step (default 0.15)")
     parser.add_argument("--opening-backoff", choices=["on", "off"], default="on",

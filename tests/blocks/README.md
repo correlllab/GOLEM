@@ -36,6 +36,7 @@ printed output directory. An explicit `OUT` must be empty.
 |---|---|
 | Change table height | `--task Blocks75`, `Blocks80` or `Blocks90`. Default `Blocks` is 0.85 m. Check `stance_by_task` in [sequences.json](sequences.json). |
 | Isolate a stance issue | Override `--stance-band MIN,MAX` in metres or `--stance-tol Y,YAW` in metres and radians. `--no-stance` skips positioning. |
+| Choose the stance from the task | `--stand carry` walks to the one stand and arm [golem_skills](../../core_ws/src/golem_skills/golem_skills/stand.py) names for a grasp and its place, and never turns at the table. The default `turns` holds the sequence's one stance and turns there. The two are different tasks: compare runs of one setting only. |
 | Check hand-camera corrections | Use `--visual-servo`. The harness supplies masks for head and hand cameras. |
 | Adjust deadlines | `--grasp-timeout` defaults to 300 seconds of robot time. `--step-timeout` defaults to 120 for other skills. |
 | Debug repeated attempts | `--in-bringup` shares a stack. Resetting objects and memory leaves the previous robot pose in place. |

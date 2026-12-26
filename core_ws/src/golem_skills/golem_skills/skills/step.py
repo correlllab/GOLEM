@@ -317,8 +317,8 @@ STEP_PARAMS = {
     'step_way_check': (
         True, 'SAFETY: refuse a step, and end one, whose straight way to the target would bring '
               'the body into anything mapped, diagonal and turning moves included. Not covered: '
-              'the hands, which reach farther ahead, a leg of Nav2\'s, and a recovery walk once it '
-              'has begun: from a marginal stance a stop is the greater danger'),
+              'the hands, which reach farther ahead, a leg of Nav2\'s, and a recovery walk once '
+              'it has begun: from a marginal stance a stop is the greater danger'),
     'step_way_legs': (
         [0.15, 0.25], 'm the legs and hips reach behind and beside the pelvis below '
                       'step_arm_low_z (the H1-2\'s collision model over 217 poses of walking in '
@@ -2174,7 +2174,9 @@ class StepSkill:
             raise _StepEnd(R.STALLED if self._step_walked else R.REFUSED,
                            f'{why}: {phase} from error {_fmt(err)}; step away from what is near, '
                            'or ask for a longer move')
-        self._step_lmg_hold(run, cfg, phase, 'translate', *aim[:2], lag=0.0)
+        # the turn is behind it: the way check must not add one more at the table
+        walk = replace(cfg, lmg_turn_first=math.inf)
+        self._step_lmg_hold(run, walk, phase, 'translate', *aim[:2], lag=0.0)
 
     def _step_clear(self, cfg, slack):
         """
@@ -2324,7 +2326,8 @@ class StepSkill:
         far = compose(self._step_start, back * goal, back * dy, dyaw)
         self._step_total = math.hypot(goal, dy) + abs(dyaw) * YAW_LEVER_M
         fine, tol = approach_config(cfg)
-        # SAFETY: a turn in place can carry the base 0.17 m forward, into the obstacle it stands at
+        # SAFETY: a turn in place can carry the base 0.17 m forward, into the obstacle it stands
+        # at. The landing is left without one, and _step_guard expects none there
         no_turn = replace(cfg, lmg_turn_first=math.inf)
         for walk in range(cfg.max_corrections + 1):
             if walk > 0:
@@ -2334,8 +2337,8 @@ class StepSkill:
                 self._step_still_ahead(run, cfg, legs=True)
             self._step_target = near
             self._step_drive_aimed(run, fine, 'approach', tol)
-            self._step_lmg_gap(run, cfg, legs=True)
-            ahead = self._step_still_ahead(run, cfg, legs=True)
+            self._step_lmg_gap(run, no_turn, legs=True)
+            ahead = self._step_still_ahead(run, no_turn, legs=True)
             err = self._step_err(cfg)
             self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead '
                                    f'(asked {approach:.2f} m) after {walk + 1} walks: '

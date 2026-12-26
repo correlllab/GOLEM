@@ -9,7 +9,7 @@ from golem_skills.skills.step import StepSkill
 from golem_skills.step_way import arms_outline, cell_in_the_way, Outline, poses_along
 import numpy as np
 import pytest
-from test_step import _cells, _run, StubNode
+from test_step import _after_first_stop, _cells, _coasting_node, _run, StubNode
 from tf2_ros import TransformException
 
 R = SkillStep.Result
@@ -130,6 +130,22 @@ def test_a_turn_before_the_walk_is_checked_with_its_drift(dyaw, edge):
     result, _ = _run(node, dx=-0.3, dyaw=dyaw)
     assert result.outcome == R.REFUSED and 'ahead' in result.message
     assert set(node.sent) <= {(0.0, 0.0, 0.0)}
+
+
+@pytest.mark.parametrize('twist', [0.25, -0.25])
+def test_an_approach_that_lands_twisted_at_a_mapped_table_is_walked_again(twist):
+    """No turn is made at the table, so the drift of one must not end the approach there."""
+    node = _coasting_node(True)
+    node.table_x = 0.9
+    node.cells = _cells(0.9, 1.5, -0.6, 0.6, 0.85)
+    node.params.update({'step_lin_tol': 0.08, 'step_ang_tol': 0.15, 'step_lmg_creep_tol': 0.03})
+    node.hooks.append(_after_first_stop(0.07, 0.0, twist))
+    seen = []
+    node.hooks.append(lambda n: seen.append(n.pose[0]))
+    result, _ = _run(node, dx=0.7)
+    assert result.outcome == R.REACHED, result.message
+    top = next(i for i, x in enumerate(seen) if x > 0.6)
+    assert min(seen[top:]) < 0.5 and abs(node.pose[2]) <= 0.15
 
 
 def test_an_aimed_walk_is_held_to_the_way():

@@ -606,6 +606,25 @@ def test_top_level_files_run_the_leg_node(launch_file, sim, config):
         'robot': 'h12', 'config': config, 'policy': 'almi', 'use_sim_time': sim == 'true'})
 
 
+@pytest.mark.parametrize('args, arms', [
+    ({}, False),
+    ({'start_position_verified': 'true'}, True),
+    ({'start_position_verified': 'true', 'use_arms': 'false'}, False),
+    ({'use_arms': 'true'}, True),
+])
+def test_the_real_robots_arms_wait_for_the_verified_start_pose(args, arms):
+    """
+    SAFETY: a bare launch on the real H1-2 starts no arm controller.
+
+    frame_task_server moves both arms to home by itself, so it follows start_position_verified
+    unless use_arms says otherwise. The safety layer and the estop start either way.
+    """
+    passed = _passed_to('h12_real_robot.launch.py', 'h12_control.launch.py', **args)
+    nodes = _walk('h12_control.launch.py', **passed)
+    assert ('frame_task_server' in nodes, 'arm_planner_server' in nodes) == (arms, arms)
+    assert {'estop_node', 'safety_node'} <= set(nodes)
+
+
 def test_leg_block_passes_every_argument():
     """An earlier include's config and start_delay (Humble leaks them) do not reach the node."""
     nodes = _legs(sim='true', lowerbody_config='sim', start_position_verified='true',

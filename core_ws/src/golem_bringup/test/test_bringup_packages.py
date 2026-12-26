@@ -267,6 +267,17 @@ def test_lmg_sends_nav2_to_the_policys_second_input(monkeypatch):
     assert alone.parameters['nav_cmd_vel_topic'] == ''
 
 
+@pytest.mark.parametrize('name', ['base_pose_topic', 'walk_target_topic'])
+def test_only_lmg_sim_passes_the_walk_topics(monkeypatch, name):
+    """SAFETY: both are for the simulator: off by default, never set by lmg_real."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    game = 'h12_locomanipulationgame.launch.py'
+    assert _passed_to('lmg_sim.launch.py', game)[name] == ''
+    assert name not in _passed_to('lmg_real.launch.py', game)
+    node = _walk(game, start_position_verified='true', urdf_path='/dev/null')['marl_deploy_node']
+    assert node.parameters[name] == ''
+
+
 def test_lmg_reads_the_torso_imu_with_its_platforms_calibration(monkeypatch):
     """lmg_real removes the real H1-2's torso-IMU offset (h12); lmg_sim none (h12_sim)."""
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')

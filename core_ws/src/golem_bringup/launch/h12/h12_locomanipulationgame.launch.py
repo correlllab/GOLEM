@@ -63,6 +63,19 @@ def generate_launch_description():
                               description="topic of Nav2's velocity commands, walked on only "
                                           "while the operator's /cmd_vel is quiet; '' (default): "
                                           'none, /cmd_vel alone'),
+        DeclareLaunchArgument('base_pose_topic', default_value='',
+                              description='topic of the odometry pose of base_footprint, for a '
+                                          'policy that sees how far its move still has to go '
+                                          "(simulation only; it does not start without); '' "
+                                          '(default): none'),
+        DeclareLaunchArgument('walk_target_topic', default_value='',
+                              description='topic of targets to walk to, base_footprint in odom '
+                                          "(simulation only; needs base_pose_topic); '' "
+                                          '(default): none'),
+        DeclareLaunchArgument('walk_speed_limit', default_value='0.4',
+                              description='m/s on the way to a target, .2 to .5'),
+        DeclareLaunchArgument('walk_turn_limit', default_value='0.6',
+                              description='rad/s on the way to a target, .3 to 1.0'),
         DeclareLaunchArgument('planner_obstacles', default_value='none',
                               description="golem_ompl's planner.launch.py obstacles, or 'none' "
                                           "(the robot's own body only)"),
@@ -98,6 +111,14 @@ def generate_launch_description():
                     LaunchConfiguration('imu_calibration_robot'), value_type=str),
                 'nav_cmd_vel_topic': ParameterValue(
                     LaunchConfiguration('nav_cmd_vel_topic'), value_type=str),
+                'base_pose_topic': ParameterValue(
+                    LaunchConfiguration('base_pose_topic'), value_type=str),
+                'walk_target_topic': ParameterValue(
+                    LaunchConfiguration('walk_target_topic'), value_type=str),
+                'walk_speed_limit': ParameterValue(
+                    LaunchConfiguration('walk_speed_limit'), value_type=float),
+                'walk_turn_limit': ParameterValue(
+                    LaunchConfiguration('walk_turn_limit'), value_type=float),
             }],
         ),
     ])

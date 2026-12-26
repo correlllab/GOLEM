@@ -44,6 +44,19 @@ stance, where the controller keeps arm goals) go out at 25 Hz from the first
 <run>/<agent> (policy_key), so that another computer need not trust its own export. It names
 the checkpoint only: two exports of one checkpoint with other settings have the same key.
 
+A policy that sees how far its move still has to go (export.yaml's legs_obs_terms name target_odometry; move_target.py)
+reads it from ``base_pose_topic``: PoseStamped, frame ``odom``, the pose of base_footprint, each odometry pose once with
+the odometry's own stamp. SAFETY: without the parameter such a policy does not start (simulation only). Without messages it
+walks on the commands alone, as after a lost reading; for any other policy the parameter does nothing.
+
+With ``walk_target_topic`` (SAFETY: simulation only, with ``base_pose_topic``) the robot walks to targets: PoseStamped, frame
+``odom``, where base_footprint shall stand (walk_target.py); an Empty on <topic>/cancel ends the walk. A policy trained on
+targets (legs_obs_terms name target) needs both parameters, or it does not start; any other is driven by the same rule.
+~/walk_state (String, latched) tells "<state> <the target's header stamp> <reason>": none (without a stamp), walking, there
+(it may still correct), done (it takes no more steps: the hands may start), stopping, stopped (the same after a cancel), lost
+(the robot's pose; it brakes), refused (the target before it stays in force). The operator's /cmd_vel, zero included, ends a walk, as does
+a command of Nav2's that is not zero.
+
 The goal's success tolerance, settle time and default timeout are the deploy
 config's grasp_frame_target block (config/example.yaml), else GRASP_DEFAULTS,
 measured on the shipped policy in the sim.
@@ -109,17 +122,18 @@ import os
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import time
+from collections import deque
 
 import numpy as np
 import rclpy
 import torch
 import yaml
 from custom_ros_messages.srv import PlanArmTrajectory
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import PoseStamped, Twist
 from golem_safety.arm_guard import ArmGuard, spheres_path
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
@@ -147,12 +161,14 @@ from lmg_deploy.grasp_goal import GRASP_FRAMES
 from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.gyro_lowpass import GyroLowpass
 from lmg_deploy.kinematics import ArmKinematics
+from lmg_deploy.move_target import floor_pose
 from lmg_deploy.networks import load_network
 from lmg_deploy.policy_key import policy_key
 from lmg_deploy.prepose import PreposeGate
 from lmg_deploy.rotations import projected_gravity
 from lmg_deploy.tick_timing import GaitTime, TickMeter, is_catch_up
 from lmg_deploy.velocity_input import VelocitySources
+from lmg_deploy.walk_target import check_limits
 
 MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
 SAFETY_HEARTBEAT_TOPIC = "/safety/heartbeat"
@@ -168,6 +184,9 @@ STEP_AT_ONCE = 2.0
 # of the period: a tick this soon after the last one's end may have had no time to take messages (the executor's own work
 # between two ticks took over 1 ms in a test, and /lowstate comes every 2 ms)
 AT_ONCE_GAP = 0.3
+# SAFETY: base_pose_topic's only frame. The policy walks to where its move ends in it, and map jumps when SLAM corrects it.
+BASE_POSE_FRAME = "odom"
+BASE_POSES = 10             # of its poses kept between two policy steps: a late step must not miss one (move_target.py)
 TILT_CHECK_HOLD_S = 5.0     # s standing still on both feet before the IMU tilt is compared with the kinematic one
 TILT_CHECK_TOL_DEG = 1.0    # deg; a larger difference warns once
 GRASP_POSE_HZ = 25.0        # Hz, the grasp-frame pose topics
@@ -208,6 +227,12 @@ class MarlDeployNode(Node):
         self.declare_parameter("cmd_vel_deadband", 0.05)
         # Nav2's velocity commands, below the operator's /cmd_vel in priority; "": none, /cmd_vel alone.
         self.declare_parameter("nav_cmd_vel_topic", "")
+        # Where the base stands, for a policy that sees how far its move still has to go; "": such a policy does not start.
+        self.declare_parameter("base_pose_topic", "")
+        # PoseStamped targets to walk to (module doc); "": none. SAFETY: simulation only, as base_pose_topic
+        self.declare_parameter("walk_target_topic", "")
+        self.declare_parameter("walk_speed_limit", 0.4)      # m/s, on the way to a target
+        self.declare_parameter("walk_turn_limit", 0.6)       # rad/s
         # The robot's torso-IMU calibration (config/imu_calibration.yaml); "": defaults from the policy folder.
         # robot h12_sim is the H1-2's simulators' entry (no offset), which lmg_sim passes.
         self.declare_parameter("robot", "")                  # its entry; "": the policy folder's name (h12)
@@ -264,6 +289,8 @@ class MarlDeployNode(Node):
         arms = load_network(os.path.join(cfg_dir, cfg["arms"]["policy"]),
                             cfg["arms"]["num_obs"], cfg["arms"]["num_actions"])
         calibration = self._load_imu_calibration(cfg_dir)
+        walk_target_topic = str(self.get_parameter("walk_target_topic").value)
+        cfg["walk_targets"] = bool(walk_target_topic)   # the launch alone switches it on, not a policy's files
         self.controller = MarlController(cfg, kin, legs, arms, imu_calibration=calibration)
         self.get_logger().info(self.controller.imu_calibration_note)
         self.controller.set_reward_share(float(self.get_parameter("reward_share_legs").value),
@@ -317,6 +344,31 @@ class MarlDeployNode(Node):
         self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10)
         if self._nav_cmd_vel_topic:
             self.create_subscription(Twist, self._nav_cmd_vel_topic, self._on_nav_cmd_vel, 10)
+        # (stamp s, x, y m, yaw rad), those that came since the last policy step, oldest first
+        self._base_poses: deque[tuple[float, float, float, float]] = deque(maxlen=BASE_POSES)
+        base_pose_topic = str(self.get_parameter("base_pose_topic").value)
+        self._walk_seen = self._walk_stamp = ""   # the walk's state at the last step; its target's time stamp
+        if self.controller.move_target is not None:
+            # SAFETY: lmg_real never sets the topic, so such a policy, for the simulator only, does not start there.
+            if not base_pose_topic:
+                raise ValueError("this policy sees how far its move still has to go: set base_pose_topic (simulation only)")
+            self.create_subscription(PoseStamped, base_pose_topic, self._on_base_pose, BASE_POSES)
+            self.get_logger().info(f"the policy sees how far its move still has to go, from {base_pose_topic}")
+        elif self.controller.walk is not None:
+            # SAFETY: as above; and a target means nothing without the poses it is measured from
+            if not base_pose_topic or not walk_target_topic:
+                raise ValueError("walking to targets needs base_pose_topic and walk_target_topic (simulation only)")
+            self._walk_limits = (float(self.get_parameter("walk_speed_limit").value),
+                                 float(self.get_parameter("walk_turn_limit").value))
+            check_limits(self._walk_limits)
+            self.create_subscription(PoseStamped, base_pose_topic, self._on_base_pose, BASE_POSES)
+            self.create_subscription(PoseStamped, walk_target_topic, self._on_walk_target, 1)
+            self.create_subscription(Empty, f"{walk_target_topic}/cancel", self._on_walk_cancel, 1)
+            self._walk_pub = self.create_publisher(String, "~/walk_state", latched)
+            self.get_logger().info(f"walks to targets from {walk_target_topic}, by the poses on {base_pose_topic}, at most "
+                                   f"{self._walk_limits[0]:g} m/s and {self._walk_limits[1]:g} rad/s")
+        elif base_pose_topic:
+            self.get_logger().info(f"base_pose_topic {base_pose_topic} is not read: this policy has no input for it")
         self.create_subscription(Bool, SAFETY_HEARTBEAT_TOPIC, self._on_heartbeat, 10)
         self._lower_pub = self.create_publisher(LowCmd, "/safety/lowcmd_lower_in", 10)
         self._upper_pub = self.create_publisher(LowCmd, "/safety/lowcmd_upper_in", 10)
@@ -401,6 +453,40 @@ class MarlDeployNode(Node):
         """Take Nav2's velocity command (nav_cmd_vel_topic), used while the operator's /cmd_vel is quiet."""
         self._receive_velocity(VelocitySources.NAV, msg)
 
+    def _on_base_pose(self, msg: PoseStamped) -> None:
+        """Keep a pose of base_footprint in odom (base_pose_topic) for the next step; one in another frame is refused."""
+        if msg.header.frame_id != BASE_POSE_FRAME:
+            self.get_logger().error(f"a base pose in frame {msg.header.frame_id!r} is not read: it must be in "
+                                    f"{BASE_POSE_FRAME!r}", throttle_duration_sec=5.0)
+            return
+        p, q = msg.pose.position, msg.pose.orientation
+        self._base_poses.append((msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec,
+                                 *floor_pose((p.x, p.y, p.z), (q.w, q.x, q.y, q.z))))
+
+    def _on_walk_target(self, msg: PoseStamped) -> None:
+        """Walk to a pose of base_footprint in odom (walk_target_topic). Refused, with the reason in the log and "refused" on
+        ~/walk_state: in another frame, not finite, before the policy steps, while an operator's /cmd_vel is live, or without
+        a pose of the robot that can be believed."""
+        p, q = msg.pose.position, msg.pose.orientation
+        target, walk = floor_pose((p.x, p.y, p.z), (q.w, q.x, q.y, q.z)), self.controller.walk
+        why = (f"it is in frame {msg.header.frame_id!r}, not {BASE_POSE_FRAME!r}" if msg.header.frame_id != BASE_POSE_FRAME
+               else "it is not finite" if not np.isfinite(target).all()
+               else "the policy does not walk yet" if self._dead or not self._engaged or not self._band_released
+               else "the operator's /cmd_vel is live" if self._cmd_input.source(time.monotonic()) == VelocitySources.OPERATOR
+               else "no pose of the robot to go by" if walk.read is None or walk.quiet > walk.loss["lost_s"] else None)
+        stamp = f"{msg.header.stamp.sec}.{msg.header.stamp.nanosec:09d}"
+        if why is not None:
+            self.get_logger().error(f"walk target {stamp} refused: {why}")
+            self._walk_pub.publish(String(data=f"refused {stamp} {why}"))
+            return
+        self.controller.walk_to(target, self._walk_limits)
+        self._walk_stamp, self._walk_seen = stamp, "walking"
+        self._walk_pub.publish(String(data=f"walking {stamp}"))
+
+    def _on_walk_cancel(self, _msg: Empty) -> None:
+        """Give the walk target up: the robot brakes and stands."""
+        self.controller.stop_walk()
+
     def _receive_velocity(self, source: str, msg: Twist) -> None:
         """Hand a velocity command from source to VelocitySources and set the controller's command from it."""
         now = time.monotonic()
@@ -411,6 +497,8 @@ class MarlDeployNode(Node):
         """Set the controller's velocity command to what VelocitySources picks at now, logging a change of input."""
         cmd, changed_to = self._cmd_input.update(now)
         self.controller.set_velocity_command(cmd)
+        if self._cmd_input.source(now) == VelocitySources.OPERATOR:
+            self.controller.stop_walk()         # SAFETY: the operator's command, zero included, ends a walk to a target
         ignored = self._cmd_input.ignoring(now)
         if ignored is not None and self._engaged:
             what = (f"Nav2's {self._nav_cmd_vel_topic}" if ignored == VelocitySources.NAV else "the operator's /cmd_vel")
@@ -669,7 +757,9 @@ class MarlDeployNode(Node):
         if self._gait_time.left_out > 0.0:
             self.get_logger().warn("no policy step for a while: the gait clock left out "
                                    f"{1e3 * self._gait_time.left_out:.0f} ms of it", throttle_duration_sec=1.0)
-        cmd = self.controller.step(state, periods)
+        self.controller.set_base_poses(self._base_poses, self._robot_time())
+        self._base_poses.clear()
+        cmd = self.controller.step(state, periods, self._gait_time.left_out * self._control_hz)
         for name, obs in self.controller.last_obs.items():
             if not np.isfinite(obs).all():
                 self._latch(f"non-finite {name} observation")
@@ -680,6 +770,10 @@ class MarlDeployNode(Node):
         now = self._robot_time()
         self._grasp.step(now, self.controller, state.q, may_start=self._arms_guard.settled(now))
         self._set_state(self.controller.mode.value)
+        if self.controller.walk is not None and self.controller.walk.state != self._walk_seen:
+            self._walk_seen = self.controller.walk.state
+            words = [self._walk_seen, self._walk_stamp, self.controller.walk.why if self._walk_seen == "lost" else ""]
+            self._walk_pub.publish(String(data=" ".join(w for w in words if w)))
         self._check_tilt(msg, state)
         self._last_tick_end = time.monotonic()
         for line in self._tick_meter.step(self._last_tick_start, self._last_tick_end):
@@ -712,7 +806,7 @@ class MarlDeployNode(Node):
         motors = msg.motor_state
         tau = np.array([motors[i].tau_est for i in range(NUM_JOINTS)], dtype=np.float64)
         standing = (ctrl.mode.value == "nav" and not np.any(ctrl.velocity_command())
-                    and float(np.linalg.norm(ctrl.observed_command())) < ctrl.zero_cmd_eps
+                    and float(np.linalg.norm(ctrl.observed_command())) < ctrl.zero_cmd_eps and not ctrl.walks_on()
                     and bool(still_and_loaded(state.dq, np.array(msg.imu_state.gyroscope, dtype=np.float64), tau,
                                               self._still)))
         # the kinematics is at this state's q: step() updated it

@@ -152,6 +152,49 @@ legs_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, ee_targets,
 arms_obs_terms: [base_ang_vel, projected_gravity, velocity_commands, ee_targets, joint_pos, joint_vel, actions,
                  wrist_poses, wrist_errors, reward_share]
 
+# only for a run whose legs see how far the move still has to go (move_target.py): legs_obs_terms then ends with
+# target_odometry. Without that term the block is not read.
+target_odometry:
+  distance: {pos_cap: 0.6, yaw_cap: 1.0}   # m, rad: the input's bounds
+  correct:                  # the gait clock runs on after a move; absent: it stops with the command
+    inside: [0.03, 0.06]    # m, rad: until the read way is inside both
+    outside: [0.05, 0.09]   # m, rad: while the command still fades, on again from either
+    most_s: 2.2             # s in all, per move
+    pace_s: 1.0             # a training reward's; not read
+    top: [0.15, 0.3]        # a training reward's; not read
+  odometry:                 # training's model of the odometry; only faults' five limits are read
+    every: 10               # control steps between two poses
+    delay_steps: [2, 15]    # control steps a pose comes late
+    noise: [0.005, 0.005, 0.005]    # m, m, rad
+    offset: [0.01, 0.01, 0.01]      # m, m, rad: the slow error's standard deviation ...
+    offset_s: 5.0           # s: ... and its time constant
+    blind: 0.2              # the share of episodes without any pose
+    faults:                 # absent: move_target.py's LOSS, the same limits
+      every: [3, 10]
+      delay_steps: [2, 15]
+      share: 0.3
+      kinds: [cut, jump, runaway]
+      jump: [0.1, 1.0]
+      speed: [0.2, 2.0]
+      lost_s: 0.3           # s without a new pose: the reading is lost ...
+      lost_speed: 1.5       # m/s: ... or a pose further from the last than this x time + lost_step ...
+      lost_step: 0.05       # m
+      window_s: 0.5         # s
+      window_speed: 1.0     # m/s: ... or than this x time + lost_step from one up to window_s old
+
+# only for a run whose legs see the target they walk to (walk_target.py): legs_obs_terms then ends with target. The export
+# has training's whole target section; only law and aim are read, and law must be target_law.PICKED.
+target:
+  aim: [-0.034, 0.0]        # m forward, m left, in the target's own heading: a given target is put there instead, for
+                            # a policy that always comes to stand beside it; absent: none
+  law:
+    gain: 1.5               # factor on the speeds asked for per metre and radian left
+    slowest: 2.0            # factor on the slowest speeds: .2 m/s and .3 rad/s with it
+    near: [0.04, 0.08, 0.05, 0.12]   # m, m, rad, rad: arrived within the first of each pair, walks again beyond the second
+    tries: 2                # corrections after the first arrival
+    final: 2.0              # s arrived without a break: no more steps
+    reopen: [0.2, 0.3, 0.5] # m, rad, s: walks again when pushed further than either for so long
+
 source:                     # what was exported, for the record; not read
   note: arm residual off    # optional, added by hand: how the export differs from its checkpoint; logged at start
   checkpoint: /home/max/Locomanipulation_game/logs/skrl/locomanip_marl/<run>/checkpoints/agent_<step>.pt

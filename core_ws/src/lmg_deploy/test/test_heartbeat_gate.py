@@ -37,10 +37,10 @@ BEAT_HZ = 10.0
 class Rig:
     """Hold the node under test, a plant publishing /lowstate and the heartbeat, and recorders."""
 
-    def __init__(self):
-        """Start the node and the plant on one executor."""
+    def __init__(self, *parameters):
+        """Start the node, with more parameters ("name:=value"), and the plant on one executor."""
         rclpy.init(args=["--ros-args", "-p", f"config:={POLICY}", "-p", f"urdf_path:={URDF}",
-                         "-p", "disable_elastic_band:=false"])
+                         "-p", "disable_elastic_band:=false", *(x for p in parameters for x in ("-p", p))])
         self.node = MarlDeployNode()
         self.plant = rclpy.create_node("heartbeat_gate_plant")
         self.executor = SingleThreadedExecutor()
@@ -331,11 +331,11 @@ def test_a_policy_step_follows_a_late_one_at_once_and_the_gait_follows_real_time
     node._engaged = True
     inner, late, starts = ctrl.step, [0.010, 0.020, 0.0], []
 
-    def slow(state, periods):
+    def slow(state, *periods):
         """Step the controller, late."""
         starts.append(node._last_tick_start)
         time.sleep(late[len(starts) - 1])
-        return inner(state, periods)
+        return inner(state, *periods)
 
     ctrl.step = slow
     node._tick()                          # late

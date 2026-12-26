@@ -107,6 +107,17 @@ target before the bounds; reset() starts it at held_target (the engage), else
 at the measured legs (the default pose without a state). The legs observe the
 filtered, bounded target as their last action.
 
+Move target: with target_odometry among export.yaml's legs_obs_terms the legs see
+how far the current move still has to go (move_target.py), read from the poses
+set_base_poses() gives; without them the input is 0. The gait clock may then run
+on after a move (target_odometry.correct) until the robot is there.
+
+Walk target: with target among export.yaml's legs_obs_terms the policy walks to targets (walk_target.py): walk_to() gives
+one in the odometry's frame, set_base_poses() the poses, and the rule in target_law.py makes the velocity command from both,
+in place of set_velocity_command()'s and without the command low-pass. The legs see the way there. Such a policy follows no
+velocity command: one that is not zero only stops the walk. With walk_targets in the config the rule drives a policy trained
+on velocity commands the same way, until a velocity command that is not zero takes over; without a target nothing changes.
+
 IMU calibration (imu_calibration.py): the policy trained on a level torso IMU
 (export.yaml imu.orientation calibrated), so the controller removes the
 robot's static torso-IMU offset (MarlController's imu_calibration) from every
@@ -120,6 +131,7 @@ they are (a canceled or timed-out goal).
 """
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -129,8 +141,10 @@ from scipy.spatial import cKDTree
 from lmg_deploy.arm_range import solution_ranges
 from lmg_deploy.imu_calibration import FEET, correct_imu, resolve_calibration
 from lmg_deploy.kinematics import ArmKinematics
+from lmg_deploy.move_target import MoveTarget
 from lmg_deploy.rotations import (compute_pose_error, projected_gravity, quat_apply, quat_apply_inverse, quat_conjugate,
                                   quat_mul, quat_unique, wxyz_to_xyzw)
+from lmg_deploy.walk_target import LIMITS, WalkTarget, check_aim, check_settings
 
 NUM_JOINTS = 27
 NUM_LEGS = 12
@@ -146,6 +160,8 @@ COMMON_OBS_TERMS = ["base_ang_vel", "projected_gravity", "velocity_commands", "e
                     "gait_phase", "gait_phase_cos"]
 LEGS_OBS_TERMS = COMMON_OBS_TERMS + ["actions", "reward_share"]
 ARMS_OBS_TERMS = COMMON_OBS_TERMS + ["actions", "wrist_poses", "wrist_errors", "reward_share"]
+MOVE_TERM = "target_odometry"   # the legs' last term, for an export with a target_odometry block (module doc, move target)
+WALK_TERM = "target"            # the legs' last term, for a policy that walks to targets (module doc, walk target)
 GRAVITY = 9.81             # m/s^2, the training sim's
 SOLE_Z = -0.045            # m: the sole's height in each foot's ankle_roll_link frame (the collision mesh's bottom)
 REWARD_SHARE = 0.5         # each agent's lambda unless set_reward_share sets another, kept inside its trained range
@@ -287,7 +303,21 @@ class MarlController:
                                    for agent in ("legs", "arms")}
         self.set_reward_share(REWARD_SHARE, REWARD_SHARE)
         self.obs_terms = {agent: self._agent_terms(cfg[f"{agent}_obs_terms"], terms)
-                          for agent, terms in (("legs", LEGS_OBS_TERMS), ("arms", ARMS_OBS_TERMS))}
+                          for agent, terms in (("legs", LEGS_OBS_TERMS + [MOVE_TERM, WALK_TERM]), ("arms", ARMS_OBS_TERMS))}
+        self.move_target: MoveTarget | None = None   # None: the legs see no distance (module doc, move target)
+        if MOVE_TERM in self.obs_terms["legs"]:
+            if not (cfg.get("target_odometry") or {}).get("distance"):
+                raise ValueError(f"legs_obs_terms has {MOVE_TERM}, but the export has no target_odometry.distance")
+            self.move_target = MoveTarget(cfg["target_odometry"], self.dt, self.zero_cmd_eps)
+        self.sees_target = WALK_TERM in self.obs_terms["legs"]
+        if self.sees_target:
+            check_settings((cfg.get("target") or {}).get("law"))
+        aim = check_aim((cfg.get("target") or {}).get("aim"))
+        # None: no targets (module doc, walk target)
+        self.walk = WalkTarget(self.dt, stays=self.sees_target, aim=aim) if self.sees_target or cfg.get("walk_targets") else None
+        if self.walk is not None and self.move_target is not None:
+            raise ValueError(f"a policy with {MOVE_TERM} follows velocity commands only: it can't walk to targets")
+        self.base_poses: tuple[tuple, float] = ((), 0.0)   # set_base_poses()'s
         ranges = cfg["command_ranges"]
         self.cmd_low = np.array([ranges["lin_vel_x"][0], ranges["lin_vel_y"][0], ranges["ang_vel_z"][0]])
         self.cmd_high = np.array([ranges["lin_vel_x"][1], ranges["lin_vel_y"][1], ranges["ang_vel_z"][1]])
@@ -342,6 +372,11 @@ class MarlController:
         self.frozen, self.settled_steps = False, 0  # the residual latched (arm_ik.freeze)
         self.posture = self.default[UPPER_START:].copy()
         self.seed_q = self.default[UPPER_START:].copy()   # (15,) the arm command's joint solution: the default angles
+        self.move_way = np.zeros(3)             # the legs' target_odometry: forward, left (m), counter-clockwise (rad)
+        if self.move_target is not None:
+            self.move_target.reset()
+        if self.walk is not None:
+            self.walk.reset()
         self.last_obs: dict[str, np.ndarray] = {}
         for network in (self.legs, self.arms):
             if hasattr(network, "reset"):
@@ -350,6 +385,38 @@ class MarlController:
     def set_velocity_command(self, cmd: np.ndarray) -> None:
         """Set the velocity command (vx, vy m/s, wz rad/s, body frame), clipped to the training ranges."""
         self.cmd_vel = np.clip(np.asarray(cmd, dtype=np.float64), self.cmd_low, self.cmd_high)
+        if self.cmd_vel.any() and self.walks_to_target():
+            if self.walk.staying == "":
+                self.walk.stop()
+            if not self.sees_target:                # the command takes over, from the speed the robot has
+                self.cmd_filtered = self.walk.command.copy()
+                self.walk.command, self.walk.target = np.zeros(3), None
+
+    def walk_to(self, target, limits=LIMITS) -> None:
+        """Walk to target (x, y m, heading rad; in set_base_poses()'s frame), at most as fast as limits (m/s, rad/s). Raises
+        ValueError when this controller takes no targets, or for a target or limits the rule can't keep."""
+        if self.walk is None:
+            raise ValueError("this policy follows velocity commands and walk_targets is off")
+        moving = None if self.walks_to_target() else self.observed_command()
+        self.walk.give(target, limits)
+        if moving is not None:
+            self.walk.command = moving
+
+    def stop_walk(self) -> None:
+        """Give the current target up, if there is one: the robot stays where it comes to rest."""
+        if self.walk is not None and self.walk.staying == "":
+            self.walk.stop()
+
+    def walks_to_target(self) -> bool:
+        """Return whether the velocity command comes from walk_to()'s target and not from set_velocity_command()."""
+        w = self.walk
+        return w is not None and (self.sees_target or w.staying == "" or np.linalg.norm(w.command) > 1e-6)
+
+    def set_base_poses(self, readings: Iterable[tuple[float, float, float, float]], now: float) -> None:
+        """Set the readings of where the pelvis stands that came since the last step(), for the next one: each (stamp s,
+        x, y m, yaw rad) in a frame that never jumps, oldest first; now: s, the stamps' clock. Unused by a policy without
+        a move target."""
+        self.base_poses = (tuple(readings), float(now))
 
     def set_reward_share(self, legs: float, arms: float) -> None:
         """Set each agent's reward-share lambda, which its actor observes, clipped into the agent's trained range."""
@@ -519,17 +586,26 @@ class MarlController:
         self.frozen, self.settled_steps = False, 0
         self.joint_hold = True
 
-    def step(self, state: RobotState, periods: float = 1.0) -> JointCommand:
+    def step(self, state: RobotState, periods: float = 1.0, left_out: float = 0.0) -> JointCommand:
         """Run one env step at the measured state and return the joint command.
 
         periods: control periods since the last step, which the gait clock moves on by (0 at an episode's first step).
-        Everything else moves on by one step.
+        left_out: the periods that passed beyond these, which only the move target counts. Everything else moves on by
+        one step.
         """
         if self.steps:
             self.gait_clock += periods
         self.kin.update(state.q)
         self.last_state = state                 # the stance frame of a goal requested before the next step
+        if self.walk is not None:
+            walking = self.walks_to_target()
+            self.walk.step(self._heading(state), *self.base_poses, periods + left_out)
+            if walking:                             # its last step too: the low-pass goes on from the walk's speed
+                self.cmd_filtered = self.walk.command.copy()
         self._filter_command()
+        if self.move_target is not None:
+            self.move_way = self.move_target.step(self.observed_command(), self.velocity_command(), periods + left_out,
+                                                  *self.base_poses)
         self._update_arm_command(state)
 
         self.last_obs = self.observations(state)
@@ -661,6 +737,12 @@ class MarlController:
         tilt = quat_mul(np.array([np.cos(pitch / 2), 0.0, np.sin(pitch / 2), 0.0]),
                         np.array([np.cos(roll / 2), np.sin(roll / 2), 0.0, 0.0]))
         return (self.stance_height + min(soles)) * up, quat_conjugate(tilt)
+
+    def _heading(self, state: RobotState) -> float:
+        """Return the pelvis's heading at state by the calibrated IMU (rad, the IMU's own zero)."""
+        ((_, q_pelvis_imu),) = self.kin.frame_poses(state.q, [self.imu_frame])
+        w, x, y, z = quat_mul(self.corrected_state(state).quat, quat_conjugate(q_pelvis_imu))
+        return float(np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
 
     def _update_arm_command(self, state: RobotState) -> None:
         """Re-express each goal arm's goal in the pelvis frame at state, then step the upper body's joint solution
@@ -830,11 +912,21 @@ class MarlController:
         return self.cmd_vel.copy()
 
     def observed_command(self) -> np.ndarray:
-        """Return the command the policies see and the gait clock reads: velocity_command low-passed (command_filter_tau)."""
+        """Return the command the policies see and the gait clock reads: velocity_command low-passed (command_filter_tau), or
+        the walk's to a target as it is."""
+        if self.walks_to_target():
+            return self.walk.command.copy()
         return self.cmd_filtered.copy() if self.cmd_alpha is not None else self.velocity_command()
 
+    def walks_on(self) -> bool:
+        """Return whether the gait clock runs on after a move although the command has ended (module doc, move target)."""
+        return self.move_target is not None and self.move_target.walking
+
     def _filter_command(self) -> None:
-        """Step the command low-pass once toward velocity_command."""
+        """Step the command low-pass once toward velocity_command; a walk to a target takes it along."""
+        if self.walks_to_target():
+            self.cmd_filtered = self.walk.command.copy()
+            return
         if self.cmd_alpha is not None:
             self.cmd_filtered += self.cmd_alpha * (self.velocity_command() - self.cmd_filtered)
 
@@ -848,7 +940,7 @@ class MarlController:
 
     def _gait_phase(self, cmd: np.ndarray) -> np.ndarray:
         """Return the sin of each leg's gait phase, then its cos; phase 0 while standing."""
-        if np.linalg.norm(cmd) < self.zero_cmd_eps:
+        if np.linalg.norm(cmd) < self.zero_cmd_eps and not self.walks_on():
             phase = np.zeros(2)
         else:
             p = (self.gait_clock * self.dt % self.gait_period) / self.gait_period
@@ -873,6 +965,10 @@ class MarlController:
             "gait_phase_cos": phase[2:],
         }
         legs = {**terms, "actions": self.legs_last, "reward_share": np.array([self.reward_share["legs"]])}
+        if self.move_target is not None:
+            legs[MOVE_TERM] = self.move_way
+        if self.sees_target:
+            legs[WALK_TERM] = self.walk.seen
         arms = {**terms, "actions": self.arms_last, "wrist_poses": self._wrist_poses(),
                 "wrist_errors": self._wrist_errors(), "reward_share": np.array([self.reward_share["arms"]])}
         return {"legs": np.concatenate([legs[t] for t in self.obs_terms["legs"]]),

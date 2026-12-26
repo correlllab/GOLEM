@@ -63,6 +63,9 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 | `/marl_deploy_node/state` | Latched phase or fault reason |
 | `/marl_deploy_node/policy` | Latched `<run>/<agent>` of the running policy, from its export's `source.checkpoint`; empty (unknown) when that names none. Two exports of one checkpoint have the same name |
 | `/cmd_vel`, `/nav_cmd_vel` | Operator and Nav2 `Twist` streams, m/s and rad/s |
+| `base_pose_topic` (parameter; default empty: none) | `PoseStamped` of `base_footprint` in `odom`, for a policy that sees how far its move still has to go, and for walking to targets. Other policies ignore it |
+| `walk_target_topic` (parameter; default empty: none) | `PoseStamped` in `odom`: where `base_footprint` shall stand. `Empty` on `<topic>/cancel` gives it up |
+| `/marl_deploy_node/walk_state` | With `walk_target_topic`: latched `<state> <target's header stamp> <reason>`; the states: `none` (no stamp), `walking`, `there`, `done`, `stopping`, `stopped`, `lost` and `refused` (these two with a reason) |
 | `/grasp_frame_target` | `GraspFrameTarget` action, one goal at a time |
 | `/left_grasp_frame_pose`, `/right_grasp_frame_pose` | Measured grasp poses in `pelvis` |
 | `pelvis → stance` | Upright TF frame that maintains target height as the pelvis lowers |
@@ -109,6 +112,44 @@ policy's target limits than it trained. Check that the arm holds such a pose, lo
 the margin left is what it holds itself up with.
 Inspect `ros2 launch golem_bringup lmg_sim.launch.py --show-args` for startup
 settings. The launch selects the robot’s policy folder directly.
+
+### A policy that sees how far its move still has to go
+
+Such an export lists `target_odometry` last in `legs_obs_terms`. The node then adds up the
+low-passed velocity command to where the move should end, and gives the policy the way there
+from the newest pose on `base_pose_topic`. After a move the gait may go on for up to 2.2 s,
+until the robot is within 3 cm and 0.06 rad (`target_odometry.correct`); then the robot
+stands until the next move. Send each odometry pose once, with the odometry's own stamp,
+from before the first velocity on.
+
+Without the parameter the node refuses to start such a policy, so `lmg_real` cannot run it.
+Without poses for 0.3 s, or after a jump, the input is 0 and the gait ends with the command,
+until the next velocity command that is not 0.
+
+**Simulation only.** The policy walks to where the poses say its move ends. A jump under
+about 10 to 20 cm, or a pose that runs away slower than 1 m/s, is not noticed.
+
+### Walking to a target
+
+With `walk_target_topic` and `base_pose_topic` set, the robot walks to a place and heading
+instead of by a velocity. The rule in `target_law.py`, the training's own file, makes the
+velocity from the way that is left at every policy step. A policy trained on targets lists
+`target` last in `legs_obs_terms`, sees that way too, and does not start without both topics.
+Any other policy, the shipped one too, is driven by the same rule.
+
+A policy that always comes to stand beside its target has `target.aim` in its export (m
+forward and left): each given target is shifted by it, in the target's own heading.
+
+`walk_state` says `there` within 4 cm and 0.05 rad; the robot may still correct twice.
+`done` means 2 s there without a break: it takes no more steps, unless it is pushed more
+than 20 cm or 0.3 rad away. After a cancel it is `stopping`, then `stopped` once it takes no
+more steps; it does not correct where it stands. The rule never gives up, so the sender needs a time limit.
+
+The operator's `/cmd_vel`, zero included, ends the walk, and while it is live targets are
+refused. A Nav2 command that is not 0 ends it too. Without poses for 0.3 s, or after a jump
+of the pose, the robot brakes and says `lost` until the next target.
+
+**Simulation only**, for the reasons above; `lmg_real` passes neither topic.
 
 ### Exporting a checkpoint
 

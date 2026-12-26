@@ -111,3 +111,15 @@ def test_the_guard_steps_back_only_while_the_map_comes():
     result, _ = _run(node, dy=0.3)
     assert result.outcome == R.HALTED and node.sent[-1] == (0.0, 0.0, 0.0)
     assert any(vx < 0.0 for vx, _, _ in node.sent) and node.pose[0] > -0.06
+
+
+def test_a_recovery_walk_that_has_begun_goes_on_without_a_map():
+    """SAFETY: from a marginal stance a stop is the greater danger; any other walk ends."""
+    node = StubNode()
+    cfg = node._step_config()
+    node.map_fault = 'no map has arrived'
+    node._step_recovery = True
+    node._step_guard(None, cfg)
+    node._step_recovery = False
+    with pytest.raises(Exception, match='cannot see what is near'):
+        node._step_guard(None, cfg)

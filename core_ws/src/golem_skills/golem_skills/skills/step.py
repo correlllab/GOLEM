@@ -284,8 +284,8 @@ STEP_PARAMS = {
     'step_map_max_age': (
         2.0, 's of robot time: SAFETY: with no map, or the last one longer ago than this, or the '
              'base\'s place in it older, nothing is known of what is near: a step is refused, and '
-             'one under way ends on zero velocity (golem_slam sends the map at the scan\'s '
-             '10 Hz). 0 steps without asking'),
+             'one under way ends on zero velocity, but not a recovery walk (golem_slam sends the '
+             'map at the scan\'s 10 Hz). 0 steps without asking'),
     'step_map_offset': (
         0.0, 'm subtracted from a mapped cell centre\'s distance (measured in the sim: the '
              'OctoMap\'s nearest centre reads 0.005-0.026 m nearer than a table\'s true near '
@@ -1637,8 +1637,13 @@ class StepSkill:
                 'step (an active Nav2 goal or a teleop?)'))
 
     def _step_guard_map(self, cfg):
-        """Raise HALTED when the map no longer tells what is near (_step_map_fault)."""
-        why = self._step_map_fault(cfg)
+        """
+        Raise HALTED when the map no longer tells what is near (_step_map_fault).
+
+        SAFETY: not once a recovery walk has begun: a stop in a marginal stance is the greater
+        danger, and that walk is short and straight back.
+        """
+        why = None if self._step_recovery else self._step_map_fault(cfg)
         if why is not None:
             raise _StepEnd(R.HALTED, f'stopped, cannot see what is near: {why}')
 

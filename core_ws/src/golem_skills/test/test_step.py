@@ -312,6 +312,8 @@ class StubNode(StepSkill):
         self.sent_t = []
         self.odom_age = 0.05
         self.halt = None
+        # why the map tells nothing, or None
+        self.map_fault = None
         self.edge = None
         # world x of a mapped table's near edge ahead (the stub faces +x), or None
         self.table_x = None
@@ -388,6 +390,10 @@ class StubNode(StepSkill):
     def _step_arms_at_prep(self):
         """Report the arms at prep."""
         return True
+
+    def _step_map_fault(self, cfg):
+        """Return the test's fault of the map."""
+        return self.map_fault
 
     def _step_map_room(self, cfg):
         """Return the room to the stub's table ahead (the base faces about +x)."""

@@ -107,6 +107,10 @@ no hand cameras and nothing below the thighs.
   continue to be relayed. A frozen leg command cannot balance the robot.
   A new writer must wait for `single_writer.handover_seconds` of silence.
   Overlapping writers on one input latch the estop.
+- **A paused terminal.** `ros2 launch` stops reading its nodes while its terminal is
+  paused (Ctrl-S). `safety_node`, the leg node, the whole-body policy and the arm nodes
+  then drop log lines and run on. **A closed terminal or a lost SSH connection ends the
+  bringup** (SIGHUP): run it in `tmux` on the robot's computer.
 - **Limits.** Non-finite command fields on any body slot latch the estop.
   Measured position, velocity or torque outside estop limits or non-finite
   also latch it. The configured tick-lag check runs only on domain 0.

@@ -22,6 +22,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
+from lmg_deploy import marl_deploy_node
 from lmg_deploy.marl_deploy_node import MarlDeployNode
 from lmg_deploy.policy_key import policy_key
 
@@ -437,3 +438,18 @@ def test_a_late_step_waits_for_a_state_one_slot_at_most(rig):
     for _ in range(4):
         node._tick()
     assert len(steps) == 2
+
+
+def test_main_lets_no_log_line_wait_for_the_terminal(monkeypatch):
+    """The policy node stops waiting for its terminal before ROS starts: a paused one cannot stop it."""
+    calls = []
+
+    def init(**_):
+        calls.append('init')
+        raise RuntimeError('far enough')
+
+    monkeypatch.setattr(marl_deploy_node, 'never_block_on_stderr', lambda: calls.append('console'))
+    monkeypatch.setattr(rclpy, 'init', init)
+    with pytest.raises(RuntimeError, match='far enough'):
+        marl_deploy_node.main()
+    assert calls == ['console', 'init']

@@ -18,7 +18,9 @@ move:
   # golem_ompl's straight joint path bows out of the straight line by up to 3 cm on such a hop
   hop_m: 0.15
   hop_rad: 0.6
-  hop_timeout_s: 15.0
+  # golem_upper_ik's IK spends 5 s on each of 4 seeds before it plans to the nearest pose of a
+  # target just out of reach: 20.6 s for one 2 mm out of reach (h12_sim)
+  hop_timeout_s: 40.0
   home_timeout_s: 60.0
   near_enough_m: 0.05
   near_enough_rad: 0.2

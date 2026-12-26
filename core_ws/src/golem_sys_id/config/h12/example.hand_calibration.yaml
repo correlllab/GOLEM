@@ -33,8 +33,9 @@ move:
   # m, rad: the longest hop, each one planned goal; more than 0
   hop_m: 0.15
   hop_rad: 0.6
-  # s of robot time a hop, and the first move of both arms home, may take; more than 0
-  hop_timeout_s: 15.0
+  # s of robot time a hop, and the first move of both arms home, may take, planning included;
+  # more than 0. A planner that times out ends a --real-robot run
+  hop_timeout_s: 40.0
   home_timeout_s: 60.0
   # m, rad: a hand that stops this near a hop's end goes on, and this near home is home
   near_enough_m: 0.05

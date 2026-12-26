@@ -62,9 +62,9 @@ class StandInController:
         for arm in arms:
             self.believed[arm] = poses[arm]
 
-    def hold_joints(self, q):
-        """Record a hold of the upper body."""
-        self.holds.append(np.array(q))
+    def hold_joints(self, q, arms=None):
+        """Record a hold: the measured joints and the arms that stop there."""
+        self.holds.append((np.array(q), arms))
 
 
 class Rig:
@@ -187,8 +187,9 @@ def test_a_goal_off_reach_times_out_and_holds_the_measured_joints(rig):
     assert wrapped.status == 6 and "timed out after 0.5 s" in wrapped.result.message   # ABORTED
     assert wrapped.result.outcome == Result.NOT_REACHED and not wrapped.result.success
     assert rig.now - start == pytest.approx(0.5, abs=2 * DT)
-    (held,) = rig.ctrl.holds
+    ((held, arms),) = rig.ctrl.holds
     np.testing.assert_array_equal(held, rig.q)
+    assert arms == [1]
 
 
 def test_a_cancel_holds_the_measured_joints(rig):
@@ -200,8 +201,9 @@ def test_a_cancel_holds_the_measured_joints(rig):
     wrapped = rig.run(handle, 1.0)
     assert wrapped.status == 5 and "canceled" in wrapped.result.message   # CANCELED
     assert wrapped.result.outcome == Result.CANCELED and not wrapped.result.success
-    (held,) = rig.ctrl.holds
+    ((held, arms),) = rig.ctrl.holds
     np.testing.assert_array_equal(held, rig.q)
+    assert arms == [0, 1]
 
 
 def test_a_world_frame_target_is_resolved_through_tf_and_a_missing_frame_aborts(rig):

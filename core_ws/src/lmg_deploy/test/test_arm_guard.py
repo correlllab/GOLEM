@@ -77,3 +77,15 @@ def test_the_guard_watches_a_canceled_goals_hold():
     ctrl.hold_joints(q)
     breaches = [arms.step(ctrl, _state(q, _full(APPROACH_DQ)), 0.01 * tick) for tick in range(CONFIRM_TICKS + 3)]
     assert [breach is not None for breach in breaches] == [False] * (CONFIRM_TICKS - 1) + [True] + [False] * 3
+
+
+def test_the_guard_watches_a_goal_canceled_at_once():
+    """SAFETY: a goal that starts and is canceled within one step after the guard's hold leaves a hold that is checked."""
+    ctrl, _ = shipped._controller()
+    arms = GuardedArms(_guard(), settle_s=0.5)
+    q, moving = _full(APPROACH_Q), _full(APPROACH_DQ)
+    ctrl.reset(_state(q))
+    assert any(arms.step(ctrl, _state(q, moving), 0.0) for _ in range(CONFIRM_TICKS))
+    ctrl.request_arm_goal(ctrl.rest_pose)
+    ctrl.hold_joints(q)
+    assert any(arms.step(ctrl, _state(q, moving), 1.0) for _ in range(CONFIRM_TICKS))

@@ -17,7 +17,8 @@ import yaml
 
 from lmg_deploy import rotations as R
 from lmg_deploy.controller import (
-    ARMS_OBS_TERMS, HOLD_TORQUE, LEGS_OBS_TERMS, MarlController, Mode, RobotState, TORSO_DEFAULTS, _relative)
+    ARMS_OBS_TERMS, HOLD_TORQUE, LEGS_OBS_TERMS, MarlController, Mode, RobotState, STOPPED_SHORT, TORSO_DEFAULTS,
+    _relative)
 from lmg_deploy.imu_calibration import FEET
 from lmg_deploy.kinematics import ArmKinematics
 from shipped_policy import POLICY_DIR, URDF, ZERO_CALIBRATION, shipped_cfg
@@ -768,26 +769,65 @@ def test_hold_joints_keeps_the_whole_upper_body_where_it_is():
         np.testing.assert_allclose(ctrl.believed[arm], np.concatenate(ctrl.kin.wrist_pose(arm)), atol=1e-9)
 
 
+def _arrived(before, now, off):
+    """Return (controller, config, measured q) with both arms' trajectories arrived at a goal whose start and present
+    integral are before and now (rad), and the left hand off by about off (m) at its shoulder's pitch."""
+    ctrl, cfg = _controller()
+    ctrl.reset(_state(cfg))
+    ctrl.integral[:] = before
+    ctrl.request_arm_goal(ctrl.rest_pose)
+    ctrl.integral[:] = now
+    q = np.concatenate([ctrl.default[:12], ctrl.ik_q])
+    ctrl.kin.update(q)
+    start = ctrl.kin.wrist_pose(0)[0]
+    while np.linalg.norm(ctrl.kin.wrist_pose(0)[0] - start) < off:
+        q[13] += 0.001
+        ctrl.kin.update(q)
+    return ctrl, cfg, q
+
+
 @pytest.mark.parametrize("before, now, held", [
-    (0.02, 0.02, 0.02),      # a load held since before the goal
-    (0.0, 0.3, 0.0),         # wound up against something during the goal, or a load picked up
-    (0.02, 0.0, 0.0),        # a load put down: the hand must not rise
+    (0.0, 0.3, 0.0),         # wound up during the goal
+    (0.02, 0.3, 0.02),       # wound up with a load in the hand since before
+    (0.02, 0.0, 0.0),
     (0.02, -0.3, 0.0),       # pushed the other way
     (-0.02, -0.3, -0.02),
     (0.3, 0.3, None),        # wound up already when the goal began: the bound
 ])
-def test_a_hold_carries_the_load_but_does_not_go_on_pressing(before, now, held):
-    """SAFETY: hold_joints keeps the smaller integral of the goal's start and now, at most HOLD_TORQUE, and keeps it."""
-    ctrl, cfg = _controller()
-    state = _state(cfg)
-    ctrl.reset(state)
-    ctrl.integral[:] = before
-    ctrl.request_arm_goal(ctrl.rest_pose)
-    ctrl.integral[:] = now
-    ctrl.hold_joints(state.q)
-    ctrl.step(state)
-    bound = HOLD_TORQUE / ctrl.kp[12:]
-    np.testing.assert_allclose(ctrl.integral, bound if held is None else np.clip(held, -bound, bound), atol=1e-12)
+def test_a_hand_held_off_its_goal_lets_go(before, now, held):
+    """SAFETY: an arm that has arrived with its hand over STOPPED_SHORT off keeps the smaller integral of the goal's start
+    and now, at most HOLD_TORQUE; the other arm, in place, keeps its own."""
+    ctrl, cfg, q = _arrived(before, now, 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    ctrl.step(_state(cfg, q))
+    bound = HOLD_TORQUE[1:8] / ctrl.kp[13:20]
+    np.testing.assert_allclose(ctrl.integral[1:8], bound if held is None else np.clip(held, -bound, bound), atol=1e-12)
+    np.testing.assert_array_equal(ctrl.integral[8:], now)
+
+
+@pytest.mark.parametrize("off, moving", [(0.0, False), (0.5 * STOPPED_SHORT, False), (4 * STOPPED_SHORT, True)])
+def test_a_hand_in_place_or_on_its_way_keeps_its_load(off, moving):
+    """A hold must not drop what the hand carries: in place, or lagging behind a trajectory that still moves."""
+    ctrl, cfg, q = _arrived(0.0, 0.2, off)
+    ctrl.traj_v[1:8] = 0.5 * moving
+    ctrl.hold_joints(q)
+    ctrl.step(_state(cfg, q))
+    np.testing.assert_array_equal(ctrl.integral, 0.2)
+
+
+def test_canceling_one_arm_leaves_the_other_ones_command():
+    """The arm without a goal keeps its commanded joints: at the measured ones a loaded hand would sink a little with
+    every cancel. Moved along by a path, it stops at its measured joints too."""
+    ctrl, cfg, q = _arrived(0.0, 0.1, 0.0)
+    commanded, sagged = ctrl.ik_q.copy(), q.copy()
+    sagged[12:] += 0.02
+    for _ in range(3):
+        ctrl.hold_joints(sagged, [0])
+    np.testing.assert_array_equal(ctrl.ik_q[:8], sagged[12:20])
+    np.testing.assert_array_equal(ctrl.ik_q[8:], commanded[8:])
+    ctrl.traj_v[8:] = 0.5
+    ctrl.hold_joints(sagged, [0])
+    np.testing.assert_array_equal(ctrl.ik_q, sagged[12:])
 
 
 # -- action terms ------------------------------------------------------------------------

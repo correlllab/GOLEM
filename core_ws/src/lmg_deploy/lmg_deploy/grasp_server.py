@@ -371,7 +371,7 @@ class GraspGoalServer:
             goal.errors = errors
         text = self._error_text(goal, errors)
         if goal.handle.is_cancel_requested:
-            controller.hold_joints(q)
+            controller.hold_joints(q, list(goal.targets))
             self._end_active(Result.CANCELED, f"canceled; the arms hold where they are ({text})")
         elif goal.judge.reached(now, [errors[arm] for arm in goal.targets]):
             self._end_active(Result.REACHED, f"reached ({text})")
@@ -380,7 +380,7 @@ class GraspGoalServer:
             self._end_active(Result.REACHED_APPROXIMATE,
                              f"the goal is out of reach; the arms are as near as is safe ({text} from it)")
         elif now >= goal.deadline:
-            controller.hold_joints(q)
+            controller.hold_joints(q, list(goal.targets))
             near = "; the goal is out of reach, the arms went as near as is safe" if goal.beyond else ""
             self._end_active(Result.NOT_REACHED,
                              f"timed out after {goal.timeout_s:.1f} s; the arms hold where they are ({text}){near}")

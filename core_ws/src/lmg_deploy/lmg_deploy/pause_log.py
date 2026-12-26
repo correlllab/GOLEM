@@ -205,7 +205,8 @@ def watch(shared: int, folder: str) -> None:
             if slots[LONG_START] > told and now - beat < PAUSE_S:   # it was over when this process ran again
                 told = slots[LONG_START]
                 length = 1e3 * (slots[LONG_END] - told)
-                out.write(json.dumps({"cause": STOOD_STILL, "wall_time": time.time() - (now - told), "monotonic_s": told,
+                cause = STOOD_STILL if 1e3 * late > 0.5 * length else "not known: over before the watcher looked"
+                out.write(json.dumps({"cause": cause, "wall_time": time.time() - (now - told), "monotonic_s": told,
                                       "length_ms": round(length, 1), "over": True, "tick": int(ticks), "in_tick": None,
                                       "watcher_late_ms": round(1e3 * late, 1), "load": os.getloadavg()[0]}) + "\n")
                 out.flush()

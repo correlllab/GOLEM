@@ -123,6 +123,13 @@ def test_a_pause_the_watcher_slept_through_is_reported(tmp_path):
     assert reports[0]["cause"].startswith("the watcher did not run either"), reports
 
 
+def test_a_pause_just_over_the_limit_is_not_blamed_on_the_computer(tmp_path):
+    """Ticks of 51 to 53 ms, which the watcher may see only when they are over: each is reported, none as its own stop."""
+    reports, _ = _report(tmp_path, "for n in range(30): in_tick.append(lambda: busy(0.051 + 0.0001 * (n % 20))); ticks(1)")
+    assert len(reports) == 30
+    assert not [r for r in reports if r["cause"].startswith("the watcher did not run") and r["watcher_late_ms"] < 25]
+
+
 def test_a_wait_between_ticks_is_not_blamed_on_a_tick(tmp_path):
     """No tick for 0.3 s, as when the simulator stalls: reported as such."""
     reports, _ = _report(tmp_path, "time.sleep(0.3)")

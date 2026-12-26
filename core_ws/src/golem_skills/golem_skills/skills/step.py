@@ -86,6 +86,7 @@ from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
 from ..step_way import arms_outline, cell_in_the_way, Outline
+from ..walk_target import LOST, STOPPED, STOPPING, THERE, WalkTarget, WALKING, way_off
 
 
 # m: cells within this of the nearest in the forward corridor form the near edge
@@ -138,6 +139,27 @@ OBSTACLE_MAX_Z = 1.60
 # m: scene points this close to a hand's pinch frame are the hand (at 'prep' the head
 # camera sees both, about 0.25 m ahead of the pelvis)
 HAND_CLEAR_M = 0.15
+# a walk to a target (step_walk_target_topic): s of base poses before it is sent, for the node
+# takes none without a fresh one; s the node may take to answer, and to stand after a cancel
+WALK_POSES_SEC = 0.5
+WALK_ANSWER_SEC = 1.0
+WALK_STOP_SEC = 3.0
+# looks for a new base pose per period of the loop, so each goes on at most 0.01 s late
+WALK_POSE_LOOKS = 5
+# m past its target at which a walk in is stopped; less where that is nearer than WALK_KEEP_M to
+# what is ahead of the pelvis (it goes on 0.04-0.05 m after the cancel, up to 0.10 in 95 of 100,
+# and the hips reach 0.10 m ahead of it), but never under WALK_PAST_MIN_M, still at the target
+WALK_PAST_M = 0.10
+WALK_KEEP_M = 0.20
+WALK_PAST_MIN_M = 0.04
+# m the base may be off the line to its target: over 0.19, the most of 30 short walks in both
+# simulators with one robot model
+WALK_BESIDE_M = 0.30
+# m farther from its target than it has been, and still going away over the last WALK_AWAY_SEC, at
+# which a walk is stopped: over 0.12, the most of 91 walks that arrived in the sim (a turn on the
+# spot); half the 0.30 m at which the node says strayed. Not measured on a robot that strays
+WALK_AWAY_M = 0.15
+WALK_AWAY_SEC = 1.0
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
@@ -274,6 +296,16 @@ STEP_PARAMS = {
                                    "non-zero message there is another publisher for "
                                    "the quiet wait and the move; read at start; "
                                    "'' watches /cmd_vel alone"),
+    'step_walk_target_topic': (
+        '', "lmg_deploy's walk_target_topic (simulation only): the policy's node walks to the "
+            'target by itself, in one go, instead of holds of one velocity, and is stopped where '
+            'it first arrives; needs step_base_pose_topic, step_nav_cmd_vel_topic and '
+            "step_lmg_coast_*; '': the holds"),
+    'step_base_pose_topic': (
+        '', "lmg_deploy's base_pose_topic: where the base pose in odom goes (PoseStamped, one per "
+            'odometry pose) during a walk to a target'),
+    'step_walk_target_sec': (10.0, 's a walk to a target may take to arrive: the node never gives '
+                                   'up by itself (6.5 s at most over 280 short walks in the sim)'),
     'step_map_topic': ('/octomap_point_cloud_centers',
                        'occupied cell centres (sensor_msgs/PointCloud2) the move is bounded by; '
                        'golem_slam\'s OctoMap keeps the table in front of the robot where the '
@@ -511,6 +543,9 @@ class StepConfig:
     still_ang: float
     quiet_sec: float
     nav_cmd_vel_topic: str
+    walk_target_topic: str
+    base_pose_topic: str
+    walk_target_sec: float
     map_topic: str
     map_max_age: float
     map_offset: float
@@ -765,13 +800,16 @@ def walkable(dx, dy, dyaw, cfg):
     Return whether /skill/step moves the base by (dx, dy, dyaw) when nothing is in the way.
 
     Always without step_lmg_coast_*. With them a move inside the tolerance is reached standing,
-    and a short one may be a walk whose coast ends nowhere near it (lmg_aim); a forward one is
-    held to an approach's limits, since it may end at a table.
+    and a short one may be a walk whose coast ends nowhere near it (lmg_aim), unless the node
+    walks to a target (step_walk_target_topic); a forward one is held to an approach's limits,
+    since it may end at a table.
     """
     if not lmg_coasts_set(cfg):
         return True
     if math.hypot(dx, dy) <= cfg.lin_tol:
         return abs(dyaw) > cfg.ang_tol
+    if cfg.walk_target_topic:
+        return True
     aim, tol = approach_config(cfg) if dx > 0.0 else (cfg, cfg.lin_tol)
     walk = lmg_aim((0.0, 0.0, 0.0), (dx, dy, dyaw), aim)
     return walk is not None and walk[2] <= tol
@@ -1244,7 +1282,12 @@ def way_poses(dx, dy, dyaw, cfg):
     that turn carries the base on before it walks (_step_drive_aimed).
     """
     goal = (dx, dy, dyaw)
-    if not lmg_coasts_set(cfg) or abs(dyaw) <= max(cfg.ang_tol, cfg.lmg_turn_first):
+    if cfg.walk_target_topic and abs(dyaw) > max(cfg.ang_tol, cfg.lmg_turn_first):
+        # SAFETY: the node turns on the way, sooner than evenly, so both ends of that count: the
+        # whole turn first, and one spread over the way (here walked back along it)
+        return (0.0, 0.0, dyaw), goal, (0.0, 0.0, 0.0)
+    if (cfg.walk_target_topic or not lmg_coasts_set(cfg)
+            or abs(dyaw) <= max(cfg.ang_tol, cfg.lmg_turn_first)):
         return (goal,)
     coast = cfg.lmg_coast_turn_left if dyaw > 0.0 else cfg.lmg_coast_turn_right
     turned = (0.0, 0.0, dyaw - coast[2])
@@ -1288,6 +1331,9 @@ R = SkillStep.Result
 
 class StepSkill:
     """Provide /skill/step's execute callback to SkillsNode."""
+
+    # the WalkTarget of step_walk_target_topic, None until a step that walks to one
+    _step_walk = None
 
     def _step_init(self):
         """Declare the parameters, and the /cmd_vel publisher and watcher."""
@@ -1752,6 +1798,8 @@ class StepSkill:
             return
         self.get_logger().warn(f'step: an obstacle {ahead:.2f} m ahead of the pelvis, under '
                                f'{cfg.stop_distance:.2f} m: stepping back')
+        if self._step_walk is not None:
+            self._step_walk.cancel()
         end = self.robot_now() + BACKOFF_MAX_SEC
         while self.robot_now() < end:
             self._step_check(run, cfg)
@@ -2182,10 +2230,13 @@ class StepSkill:
         where the base came to rest: every stop moves the base on all three axes, so a hold
         after the walk would spoil it. When no clear walk is predicted to land within `tol`
         (m, None: step_lin_tol), a pass that turned ends with the turn, and any other ends the
-        goal: REFUSED before the goal's first hold, STALLED after it.
+        goal: REFUSED before the goal's first hold, STALLED after it. With step_walk_target_topic
+        set the policy's node walks there by itself (_step_drive_target).
         """
         tol = cfg.lin_tol if tol is None else tol
         self._step_leg_check(run, cfg)
+        if cfg.walk_target_topic:
+            return self._step_drive_target(run, cfg, phase, tol)
         err = self._step_err(cfg)
         self.get_logger().info(f'step: {phase} from error {_fmt(err)}, aimed')
         turned = abs(err[2]) > max(cfg.ang_tol, cfg.lmg_turn_first)
@@ -2217,6 +2268,148 @@ class StepSkill:
         # the turn is behind it: the way check must not add one more at the table
         walk = replace(cfg, lmg_turn_first=math.inf)
         self._step_lmg_hold(run, walk, phase, 'translate', *aim[:2], lag=0.0)
+
+    def _step_walk_ready(self, cfg):
+        """Make the WalkTarget of step_walk_target_topic, early, so the node finds it; or raise."""
+        if not cfg.walk_target_topic:
+            return
+        # SAFETY: zeros go on beside a walk, and only on Nav2's topic do they not end it. Walks to
+        # a target are unmeasured on the real robot, where one that strays went on for up to 3.8 m
+        # in simulation: the simulator's clock is what tells the two apart
+        if not (cfg.base_pose_topic and self._step_to_nav and lmg_coasts_set(cfg)
+                and self.get_parameter('use_sim_time').value):
+            raise _StepEnd(R.REFUSED, 'a walk to a target needs step_base_pose_topic, '
+                                      'step_nav_cmd_vel_topic with the whole-body policy, its '
+                                      'step_lmg_coast_*, and the simulator (use_sim_time)')
+        topics = (cfg.walk_target_topic, cfg.base_pose_topic)
+        if self._step_walk is None or self._step_walk.topics != topics:
+            self._step_walk = WalkTarget(self, *topics, ODOM_FRAME, BASE_FRAME)
+
+    def _step_walk_beat(self):
+        """
+        Send the base pose on for one period of the loop, each as soon as odometry has it.
+
+        SAFETY: the loop that watches the walk sends them, no timer: if it hangs or its process
+        dies, the poses end and the node brakes by itself.
+        """
+        for _ in range(WALK_POSE_LOOKS):
+            self._step_walk.send_pose()
+            self._sleep_robot(1.0 / (STEP_RATE_HZ * WALK_POSE_LOOKS), threading.Event())
+
+    def _step_drive_target(self, run, cfg, phase, tol):
+        """
+        Have the policy's node walk to the target, turning on the way; return once it stands.
+
+        It is stopped where it first arrives: it would correct twice more, and near a table a
+        step too many is worse than a miss, which the caller judges at rest. A walk in is stopped
+        on the way too where it passes its target by more than _step_past_allowed. The goal ends
+        when the way there has no clearance (`tol`, m: the slack of _step_clear), and STALLED or
+        HALTED when the node does not walk, leaves the way or takes over step_walk_target_sec.
+        """
+        walk, err = self._step_walk, self._step_err(cfg)
+        self.get_logger().info(f'step: {phase} from error {_fmt(err)}, to a target')
+        outcome = R.STALLED if self._step_walked else R.REFUSED
+        if not self._step_clear(cfg, tol)(*way_poses(*err, cfg)):
+            raise _StepEnd(outcome, 'the walk there does not keep the clearances and the '
+                                    f'workspace: {phase} from error {_fmt(err)}')
+        if not walk.taken():
+            raise _StepEnd(outcome, f'no node walks to targets on {cfg.walk_target_topic}')
+        begin = self.robot_now()
+        while self.robot_now() - begin < WALK_POSES_SEC:
+            self._step_check(run, cfg)
+            self._step_guard(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            self._step_walk_beat()
+        start, target = self._step_odom(cfg), self._step_target
+        # m past the target the base may be: one that starts past it is not stopped at once
+        allowed = (self._step_past_allowed() + max(0.0, way_off(start, target, start)[0])
+                   if phase == 'approach' else math.inf)
+        self._step_walked, self._step_zero_since = True, None
+        t0, stood = self.robot_now(), None
+        # (robot s, m to the target) over the last WALK_AWAY_SEC, and the least so far
+        ways, nearest = deque(), math.inf
+        try:
+            walk.send(target)
+            while True:
+                self._step_check(run, cfg)
+                self._step_guard(run, cfg)
+                pose, gone = self._step_odom(cfg), self.robot_now() - t0
+                word, why = walk.state()
+                past, beside = way_off(start, target, pose)
+                if word in THERE:
+                    break
+                if past > allowed:
+                    self.get_logger().info(f'step: {phase} is {past:.3f} m past its target')
+                    break
+                if word is None and gone > WALK_ANSWER_SEC:
+                    raise _StepEnd(R.HALTED, "the policy's node does not answer the walk target")
+                if word not in (None, WALKING):
+                    raise _StepEnd(R.HALTED, f"the policy's node ended the walk: {word} {why}"
+                                             + (' (odometry)' if word == LOST else ''))
+                if beside > WALK_BESIDE_M:
+                    raise _StepEnd(R.STALLED, f'the walk went {beside:.2f} m off its line')
+                far = math.dist(pose[:2], target[:2])
+                ways.append((gone, far))
+                nearest = min(nearest, far)
+                while ways[0][0] < gone - WALK_AWAY_SEC:
+                    ways.popleft()
+                # SAFETY: the sooner a robot that walks away is stopped, the less it still goes
+                if far > nearest + WALK_AWAY_M and far > ways[0][1]:
+                    raise _StepEnd(R.STALLED, f'the walk went away from its target: {far:.2f} m '
+                                              f'after {nearest:.2f} m')
+                if gone > cfg.walk_target_sec:
+                    raise _StepEnd(R.STALLED, f'the walk did not arrive within {gone:.1f} s: '
+                                              + _fmt(self._step_err(cfg)))
+                self._step_feedback(run, phase, self._step_err(cfg), self._step_total)
+                self._step_walk_beat()
+            # SAFETY: it comes nearest to what is ahead while it brakes, so that is watched too
+            stood = self._step_walk_stop(run, cfg)
+        finally:
+            if stood is None:
+                # SAFETY: the node walks on by itself until it is told not to, whatever ended this
+                self._step_walk_stop()
+        self.get_logger().info(f'step: {phase} stops after {gone:.1f} s ({word}), stands after '
+                               f'{self.robot_now() - t0:.1f} s at {_fmt(self._step_err(cfg))}')
+        if not stood:
+            raise _StepEnd(R.HALTED, "the policy's node does not say that the robot stands")
+
+    def _step_past_allowed(self):
+        """
+        Return the m an approach may pass its target: WALK_PAST_M, or less near an edge.
+
+        SAFETY: it is stopped while the pelvis is still WALK_KEEP_M from the obstacle its distance
+        is measured to, for it goes on after the cancel.
+        """
+        room = self._step_anchor - relative(self._step_start, self._step_target)[0]
+        return max(WALK_PAST_MIN_M, min(WALK_PAST_M, room - WALK_KEEP_M))
+
+    def _step_walk_stop(self, run=None, cfg=None):
+        """
+        Cancel the walk to a target and wait until the node says it stands; return whether it does.
+
+        With `run` and `cfg` whatever must stop a move ends the wait too (_step_check,
+        _step_guard); without them neither is asked, for a goal that ends already.
+        SAFETY: the base poses end with this, so a node that heard no cancel brakes all the same.
+        """
+        walk, end = self._step_walk, self.robot_now() + WALK_STOP_SEC
+        walk.cancel()
+        while self.robot_now() < end:
+            word, _ = walk.state()
+            if word == STOPPED:
+                return True
+            if word not in (None, WALKING, STOPPING, *THERE):
+                break
+            if run is not None:
+                self._step_check(run, cfg)
+                self._step_guard(run, cfg)
+            self._step_publish((0.0, 0.0, 0.0))
+            self._step_walk_beat()
+            if walk.state()[0] in (None, WALKING, *THERE):
+                # until it answers: a cancel that overtakes its target ends nothing
+                walk.cancel()
+        self.get_logger().error('step: a cancelled walk to a target is not said to stand: '
+                                f'{walk.state()[0]}')
+        return False
 
     def _step_clear(self, cfg, slack):
         """
@@ -2485,6 +2678,7 @@ class StepSkill:
             self._step_start = self._step_last_pose = got[0]
             self._step_target = compose(got[0], dx, dy, dyaw)
 
+            self._step_walk_ready(cfg)
             self._step_check(run, cfg, nav=True)
             self._step_await_map(run, cfg)
             self._step_feedback(run, 'prep', (dx, dy, dyaw), self._step_total)

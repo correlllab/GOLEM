@@ -80,12 +80,13 @@ def _text(context, value):
 
 
 def _context(description, **args):
-    """Return a LaunchContext with description's defaults, overridden by args."""
+    """Return a LaunchContext with args and, as launch sets them, description's defaults."""
     context = LaunchContext()
+    # args first: a default may follow another argument
+    context.launch_configurations.update(args)
     for entity in description.entities:
         if isinstance(entity, DeclareLaunchArgument) and entity.default_value is not None:
-            context.launch_configurations[entity.name] = _text(context, entity.default_value)
-    context.launch_configurations.update(args)
+            entity.execute(context)
     return context
 
 
@@ -619,6 +620,25 @@ def test_top_level_files_run_the_leg_node(launch_file, sim, config):
     nodes = _legs(**dict(arguments, start_position_verified='true'))
     assert nodes['lowerbody_controller_node'] == Started('golem_lowerbody_rl', [], 0.0, {
         'robot': 'h12', 'config': config, 'policy': 'almi', 'use_sim_time': sim == 'true'})
+
+
+@pytest.mark.parametrize('args, arms', [
+    ({}, False),
+    ({'start_position_verified': 'true'}, True),
+    ({'start_position_verified': 'true', 'use_arms': 'false'}, False),
+    ({'use_arms': 'true'}, True),
+])
+def test_the_real_robots_arms_wait_for_the_verified_start_pose(args, arms):
+    """
+    SAFETY: a bare launch on the real H1-2 starts no arm controller.
+
+    frame_task_server moves both arms to home by itself, so it follows start_position_verified
+    unless use_arms says otherwise. The safety layer and the estop start either way.
+    """
+    passed = _passed_to('h12_real_robot.launch.py', 'h12_control.launch.py', **args)
+    nodes = _walk('h12_control.launch.py', **passed)
+    assert ('frame_task_server' in nodes, 'arm_planner_server' in nodes) == (arms, arms)
+    assert {'estop_node', 'safety_node'} <= set(nodes)
 
 
 def test_leg_block_passes_every_argument():

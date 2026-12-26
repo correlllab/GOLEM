@@ -193,7 +193,8 @@ result of each goal before continuing.
 
 **Coordinate with the operator and physically verify the starting pose before
 setting `start_position_verified:=true`.** This section covers the H1-2. See
-[The G1](#the-g1). The onboard PC runs natively, without Docker. **Start the
+[The G1](#the-g1). Put the robot in Unitree's debug mode first, so that GOLEM is the only
+software commanding it. The onboard PC runs natively, without Docker. **Start the
 bringup inside `tmux` there**: a lost SSH connection ends it otherwise, and a standing
 robot goes limp. Don't press Ctrl-S in its terminal.
 
@@ -209,8 +210,11 @@ G1's packages included, since `golem_bringup` exec_depends on them. The build in
 `CL_Assets` (run `git lfs pull` in it first): the H1-2's launches read the
 robot description from that package, not from `CL_Assets` directly.
 
-Leg commands are gated behind `start_position_verified:=true` (default false) —
-set it only after physically verifying the robot's pose. The `policy:=` policy
+Leg and arm commands are gated behind `start_position_verified:=true` (default false) —
+set it only after physically verifying the robot's pose. **About 5 s after the launch it
+swings both arms back and then forward to home, with no confirmation: keep clear of them,
+about 0.4 m behind to 0.6 m ahead of the pelvis.** `use_arms:=false` leaves the arms limp;
+the legs then hold their crouch and cannot engage. The `policy:=` policy
 (default `almi`; `golem_lowerbody_rl`'s `config/h12/robot.yaml` lists the H1-2's)
 then ramps the legs to its pre-pose crouch and, once `/lowstate` has been steady
 for 1 s and the arm controller commands, holds until

@@ -315,6 +315,8 @@ class StubNode(StepSkill):
         self.edge = None
         # world x of a mapped table's near edge ahead (the stub faces +x), or None
         self.table_x = None
+        # why the map tells nothing, or None
+        self.map_fault = None
         self.trusted = True
         self.hooks = []
         self._arm_halt_reason = None
@@ -395,6 +397,10 @@ class StubNode(StepSkill):
         if self.table_x is not None:
             room['+x'] = max(0.0, self.table_x - self.pose[0])
         return room
+
+    def _step_map_fault(self, cfg):
+        """Return the test's fault of the map."""
+        return self.map_fault
 
     def _step_map_trusted(self, cfg):
         """Return the test's verdict on the map ahead."""

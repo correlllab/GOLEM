@@ -5,6 +5,9 @@ The move (dx, dy, dyaw) is in base_footprint as it is when the goal is accepted
 (x forward, y left), and its target is anchored in `odom` then: golem_slam's level_odom
 publishes odom -> base_footprint, smooth where `map` can jump. The skill:
 
+  map -> golem_slam's OctoMap must have arrived within `step_map_max_age` and the base must have a
+      place in it as fresh as that, or the goal is refused: a missing or an old map would read as
+      nothing being near (_step_await_map);
   prep -> both arms to 'prep' (a held object rides there), unless they are already there;
   room -> the move is shortened, or refused when nothing is left, so the pelvis keeps
       `step_forward_clearance` from the nearest obstacle ahead in golem_slam's OctoMap
@@ -30,7 +33,7 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
   correct -> more steps and settles while the residual is outside tolerance.
 
 While the skill drives, an obstacle in the map nearer ahead than `step_stop_distance` makes
-it step back and end BLOCKED (_step_guard).
+it step back and end BLOCKED; a map that no longer comes ends it HALTED (_step_guard).
 
 The command law, the error, the stop and settle decisions and the forward bound are pure
 functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
@@ -121,6 +124,9 @@ BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
 # s of robot time the quiet wait may last before the goal fails
 QUIET_MAX_WAIT_SEC = 6.0
+# s of robot time a goal waits for a fresh map before it is refused: a node that has just started
+# gets the latched one within moments
+MAP_WAIT_SEC = 3.0
 # translation holds one lmg drive may walk under step_lmg_hold_max before the settle judges it
 LMG_MAX_SEGMENTS = 6
 # s of steady time a Nav2 goal may take to be accepted
@@ -275,6 +281,11 @@ STEP_PARAMS = {
                        'occupied cell centres (sensor_msgs/PointCloud2) the move is bounded by; '
                        'golem_slam\'s OctoMap keeps the table in front of the robot where the '
                        'head camera and the lidar scan no longer see it'),
+    'step_map_max_age': (
+        2.0, 's of robot time: SAFETY: with no map, or the last one longer ago than this, or the '
+             'base\'s place in it older, nothing is known of what is near: a step is refused, and '
+             'one under way ends on zero velocity (golem_slam sends the map at the scan\'s '
+             '10 Hz). 0 steps without asking'),
     'step_map_offset': (
         0.0, 'm subtracted from a mapped cell centre\'s distance (measured in the sim: the '
              'OctoMap\'s nearest centre reads 0.005-0.026 m nearer than a table\'s true near '
@@ -489,6 +500,7 @@ class StepConfig:
     quiet_sec: float
     nav_cmd_vel_topic: str
     map_topic: str
+    map_max_age: float
     map_offset: float
     map_seen_distance: float
     side_clearance: float
@@ -1285,6 +1297,8 @@ class StepSkill:
         self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
         self._step_map = None
+        # robot time (s) the latest map arrived
+        self._step_map_at = -math.inf
         # cell_key()s of near-edge cells the map held while the base stood far from them
         self._step_seen = set()
         # the near edge's cells ahead at the last _step_map_room, map frame
@@ -1298,6 +1312,43 @@ class StepSkill:
         """Keep the map's occupied cell centres in its own frame."""
         pts = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True)
         self._step_map = (msg.header.frame_id, np.asarray(pts, dtype=float).reshape(-1, 3))
+        self._step_map_at = self.robot_now()
+
+    def _step_map_fault(self, cfg):
+        """
+        Return why the map cannot tell what is near the base now, or None when it can.
+
+        SAFETY: corridor_room reads the same without a map as with one that has nothing near, so
+        whoever takes a free side for free asks here first. The map's age counts from its arrival:
+        it is sent again with every scan, changed or not.
+        """
+        if cfg.map_max_age <= 0.0:
+            return None
+        got = self._step_map
+        if got is None:
+            return 'no map has arrived'
+        age = self.robot_now() - self._step_map_at
+        if age > cfg.map_max_age:
+            return f'the last map arrived {age:.1f} s ago (limit {cfg.map_max_age:.1f} s)'
+        base, why = self._step_base_pose(got[0])
+        if base is None:
+            return f'the base has no place in the map: {why}'
+        if base[1] > cfg.map_max_age:
+            return (f'the base\'s place in the map is {base[1]:.1f} s old '
+                    f'(limit {cfg.map_max_age:.1f} s)')
+        return None
+
+    def _step_await_map(self, run, cfg):
+        """Return once the map tells what is near; raise REFUSED after MAP_WAIT_SEC without."""
+        end = self.robot_now() + MAP_WAIT_SEC
+        while True:
+            why = self._step_map_fault(cfg)
+            if why is None:
+                return
+            if self.robot_now() >= end:
+                raise _StepEnd(R.REFUSED, f'cannot see what is near: {why}')
+            self._step_check(run, cfg, nav=True)
+            self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
 
     def _step_map_room(self, cfg):
         """Return corridor_room of the map as the base stands now (every side None without one)."""
@@ -1585,6 +1636,12 @@ class StepSkill:
                 "another publisher sent /cmd_vel (or non-zero on Nav2's own topic) during the "
                 'step (an active Nav2 goal or a teleop?)'))
 
+    def _step_guard_map(self, cfg):
+        """Raise HALTED when the map no longer tells what is near (_step_map_fault)."""
+        why = self._step_map_fault(cfg)
+        if why is not None:
+            raise _StepEnd(R.HALTED, f'stopped, cannot see what is near: {why}')
+
     def _step_guard(self, run, cfg):
         """
         Step back and raise BLOCKED when a mapped obstacle is nearer ahead than cfg.stop_distance.
@@ -1593,8 +1650,10 @@ class StepSkill:
         that walks the thighs into its edge. While the skill drives, an obstacle in the map
         nearer ahead of the pelvis than step_stop_distance makes it command its slowest walk
         backward until the obstacle is BACKOFF_MARGIN_M farther, for at most BACKOFF_MAX_SEC, and
-        end the goal; the exit's zero commands follow.
+        end the goal; the exit's zero commands follow. Once the map no longer tells what is near it
+        raises HALTED, and walks no step back.
         """
+        self._step_guard_map(cfg)
         ahead = self._step_map_room(cfg)['+x']
         if ahead is None or ahead >= cfg.stop_distance:
             return
@@ -1603,6 +1662,7 @@ class StepSkill:
         end = self.robot_now() + BACKOFF_MAX_SEC
         while self.robot_now() < end:
             self._step_check(run, cfg)
+            self._step_guard_map(cfg)
             self._step_publish((-cfg.min_cmd[1], 0.0, 0.0))
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
             ahead = self._step_map_room(cfg)['+x']
@@ -2369,6 +2429,7 @@ class StepSkill:
             self._step_target = compose(got[0], dx, dy, dyaw)
 
             self._step_check(run, cfg, nav=True)
+            self._step_await_map(run, cfg)
             self._step_feedback(run, 'prep', (dx, dy, dyaw), self._step_total)
             if not self._step_arms_at_prep():
                 # SAFETY: an arm move that starts while the legs still sway out of the last
@@ -2383,6 +2444,8 @@ class StepSkill:
                 if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
                     self._step_check(run, cfg, nav=True)
                     raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
+            # the arms may have moved for long since it was last asked for
+            self._step_await_map(run, cfg)
             room = self._step_map_room(cfg)
             edge = self._step_edge_ahead(dy, cfg) if dx > 0.0 else None
             if edge is not None:

@@ -128,8 +128,9 @@ def test_one_graph():
                      'self_filter', 'level_cloud', 'octomap_server',
                      'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint',
                      'workspace', 'places'}
-    # Humble's navigation_launch remaps the controller but not the recoveries.
-    assert ('remap', 'behavior_server:cmd_vel', 'cmd_vel_nav') in h12
+    # Everything Nav2 drives with goes to the workspace node first.
+    for server in ('controller_server', 'behavior_server'):
+        assert ('remap', f'{server}:cmd_vel', 'cmd_vel_unchecked') in h12
     assert ('include', 'navigation_launch.py') in h12
 
 
@@ -229,6 +230,14 @@ def test_a_stale_nav2_command_ends_within_half_a_second(robot):
     with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as f:
         smoother = yaml.safe_load(f)['velocity_smoother']['ros__parameters']
     assert 0.3 < smoother['velocity_timeout'] <= 0.5
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_controller_waits_when_the_scans_stop(robot):
+    """The local costmap counts as old 0.5 s after the last scan; Nav2's default is never."""
+    with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as f:
+        costmap = yaml.safe_load(f)['local_costmap']['local_costmap']['ros__parameters']
+    assert costmap['obstacle_layer']['scan']['expected_update_rate'] == 0.5
 
 
 def test_nav2_publishes_on_cmd_vel_unless_told_otherwise():

@@ -532,6 +532,25 @@ def test_the_real_robots_arms_go_home_before_the_board_is_placed(make):
     assert all('left' not in goal for goal in robot.moves[second:])
 
 
+def test_the_real_robots_board_is_asked_for_until_both_cameras_see_it(make):
+    """A board hidden from the right hand is moved before the left arm starts, not after it."""
+    robot = SimRobot()
+    robot.blind['right'] = [True]
+    run = make(robot, real_robot=True)
+    moves_when_asked = []
+    ask = run.operator.ask
+    run.operator.ask = lambda text, always=False: (
+        moves_when_asked.append(len(robot.moves)), ask(text, always))[1]
+    assert run.session.run()['state'] == 'complete'
+    first, second = run.operator.always[:2]
+    assert 'not in view' not in first and 'not in view (right hand: ' in second
+    assert 'none behind a finger' in second and moves_when_asked[:2] == [0, 0]
+    # the looks that only check the place are no views
+    checks = [view for view in run.views('right') if view['purpose'] == 'placement']
+    assert len(checks) == 2 and not any(view['accepted'] for view in checks)
+    assert not any(view['purpose'] == 'placement' for view in run.views('left'))
+
+
 @pytest.mark.parametrize('answer', [SKIP, STOP])
 def test_the_real_robots_second_arm_needs_its_own_go(make, answer):
     """SAFETY: without it the right arm sends no goal and the run ends."""

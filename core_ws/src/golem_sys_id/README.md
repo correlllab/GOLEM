@@ -203,6 +203,9 @@ ros2 run golem_sys_id collect_hand_calibration --cols 8 --rows 5 --square-mm 40 
 2. **Nothing stands in front of the robot yet.** The first `go` takes both arms home, unchecked.
 3. The program asks for the board. Carry it to its spot from the far side, never between it and
    the robot, and step back before you answer: **the motors are on.**
+   Before the first move both cameras have to see all of it, its long side upright. An open finger
+   hides a corner of a board that is too far to one side, as when the robot stands turned: then
+   the program asks again, and the hand's newest picture in the images folder shows what is hidden.
 4. Every move asks for a `go`; a move may have several hops, each checked again. The right arm
    starts after a `go` of its own.
 

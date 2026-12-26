@@ -59,6 +59,8 @@ FAILED = 'FAILED'
 LOOK_AFTER = (REACHED, NOT_REACHED, REACHED_APPROXIMATE, STOPPED)
 
 GO, SKIP, STOP = 'go', 'skip', 'stop'
+# the purpose of a look that only checks where the board was put
+PLACEMENT = 'placement'
 
 # m, rad: a hand this near its target is there already, and is not sent
 THERE_M = 0.01
@@ -360,8 +362,12 @@ class Session:
             'else stays at the estop.\n' if self.real_robot else
             f'*** Put the board in front of the {run.arm.upper()} hand, where its camera sees it '
             'whole. ***\n')
+        hint = (
+            'Look at the newest picture of that hand in the images folder: every square has to '
+            'show, none behind a finger. Move the board to the middle between the two hands, or '
+            'farther away.\n' if self.real_robot else '')
         answer = self.operator.ask(
-            (f'The board is not in view ({tried}).\n' if tried else '') + place
+            (f'The board is not in view ({tried}).\n{hint}' if tried else '') + place
             + 'Both arms are at home and hold there. THEIR MOTORS STAY ON. Then step back, out '
               'of both arms\' reach.\n'
               f'go: the {run.arm} arm looks for the board, and may move as soon as it sees it. '
@@ -410,8 +416,10 @@ class Session:
         while not found:
             if run.handed_over and self._ask_for_board(run, tried) == SKIP:
                 return 'skipped by the operator', tried or ''
-            self.say(f'{run.arm} arm: looking for the board from home')
-            found, tried = self._look_at_home(run)
+            tried = self._not_seen_by_others(run) if run.handed_over else None
+            if tried is None:
+                self.say(f'{run.arm} arm: looking for the board from home')
+                found, tried = self._look_at_home(run)
             if not found and not run.handed_over:
                 return 'board not found', f'from home, {tried}'
         while True:
@@ -443,6 +451,21 @@ class Session:
                 self.say(f'{run.arm} arm: no usable view there ({why})')
                 if not self._find_again(run):
                     return 'board lost', why
+
+    def _not_seen_by_others(self, run):
+        """
+        Return why another arm's camera does not see the board from home, or None.
+
+        Only with real_robot, where the board is placed once for every arm: before the first
+        arm moves it can still be moved, and afterwards the views would not fit together.
+        """
+        for arm in self.arms if self.real_robot else ():
+            if arm != run.arm:
+                self.say(f'{arm} arm: checking that its camera sees the board too')
+                seen, why = self._look(self.runs[arm], PLACEMENT, None, None, None)
+                if not seen:
+                    return f'{arm} hand: {why}'
+        return None
 
     def _look_at_home(self, run):
         """Look from home until the board is seen, home_looks times; return (seen, tried)."""
@@ -771,7 +794,8 @@ class Session:
         """
         Take a burst, detect the board, save it all; return (whether it is a view, why not).
 
-        `purpose`: what the look is for. `moved`, `command`: the move before it and its target
+        `purpose`: what the look is for; a PLACEMENT one is no view for the belief, and its
+        first value says whether the board was seen. `moved`, `command`: the move before it and its target
         in the pelvis frame. `candidate`: the view it was meant to be.
         """
         self.robot.check()
@@ -791,8 +815,10 @@ class Session:
             why = look.problem or (f'{len(good)} of {len(look.frames)} frames show the board: '
                                    f'{tally(reasons + list(look.dropped))}')
         best = min(good, key=lambda item: item[1].rms_px) if good else None
-        if why is None:
-            why = self._believe(run, *best, candidate)
+        seen = why is None
+        if seen:
+            why = ("seen; only the board's place was checked" if purpose == PLACEMENT else
+                   self._believe(run, *best, candidate))
         if why is None:
             run.T_seen.append(np.array(self.robot.arm_state(run.arm).T_fixed_grasp))
         number = self.dataset.add_view(run.arm, {
@@ -804,7 +830,7 @@ class Session:
             'action': None if moved is None else vars(moved),
             'dropped_frames': list(look.dropped)}, frames)
         self.say(f'{run.arm} arm: look {number}: ' + ('kept' if why is None else why))
-        return why is None, why
+        return (seen if purpose == PLACEMENT else why is None), why
 
     def _detection(self, run, frame):
         """Return (Detection or None, why the frame is no good or None) of one Frame."""

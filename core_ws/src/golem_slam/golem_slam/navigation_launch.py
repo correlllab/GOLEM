@@ -222,8 +222,9 @@ def _pipeline(context):
         remappings=[('footprint', '/local_costmap/footprint')],
     )
 
-    # The workspace polygon the operator confirms: keepout masks for both costmaps, and
-    # Nav2's goals canceled past the stop margin. Nav2 is unbounded until then.
+    # Between Nav2 and its velocity smoother: stops the drive when the robot's pose is old.
+    # Also the workspace polygon the operator confirms: keepout masks for both costmaps, and
+    # the same stop past the stop margin. Nav2 is unbounded until then.
     # SAFETY: workspace_confirmed is refused without use_sim_time.
     workspace_node = Node(
         package='golem_slam',
@@ -291,10 +292,11 @@ def _pipeline(context):
     smoother_remap = ([] if nav_cmd_vel_topic == DEFAULT_NAV_CMD_VEL_TOPIC else
                       [SetRemap(src='velocity_smoother:cmd_vel_smoothed', dst=nav_cmd_vel_topic)])
     nav2_launch = GroupAction(actions=[
-        # Humble's navigation_launch remaps the controller's cmd_vel to the
-        # velocity smoother's input but not the recoveries'; this node-scoped rule
-        # sends every Nav2 command through the smoother and its limits.
-        SetRemap(src='behavior_server:cmd_vel', dst='cmd_vel_nav'),
+        # SAFETY: the controller's and the recoveries' velocities go to the workspace node,
+        # which passes them to the velocity smoother's input (cmd_vel_nav) only while the
+        # robot's pose is fresh. Node-scoped, they come before navigation_launch's own remap.
+        SetRemap(src='controller_server:cmd_vel', dst='cmd_vel_unchecked'),
+        SetRemap(src='behavior_server:cmd_vel', dst='cmd_vel_unchecked'),
         *smoother_remap,
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(

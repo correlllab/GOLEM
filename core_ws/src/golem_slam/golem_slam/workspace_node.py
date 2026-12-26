@@ -1,5 +1,5 @@
 """
-Take the workspace polygon from the operator and keep Nav2's driving inside it.
+Pass Nav2's commands on while the robot knows where it is, inside the operator's polygon.
 
 Every start has no workspace. The operator makes a draft, in the map frame, from RViz's
 "Publish Point" tool (/clicked_point), by standing the robot on each corner
@@ -19,6 +19,13 @@ While the robot stands there the planner's mask is open round it, towards the in
 
 A confirmed workspace is ready only once the planner's costmap shows its keepout, and while
 /projected_map, the map both costmaps are made from, keeps coming.
+
+SAFETY: every velocity of Nav2 goes through this node (cmd_vel_unchecked to cmd_vel_nav, the
+velocity smoother's input), with or without a workspace: when the node dies, nothing drives
+the legs. Nav2 itself never looks at the age of the robot's pose. Once the pose is older than
+POSE_MAX_AGE, or a workspace stops the drive, zero goes on instead and Nav2's goals are
+canceled; Nav2 is let through again only after its drive is over (DRIVE_OVER), so that the
+robot does not walk off by itself when the lidar comes back.
 
 SAFETY: a jump of map -> odom (SLAM correcting the map under the robot) can leave the
 polygon wrong against the room. The node then cancels Nav2's goals and is no longer ready
@@ -41,14 +48,16 @@ from array import array
 from datetime import datetime, timezone
 import math
 import os
+import time
 
 import numpy as np
 from scipy import ndimage
 import rclpy
 from action_msgs.srv import CancelGoal
-from geometry_msgs.msg import Point, PointStamped
+from geometry_msgs.msg import Point, PointStamped, Twist
 from nav2_msgs.msg import CostmapFilterInfo
 from nav_msgs.msg import OccupancyGrid
+from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -82,6 +91,10 @@ NAV2_ACTIONS = ('navigate_to_pose', 'navigate_through_poses', 'follow_path', 'ba
                 'drive_on_heading')
 # s: a robot pose older than this is not known
 POSE_MAX_AGE = 0.5
+# s a stamp may lie ahead of the clock; further ahead, the clock was set back
+CLOCK_SLACK = 0.1
+# s without a moving command after which a stopped drive of Nav2 is over
+DRIVE_OVER = 1.0
 # s between two cancels while the robot stays past the margin
 CANCEL_PERIOD = 0.5
 # m the robot moves past the planner's limit before the way back in is opened anew from there
@@ -198,6 +211,10 @@ class WorkspaceNode(Node):
         self.costmap, self.costmap_sub = None, None
         self.map_to_odom = None
         self.last_cancel = None
+        # the robot has been in the map; its pose's last stamp (ns) and when it came (monotonic s)
+        self.located, self.pose_stamp, self.pose_came = False, None, 0.0
+        # Nav2's commands are held at zero; when it last sent one that moves (monotonic s)
+        self.held, self.moved_at = False, -math.inf
         # the robot's (x, y) the planner's mask is open round, or None; when it was opened
         self.way_in, self.way_in_at = None, None
         self.tf_buffer = Buffer()
@@ -213,6 +230,8 @@ class WorkspaceNode(Node):
                                      base=0.0, multiplier=1.0)
             info.header.frame_id = MAP_FRAME
             self.infos[costmap].publish(info)
+        self.commands = self.create_publisher(Twist, 'cmd_vel_nav', 1)
+        self.create_subscription(Twist, 'cmd_vel_unchecked', self._on_command, 1)
         self.state_pub = self.create_publisher(String, STATE_TOPIC, 1)
         self.marker_pub = self.create_publisher(MarkerArray, '/workspace/markers', latched)
         self.cancels = [self.create_client(CancelGoal, f'/{name}/_action/cancel_goal')
@@ -233,7 +252,8 @@ class WorkspaceNode(Node):
                 self.get_logger().error(f'no draft: {error}')
         self._publish_masks()
         self._publish_markers()
-        self.create_timer(1.0 / rate, self._tick)
+        # SAFETY: steady, or the guard pauses for as long as the wall clock is set back
+        self.create_timer(1.0 / rate, self._tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
     def _service(self, action):
         """Return a Trigger callback that answers with action's text, or its ValueError's."""
@@ -261,6 +281,13 @@ class WorkspaceNode(Node):
         """Return the robot's (x, y, yaw) in the map; ValueError when it is not known now."""
         pose, stamp = self._lookup(MAP_FRAME, self.base_frame)
         age = (self.get_clock().now() - stamp).nanoseconds * 1e-9
+        if age < -CLOCK_SLACK:
+            raise ValueError(f"the robot's pose in the map is {-age:.1f} s ahead of the clock")
+        if stamp.nanoseconds != self.pose_stamp:
+            self.pose_stamp, self.pose_came = stamp.nanoseconds, time.monotonic()
+        if not self.get_parameter('use_sim_time').value:
+            # a wall clock set back makes a frozen pose look younger than it is
+            age = max(age, time.monotonic() - self.pose_came)
         if age > POSE_MAX_AGE:
             raise ValueError(f"the robot's pose in the map is {age:.1f} s old")
         return pose
@@ -274,6 +301,8 @@ class WorkspaceNode(Node):
         if self.map_heard is None:
             return f'no {MAP_TOPIC} has come'
         age = (self.get_clock().now() - self.map_heard).nanoseconds * 1e-9
+        if age < -CLOCK_SLACK:
+            return f'the clock was set back since the last {MAP_TOPIC}'
         if age > self.map_timeout:
             return f'{MAP_TOPIC} has been quiet for {age:.0f} s: is the lidar running?'
         return ''
@@ -393,24 +422,48 @@ class WorkspaceNode(Node):
         return WorkspaceState(not why, why, self.workspace)
 
     def _tick(self):
-        """Publish the state and stop the drive past the margin or after a map jump."""
+        """Publish the state and stop the drive when must_stop says so."""
         if self.confirm_file:
             self._confirm_from_launch()
         self._watch_map()
         self._watch_costmap()
-        if self.workspace is not None:
-            why = self.doubt
-            try:
-                pose = self.robot_pose()
-                ok, outside = self.workspace.fits(*pose)
-                why = why or ('' if ok else outside)
-                if not why:
-                    self._open_way_in(*pose[:2])
-            except ValueError as error:
-                why = why or str(error)
-            if why:
-                self._stop_nav2(why)
+        why, pose = self.must_stop()
+        if not why:
+            self.located = True
+            if self.workspace is not None:
+                self._open_way_in(*pose[:2])
+        elif self.located:
+            # whether commands come or not: a goal may wait for the scan to come back
+            self._hold(why)
         self.state_pub.publish(String(data=self.state().to_json()))
+
+    def must_stop(self):
+        """Return why Nav2 must not drive now ('' when it may) and the robot's pose, or None."""
+        try:
+            pose = self.robot_pose()
+        except ValueError as error:
+            return self.doubt or str(error), None
+        if self.workspace is None:
+            return '', pose
+        ok, outside = self.workspace.fits(*pose)
+        return self.doubt or ('' if ok else outside), pose
+
+    def _on_command(self, msg):
+        """Pass a velocity of Nav2 on, or zero in its place while the drive is held."""
+        why, _ = self.must_stop()
+        now = time.monotonic()
+        if why:
+            self._hold(why)
+        elif self.held and now - self.moved_at > DRIVE_OVER:
+            self.held = False
+        if msg.linear.x or msg.linear.y or msg.angular.z:
+            self.moved_at = now
+        self.commands.publish(Twist() if self.held else msg)
+
+    def _hold(self, why):
+        """Hold Nav2's commands at zero until its drive is over, and cancel its goals."""
+        self.held = True
+        self._stop_nav2(why)
 
     def _centre_room(self, x, y):
         """Return how far (m) inside the planner's limit a point of the workspace lies."""

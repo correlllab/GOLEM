@@ -258,6 +258,8 @@ local_costmap:
         observation_sources: scan
         scan:
           topic: /converted_scan
+          # SAFETY: without scans the controller waits instead of driving on old obstacles
+          expected_update_rate: 0.5
           data_type: "LaserScan"
           marking: True
           clearing: True

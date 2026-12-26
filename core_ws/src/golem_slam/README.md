@@ -56,7 +56,8 @@ The same nodes, executables and remaps on every robot:
   within 0.5 s, it is the body alone, so a hand
   reaching for a handle or a counter does not stop the base. The global costmap
   keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
-- `workspace`: the polygon that bounds Nav2's driving, once confirmed (below);
+- `workspace`: passes Nav2's velocities on while the robot's pose is fresh, and keeps the
+  polygon that bounds its driving, once confirmed (below);
 - `places`: saves the map and the polygon as a named place, when asked (below);
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
@@ -88,10 +89,18 @@ ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded 
 confirmed polygon counts as ready in `/workspace/state` only once the planner's costmap
 shows it, and not while the map is quiet. Neither stops a goal that is already running.
 
+**The node also stands between Nav2 and the legs**, with or without a polygon: every velocity
+of Nav2 passes through it (`cmd_vel_unchecked` to `cmd_vel_nav`, then the velocity smoother).
+Nav2 does not look at how old the robot's pose is. Once `map` -> `base_footprint` is older
+than 0.5 s, because the lidar, the odometry or SLAM stopped, the node sends zero and cancels
+Nav2's goals. The same drive never goes on by itself: send a new goal once the pose is back.
+With the node dead nothing reaches the smoother and the legs stand. Velocities that do not
+come from Nav2 are not covered.
+
 The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
 footprint's radius inside the edge (1.16 m on the H1-2 with a 0.5 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
-lost, the node cancels Nav2's goals. Nav2 cannot then drive the robot back from the edge:
+lost, the node stops the drive. Nav2 cannot then drive the robot back from the edge:
 walk it in by hand, or `/workspace/clear`. Between the planner's limit and that stop Nav2
 can still drive it back in: the node opens the planner's mask round the robot, towards the
 inside only. Near the edge only the planner's limit and this

@@ -2,7 +2,7 @@
 
 import types
 
-from golem_skills.base import POSTURE_RETRY_CLIMB_M, SkillsBase, raised_route
+from golem_skills.base import POSTURE_RETRY_CLIMB_M, SkillsBase
 from golem_skills.grasp_synthesis.common import pose_at
 from golem_skills.robots import robot_profile
 
@@ -18,6 +18,9 @@ class _Log:
     def warn(self, *_a, **_k):
         """Drop a warning."""
 
+    def error(self, *_a, **_k):
+        """Drop an error."""
+
 
 class FakeSkills:
     """Stand in for SkillsBase's arm moves: each send returns the next scripted result."""
@@ -27,12 +30,13 @@ class FakeSkills:
         self.script = list(script)
         self.sent = []
         self._last_planning_failed = False
-        # the scripted planning failures are lmg_deploy's refusals, and for an obstacle
-        self._last_plan_refused = self._last_goal_blocked = False
+        # the scripted planning failures name an obstacle at the posture
+        self._last_goal_blocked = False
+        self._last_way_unchecked = False
         self.robot = robot_profile('h12')
         self.now = 0.0
         self.hand = {'left': pose_at((0.30, 0.20, -0.12)), 'right': pose_at((0.35, -0.20, -0.15))}
-        for name in ('goto_posture', '_posture_move', '_posture_fallback', '_raised_route'):
+        for name in ('goto_posture', '_posture_move', '_posture_fallback'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
 
     def robot_now(self):
@@ -56,8 +60,9 @@ class FakeSkills:
         return self.hand['left' if frame.startswith('left') else 'right']
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag, **_kw):
-        """Record the move; return the scripted outcome."""
-        ok, planning = self.script.pop(0)
+        """Record the move; return the scripted outcome (a third item: the way is unchecked)."""
+        ok, planning, *unchecked = self.script.pop(0)
+        self._last_way_unchecked = unchecked == [True]
         self.sent.append((tag, do_plan, targets))
         self._last_planning_failed = planning
         return ok
@@ -89,29 +94,26 @@ def test_a_planning_failure_climbs_and_replans():
         assert abs(pose.position.z - (s.hand[arm].position.z + POSTURE_RETRY_CLIMB_M)) < 1e-9
 
 
-def test_two_planning_failures_take_the_raised_route():
-    """A second planning failure takes the three unplanned legs of the raised route."""
-    s = FakeSkills([(False, True), (True, False), (False, True),
-                    (True, False), (True, False), (True, False)])
-    assert s.goto_posture('prep', PREP)
-    assert [p for _, p, _ in s.sent] == [True, False, True, False, False, False]
-    assert s.sent[-1][0] == "posture 'prep' route 3/3"
-
-
-def test_a_posture_the_arm_planner_refuses_twice_is_never_sent_unplanned():
-    """SAFETY: after two refusals by lmg_deploy's planner the posture fails, no raised route."""
+def test_two_refused_plans_end_the_move():
+    """SAFETY: with no plan after the climb nothing goes to the posture unplanned."""
     s = FakeSkills([(False, True), (True, False), (False, True)])
-    s._last_plan_refused = True
     assert not s.goto_posture('prep', PREP)
     assert [p for _, p, _ in s.sent] == [True, False, True]
 
 
 def test_a_posture_refused_for_an_obstacle_at_it_fails_at_once():
-    """SAFETY: a refusal that names an obstacle at the posture sends nothing more, nor later."""
+    """SAFETY: a refusal that names an obstacle at the posture is asked anew, never gone round."""
     s = FakeSkills([(False, True), (False, True)])
-    s._last_plan_refused = s._last_goal_blocked = True
+    s._last_goal_blocked = True
     assert not s.goto_posture('prep', PREP) and not s.goto_posture('prep', PREP)
     assert [p for _, p, _ in s.sent] == [True, True]
+
+
+def test_an_unchecked_way_moves_nothing_unplanned():
+    """SAFETY: while no planner knows the obstacles there is not even the climb."""
+    s = FakeSkills([(False, True, True)])
+    assert not s.goto_posture('prep', PREP)
+    assert [p for _, p, _ in s.sent] == [True]
 
 
 def test_a_failed_climb_ends_the_fallback():
@@ -119,16 +121,6 @@ def test_a_failed_climb_ends_the_fallback():
     s = FakeSkills([(False, True), (False, False)])
     assert not s.goto_posture('prep', PREP)
     assert len(s.sent) == 2
-
-
-def test_raised_route_goes_over_the_top():
-    """The route climbs above the higher end, crosses, then descends onto the target."""
-    start, target = pose_at((0.35, -0.20, -0.15)), pose_at((0.25, -0.28, 0.18))
-    up, over, end = raised_route(start, target, 0.05)
-    assert (up.position.x, up.position.y) == (0.35, -0.20)
-    assert abs(up.position.z - 0.23) < 1e-9 and abs(over.position.z - 0.23) < 1e-9
-    assert (over.position.x, over.position.y) == (0.25, -0.28)
-    assert end is target
 
 
 def test_a_hand_already_at_its_posture_holds():
@@ -140,11 +132,3 @@ def test_a_hand_already_at_its_posture_holds():
     s.hand['left'].orientation.z, s.hand['left'].orientation.w = qz, qw
     assert s.goto_posture('prep', PREP)
     assert list(s.sent[1][2]) == ['right']
-
-
-def test_a_route_waypoint_stopped_short_is_passed_over():
-    """A route leg that stops short (no halt) does not end the route; the last leg decides."""
-    s = FakeSkills([(False, True), (True, False), (False, True),
-                    (False, False), (True, False), (True, False)])
-    assert s.goto_posture('prep', PREP)
-    assert s.sent[-1][0] == "posture 'prep' route 3/3"

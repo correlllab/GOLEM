@@ -37,8 +37,10 @@ golem_upper_ik's IK plays that role through the safety layer.
 
 The onboard bringup, `h12_real_robot.launch.py`, defaults to ALMI
 (`policy:=almi`); every leg path stays behind the `start_position_verified`
-interlock. Hoist the robot first — snug, legs free to bend — and keep a hand
-on the e-stop. Launching IS the start of motion:
+interlock, and the arms with it. Put the robot in Unitree's debug mode, hoist
+it — snug, legs free to bend — and keep a hand on the e-stop. Launching IS the
+start of motion, of the legs and, about 5 s later, of both arms, which swing
+back and then forward to home without a confirmation:
 
 ```bash
 ros2 launch golem_bringup h12_real_robot.launch.py start_position_verified:=true

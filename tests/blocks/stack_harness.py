@@ -140,7 +140,7 @@ REACH_STEP_MIN = 0.06  # m: a reach step shorter than this is scaled up (STEP_MI
 TURN_MIN_EDGE = 0.30  # m: no yaw goal from nearer the table's edge; a turn there swings a corner into the pelvis
 TURN_EDGE = 0.40  # m: where the robot backs off to before turning
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
-APPROACH_MAX = 0.8  # m, the longest forward approach goal
+APPROACH_MAX = 0.5  # m, the longest forward approach goal: golem_skills' step_max_lin, over which a step is refused
 # A stance retry starts only on steady legs: the least leg margin (golem_safety's limits, read
 # on /joint_states) at least RETRY_MIN_MARGIN for RETRY_STEADY_S of sim time, waited for up to
 # RETRY_WAIT_S; else the step skill's marginal-stance recovery walk (a straight step back of
@@ -510,7 +510,7 @@ def coarse_band(band):
     return {**band, "y_tol": max(band["y_tol"], COARSE_Y_TOL), "yaw_tol": max(band["yaw_tol"], COARSE_YAW_TOL)}
 
 
-def stance_action(stance, band, done=None, edge_only=False, coarse=False):
+def stance_action(stance, band, done=None, edge_only=False, coarse=False, longest=APPROACH_MAX):
     """Return the next stance correction: (kind, (dx, dy, dyaw) base frame).
 
     kind: "ok" (inside every tolerance: no step), "back_to_turn", "yaw", "edge", "y", or
@@ -528,6 +528,7 @@ def stance_action(stance, band, done=None, edge_only=False, coarse=False):
     edge distance is corrected. A move shorter than STEP_MIN_MOVE, which the step skill would not
     make, aims at the band's far side in its direction instead. With `coarse` (--coarse-stance) the
     yaw is squared beyond the band's yaw_tol, there is one forward or back move and no side-step.
+    No forward move is longer than `longest` (m).
     """
     done = done or {}
     err = stance_error(stance, band)
@@ -552,7 +553,7 @@ def stance_action(stance, band, done=None, edge_only=False, coarse=False):
         far = band["edge_min"] if e > band["edge_max"] else band["edge_max"]
         dX = executable(e - aim) or executable(e - far)  # world +x: forward toward the table
         if dX is not None:
-            dX = min(dX, APPROACH_MAX)
+            dX = min(dX, longest)
             return "edge", (c * dX, -s * dX, 0.0)
     if err["y"] and not coarse and done.get("y", 0) < MAX_SIDE_STEPS and not done.get("y_blocked"):
         dY = band["y"] - stance["y"]
@@ -755,6 +756,7 @@ class Harness:
         self.edge_backoff_done = False  # the once-per-run "step back first" back-off
         self.opening_backoff = True  # back off once at the first stance, hands empty
         self.coarse_stance = False  # --coarse-stance: coarse_band, one move and one turn, no restance or reach steps
+        self.approach_max = APPROACH_MAX  # --approach-max: m, a longer approach goes in several walks
         self.stance_retries = 0  # --stance-retries: re-approaches after an edge move that ends BLOCKED, STALLED or wandered
         self.yaw_cap = 0.0  # rad: arm-side turns keep the yaw within this of the band's; 0 no cap
         self.far_row_place_aim = None  # m: a far-row place target's edge aim; None FAR_ROW_AIM
@@ -1283,7 +1285,8 @@ class Harness:
         retries = 0 if edge_only else self.stance_retries
         max_steps += 3 * retries
         while len(rec["steps"]) < max_steps and not self.base_wandered:
-            kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only, self.coarse_stance)
+            kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only, self.coarse_stance,
+                                                 self.approach_max)
             if kind in ("ok", "stop"):
                 break
             # The step back that lets the map see the edge: only before a forward edge move (a
@@ -1296,7 +1299,10 @@ class Harness:
                 s = send(kind, dx, dy, dyaw)
                 stale = "odometry" in (s["message"] or "")
                 if kind in ("y", "edge"):
-                    done[kind] += 0 if stale else 1
+                    # a walk cut to the longest one is only a part of the approach
+                    part = (kind == "edge" and dx > 0 and s.get("outcome") == "REACHED"
+                            and math.hypot(dx, dy) >= self.approach_max - 1e-6)
+                    done[kind] += 0 if stale or part else 1
                     done["y_blocked"] |= kind == "y" and s.get("outcome") in ("STALLED", "UNSTEADY")
                 elif not stale:
                     done[{"back_to_turn": "back"}.get(kind, kind)] = True
@@ -2097,6 +2103,7 @@ def run(args):
     h.arm_side = args.arm_side_stance == "on"
     h.opening_backoff = args.opening_backoff == "on"
     h.coarse_stance = args.coarse_stance == "on"
+    h.approach_max = args.approach_max
     h.stance_retries = args.stance_retries
     h.yaw_cap = args.yaw_cap
     h.far_row_place_aim = args.far_row_place_aim
@@ -2212,6 +2219,9 @@ def main():
     parser.add_argument("--coarse-stance", choices=["on", "off"], default="off",
                         help="stance bands at least 8 cm / 0.15 rad wide, one turn and one forward or back move, "
                              "no side-step, restance or reach step (default off)")
+    parser.add_argument("--approach-max", type=float, default=APPROACH_MAX,
+                        help="m: the longest forward approach goal, golem_skills' cap on a step (0.7 under its lmg "
+                             "profile); a longer approach goes in several walks")
     parser.add_argument("--stance-retries", type=int, default=0,
                         help="re-approaches per stance phase after a forward move that ends BLOCKED, STALLED "
                              "or yawed out of the band (default 0)")

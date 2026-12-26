@@ -178,7 +178,7 @@ def test_the_controller_follows_the_path_to_its_end():
     assert ctrl.path is None
 
 
-@pytest.mark.parametrize("stop", ["hold_joints", "hold_arms", "request_arm_goal", "reset"])
+@pytest.mark.parametrize("stop", ["hold_joints", "request_arm_goal", "reset"])
 def test_whatever_stops_the_arms_ends_the_path(stop):
     """A guard stop, a cancel, a new goal and an episode restart each drop the rest of the path."""
     ctrl, _ = shipped._controller()
@@ -188,7 +188,7 @@ def test_whatever_stops_the_arms_ends_the_path(stop):
     q = ctrl.default.copy()
     q[UPPER_START:] = ctrl.ik_q
     state = RobotState(q=q, dq=np.zeros(27), quat=np.array([1.0, 0.0, 0.0, 0.0]), gyro=np.zeros(3))
-    {"hold_joints": lambda: ctrl.hold_joints(q), "hold_arms": lambda: ctrl.hold_arms(q, [0]),
+    {"hold_joints": lambda: ctrl.hold_joints(q),
      "request_arm_goal": lambda: ctrl.request_arm_goal(ctrl.rest_pose), "reset": lambda: ctrl.reset(state)}[stop]()
     assert ctrl.path is None
 
@@ -432,14 +432,14 @@ def test_a_planned_goal_out_of_reach_is_refused(solver):
 
 
 def test_a_cancel_on_a_planned_path_stops_both_arms():
-    """The path moves the torso and both arms, so stopping one leaves neither to travel on unchecked."""
+    """The path moves the torso and both arms, so a stop leaves neither to travel on unchecked."""
     ctrl, _ = shipped._controller()
     _follow(ctrl, _path(ctrl))
     _run(ctrl, 50)
     q = ctrl.default.copy()
     q[UPPER_START:] = ctrl.ik_q
     ctrl.traj_v[:] = 1.0
-    ctrl.hold_arms(q, [1])
+    ctrl.hold_joints(q)
     np.testing.assert_allclose(ctrl.seed_q, q[UPPER_START:])
     np.testing.assert_allclose(ctrl.traj_v, 0.0)
 

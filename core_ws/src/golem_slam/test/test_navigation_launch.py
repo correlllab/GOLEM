@@ -209,14 +209,18 @@ def test_profiles_drive_the_differences(robot):
     assert ('footprint', '/local_costmap/footprint') in remaps(context, footprint)
 
 
-def test_arm_footprint_false_keeps_the_body_polygon():
-    """arm_footprint:=false gives dynamic_footprint no arm links: the body polygon alone."""
+def test_arm_footprint_false_leaves_the_costmap_its_own_footprint():
+    """
+    arm_footprint:=false starts no dynamic_footprint, so nothing rewrites Nav2's footprint.
+
+    Each footprint message can turn MPPI's commands into NaN (navigation_launch.py).
+    """
     context, actions = pipeline('h12', arm_footprint='false')
-    _, values, _ = nodes(context, actions)['dynamic_footprint']
-    assert [link for link in values['arm_links'] if link] == []
+    without = nodes(context, actions)
+    assert not [name for name, (node, _, _) in without.items()
+                if any('footprint' in target for _, target in remaps(context, node))]
     context, actions = pipeline('h12')
-    _, values, _ = nodes(context, actions)['dynamic_footprint']
-    assert [link for link in values['arm_links'] if link]
+    assert set(nodes(context, actions)) - set(without) == {'dynamic_footprint'}
 
 
 @pytest.mark.parametrize('robot', ROBOTS)

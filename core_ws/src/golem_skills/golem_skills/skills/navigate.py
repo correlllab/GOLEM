@@ -29,10 +29,13 @@ from custom_ros_messages.action import SkillNavigate, SkillRetrieveMemory
 
 from ..actions.execution import MotionRun
 from ..robots import ARMS
-from .step import MAP_FRAME, NAV_ACCEPT_SEC, NAVIGATE_ACTION, is_still, wrap_angle
+from .step import MAP_FRAME, is_still, wrap_angle
 
 
 RETRIEVE_ACTION = '/skill/retrieve_memory'
+NAVIGATE_ACTION = '/navigate_to_pose'
+# s of steady time a Nav2 goal may take to be accepted
+NAV_ACCEPT_SEC = 10.0
 # s of steady time to wait for the memory's and Nav2's action servers
 SERVER_WAIT_SEC = 2.0
 # s of robot time one retrieval may take (one text embedding and an index search)

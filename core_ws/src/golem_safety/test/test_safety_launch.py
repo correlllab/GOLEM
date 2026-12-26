@@ -8,7 +8,7 @@ import importlib.util
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
-from golem_safety import safety_layer
+from golem_safety import running_stack, safety_layer
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument, TimerAction
 from launch.utilities import perform_substitutions
@@ -20,6 +20,12 @@ import yaml
 SHARE = Path(get_package_share_directory('golem_safety'))
 SIM, REAL = 'safety_sim.launch.py', 'safety_real.launch.py'
 ROBOTS = sorted(path.stem for path in (SHARE / 'robots').glob('*.yaml'))
+
+
+@pytest.fixture(autouse=True)
+def no_other_stack(monkeypatch):
+    """Find no running stack: these tests are about what the files start on a free robot."""
+    monkeypatch.setattr(running_stack, 'other_writers', dict)
 
 
 def _description(launch_file):
@@ -155,3 +161,12 @@ def test_the_default_delay_covers_the_estop_boxs_start():
     """SAFETY: by default safety_node starts after estop_node, which it would latch on."""
     for launch_file in (SIM, REAL):
         assert _started(launch_file, robot='h12', config='x')[1][3] == 3.0
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_driven_robot_gets_no_second_layer(monkeypatch, robot):
+    """SAFETY: safety_real starts nothing while another safety layer runs; a sim doesn't look."""
+    monkeypatch.setattr(running_stack, 'other_writers', lambda: {'/lowcmd': 'safety_node'})
+    with pytest.raises(RuntimeError, match='already being driven .*/lowcmd by safety_node'):
+        _started(REAL, robot=robot, config='x')
+    assert _started(SIM, robot=robot, config='x')

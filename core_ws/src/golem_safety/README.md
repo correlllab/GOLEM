@@ -23,7 +23,10 @@ opens that one on domain 0, the real robot's, whatever `ROS_DOMAIN_ID` says.
 Neither takes `sim` as an argument, and each refuses one that contradicts it.
 `golem_safety/safety_layer.py` builds both from `layers/<robot>.yaml`, which says what a
 robot runs beside `safety_node` ([keys](config/example.layer.yaml)).
-**Never start a second safety node on that domain.**
+**Never start a second safety node on that domain.** On a real robot its estop node
+publishes "pressed" and the running relay latches. `safety_real` and the real bringups
+therefore look for 2 s for publishers of `/lowcmd` and `/estop/*` and refuse to start when
+they find one (`running_stack.py`). A node started by hand with `ros2 run` is not checked.
 
 For package development, run these commands in `core_ws` in the ROS container
 with the stack stopped. The last command lists arguments without starting a relay.
@@ -107,6 +110,10 @@ no hand cameras and nothing below the thighs.
   continue to be relayed. A frozen leg command cannot balance the robot.
   A new writer must wait for `single_writer.handover_seconds` of silence.
   Overlapping writers on one input latch the estop.
+- **A paused terminal.** `ros2 launch` stops reading its nodes while its terminal is
+  paused (Ctrl-S). `safety_node`, the leg node, the whole-body policy and the arm nodes
+  then drop log lines and run on. **A closed terminal or a lost SSH connection ends the
+  bringup** (SIGHUP): run it in `tmux` on the robot's computer.
 - **Limits.** Non-finite command fields on any body slot latch the estop.
   Measured position, velocity or torque outside estop limits or non-finite
   also latch it. The configured tick-lag check runs only on domain 0.

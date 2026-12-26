@@ -6,6 +6,7 @@ import json
 import math
 import os
 import unittest
+import unittest.mock
 
 import numpy as np
 
@@ -541,6 +542,38 @@ class TestArmSide(unittest.TestCase):
         self.assertIsNone(H.far_row_move(0.30))
         self.assertAlmostEqual(H.far_row_move(0.31), 0.08)  # 0.03 is too short: aims 5 cm nearer
 
+    def test_the_walk_after_a_turn_ends_where_it_was_to_end_before_it(self):
+        """A turn that carries the pelvis 0.09 m ahead and 0.05 m aside changes the walk, not its end."""
+        sent, at = [], [pelvis(0.0, -0.40, -0.38)]
+
+        class Caller:
+            """Stand in for the harness: turn as told, but carried along, and record what is sent."""
+
+            approach_max = 0.7
+
+            def latest(self):
+                """Return the newest sample."""
+                return 0.0, at[-1], {}
+
+            def run_step(self, step, state, ref):
+                """Record the goal; a turn also moves the pelvis."""
+                sent.append((step["dx"], step["dy"], step["dyaw"]))
+                at.append(pelvis(0.09, -0.35, -0.02))
+                return {"outcome": "REACHED"}
+        goal = {"skill": "step", "dx": 0.44, "dy": 0.23, "dyaw": 0.38}
+        H.Harness.run_step(Caller(), goal, {}, (None, None))
+        self.assertEqual(sent[0], (0.0, 0.0, 0.38))
+        self.assertEqual(sent[1][2], 0.0)
+        end = at[1] @ np.array([*sent[1][:2], 0.0, 1.0])
+        wanted = at[0] @ np.array([0.44, 0.23, 0.0, 1.0])
+        np.testing.assert_allclose(end[:2], wanted[:2], atol=1e-9)
+
+    def test_the_walk_after_a_turn_is_cut_to_the_longest(self):
+        """A turn that carries the base back leaves more than one walk may be: only so far is walked."""
+        dx, dy = H.rest_of_goal(0.5, 0.0, (0.0, 0.0, 0.0), (-0.1, 0.0, 0.0), 0.5)
+        self.assertAlmostEqual(math.hypot(dx, dy), 0.5)
+        self.assertAlmostEqual(H.rest_of_goal(0.8, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.5)[0], 0.8)
+
 
 class TestWanderAndYaw(unittest.TestCase):
     """Yaw squaring only beyond 0.17 rad; a base move that went astray stops further base moves."""
@@ -823,3 +856,314 @@ class StanceRetryGateTest(unittest.TestCase):
         h, send = self._harness(lambda t, r: 0.0)
         h.leg_limits = {}
         self.assertEqual(h.retry_legs_ok(send), (True, None))
+
+
+def stand(y, edge=0.28):
+    """Return the Blocks task's stance band moved to a stand at y (m), `edge` m from the edge."""
+    band = next(s for s in H.load_sequences() if s["name"] == "left_only")["stance"]
+    return H.stand_band(band, -edge, y, 0.0)
+
+
+def walked(stance, goal):
+    """Return the stance after a step goal (dx, dy, dyaw: base frame) that lands where it was asked to."""
+    c, s = math.cos(stance["yaw"]), math.sin(stance["yaw"])
+    dx, dy, dyaw = goal
+    return {"edge_distance": stance["edge_distance"] - (c * dx - s * dy), "y": stance["y"] + s * dx + c * dy,
+            "yaw": stance["yaw"] + dyaw}
+
+
+class TestStandAction(unittest.TestCase):
+    """The walks to a --stand carry stand."""
+
+    def way(self, stance, band):
+        """Return the (kind, goal) list until the stand is reached or given up, and the last stance; landings exact."""
+        done, out = {}, []
+        for _ in range(H.MAX_STANCE_STEPS + 1):
+            kind, goal = H.stand_action(stance, band, done)
+            if kind in ("ok", "stop"):
+                return out, kind, stance
+            out.append((kind, goal))
+            stance, done = walked(stance, goal), H.stand_done(done, kind)
+        self.fail(f"no end after {len(out)} goals")
+
+    def test_every_stand_from_every_stand(self):
+        """Each stand is reached from each other one in one walk in, with no goal long enough for Nav2."""
+        ys = (-0.35, -0.15, -0.05, 0.05, 0.15, 0.35)
+        for a in ys:
+            for b in ys:
+                for yaw in (-0.3, 0.0, 0.3):
+                    out, end, last = self.way({"edge_distance": 0.28, "y": a, "yaw": yaw}, stand(b))
+                    kinds = [k for k, _ in out]
+                    self.assertIn(end, ("ok", "stop"))
+                    if out:
+                        self.assertEqual(end, "ok", (a, b, yaw))
+                        self.assertAlmostEqual(last["edge_distance"], 0.28)
+                        self.assertAlmostEqual(last["y"], b)
+                        self.assertAlmostEqual(last["yaw"], 0.0)
+                        self.assertEqual(kinds.count("stand_approach"), 1)
+                    self.assertEqual("stand_side" in kinds, abs(b - a) > H.STAND_SIDE_MIN + 1e-9, (a, b, yaw))
+                    self.assertLessEqual(max([math.hypot(*g[:2]) for _, g in out], default=0.0), 0.6 + 1e-9)
+
+    def test_nothing_turns_or_goes_sideways_at_the_table(self):
+        """From nearer than STAND_FAR the first move is straight back, unturned, whatever is wrong."""
+        for edge in (0.15, 0.28, 0.45, 0.59, 0.71):
+            for yaw in (-0.4, 0.4):
+                start = {"edge_distance": edge, "y": 0.3, "yaw": yaw}
+                kind, goal = H.stand_action(start, stand(-0.35), {})
+                self.assertEqual((kind, goal[2]), ("stand_back", 0.0))
+                after = walked(start, goal)
+                self.assertAlmostEqual(after["y"], 0.3)
+                self.assertGreater(after["edge_distance"], edge)
+        far = {"edge_distance": 0.74, "y": 0.0, "yaw": 0.2}
+        self.assertEqual(H.stand_action(far, stand(0.05), {})[0], "stand_approach")
+        # a walk back that did not get clear: no goal at all, rather than a turn there
+        self.assertEqual(H.stand_action({**far, "edge_distance": 0.35}, stand(0.35), {"stand_back": True})[0], "stop")
+
+    def test_the_walk_in_turns_the_yaw_out(self):
+        """The walk in carries the sideways way and the turn, in the base frame."""
+        start = {"edge_distance": 0.70, "y": 0.10, "yaw": 0.3}
+        kind, goal = H.stand_action(start, stand(-0.05), {"stand_back": True})
+        self.assertEqual(kind, "stand_approach")
+        self.assertAlmostEqual(goal[2], -0.3)
+        last = walked(start, goal)
+        self.assertAlmostEqual(last["y"], -0.05)
+        self.assertAlmostEqual(last["edge_distance"], 0.28)
+
+    def test_a_marginal_stance_is_kept(self):
+        """Another walk in lands no better than a marginal stance, so none is sent."""
+        self.assertEqual(H.stand_action({"edge_distance": 0.28, "y": 0.145, "yaw": 0.2}, stand(0.05), {})[0], "stop")
+        self.assertEqual(H.stand_action({"edge_distance": 0.28, "y": 0.05, "yaw": 0.05}, stand(0.05), {})[0], "ok")
+        self.assertEqual(H.stand_action({"edge_distance": 0.28, "y": 0.05, "yaw": 0.31}, stand(0.05), {})[0], "stand_back")
+
+    def test_two_walks_in_at_most(self):
+        """A walk in that lands outside starts over once: back, in, and no third one."""
+        done, miss = {}, {"edge_distance": 0.28, "y": 0.20, "yaw": 0.0}
+        kinds = []
+        while (kind := H.stand_action(miss if len(kinds) % 2 == 0 else {**miss, "edge_distance": 0.7}, stand(0.0), done)[0]) != "stop":
+            kinds.append(kind)
+            done = H.stand_done(done, kind)
+        self.assertEqual(kinds, ["stand_back", "stand_approach"] * 2)
+
+    def test_the_stand_must_fit_the_task(self):
+        """A stand outside the task's edge limits is refused: the table is of another height."""
+        with self.assertRaises(ValueError):
+            H.stand_band({**stand(0.0), "edge_min": 0.17, "edge_max": 0.27}, -0.28, 0.0, 0.0)
+        band = stand(0.35)
+        self.assertEqual((band["aim"], band["y"], band["y_tol"], band["edge_max"]), (0.28, 0.35, 0.08, 0.34))
+
+
+class TestPicks(unittest.TestCase):
+    """Which steps share one stand."""
+
+    def steps(self, name):
+        """Return a sequence's steps."""
+        return next(s for s in H.load_sequences() if s["name"] == name)["steps"]
+
+    def test_next_pick(self):
+        """A pick opens at the start and after a place, over its locates; one with its arm named has none."""
+        steps = H.locates_with_picks(self.steps("left_only"))
+        self.assertEqual([x["skill"] for x in steps], ["locate", "locate", "grasp", "place", "locate", "grasp", "place"])
+        self.assertEqual([H.next_pick(steps, k) for k in range(7)], [(2, 3), None, None, None, (5, 6), None, None])
+        named = [dict(x, arm="left") if x["skill"] == "grasp" else x for x in steps]
+        self.assertEqual([H.next_pick(named, k) for k in (0, 4)], [None, None])
+        self.assertIsNone(H.next_pick(steps[:3], 0))  # a grasp with no place
+
+    def test_locates_move_to_their_pick(self):
+        """Every locate stays, once, and comes before the first pick that uses its block."""
+        for seq in H.load_sequences():
+            steps = H.locates_with_picks(seq["steps"])
+            self.assertEqual(sorted(map(str, steps)), sorted(map(str, seq["steps"])), seq["name"])
+            rest = [x for x in seq["steps"] if x["skill"] != "locate"]
+            self.assertEqual([x for x in steps if x["skill"] != "locate"], rest, seq["name"])
+            for i, x in enumerate(steps):
+                if x["skill"] == "locate":
+                    self.assertFalse([y for y in steps[:i] if x["target_object"] in (y.get("place_target"), y.get("target_object"))
+                                      and y["skill"] != "locate"], seq["name"])
+
+    def test_a_way_sideways_keeps_the_distance_of_the_walk_in(self):
+        """A way sideways also goes back to STAND_BACK_TO, never nearer, so the walk in stays over 0.45 m."""
+        for edge in (0.73, 0.78, 0.80, 0.90):
+            for yaw in (-0.3, 0.0, 0.3):
+                start = {"edge_distance": edge, "y": 0.35, "yaw": yaw}
+                kind, goal = H.stand_action(start, stand(-0.05), {"stand_back": True})
+                self.assertEqual(kind, "stand_side")
+                after = walked(start, goal)
+                self.assertAlmostEqual(after["edge_distance"], max(edge, H.STAND_BACK_TO))
+                kind, goal = H.stand_action(after, stand(-0.05), {"stand_back": True, "stand_side": True})
+                self.assertEqual(kind, "stand_approach")
+                self.assertGreater(math.hypot(*goal[:2]), 0.45)
+
+    def test_a_turned_stand_is_kept_and_a_near_one_is_not(self):
+        """A stand turned by up to STAND_YAW_TOL is reached; one nearer than the band is not, even square to the table."""
+        for yaw in (-0.29, 0.29):
+            self.assertEqual(H.stand_action({"edge_distance": 0.28, "y": 0.05, "yaw": yaw}, stand(0.05), {})[0], "ok")
+        self.assertEqual(H.stand_action({"edge_distance": stand(0.05)["marginal_min"] - 0.001, "y": 0.05, "yaw": 0.0}, stand(0.05), {})[0], "stand_back")
+
+    def test_the_walk_in_is_as_long_as_the_measured_ones(self):
+        """After a walk back that ends 5 cm short, the walk in is still over 0.45 m and within one goal."""
+        for edge in (0.28, 0.40, 0.70):
+            start = {"edge_distance": edge, "y": 0.25, "yaw": 0.0}
+            back = walked(start, H.stand_action(start, stand(0.05), {})[1])
+            goal = H.stand_action({**back, "edge_distance": back["edge_distance"] - 0.05}, stand(0.05), {"stand_back": True})[1]
+            self.assertGreater(goal[0], 0.45)
+            self.assertLessEqual(goal[0], H.STAND_WALK_MAX)
+
+    def test_no_walk_is_longer_than_the_step_skill_takes(self):
+        """Under a 0.5 m cap every goal keeps to it, and the stand is still reached."""
+        at, done = {"edge_distance": 0.28, "y": 0.50, "yaw": 0.1}, {}
+        for _ in range(8):
+            kind, goal = H.stand_action(at, stand(-0.10), done, longest=0.5)
+            if kind in ("ok", "stop"):
+                break
+            self.assertLessEqual(math.hypot(*goal[:2]), 0.5 + 1e-9)
+            at, done = walked(at, goal), H.stand_done(done, kind)
+        self.assertEqual(kind, "ok")
+
+
+class TestStandRun(unittest.TestCase):
+    """A whole sequence on a stand-in world: walks land where asked, a placed block stays on its target."""
+
+    def harness(self, rule, start=(0.55, -0.02, 0.05), miss=0.0):
+        """Return a Harness on that world, its goals recorded in h.sent as (step, the stance it was sent at).
+
+        `start`: the stance (edge distance, y, yaw); `miss`: m to the left every walk toward the table lands off.
+        """
+        sys_path = os.path.join(H.HERE, "..", "..", "core_ws", "src", "golem_skills")
+        if sys_path not in H.sys.path:
+            H.sys.path.insert(0, sys_path)
+        h = object.__new__(H.Harness)
+        cubes = {b: P.pose_to_matrix([*H.start_xy(b), 0.875, 1.0, 0.0, 0.0, 0.0]) for b in H.BLOCK_START_XY}
+        h.gt, h.sent = [(0.0, pelvis(H.TABLE_NEAR_X - start[0], *start[1:]), cubes)], []
+        h.stand, h.arm_side, h.coarse_stance, h.opening_backoff = rule, True, False, True
+        h.backed_off, h.stance_retries, h.yaw_cap, h.far_row_place_aim = False, 0, 0.0, None
+        h.runs_started, h.visual_servo, h.task, h.rest_z, h.side_step_max = 0, False, "Blocks", 0.875, 0.15
+        h.approach_max = 0.7
+        h.reset = lambda log, place_robot=False: log.update(table_top=0.85)
+        h.lookup = lambda *a: None
+        h.camera_view = lambda cam: None
+        h.wait_sim = lambda s: h.gt.append((h.gt[-1][0] + s, *h.gt[-1][1:])) or True
+
+        def run_step(step, state, ref):
+            """Carry a goal out on the world and record it."""
+            t, T, blocks = h.gt[-1]
+            st, blocks = H.stance_of(T), dict(blocks)
+            h.sent.append((dict(step), st))
+            rec = {"skill": step["skill"], "step": step, "success": True, "message": "", "outcome": "REACHED", "pelvis_disp": 0.0}
+            if step["skill"] == "step":
+                new = walked(st, (step["dx"], step["dy"], step["dyaw"]))
+                new["y"] += miss if step["dx"] > 0.05 else 0.0
+                T = pelvis(H.TABLE_NEAR_X - new["edge_distance"], new["y"], new["yaw"])
+                rec["pelvis_disp"] = math.hypot(step["dx"], step["dy"])
+            elif step["skill"] == "grasp":
+                state["held"], state["arm"] = H.target_body(step["target_object"]), step.get("arm")
+            elif step["skill"] == "place":
+                on = blocks[H.target_body(step["place_target"])].copy()
+                on[2, 3] += H.BLOCK_SIDE
+                blocks[state["held"]] = on
+                state["held"] = None
+            h.gt.append((t + 1.0, T, blocks))
+            return rec
+
+        h.run_step = run_step
+        return h
+
+    def run_quietly(self, h, name):
+        """Run a sequence by name with its printing swallowed; return its record."""
+        import contextlib
+        with open(os.devnull, "w") as null, contextlib.redirect_stdout(null):
+            return h.run_sequence(next(s for s in H.load_sequences() if s["name"] == name), 0)
+
+    def test_one_stand_and_arm_for_a_grasp_and_its_place(self):
+        """Every pick is made squarely from its stand with the rule's arm; the target is on that arm's side."""
+        for name in ("left_only", "right_only", "both_onto_middle", "side_tower", "back_row"):
+            h = self.harness("carry")
+            rec = self.run_quietly(h, name)
+            self.assertTrue(rec["passed"], (name, rec.get("failure"), rec.get("error")))
+            self.assertEqual((rec["stand"], len(rec["stands"])), ("carry", 2))
+            self.assertNotIn("arm_side_steps", rec)
+            skills = [(x, st) for x, st in h.sent if x["skill"] in ("grasp", "place")]
+            for (g, at_grasp), (p, at_place), choice in zip(skills[::2], skills[1::2], rec["stands"]):
+                self.assertEqual(at_grasp, at_place, name)
+                self.assertEqual((g["arm"], g["target_object"], p["place_target"]),
+                                 (choice["arm"], choice["object"], choice["target"]))
+                side = 1.0 if g["arm"] == "left" else -1.0
+                self.assertAlmostEqual(side * (choice["object_xy"][1] - choice["y"]), 0.15)
+                self.assertGreater(side * (choice["target_xy"][1] - at_place["y"]), 0.05)
+                self.assertLess(abs(at_grasp["yaw"]), H.MARGINAL_YAW)
+            for step, st in h.sent:  # nothing but a straight way back is walked at the table
+                if step["skill"] == "step" and st["edge_distance"] < H.TURN_EDGE:
+                    self.assertEqual(step["dyaw"], 0.0, name)
+                    self.assertLess(walked(st, (step["dx"], step["dy"], 0.0))["edge_distance"] * -1, -st["edge_distance"])
+
+    def test_a_target_too_far_to_the_side_is_refused_before_any_walk(self):
+        """The rule has no stand for it: the run stops with the reason instead of walking somewhere."""
+        h = self.harness("carry")
+        seq = dict(next(s for s in H.load_sequences() if s["name"] == "left_only"))
+        seq["steps"] = [{"skill": "grasp", "target_object": "red block"}, {"skill": "place", "place_target": "purple block"}]
+        with self.assertRaisesRegex(ValueError, "0.40 m to the side"):
+            h.pick_stand(seq, (0, 1))
+        self.assertEqual(h.sent, [])
+
+    def test_a_walk_in_that_lands_off_is_not_turned_for(self):
+        """A marginal landing, its target nearer the middle than the old turns allow, is worked from as it is."""
+        for miss in (0.09, -0.09):
+            h = self.harness("carry", miss=miss)
+            rec = self.run_quietly(h, "side_tower")
+            self.assertTrue(rec["stance_marginal"])
+            self.assertNotIn("arm_side_steps", rec)
+            self.assertEqual(len([x for x, _ in h.sent if x["skill"] in ("grasp", "place")]), 4)
+            self.assertFalse([x for x, st in h.sent if x["skill"] == "step" and x["dyaw"] and st["edge_distance"] < H.TURN_EDGE])
+
+    def test_a_turned_start_is_walked_back_and_squared(self):
+        """A robot turned far at the table is not taken for one that went astray: it walks back and squares."""
+        h = self.harness("carry", start=(0.45, 0.10, 0.35))
+        rec = self.run_quietly(h, "back_row")
+        self.assertFalse(rec["base_wandered"])
+        self.assertTrue(rec["passed"])
+
+    def test_every_block_is_looked_for_from_its_stand(self):
+        """A block is located from the stand it is picked from, not from the first one."""
+        h = self.harness("carry")
+        rec = self.run_quietly(h, "both_onto_middle")
+        at = {x["target_object"]: st["y"] for x, st in h.sent if x["skill"] == "locate"}
+        self.assertEqual(len(at), 3)
+        for choice in rec["stands"]:
+            self.assertAlmostEqual(at[choice["object"]], choice["y"])
+
+    def test_every_walk_to_a_stand_keeps_to_the_step_skills_cap(self):
+        """Under --approach-max 0.5 no goal of a whole run is longer, so none is refused for it."""
+        h = self.harness("carry")
+        h.approach_max = 0.5
+        self.assertTrue(self.run_quietly(h, "both_onto_middle")["passed"])
+        walks = [math.hypot(x["dx"], x["dy"]) for x, _ in h.sent if x["skill"] == "step"]
+        self.assertLessEqual(max(walks), 0.5 + 1e-9)
+
+    def test_a_turned_landing_within_a_stands_yaw_is_not_astray(self):
+        """0.25 rad off outside the band ends a run's walks on the sequence's stance, not on a stand's."""
+        base = next(s for s in H.load_sequences() if s["name"] == "left_only")["stance"]
+        at = {"edge_distance": 0.45, "y": 0.0, "yaw": 0.25}
+        for band, kind, astray in ((base, "edge", True), (H.stand_band(base, -0.28, 0.0, 0.0), "stand_approach", False)):
+            h = self.harness("carry")
+            h.base_wandered = False
+            with unittest.mock.patch("builtins.print"):
+                h.check_wandered(0.4, 0.4, at, band, kind)
+            self.assertEqual(h.base_wandered, astray)
+
+    def test_the_default_still_turns_at_the_table(self):
+        """Without the switch the sequence's order, its one stance and the arm-side turns are as they were."""
+        h = self.harness("turns")
+        rec = self.run_quietly(h, "right_only")
+        self.assertEqual((rec["stand"], rec["stands"]), ("turns", []))
+        self.assertTrue(rec["arm_side_steps"])
+        self.assertEqual([x["skill"] for x, _ in h.sent if x["skill"] != "step"],
+                         ["locate"] * 3 + ["grasp", "place"] * 2)
+
+    def test_a_stand_never_reached_ends_the_run_as_stance(self):
+        """Walks that go nowhere end the run before its grasp, as a stance failure."""
+        h = self.harness("carry")
+        real = h.run_step
+        h.run_step = lambda step, state, ref: {**real({**step, "dx": 0.0, "dy": 0.0, "dyaw": 0.0}, state, ref),
+                                               "outcome": "STALLED"} if step["skill"] == "step" else real(step, state, ref)
+        rec = self.run_quietly(h, "right_only")
+        self.assertEqual((rec["stance_failed"], rec["failure"]), (True, "stance"))
+        self.assertFalse([x for x, _ in h.sent if x["skill"] == "grasp"])

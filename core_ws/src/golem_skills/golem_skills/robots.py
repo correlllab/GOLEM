@@ -92,6 +92,10 @@ class RobotProfile:
     # standing pelvis moves when one arm reaches out over a table, which the grasp's reach
     # check allows for (skills/grasp.py, leaned); () for none
     reach_lean: tuple = ()
+    # where to stand to pick an object up and set it on another (stand.carry_stand): (m from the
+    # support's near edge back to the pelvis, m the object is out to the working arm's side, m
+    # the target may at most lie to the side of the object); () for none
+    carry_stand: tuple = ()
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -174,6 +178,10 @@ H12 = RobotProfile(
     # the pelvis 3.6 cm back, 6.2 cm to the right and turned it 7.6 deg clockwise; the
     # near middle 4.7 / 6.5 cm and 5.6 deg. Unmeasured on the real H1-2.
     reach_lean=(0.04, 0.065, 6.5),
+    # calculated on lmg_deploy's arm model for 5 cm blocks 0.07-0.17 m past the edge of a 0.85 m
+    # table: all with the target 0.20 m to the side, not all with it 0.40 m; unmeasured on the
+    # real H1-2
+    carry_stand=(0.28, 0.15, 0.30),
 )
 
 # m from a grasp frame's origin to its finger contact point along its +Z: the

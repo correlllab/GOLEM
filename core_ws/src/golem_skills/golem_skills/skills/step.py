@@ -1412,8 +1412,8 @@ class StepSkill:
         """
         Return what tells of a way (poses from the base as it stands now) whether it is free.
 
-        The answer is None on a free way, else (why not, the last free pose); None always without
-        step_way_check or a map.
+        The answer is None on a free way, else (why not, the last free pose, every cell in the
+        way); None always without step_way_check or a map.
         SAFETY: an elbow at prep stands 0.3 to 0.5 m beside the pelvis, a different one after each
         arm move, so where it is counts, not where it was measured.
         """
@@ -1428,14 +1428,14 @@ class StepSkill:
         arms = arms_outline(*cfg.way_arms, self._step_elbows(), cfg.way_elbow).grown(clearance)
 
         def in_the_way(*way):
-            """Return the text about the first cell on `way` and the last free pose, or None."""
+            """Return text on the first cell, the last free pose and all cells, or None."""
             hit = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset)
             if hit is None:
                 return None
             x, y, z = hit.cell
             return (f'something mapped {abs(x):.2f} m {"ahead" if x >= 0.0 else "behind"} and '
                     f'{abs(y):.2f} m to the {"left" if y >= 0.0 else "right"}, {z:.2f} m up, is '
-                    'in the way'), hit.free
+                    'in the way'), hit.free, hit.cells
         return in_the_way
 
     def _step_map_room(self, cfg):
@@ -2525,7 +2525,10 @@ class StepSkill:
             self._step_in_workspace(dx, dy, dyaw)
             blocked = self._step_way(cfg, cfg.way_clearance)(*way_poses(dx, dy, dyaw, cfg))
             if blocked is not None:
-                why, free = blocked
+                why, free, cells = blocked
+                self.get_logger().info(
+                    f'step: {len(cells)} mapped cells in the way (m ahead, left, up): '
+                    + '; '.join('%.2f %.2f %.2f' % cell for cell in cells))
                 several = sum(abs(v) > tol for v, tol in (
                     (dx, cfg.lin_tol), (dy, cfg.lin_tol), (dyaw, cfg.ang_tol))) > 1
                 if (several or abs(dyaw) > cfg.ang_tol

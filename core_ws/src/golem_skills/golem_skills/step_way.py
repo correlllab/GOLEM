@@ -38,10 +38,11 @@ class Outline:
 
 
 class Hit(NamedTuple):
-    """Hold the first cell (x, y, z) on a way and the last pose (x, y, yaw) free of any."""
+    """Hold the first cell (x, y, z) on a way, the last pose (x, y, yaw) free of any, all cells."""
 
     cell: tuple
     free: tuple
+    cells: tuple
 
 
 def arms_outline(ahead, behind, beside, elbows, size):
@@ -93,7 +94,7 @@ def cell_in_the_way(points, way, legs, arms, split_z, offset=0.0):
     """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     poses = poses_along(way)
-    first = None
+    first, cells = None, []
     for outline, part in ((legs, points[points[:, 2] < split_z]),
                           (arms, points[points[:, 2] >= split_z])):
         reach = offset + math.hypot(max(outline.ahead, outline.behind),
@@ -105,9 +106,11 @@ def cell_in_the_way(points, way, legs, arms, split_z, offset=0.0):
         gaps = signed_gaps(near, poses, outline) - offset
         hit = (gaps < 0.0) & (gaps < gaps[0] - NEARER_M)
         at = np.flatnonzero(hit.any(axis=1))
+        cells += [tuple(float(v) for v in cell) for cell in near[hit.any(axis=0)]]
         if len(at) and (first is None or at[0] < first[0]):
             first = at[0], near[np.where(hit[at[0]], gaps[at[0]], np.inf).argmin()]
     if first is None:
         return None
     # the start itself is never a hit, so there is a pose before the first one
-    return Hit(tuple(float(v) for v in first[1]), tuple(float(v) for v in poses[first[0] - 1]))
+    return Hit(tuple(float(v) for v in first[1]), tuple(float(v) for v in poses[first[0] - 1]),
+               tuple(cells))

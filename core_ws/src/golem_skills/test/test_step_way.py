@@ -192,6 +192,20 @@ def test_cells_and_elbows_are_read_where_they_are_now():
     assert StepSkill._step_elbows(node) == [(-0.2, 0.33), None]
 
 
+def test_a_refusal_logs_every_cell_in_the_way(monkeypatch):
+    """The message names the first cell; the log all, so a second thing behind it is seen too."""
+    node, said = StubNode(), []
+    monkeypatch.setattr(node, 'get_logger', lambda: SimpleNamespace(
+        info=said.append, warn=said.append, warning=said.append, error=said.append))
+    hand, edge, clear = (0.24, 0.27, 1.15), (0.12, 0.20, 0.85), (0.90, 0.90, 1.15)
+    node.cells = [hand, edge, clear]
+    result, _ = _run(node, dyaw=-0.8)
+    assert result.outcome == R.REFUSED and 'no room on the way' in result.message
+    line = next(text for text in said if 'mapped cells in the way' in text)
+    assert line.startswith('step: 2 mapped cells')
+    assert '0.24 0.27 1.15' in line and '0.12 0.20 0.85' in line and '0.90 0.90' not in line
+
+
 def test_without_step_way_check_the_step_walks_as_before():
     """The parameter turns the check off."""
     node = StubNode()

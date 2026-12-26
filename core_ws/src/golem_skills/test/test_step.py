@@ -11,8 +11,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from action_msgs.msg import GoalStatus
-from builtin_interfaces.msg import Time
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills import step_gaits
@@ -33,6 +31,7 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       StepSkill, TIMEOUT_AIMED_SEC, TIMEOUT_BASE_SEC,
                                       TIMEOUT_SEC_PER_M, velocity_command)
 from golem_skills.step_search import STEP_CANDIDATES_M
+from golem_skills.target_memory import ObjectMemory
 from golem_slam.workspace import Workspace
 import rclpy
 import rclpy.node
@@ -326,7 +325,6 @@ class StubNode(StepSkill):
         self._step_own = __import__('collections').deque(maxlen=40)
         self._step_own_lock = __import__('threading').Lock()
         self._step_foreign_t = None
-        self._step_nav_any_t = None
         self._step_nav_pub, self._step_to_nav, self._step_operator_t = None, False, None
         self._step_nav_own = __import__('collections').deque(maxlen=40)
         self.params = {k: v[0] for k, v in STEP_PARAMS.items()}
@@ -608,7 +606,7 @@ def test_nav2s_zeros_after_an_earlier_step_are_not_taken_for_its_own():
     assert _run(node, dy=0.2)[0].outcome == R.REACHED
     node.t += 5.0
     _nav(0.0)(node)
-    assert node._step_nav_any_t == node.t
+    assert node._step_foreign_t == node.t
 
 
 def test_a_message_that_never_comes_back_hides_no_later_one():
@@ -621,41 +619,6 @@ def test_a_message_that_never_comes_back_hides_no_later_one():
     assert node._step_foreign_t == node.t and not node._step_nav_own
 
 
-class OperatorOnNavLeg(StubNode):
-    """Have the operator touch the joystick while Nav2 drives; `ended`: too late to cancel."""
-
-    _step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
-
-    def __init__(self, ended):
-        """Keep what the goal's halt check says."""
-        super().__init__()
-        self.ended, self.seen = ended, []
-
-    def get_clock(self):
-        """Return a clock with a stamp."""
-        return SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
-
-    def _send_action(self, _client, _goal, halt_check=None, **_k):
-        """Ask the halt check before and after one /cmd_vel."""
-        self.seen.append(halt_check())
-        self.t += 1.0
-        self._step_on_cmd_vel(Twist())
-        self.seen.append(halt_check())
-        if self.ended:
-            self.pose[1] += 0.7
-            return SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED)
-
-
-@pytest.mark.parametrize('ended', [False, True])
-def test_the_joystick_ends_a_long_step_on_its_nav2_leg(ended):
-    """SAFETY: a takeover cancels the Nav2 goal, and nothing walks after the joystick rests."""
-    node = _shared(OperatorOnNavLeg(ended))
-    result, _ = _run(node, dy=0.7)
-    assert node.seen[0] is None and 'took over' in node.seen[1]
-    assert result.outcome == R.BLOCKED and 'took over' in result.message
-    assert set(node.sent) <= {(0.0, 0.0, 0.0)}
-
-
 def test_a_nav_cmd_vel_that_never_goes_quiet_blocks_the_start():
     """Non-zero messages on Nav2's own topic that never stop block the step before it moves."""
     node = StubNode()
@@ -663,45 +626,6 @@ def test_a_nav_cmd_vel_that_never_goes_quiet_blocks_the_start():
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.BLOCKED
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
-
-
-class NavLegNode(StubNode):
-    """Stand in for the Nav2 leg: it ends at the target, then the smoother's zeros go on."""
-
-    def __init__(self, tail_sec):
-        """Publish zeros on Nav2's own topic for `tail_sec` after the leg."""
-        super().__init__()
-        self.tail_sec = tail_sec
-        self.nav_end = None
-
-    def _step_navigate(self, run, cfg, dx, dy, dyaw):
-        """Put the base at the target and start the zero tail."""
-        x, y, yaw = self.pose
-        self.pose = [x + math.cos(yaw) * dx - math.sin(yaw) * dy,
-                     y + math.sin(yaw) * dx + math.cos(yaw) * dy, yaw + dyaw]
-        self.nav_end = self.t
-
-        def tail(node):
-            """Deliver a zero while the tail lasts."""
-            if node.t - node.nav_end <= node.tail_sec:
-                _nav(0.0)(node)
-        self.hooks.append(tail)
-
-
-def test_after_its_own_nav2_leg_the_step_waits_out_the_zero_tail():
-    """
-    After its own Nav2 leg the step waits out Nav2's zeros before it publishes.
-
-    No /cmd_vel goes out until they have stopped for step_quiet_sec, so the leg node never
-    alternates between the two inputs.
-    """
-    node = NavLegNode(tail_sec=1.0)
-    result, _ = _run(node, dy=0.7)
-    assert node.nav_end is not None, 'the move did not go through the Nav2 leg'
-    assert result.outcome == R.REACHED, result.message
-    quiet = node.params['step_quiet_sec']
-    after = [t for t in node.sent_t if t > node.nav_end]
-    assert after and min(after) >= node.nav_end + 1.0 + quiet - 1e-6
 
 
 def test_its_own_cmd_vel_is_not_foreign():
@@ -810,22 +734,6 @@ def test_a_lurch_toward_the_table_steps_back_and_blocks():
     assert (-CFG.min_cmd[1], 0.0, 0.0) in node.sent
     assert node.sent[-1] == (0.0, 0.0, 0.0)
     assert node.table_x - node.pose[0] >= CFG.stop_distance
-
-
-def test_a_long_move_without_nav2_fails_clearly():
-    """A move over the direct cap with no Nav2 server fails HALTED, naming Nav2."""
-    node = StubNode()
-
-    class NoServer:
-        """Stand in for an ActionClient whose server never appears."""
-
-        def wait_for_server(self, timeout_sec):
-            """Report no server."""
-            return False
-    node._step_nav = NoServer()
-    result, _ = _run(node, dx=-1.0)
-    assert result.outcome == R.HALTED and 'Nav2' in result.message
-    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
 
 
 def test_a_fading_gait_is_rearmed_and_the_step_reached():
@@ -1200,42 +1108,52 @@ def test_the_lmg_profile_drives_translations_up_to_lmg_max_lin_directly():
     assert profile_config(CFG).max_lin == CFG.max_lin == 0.5
 
 
-class _NoServer:
-    """Stand in for an ActionClient whose server never appears."""
-
-    def wait_for_server(self, timeout_sec):
-        """Report no server."""
-        return False
-
-
 def _lmg_node():
     """Return a StubNode under step_profile lmg whose stop lags match the stub's coast."""
     node = StubNode()
     node.params['step_profile'] = 'lmg'
     for name in ('step_lmg_stop_lag', 'step_lmg_stop_lag_lateral', 'step_lmg_stop_lag_turn'):
         node.params[name] = COAST_SEC
-    node._step_nav = _NoServer()
     return node
 
 
-def test_under_lmg_a_06_m_approach_is_one_direct_walk_not_a_nav2_leg():
-    """A 0.6 m move goes through Nav2 under almi but is driven directly under lmg."""
-    almi = StubNode()
-    almi._step_nav = _NoServer()
-    result, _ = _run(almi, dx=-0.6)
-    assert result.outcome == R.HALTED and 'Nav2' in result.message
+@pytest.mark.parametrize('goal', [{'dx': -0.6}, {'dy': 0.6}])
+def test_under_lmg_a_06_m_step_with_an_object_is_walked(goal):
+    """What a carry between two stands needs is one direct walk, whatever the hand holds."""
     node = _lmg_node()
-    result, _ = _run(node, dx=-0.6)
+    node.object_memory = ObjectMemory()
+    node.object_memory.hold('red block', 'left', 100.0)
+    result, _ = _run(node, **goal)
     assert result.outcome == R.REACHED, result.message
-    assert result.moved_dx == pytest.approx(-0.6, abs=CFG.lin_tol)
+    assert math.hypot(result.moved_dx, result.moved_dy) == pytest.approx(0.6, abs=CFG.lin_tol)
 
 
-def test_under_lmg_a_move_over_lmg_max_lin_still_needs_nav2():
-    """A move longer than lmg_max_lin still goes to Nav2 under lmg (refused with none)."""
-    node = _lmg_node()
-    result, _ = _run(node, dx=-0.8)
-    assert result.outcome == R.HALTED and 'Nav2' in result.message
-    assert all(c == (0.0, 0.0, 0.0) for c in node.sent)
+@pytest.mark.parametrize('make, goal, limit', [
+    (StubNode, {'dx': -0.6}, '0.50 m'), (StubNode, {'dyaw': 1.2}, '1.00 rad'),
+    (_lmg_node, {'dx': -0.8}, '0.70 m')])
+def test_a_step_over_the_caps_is_refused(make, goal, limit):
+    """It names what was asked and the cap, says what to do instead, and nothing moves."""
+    node = make()
+    result, _ = _run(node, **goal)
+    assert result.outcome == R.REFUSED and limit in result.message
+    assert 'several short steps' in result.message and '%.2f' % abs(
+        next(iter(goal.values()))) in result.message
+    assert all(c == (0.0, 0.0, 0.0) for c in node.sent) and node.pose == [0.0, 0.0, 0.0]
+
+
+def test_a_turn_over_its_cap_is_refused_before_the_arms_move():
+    """Nothing near can shorten a turn, so nothing has to be looked at first."""
+    node = StubNode()
+    node._step_arms_at_prep = lambda: pytest.fail('the arms were asked for')
+    assert _run(node, dx=-0.2, dyaw=1.2)[0].outcome == R.REFUSED
+
+
+def test_a_long_step_the_table_cuts_under_the_cap_is_walked():
+    """A forward goal over the cap that ends at the clearance before a table stays allowed."""
+    node = StubNode()
+    node.table_x = 0.55
+    result, _ = _run(node, dx=0.8)
+    assert result.outcome == R.REACHED and result.message.startswith('shortened')
 
 
 def _holds(sent):
@@ -2077,22 +1995,6 @@ def test_a_turn_whose_walk_is_not_clear_ends_with_the_turn():
     assert any(c[2] for c in node.sent) and all(c[:2] == (0.0, 0.0) for c in node.sent)
 
 
-def test_after_nav2_moved_the_base_an_unreachable_rest_is_stalled_not_refused():
-    """REFUSED means the base never moved, so a goal Nav2 began never ends with it."""
-    node = _coarse_node()
-    node._step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
-    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time()))
-
-    def arrive(*_a, **_k):
-        """End the Nav2 leg 0.12 m short."""
-        node.pose = [0.88, 0.0, 0.0]
-        return SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED)
-    node._send_action = arrive
-    node.table_x = 3.0
-    result, _ = _run(node, dx=1.0)
-    assert result.outcome == R.STALLED and 'no walk' in result.message, result.message
-
-
 def test_only_steps_the_policy_can_walk_are_suggested():
     """Grasp and place never suggest a step that is reached standing or refused."""
     node = _coarse_node()
@@ -2181,8 +2083,8 @@ def test_a_correction_no_walk_reaches_ends_stalled_with_its_residual():
 
 def test_an_aimed_move_has_time_for_its_corrections():
     """The default deadline grows with the corrections allowed, and only for aimed moves."""
-    assert default_timeout(0.6, 0.0, 0.0, False) == TIMEOUT_BASE_SEC + 0.6 * TIMEOUT_SEC_PER_M
-    assert default_timeout(0.6, 0.0, 0.0, False, 4) - default_timeout(0.6, 0.0, 0.0, False) == \
+    assert default_timeout(0.6, 0.0, 0.0) == TIMEOUT_BASE_SEC + 0.6 * TIMEOUT_SEC_PER_M
+    assert default_timeout(0.6, 0.0, 0.0, 4) - default_timeout(0.6, 0.0, 0.0) == \
         4 * TIMEOUT_AIMED_SEC
 
 
@@ -2269,32 +2171,6 @@ def test_a_controller_that_stops_walking_ends_the_step(said):
     result, _ = _run(node, dx=0.0, dy=0.3)
     assert result.outcome == R.HALTED, result.message
     assert node.sent[-1] == (0.0, 0.0, 0.0)
-
-
-def test_a_fault_cancels_the_nav2_leg_of_a_long_step():
-    """SAFETY: the Nav2 goal's halt check sees the controller too, not the heartbeat alone."""
-    seen = []
-
-    class Node(StubNode):
-        """Record what the halt check says before and after a fault."""
-
-        _step_nav = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
-
-        def get_clock(self):
-            """Return a clock with a stamp."""
-            return SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
-
-        def _send_action(self, _client, _goal, halt_check=None, **_k):
-            """Fault while Nav2 drives."""
-            seen.append(halt_check())
-            self._step_onboard.now = Stack(policy=RUN, state='fault: x')
-            seen.append(halt_check())
-    node = Node()
-    node._step_onboard = Controllers(**WALKING)
-    result, _ = _run(node, dy=0.7)
-    assert seen, 'the move did not go through the Nav2 leg'
-    assert seen[0] is None and 'fault: x' in seen[1]
-    assert result.outcome == R.HALTED and 'fault: x' in result.message
 
 
 def test_no_refusal_is_logged_before_the_controller_has_said_its_policy(monkeypatch):

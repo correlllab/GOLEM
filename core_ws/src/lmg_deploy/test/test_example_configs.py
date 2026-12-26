@@ -17,7 +17,14 @@ HAND_KEYS = {"grasp_frame_target", "grasp_frame_target.tolerance_m", "grasp_fram
              "arm_guard", "arm_guard.margin_m", "arm_guard.react_s", "arm_guard.brake_mps2", "arm_guard.settle_s",
              "arm_range"}
 # export.yaml's keys export_marl.py writes only for a run that trained with them, and the note added by hand.
-OPTIONAL_EXPORT_KEYS = {"leg_action_lowpass_hz", "source.note"}
+MOVE_KEYS = {"distance", "distance.pos_cap", "distance.yaw_cap", "correct", "odometry", "odometry.faults",
+             *(f"correct.{key}" for key in ("inside", "outside", "most_s", "pace_s", "top")),
+             *(f"odometry.{key}" for key in ("every", "delay_steps", "noise", "offset", "offset_s", "blind")),
+             *(f"odometry.faults.{key}" for key in ("every", "delay_steps", "share", "kinds", "jump", "speed", "lost_s",
+                                                    "lost_speed", "lost_step", "window_s", "window_speed"))}
+LAW_KEYS = {f"target.law.{key}" for key in ("gain", "slowest", "near", "tries", "final", "reopen")}
+OPTIONAL_EXPORT_KEYS = {"leg_action_lowpass_hz", "source.note", "target_odometry", *(f"target_odometry.{key}" for key in MOVE_KEYS),
+                        "target", "target.aim", "target.law", *LAW_KEYS}
 
 
 def _load(*path):

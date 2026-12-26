@@ -61,6 +61,18 @@ def generate_launch_description():
                               description='true: every node runs on the simulator /clock; '
                                           'false: only the safety layer does'),
         *game_arguments(),
+        # Sim only: lmg_real has no such argument.
+        DeclareLaunchArgument('base_pose_topic', default_value='',
+                              description="topic of base_footprint's odometry pose, for a policy "
+                                          'that sees how far its move still has to go; '
+                                          "'' (default): none"),
+        DeclareLaunchArgument('walk_target_topic', default_value='',
+                              description='topic of targets to walk to, base_footprint in odom '
+                                          "(needs base_pose_topic); '' (default): none"),
+        DeclareLaunchArgument('walk_speed_limit', default_value='0.4',
+                              description='m/s on the way to a target, .2 to .5'),
+        DeclareLaunchArgument('walk_turn_limit', default_value='0.6',
+                              description='rad/s on the way to a target, .3 to 1.0'),
         DeclareLaunchArgument('use_skills', default_value='false',
                               description='true: start golem_skills (/skill/*, among them '
                                           '/skill/frontier_explore); needs use_slam'),
@@ -91,6 +103,10 @@ def generate_launch_description():
             **{name: LaunchConfiguration(name) for name in GAME_ARGS},
             'urdf_path': urdf_path('h12'),
             'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
+            'base_pose_topic': LaunchConfiguration('base_pose_topic'),
+            'walk_target_topic': LaunchConfiguration('walk_target_topic'),
+            'walk_speed_limit': LaunchConfiguration('walk_speed_limit'),
+            'walk_turn_limit': LaunchConfiguration('walk_turn_limit'),
             # SAFETY: the operator's confirm, fixed as in lmg_real, not an argument.
             'engage_wait_for_confirm': 'true',
             # Sim only: release the elastic band once engaged.

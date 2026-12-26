@@ -795,8 +795,8 @@ class Session:
         Take a burst, detect the board, save it all; return (whether it is a view, why not).
 
         `purpose`: what the look is for; a PLACEMENT one is no view for the belief, and its
-        first value says whether the board was seen. `moved`, `command`: the move before it and its target
-        in the pelvis frame. `candidate`: the view it was meant to be.
+        first value says whether the board was seen. `moved`, `command`: the move before it and
+        its target in the pelvis frame. `candidate`: the view it was meant to be.
         """
         self.robot.check()
         look = self.robot.look(run.arm)

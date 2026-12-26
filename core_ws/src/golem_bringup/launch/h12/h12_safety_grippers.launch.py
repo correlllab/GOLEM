@@ -11,6 +11,7 @@ normal bringup. Every node joins the launching shell's ROS_DOMAIN_ID, which must
 the real robot's command bus; ROS uses 0 when it is unset.
 """
 from golem_bringup.include import include
+from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -43,6 +44,8 @@ def generate_launch_description():
     grippers = include('golem_bringup', 'h12/h12_grippers.launch.py')
 
     return LaunchDescription([
+        # SAFETY: first, so that a second bringup on a driven robot starts no node.
+        one_stack_only(),
         safety_config_arg,
         control,
         grippers,

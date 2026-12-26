@@ -129,8 +129,9 @@ def test_one_graph():
                      'self_filter', 'level_cloud', 'octomap_server',
                      'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint',
                      'workspace', 'places'}
-    # Humble's navigation_launch remaps the controller but not the recoveries.
-    assert ('remap', 'behavior_server:cmd_vel', 'cmd_vel_nav') in h12
+    # Everything Nav2 drives with goes to the workspace node first.
+    for server in ('controller_server', 'behavior_server'):
+        assert ('remap', f'{server}:cmd_vel', 'cmd_vel_unchecked') in h12
     assert ('include', 'navigation_launch.py') in h12
 
 
@@ -204,14 +205,18 @@ def test_profiles_drive_the_differences(robot):
     assert ('footprint', '/local_costmap/footprint') in remaps(context, footprint)
 
 
-def test_arm_footprint_false_keeps_the_body_polygon():
-    """arm_footprint:=false gives dynamic_footprint no arm links: the body polygon alone."""
+def test_arm_footprint_false_leaves_the_costmap_its_own_footprint():
+    """
+    arm_footprint:=false starts no dynamic_footprint, so nothing rewrites Nav2's footprint.
+
+    Each footprint message can turn MPPI's commands into NaN (navigation_launch.py).
+    """
     context, actions = pipeline('h12', arm_footprint='false')
-    _, values, _ = nodes(context, actions)['dynamic_footprint']
-    assert [link for link in values['arm_links'] if link] == []
+    without = nodes(context, actions)
+    assert not [name for name, (node, _, _) in without.items()
+                if any('footprint' in target for _, target in remaps(context, node))]
     context, actions = pipeline('h12')
-    _, values, _ = nodes(context, actions)['dynamic_footprint']
-    assert [link for link in values['arm_links'] if link]
+    assert set(nodes(context, actions)) - set(without) == {'dynamic_footprint'}
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -292,6 +297,14 @@ def test_nav2_gets_the_robots_own_behavior_tree(robot):
         tree = yaml.safe_load(f)['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml']
     assert os.path.basename(tree) == f'navigate_to_pose_{robot}.xml'
     assert os.path.isfile(tree)
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_controller_waits_when_the_scans_stop(robot):
+    """The local costmap counts as old 0.5 s after the last scan; Nav2's default is never."""
+    with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as f:
+        costmap = yaml.safe_load(f)['local_costmap']['local_costmap']['ros__parameters']
+    assert costmap['obstacle_layer']['scan']['expected_update_rate'] == 0.5
 
 
 def test_nav2_publishes_on_cmd_vel_unless_told_otherwise():

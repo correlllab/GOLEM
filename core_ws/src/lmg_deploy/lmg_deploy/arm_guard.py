@@ -16,6 +16,7 @@ class GuardedArms:
         self.guard = guard
         self.settle_s = float(settle_s)
         self._held_at: float | None = None
+        self._hold: int | None = None   # the controller's hold that is this guard's, not a canceled goal's
         self._breached_ticks = 0
 
     def step(self, controller, state, now: float) -> Breach | None:
@@ -23,9 +24,10 @@ class GuardedArms:
 
         On a breach for CONFIRM_TICKS in a row the upper body is held at its measured joints (MarlController.hold_joints) and the breach is
         returned. SAFETY: the first held pose, which was clear, stays until a new goal: holding the measured joints
-        again while the arms coast or sag would let them creep on toward the body.
+        again while the arms coast or sag would let them creep on toward the body. The hold after a canceled or timed-out
+        goal is checked like any other pose: the arms still coast, and what stands beside them may move.
         """
-        if controller.joint_hold:
+        if controller.joint_hold and controller.holds == self._hold:
             return None
         breach = self.guard.check(state.q, state.dq)
         self._breached_ticks = 0 if breach is None else self._breached_ticks + 1
@@ -33,7 +35,7 @@ class GuardedArms:
             return None
         self._breached_ticks = 0
         controller.hold_joints(state.q)
-        self._held_at = now
+        self._held_at, self._hold = now, controller.holds
         return breach
 
     def settled(self, now: float) -> bool:

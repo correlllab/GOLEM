@@ -22,6 +22,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
+from lmg_deploy import marl_deploy_node
 from lmg_deploy.marl_deploy_node import MarlDeployNode
 from lmg_deploy.policy_key import policy_key
 
@@ -437,3 +438,32 @@ def test_a_late_step_waits_for_a_state_one_slot_at_most(rig):
     for _ in range(4):
         node._tick()
     assert len(steps) == 2
+
+
+def test_main_lets_no_log_line_wait_for_the_terminal(monkeypatch):
+    """The policy node stops waiting for its terminal before ROS starts: a paused one cannot stop it."""
+    calls = []
+
+    def init(**_):
+        calls.append('init')
+        raise RuntimeError('far enough')
+
+    monkeypatch.setattr(marl_deploy_node, 'never_wait_for_terminal', lambda: calls.append('console'))
+    monkeypatch.setattr(rclpy, 'init', init)
+    with pytest.raises(RuntimeError, match='far enough'):
+        marl_deploy_node.main()
+    assert calls == ['console', 'init']
+
+
+def test_a_clock_that_was_set_back_pauses_neither_the_loop_nor_a_goals_time(rig):
+    """SAFETY: with the wall clock standing still, as after a step back, the node sends on at its rate."""
+    from rclpy.time import Time
+    rig.beating = True
+    rig.spin(3.0, until=lambda: len(rig.lower) > 5)
+    clock = rig.node.get_clock()
+    clock._set_ros_time_is_active(True)     # the node's clock as its timers see it until the wall clock has caught up
+    clock.set_ros_time_override(Time(seconds=1000, clock_type=clock.clock_type))
+    sent, robot_time = len(rig.lower), rig.node._robot_time()
+    rig.spin(1.0)
+    assert len(rig.lower) - sent > 50
+    assert 0.9 < rig.node._robot_time() - robot_time < 1.5

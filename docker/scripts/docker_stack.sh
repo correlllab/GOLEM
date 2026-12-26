@@ -9,6 +9,8 @@
 #   logs      follow both containers' logs
 #   --headless / --gui  the display mode
 #   --g1 / --h12        the robot (anywhere in the arguments)
+# stop and restart ask on stdin before they end a running container on domain 0,
+# the real robot's.
 # The ros container builds core_ws, waits in wait_for_sim.py for a fresh
 # rt/lowstate from a simulator of the selected robot, then starts its bringup
 # (docker-compose.stack.yml): h12_sim.launch.py, or g1_sim.launch.py for the G1;
@@ -19,7 +21,7 @@
 # sim and ros are pinned to; on a hybrid CPU, the performance and efficiency
 # cores), ROS_DOMAIN_ID and the rest of docker_common.sh.
 # Exit status: 0 once both containers are started or stopped; 1 when a check
-# fails; otherwise the failing docker command's.
+# fails or the domain-0 prompt is declined; otherwise the failing docker command's.
 set -eo pipefail
 source "$(dirname "$0")/docker_common.sh"
 parse_robot_flags "$@"
@@ -41,6 +43,7 @@ done
 # stop and logs come before the display and mount checks, so they work with
 # the display or a source disk gone.
 if [ "$ACTION" = stop ]; then
+    confirm_stopping "$(container_name ros)" "$(container_name "$SIM")"
     for service in ros "$SIM"; do
         name=$(container_name "$service")
         if docker inspect --type container "$name" >/dev/null 2>&1; then docker stop "$name"; fi
@@ -66,6 +69,7 @@ configure_display
 prepare_mounts "$SIM"
 prepare_mounts ros
 if [ "$ACTION" = restart ]; then
+    confirm_stopping "$(container_name ros)" "$(container_name "$SIM")"
     for service in ros "$SIM"; do
         name=$(container_name "$service")
         if docker inspect --type container "$name" >/dev/null 2>&1; then docker rm -f "$name"; fi

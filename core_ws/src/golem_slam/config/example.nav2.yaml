@@ -347,6 +347,9 @@ local_costmap:
         observation_sources: scan
         scan:
           topic: /converted_scan
+          # s without a scan in the costmap's frame after which the controller sends no more
+          # commands until the next one; 0.0 (Nav2's default): it never waits.
+          expected_update_rate: 0.5
           # LaserScan or PointCloud2.
           data_type: "LaserScan"
           # true: mark obstacles from it.

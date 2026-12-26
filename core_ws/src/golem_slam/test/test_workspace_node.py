@@ -7,11 +7,12 @@ import time
 os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
 from action_msgs.srv import CancelGoal  # noqa: E402
-from geometry_msgs.msg import PointStamped, TransformStamped  # noqa: E402
+from geometry_msgs.msg import PointStamped, TransformStamped, Twist  # noqa: E402
 from nav_msgs.msg import OccupancyGrid  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import rclpy  # noqa: E402
+from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
@@ -38,6 +39,8 @@ class _World:
         self.path = str(tmp_path / 'workspace.yaml')
         self.robot, self.map_to_odom = (3.0, 3.0, 0.0), (0.0, 0.0, 0.0)
         self.cancels, self.mapping, self.planning, self.mask = 0, True, True, None
+        # TF goes on; Nav2 sends 0.3 m/s ahead; the speeds that came through the node
+        self.tracking, self.driving, self.passed = True, False, []
         self.helper = rclpy.create_node('workspace_test_world')
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
@@ -47,6 +50,10 @@ class _World:
         self.helper.create_subscription(OccupancyGrid, '/workspace/global_keepout',
                                         lambda msg: setattr(self, 'mask', msg), 1)
         self.helper.create_timer(0.1, self._plan)
+        self.nav2 = self.helper.create_publisher(Twist, 'cmd_vel_unchecked', 1)
+        self.helper.create_subscription(
+            Twist, 'cmd_vel_nav', lambda msg: self.passed.append(msg.linear.x), 10)
+        self.helper.create_timer(0.05, self._drive)
         self.helper.create_service(CancelGoal, '/navigate_to_pose/_action/cancel_goal',
                                    self._cancel)
         self.clicks = self.helper.create_publisher(PointStamped, '/clicked_point', 10)
@@ -80,7 +87,9 @@ class _World:
         return self.node.state().ready
 
     def _broadcast(self):
-        """Send both transforms, stamped now."""
+        """Send both transforms, stamped now, while tracking."""
+        if not self.tracking:
+            return
         for parent, child, (x, y, yaw) in (('map', 'odom', self.map_to_odom),
                                            ('odom', 'base_footprint', self.robot)):
             t = TransformStamped()
@@ -90,6 +99,17 @@ class _World:
             t.transform.rotation.z = math.sin(yaw / 2)
             t.transform.rotation.w = math.cos(yaw / 2)
             self.tf.sendTransform(t)
+
+    def _drive(self):
+        """Send Nav2's velocity while driving."""
+        if self.driving:
+            msg = Twist()
+            msg.linear.x = 0.3
+            self.nav2.publish(msg)
+
+    def speed(self):
+        """Return the last speed that came through the node, or None."""
+        return self.passed[-1] if self.passed else None
 
     def _cancel(self, request, response):
         """Count a cancel of every goal."""
@@ -242,6 +262,75 @@ def test_nav2_is_left_alone_without_a_workspace(world):
     world.robot = (50.0, 3.0, 0.0)
     time.sleep(0.5)
     assert world.cancels == 0
+
+
+def test_an_old_pose_stops_nav2_without_a_workspace(world):
+    """
+    Commands pass while the pose is fresh; once it is old they are zero and goals canceled.
+
+    Nav2 takes the last pose for the present one: with the lidar or the odometry dead it
+    would drive on until its progress check, and again after every recovery.
+    """
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    world.tracking = False
+    assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
+    assert world.wait(lambda: world.cancels > 0)
+
+
+def test_goals_are_canceled_on_an_old_pose_though_no_command_comes(world):
+    """A goal that waits for the scans is canceled too: it would go on when they return."""
+    world.tracking = False
+    assert world.wait(lambda: world.cancels > 0, timeout=1.5)
+    assert world.speed() is None
+
+
+def test_a_stopped_drive_does_not_go_on_when_the_pose_returns(world):
+    """The same drive stays at zero with a fresh pose; the next one, a second later, passes."""
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    world.tracking = False
+    assert world.wait(lambda: world.speed() == 0.0)
+    world.tracking = True
+    assert world.wait(world._located)
+    world.passed.clear()
+    time.sleep(1.5)
+    assert set(world.passed) == {0.0}
+    world.driving = False
+    time.sleep(1.2)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+
+
+def test_the_stop_margin_holds_the_commands_too(world):
+    """Past the stop margin Nav2's commands are zero at once, not only its goals canceled."""
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    world.robot = (5.3, 3.0, 0.0)
+    assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
+
+
+def test_a_clock_set_back_does_not_make_an_old_pose_fresh(world, monkeypatch):
+    """With the clock standing at the pose's stamp, or a second before it, the pose is old."""
+    class Clock:
+        """Return a set time as now."""
+
+        def __init__(self, now):
+            """Keep the time (rclpy Time)."""
+            self.now = lambda: now
+
+    world.tracking = False
+    time.sleep(0.1)
+    _, stamp = world.node._lookup('map', 'base_footprint')
+    monkeypatch.setattr(world.node, 'get_clock', lambda: Clock(stamp))
+    time.sleep(0.7)
+    with pytest.raises(ValueError, match='s old'):
+        world.node.robot_pose()
+    monkeypatch.setattr(world.node, 'get_clock', lambda: Clock(stamp - Duration(seconds=1.0)))
+    with pytest.raises(ValueError, match='ahead of the clock'):
+        world.node.robot_pose()
 
 
 def test_a_map_jump_needs_a_new_confirm_and_a_small_one_does_not(world):

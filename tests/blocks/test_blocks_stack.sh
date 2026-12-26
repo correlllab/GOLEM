@@ -21,6 +21,10 @@
 #                     golem_skills.stand's one stand and arm for both, walked to from a distance,
 #                     with no turn or side-step at the table. It changes the task, not a limit:
 #                     compare a run only with runs of the same --stand
+#   --walk-target on|off  golem_skills' step_walk_target_topic with lmg_deploy's walk_target_topic:
+#                     the policy's node walks a step to its target, not as holds of one velocity;
+#                     needs --arm-stack lmg and --step-profile gait; --bag then records the target,
+#                     the base poses and the node's state too (default off)
 #   --step-timeout S  s of robot time per skill goal (default 120)
 #   --task NAME       the sim's Blocks task (default Blocks, the 0.85 m table; Blocks75, ...:
 #                     golem_robocasa/blocks_env.py TABLE_HEIGHTS); the harness picks the stance
@@ -147,8 +151,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= STOL= ARM_STACK=upper_ik SEED= BAG=0
-IN_BRINGUP=0 ARM_SIDE=on STAND=turns OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SWEEP= SETTLE=off REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--stand turns|carry] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg|gait] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--settle-before-prep on|off] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--step-sweep rest|prep] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on STAND=turns WALK_TARGET=off OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SWEEP= SETTLE=off REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--stand turns|carry] [--walk-target on|off] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg|gait] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--settle-before-prep on|off] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--step-sweep rest|prep] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -158,6 +162,7 @@ while [ $# -gt 0 ]; do
         --in-bringup) IN_BRINGUP=1; shift ;;
         --arm-side-stance) ARM_SIDE=${2:?}; shift 2 ;;
         --stand) STAND=${2:?}; shift 2 ;;
+        --walk-target) WALK_TARGET=${2:?}; shift 2 ;;
         --opening-backoff) OPENING=${2:?}; shift 2 ;;
         --look-guard) LOOK_GUARD=${2:?}; shift 2 ;;
         --step-profile) STEP_PROFILE=${2:?}; shift 2 ;;
@@ -200,6 +205,8 @@ done
 [[ "$ARM_SIDE" =~ ^(on|off)$ ]] || usage
 [[ "$STAND" =~ ^(turns|carry)$ ]] || usage
 [ "$STAND" != carry ] || { [ -z "$NOSTANCE" ] && [ "$COARSE" = off ]; } || usage
+[[ "$WALK_TARGET" =~ ^(on|off)$ ]] || usage
+[ "$WALK_TARGET" = off ] || [ "$ARM_STACK $STEP_PROFILE" = "lmg gait" ] || usage
 [[ "$OPENING" =~ ^(on|off)$ ]] || usage
 [[ "$LOOK_GUARD" =~ ^(on|off)$ ]] || usage
 [[ "$STEP_PROFILE" =~ ^(almi|lmg|gait)$ ]] || usage
@@ -246,7 +253,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --stand "$STAND" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --step-profile "$STEP_PROFILE" --coarse-stance "$COARSE" --extra-time "$EXTRA" --stance-retries "$RETRIES" --lmg-hold-max "$HOLD_MAX" --lmg-heading-gain "$HEADING" --lmg-pose-gain "$POSE" --lmg-creep-tol "$CREEP_TOL" --settle-before-prep "$SETTLE" --reach-margin-from-clip "$REACH_CLIP" --contact-guard "$GUARD" --contact-guard-depth "$GUARD_DEPTH" --contact-guard-sec "$GUARD_SEC" --visual-servoing "$VSERVO" --reoriented-releases "$REORIENT" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --stand "$STAND" --walk-target "$WALK_TARGET" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --step-profile "$STEP_PROFILE" --coarse-stance "$COARSE" --extra-time "$EXTRA" --stance-retries "$RETRIES" --lmg-hold-max "$HOLD_MAX" --lmg-heading-gain "$HEADING" --lmg-pose-gain "$POSE" --lmg-creep-tol "$CREEP_TOL" --settle-before-prep "$SETTLE" --reach-margin-from-clip "$REACH_CLIP" --contact-guard "$GUARD" --contact-guard-depth "$GUARD_DEPTH" --contact-guard-sec "$GUARD_SEC" --visual-servoing "$VSERVO" --reoriented-releases "$REORIENT" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} ${STOL:+--stance-tol "$STOL"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" $([ "$BAG" = 1 ] && echo --bag) > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
@@ -323,9 +330,15 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 # --arm-stack: upper_ik is the H1-2 sim bringup (ALMI legs, golem_upper_ik arms); lmg is
 # lmg_deploy's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
 # started by this script for both
+# --walk-target: the two topics lmg_deploy's node reads and golem_skills writes
+WALK_ARGS= WALK_BAG=
+if [ "$WALK_TARGET" = on ]; then
+    WALK_ARGS=" base_pose_topic:=/skills/base_pose walk_target_topic:=/skills/walk_target"
+    WALK_BAG="/skills/base_pose /skills/walk_target /skills/walk_target/cancel /marl_deploy_node/walk_state"
+fi
 case "$ARM_STACK" in
     upper_ik) LAUNCH_ARGS="h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false" CONFIRM=/lowerbody/confirm_engage ;;
-    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false" CONFIRM=/marl_deploy_node/confirm_engage ;;
+    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false$WALK_ARGS" CONFIRM=/marl_deploy_node/confirm_engage ;;
     *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
 esac
 HARNESS_CMD=true
@@ -366,7 +379,7 @@ sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
     if [ $BAG = 1 ]; then
         ros2 bag record -o /out/bag --include-hidden-topics /grasp_frame_target/_action/feedback \
             /grasp_frame_target/_action/status /left_grasp_frame_pose /right_grasp_frame_pose \
-            /sim/ground_truth /joint_states /lowstate /lowcmd /cmd_vel /nav_cmd_vel > /out/bag.log 2>&1 &
+            /sim/ground_truth /joint_states /lowstate /lowcmd /cmd_vel /nav_cmd_vel $WALK_BAG > /out/bag.log 2>&1 &
         BAG_PID=\$!
     fi
     # The perception stand-ins, on ground truth, saving an overlay per answer in /out/standin.
@@ -387,6 +400,8 @@ print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False),
     **({'step_gait': 'lmg_deploy'} if '$STEP_PROFILE' == 'gait' else {'step_profile': '$STEP_PROFILE'}),
     **({'step_nav_cmd_vel_topic': '/nav_cmd_vel'} if '$ARM_STACK' == 'lmg' else {}),
+    **({'step_base_pose_topic': '/skills/base_pose', 'step_walk_target_topic': '/skills/walk_target'}
+       if '$WALK_TARGET' == 'on' else {}),
     **({'step_lin_tol': 0.08, 'step_ang_tol': 0.15} if '$COARSE' == 'on' else {}),
     **({'arm_goal_min_timeout': 15.0, 'step_still_max_wait': 12.0, 'step_stall_sec': 8.0,
         'step_lmg_stall_sec': 12.0, 'step_max_corrections': 6} if '$EXTRA' == 'on' else {}),

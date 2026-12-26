@@ -643,8 +643,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         run = MotionRun(self, gh, SkillGrasp, 'grasp')
         self._last_grasp_outcome = None
         self._seen_from = None
-        # a posture found blocked holds only for this goal's scene
-        self.blocked_postures = set()
         arm = self._validated_arm(goal)
         if arm is None and goal.arm.strip().lower() not in ('', 'none'):
             return run.abort(f'invalid arm {goal.arm!r}')

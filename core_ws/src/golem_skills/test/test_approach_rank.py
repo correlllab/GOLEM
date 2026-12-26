@@ -19,6 +19,7 @@ from golem_skills.reach_model import HAND_HIT_POINTS, ReachModel, ReachResult, h
 from golem_skills.skills.grasp import (CONTACT_OFFSET, LIFT_HEIGHT, GraspSkill,
                                        approach_waypoints, ranked_approach_waypoints)
 from golem_skills.skills.grasp_reach import MARGIN_ENOUGH_RAD, closest_miss, pick_by_margin
+from golem_skills.target_memory import ObjectMemory
 from golem_skills.grasp_synthesis.top_down import top_down_pose
 
 
@@ -492,7 +493,7 @@ def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
 
 def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
     """'goal brings ... of an obstacle' is a blocked posture; a path or timeout failure is not."""
-    from golem_skills.base import goal_blocked
+    from golem_skills.base import blocked_at, goal_blocked
     assert goal_blocked("Planning failed: goal brings left_wrist_yaw_link_sphere2 within "
                         "0.030 m of an obstacle (/realsense/head/depth/color/points)")
     assert not goal_blocked('Planning failed: OMPL failed to find a solution before timeout; '
@@ -500,6 +501,11 @@ def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
                             'sphere2 within 0.030 m of an obstacle')
     # a target out of reach whose closest poses all touch obstacles (golem_ompl's ArmPlanner):
     # the posture itself was never reached, so it is not a blocked posture
+    assert blocked_at('planning failed: goal brings left_elbow_link within 0.030 m of an obstacle '
+                      '(/octomap_point_cloud_centers) near (0.755, -0.209, 0.205) in the pelvis '
+                      'frame') == (0.755, -0.209, 0.205)
+    assert blocked_at('planning failed: goal brings left_elbow_link within 0.030 m of an '
+                      'obstacle') is None
     assert not goal_blocked("planning failed: IK failed to resolve current targets; no closest "
                             "attempt could be planned to ('current': closest pose brings "
                             "right_wrist_yaw_link_sphere2 within 0.030 m of an obstacle "
@@ -509,13 +515,22 @@ def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
 class _PostureNode:
     """Stand in for goto_posture's moves: the plan refused at the goal, the route reaching it."""
 
+    _last_plan_refused = _last_obstacles_unknown = False
+    # where the planner finds the posture blocked: the arm 0.09 m over the tower's top block
+    _last_blocked_at = (0.30, 0.20, 0.05)
+    pelvis_in_world = lambda self: (0.0, 0.0, 0.0)  # noqa: E731
+    memory_point_in_pelvis = staticmethod(lambda entry: entry.point)
+
     def __init__(self):
-        """Record every move; the first plan fails for an obstacle at the goal."""
+        """Record every move; every plan fails for an obstacle at the goal, a known block."""
         from golem_skills.base import SkillsBase
         self.goto_posture = SkillsBase.goto_posture.__get__(self)
         self._posture_fallback = SkillsBase._posture_fallback.__get__(self)
         self._raised_route = SkillsBase._raised_route.__get__(self)
-        self.blocked_postures = set()
+        self._route_allowed = SkillsBase._route_allowed.__get__(self)
+        self._known_obstacle = SkillsBase._known_obstacle.__get__(self)
+        self.object_memory = ObjectMemory()
+        self.object_memory.remember('red block', (0.31, 0.21, -0.04), 'pelvis', 0.0, 'placed')
         self.moves = []
         self.log = _Log()
         self.robot = SimpleNamespace(pinch_frames={'left': 'left_grasp_frame'})
@@ -556,16 +571,34 @@ class _PostureNode:
         return True
 
 
-def test_a_posture_blocked_at_the_goal_takes_the_raised_route_at_once_and_again():
-    """One refused plan, then the route; the reset later in the same goal plans nothing."""
+STAGING = {'left': (0.303, 0.203, 0.056, 0.0, 0.0, 0.0, 1.0)}
+
+
+def test_a_posture_over_a_known_block_takes_the_raised_route_after_every_refused_plan():
+    """The planner is asked each time, so the route is never taken on an old scene."""
     node = _PostureNode()
-    posture = {'left': (0.303, 0.203, 0.056, 0.0, 0.0, 0.0, 1.0)}
-    assert node.goto_posture('staging left', posture)
-    assert [m[0] for m in node.moves] == ['planned', 'direct', 'direct', 'direct']
-    assert 'staging left' in node.blocked_postures
-    node.moves.clear()
-    assert node.goto_posture('staging left', posture)
-    assert [m[0] for m in node.moves] == ['direct', 'direct', 'direct']
+    for _ in range(2):
+        node.moves.clear()
+        assert node.goto_posture('staging left', STAGING)
+        assert [m[0] for m in node.moves] == ['planned', 'direct', 'direct', 'direct']
+
+
+@pytest.mark.parametrize('change', ['elsewhere', 'forgotten', 'held', 'unnamed', 'unknown scene'])
+def test_a_posture_with_something_unknown_at_it_is_not_taken(change):
+    """SAFETY: an arm of a person, or anything not remembered there, gets no unplanned route."""
+    node = _PostureNode()
+    if change == 'elsewhere':
+        node._last_blocked_at = (0.30, 0.50, 0.05)
+    elif change == 'forgotten':
+        node.object_memory.clear()
+    elif change == 'held':
+        node.object_memory.hold('red block', 'right', 0.0)
+    elif change == 'unnamed':
+        node._last_blocked_at = None
+    else:
+        node._last_obstacles_unknown = True
+    assert not node.goto_posture('staging left', STAGING)
+    assert [m[0] for m in node.moves] == ['planned']
 
 
 class _StageNode:

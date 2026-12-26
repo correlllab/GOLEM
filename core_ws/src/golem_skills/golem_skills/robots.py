@@ -63,6 +63,10 @@ class RobotProfile:
     hand: str
     # whether each hand carries a camera, which goal.visual_servo needs
     hand_cameras: bool
+    # arm -> pinch-frame pose (as prep_posture) the arms go to before Nav2 drives the robot:
+    # the one Nav2's outline (golem_slam's config/<robot>/nav2.yaml) covers the hands in;
+    # None: they stay where they are
+    walk_posture: Optional[dict] = None
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
@@ -102,6 +106,12 @@ class RobotProfile:
 H12_PREP = {
     'left': (0.2498, 0.2810, 0.1802, 0.1638, 0.0037, -0.0282, 0.9861),
     'right': (0.2498, -0.2810, 0.1802, -0.1638, 0.0037, 0.0282, 0.9861),
+}
+
+# H1-2 'home': every arm joint 0, the forearms level and ahead (golem_upper_ik's named config).
+H12_HOME = {
+    'left': (0.4660, 0.2095, 0.0956, 0.0, 0.0, 0.0, 1.0),
+    'right': (0.4660, -0.2095, 0.0956, 0.0, 0.0, 0.0, 1.0),
 }
 
 # The H1-2's hand-camera looks (look_aim.py), designed offline on golem_upper_ik's IK
@@ -144,6 +154,7 @@ H12 = RobotProfile(
     grasp_frames={'left': 'left_graspgenx_frame', 'right': 'right_graspgenx_frame'},
     pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'},
     prep_posture=H12_PREP,
+    walk_posture=H12_HOME,
     # 'staging_left' and 'staging_right': the grasping arm above the workspace
     # for a steep top-down approach, the other arm at 'prep'. Their wrist yaw
     # sits 6.8 mrad inside golem_upper_ik's clip, and each side's own measured

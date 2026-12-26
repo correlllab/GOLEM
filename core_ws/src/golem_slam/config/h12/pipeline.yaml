@@ -14,3 +14,6 @@ footprint:               # the local costmap's footprint (golem_slam/dynamic_foo
   padding: 0.05
 workspace:               # the bounds of Nav2's driving (golem_slam/workspace_node.py)
   stop_margin: 0.5       # provisional: unmeasured on the real robot
+  hands:                 # golem_skills' walk_posture, the arms at home
+    - [left_grasp_frame, 0.466, 0.2095]
+    - [right_grasp_frame, 0.466, -0.2095]

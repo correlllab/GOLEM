@@ -1663,11 +1663,15 @@ class StepSkill:
 
     def _step_arms_at_prep(self):
         """Return whether both pinch frames are at the profile's 'prep' within tolerance."""
+        return self.arms_at(self.robot.prep_posture)
+
+    def arms_at(self, posture):
+        """Return whether both pinch frames are at `posture` (arm -> pose) within tolerance."""
         for arm in ARMS:
             p = self.measured_frame_pose(self.robot.pinch_frames[arm])
             if p is None:
                 return False
-            x, y, z, qx, qy, qz, qw = self.robot.prep_posture[arm]
+            x, y, z, qx, qy, qz, qw = posture[arm]
             lin = math.dist((p.position.x, p.position.y, p.position.z), (x, y, z))
             q = p.orientation
             if lin > POSTURE_LIN_TOL or quat_geodesic((q.x, q.y, q.z, q.w),

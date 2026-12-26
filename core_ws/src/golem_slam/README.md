@@ -98,7 +98,7 @@ With the node dead nothing reaches the smoother and the legs stand. Velocities t
 come from Nav2 are not covered.
 
 The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
-footprint's radius inside the edge (1.13 m on the H1-2 with a 0.5 m margin). When the
+footprint's radius inside the edge (1.16 m on the H1-2 with a 0.5 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node stops the drive. Nav2 cannot then drive the robot back from the edge:
 walk it in by hand, or `/workspace/clear`. Between the planner's limit and that stop Nav2

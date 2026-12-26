@@ -6,7 +6,6 @@ robot's differences in its config directory, config/<robot>/.
 """
 import importlib
 import os
-from xml.etree import ElementTree
 
 import numpy as np
 import pytest
@@ -33,6 +32,10 @@ PROFILES = {
     'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0},
     'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5},
 }
+
+# where each robot's hands are inside Nav2's outline, m in base_footprint
+HANDS = {'h12': [['left_grasp_frame', 0.466, 0.2095], ['right_grasp_frame', 0.466, -0.2095]],
+         'g1': []}
 
 
 def _description():
@@ -144,6 +147,7 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
     assert values['footprint'] == local_footprint(nav2)
     assert values['confirmed'] is False
     assert values['stop_margin'] > 0.0
+    assert yaml.safe_load(values['hands']) == HANDS[robot]
     with open(nav2) as source:
         params = yaml.safe_load(source)
     for name in ('global', 'local'):
@@ -176,7 +180,7 @@ def test_profiles_drive_the_differences(robot):
         'lidar_link': profile['lidar_link'],
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
-        'workspace': {'stop_margin': 0.5},
+        'workspace': {'stop_margin': 0.5, 'hands': HANDS[robot]},
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)
@@ -253,6 +257,30 @@ def test_nav2_checks_the_whole_outline_against_obstacles():
         assert critic[key] == inflation[key]
 
 
+def test_the_h12_outline_covers_the_grippers_at_home():
+    """
+    Both costmaps' outline holds both grippers while the arms are at home.
+
+    Nav2 keeps only what is inside the outline away from obstacles, and the grippers reach
+    furthest, 1.05 to 1.13 m high. Their farthest points ahead and aside, m in base_footprint,
+    are h1_2_magpie.xml's with every joint at 0. The margin is for the pelvis' tilt while it
+    walks, which took them to 0.486 m ahead and 0.326 m aside (99th percentile in the sim).
+    """
+    points = [(x, side * y) for x, y in ((0.484, 0.269), (0.402, 0.316)) for side in (1, -1)]
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        config = yaml.safe_load(f)
+    for costmap in ('global_costmap', 'local_costmap'):
+        corners = np.array(yaml.safe_load(
+            config[costmap][costmap]['ros__parameters']['footprint']))
+        edges = np.roll(corners, -1, axis=0) - corners
+        for point in points:
+            to = np.array(point) - corners
+            # clockwise corners: a point inside lies to the right of every edge
+            inside = (edges[:, 1] * to[:, 0] - edges[:, 0] * to[:, 1]) / np.linalg.norm(
+                edges, axis=1)
+            assert inside.min() >= 0.005
+
+
 def test_the_h12_local_costmap_is_in_the_static_maps_frame():
     """
     The H1-2's local costmap and its recoveries are in the frame of /projected_map.
@@ -266,37 +294,19 @@ def test_the_h12_local_costmap_is_in_the_static_maps_frame():
     assert config['behavior_server']['ros__parameters']['global_frame'] == 'map'
 
 
-def test_a_walk_survives_the_footprint_touching_an_obstacle():
+def test_the_h12_local_costmap_has_the_static_maps_cells():
     """
-    The H1-2's behavior tree retries FollowPath 10 times, the G1's once; they are else the same.
+    The H1-2's local costmap has the cells of /projected_map, which octomap_server publishes.
 
-    With one retry, half the H1-2's walks away from a counter 0.25 m from the pelvis ended in
-    the recoveries, which cannot back up while the footprint touches the counter. The G1's
-    costmap leaves part of its footprint unchecked: more retries would let it push for longer.
+    The static layer clears the footprint in the map's cells and MPPI checks it in the costmap's.
+    With 0.05 m cells under a 0.10 m map, cells on the footprint's edge stayed solid, and a robot
+    touching furniture stood there until its goal failed.
     """
-    trees = {robot: ElementTree.parse(os.path.join(
-        SHARE, 'behavior_trees', f'navigate_to_pose_{robot}.xml')).getroot() for robot in ROBOTS}
-    retries = {}
-    for robot, tree in trees.items():
-        node, = tree.findall(".//RecoveryNode[@name='FollowPath']")
-        retries[robot] = node.attrib.pop('number_of_retries')
-    assert retries == {'h12': '10', 'g1': '1'}
-    assert ElementTree.tostring(trees['h12']) == ElementTree.tostring(trees['g1'])
-
-
-@pytest.mark.parametrize('robot', ROBOTS)
-def test_nav2_gets_the_robots_own_behavior_tree(robot):
-    """The launch points bt_navigator at the robot's installed tree."""
-    context, actions = pipeline(robot)
-    group, = [action for action in actions if isinstance(action, GroupAction)]
-    nav2, = [entity for entity in group.get_sub_entities()
-             if isinstance(entity, IncludeLaunchDescription)]
-    params = perform_substitutions(context, normalize_to_list_of_substitutions(
-        dict(nav2.launch_arguments)['params_file']))
-    with open(params) as f:
-        tree = yaml.safe_load(f)['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml']
-    assert os.path.basename(tree) == f'navigate_to_pose_{robot}.xml'
-    assert os.path.isfile(tree)
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        costmap = yaml.safe_load(f)['local_costmap']['local_costmap']['ros__parameters']
+    with open(os.path.join(CONFIG, 'h12', 'octomap.yaml')) as f:
+        octomap = yaml.safe_load(f)['octomap_server']['ros__parameters']
+    assert costmap['resolution'] == octomap['resolution']
 
 
 @pytest.mark.parametrize('robot', ROBOTS)

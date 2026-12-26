@@ -3,6 +3,7 @@ import math
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
@@ -310,6 +311,23 @@ def test_the_stop_margin_holds_the_commands_too(world):
     assert world.wait(lambda: world.speed() == 0.3)
     world.robot = (5.3, 3.0, 0.0)
     assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
+
+
+def test_a_drive_with_the_arms_away_from_home_is_logged(world, monkeypatch):
+    """Nav2's outline covers the hands only at home: elsewhere each drive says so, and goes on."""
+    logged, hand = [], [0.466, 0.21]
+    lookup = world.node._lookup
+    monkeypatch.setattr(world.node, 'hands', [['left_grasp_frame', 0.466, 0.2095]])
+    monkeypatch.setattr(world.node, '_lookup', lambda parent, child: (
+        ((*hand, 0.0), None) if child == 'left_grasp_frame' else lookup(parent, child)))
+    monkeypatch.setattr(world.node, 'get_logger', lambda: SimpleNamespace(
+        warn=lambda text, **_: logged.append(text), info=lambda *_: None))
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    assert not logged
+    hand[:] = 0.25, 0.28  # golem_skills' prep
+    assert world.wait(lambda: logged)
+    assert 'left_grasp_frame' in logged[0] and world.speed() == 0.3
 
 
 def test_a_clock_set_back_does_not_make_an_old_pose_fresh(world, monkeypatch):

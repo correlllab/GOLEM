@@ -512,6 +512,10 @@ class FrontierExploreSkill:
                 )
             if not run.phase('navigating', 0.5):
                 return run.result
+            # before each goal: another skill may have moved the arms since the last
+            why = self.arms_ready_to_walk(gh)
+            if why is not None:
+                return run.abort(f'not walking: {why}')
             sent += 1
             log.info(
                 f'goal {sent}: ({goal.x:.2f}, {goal.y:.2f}) yaw {math.degrees(goal.yaw):.0f} '

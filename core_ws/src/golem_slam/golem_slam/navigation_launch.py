@@ -41,7 +41,8 @@ DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
                  ('level_odom', 'min_floor_depth'), ('footprint', 'arm_links'),
-                 ('footprint', 'padding'), ('workspace', 'stop_margin'))
+                 ('footprint', 'padding'), ('workspace', 'stop_margin'),
+                 ('workspace', 'hands'))
 
 
 def _config_dir():
@@ -238,6 +239,8 @@ def _pipeline(context):
                                                  value_type=bool),
                      'footprint': ParameterValue(body_footprint, value_type=str),
                      'stop_margin': float(profile['workspace']['stop_margin']),
+                     'hands': ParameterValue(yaml.safe_dump(profile['workspace']['hands']),
+                                             value_type=str),
                      'use_sim_time': use_sim_time}],
     )
 
@@ -278,12 +281,12 @@ def _pipeline(context):
     # lifecycle_manager_navigation with autostart.
     nav2_bringup_dir = get_package_share_directory('nav2_bringup')
     # navigation_launch.py takes no BT argument; bt_navigator reads its tree
-    # from the params file, so point that key at the robot's installed tree.
+    # from the params file, so point that key at the installed humanoid tree.
     nav2_params = RewrittenYaml(
         source_file=LaunchConfiguration('nav2_params_file'),
         param_rewrites={'default_nav_to_pose_bt_xml': os.path.join(
             get_package_share_directory('golem_slam'), 'behavior_trees',
-            f'navigate_to_pose_{robot}.xml')},
+            'navigate_to_pose_humanoid.xml')},
         convert_types=True,
     )
     # The topic Nav2's smoothed commands go out on. Humble's navigation_launch

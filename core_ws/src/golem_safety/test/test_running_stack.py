@@ -2,6 +2,7 @@
 
 import os
 import time
+from types import SimpleNamespace
 
 from golem_safety import running_stack
 from launch import LaunchContext
@@ -76,3 +77,22 @@ def test_a_launch_looks_once_and_ends_when_it_finds_one(monkeypatch):
     assert len(answers) == 1
     with pytest.raises(RuntimeError, match='already being driven .*/lowcmd by safety_node'):
         running_stack.refuse_a_second_stack(LaunchContext())
+
+
+def _writers(*names):
+    """Return publisher infos with these node names."""
+    return [SimpleNamespace(node_name=name) for name in names]
+
+
+def test_a_writer_that_is_no_ros_node_is_warned_about_but_not_refused(monkeypatch):
+    """Unitree's own writer of /lowcmd is no second stack of ours; beside one of ours it is left out."""
+    bare = running_stack._names(_writers('_CREATED_BY_BARE_DDS_APP_', '_NODE_NAME_UNKNOWN_'))
+    assert bare == running_stack.NOT_ROS
+    assert running_stack._names(_writers('_NODE_NAME_UNKNOWN_', 'safety_node')) == 'safety_node'
+    assert running_stack._names([]) == ''
+    warnings = []
+    monkeypatch.setattr(running_stack, 'get_logger',
+                        lambda _: SimpleNamespace(warning=warnings.append))
+    monkeypatch.setattr(running_stack, 'other_writers', lambda: {'/lowcmd': bare})
+    running_stack.refuse_a_second_stack(LaunchContext())
+    assert len(warnings) == 1 and '/lowcmd' in warnings[0]

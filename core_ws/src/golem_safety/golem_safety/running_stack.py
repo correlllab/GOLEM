@@ -11,6 +11,7 @@ import time
 
 from launch import LaunchContext
 from launch.actions import OpaqueFunction
+from launch.logging import get_logger
 import rclpy
 from rclpy.context import Context
 
@@ -20,6 +21,8 @@ __all__ = ['one_stack_only', 'other_writers', 'refuse_a_second_stack']
 TOPICS = ('/lowcmd', '/estop/triggered', '/estop/plugged_in')
 # s to look for publishers: several times what the nodes on one network take to find each other
 LOOK_SECONDS = 2.0
+NOT_ROS = 'a program that is no ROS node'
+UNANNOUNCED = ('NODE_NAME_UNKNOWN', 'CREATED_BY_BARE_DDS_APP')
 # the launch configuration that says this launch has looked already
 LOOKED = 'golem_safety_looked_for_another_stack'
 
@@ -29,7 +32,8 @@ def other_writers(seconds: float = LOOK_SECONDS) -> dict[str, str]:
     Return {topic: its publishers' node names} of a safety layer that runs on this domain.
 
     Looks for `seconds` of wall time, or until it finds one, with a node of its own that
-    publishes none of these topics. A program that is no ROS node is named "not a ROS node".
+    publishes none of these topics. A program that is no ROS node, Unitree's own among them, is
+    named NOT_ROS and does not end the look.
     """
     context = Context()
     rclpy.init(context=context)
@@ -40,7 +44,7 @@ def other_writers(seconds: float = LOOK_SECONDS) -> dict[str, str]:
         while True:
             found = {topic: _names(node.get_publishers_info_by_topic(topic)) for topic in TOPICS}
             found = {topic: names for topic, names in found.items() if names}
-            if found or time.monotonic() >= end:
+            if any(names != NOT_ROS for names in found.values()) or time.monotonic() >= end:
                 node.destroy_node()
                 return found
             time.sleep(0.05)
@@ -51,17 +55,28 @@ def other_writers(seconds: float = LOOK_SECONDS) -> dict[str, str]:
 def _names(publishers: list) -> str:
     """Return the node names of a topic's publishers, '' for none."""
     names = {info.node_name for info in publishers}
-    return ', '.join(sorted('not a ROS node' if name.startswith('_NODE_NAME_UNKNOWN') else name
-                            for name in names))
+    # rmw names a writer that no node announced _NODE_NAME_UNKNOWN_ or _CREATED_BY_BARE_DDS_APP_;
+    # a ROS node's own writer has that name too until the node's announcement arrives
+    known = sorted(name for name in names if name.strip('_') not in UNANNOUNCED)
+    return ', '.join(known) or (NOT_ROS if names else '')
 
 
 def refuse_a_second_stack(context: LaunchContext) -> None:
-    """Raise RuntimeError, which ends the launch, if another safety layer runs; look once."""
+    """
+    Raise RuntimeError, which ends the launch, if another safety layer runs; look once.
+
+    A writer of /lowcmd that is no ROS node is no second stack of ours: it is warned about.
+    """
     if context.launch_configurations.get(LOOKED):
         return
     found = other_writers()
-    if found:
-        what = '; '.join(f'{topic} by {names}' for topic, names in found.items())
+    what = '; '.join(f'{topic} by {names}' for topic, names in found.items())
+    if found and all(names == NOT_ROS for names in found.values()):
+        get_logger('golem_safety').warning(
+            f'WARNING: {what} is published already. If that program sends commands, the motors '
+            "get two: check that Unitree's own controller is released (debug mode) and that no "
+            'SDK program runs')
+    elif found:
         raise RuntimeError(
             f'golem_safety: not starting: this robot is already being driven ({what}). A second '
             'bringup would make a standing robot go limp. Stop the running one first, with the '

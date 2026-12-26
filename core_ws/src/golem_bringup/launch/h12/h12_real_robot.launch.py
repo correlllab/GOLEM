@@ -28,6 +28,7 @@ so lidar and joint-state stamps share one clock), or check that level_odom logs 
 
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
+from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -59,6 +60,8 @@ def generate_launch_description():
         # block, which checks them too, is included after the others. It checks only
         # where the leg node starts (start_position_verified).
         leg_check(legs),
+        # SAFETY: before any node, so that a second bringup on a driven robot starts none.
+        one_stack_only(),
         # The MID-360, the head RealSense and the grippers.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py'),
         # SLAM and Nav2, driving the legs on /cmd_vel.

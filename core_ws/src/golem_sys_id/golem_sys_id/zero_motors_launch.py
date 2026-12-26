@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from golem_safety.running_stack import one_stack_only
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
 from launch.actions import OpaqueFunction, TimerAction
@@ -167,5 +168,7 @@ def zero_motors_description(sim: bool) -> LaunchDescription:
             'bag_name', default_value='',
             description='the bag\'s name, a directory <bag_dir>/<bag_name> that must not '
                         'exist yet; empty for h12_zero_motors_<YYYYmmdd-HHMMSS>'),
+        # SAFETY: before any process, the bag recorder's too, on a robot that is being driven.
+        *([] if sim else [one_stack_only()]),
         OpaqueFunction(function=_actions, args=[sim]),
     ])

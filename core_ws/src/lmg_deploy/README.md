@@ -65,7 +65,7 @@ ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
 | `/cmd_vel`, `/nav_cmd_vel` | Operator and Nav2 `Twist` streams, m/s and rad/s |
 | `base_pose_topic` (parameter; default empty: none) | `PoseStamped` of `base_footprint` in `odom`, for a policy that sees how far its move still has to go, and for walking to targets. Other policies ignore it |
 | `walk_target_topic` (parameter; default empty: none) | `PoseStamped` in `odom`: where `base_footprint` shall stand. `Empty` on `<topic>/cancel` gives it up |
-| `/marl_deploy_node/walk_state` | With `walk_target_topic`: latched `<state> <target's header stamp> <reason>`; the states: `none` (no stamp), `walking`, `there`, `done`, `stopping`, `stopped`, `lost` and `refused` (these two with a reason) |
+| `/marl_deploy_node/walk_state` | With `walk_target_topic`: latched `<state> <target's header stamp> <reason>`; the states: `none` (no stamp), `walking`, `there`, `done`, `stopping`, `stopped`, `lost`, `strayed` and `refused` (these three with a reason) |
 | `/grasp_frame_target` | `GraspFrameTarget` action, one goal at a time |
 | `/left_grasp_frame_pose`, `/right_grasp_frame_pose` | Measured grasp poses in `pelvis` |
 | `pelvis → stance` | Upright TF frame that maintains target height as the pelvis lowers |
@@ -143,11 +143,14 @@ forward and left): each given target is shifted by it, in the target's own headi
 `walk_state` says `there` within 4 cm and 0.05 rad; the robot may still correct twice.
 `done` means 2 s there without a break: it takes no more steps, unless it is pushed more
 than 20 cm or 0.3 rad away. After a cancel it is `stopping`, then `stopped` once it takes no
-more steps; it does not correct where it stands. The rule never gives up, so the sender needs a time limit.
+more steps; it does not correct where it stands. The rule never gives up on a target it only fails to reach, so the sender needs a time limit.
 
 The operator's `/cmd_vel`, zero included, ends the walk, and while it is live targets are
 refused. A Nav2 command that is not 0 ends it too. Without poses for 0.3 s, or after a jump
-of the pose, the robot brakes and says `lost` until the next target.
+of the pose, the robot brakes and says `lost` until the next target. If it walks away from its
+target instead (the way grew by 0.30 m over its smallest since it set off), it is given no
+target at all, brakes and says `strayed`; in simulation it then came to rest 0.6 to 1.2 m
+further on, so keep a stop of your own where there is something to run into.
 
 **Simulation only**, for the reasons above; `lmg_real` passes neither topic.
 

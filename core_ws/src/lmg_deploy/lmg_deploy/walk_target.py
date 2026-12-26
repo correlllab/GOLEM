@@ -15,6 +15,11 @@ A policy that always comes to stand beside its target gets each given target put
 target.aim: m forward and left in the target's own heading). All that follows, arriving too, is by the shifted target.
 
 A lost reading (move_target.LOSS) ends the walk: the robot brakes to a stand and stays until the next target.
+
+SAFETY: a robot that walks away from its target (STRAY_M) is given no target at all: a way of 0 and no speed, until the
+next one. Not "stay here": in simulation (PhysX) a target policy that walked away against the rule went on for
+6 m with that, and fell in 21 of 32 tries; with no target it stood in all 32 and fell in 1, but only after another 0.6 to
+1.2 m (median; at most 3.8). So this limits the damage and says so; it does not keep the robot off a table.
 SAFETY: a frame that turns slowly, or runs away more slowly than LOSS notices, moves the target and the robot with it. Only
 an odometry whose poses never jump may be read. Simulation only so far.
 """
@@ -31,6 +36,7 @@ from lmg_deploy.move_target import Readings
 INPUTS = law.INPUTS
 LIMITS = (0.5, 1.0)     # m/s, rad/s: what training's "stay here" at an episode's start has
 STOPPED_S = 0.5         # s at speed 0 after a stop() until the last step has ended too: a swing lasts .35 s
+STRAY_M = 0.30          # m: a walk ends once the way to the target grew by this over its smallest since the robot set off
 MOST_AIM = 0.10         # m, each way: the largest aim that is taken
 HEADINGS = 128          # policy steps whose IMU heading is kept: over 1 s at 100 Hz, and a reading is at most LOSS's lost_s old
 
@@ -81,20 +87,21 @@ class WalkTarget(Readings):
         self.command = np.zeros(3)
         self.fresh = False                          # a target came since the last step
         self._begin()
-        self.staying, self.why = "none", ""         # why: what was wrong with the lost readings
+        self.staying, self.why = "none", ""         # why: what was wrong with the lost readings, or how far it strayed
         self.rest_s = 0.0                           # s at speed 0
         self.seen = law.inputs(np.zeros((1, 3)), self.limits)[0]
 
     def _begin(self) -> None:
         self.on, self.arrived = np.ones((1, 2), bool), False
         self.quiet_s = self.off_s = 0.0             # s arrived without a break; s far off after the end
+        self.nearest = math.inf                     # m, the smallest way to the target since the robot last set off
         self.restarts = self.used = 0               # corrections since the target was given; those before it was opened again
         self.staying = ""                           # why the target is "stay here", or why there is none; "": one was given
 
     @property
     def state(self) -> str:
-        """none (yet), walking, there (it may still correct), done (it takes no more steps), lost (the reading), stopping
-        or stopped (it takes no more steps)."""
+        """none (yet), walking, there (it may still correct), done (it takes no more steps), lost (the reading), strayed
+        (it walked away from the target), stopping or stopped (it takes no more steps)."""
         if self.staying == "stopped" and self.rest_s < STOPPED_S - 1e-9:
             return "stopping"
         if self.staying:
@@ -154,9 +161,23 @@ class WalkTarget(Readings):
             self._rest(dt)
             return
         way = law.way(self._here(), self.target)
-        self.command = law.follow(self.command[None], self._wanted(way, dt), dt)[0]
+        stood, want = self.arrived, self._wanted(way, dt)
+        if self._strays(float(np.linalg.norm(way[0, :2])), stood):
+            self.target, way, want = None, np.zeros((1, 3)), np.zeros((1, 3))
+            self._begin()
+            self.staying = "strayed"
+        self.command = law.follow(self.command[None], want, dt)[0]
         self.seen = law.inputs(way, self.limits)[0]
         self._rest(dt)
+
+    def _strays(self, far: float, stood: bool) -> bool:
+        """Return whether the robot walks away from its target, now far (m) away. A push while it stands (stood: it had
+        arrived the step before) is none: the way counts anew from where it sets off again."""
+        self.nearest = far if stood or self.arrived else min(self.nearest, far)
+        if self.arrived or far <= self.nearest + STRAY_M:
+            return False
+        self.why = f"it was {self.nearest:.2f} m from the target and is {far:.2f} m away"
+        return True
 
     def _rest(self, dt: float) -> None:
         self.rest_s = 0.0 if self.command.any() else self.rest_s + dt

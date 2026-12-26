@@ -54,8 +54,8 @@ With ``walk_target_topic`` (SAFETY: simulation only, with ``base_pose_topic``) t
 targets (legs_obs_terms name target) needs both parameters, or it does not start; any other is driven by the same rule.
 ~/walk_state (String, latched) tells "<state> <the target's header stamp> <reason>": none (without a stamp), walking, there
 (it may still correct), done (it takes no more steps: the hands may start), stopping, stopped (the same after a cancel), lost
-(the robot's pose; it brakes), refused (the target before it stays in force). The operator's /cmd_vel, zero included, ends a walk, as does
-a command of Nav2's that is not zero.
+(the robot's pose; it brakes), strayed (it walked away from the target; it brakes), refused (the target before it stays in
+force). The operator's /cmd_vel, zero included, ends a walk, as does a command of Nav2's that is not zero.
 
 The goal's success tolerance, settle time and default timeout are the deploy
 config's grasp_frame_target block (config/example.yaml), else GRASP_DEFAULTS,
@@ -772,7 +772,8 @@ class MarlDeployNode(Node):
         self._set_state(self.controller.mode.value)
         if self.controller.walk is not None and self.controller.walk.state != self._walk_seen:
             self._walk_seen = self.controller.walk.state
-            words = [self._walk_seen, self._walk_stamp, self.controller.walk.why if self._walk_seen == "lost" else ""]
+            why = self.controller.walk.why if self._walk_seen in ("lost", "strayed") else ""
+            words = [self._walk_seen, self._walk_stamp, why]
             self._walk_pub.publish(String(data=" ".join(w for w in words if w)))
         self._check_tilt(msg, state)
         self._last_tick_end = time.monotonic()

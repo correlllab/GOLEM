@@ -19,7 +19,7 @@ import yaml
 from lmg_deploy import target_law as law
 from lmg_deploy.controller import WALK_TERM, MarlController
 from lmg_deploy.rotations import quat_mul
-from lmg_deploy.walk_target import WalkTarget, check_aim, check_settings
+from lmg_deploy.walk_target import STRAY_M, WalkTarget, check_aim, check_settings
 from shipped_policy import ZERO_CALIBRATION, shipped_cfg
 from test_controller import ConstNetwork, _kin, _state
 
@@ -126,6 +126,32 @@ def test_a_lost_reading_ends_the_walk(fault, stays):
     assert r.run(2.0).walk.state == "lost" and np.linalg.norm(r.walk.command) < 1e-6      # it doesn't go on by itself
     r.walk.give(r.pose + r.off + [0.2, 0.0, 0.0])
     assert r.run(8.0).walk.state == "done"
+
+
+@pytest.mark.parametrize("stays", [True, False])
+def test_a_robot_that_walks_away_is_given_no_target(stays):
+    """It is carried off at .5 m/s against the rule: once the way grew by STRAY_M there is no target, until a new one."""
+    r = Robot(stays).run(0.5)
+    r.walk.give(GOAL)
+    r.run(1.0)
+    ways = []
+    while r.walk.state in ("walking", "there") and len(ways) < 1000:
+        r.pose[0] += (0.5 + np.linalg.norm(r.walk.command)) * DT * (1 if r.pose[0] > GOAL[0] else -1)
+        ways.append(np.linalg.norm(r.run(DT).pose[:2] - GOAL[:2]))
+    assert r.walk.state == "strayed" and STRAY_M - 0.03 < ways[-1] - min(ways) < STRAY_M + 0.12       # its readings are late
+    assert r.walk.why.startswith("it was ") and r.walk.target is None and r.walk.seen[:6].tolist() == [0, 0, 0, 0, 0, 1]
+    assert r.run(2.0).walk.state == "strayed" and not r.walk.command.any()      # it doesn't go on by itself
+    r.walk.give(GOAL)
+    assert r.run(12.0).walk.state == "done"
+
+
+def test_a_push_after_the_end_is_not_walking_away():
+    r = Robot().run(0.5)
+    r.walk.give(GOAL)
+    r.run(12.0)
+    assert r.walk.state == "done"
+    r.run(0.8, push=(0.8, 0.0))         # .64 m, faster than it may set off again (.5 s over .2 m)
+    assert r.run(14.0).walk.state == "done" and r.miss(GOAL)[0] < 0.08
 
 
 def test_the_readings_may_end_once_it_is_done():

@@ -250,7 +250,7 @@ def make(tmp_path):
     made = []
 
     def build(robot=None, checker=None, answers=(), arms=ARMS, min_views=4,
-              move_board=False, config=None, surface=(None, None)):
+              move_board=False, real_robot=False, config=None, surface=(None, None)):
         """Return the parts; without `config` the planner wants `min_views` and little else."""
         parts = SimpleNamespace(robot=robot or SimRobot(), checker=checker or Clear(),
                                 operator=Asked(answers), said=[],
@@ -268,7 +268,7 @@ def make(tmp_path):
             parts.robot, parts.checker, parts.operator, parts.dataset, settings, spec, arms,
             detect=parts.robot.detect, make_belief=BoardBelief,
             make_planner=lambda camera: copy.deepcopy(planner(config, spec)),
-            move_board=move_board, say=parts.said.append)
+            move_board=move_board, real_robot=real_robot, say=parts.said.append)
         parts.views = lambda arm: [
             yaml.safe_load(path.read_text())
             for path in sorted((parts.dataset.root / arm).glob('view_*.yaml'))]
@@ -504,6 +504,75 @@ def test_the_run_can_end_while_the_board_is_moved(make, how):
     assert outcome['state'] == 'stopped'
     assert outcome['kind'] == ('operator' if how == 'stop' else 'heartbeat')
     assert moved_arms(run.robot) == ['left'] and at_home(run.robot, 'left')
+
+
+def test_the_real_robots_arms_go_home_before_the_board_is_placed(make):
+    """SAFETY: home first, then the board, then the left arm; the right one has its own go."""
+    robot = SimRobot()
+    robot.hands = {arm: T @ translation((0.0, 0.0, -0.1)) for arm, T in HOME.items()}
+    run = make(robot, real_robot=True)
+    moves_when_asked = []
+    ask = run.operator.ask
+
+    def note(text, always=False):
+        """Note how many goals were sent before the question."""
+        moves_when_asked.append(len(robot.moves))
+        return ask(text, always)
+    run.operator.ask = note
+    assert run.session.run()['state'] == 'complete'
+    asked = run.operator.asked
+    assert 'NOT checked against the board' in asked[0] and 'on its marked spot' in asked[1]
+    assert moves_when_asked[:2] == [0, 1] and set(robot.moves[0]) == {'left', 'right'}
+    assert any('must NOT be there yet' in text for text in run.said)
+    assert [text.splitlines()[0] for text in run.operator.always] == [
+        '*** Put the board on its marked spot, where the hand cameras see it whole. ***',
+        '*** The RIGHT arm is next. ***']
+    second = moves_when_asked[asked.index(run.operator.always[1])]
+    assert all('right' not in goal for goal in robot.moves[1:second])
+    assert all('left' not in goal for goal in robot.moves[second:])
+
+
+@pytest.mark.parametrize('answer', [SKIP, STOP])
+def test_the_real_robots_second_arm_needs_its_own_go(make, answer):
+    """SAFETY: without it the right arm sends no goal and the run ends."""
+    run = make(real_robot=True)
+    ask = run.operator.ask
+    run.operator.ask = lambda text, always=False: (
+        answer if 'RIGHT arm is next' in text else ask(text, always))
+    outcome = run.session.run()
+    assert outcome['kind'] == 'operator' and 'right arm was not confirmed' in outcome['reason']
+    assert run.robot.moves and all('right' not in goal for goal in run.robot.moves)
+
+
+@pytest.mark.parametrize('real_robot, stops', [(True, True), (False, False)])
+@pytest.mark.parametrize('outcome, away_m', [(STOPPED, 0.0), (NOT_REACHED, 0.08)])
+def test_the_first_goal_that_goes_wrong_ends_a_run_on_the_real_robot(
+        make, real_robot, stops, outcome, away_m):
+    """SAFETY: a goal ended by the watch or far from its target is the last one sent."""
+    class Short(SimRobot):
+        """End its first goal `away_m` from the target."""
+
+        def move(self, targets, timeout_s, watch):
+            """Move, the first time not all the way."""
+            if not self.moves:
+                self.script = [outcome]
+                targets = {arm: translation((-away_m, 0.0, 0.0)) @ T
+                           for arm, T in targets.items()}
+            return super().move(targets, timeout_s, watch)
+    run = make(Short(), real_robot=real_robot)
+    end = run.session.run()
+    assert (end['state'] == 'stopped' and len(run.robot.moves) == 1) == stops
+    if stops:
+        assert end['kind'] == 'fault' and outcome in end['reason']
+
+
+@pytest.mark.parametrize('outcome', [NOT_REACHED, REFUSED])
+def test_the_real_robot_goes_on_after_a_near_end_or_a_refusal(make, outcome):
+    """A hand that settles near its target, or a goal that moved nothing, ends no run."""
+    robot = SimRobot()
+    robot.script = [outcome]
+    run = make(robot, real_robot=True)
+    assert run.session.run()['state'] == 'complete'
 
 
 def test_the_board_is_not_moved_with_an_arm_away_from_home(make):

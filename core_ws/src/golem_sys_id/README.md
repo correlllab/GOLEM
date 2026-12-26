@@ -136,7 +136,7 @@ checkerboard from many sides, and saves the images with the robot's poses. Then
 
 The collector is a client of `/grasp_frame_target` on a running H1-2 simulator bringup (`h12_sim`,
 or `lmg_sim` with `start_position_verified:=true`) and sends no motor command. **It refuses ROS
-domain 0, so it does not run on the real robot.**
+domain 0 without `--real-robot` ([On the real robot](#on-the-real-robot)).**
 
 Before starting:
 
@@ -181,6 +181,38 @@ confirm.** After `go` the arm looks from home and moves only once it sees the bo
 are asked again, and `skip` ends the run without that arm.
 
 `--help` lists the other arguments, and `config/h12/example.hand_calibration.yaml` every setting.
+
+#### On the real robot
+
+**Unmeasured on the real H1-2: this has only run in the simulator.** The program publishes no motor
+command, but its goals to `/grasp_frame_target` move the arms. Follow the
+[hardware startup](../../../docs/RUNNING.md#real-robot), with the robot on the gantry and one person at
+the estop the whole time. The computers of the robot and the cameras need clocks that agree.
+
+`--real-robot` allows domain 0. It has to be typed out each time, goes with neither `--auto` nor
+`--move-board`, and keeps the same rules on a simulator's domain, to rehearse:
+
+```bash
+ros2 run golem_sys_id collect_hand_calibration --cols 8 --rows 5 --square-mm 40 \
+  --surface-below-mm <depth> --surface-extent-mm <farthest corner> --real-robot
+```
+
+1. **Before the motors are on, mark the board's spot**, its centre at least 1.35 m in front of the
+   middle of the robot. With its fingers an arm reaches at most 1.09 m from there. A step, a
+   fall or a robot that swings on the gantry comes on top.
+2. **Nothing stands in front of the robot yet.** The first `go` takes both arms home, unchecked.
+3. The program asks for the board. Carry it to its spot from the far side, never between it and
+   the robot, and step back before you answer: **the motors are on.**
+4. Every move asks for a `go`; a move may have several hops, each checked again. The right arm
+   starts after a `go` of its own.
+
+The run ends, with the arms held, at the first goal that fails, that the clearance check cancels, or
+that ends more than `move.near_enough_m` or `near_enough_rad` from its target. After a refused goal
+nothing has moved, and the next one asks again. **Stopping does not release a hand that presses
+against something: press the estop, with the robot on the gantry.**
+
+It does not start when images are stamped more than 0.05 s after or 0.25 s before the newest joint
+state. A smaller offset between the clocks goes unnoticed.
 
 **Coverage.** An arm is covered with 20 different views: two tilted 35 deg or more to each of two of
 the board's sides, optical axes and rolls that span 45 and 90 deg, and three views each from the
@@ -243,7 +275,7 @@ exits 0 when every hand is reliable, 1 when one is not and 2 when nothing was so
 
 **Nothing uses the result by itself. A person copies the values of a reliable hand** into the static
 transforms of `cl_realsense/launch/h12_hand_cameras.launch.py`, **and only from a run on the real
-robot, which the collector does not do yet:** a simulator run gives the simulator's cameras.
+robot:** a simulator run gives the simulator's cameras.
 
 It allows for a left foot that creeps between the views or stepped at a new epoch, for noise in the
 arm's reading, and for small errors of `camera_info`. It drops views that disagree with the rest, at

@@ -15,10 +15,11 @@ The main thread runs the session; a ROS thread runs every callback and every act
 call. Waits poll Robot.check(), so a lost heartbeat or a Ctrl-C ends any of them. Positions in
 time are header stamps, robot time; watchdogs count steady time.
 
-SAFETY: it refuses ROS domain 0, the real robot's, before it makes a node, and starts only on a
-true /safety/heartbeat. A false or lost beat, a Ctrl-C, a silent or frozen robot, or any error
-cancels the goal in flight, and the ROS thread lives on until that goal is seen to end; when it
-is not, it says so. It publishes nothing: the arm server alone moves the arms.
+SAFETY: it refuses ROS domain 0, the real robot's, before it makes a node, unless --real-robot
+is given, which asks before every move and stops at the first that goes wrong (session.py). It
+starts only on a true /safety/heartbeat. A false or lost beat, a Ctrl-C, a silent or frozen robot,
+or any error cancels the goal in flight, and the ROS thread lives on until that goal is seen to
+end; when it is not, it says so. It publishes nothing: the arm server alone moves the arms.
 """
 
 import argparse
@@ -107,6 +108,11 @@ SETTLED_S = 1.0
 SETTLED_M = 0.0005
 SETTLED_RAD = 0.002
 
+# s an image's stamp may lie behind the newest joint state's when the image arrives, at the best of
+# CLOCK_IMAGES images: beyond this the computers' clocks differ, or the images come too late
+CLOCK_LAG_S = (-0.05, 0.25)
+CLOCK_IMAGES = 10
+
 ANSWERS = (GO, SKIP, STOP)
 
 
@@ -114,16 +120,19 @@ class Refused(Exception):
     """Say why the collector does not start."""
 
 
-def checked_domain(text):
+def checked_domain(text, real_robot=False):
     """
     Return the ROS domain in `text`, ROS_DOMAIN_ID's value; raise Refused for the real robot's.
 
     SAFETY: only a plain decimal 1-232 passes. Unset means domain 0, and rcl reads octal and hex
-    too, so nothing that could mean 0 gets through.
+    too, so nothing that could mean 0 gets through. With `real_robot` a plain 0 passes as well,
+    but not an unset domain.
     """
+    if real_robot and text == '0':
+        return 0
     if not re.fullmatch(r'[1-9][0-9]{0,2}', text or '') or int(text) > 232:
         raise Refused(f'ROS_DOMAIN_ID is {text!r}: export the simulator\'s domain, 1 to 232. '
-                      'Domain 0 is the real robot, which this collector does not drive.')
+                      'Domain 0 is the real robot, which needs --real-robot and a plain 0.')
     return int(text)
 
 
@@ -268,15 +277,16 @@ def outcome_of(outcome, message):
 class Robot(Node):
     """Give Session the running robot: its state, its hand cameras and its arm server."""
 
-    def __init__(self, settings, arms, interrupted, say):
+    def __init__(self, settings, arms, interrupted, say, real_robot=False):
         """
         Subscribe to what a run with `arms` needs.
 
         `interrupted`: a threading.Event that a signal sets. `say(text)` tells the operator.
+        `real_robot`: check the clocks at the start, and send no refused goal again by itself.
         """
         super().__init__('collect_hand_calibration')
         self.settings, self.arms, self.say = settings, arms, say
-        self._interrupted = interrupted
+        self._interrupted, self._real_robot = interrupted, real_robot
         self._heartbeat = HeartbeatWatch()
         self._state = StateWatch()
         self._state_read = -math.inf
@@ -284,6 +294,8 @@ class Robot(Node):
         self._joints_at = None
         self._static = {}
         self._images = {arm: deque(maxlen=60) for arm in arms}
+        # s each image's stamp was behind the newest joint state's when it came
+        self._lags = {arm: deque(maxlen=CLOCK_IMAGES) for arm in arms}
         self._infos = {}
         self.color_topics = {}
         # SAFETY: False once a goal was not seen to end: the arm may still move
@@ -349,6 +361,13 @@ class Robot(Node):
         """Take a /joint_states."""
         self._joints_at = time.monotonic()
         self._joints.add(seconds(message.header.stamp), message.name, message.position)
+
+    def _on_image(self, arm, message):
+        """Take an image of `arm`'s camera."""
+        self._images[arm].append(message)
+        newest = self._joints.latest('torso_joint')
+        if newest is not None:
+            self._lags[arm].append(newest[0] - seconds(message.header.stamp))
 
     def _on_static(self, message):
         """Take a /tf_static."""
@@ -489,7 +508,8 @@ class Robot(Node):
                    f"no publisher of the {arm} hand's colour images on {topic}")
         self.color_topics[arm] = topic
         self.say(f'{arm} hand images: {topic}')
-        self.create_subscription(CompressedImage, topic, self._images[arm].append,
+        self.create_subscription(CompressedImage, topic,
+                                 lambda message: self._on_image(arm, message),
                                  qos_profile_sensor_data)
         info = self._find(lambda: self._infos.get(arm),
                           f'no {names.camera_ns}/{CAMERA_INFO_STREAM}')
@@ -501,6 +521,24 @@ class Robot(Node):
         self._find(lambda: self._latest(names.mount_frame, optical) is not None,
                    f'TF has no {optical!r} (the {arm} hand camera\'s frame) under '
                    f'{names.mount_frame}')
+        if self._real_robot:
+            self._check_clocks(arm)
+
+    def _check_clocks(self, arm):
+        """
+        Refuse when `arm`'s images and the joint states are not stamped by clocks that agree.
+
+        Only an offset beyond CLOCK_LAG_S shows: an image's own delay looks like a small one.
+        """
+        lags = self._lags[arm]
+        self._find(lambda: len(lags) == CLOCK_IMAGES, f'the {arm} hand\'s images have stopped')
+        lag, (low, high) = min(lags, key=abs), CLOCK_LAG_S
+        self.say(f'{arm} hand images: stamped {lag:.3f} s before the newest joint state')
+        if not low <= lag <= high:
+            raise Refused(
+                f'the {arm} hand\'s images are stamped {lag:.3f} s before the newest joint state, '
+                f'and only {low:g} to {high:g} s is allowed: compare the clocks of the computers '
+                'the cameras and the robot run on')
 
     # -- the robot's state ------------------------------------------------------------
 
@@ -584,10 +622,12 @@ class Robot(Node):
 
         `targets`: {arm: the grasp frame's 4x4 pelvis pose}; the other arm keeps its place.
         `timeout_s`: s of robot time. `watch`: a session.Watch, or None. Raises Stop, the goal
-        canceled, as check() does. A goal the server says may pass next time is sent once more.
+        canceled, as check() does. A goal the server says may pass next time is sent once more,
+        but not on the real robot, where every try is confirmed.
         """
         moved = self._send(targets, timeout_s, watch)
-        if moved.outcome == REFUSED and moved.message.startswith(ARM_PLANNER_RETRY_PREFIX):
+        if (moved.outcome == REFUSED and moved.message.startswith(ARM_PLANNER_RETRY_PREFIX)
+                and not self._real_robot):
             self._wait(lambda: False, RETRY_WAIT_S)
             moved = self._send(targets, timeout_s, watch)
         return moved
@@ -892,7 +932,8 @@ def default_out():
 def parse_arguments(arguments):
     """Return the parsed command line."""
     parser = argparse.ArgumentParser(
-        prog='collect_hand_calibration',
+        # SAFETY: --real-robot is typed out, never completed from a shorter word
+        prog='collect_hand_calibration', allow_abbrev=False,
         description='Collect hand-camera calibration views of a fixed checkerboard. Needs a '
                     'running h12_sim or lmg_sim, both grippers open and the board in view of '
                     "both hand cameras from the 'home' posture, or with --move-board of the "
@@ -922,6 +963,12 @@ def parse_arguments(arguments):
     parser.add_argument('--auto', action='store_true',
                         help='move without asking; otherwise each move is confirmed here. '
                              'With --move-board, moving the board is confirmed here anyway')
+    parser.add_argument('--real-robot', action='store_true',
+                        help='allow ROS domain 0, the real robot: the arms go home before the '
+                             'board is placed, every move and the start of the second arm are '
+                             'confirmed here, and the first goal that goes wrong ends the run. '
+                             'Goes with neither --auto nor --move-board. On another domain it '
+                             'keeps the same rules, to rehearse')
     parser.add_argument('--out', type=Path,
                         help="the folder the run's folder goes in (default: golem_sys_id/bags)")
     parser.add_argument('--config', type=Path,
@@ -929,6 +976,9 @@ def parse_arguments(arguments):
     options = parser.parse_args(arguments)
     if len(set(options.arms)) != len(options.arms):
         parser.error('--arms names an arm twice')
+    # SAFETY: a moved board would bring a person within reach of a powered hand
+    if options.real_robot and (options.auto or options.move_board):
+        parser.error('--real-robot goes with neither --auto nor --move-board')
     surface = (options.surface_below_mm, options.surface_extent_mm)
     if options.no_surface and surface != (None, None):
         parser.error('--no-surface goes with neither --surface-below-mm nor --surface-extent-mm')
@@ -956,6 +1006,8 @@ def make_settings(options):
     check_surface(settings.scene)
     if options.color_stream is not None:
         settings = replace(settings, color_stream=options.color_stream)
+    if options.real_robot:
+        settings = replace(settings, limits=replace(settings.limits, faults_in_a_row=1))
     return settings
 
 
@@ -976,7 +1028,7 @@ def collect(options, domain, interrupted, say):
     robot = checker = None
     try:
         # builds while the robot is found
-        robot = Robot(settings, options.arms, interrupted, say)
+        robot = Robot(settings, options.arms, interrupted, say, options.real_robot)
         checker = reach.ReachProcess(settings.robot, poll=robot.check)
         robot.prepare()
         say("waiting for the arm's model")
@@ -994,7 +1046,7 @@ def collect(options, domain, interrupted, say):
             options.arms, detect=detect, make_belief=BoardBelief,
             make_planner=lambda camera: ViewPlanner(spec, camera.K, camera.D, camera.size,
                                                     planner_config),
-            move_board=options.move_board, say=say).run()
+            move_board=options.move_board, real_robot=options.real_robot, say=say).run()
         dataset.static_transforms(robot.static_transforms())
         say_outcome(outcome, dataset, say)
         if outcome.get('kind') == 'setup':
@@ -1042,7 +1094,7 @@ def main(arguments=None):
             print(text, flush=True)
 
     try:
-        domain = checked_domain(os.environ.get('ROS_DOMAIN_ID'))
+        domain = checked_domain(os.environ.get('ROS_DOMAIN_ID'), options.real_robot)
         # SAFETY: the operator reaches in to move the board, which --auto cannot confirm
         moved_board = options.move_board and len(options.arms) > 1
         if not sys.stdin.isatty() and (moved_board or not options.auto):

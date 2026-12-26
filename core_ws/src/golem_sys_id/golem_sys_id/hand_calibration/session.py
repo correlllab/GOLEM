@@ -22,6 +22,10 @@ What it does after each outcome:
   home, before the arm ends;
 - no clear way home because of the arm's reach: home by way of the poses it has been at.
 
+With real_robot the board is placed only once both arms are at home, the second arm starts only
+when that is confirmed, and the first goal that the clearance watch ends, or that ends far from its
+target, stops the run, as the first failed one does by the settings.
+
 SAFETY: whatever raises Stop (a lost heartbeat, Ctrl-C, the operator, faults, a board whose
 place is no longer known) leaves the arms where they are. Nothing moves home after it.
 
@@ -230,7 +234,8 @@ class Session:
     """Run one collection (module doc)."""
 
     def __init__(self, robot, checker, operator, dataset, settings, spec, arms, *,
-                 detect, make_belief, make_planner, move_board=False, say=print):
+                 detect, make_belief, make_planner, move_board=False, real_robot=False,
+                 say=print):
         """
         Take the parts of a run.
 
@@ -241,11 +246,12 @@ class Session:
         `arms`: the arms in order. `detect`: board.detect. `make_belief()`: a BoardBelief.
         `make_planner(camera)`: a ViewPlanner for a Camera. `move_board`: the operator moves the
         board to each further arm's hand; otherwise it stays where every hand sees it from home.
+        `real_robot`: keep the real robot's rules (module doc); not with `move_board`.
         """
         self.robot, self.checker, self.operator = robot, checker, operator
         self.dataset, self.settings, self.spec, self.arms = dataset, settings, spec, arms
         self._detect, self._make_belief, self._make_planner = detect, make_belief, make_planner
-        self.move_board, self.say = move_board, say
+        self.move_board, self.real_robot, self.say = move_board, real_robot, say
         # m from the board's centre to its corners, which a turn of the belief moves
         self._lever_m = float(np.linalg.norm(plate_half(
             spec.cols, spec.rows, spec.square_m, settings.scene)[:2]))
@@ -269,6 +275,8 @@ class Session:
             self.say("STAY OUT OF BOTH ARMS' REACH UNTIL THE RUN ENDS. " + (
                 'Come near only when you are asked to move the board to the other hand.'
                 if self.move_board and len(self.arms) > 1 else
+                'The board must NOT be there yet: you are asked for it once both arms are home.'
+                if self.real_robot else
                 'The board stays where it is: nobody has to touch or move it.'))
             scene = self.settings.scene
             self.say('No table or other surface is checked: keep the reach of both arms free'
@@ -276,10 +284,14 @@ class Session:
                      f"The surface {scene.surface_below_m:.3f} m below the board's centre is "
                      f'checked up to {scene.surface_extent_m:.2f} m from it, and nothing beyond')
             self._start_at_home()
+            # SAFETY: the way home is not checked against a board, so there is none until now
+            self.runs[self.arms[0]].handed_over = self.real_robot
             for number, arm in enumerate(self.arms):
                 if number and self.move_board:
                     self._both_home()
                     self.runs[arm].handed_over = True
+                elif number and self.real_robot:
+                    self._ask_for_arm(arm)
                 self._collect(arm)
             if all(report.end == 'covered' for report in self.reports.values()):
                 outcome = {'state': 'complete'}
@@ -342,17 +354,27 @@ class Session:
         SAFETY: it is asked even with --auto and no goal is sent while it waits; what is asked
         goes on watching the robot. `tried`: why the last look did not find it, or None.
         """
+        place = (
+            '*** Put the board on its marked spot, where the hand cameras see it whole. ***\n'
+            'Carry it in from the far side: never step between the board and the robot. Somebody '
+            'else stays at the estop.\n' if self.real_robot else
+            f'*** Put the board in front of the {run.arm.upper()} hand, where its camera sees it '
+            'whole. ***\n')
         answer = self.operator.ask(
-            (f'The board is not in view ({tried}).\n' if tried else '')
-            + f'*** Put the board in front of the {run.arm.upper()} hand, where its camera sees '
-              'it whole. ***\n'
-              'Both arms are at home and hold there. THEIR MOTORS STAY ON. Then step back, out '
+            (f'The board is not in view ({tried}).\n' if tried else '') + place
+            + 'Both arms are at home and hold there. THEIR MOTORS STAY ON. Then step back, out '
               'of both arms\' reach.\n'
               f'go: the {run.arm} arm looks for the board, and may move as soon as it sees it. '
               f'skip: end without the {run.arm} arm.', always=True)
         if answer == STOP:
             raise Stop('operator', 'the operator said stop')
         return answer
+
+    def _ask_for_arm(self, arm):
+        """Have the operator confirm that `arm` starts; Stop without that."""
+        if self.operator.ask(f'*** The {arm.upper()} arm is next. ***\nThe board stays where it '
+                             "is; stay out of both arms' reach.", always=True) != GO:
+            raise Stop('operator', f'the start of the {arm} arm was not confirmed')
 
     def _from_home(self, arm):
         """Return (m, rad) between `arm`'s measured grasp frame and its home pose."""
@@ -588,7 +610,8 @@ class Session:
 
         A hop that ends short is gone on from when it is near enough and the rest is still
         clear; otherwise the route ends there. Counts refusals and faults in a row, and raises
-        Stop at the limit of faults.
+        Stop at the limit of faults, and with real_robot for a goal that the watch ended or that
+        ended far from its target.
         """
         settings = self.settings
         # SAFETY: a planned path may leave the checked line; the watch cancels it there. The
@@ -616,10 +639,13 @@ class Session:
             if moved.outcome == STOPPED and check.start_m < least:
                 raise Stop('fault', f'the hand was {check.start_m * 1e3:.0f} mm from an obstacle '
                                     f'and did not get away from it: {moved.message}')
-            if moved.outcome not in (REACHED, NOT_REACHED, REACHED_APPROXIMATE):
+            if moved.outcome in (REFUSED, FAILED):
                 break
-            if moved.outcome != REACHED and not self._near(
-                    pose_gap(self.robot.arm_state(run.arm).T_fixed_grasp, hop)):
+            if moved.outcome == STOPPED or (moved.outcome != REACHED and not self._near(
+                    pose_gap(self.robot.arm_state(run.arm).T_fixed_grasp, hop))):
+                if self.real_robot:
+                    raise Stop('fault', f'the move did not go as planned: {moved.outcome}, '
+                                        f'{moved.message}')
                 break
         return moved, target
 

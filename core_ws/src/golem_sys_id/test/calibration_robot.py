@@ -29,6 +29,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.qos import (  # noqa: E402
     DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy)
+from rclpy.time import Time  # noqa: E402
 from scipy.spatial.transform import Rotation  # noqa: E402
 from sensor_msgs.msg import CameraInfo, CompressedImage, JointState  # noqa: E402
 from std_msgs.msg import Bool  # noqa: E402
@@ -107,13 +108,14 @@ class FakeRobot:
     """Publish a standing robot's topics and serve its arm goals, on a thread of its own."""
 
     def __init__(self, camera=True, color='image_rect_raw/compressed', foot=True, state=True,
-                 odometry=False, T_foot_board=None):
+                 odometry=False, T_foot_board=None, image_offset_s=0.0):
         """
         Start publishing.
 
         `camera`, `foot`, `state`, `odometry`: publish the hand camera's images, the feet's TF,
         /lowstate and the odometry's TF. `T_foot_board`: a board to render in the images, fixed
-        to the left foot's frame; without it they are not even images.
+        to the left foot's frame; without it they are not even images. `image_offset_s`: s the
+        camera's clock is ahead of the robot's.
         """
         self.context = rclpy.context.Context()
         rclpy.init(context=self.context, domain_id=DOMAIN)
@@ -133,6 +135,7 @@ class FakeRobot:
         self.errors = (0.1, 0.1)
         self.release = threading.Event()
         self.foot, self.T_foot_board = foot, T_foot_board
+        self.image_offset_s = image_offset_s
         node, group = self.node, ReentrantCallbackGroup()
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.heartbeat = node.create_publisher(Bool, '/safety/heartbeat', 10)
@@ -213,6 +216,9 @@ class FakeRobot:
         stamp, t = self.now()
         image = CompressedImage(format='rgb8; jpeg compressed bgr8', data=b'\xff\xd8jpeg')
         image.header.stamp, image.header.frame_id = stamp, OPTICAL
+        if self.image_offset_s:
+            image.header.stamp = Time(
+                nanoseconds=int((t + self.image_offset_s) * 1e9)).to_msg()
         if self.T_foot_board is not None:
             pixels = render(self.cam_board(t), CAMERAS['left'], seed=int(t * 10) % 999)
             image.data = cv2.imencode('.jpg', pixels, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
@@ -268,8 +274,8 @@ class FakeRobot:
 class Rig:
     """Hold a FakeRobot and the collector's Robot connected to it."""
 
-    def __init__(self, monkeypatch, **changes):
-        """Start both; `changes` are FakeRobot's."""
+    def __init__(self, monkeypatch, real_robot=False, **changes):
+        """Start both; `real_robot` is the collector's, `changes` are FakeRobot's."""
         monkeypatch.setattr(collector, 'START_WAIT_S', 3.0)
         monkeypatch.setattr(collector, 'CANCEL_WAIT_S', 0.5)
         monkeypatch.setattr(collector, 'WARN_EVERY_S', 0.5)
@@ -280,7 +286,7 @@ class Rig:
         rclpy.init(domain_id=DOMAIN, signal_handler_options=collector.SignalHandlerOptions.NO)
         self.interrupted, self.said = threading.Event(), []
         self.robot = collector.Robot(load_settings(CONFIG), ('left',), self.interrupted,
-                                     self.said.append)
+                                     self.said.append, real_robot)
         self._open = True
 
     def warnings(self):

@@ -29,6 +29,8 @@ from scipy.spatial.transform import Rotation
 
 # -- without a robot ------------------------------------------------------------------
 
+BOARD = ('--cols', '8', '--rows', '5', '--square-mm', '40', '--config', CONFIG)
+
 
 @pytest.mark.parametrize('text', [None, '', '0', '00', '000', '0x0', '01', ' 1', '-1', '+1', '233',
                                   '1.0', 'one', '1\n0'])
@@ -43,8 +45,37 @@ def test_a_simulators_domain_passes():
     assert [checked_domain(str(n)) for n in (1, 61, 232)] == [1, 61, 232]
 
 
+def test_the_real_robots_domain_passes_only_with_its_option():
+    """SAFETY: --real-robot lets a plain 0 through, and nothing that merely means 0."""
+    assert checked_domain('0', real_robot=True) == 0
+    assert checked_domain('62', real_robot=True) == 62
+    for text in (None, '', '00', '0x0', ' 0', '0\n', '-0', '233'):
+        with pytest.raises(Refused, match='Domain 0 is the real robot'):
+            checked_domain(text, real_robot=True)
+
+
+@pytest.mark.parametrize('more, words', [
+    (['--real-robot', '--auto'], 'neither --auto nor --move-board'),
+    (['--real-robot', '--move-board'], 'neither --auto nor --move-board'),
+    (['--real'], 'unrecognized arguments: --real')])
+def test_the_real_robots_option_is_whole_and_alone(more, words, capsys):
+    """SAFETY: it goes with no option that moves unasked or needs a person near, nor in part."""
+    with pytest.raises(SystemExit):
+        collector.parse_arguments([*BOARD, '--no-surface', *more])
+    assert words in capsys.readouterr().err
+
+
+def test_one_fault_ends_a_run_on_the_real_robot():
+    """SAFETY: the option sets the limit of failed goals to one."""
+    limits = [collector.make_settings(collector.parse_arguments(
+        [*BOARD, '--no-surface', *more])).limits.faults_in_a_row
+        for more in ([], ['--real-robot'])]
+    assert limits == [3, 1]
+
+
 @pytest.mark.parametrize('domain, stdin, more, words', [
     ('0', 'terminal', [], 'Domain 0 is the real robot'),
+    ('0', 'null', ['--real-robot'], 'no move could be confirmed'),
     ('61', 'null', [], 'no move could be confirmed'),
     ('61', 'null', ['--auto', '--move-board'], 'the board was moved to the other hand'),
     ('61', 'null', ['--move-board'], 'the board was moved to the other hand')])
@@ -77,9 +108,6 @@ def test_without_a_board_to_move_auto_needs_no_terminal(more):
     done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, timeout=60, env=dict(os.environ))
     assert 'made a context' in done.stderr, done.stdout + done.stderr
-
-
-BOARD = ('--cols', '8', '--rows', '5', '--square-mm', '40', '--config', CONFIG)
 
 
 @pytest.mark.parametrize('surface, words', [
@@ -328,6 +356,25 @@ def test_a_try_again_refusal_is_sent_once_more(make_rig, monkeypatch):
     assert rig.goes().outcome == REFUSED and len(rig.fake.goals) == 2
     rig.fake.behaviour = (Result.FAILED, 'planning failed: no path')
     assert rig.goes().outcome == REFUSED and len(rig.fake.goals) == 3
+
+
+def test_a_refused_goal_is_not_sent_again_on_the_real_robot(make_rig):
+    """SAFETY: there every try is confirmed, so a transient refusal ends the move too."""
+    rig = make_rig(real_robot=True)
+    rig.fake.behaviour = (Result.FAILED, 'arm planner: try again: busy')
+    assert rig.goes().outcome == REFUSED and len(rig.fake.goals) == 1
+
+
+@pytest.mark.parametrize('offset_s, fine', [(0.0, True), (0.6, False), (-0.6, False)])
+def test_clocks_that_differ_are_refused_on_the_real_robot(make_rig, offset_s, fine):
+    """Images stamped by a clock ahead of or behind the robot's end the start."""
+    rig = make_rig(prepare=False, real_robot=True, image_offset_s=offset_s)
+    if fine:
+        rig.robot.prepare()
+    else:
+        with pytest.raises(Refused, match='compare the clocks'):
+            rig.robot.prepare()
+    assert not rig.fake.goals
 
 
 def test_a_goal_has_the_targets_own_orientation(make_rig):

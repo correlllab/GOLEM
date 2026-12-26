@@ -199,8 +199,9 @@ global_costmap:
         plugin: "nav2_costmap_2d::KeepoutFilter"
         enabled: True
         filter_info_topic: /workspace/global_keepout_info
-      # front edge 0.25 m past the body: the arms reach ahead of the torso
-      footprint: "[ [0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
+      # The body and, at the front, the grippers with the arms at home. At prep they stick out
+      # 0.39 m to the side.
+      footprint: "[ [0.49, 0.28], [0.49, -0.28], [0.41, -0.33], [-0.20, -0.275], [-0.20, 0.275], [0.41, 0.33] ]"
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /projected_map
@@ -229,8 +230,9 @@ local_costmap:
       # ones here, cells on the footprint's edge stay solid and MPPI finds no way out.
       resolution: 0.10
       track_unknown_space: false
-      # front edge 0.25 m past the body: the arms reach ahead of the torso
-      footprint: "[ [0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
+      # The body and, at the front, the grippers with the arms at home. At prep they stick out
+      # 0.39 m to the side.
+      footprint: "[ [0.49, 0.28], [0.49, -0.28], [0.41, -0.33], [-0.20, -0.275], [-0.20, 0.275], [0.41, 0.33] ]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
       filters: ["keepout_filter"]
       keepout_filter:
@@ -269,7 +271,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 1.0
-        # SAFETY: past the body footprint's farthest corner (0.54 m with Nav2's 0.01 m
+        # SAFETY: past the body footprint's farthest corner (0.58 m with Nav2's 0.01 m
         # footprint_padding), or MPPI drives the outline into obstacles it knows about.
         inflation_radius: 0.6
       always_send_full_costmap: True

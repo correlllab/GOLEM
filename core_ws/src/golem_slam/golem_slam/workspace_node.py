@@ -176,7 +176,8 @@ class WorkspaceNode(Node):
         self.file = self.declare_parameter('workspace_file', '').value
         confirmed = self.declare_parameter('confirmed', False).value
         self.footprint = parse_polygon(self.declare_parameter(
-            'footprint', '[[0.45, 0.275], [0.45, -0.275], [-0.2, -0.275], [-0.2, 0.275]]').value)
+            'footprint', '[[0.49, 0.28], [0.49, -0.28], [0.41, -0.33], [-0.2, -0.275], '
+            '[-0.2, 0.275], [0.41, 0.33]]').value)
         self.stop_margin = float(self.declare_parameter('stop_margin', 0.5).value)
         self.resolution = float(self.declare_parameter('resolution', 0.05).value)
         rate = float(self.declare_parameter('rate', 10.0).value)

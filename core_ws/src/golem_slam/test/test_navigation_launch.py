@@ -247,6 +247,30 @@ def test_nav2_checks_the_whole_outline_against_obstacles():
         assert critic[key] == inflation[key]
 
 
+def test_the_h12_outline_covers_the_grippers_at_home():
+    """
+    Both costmaps' outline holds both grippers while the arms are at home.
+
+    Nav2 keeps only what is inside the outline away from obstacles, and the grippers reach
+    furthest, 1.05 to 1.13 m high. Their farthest points ahead and aside, m in base_footprint,
+    are h1_2_magpie.xml's with every joint at 0. The margin is for the pelvis' tilt while it
+    walks, which took them to 0.486 m ahead and 0.326 m aside (99th percentile in the sim).
+    """
+    points = [(x, side * y) for x, y in ((0.484, 0.269), (0.402, 0.316)) for side in (1, -1)]
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        config = yaml.safe_load(f)
+    for costmap in ('global_costmap', 'local_costmap'):
+        corners = np.array(yaml.safe_load(
+            config[costmap][costmap]['ros__parameters']['footprint']))
+        edges = np.roll(corners, -1, axis=0) - corners
+        for point in points:
+            to = np.array(point) - corners
+            # clockwise corners: a point inside lies to the right of every edge
+            inside = (edges[:, 1] * to[:, 0] - edges[:, 0] * to[:, 1]) / np.linalg.norm(
+                edges, axis=1)
+            assert inside.min() >= 0.005
+
+
 def test_the_h12_local_costmap_is_in_the_static_maps_frame():
     """
     The H1-2's local costmap and its recoveries are in the frame of /projected_map.

@@ -27,7 +27,6 @@ import collections
 import copy
 import functools
 import math
-import re
 import threading
 import time
 
@@ -228,6 +227,12 @@ ARM_PLANNER_RETRY_WAIT_SEC = 1.0
 # obstacles: none yet, one too old, or one TF cannot place (planner_server.obstacle_sources).
 # The arm controllers put their own prefix before it.
 OBSTACLES_UNKNOWN = 'obstacles: '
+# What a failure says when no planner looked at the way at all: golem_upper_ik's plan_client (the
+# service missing or gone, the client ended) and planning_refusal, an exception in golem_ompl's
+# planner, and lmg_deploy's path_client and goal_planner (no planner, no answer, no solver)
+NO_PLANNER = ('the planner service', 'planner shut down', 'Planning is turned off',
+              'Planning is unavailable', 'the planner failed', "golem_ompl's planner",
+              'the goal solver')
 # s past its timeout a goal's result is waited for, by its `plan`: lmg_deploy starts the
 # timeout with the motion, after up to 16 s (planned) or 3 s of solving
 # (goal_planner.ANSWER_TIMEOUT_S)
@@ -243,6 +248,11 @@ def is_planning_failure(outcome, message):
 def obstacles_unknown(outcome, message):
     """Return whether an arm goal failed because its planner does not know the obstacles now."""
     return is_planning_failure(outcome, message) and OBSTACLES_UNKNOWN in str(message)
+
+
+def no_planner(outcome, message):
+    """Return whether an arm goal failed because no planner looked at its way (NO_PLANNER)."""
+    return is_planning_failure(outcome, message) and any(t in str(message) for t in NO_PLANNER)
 
 
 def worth_resending(response):
@@ -263,24 +273,6 @@ def goal_blocked(message):
     """
     m = str(message)
     return 'goal brings' in m and 'obstacle' in m
-
-
-def blocked_at(message):
-    """
-    Return where the arm would touch the obstacle a planning failure names, or None.
-
-    (x, y, z) m in the pelvis frame: the middle of the piece of the arm that comes too near it,
-    which golem_ompl's planner puts at the end of its message as 'near (x, y, z)'.
-    """
-    if not goal_blocked(message):
-        return None
-    m = re.search(r'near \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)', str(message))
-    return None if m is None else tuple(float(v) for v in m.groups())
-
-
-# m between that place and a remembered object that the obstacle is taken for that object: the
-# arm's piece and the planner's margin reach about 0.1 m, a block 0.03 m
-KNOWN_OBSTACLE_M = 0.15
 
 
 # s of robot time a posture move may take, planning, the path and the hold
@@ -327,25 +319,8 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
 
 # m: after a posture's plan fails, each hand first climbs this far straight up
 # (pelvis +Z) and the plan is tried once more from there; the climb also lifts a
-# hand left low over the table. The route fallback then runs that much above the
-# higher of the hand and the posture.
+# hand left low over the table.
 POSTURE_RETRY_CLIMB_M = 0.05
-
-
-def raised_route(start, target, clearance=POSTURE_RETRY_CLIMB_M):
-    """
-    Return the waypoints (Poses) of a hand's route from `start` to `target` over the top.
-
-    Straight up to `clearance` above the higher of the two (start's orientation),
-    across at that height to above the target (target's orientation), then
-    straight to the target. One frame for all, the pelvis frame's +Z up.
-    """
-    z = max(start.position.z, target.position.z) + clearance
-    up = Pose(position=Point(x=start.position.x, y=start.position.y, z=z),
-              orientation=start.orientation)
-    over = Pose(position=Point(x=target.position.x, y=target.position.y, z=z),
-                orientation=target.orientation)
-    return [up, over, target]
 
 
 def pose_within(pose, target, lin_tol, ang_tol):
@@ -552,12 +527,8 @@ class SkillsBase(SkillClients, Perception, Node):
         # and whether that failure was an obstacle at the goal itself
         self._last_planning_failed = False
         self._last_goal_blocked = False
-        # whether lmg_deploy's arm planner refused the last arm goal (ARM_PLANNER_PREFIX)
-        self._last_plan_refused = False
-        # whether the last arm goal's planner did not know the obstacles (OBSTACLES_UNKNOWN)
-        self._last_obstacles_unknown = False
-        # where the last arm goal's planner found its goal blocked (blocked_at), or None
-        self._last_blocked_at = None
+        # whether nobody checked its way against the obstacles (OBSTACLES_UNKNOWN, NO_PLANNER)
+        self._last_way_unchecked = False
         # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
         self._leg_limits = load_leg_limits(self.robot.name)
         # the least leg margin over the last seconds (the guard's trend term), and the
@@ -1227,6 +1198,8 @@ class SkillsBase(SkillClients, Perception, Node):
         A goal refused for something that may pass (worth_resending) is sent once
         more, unless a halt or a cancel came meanwhile.
         """
+        # a goal that is not sent leaves no word of the one before it
+        self._last_planning_failed = self._last_goal_blocked = self._last_way_unchecked = False
         halt = self.arm_halt_reason()
         if halt is not None:
             self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
@@ -1311,15 +1284,11 @@ class SkillsBase(SkillClients, Perception, Node):
         self._last_planning_failed = (
             response is not None and response.status == GoalStatus.STATUS_ABORTED
             and is_planning_failure(response.result.outcome, response.result.message))
-        self._last_plan_refused = (
-            self._last_planning_failed
-            and str(response.result.message).startswith(ARM_PLANNER_PREFIX))
-        self._last_obstacles_unknown = self._last_planning_failed and obstacles_unknown(
-            response.result.outcome, response.result.message)
+        self._last_way_unchecked = self._last_planning_failed and (
+            obstacles_unknown(response.result.outcome, response.result.message)
+            or no_planner(response.result.outcome, response.result.message))
         self._last_goal_blocked = (self._last_planning_failed
                                    and goal_blocked(response.result.message))
-        self._last_blocked_at = (blocked_at(response.result.message)
-                                 if self._last_goal_blocked else None)
         stable_stopped = stable_event is not None and stable_event.is_set()
         succeeded = (response is not None
                      and response.status == GoalStatus.STATUS_SUCCEEDED
@@ -1398,13 +1367,9 @@ class SkillsBase(SkillClients, Perception, Node):
         is tried once more, unless an obstacle at the posture itself refused it,
         which a climb does not change. All within `timeout_sec`.
 
-        SAFETY: raised_route avoids no obstacles, so the hands take it, unplanned (in short
-        goals, _send_grasp_move), only when the planner knew the obstacles and the one it
-        names at the posture is an object the skills remember there (_known_obstacle), as a
-        tower under the staging posture. Anything else at the posture, a person's arm among
-        them, and any other failure ends the move. A posture lmg_deploy's arm planner refuses
-        (ARM_PLANNER_PREFIX) is never sent unplanned. While the planner does not know the
-        obstacles (_last_obstacles_unknown) not even the climb is.
+        SAFETY: without a plan no hand goes to the posture: what stands there or on the way
+        may be a person. The climb is unplanned, so it is made only when a planner looked at
+        the way and knew the obstacles (_last_way_unchecked).
         """
         targets = {}
         for arm, (x, y, z, qx, qy, qz, qw) in posture.items():
@@ -1415,45 +1380,11 @@ class SkillsBase(SkillClients, Perception, Node):
             return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
         deadline = self.robot_now() + float(timeout_sec)
         ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
-        if not ok and plan and self._last_planning_failed and not self._last_obstacles_unknown:
-            if not self._last_goal_blocked:
-                ok = self._posture_fallback(name, targets, deadline, outer_gh)
-            elif self._route_allowed(name):
-                ok = self._posture_fallback(name, targets, deadline, outer_gh, replan=False)
+        if not ok and plan and self._last_planning_failed and not (
+                self._last_goal_blocked or self._last_way_unchecked):
+            ok = self._posture_fallback(name, targets, deadline, outer_gh)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
-
-    def _known_obstacle(self, point):
-        """Return the name of a remembered object within KNOWN_OBSTACLE_M of `point`, or None."""
-        for obj in self.object_memory.names():
-            entry, _ = self.object_memory.hint(obj, self.robot_now(), self.pelvis_in_world())
-            at = None if entry is None else self.memory_point_in_pelvis(entry)
-            if at is not None and math.dist(at, point) <= KNOWN_OBSTACLE_M:
-                return obj
-        return None
-
-    def _route_allowed(self, name):
-        """
-        Return whether the last planning failure lets posture `name` go by the raised route.
-
-        SAFETY: see goto_posture. The reason of a refusal is logged.
-        """
-        if self._last_plan_refused or self._last_obstacles_unknown:
-            return False
-        at = self._last_blocked_at
-        if at is None:
-            self.get_logger().error(f'posture {name!r}: no plan, and no obstacle at it that is '
-                                    'known; not going there without one')
-            return False
-        known = self._known_obstacle(at)
-        text = f'({at[0]:.2f}, {at[1]:.2f}, {at[2]:.2f}) m from the pelvis'
-        if known is None:
-            self.get_logger().error(f'posture {name!r}: something the skills do not know is at '
-                                    f'{text}; not going there')
-            return False
-        self.get_logger().warn(f'posture {name!r}: {known!r} is at {text}; taking the raised '
-                               'straight route')
-        return True
 
     def _posture_under_warning(self, name, targets, timeout_sec, outer_gh):
         """
@@ -1499,17 +1430,12 @@ class SkillsBase(SkillClients, Perception, Node):
                                      stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                                      lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL)
 
-    def _posture_fallback(self, name, targets, deadline, outer_gh, replan=True):
+    def _posture_fallback(self, name, targets, deadline, outer_gh):
         """
-        Reach `targets` after a planning failure: climb and re-plan once.
-
-        Where that is refused for an obstacle at the posture, or without `replan` at once,
-        the hands take the raised route; the caller, and here _route_allowed, permit it.
+        Reach `targets` after a planning failure: climb and plan once more; return reached.
 
         Only the hands not yet within POSTURE_LIN_TOL / POSTURE_ANG_TOL of their
-        posture climb and take the route; the others hold their posture. A route
-        waypoint the hand stops short of (outside reach, not halted) is passed
-        over: only the last leg decides. Returns reached; stops at a halt or the
+        posture climb; the others hold their posture. Stops at a halt or the
         deadline.
 
         SAFETY: every move here starts with the hands going up, so a posture that
@@ -1523,8 +1449,6 @@ class SkillsBase(SkillClients, Perception, Node):
             starts[arm], targets[arm], POSTURE_LIN_TOL, POSTURE_ANG_TOL)]
         if not away:
             return True
-        if not replan:
-            return self._raised_route(name, targets, away, deadline, outer_gh)
         self.get_logger().warn(
             f'posture {name!r}: no plan from here; climbing {", ".join(away)} '
             f'{POSTURE_RETRY_CLIMB_M * 100:.0f}cm and planning once more')
@@ -1541,39 +1465,7 @@ class SkillsBase(SkillClients, Perception, Node):
         left = deadline - self.robot_now()
         if left <= 0.0:
             return False
-        if self._posture_move(targets, left, outer_gh, True, f'posture {name!r} re-plan'):
-            return True
-        if not self._last_planning_failed or not self._route_allowed(name):
-            return False
-        return self._raised_route(name, targets, away, deadline, outer_gh)
-
-    def _raised_route(self, name, targets, away, deadline, outer_gh):
-        """
-        Take the hands in `away` to `targets` by raised_route, unplanned; return reached.
-
-        A route waypoint the hand stops short of (outside reach, not halted) is passed
-        over: only the last leg decides. Stops at a halt, a cancel or the deadline.
-        """
-        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm]) for arm in away}
-        if any(p is None for p in starts.values()):
-            return False
-        routes = {arm: raised_route(starts[arm], targets[arm]) for arm in away}
-        for k in range(3):
-            left = deadline - self.robot_now()
-            if left <= 0.0:
-                return False
-            leg = {arm: routes[arm][k] for arm in away}
-            last = k == 2
-            ok = self._send_grasp_move(
-                leg, left, outer_gh, False, tag=f'posture {name!r} route {k + 1}/3',
-                stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                lin_tol=POSTURE_LIN_TOL if last else SPLIT_LIN_TOL,
-                ang_tol=POSTURE_ANG_TOL if last else SPLIT_ANG_TOL)
-            if last or (not ok and (self.arm_halt_reason() is not None
-                                    or (outer_gh is not None
-                                        and outer_gh.is_cancel_requested))):
-                return ok
-        return False
+        return self._posture_move(targets, left, outer_gh, True, f'posture {name!r} re-plan')
 
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, outer_gh=None,
                              duration_sec=10.0, *, max_iter, lin_tol, ang_tol,

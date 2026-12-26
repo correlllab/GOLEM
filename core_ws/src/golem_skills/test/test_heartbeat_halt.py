@@ -326,7 +326,7 @@ def test_a_goal_the_arm_planner_refuses_leaves_the_arms_free(skills):
     _beat(skills, True)
     assert _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'out of reach')]) == 1
     assert skills.arm_halt_reason() is None
-    assert skills._last_planning_failed and skills._last_plan_refused
+    assert skills._last_planning_failed and not skills._last_way_unchecked
     # the retry's words elsewhere in the message do not resend it
     assert _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'busy; try again: x')]) == 1
 
@@ -346,18 +346,41 @@ def test_a_plan_without_known_obstacles_is_asked_once_more(skills, controller):
     refusal = _refused(controller + 'obstacles: no cloud on /octomap_point_cloud_centers yet')
     assert _send_refused(skills, [refusal, refusal]) == 2
     assert skills.arm_halt_reason() is None
-    assert skills._last_planning_failed and skills._last_obstacles_unknown
+    assert skills._last_planning_failed and skills._last_way_unchecked
     # another planning failure is neither resent nor taken for a missing cloud
     other = _refused(controller + 'goal brings the hand within 0.02 m of an obstacle')
     assert _send_refused(skills, [other]) == 1
-    assert skills._last_planning_failed and not skills._last_obstacles_unknown
+    assert skills._last_planning_failed and not skills._last_way_unchecked
+
+
+@pytest.mark.parametrize('message', [
+    'planning failed: the planner service plan_arm_trajectory did not appear within 2 s',
+    'planning failed: Planning is turned off: the controller config x sets planner.enabled: false',
+    "planning failed: the planner failed: ValueError('x')",
+    ARM_PLANNER_PREFIX + "golem_ompl's planner is not running (/plan_arm_trajectory); start it",
+])
+def test_a_goal_no_planner_looked_at_leaves_its_way_unchecked(skills, message):
+    """SAFETY: without a planner nobody knows what is on the way (goto_posture moves nothing)."""
+    _beat(skills, True)
+    assert _send_refused(skills, [_refused(message)]) == 1
+    assert skills._last_planning_failed and skills._last_way_unchecked
+
+
+def test_a_goal_that_is_not_sent_leaves_no_word_of_the_one_before(skills):
+    """SAFETY: a halted goal must not be read as the last one's planning failure."""
+    _beat(skills, True)
+    _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'goal brings x near an obstacle')])
+    assert skills._last_planning_failed and skills._last_goal_blocked
+    _beat(skills, False)
+    assert _send_refused(skills, []) == 0
+    assert not skills._last_planning_failed and not skills._last_goal_blocked
 
 
 def test_a_failed_motion_that_names_obstacles_still_halts(skills):
     """SAFETY: only a planning failure is resent; any other FAILED abort halts the arms."""
     _beat(skills, True)
     assert _send_refused(skills, [_refused('execution failed: obstacles: x')]) == 1
-    assert skills.arm_halt_reason() is not None and not skills._last_obstacles_unknown
+    assert skills.arm_halt_reason() is not None and not skills._last_way_unchecked
 
 
 def test_the_planners_own_words_are_known():

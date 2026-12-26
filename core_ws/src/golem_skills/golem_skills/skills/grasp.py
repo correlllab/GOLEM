@@ -1413,8 +1413,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         The posture is a convenient start, not a requirement: every candidate's approach
         is checked on the reach model from wherever the hand is (its take-off climbs
         clear of the object first), so a posture move that fails without a halt or a
-        cancel leaves the grasp going on from where the hand stopped. In the Blocks sim
-        the raised route to the right staging posture pinned the elbow beside a tower.
+        cancel leaves the grasp going on from where the hand stopped.
         """
         if self.goto_posture(name, posture, outer_gh=gh):
             return None

@@ -10,6 +10,7 @@ Frames: base_footprint where the way begins (x forward, y left, z up from the fl
 
 from dataclasses import dataclass
 import math
+from typing import NamedTuple
 
 import numpy as np
 
@@ -34,6 +35,13 @@ class Outline:
         """Return the outline with `clearance` (m) more behind and beside; ahead as it is."""
         return Outline(self.ahead, self.behind + clearance, self.left + clearance,
                        self.right + clearance)
+
+
+class Hit(NamedTuple):
+    """Hold the first cell (x, y, z) on a way and the last pose (x, y, yaw) free of any."""
+
+    cell: tuple
+    free: tuple
 
 
 def arms_outline(ahead, behind, beside, elbows, size):
@@ -76,7 +84,7 @@ def signed_gaps(xy, poses, outline):
 
 def cell_in_the_way(points, way, legs, arms, split_z, offset=0.0):
     """
-    Return the first cell (x, y, z) the body would be brought into on the way, or None.
+    Return the Hit of the first cell the body would be brought into on the way, or None.
 
     `points`: (N, 3) occupied cell centres, those of the floor left out; `way`: the poses
     (dx, dy, dyaw) the base goes through one after another in straight lines; `legs`, `arms`: the
@@ -99,4 +107,7 @@ def cell_in_the_way(points, way, legs, arms, split_z, offset=0.0):
         at = np.flatnonzero(hit.any(axis=1))
         if len(at) and (first is None or at[0] < first[0]):
             first = at[0], near[np.where(hit[at[0]], gaps[at[0]], np.inf).argmin()]
-    return None if first is None else tuple(float(v) for v in first[1])
+    if first is None:
+        return None
+    # the start itself is never a hit, so there is a pose before the first one
+    return Hit(tuple(float(v) for v in first[1]), tuple(float(v) for v in poses[first[0] - 1]))

@@ -1,15 +1,19 @@
-"""Test the way of a step: the pure sweep of the body's outline, and the step skill that asks it."""
+"""Test the way of a step: the sweep of the body outline, and the step skill that asks it."""
 
 import math
+from types import SimpleNamespace
 
 from custom_ros_messages.action import SkillStep
+from geometry_msgs.msg import TransformStamped
+from golem_skills.skills.step import StepSkill
 from golem_skills.step_way import arms_outline, cell_in_the_way, Outline, poses_along
 import numpy as np
 import pytest
 from test_step import _cells, _run, StubNode
+from tf2_ros import TransformException
 
 R = SkillStep.Result
-LEGS = Outline(0.11, 0.15, 0.25, 0.25)
+LEGS = Outline(0.08, 0.15, 0.25, 0.25)
 ARMS = arms_outline(0.11, 0.28, 0.55, ((-0.21, 0.32), (-0.21, -0.32)), 0.07)
 
 
@@ -47,10 +51,10 @@ def test_only_the_diagonal_comes_to_what_stands_diagonally_behind(goal, free):
 
 
 def test_what_the_body_only_leaves_behind_blocks_nothing():
-    """From 0.10 m before a table a step back is free, one along it or toward it is not."""
+    """From 0.10 m before a table a step back or along it is free, one toward it is not."""
     table = _cells(0.10, 0.7, -0.6, 0.6, 0.75)
     assert _hit(table, (-0.3, 0.0, 0.0)) is None
-    assert _hit(table, (0.0, 0.2, 0.0)) is not None
+    assert _hit(table, (0.0, 0.2, 0.0)) is None
     assert _hit(table, (0.05, 0.0, 0.0)) is not None
 
 
@@ -79,8 +83,10 @@ def test_the_arms_are_as_wide_as_the_elbow_stands(elbow, free):
 
 def test_the_first_cell_on_the_way_is_named():
     """Of two things in the way the one the body comes to first is returned."""
-    x, y, z = _hit([(-0.6, 0.0, 0.5), (-0.4, 0.1, 1.3)], (-0.5, 0.0, 0.0))
-    assert (x, y, z) == pytest.approx((-0.4, 0.1, 1.3))
+    hit = _hit([(-0.6, 0.0, 0.5), (-0.4, 0.1, 1.3)], (-0.5, 0.0, 0.0))
+    assert hit.cell == pytest.approx((-0.4, 0.1, 1.3))
+    # and the way is free up to there: the elbow reaches 0.28 m behind
+    assert hit.free == pytest.approx((-0.12, 0.0, 0.0), abs=0.021)
 
 
 # --- the skill ---------------------------------------------------------------------
@@ -95,6 +101,79 @@ def test_a_diagonal_step_into_a_person_is_refused(goal):
     assert result.outcome == R.REFUSED and 'behind' in result.message
     assert 'to the left' in result.message and 'one direction after the other' in result.message
     assert set(node.sent) <= {(0.0, 0.0, 0.0)}
+
+
+@pytest.mark.parametrize('goal, wall', [
+    ({'dy': 0.30}, _cells(-0.4, 0.4, 0.60, 0.7, 1.2)),
+    ({'dx': -0.40}, _cells(-0.70, -0.55, -0.4, 0.4, 1.2))])
+def test_a_straight_step_ends_where_its_way_is_free(goal, wall):
+    """Beside and behind too a step past what stands there is cut, not refused."""
+    node = StubNode()
+    node.cells = wall
+    result, _ = _run(node, **goal)
+    assert result.outcome == R.REACHED and 'the way of' in result.message
+    moved = math.hypot(*node.pose[:2])
+    assert 0.05 < moved < 0.25 and node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize('dyaw, edge', [(0.8, 0.31), (-0.8, 0.25)])
+def test_a_turn_before_the_walk_is_checked_with_its_drift(dyaw, edge):
+    """SAFETY: with the coasts known a step turns first, in place, and its stop drifts ahead."""
+    node = StubNode()
+    # the edge stays clear of a turn on the spot, not of one that drifts on
+    node.cells = _cells(edge, 0.9, -0.6, 0.6, 0.85)
+    assert _run(node, dx=-0.3, dyaw=dyaw)[0].outcome == R.REACHED
+    node = StubNode()
+    node.cells = _cells(edge, 0.9, -0.6, 0.6, 0.85)
+    node.params.update(step_profile='lmg', step_lmg_coast_turn_left=[0.11, -0.08, 0.07],
+                       step_lmg_coast_turn_right=[0.10, -0.08, -0.23])
+    result, _ = _run(node, dx=-0.3, dyaw=dyaw)
+    assert result.outcome == R.REFUSED and 'ahead' in result.message
+    assert set(node.sent) <= {(0.0, 0.0, 0.0)}
+
+
+def test_an_aimed_walk_is_held_to_the_way():
+    """_step_clear refuses a landing whose way leads into somebody the corridors do not see."""
+    node = StubNode()
+    cfg = node._step_config()
+    goal = (-0.38, 0.28, 0.0)
+    assert node._step_clear(cfg, 0.0)(goal)
+    node.cells = _person(-0.55, 0.45)
+    assert not node._step_clear(cfg, 0.0)(goal)
+
+
+def test_nothing_mapped_stops_a_recovery_walk_that_has_begun():
+    """SAFETY: a stop in a marginal stance is the greater danger; only the table ahead counts."""
+    node = StubNode()
+    node.cells = np.zeros((0, 3))
+    cfg = node._step_config()
+    node._step_target = (-0.3, 0.0, 0.0)
+    node.cells = _person(-0.45, 0.0)
+    node._step_recovery = True
+    node._step_guard(None, cfg)
+    node._step_recovery = False
+    with pytest.raises(Exception, match='in the way'):
+        node._step_guard(None, cfg)
+
+
+def test_cells_and_elbows_are_read_where_they_are_now():
+    """The map's cells come into the base's frame, and an elbow without a transform is None."""
+    def transform(x, y, yaw=0.0):
+        t = TransformStamped().transform
+        t.translation.x, t.translation.y = x, y
+        t.rotation.z, t.rotation.w = math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+        return SimpleNamespace(transform=t)
+
+    def lookup(_to, frame, _time):
+        if frame == 'right_elbow_link':
+            raise TransformException('unknown')
+        return {'map': transform(0.0, -1.0, math.pi / 2.0),
+                'left_elbow_link': transform(-0.2, 0.33)}[frame]
+    node = SimpleNamespace(tf_buffer=SimpleNamespace(lookup_transform=lookup),
+                           _step_map=('map', np.array([[1.0, 0.0, 0.8]])))
+    here, there = StepSkill._step_map_cells(node)
+    assert here[0] == pytest.approx((0.0, 0.0, 0.8)) and there[0] == pytest.approx((1.0, 0.0, 0.8))
+    assert StepSkill._step_elbows(node) == [(-0.2, 0.33), None]
 
 
 def test_without_step_way_check_the_step_walks_as_before():

@@ -317,13 +317,13 @@ STEP_PARAMS = {
     'step_way_check': (
         True, 'SAFETY: refuse a step, and end one, whose straight way to the target would bring '
               'the body into anything mapped, diagonal and turning moves included. Not covered: '
-              'the hands, which reach farther ahead than step_way_legs, and a leg of Nav2\'s'),
+              'the hands, which reach farther ahead, a leg of Nav2\'s, and a recovery walk once it '
+              'has begun: from a marginal stance a stop is the greater danger'),
     'step_way_legs': (
-        [0.11, 0.15, 0.25], 'm the legs and hips reach ahead of, behind and beside the pelvis '
-                            'below step_arm_low_z (the H1-2\'s collision model over 217 poses of '
-                            'walking in the sim: 0.10-0.15 ahead at a table\'s height, 0.25 at '
-                            'the knees, 0.15 behind at the feet, 0.24-0.28 beside; ahead is the '
-                            'model\'s at rest, since approaches keep step_forward_clearance)'),
+        [0.15, 0.25], 'm the legs and hips reach behind and beside the pelvis below '
+                      'step_arm_low_z (the H1-2\'s collision model over 217 poses of walking in '
+                      'the sim: 0.15 behind at the feet, 0.24-0.28 beside; unmeasured on the G1). '
+                      'Ahead they count as step_stop_distance'),
     'step_way_arms': (
         [0.11, 0.28, 0.55], 'm the torso and the arms at prep reach ahead, behind and beside '
                             'above step_arm_low_z while an elbow\'s own place is unknown: '
@@ -1238,6 +1238,21 @@ def bound_move(dx, dy, room, edge_x, trusted, cfg):
     return dx, dy, why
 
 
+def way_poses(dx, dy, dyaw, cfg):
+    """
+    Return the poses the base goes through to (dx, dy, dyaw), from where it stands.
+
+    With the coasts known a yaw over step_lmg_turn_first is turned in place first, and the stop of
+    that turn carries the base on before it walks (_step_drive_aimed).
+    """
+    goal = (dx, dy, dyaw)
+    if not lmg_coasts_set(cfg) or abs(dyaw) <= max(cfg.ang_tol, cfg.lmg_turn_first):
+        return (goal,)
+    coast = cfg.lmg_coast_turn_left if dyaw > 0.0 else cfg.lmg_coast_turn_right
+    turned = (0.0, 0.0, dyaw - coast[2])
+    return turned, compose(turned, *coast), goal
+
+
 def default_timeout(dx, dy, dyaw, through_nav, corrections=0):
     """
     Return the goal deadline (s of robot time) used when goal.timeout is zero.
@@ -1356,9 +1371,10 @@ class StepSkill:
 
     def _step_way(self, cfg, clearance):
         """
-        Return what tells of a way (poses from the base as it stands now) why it is not free.
+        Return what tells of a way (poses from the base as it stands now) whether it is free.
 
-        The answer is None on a free way, else a text; None always without step_way_check or a map.
+        The answer is None on a free way, else (why not, the last free pose); None always without
+        step_way_check or a map.
         SAFETY: an elbow at prep stands 0.3 to 0.5 m beside the pelvis, a different one after each
         arm move, so where it is counts, not where it was measured.
         """
@@ -1368,19 +1384,19 @@ class StepSkill:
         cells = got[0]
         cells = cells[np.all(np.isfinite(cells), axis=1) & (cells[:, 2] > OBSTACLE_MIN_Z)
                       & (cells[:, 2] < OBSTACLE_MAX_Z)]
-        ahead, behind, beside = cfg.way_legs
-        legs = Outline(ahead, behind, beside, beside).grown(clearance)
+        behind, beside = cfg.way_legs
+        legs = Outline(cfg.stop_distance, behind, beside, beside).grown(clearance)
         arms = arms_outline(*cfg.way_arms, self._step_elbows(), cfg.way_elbow).grown(clearance)
 
         def in_the_way(*way):
-            """Return the text about the first cell on `way`, or None."""
-            cell = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset)
-            if cell is None:
+            """Return the text about the first cell on `way` and the last free pose, or None."""
+            hit = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset)
+            if hit is None:
                 return None
-            x, y, z = cell
+            x, y, z = hit.cell
             return (f'something mapped {abs(x):.2f} m {"ahead" if x >= 0.0 else "behind"} and '
                     f'{abs(y):.2f} m to the {"left" if y >= 0.0 else "right"}, {z:.2f} m up, is '
-                    'in the way')
+                    'in the way'), hit.free
         return in_the_way
 
     def _step_map_room(self, cfg):
@@ -1673,24 +1689,26 @@ class StepSkill:
         backward until the obstacle is BACKOFF_MARGIN_M farther, for at most BACKOFF_MAX_SEC, and
         end the goal; the exit's zero commands follow. It stops, and walks no step back, where
         the body has not BACKOFF_ROOM_M behind it. Anything that comes into the rest of the way
-        to the target ends the goal too.
+        to the target ends the goal too, but not a recovery walk: standing still in a marginal
+        stance is the greater danger there.
         """
         ahead = self._step_map_room(cfg)['+x']
         if ahead is None or ahead >= cfg.stop_distance:
-            why = self._step_way(cfg, 0.0)(self._step_err(cfg))
-            if why is not None:
-                raise _StepEnd(R.BLOCKED, f'stopped: {why}')
+            if not self._step_recovery:
+                blocked = self._step_way(cfg, 0.0)(*way_poses(*self._step_err(cfg), cfg))
+                if blocked is not None:
+                    raise _StepEnd(R.BLOCKED, f'stopped: {blocked[0]}')
             return
         self.get_logger().warn(f'step: an obstacle {ahead:.2f} m ahead of the pelvis, under '
                                f'{cfg.stop_distance:.2f} m: stepping back')
         end = self.robot_now() + BACKOFF_MAX_SEC
         while self.robot_now() < end:
             self._step_check(run, cfg)
-            why = self._step_way(cfg, 0.0)((-BACKOFF_ROOM_M, 0.0, 0.0))
-            if why is not None:
+            blocked = self._step_way(cfg, 0.0)((-BACKOFF_ROOM_M, 0.0, 0.0))
+            if blocked is not None:
                 raise _StepEnd(R.BLOCKED, 'stopped: an obstacle came '
                                           f'{cfg.stop_distance:.2f} m or nearer ahead of the '
-                                          f'pelvis; no step back: {why}')
+                                          f'pelvis; no step back: {blocked[0]}')
             self._step_publish((-cfg.min_cmd[1], 0.0, 0.0))
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
             ahead = self._step_map_room(cfg)['+x']
@@ -2494,12 +2512,25 @@ class StepSkill:
                 through_nav = math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang
             self._step_in_workspace(dx, dy, dyaw)
             # Nav2 plans a leg of its own around what is near
-            why = None if through_nav else self._step_way(cfg, cfg.way_clearance)((dx, dy, dyaw))
-            if why is not None:
+            blocked = None if through_nav else self._step_way(cfg, cfg.way_clearance)(
+                *way_poses(dx, dy, dyaw, cfg))
+            if blocked is not None:
+                why, free = blocked
                 several = sum(abs(v) > tol for v, tol in (
                     (dx, cfg.lin_tol), (dy, cfg.lin_tol), (dyaw, cfg.ang_tol))) > 1
-                raise _StepEnd(R.REFUSED, f'no room on the way: {why}' + (
-                    '; one direction after the other may be free' if several else ''))
+                if (several or abs(dyaw) > cfg.ang_tol
+                        or math.hypot(free[0], free[1]) <= cfg.lin_tol):
+                    raise _StepEnd(R.REFUSED, f'no room on the way: {why}' + (
+                        '; one direction after the other may be free' if several else ''))
+                # a straight move ends where its way is still free, as one cut to the room does
+                text = (f'the way of {math.hypot(dx, dy):.2f} m cut to '
+                        f'{math.hypot(free[0], free[1]):.2f} m ({why})')
+                self._step_cut = (f'shortened: {text}' if self._step_cut is None
+                                  else f'{self._step_cut}; {text}')
+                dx, dy = free[0], free[1]
+                self._step_target = compose(self._step_start, dx, dy, dyaw)
+                self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
+                self.get_logger().info(f'step: {self._step_cut}')
 
             # A forward move that ends near a mapped obstacle walks in two stages: to
             # step_approach_far from it, then creeps in pulses measured on the map

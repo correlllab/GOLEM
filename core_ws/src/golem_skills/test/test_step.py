@@ -315,6 +315,9 @@ class StubNode(StepSkill):
         self.edge = None
         # world x of a mapped table's near edge ahead (the stub faces +x), or None
         self.table_x = None
+        # (N, 3) mapped cell centres in odom, or None without a map, and the elbows' (x, y)
+        self.cells = None
+        self.elbows = ((-0.21, 0.32), (-0.21, -0.32))
         self.trusted = True
         self.hooks = []
         self._arm_halt_reason = None
@@ -395,6 +398,19 @@ class StubNode(StepSkill):
         if self.table_x is not None:
             room['+x'] = max(0.0, self.table_x - self.pose[0])
         return room
+
+    def _step_map_cells(self):
+        """Return the test's cells (odom) as the base sees them now, or None without a map."""
+        if self.cells is None:
+            return None
+        cells = np.asarray(self.cells, dtype=float).reshape(-1, 3)
+        x, y, yaw = self.pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        return (cells - (x, y, 0.0)) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]]), cells
+
+    def _step_elbows(self):
+        """Return the test's elbows."""
+        return self.elbows
 
     def _step_map_trusted(self, cfg):
         """Return the test's verdict on the map ahead."""

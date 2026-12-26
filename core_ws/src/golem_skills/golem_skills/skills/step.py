@@ -11,6 +11,9 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
       (corridor_room) or the head camera (reach_model.support_edges, only beyond its blind
       range), `step_back_clearance` behind and `step_side_clearance` beside (bound_move);
       with no evidence ahead, a forward move is capped at `step_forward_blind_max`;
+  way -> a move whose straight way would bring the body (step_way.py: the legs, and the arms
+      as the elbows stand) into anything mapped is refused, sideways, diagonal and turning
+      included;
   workspace -> with an operator's polygon confirmed, a move that leaves it is refused
       (_step_in_workspace); without one nothing is checked;
   wait_cmd_vel_quiet -> no /cmd_vel from another publisher (Nav2's velocity smoother, a
@@ -30,7 +33,8 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
   correct -> more steps and settles while the residual is outside tolerance.
 
 While the skill drives, an obstacle in the map nearer ahead than `step_stop_distance` makes
-it step back and end BLOCKED (_step_guard).
+it step back, unless something is behind, and end BLOCKED; so does anything that comes into the
+rest of the way (_step_guard).
 
 The command law, the error, the stop and settle decisions and the forward bound are pure
 functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
@@ -83,6 +87,7 @@ from ..base import POSTURE_ANG_TOL, POSTURE_LIN_TOL
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
+from ..step_way import arms_outline, cell_in_the_way, Outline
 
 
 # m: cells within this of the nearest in the forward corridor form the near edge
@@ -119,6 +124,9 @@ MARGINAL_LOOK_SEC = 1.0
 # s of robot time the safety back-off may last, and m past the stop distance it ends at
 BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
+# m that must be free behind for the guard's step back to go on: what the legs walk on after it
+# (0.06-0.15 m)
+BACKOFF_ROOM_M = 0.15
 # s of robot time the quiet wait may last before the goal fails
 QUIET_MAX_WAIT_SEC = 6.0
 # translation holds one lmg drive may walk under step_lmg_hold_max before the settle judges it
@@ -306,6 +314,23 @@ STEP_PARAMS = {
         0.08, 'm: SAFETY: when a mapped obstacle comes this near ahead of the pelvis while the '
               'skill drives, it steps back and the goal ends BLOCKED (in the sim the pelvis '
               '0.08 m from a 0.75 m table edge is clear of it, at the edge the thighs touch)'),
+    'step_way_check': (
+        True, 'SAFETY: refuse a step, and end one, whose straight way to the target would bring '
+              'the body into anything mapped, diagonal and turning moves included. Not covered: '
+              'the hands, which reach farther ahead than step_way_legs, and a leg of Nav2\'s'),
+    'step_way_legs': (
+        [0.11, 0.15, 0.25], 'm the legs and hips reach ahead of, behind and beside the pelvis '
+                            'below step_arm_low_z (the H1-2\'s collision model over 217 poses of '
+                            'walking in the sim: 0.10-0.15 ahead at a table\'s height, 0.25 at '
+                            'the knees, 0.15 behind at the feet, 0.24-0.28 beside; ahead is the '
+                            'model\'s at rest, since approaches keep step_forward_clearance)'),
+    'step_way_arms': (
+        [0.11, 0.28, 0.55], 'm the torso and the arms at prep reach ahead, behind and beside '
+                            'above step_arm_low_z while an elbow\'s own place is unknown: '
+                            'the farthest in the same poses'),
+    'step_way_elbow': (0.07, 'm the arm reaches past the elbow\'s frame, behind and beside (0.05 '
+                             'in the same poses)'),
+    'step_way_clearance': (0.05, 'm more a step needs behind and beside the body to start'),
     'step_forward_clearance': (
         0.17, 'm the pelvis keeps from the nearest obstacle ahead: a forward step asked past '
               'it ends there, so asking for more than the room is how a caller walks up to a '
@@ -498,6 +523,11 @@ class StepConfig:
     body_front: float
     body_back: float
     stop_distance: float
+    way_check: bool
+    way_legs: tuple
+    way_arms: tuple
+    way_elbow: float
+    way_clearance: float
     forward_clearance: float
     forward_blind_max: float
     forward_view_near: float
@@ -1299,18 +1329,66 @@ class StepSkill:
         pts = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True)
         self._step_map = (msg.header.frame_id, np.asarray(pts, dtype=float).reshape(-1, 3))
 
-    def _step_map_room(self, cfg):
-        """Return corridor_room of the map as the base stands now (every side None without one)."""
+    def _step_map_cells(self):
+        """Return the map's cell centres in base_footprint now and in its own frame, or None."""
         got = self._step_map
         if got is None:
-            return corridor_room(None, cfg)
+            return None
         frame, pts = got
         try:
             tf = self.tf_buffer.lookup_transform(BASE_FRAME, frame, Time())
         except TransformException:
-            return corridor_room(None, cfg)
+            return None
         T = transform_to_matrix(tf.transform)
-        base_pts = pts @ T[:3, :3].T + T[:3, 3]
+        return pts @ T[:3, :3].T + T[:3, 3], pts
+
+    def _step_elbows(self):
+        """Return the left and the right elbow's (x, y) in base_footprint, None for one unknown."""
+        out = []
+        for arm in ('left', 'right'):
+            try:
+                at = self.tf_buffer.lookup_transform(
+                    BASE_FRAME, f'{arm}_elbow_link', Time()).transform.translation
+                out.append((at.x, at.y))
+            except TransformException:
+                out.append(None)
+        return out
+
+    def _step_way(self, cfg, clearance):
+        """
+        Return what tells of a way (poses from the base as it stands now) why it is not free.
+
+        The answer is None on a free way, else a text; None always without step_way_check or a map.
+        SAFETY: an elbow at prep stands 0.3 to 0.5 m beside the pelvis, a different one after each
+        arm move, so where it is counts, not where it was measured.
+        """
+        got = self._step_map_cells() if cfg.way_check else None
+        if got is None:
+            return lambda *_way: None
+        cells = got[0]
+        cells = cells[np.all(np.isfinite(cells), axis=1) & (cells[:, 2] > OBSTACLE_MIN_Z)
+                      & (cells[:, 2] < OBSTACLE_MAX_Z)]
+        ahead, behind, beside = cfg.way_legs
+        legs = Outline(ahead, behind, beside, beside).grown(clearance)
+        arms = arms_outline(*cfg.way_arms, self._step_elbows(), cfg.way_elbow).grown(clearance)
+
+        def in_the_way(*way):
+            """Return the text about the first cell on `way`, or None."""
+            cell = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset)
+            if cell is None:
+                return None
+            x, y, z = cell
+            return (f'something mapped {abs(x):.2f} m {"ahead" if x >= 0.0 else "behind"} and '
+                    f'{abs(y):.2f} m to the {"left" if y >= 0.0 else "right"}, {z:.2f} m up, is '
+                    'in the way')
+        return in_the_way
+
+    def _step_map_room(self, cfg):
+        """Return corridor_room of the map as the base stands now (every side None without one)."""
+        got = self._step_map_cells()
+        if got is None:
+            return corridor_room(None, cfg)
+        base_pts, pts = got
         room = corridor_room(base_pts, cfg)
         # a table's near edge stays where it is when the base moves: remember its cells
         # once seen from far, and trust the map wherever the edge ahead is made of them
@@ -1593,16 +1671,26 @@ class StepSkill:
         that walks the thighs into its edge. While the skill drives, an obstacle in the map
         nearer ahead of the pelvis than step_stop_distance makes it command its slowest walk
         backward until the obstacle is BACKOFF_MARGIN_M farther, for at most BACKOFF_MAX_SEC, and
-        end the goal; the exit's zero commands follow.
+        end the goal; the exit's zero commands follow. It stops, and walks no step back, where
+        the body has not BACKOFF_ROOM_M behind it. Anything that comes into the rest of the way
+        to the target ends the goal too.
         """
         ahead = self._step_map_room(cfg)['+x']
         if ahead is None or ahead >= cfg.stop_distance:
+            why = self._step_way(cfg, 0.0)(self._step_err(cfg))
+            if why is not None:
+                raise _StepEnd(R.BLOCKED, f'stopped: {why}')
             return
         self.get_logger().warn(f'step: an obstacle {ahead:.2f} m ahead of the pelvis, under '
                                f'{cfg.stop_distance:.2f} m: stepping back')
         end = self.robot_now() + BACKOFF_MAX_SEC
         while self.robot_now() < end:
             self._step_check(run, cfg)
+            why = self._step_way(cfg, 0.0)((-BACKOFF_ROOM_M, 0.0, 0.0))
+            if why is not None:
+                raise _StepEnd(R.BLOCKED, 'stopped: an obstacle came '
+                                          f'{cfg.stop_distance:.2f} m or nearer ahead of the '
+                                          f'pelvis; no step back: {why}')
             self._step_publish((-cfg.min_cmd[1], 0.0, 0.0))
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
             ahead = self._step_map_room(cfg)['+x']
@@ -2076,9 +2164,10 @@ class StepSkill:
 
         SAFETY: an aimed walk goes beside the line to its target, and a short one another way
         altogether, so its stop and its landing are held to the clearances beside and behind
-        (keeps_clearance) and to the operator's workspace, as the goal itself was.
+        (keeps_clearance) and to the operator's workspace, and the way there to _step_way, as the
+        goal itself was.
         """
-        room = self._step_map_room(cfg)
+        room, way = self._step_map_room(cfg), self._step_way(cfg, cfg.way_clearance)
         here, _ = self._step_base_pose(MAP_FRAME)
 
         def clear(*points):
@@ -2091,7 +2180,7 @@ class StepSkill:
                          self.inside_workspace(*compose(here[0], *point), start=here[0]))
                 if not ok:
                     return False
-            return True
+            return way(*points) is None
         return clear
 
     def _step_lmg_gap(self, run, cfg, legs=False):
@@ -2404,6 +2493,13 @@ class StepSkill:
                 self.get_logger().info(f'step: {self._step_cut}')
                 through_nav = math.hypot(dx, dy) > cfg.max_lin or abs(dyaw) > cfg.max_ang
             self._step_in_workspace(dx, dy, dyaw)
+            # Nav2 plans a leg of its own around what is near
+            why = None if through_nav else self._step_way(cfg, cfg.way_clearance)((dx, dy, dyaw))
+            if why is not None:
+                several = sum(abs(v) > tol for v, tol in (
+                    (dx, cfg.lin_tol), (dy, cfg.lin_tol), (dyaw, cfg.ang_tol))) > 1
+                raise _StepEnd(R.REFUSED, f'no room on the way: {why}' + (
+                    '; one direction after the other may be free' if several else ''))
 
             # A forward move that ends near a mapped obstacle walks in two stages: to
             # step_approach_far from it, then creeps in pulses measured on the map

@@ -225,7 +225,9 @@ local_costmap:
       rolling_window: true
       width: 6
       height: 6
-      resolution: 0.05
+      # = octomap.yaml's: the static layer clears the footprint in the map's cells. With finer
+      # ones here, cells on the footprint's edge stay solid and MPPI finds no way out.
+      resolution: 0.10
       track_unknown_space: false
       # front edge 0.25 m past the body: the arms reach ahead of the torso
       footprint: "[ [0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"

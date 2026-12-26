@@ -261,6 +261,21 @@ def test_the_h12_local_costmap_is_in_the_static_maps_frame():
     assert config['behavior_server']['ros__parameters']['global_frame'] == 'map'
 
 
+def test_the_h12_local_costmap_has_the_static_maps_cells():
+    """
+    The H1-2's local costmap has the cells of /projected_map, which octomap_server publishes.
+
+    The static layer clears the footprint in the map's cells and MPPI checks it in the costmap's.
+    With 0.05 m cells under a 0.10 m map, cells on the footprint's edge stayed solid, and a robot
+    touching furniture stood there until its goal failed.
+    """
+    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+        costmap = yaml.safe_load(f)['local_costmap']['local_costmap']['ros__parameters']
+    with open(os.path.join(CONFIG, 'h12', 'octomap.yaml')) as f:
+        octomap = yaml.safe_load(f)['octomap_server']['ros__parameters']
+    assert costmap['resolution'] == octomap['resolution']
+
+
 def test_a_walk_survives_the_footprint_touching_an_obstacle():
     """
     The H1-2's behavior tree retries FollowPath 10 times, the G1's once; they are else the same.

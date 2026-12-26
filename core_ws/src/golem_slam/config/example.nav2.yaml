@@ -325,7 +325,9 @@ local_costmap:
       # m, size of the rolling window.
       width: 6
       height: 6
-      resolution: 0.05
+      # m, the size of a cell. octomap.yaml's value lets the static layer clear every cell of the
+      # footprint that MPPI checks; a finer one leaves cells on its edge solid.
+      resolution: 0.10
       track_unknown_space: false
       footprint: "[ [0.20, 0.275], [0.20, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]

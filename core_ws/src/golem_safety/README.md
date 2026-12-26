@@ -173,5 +173,4 @@ clock handling, CRC and ROS integration. See [fixture provenance](test/fixtures/
 
 With logging enabled, copy the run directory named by `relay_started` out
 before the container exits. Merge the latest run under `/tmp/golem_safety`
-with `ros2 run golem_safety combine_chunks.py`. For relay timing use
-`tools/relay_latency_probe.py` on a simulation domain only.
+with `ros2 run golem_safety combine_chunks.py`.

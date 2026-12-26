@@ -17,17 +17,17 @@ A request carries:
 
 - `measured`: every body joint's measured angle. It places the joints that do not plan (the
   torso or waist, the legs) and is a pose goal's first IK seed (`'current'`).
-- `start`: every arm joint at the caller's last command, the path's first waypoint. A path from
-  the measured angles would step the command down to where gravity lets the arm sag.
+- `start`: every arm joint — or every upper-body joint (torso/waist + both arms) — at the
+  caller's last command, the path's first waypoint. Naming the torso/waist joints in `start`
+  includes them in planning for both pose goals and joint goals, and the response lists them
+  before the arm joints. Naming only the arm joints pins the torso/waist at `measured` (e.g.
+  for G1's stiff waist under HOMIE). A path from the measured angles would step the command
+  down to where gravity lets the arm sag.
 - `position_lower`, `position_upper`: the position range the path keeps within, one value per
   `measured` joint (the caller's clip range); both empty for the URDF's limits.
 - the goal: a grasp-frame pose in the pelvis frame for each arm that moves (`left_pose`,
   `right_pose`; an empty `frame_id` keeps that arm at its start), or `goal_joints`, every joint
-  of each arm that moves.
-- optionally the torso (the G1's waist), with a joint goal only: name its joints in `start` as
-  well as the arms' and the path is planned over all of them, with self-collision following the
-  turn. They stay at their start unless `goal_joints` names them too. The response then lists
-  them before the arm joints. A caller that does not name them in `start` sees no change.
+  of each arm that moves (plus any torso/waist joints that move when `start` includes them).
 - the timing: `dt` (s of robot time between waypoints, the caller's control period),
   `frame_speed` (m/s of the planner frames; 0 for the config's `planner.moving_speed`) and
   `max_acceleration` (rad/s^2; 0 for no bound).
@@ -47,12 +47,13 @@ service definition has every field's meaning, units and allowed values.
 
 ## How it plans (`golem_ompl/arm_planner.py`)
 
-`ArmPlanner` holds two of `golem_upper_ik`'s `RobotModel`s, built at start in the config's clip
-range:
+`ArmPlanner` holds one IK model and one unified upper-body planner model (`upper_joints` =
+torso/waist + both arms), built at start in the config's clip range:
 
-- The IK's. For each pose goal its reduced model is re-locked at the measured angles of the
-  joints that do not plan, and `golem_upper_ik`'s `IKSolver` iterates from its seeds in turn:
-  the measured arm angles (`'current'`), then the named configs `home`, `t_pose`,
+- The IK's. For each pose goal its reduced model keeps either `upper_joints` (when `start`
+  includes the torso/waist) or `arm_joints` unfrozen, re-locked at the measured angles of the
+  other joints, and `golem_upper_ik`'s `IKSolver` iterates from its seeds in turn:
+  the measured pose (`'current'`), then the named configs `home`, `t_pose`,
   `arms_front_45`, in two passes (`SEED_FIRST_PASS`). A converged seed's solution is taken only
   once the planner finds a path to it; otherwise the next seed to converge is tried, and the
   last one's reason is returned once none is left. When no seed converges (the target is out
@@ -63,18 +64,19 @@ range:
   (Obstacles, step 2), so the hand never ends inside something the target's clearance
   excused. OMPL's own approximate paths stay refused: a path either reaches its goal
   configuration or fails.
-- The planner's. `ReducedJointPlanner` (OMPL, in the IK joints) checks the joint limits,
-  self-collision (the robot's sphere model), the observed obstacles (below, when the node has
-  obstacle topics) and the planner frames' x/y/z workspace bounds (the config's `planner`
-  section; `null` for none) at every waypoint, and the obstacles and workspace bounds between
-  them. It tries the straight joint path first, timed along a smoothstep, then OMPL's planner,
-  simplified and shortcut, and stretches either until no joint changes its velocity faster than
-  `max_acceleration`. Its reduced model and self-collision model keep the joints that do not
-  plan locked at 0; the measured angles place them only for the workspace bounds.
+- The planner's. One `ReducedJointPlanner` over `upper_joints` checks the joint limits,
+  self-collision (the robot's sphere model, always following the torso/waist), the observed
+  obstacles (below, when the node has obstacle topics) and any workspace bounds at every
+  waypoint, and obstacles and workspace bounds between them. It runs one fixed pipeline:
+  try the smoothstep-timed straight joint path first, otherwise solve with OMPL `RRTConnect`,
+  simplify and shortcut, smooth with a B-spline (falling back to the collision-checked
+  shortcut path if B-spline smoothing overshoots), and stretch waypoint count until no joint
+  changes its velocity faster than `max_acceleration`.
 
-Only the joints that move the targeted grasp frames (or the named arms) plan; the other arm
-keeps its start. A request in another position range narrows both models and rebuilds the
-planner; the next request in the same range reuses them.
+Only the joints that move the targeted grasp frames (or the named goal joints) plan; untargeted
+arms and, for arms-only requests, the torso/waist stay pinned via `active_mask`. A request in
+another position range narrows both models and rebuilds the planner; the next request in the
+same range reuses them.
 
 ## Obstacles (`golem_ompl/voxel_obstacles.py`)
 
@@ -90,9 +92,9 @@ each cloud into the pelvis frame and `ObstacleChecker`:
 3. voxelises the rest at `voxel_size` (0.04 m) within `obstacle_region` (pelvis frame,
    default x -0.6..1.4, y -1.4..1.4, z -1.2..1.4 m), one grid per topic;
 4. refuses any arm pose (a waypoint, a sample between waypoints, an OMPL state) that brings an
-   arm sphere (a sphere the IK joints move) within `obstacle_padding` (0.03 m) plus the topic's
-   inflation of an occupied voxel. The test is a cube around each sphere, so it errs towards a
-   collision.
+   upper-body sphere within `obstacle_padding` (0.03 m) plus the topic's inflation of an
+   obstacle point (the voxel grid pre-filters by bounding cube, then exact sphere-to-point
+   Euclidean distance decides).
 
 The failure names the link, the topic and where: `goal brings right_elbow_link within 0.030 m
 of an obstacle (/octomap_point_cloud_centers) near (x, y, z) in the pelvis frame`.

@@ -118,12 +118,12 @@ def _non_negative(request, field):
 def parse_request(request, planner: ArmPlanner) -> dict:
     """Return a PlanArmTrajectory request as ArmPlanner's arguments; PlanRefused if malformed.
 
-    A joint goal whose start names the planner's torso_joints too is over its upper_joints:
-    start and goal are then rad per upper_joint, and the torso_joints stay at their start
-    unless goal_joints names them. Returns measured_q (rad per body joint), start (rad per IK
-    joint), limits ((body joints,
-    2) rad), timing (dt, frame_speed, max_acceleration, plan_timeout), ik_timeout, and either
-    targets ({arm: 4x4} for a pose goal) or goal and arms (a joint goal).
+    When start names the planner's torso_joints too, planning runs over upper_joints (torso/
+    waist + arms) for both pose goals and joint goals; otherwise it runs over arm_joints with
+    the torso/waist pinned at measured. Returns measured_q (rad per body joint), start (rad
+    per arm_joint or upper_joint), limits ((body joints, 2) rad), timing (dt, frame_speed,
+    max_acceleration, plan_timeout), ik_timeout, and either targets ({arm: 4x4} for a pose
+    goal) or goal and arms (a joint goal).
     """
     profile = planner.profile
     body = list(profile.body_joints)
@@ -164,9 +164,6 @@ def parse_request(request, planner: ArmPlanner) -> dict:
         raise PlanRefused('the request gives no goal: a pose (left_pose, right_pose) or '
                           'goal_joints')
     if targeted:
-        if joints is not planner.arm_joints:
-            raise PlanRefused('a pose goal does not move the torso: start must name the arm '
-                              'joints only')
         targets = {}
         for arm, pose in targeted.items():
             if pose.header.frame_id != POSE_FRAME:
@@ -360,12 +357,9 @@ class PlannerServer(Node):
                         sources, parsed['measured_q'], parsed['start'], [],
                         self.obstacle_settings))
             else:
-                upper = len(parsed['start']) == len(self.planner.upper_joints)
-                plan = self.planner.plan_upper_goal(
+                plan = self.planner.plan_joint_goal(
                     parsed['measured_q'], parsed['start'], parsed['goal'], parsed['timing'],
-                    obstacles=obstacles) if upper else self.planner.plan_joint_goal(
-                    parsed['measured_q'], parsed['start'], parsed['goal'], parsed['arms'],
-                    parsed['timing'], obstacles=obstacles)
+                    arms=parsed['arms'], obstacles=obstacles)
         except PlanRefused as error:
             return self._refuse(response, str(error))
         except NoSolutionFound as error:

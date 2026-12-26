@@ -28,8 +28,8 @@ from rclpy.action import ActionClient
 from custom_ros_messages.action import SkillNavigate, SkillRetrieveMemory
 
 from ..actions.execution import MotionRun
-from .step import MAP_FRAME, NAV_ACCEPT_SEC, NAVIGATE_ACTION, is_still, wrap_angle
 from ..robots import ARMS
+from .step import MAP_FRAME, NAV_ACCEPT_SEC, NAVIGATE_ACTION, is_still, wrap_angle
 
 
 RETRIEVE_ACTION = '/skill/retrieve_memory'
@@ -202,6 +202,9 @@ class NavigateSkill:
         posture = self.robot.walk_posture
         if posture is None:
             return None
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return halt
         for arm in ARMS:
             held = self.object_memory.held_by(arm)
             if held is not None:

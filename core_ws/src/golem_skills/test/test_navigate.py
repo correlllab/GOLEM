@@ -40,10 +40,12 @@ class Arms:
     arms_ready_to_walk = NavigateSkill.arms_ready_to_walk
     _walk_to = NavigateSkill._walk_to
 
-    def __init__(self, robot='h12', at_home=False, moves=True, held=None, empty=True):
+    def __init__(self, robot='h12', at_home=False, moves=True, held=None, empty=True,
+                 halt=None):
         """Set where the arms are, whether they can move, and what each hand reads."""
         self.robot, self.at_home, self.moves, self.sent = robot_profile(robot), at_home, moves, []
         self.object_memory = SimpleNamespace(held_by=lambda arm: held if arm == 'right' else None)
+        self.arm_halt_reason = lambda: halt
         self._hand_empty = lambda arm: empty or arm == 'left'
         self._navigate_cli = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
 
@@ -71,6 +73,7 @@ def test_the_h12_walks_with_its_arms_at_home():
     ({'held': 'a cup'}, "the right hand holds 'a cup'"),
     ({'empty': False}, 'the right hand may hold something'),
     ({'moves': False}, "did not reach 'home'"),
+    ({'at_home': True, 'halt': 'safety heartbeat silent'}, 'heartbeat silent'),
 ])
 def test_no_walk_with_hands_outside_nav2s_outline(state, reason):
     """

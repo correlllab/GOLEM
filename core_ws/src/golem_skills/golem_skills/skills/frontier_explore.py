@@ -455,9 +455,6 @@ class FrontierExploreSkill:
         log = self.get_logger()
         if not self._frontier_nav.wait_for_server(timeout_sec=10.0):
             return run.abort('Nav2 /navigate_to_pose is not available')
-        why = self.arms_ready_to_walk(gh)
-        if why is not None:
-            return run.abort(f'not exploring: {why}')
         log.info(
             f'exploring: min_frontier_cells {min_cells}, blacklist_radius '
             f'{blacklist_radius:.2f} m, min_goal_distance {min_goal_distance:.2f} m, '
@@ -515,6 +512,10 @@ class FrontierExploreSkill:
                 )
             if not run.phase('navigating', 0.5):
                 return run.result
+            # before each goal: another skill may have moved the arms since the last
+            why = self.arms_ready_to_walk(gh)
+            if why is not None:
+                return run.abort(f'not walking: {why}')
             sent += 1
             log.info(
                 f'goal {sent}: ({goal.x:.2f}, {goal.y:.2f}) yaw {math.degrees(goal.yaw):.0f} '

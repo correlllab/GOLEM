@@ -68,7 +68,8 @@ def clock_report(delays):
         return '', f'clock: the robot and this computer agree within {abs(off):.3f} s'
     side = 'ahead of' if off < 0 else 'behind'
     return side, (f"clock: the robot's is {abs(off):.2f} s {side} this computer's; the skills "
-                  'then misjudge how old images and odometry are. Synchronise both first')
+                  'then misjudge how old images and odometry are. Synchronise both with the '
+                  "robot's launch stopped: a corrected clock can make a standing robot go limp")
 
 
 def camera_report(camera, rates, driven=True, expected=True):

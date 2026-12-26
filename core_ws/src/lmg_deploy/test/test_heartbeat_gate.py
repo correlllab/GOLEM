@@ -437,3 +437,17 @@ def test_a_late_step_waits_for_a_state_one_slot_at_most(rig):
     for _ in range(4):
         node._tick()
     assert len(steps) == 2
+
+
+def test_a_clock_that_was_set_back_pauses_neither_the_loop_nor_a_goals_time(rig):
+    """SAFETY: with the wall clock standing still, as after a step back, the node sends on at its rate."""
+    from rclpy.time import Time
+    rig.beating = True
+    rig.spin(3.0, until=lambda: len(rig.lower) > 5)
+    clock = rig.node.get_clock()
+    clock._set_ros_time_is_active(True)     # the node's clock as its timers see it until the wall clock has caught up
+    clock.set_ros_time_override(Time(seconds=1000, clock_type=clock.clock_type))
+    sent, robot_time = len(rig.lower), rig.node._robot_time()
+    rig.spin(1.0)
+    assert len(rig.lower) - sent > 50
+    assert 0.9 < rig.node._robot_time() - robot_time < 1.5

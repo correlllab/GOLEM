@@ -337,6 +337,25 @@ def test_a_walk_that_leaves_its_line_is_stopped():
     assert node.leg.said[-1][1] == 'stopped' and math.hypot(*node.pose[:2]) < 0.5
 
 
+@pytest.mark.parametrize('away, stopped', [((-0.6, 0.0), True), ((0.1, 0.0), False)])
+def test_a_walk_that_goes_away_from_its_target_is_stopped(away, stopped):
+    """SAFETY: 0.15 m farther than its nearest, still going, ends it; a turn's 0.10 m does not."""
+    node = _walker()
+
+    def turn_back(n):
+        """Send the robot elsewhere, `away` from where it stands, as a policy that strays."""
+        n.leg.target = (n.pose[0] + away[0], n.pose[1] + away[1], n.pose[2])
+    node.hooks.append(_after(2.6, turn_back))
+    say = node.leg.say
+    node.leg.say = lambda word, why='': say(word, why) if word != 'there' else None
+    result, _ = _run(node, dx=0.6)
+    assert result.outcome == R.STALLED
+    assert ('went away from its target' in result.message) == stopped, result.message
+    if stopped:
+        x = [x for t, _, x, _ in node.poses if t <= node.leg.cancels[0]]
+        assert max(x) - x[-1] < 0.15 + 0.06
+
+
 def _cancel_goal(gh):
     """Return a hook that cancels the goal."""
     return lambda _node: setattr(gh[0], 'is_cancel_requested', True)

@@ -155,6 +155,11 @@ WALK_PAST_MIN_M = 0.04
 # m the base may be off the line to its target: over 0.19, the most of 30 short walks in both
 # simulators with one robot model
 WALK_BESIDE_M = 0.30
+# m farther from its target than it has been, and still going away over the last WALK_AWAY_SEC, at
+# which a walk is stopped: over 0.12, the most of 91 walks that arrived in the sim (a turn on the
+# spot); half the 0.30 m at which the node says strayed. Not measured on a robot that strays
+WALK_AWAY_M = 0.15
+WALK_AWAY_SEC = 1.0
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
@@ -2321,6 +2326,8 @@ class StepSkill:
                    if phase == 'approach' else math.inf)
         self._step_walked, self._step_zero_since = True, None
         t0, stood = self.robot_now(), None
+        # (robot s, m to the target) over the last WALK_AWAY_SEC, and the least so far
+        ways, nearest = deque(), math.inf
         try:
             walk.send(target)
             while True:
@@ -2341,6 +2348,15 @@ class StepSkill:
                                              + (' (odometry)' if word == LOST else ''))
                 if beside > WALK_BESIDE_M:
                     raise _StepEnd(R.STALLED, f'the walk went {beside:.2f} m off its line')
+                far = math.dist(pose[:2], target[:2])
+                ways.append((gone, far))
+                nearest = min(nearest, far)
+                while ways[0][0] < gone - WALK_AWAY_SEC:
+                    ways.popleft()
+                # SAFETY: the sooner a robot that walks away is stopped, the less it still goes
+                if far > nearest + WALK_AWAY_M and far > ways[0][1]:
+                    raise _StepEnd(R.STALLED, f'the walk went away from its target: {far:.2f} m '
+                                              f'after {nearest:.2f} m')
                 if gone > cfg.walk_target_sec:
                     raise _StepEnd(R.STALLED, f'the walk did not arrive within {gone:.1f} s: '
                                               + _fmt(self._step_err(cfg)))

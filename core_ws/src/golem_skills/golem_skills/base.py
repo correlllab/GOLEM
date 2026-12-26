@@ -588,8 +588,11 @@ class SkillsBase(SkillClients, Perception, Node):
         self.servo_image_pub = self.create_publisher(
             Image, '/skill/grasp/servo_image', 1)
 
-        # color CompressedImage, the gemini/sam input
-        self._latest_image = None
+        # color CompressedImage, the gemini/sam input, and when it came (s of robot time)
+        self._latest_image, self._latest_image_at = None, -math.inf
+        self.declare_parameter('head_frame_max_age', 1.0, ParameterDescriptor(
+            description=('s of robot time since the last head-camera picture came after which '
+                         'it is not used; 0 uses any')))
         # the recent color, aligned depth and intrinsics, paired by stamp (head_frame)
         self._head_cam = HandCameraCache(history=HEAD_FRAME_HISTORY, depth_names_frame=True)
         # color CameraInfo (intrinsics and optical frame)

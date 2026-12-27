@@ -127,7 +127,7 @@ Inspect the launch arguments in a sourced ROS shell with
 The launch files live under `core_ws/src/golem_bringup/launch/{h12,g1}/`.
 
 For sensors + SLAM/nav on the real robot with no joint commanded (no estop,
-safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`; record those runs with `ros2 run golem_slam record_slam_bag --name <name>`.
+safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`.
 
 A native install, such as the robot's onboard PC, does not get the Python packages of the `ros`
 image. A node whose package is missing or too old stops as it starts, and the launch goes on

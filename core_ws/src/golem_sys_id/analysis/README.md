@@ -41,7 +41,7 @@ docker/scripts/docker_run.sh ros bash -lc '
 | `python3 wrists.py coast` | motors-off coast-downs: deceleration, Coulomb against viscous fits |
 | `python3 wrists.py stiction` | how much a motors-off wrist stays still while the arm swings |
 | `python3 wrists.py ident` | the wrists' powered fit of inertia, damping and friction (walking bags; inertia a lower bound) |
-| `python3 wrists.py step --bag <npz> --joint <wrist joint>` | fit a wrist step-test run (`launch/h12_wrist_step.launch.py`) |
+| `python3 wrists.py step --bag <npz> --joint <wrist joint>` | fit a wrist step-test run (historical `0216_wrist_step_*` bags or `h12_joint_excite.launch.py mode:=step`) |
 | `python3 link_inertia.py <urdf> <out.json>` (ros container, pinocchio) | each joint's distal-link inertia about its axis |
 | `python3 friction.py <link_inertia.json>` | every joint's coast-downs, deceleration = A + B × speed, and the damping bound |
 | `python3 joint_dynamics.py <friction.py --out json> <out.yaml>` | the historical mode-0 brake fit (`h1_2_joint_dynamics.yaml`), with sources and confidences |

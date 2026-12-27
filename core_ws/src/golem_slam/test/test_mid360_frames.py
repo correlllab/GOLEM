@@ -11,14 +11,13 @@ import glob
 import os
 import xml.etree.ElementTree as ET
 
+from golem_ros2_models.paths import urdf_path
 from golem_slam.robot_geometry import rpy_to_matrix
 import numpy as np
 import pytest
 from urdf_chain import link_transform
 
-URDF = os.environ.get('H12_URDF', os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..', 'CL_Assets', 'ros_assets',
-    'h1_2_magpie_ros.urdf'))
+URDF = os.environ.get('H12_URDF') or urdf_path('h12', ros=True)
 
 # The point frame and the IMU chip as an upright sensor would have them (m, rad, URDF rpy):
 # livox_joint on torso_link and livox_imu_joint on livox_link. The raw frames are these

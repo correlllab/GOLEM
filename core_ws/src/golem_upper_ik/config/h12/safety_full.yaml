@@ -25,13 +25,8 @@ controller:
   threshold_angular: 0.01
 
 planner:
-  planner: RRTConnect
   timeout: 1.0
-  range: 0.0
-  try_direct: true
-  simplify: true
   simplify_time: 1.0
-  shortcut: true
   moving_speed: 0.30
   min_interpolation_steps: 30
   max_interpolation_steps: 300

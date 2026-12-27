@@ -75,20 +75,10 @@ zero, or nothing for 0.5 s, once. The robot stands meanwhile, the other input do
 take over, and the log says `IGNORING`. A new command after that moves the robot at once.
 
 Arm targets in other TF frames resolve once, then move with the stance.
-Leave an arm’s frame ID empty to preserve it. Every goal is checked against the
-robot's own body before the arms move. With `plan` true, `golem_ompl` plans a
-path for the torso and both arms (0.2 to 3 s). With `plan` false the joints move
-straight to the goal at once, for short steps; that line is checked too. If such a
-goal is out of reach, the arms go as near as is safe and it ends `REACHED_APPROXIMATE`;
-the feedback and `message` give what is left. The hand gets to the goal's place first
-and may stay turned by up to 0.35 rad. A goal
-without a clear motion ends `FAILED` with a `message` that starts with
-`arm planner: ` and the arms stay still. Send a different goal then, unless it
-starts with `arm planner: try again: `, which allows the same one once more. A planned
-goal that only a crouch would reach is refused. So is a planned goal if
-the robot walks before the arms start, and any goal in a world frame that then waited
-over 0.5 s. Goals run one after the other.
-The wrist can swing away from the path and walking continues during arm motion. Check `outcome` and `message` after every goal. A timeout returns
+Leave an arm’s frame ID empty to preserve it. Goals run one after the other and
+drive the targeted arms directly to the commanded pose (`plan` is ignored by this
+node; path planning belongs outside `lmg_deploy`). Walking continues during arm
+motion. Check `outcome` and `message` after every goal. A timeout returns
 `NOT_REACHED`. A fault, episode restart or state older than one second aborts
 an active goal. Cancellation does not cancel navigation.
 
@@ -187,12 +177,11 @@ pre-pose. Confirmation separately engages the policy. Inspect the
 [recorded engagement hazards](../golem_sys_id/reports/2026-12-17_sim_to_real.md)
 before any retry.
 
-**Arm goals are checked against the robot's own body only.** The check and the arm guard, which stops an arm already
-closing on the body, use the same spheres over the whole torso, head, hips, thighs and arms, for the standard gripper
-fingers. They see neither the legs below the thighs nor held objects. The guard's braking distance is a middle value
-measured on one real stop and the simulator ([settings](config/example.yaml)): keep people and hands clear.
-Planned goals avoid the surroundings only with the launch's `planner_obstacles`; goals with `plan` false never do.
-The guard's model is [golem_safety's](../golem_safety/README.md#arm-guard-model).
+**Arm self-collision protection is runtime-only.** The arm guard watches the measured joints and stops an arm already
+closing on the head, torso, pelvis, hips, thighs or other arm, using spheres for the standard gripper
+fingers. It sees neither the legs below the thighs nor held objects or scene obstacles. The guard's braking distance is
+a middle value measured on one real stop and the simulator ([settings](config/example.yaml)): keep people and hands
+clear. The guard's model is [golem_safety's](../golem_safety/README.md#arm-guard-model).
 
 **There is no fall check in this node.** Stale state can pause publication.
 A false heartbeat or heartbeat timeout after startup latches the node silent.
@@ -223,10 +212,6 @@ controllers.
   There is no override.
 - The confirm is `refused` — it counts only in `waiting_confirm` and is not remembered. The answer
   says why; confirm again once the pre-pose is held.
-- `ARM PLANNER NOT RUNNING` while waiting or in the response to the confirm — `arm_planner_server`
-  did not start or has stopped. Planned arm goals will be refused; the rest works. If it stays
-  after a few seconds, find the server's error in the launch's output and restart the bringup
-  before engaging.
 - Unexpected walking — inspect both velocity topics and active Nav2 goals.
 - `control ticks` in the log — the node reports each second in which it lost a
   policy step or a tick took over 8 ms, and always the first 30 s after an
@@ -234,7 +219,5 @@ controllers.
   new `/lowstate`; after a longer one the node skips to its next 10 ms slot. The
   gait follows real time, but at most 30 ms per step. Free the CPU before walking.
   The real H1-2 lost 0.1 to 0.2 % on 2026-12-19 and 12-21.
-- `ARM GUARD` in the log — the goal or its path meets the body; send one that is clear.
-- `arm planner:` in a goal's message — the reason follows; "is not running" means
-  `arm_planner_server` is missing (the lmg launches start it with the policy).
+- `ARM GUARD` in the log — an arm was closing on the body; send a goal that is clear.
 - Refused arm goal — check engagement, band release, TF freshness and state.

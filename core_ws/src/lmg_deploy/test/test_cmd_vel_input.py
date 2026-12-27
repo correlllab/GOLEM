@@ -214,7 +214,7 @@ def test_the_node_walks_on_cmd_vel_and_stands_on_a_residue(rig):
 def test_the_node_zeroes_a_cmd_vel_its_publisher_stopped_sending(rig):
     """SAFETY: with no new /cmd_vel for cmd_vel_timeout, the next tick zeroes the velocity command."""
     node = rig.node
-    timeout = node.get_parameter("cmd_vel_timeout").value
+    timeout = node._cmd_input.timeout
     node._on_cmd_vel(_twist(vx=0.3))
     node._tick()
     np.testing.assert_allclose(node.controller.velocity_command(), WALK)
@@ -265,6 +265,6 @@ def test_a_velocity_held_through_the_confirm_does_not_walk_the_robot(rig, topic,
     if release == "zero":
         send(_twist())
     else:
-        rig.spin(node.get_parameter("cmd_vel_timeout").value + 0.1)
+        rig.spin(node._cmd_input.timeout + 0.1)
     send(_twist(vx=0.3))
     np.testing.assert_allclose(node.controller.velocity_command(), WALK)

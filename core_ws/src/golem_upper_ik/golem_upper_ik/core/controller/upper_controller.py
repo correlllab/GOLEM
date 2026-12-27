@@ -1,8 +1,7 @@
 """Run the upper-body (torso or waist, and arms) IK controller of one robot on a ROS node.
 
 UpperController reads /lowstate through a StateSubscriber, solves the Pink IK on the robot
-model's reduced model, plans through golem_ompl's /plan_arm_trajectory where the profile has a
-self-collision model (PlanClient), and commands golem_safety's input through a LowCmdHandler.
+model's reduced model, and commands golem_safety's input through a LowCmdHandler.
 
 Every rate, wait and timeout is in s of robot time (golem_upper_ik.core.robot_clock, the
 controller's clock): the sim's /clock under use_sim_time, the steady clock otherwise.
@@ -24,7 +23,6 @@ step first checks that /lowstate is no staler than controller.max_state_lag_ms
 torque plus the steady-state hold's integral bias, which fades over a move and is bounded
 toward each joint's position clip limits (_bound_bias).
 """
-from custom_ros_messages.srv import PlanArmTrajectory
 import numpy as np
 from pink.exceptions import NoSolutionFound
 import pinocchio as pin
@@ -32,22 +30,14 @@ import pinocchio as pin
 from golem_upper_ik.config import SAFETY_OUTPUT_TOPIC
 from golem_upper_ik.core.ik_solver import IKSolver
 from golem_upper_ik.core.low_cmd_handler import LowCmdHandler
-from golem_upper_ik.core.plan_client import PlanClient, PlannerUnavailableError
 from golem_upper_ik.core.robot_clock import RobotClock
 from golem_upper_ik.core.robot_model import RobotModel
 from golem_upper_ik.core.ros_io import StaleStateError, StateSubscriber
-from golem_upper_ik.profile import RobotProfile, robot_config
+from golem_upper_ik.profile import RobotProfile
 
 __all__ = ['ACCEL_LIMIT', 'UpperController', 'accel_scale', 'back_calculation',
            'ros_domain_id', 'saturated_increment', 'step_bounds', 'stop_step']
 
-# why a robot without a self-collision model cannot plan: {robot} is its display name and
-# {module} its name
-PLANNER_UNAVAILABLE = (
-    'Planning is unavailable: the {robot} has no self-collision model (its profile, '
-    'golem_upper_ik/config/{module}/robot.yaml, names no sphere URDF and SRDF); send the '
-    'goal with plan=false'
-)
 # The real robots' command bus; the staleness check runs only there, since the sims stamp
 # /lowstate's tick in sim steps, not in ms of the robot's clock
 REAL_ROBOT_DOMAIN_ID = 0
@@ -352,9 +342,6 @@ class UpperController:
         self._steady = None
 
         self.low_cmd_handler = None
-        self.planner = None
-        # the last planned goal's {arm: (m, rad)} when it was planned approximately, else None
-        self.planned_errors = None
         self.state_topic = config['topics']['low_state']
         self.state_subscriber = StateSubscriber(node, profile, topic=self.state_topic,
                                                 clock=self.clock)
@@ -378,7 +365,6 @@ class UpperController:
                 tau=robot_model.dynamics.get_gravity_compensation(q_measured))
             self.ik_solver = IKSolver(robot_model, profile.named_configs, dt=self.dt,
                                       d_min=self.d_min)
-            self.planner = PlanClient(node)
             if init:
                 self._startup_routine()
         except BaseException:
@@ -666,142 +652,41 @@ class UpperController:
         q_seed[ids] = q_cmd[ids]
         return q_seed, True
 
-    @property
-    def planning_refusal(self):
-        """Return why this controller cannot plan, or None."""
-        if self.profile.collision is None:
-            return PLANNER_UNAVAILABLE.format(
-                robot=robot_config(self.profile.robot)['display_name'], module=self.profile.robot)
-        if not self.config['planner']['enabled']:
-            return (f"Planning is turned off: the controller config {self.config['source']} "
-                    'sets planner.enabled: false; send the goal with plan=false')
-        return None
+    def add_frame_task(self, task_name: str, frame_name: str, target: np.ndarray):
+        """Add a task pulling frame_name to target, a 4x4 placement in the pelvis frame."""
+        target = np.asarray(target, dtype=np.float64)
+        if target.shape != (4, 4):
+            raise ValueError(f'the target of {frame_name} must be a 4x4 transformation, not '
+                             f'shape {target.shape}')
+        self.ik_solver.add_frame_task(task_name, frame_name, target=pin.SE3(target))
 
-    def _check_planning(self):
-        """Raise PlannerUnavailableError when this controller cannot plan."""
-        refusal = self.planning_refusal
-        if refusal is not None:
-            raise PlannerUnavailableError(refusal)
+    def frame_pose_error(self, frame_name: str, target: np.ndarray):
+        """Return a frame's distance from target (m) and the angle between their rotations (rad).
 
-    def _as_reduced_path(self, path):
-        """Return path as an (N, IK joints) array of finite waypoints; ValueError otherwise."""
-        path = np.asarray(path, dtype=float)
-        if path.ndim == 1:
-            path = path.reshape(1, -1)
-        nq = self.robot_model.model_body_reduced.nq
-        if path.ndim != 2 or path.shape[1] != nq:
-            raise ValueError(f'Path must have shape (N, {nq})')
-        if not np.all(np.isfinite(path)):
-            raise ValueError('Path must contain only finite values')
-        return path
-
-    def plan_to_targets(self, targets, ik_timeout, stop=None):
-        """Return a planned reduced path to an IK solution of targets, from golem_ompl.
-
-        targets: {arm: 4x4 grasp-frame target in the pelvis frame}; ik_timeout: each IK seed's
-        budget, s of steady time. update_ik_solver readies the controller for the goal first,
-        as for every goal; the request carries the measured state, the start (the command
-        seed's IK joints), the clip range, the planner section's speed, waypoint period
-        (default the control period) and OMPL budget, and ACCEL_LIMIT. golem_ompl's
-        arm_planner_server solves the IK from its seeds and plans to the first converged solution
-        it finds a path to; only the targeted arms move. A target out of reach is planned to
-        the closest pose the IK reached (PLANNED_APPROXIMATE): planned_errors then holds {arm:
-        (m, rad)}, each targeted grasp frame's error from its target where the path ends, and
-        is None after any other request. PlannerUnavailableError, before any
-        request, when the controller cannot plan; RuntimeError when no seed converges and no
-        closest attempt could be planned to ('IK failed to resolve current targets'), when no
-        path was found ('Planning failed: ' and the planner's reason), for a refused request or
-        a malformed reply, and from PlanClient. stop(), when given, is polled while the request
-        waits: a true return abandons it and returns None (PlanClient.call).
+        target is a 4x4 pose in the pelvis frame. The frame's pose is the IK's own view: the
+        reduced model at the measured IK joints, the frozen joints at the angles the last goal
+        locked them at.
         """
-        self._check_planning()
-        self.update_ik_solver()
-        self.planned_errors = None
-        response = self.planner.call(self._plan_request(targets, ik_timeout), stop=stop)
-        if response is None:
-            return None
-        Response = PlanArmTrajectory.Response
-        if response.outcome == Response.NO_PATH:
-            raise RuntimeError(f'Planning failed: {response.message}')
-        if response.outcome == Response.PLANNED_APPROXIMATE:
-            self.planned_errors = {
-                arm: (float(getattr(response, f'{arm}_error_m')),
-                      float(getattr(response, f'{arm}_error_rad'))) for arm in targets}
-        elif response.outcome != Response.PLANNED:
-            raise RuntimeError(response.message)
-        names = tuple(response.trajectory.joint_names)
-        if names != self._reduced_joints:
-            raise RuntimeError(f'the planner returned a path in joints {list(names)}, not in the '
-                               f'IK joints {list(self._reduced_joints)}')
-        return self._as_reduced_path([point.positions for point in response.trajectory.points])
+        pose = self.robot_model.get_frame_transformation_reduced(
+            frame_name, self.robot_model.state_reduced['q'])
+        target = np.asarray(target, dtype=np.float64)
+        distance = float(np.linalg.norm(pose[:3, 3] - target[:3, 3]))
+        cosine = (np.trace(target[:3, :3].T @ pose[:3, :3]) - 1.0) / 2.0
+        return distance, float(np.arccos(np.clip(cosine, -1.0, 1.0)))
 
-    @property
-    def _reduced_joints(self):
-        """Return the IK joints' names in the reduced model's (slot) order."""
-        return tuple(name for name, kept in zip(self.profile.body_joints,
-                                                self.robot_model.reduced_mask) if kept)
+    def clear_frame_tasks(self):
+        """Remove every frame task."""
+        self.ik_solver.clear_frame_tasks()
 
-    def _plan_request(self, targets, ik_timeout):
-        """Return the PlanArmTrajectory request of a planned goal to targets (plan_to_targets)."""
-        request = PlanArmTrajectory.Request()
-        body = list(self.profile.body_joints)
-        request.measured.header.stamp = self.node.get_clock().now().to_msg()
-        request.measured.name = body
-        request.measured.position = [float(value) for value in self.robot_model.state['q']]
-        start = self._command_seed()[0][self.robot_model.reduced_mask]
-        request.start.name = list(self._reduced_joints)
-        request.start.position = [float(value) for value in start]
-        request.position_lower = [float(value) for value in self._q_clip_limits[:, 0]]
-        request.position_upper = [float(value) for value in self._q_clip_limits[:, 1]]
-        for arm, target in targets.items():
-            stamped = getattr(request, f'{arm}_pose')
-            stamped.header.frame_id = 'pelvis'
-            position, rotation = target[:3, 3], pin.Quaternion(np.asarray(target[:3, :3]))
-            stamped.pose.position.x, stamped.pose.position.y, stamped.pose.position.z = (
-                float(value) for value in position)
-            stamped.pose.orientation.x, stamped.pose.orientation.y = rotation.x, rotation.y
-            stamped.pose.orientation.z, stamped.pose.orientation.w = rotation.z, rotation.w
-        planner = self.config['planner']
-        request.dt = float(planner.get('dt', self.dt))
-        # 0: the planner's own setting, the same controller config's
-        request.frame_speed = float(planner.get('moving_speed', 0.0))
-        request.max_acceleration = ACCEL_LIMIT
-        request.ik_timeout = float(ik_timeout)
-        request.plan_timeout = float(planner.get('timeout', 0.0))
-        return request
+    def get_frame_transformation(self, frame_name: str):
+        """Return a frame's 4x4 placement in the pelvis frame at the measured state.
 
-    def execute_path(self, path, stop=None):
-        """Command reduced waypoints as positions, one per control period.
-
-        Each waypoint's limits and self-collision are checked first (ValueError). Refused
-        (RuntimeError) while the follow gate is shut. stop, when given, is called before each
-        waypoint: a true return ends the path there, the last waypoint commanded holding.
-        Returns whether every waypoint was commanded.
+        Every body joint is measured and the IMU orientation plays no part: this is the frame
+        of the IK's targets. Computed on data of its own, so a call from another thread
+        leaves the IK's data alone.
         """
-        if not self.low_cmd_handler.following:
-            # SAFETY: absolute waypoints would run ahead of a robot that is not following
-            raise RuntimeError("Not executing a path before golem_safety relays the "
-                               "controller's commands (follow gate shut)")
-        path = self._as_reduced_path(path)
-        # The path is time-parameterized at dt by the planner, so it plays back at the control
-        # period: each step sleeps the period less the work already done, or the checks and
-        # FK would stretch a path past its planned duration
-        clock = self.clock
-        for q_reduced in path:
-            start = clock.now()
-            if stop is not None and stop():
-                return False
-            self.check_state_fresh()
-            if not self.robot_model.check_within_limits_reduced(q_reduced):
-                raise ValueError('Path waypoint is outside joint limits')
-            if not self.robot_model.check_collision_free_reduced(q_reduced):
-                raise ValueError('Path waypoint is in self-collision')
-            q = np.array(self.robot_model.state['q'], dtype=np.float64)
-            q[self.robot_model.reduced_mask] = q_reduced
-            self._apply_joint_position(q)
-            self.update_robot_model()
-            clock.sleep(max(0.0, self.dt - (clock.now() - start)))
-        return True
+        return self.robot_model.get_frame_transformation_body(frame_name,
+                                                              self.robot_model.state['q'])
 
     def update_robot_model(self):
         """Update the robot model's kinematics from the measured state."""
@@ -1195,13 +1080,12 @@ class UpperController:
             self._steady['target'] = q_cmd.copy()
 
     def shutdown(self):
-        """Send the shutdown command and stop publishing, then stop planning and the state.
+        """Send the shutdown command and stop publishing, then detach the state and clock.
 
         SAFETY: the shutdown command (LowCmdHandler.shutdown) goes first; publishing stops
         before the state source is detached, since a detached source would leave the follow
-        gate nothing to hold the commands near. A plan request waiting for its reply ends
-        ('planner shut down'), and the state source is stopped, even when an earlier step
-        raises; the error propagates.
+        gate nothing to hold the commands near. The state source is stopped even when an
+        earlier step raises; the error propagates.
         Then the robot clock closes, after the publisher has stopped: a goal waiting on a
         stopped /clock ends with an error instead of waiting for ever. Calling it again does
         nothing more.
@@ -1211,10 +1095,6 @@ class UpperController:
                 self.low_cmd_handler.shutdown()
         finally:
             try:
-                if self.planner is not None:
-                    self.planner.shutdown()
+                self.robot_model.shutdown()
             finally:
-                try:
-                    self.robot_model.shutdown()
-                finally:
-                    self.clock.close()
+                self.clock.close()

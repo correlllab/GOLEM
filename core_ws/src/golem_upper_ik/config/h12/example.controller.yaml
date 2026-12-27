@@ -64,22 +64,10 @@ controller:
 # self-collision model; the defaults are PlannerConfig's
 # (golem_ompl.reduced_joint_planner), which golem_ompl's arm_planner_server runs.
 planner:
-  # true or false: false refuses every planned goal
-  enabled: true
-  # an OMPL geometric planner ReducedJointPlanner._make_planner accepts (case-insensitive)
-  planner: RRTConnect
   # s of steady time, > 0: OMPL's planning time
   timeout: 1.0
-  # rad, >= 0: the planner's extension length in joint space; 0 lets OMPL choose
-  range: 0.0
-  # true or false: try the straight joint-space path first, and plan only if it is invalid
-  try_direct: true
-  # true or false: simplify an OMPL path (for simplify_time)
-  simplify: true
   # s of steady time, >= 0: OMPL's simplification time
   simplify_time: 1.0
-  # true or false: with simplify, also shortcut the path and smooth it with a B-spline
-  shortcut: true
   # m/s, > 0: planner-frame speed that times a path (its longest frame path at this speed)
   moving_speed: 0.25
   # s of robot time, > 0: time between path waypoints; default the control period

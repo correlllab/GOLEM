@@ -5,7 +5,8 @@
 `frame_task_server` controls 14 arm joints with Pink IK and holds the H1-2
 torso or G1 waist. It needs the [robot models](../golem_ros2_models/README.md),
 [body safety relay](../golem_safety/README.md) and ROS 2 interfaces.
-Planned goals also need [golem_ompl](../golem_ompl/README.md).
+Collision-free path planning lives outside this controller in
+[golem_ompl](../golem_ompl/README.md) (called by `golem_skills`).
 
 ## Build and launch
 
@@ -53,25 +54,19 @@ or inspect the fields with `ros2 interface show custom_ros_messages/action/Grasp
   before waiting for a previous goal. The server waits up to 1 s for TF
   and rejects dynamic transforms older than 0.5 s. Reissue a world target
   after the base moves. The controller does not track it continuously.
-- `plan: true` calls `/plan_arm_trajectory` using the paired controller
-  config. A direct goal uses IK without an obstacle plan. Check scene
-  clearance and planner inputs before choosing a motion. A target out of
-  reach is planned to the closest pose the planner can reach
-  (`PLANNED_APPROXIMATE`). The arms follow that path, then hold that pose
-  rather than the target, so the hold does not chase a gap it cannot
-  close. A direct goal (`plan: false`) still steps the IK towards the
-  target itself.
-- `timeout` counts robot time including planning and execution. Zero uses
-  `controller.timeout`. Feedback reports translation error in metres and
-  rotation error in radians. The goal must stay within both configured
-  tolerances for 0.2 s.
+- Every goal drives the targeted arms directly with Pink IK (with the
+  self-collision barrier) without calling an external obstacle planner.
+  For obstacle-avoiding paths, plan via `/plan_arm_trajectory`
+  ([golem_ompl](../golem_ompl/README.md)) and send the resulting waypoints
+  to `/grasp_frame_target` (as `golem_skills` does).
+- `timeout` counts robot time. Zero uses `controller.timeout`. Feedback
+  reports translation error in metres and rotation error in radians. The
+  goal must stay within both configured tolerances for 0.2 s.
 - Read `outcome` and `message`. `REACHED` means settled, `NOT_REACHED`
-  means timeout or a hold pinned at a limit, `REACHED_APPROXIMATE` means a
-  planned target out of reach settled at the closest pose, with each arm's
-  remaining error in the message (aborted, `success` false). `CANCELED`
-  means canceled, and `FAILED` covers invalid targets, TF, stale state and
-  planning or execution errors. A timeout or cancel requests a stop near measured pose.
-  Allow for braking distance. A failed plan before motion leaves the hold.
+  means timeout or a hold pinned at a limit, `CANCELED` means canceled,
+  and `FAILED` covers invalid targets, TF, stale state and execution
+  errors. A timeout or cancel requests a stop near measured pose. Allow
+  for braking distance.
 
 ## Configuration
 
@@ -129,5 +124,4 @@ free. Check for zero failures and run [both closed-loop tests](../../../tests/si
 | `upper_ik: not starting` | Compare both config names and the sim flag against the pairing table. |
 | Follow gate times out | Check clock, state identity, estop samples, relay output and latched faults. |
 | IK has no solution | Read the logged closest sphere pairs and `controller.d_min`. Check the initial pose and limits. |
-| Planning fails | Verify planner enablement, service availability, fresh obstacle clouds and the goal’s reachability. |
 | Tracking stalls | Compare measured pose, command, saturation and safety clipping. Use the rate probes in `tools/`. |

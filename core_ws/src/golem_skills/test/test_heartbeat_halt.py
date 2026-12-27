@@ -8,8 +8,8 @@ from unittest.mock import Mock
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import GraspFrameTarget
 from geometry_msgs.msg import Point, Pose, Quaternion
-from golem_skills.base import (ARM_PLANNER_PREFIX, ARM_PLANNER_RETRY_PREFIX,
-                               obstacles_unknown, SkillsBase)
+from golem_skills.arm_planner import PlanOutcome, obstacles_unknown
+from golem_skills.base import SkillsBase
 from golem_skills.node import SkillsNode
 from golem_skills.robots import robot_profile
 import pytest
@@ -182,9 +182,10 @@ def test_a_silent_heartbeat_cancels_the_arm_goal_in_flight(skills):
     client = FakeArmClient()
     skills.grasp_target_cli = client
     _beat(skills, True)
+    skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE)))
+        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:
@@ -207,9 +208,10 @@ def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     client = FakeArmClient()
     skills.grasp_target_cli = client
     _beat(skills, True)
+    skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE)))
+        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:
@@ -246,16 +248,11 @@ class FakeResponse:
     '-1.269) (...)',
     'any words at all',
 ])
-@pytest.mark.parametrize('outcome', ['NOT_REACHED', 'REACHED_APPROXIMATE'])
-def test_an_arm_goal_that_ends_short_of_its_target_halts_nothing(skills, message, outcome):
-    """
-    An abort short of its target is no fault, whatever its message says.
-
-    NOT_REACHED, or REACHED_APPROXIMATE: a planned goal out of reach, ended at the closest pose.
-    """
+def test_an_arm_goal_that_ends_short_of_its_target_halts_nothing(skills, message):
+    """An abort with NOT_REACHED is no fault, whatever its message says."""
     _beat(skills, True)
     skills._note_arm_move_status(FakeResponse(
-        GoalStatus.STATUS_ABORTED, getattr(GraspFrameTarget.Result, outcome), message), 'move')
+        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.NOT_REACHED, message), 'move')
     assert skills.arm_halt_reason() is None
 
 
@@ -265,122 +262,45 @@ def test_an_arm_goal_that_ends_short_of_its_target_halts_nothing(skills, message
     'timed out after 5.0 s',
 ])
 def test_an_arm_goal_aborted_for_anything_else_halts_the_arms(skills, message):
-    """SAFETY: an abort with outcome FAILED that is not a planning failure halts the arms."""
+    """SAFETY: any FAILED abort from the direct arm controller halts the arms."""
     _beat(skills, True)
     skills._note_arm_move_status(FakeResponse(
         GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED, message), 'move')
     assert skills.arm_halt_reason().endswith(message)
 
 
-def test_a_planning_failure_does_not_halt_the_arms(skills):
-    """A FAILED abort that is a planning failure fails only that move."""
+def test_a_planning_failure_in_arm_planner_does_not_halt_the_arms(skills):
+    """A planning failure in arm_planner fails only that move and records its flags."""
     _beat(skills, True)
-    skills._note_arm_move_status(FakeResponse(
-        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
-        'planning failed: Planning failed: goal moves left_grasp_frame above y=0.4500'),
-        'posture')
-    assert skills.arm_halt_reason() is None
-
-
-def test_another_failed_abort_halts_the_arms(skills):
-    """SAFETY: a FAILED abort that is not a planning failure halts the arms for the goal."""
-    _beat(skills, True)
-    skills._note_arm_move_status(FakeResponse(
-        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
-        'stale robot state: /lowstate 0.6 s old'), 'posture')
-    assert 'stale robot state' in skills.arm_halt_reason()
-
-
-def test_a_planning_word_later_in_the_message_still_halts(skills):
-    """SAFETY: only a message that starts with the planner's prefix is a planning failure."""
-    _beat(skills, True)
-    skills._note_arm_move_status(FakeResponse(
-        GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED,
-        'execution failed after planning failed: x'), 'posture')
-    assert skills.arm_halt_reason() is not None
-
-
-def _refused(message):
-    """Return the arm controller's response to a goal it refused with `message`."""
-    return FakeResponse(GoalStatus.STATUS_ABORTED, GraspFrameTarget.Result.FAILED, message)
-
-
-def _send_refused(skills, responses):
-    """Send one planned arm goal that gets `responses` in turn; return how often it was sent."""
-    sent = []
-
-    def fake_send(*_args, **_kwargs):
-        """Record the sending and give the next response."""
-        sent.append(1)
-        return responses[len(sent) - 1]
-    skills._send_action = fake_send
-    skills._sleep_robot = lambda *_: False
+    skills.arm_planner = Mock()
+    skills.arm_planner.plan.return_value = PlanOutcome(
+        ok=False, poses=[], message='goal brings left_grasp_frame within 0.02 m of an obstacle',
+        way_unchecked=False, goal_blocked=True)
     pose = robot_profile('h12').prep_posture['left']
     target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
-    assert not skills._send_one_grasp_goal({'left': target}, 5.0, None, True, 'move')
-    return len(sent)
-
-
-def test_a_goal_the_arm_planner_refuses_leaves_the_arms_free(skills):
-    """A refusal without 'try again' is not resent, and counts as a planning failure, no halt."""
-    _beat(skills, True)
-    assert _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'out of reach')]) == 1
+    assert not skills._send_split_or_planned(
+        {'left': target}, {'left': None}, 5.0, None, True, 'posture', None, 0.01, 0.05)
     assert skills.arm_halt_reason() is None
-    assert skills._last_planning_failed and not skills._last_way_unchecked
-    # the retry's words elsewhere in the message do not resend it
-    assert _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'busy; try again: x')]) == 1
-
-
-def test_a_try_again_is_sent_once_more_and_not_a_third_time(skills):
-    """A 'try again' refusal resends the same goal once, and still halts nothing."""
-    _beat(skills, True)
-    refusal = _refused(ARM_PLANNER_RETRY_PREFIX + 'a planned goal needs the robot standing still')
-    assert _send_refused(skills, [refusal, refusal]) == 2
-    assert skills.arm_halt_reason() is None and skills._last_planning_failed
-
-
-@pytest.mark.parametrize('controller', ['planning failed: Planning failed: ', ARM_PLANNER_PREFIX])
-def test_a_plan_without_known_obstacles_is_asked_once_more(skills, controller):
-    """A goal refused for a missing cloud is sent once more, halts nothing and is remembered."""
-    _beat(skills, True)
-    refusal = _refused(controller + 'obstacles: no cloud on /octomap_point_cloud_centers yet')
-    assert _send_refused(skills, [refusal, refusal]) == 2
-    assert skills.arm_halt_reason() is None
-    assert skills._last_planning_failed and skills._last_way_unchecked
-    # another planning failure is neither resent nor taken for a missing cloud
-    other = _refused(controller + 'goal brings the hand within 0.02 m of an obstacle')
-    assert _send_refused(skills, [other]) == 1
-    assert skills._last_planning_failed and not skills._last_way_unchecked
-
-
-@pytest.mark.parametrize('message', [
-    'planning failed: the planner service plan_arm_trajectory did not appear within 2 s',
-    'planning failed: Planning is turned off: the controller config x sets planner.enabled: false',
-    "planning failed: the planner failed: ValueError('x')",
-    ARM_PLANNER_PREFIX + "golem_ompl's planner is not running (/plan_arm_trajectory); start it",
-])
-def test_a_goal_no_planner_looked_at_leaves_its_way_unchecked(skills, message):
-    """SAFETY: without a planner nobody knows what is on the way (goto_posture moves nothing)."""
-    _beat(skills, True)
-    assert _send_refused(skills, [_refused(message)]) == 1
-    assert skills._last_planning_failed and skills._last_way_unchecked
+    assert skills._last_planning_failed and skills._last_goal_blocked
+    assert not skills._last_way_unchecked
 
 
 def test_a_goal_that_is_not_sent_leaves_no_word_of_the_one_before(skills):
     """SAFETY: a halted goal must not be read as the last one's planning failure."""
     _beat(skills, True)
-    _send_refused(skills, [_refused(ARM_PLANNER_PREFIX + 'goal brings x near an obstacle')])
+    skills.arm_planner = Mock()
+    skills.arm_planner.plan.return_value = PlanOutcome(
+        ok=False, poses=[], message='goal brings x near an obstacle',
+        way_unchecked=False, goal_blocked=True)
+    pose = robot_profile('h12').prep_posture['left']
+    target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
+    assert not skills._send_split_or_planned(
+        {'left': target}, {'left': None}, 5.0, None, True, 'move', None, 0.01, 0.05)
     assert skills._last_planning_failed and skills._last_goal_blocked
     _beat(skills, False)
-    assert _send_refused(skills, []) == 0
+    assert not skills._send_split_or_planned(
+        {'left': target}, {'left': None}, 5.0, None, True, 'move', None, 0.01, 0.05)
     assert not skills._last_planning_failed and not skills._last_goal_blocked
-
-
-def test_a_failed_motion_that_names_obstacles_still_halts(skills):
-    """SAFETY: only a planning failure is resent; any other FAILED abort halts the arms."""
-    _beat(skills, True)
-    assert _send_refused(skills, [_refused('execution failed: obstacles: x')]) == 1
-    assert skills.arm_halt_reason() is not None and not skills._last_way_unchecked
 
 
 def test_the_planners_own_words_are_known():
@@ -389,27 +309,7 @@ def test_the_planners_own_words_are_known():
     node = Mock(clouds={'/octomap_point_cloud_centers': None})
     with pytest.raises(server.PlanRefused) as refusal:
         server.PlannerServer.obstacle_sources(node)
-    assert obstacles_unknown(GraspFrameTarget.Result.FAILED,
-                             f'planning failed: Planning failed: {refusal.value}')
-
-
-def test_a_safety_stop_during_the_wait_ends_the_retry(skills):
-    """SAFETY: a heartbeat that turns false after a 'try again' halts the arms, no resend."""
-    _beat(skills, True)
-    sent = []
-    skills._send_action = lambda *_a, **_k: sent.append(1) or _refused(
-        ARM_PLANNER_RETRY_PREFIX + 'a planned goal needs the robot standing still')
-    skills._sleep_robot = lambda *_: _beat(skills, False)
-    target = Pose(position=Point(x=0.25, y=0.28, z=0.18), orientation=Quaternion(w=1.0))
-    assert not skills._send_one_grasp_goal({'left': target}, 5.0, None, True, 'move')
-    assert len(sent) == 1 and skills.arm_halt_reason() is not None
-
-
-def test_the_planner_prefixes_are_lmg_deploys():
-    """The prefixes matched here are the ones lmg_deploy starts its refusals with."""
-    goal_planner = pytest.importorskip('lmg_deploy.goal_planner')
-    assert (ARM_PLANNER_PREFIX, ARM_PLANNER_RETRY_PREFIX) == (
-        goal_planner.REFUSED, goal_planner.REFUSED_RETRY)
+    assert obstacles_unknown(str(refusal.value))
 
 
 @pytest.mark.parametrize('accepted', [True, False])

@@ -73,6 +73,7 @@ It starts `robot_state_publisher` on the robot's ROS copy, `joint_state_publishe
 ## Tests
 
 ```bash
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 colcon test --packages-select golem_ros2_models --event-handlers console_direct+
 colcon test-result --verbose --test-result-base build/golem_ros2_models
 ```

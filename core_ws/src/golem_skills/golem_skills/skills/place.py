@@ -108,7 +108,6 @@ from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LO
                         LOOK_SETTLE_SEC,
                         posture_pose)
 from .place_servo import PlaceServo
-from ..goal_pool import GoalPool, load_pool_files
 from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
@@ -132,9 +131,6 @@ SET_DOWN_FALLBACK_M = PLACE_HEIGHT
 # same every 90 deg), and the grasp's own heading pins the right wrist's yaw at
 # its limit over the middle column (Blocks sim: the carry stopped 26-46 mm short).
 # Unmeasured beyond that.
-# lmg_deploy's stance frame on TF (the pelvis at its standing height, upright), where the
-# arm policy's training goals are
-STANCE_FRAME = 'stance'
 SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
 # With the node's place_reoriented_releases: the set-down poses the hand and the held cube
 # turned together about one of the cube's horizontal axes by these (deg; the cube still
@@ -434,16 +430,14 @@ def flipped_releases(top, grasp_quat, bottom_in_grasp, side):
     return out
 
 
-def release_rank(margin, pool_distance):
+def release_rank(margin):
     """
     Return a reachable release candidate's sort key under place_reoriented_releases.
 
-    Those with at least MARGIN_ENOUGH_RAD of joint margin first; among them the nearest
-    the arm policy's training goals (`pool_distance`, None when unknown counts as 0);
-    then the most margin.
+    Those with at least MARGIN_ENOUGH_RAD of joint margin first, then the most margin.
     """
     m = margin or 0.0
-    return (m < MARGIN_ENOUGH_RAD, pool_distance if pool_distance is not None else 0.0, -m)
+    return (m < MARGIN_ENOUGH_RAD, -m)
 
 
 def _axis_rotation(axis, angle):
@@ -1545,19 +1539,10 @@ class PlaceSkill(PlaceServo):
             return r
 
         if flip:
-            # every candidate is checked; those with MARGIN_ENOUGH_RAD go first, nearest the
-            # arm policy's training goals first (by margin without the pool)
-            dist = {}
-
-            def key(i, r):
-                """Rank a passing candidate: enough margin, then pool distance, then margin."""
-                if i not in dist:
-                    dist[i] = self._pool_distance(arm, poses(i))
-                return release_rank(r.margin, dist[i])
-
-            ranked, results = pick_by_margin(assess_i, n, enough=float('inf'), want=n, key=key)
-            self._log_flips(poses, results, dist, n)
-            self._release_dist = dist
+            ranked, results = pick_by_margin(
+                assess_i, n, enough=float('inf'), want=n,
+                key=lambda _i, r: release_rank(r.margin))
+            self._log_flips(poses, results, n)
         else:
             ranked, results = pick_by_margin(assess_i, n)
         if ranked is None:
@@ -1635,13 +1620,11 @@ class PlaceSkill(PlaceServo):
                 pose_w if pose_w is not None else pose_p,
                 self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
             r_i = results.get(i)
-            d_i = getattr(self, '_release_dist', {}).get(i) if flip else None
             self.get_logger().info(
                 f'place: the IK reaches the release pose ({label}, the carry turning the '
                 f'hand {order.replace("turn ", "")}); moving {frame} there'
                 + (f'; chosen with {r_i.margin:.3f} rad of margin ({r_i.joint})'
-                   if flip and r_i is not None and r_i.margin is not None else '')
-                + (f', {d_i:.3f} from the nearest training goal' if d_i is not None else ''))
+                   if flip and r_i is not None and r_i.margin is not None else ''))
             tried += 1
             reached = self._reach_release(
                 run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order,
@@ -1749,64 +1732,8 @@ class PlaceSkill(PlaceServo):
             self.get_logger().info(f'place: carry start ({arm}) joints: ' + ', '.join(
                 f'{n} {q:+.4f}' for n, q in joints))
 
-    def _pool_distance(self, arm, got):
-        """
-        Return a candidate's distance from the arm policy's training goals, or None.
-
-        `got`: poses()'s entry (kind, pose_p, ...). The candidate's pinch pose in the
-        stance frame against goal_pool.GoalPool.distance; None without the pool, the
-        stance frame on TF or the hand's grasp -> pinch offset.
-        """
-        if isinstance(got, str):
-            return None
-        pool = self._goal_pool()
-        if pool is None:
-            return None
-        kind, pose_p = got[0], got[1]
-        T = pose_to_matrix(pose_p)
-        if kind == GRASP:
-            T_off = self._pinch_frame_offset(arm)
-            if T_off is None:
-                return None
-            T = T @ T_off
-        stance = self._transform_pose(matrix_to_pose(T), 'pelvis', STANCE_FRAME)
-        if stance is None:
-            return None
-        return pool.distance(arm, pose_xyz(stance), pose_quat(stance))
-
-    def _goal_pool(self):
-        """
-        Return lmg_deploy's GoalPool for this robot, read once; None when it is unavailable.
-
-        Read from lmg_deploy's installed policy folder (goal_pool.load_pool_files) with the
-        wrist -> pinch transforms from TF; a failure is logged once and gives None.
-        """
-        if getattr(self, '_goal_pool_cache', None) is None:
-            try:
-                from ament_index_python.packages import get_package_share_directory
-                wrists, rows, standing = load_pool_files(
-                    get_package_share_directory('lmg_deploy'), self.robot.name)
-                offsets = {}
-                for a in ARMS:
-                    o = self._transform_pose(Pose(orientation=Quaternion(w=1.0)),
-                                             self.robot.pinch_frames[a], wrists[a])
-                    if o is None:
-                        raise LookupError(f'TF {self.robot.pinch_frames[a]} -> {wrists[a]}')
-                    offsets[a] = pose_to_matrix(o)
-                self._goal_pool_cache = GoalPool(rows, standing, offsets)
-            except Exception as e:  # noqa: BLE001 - without the pool the margin ranks alone
-                self.get_logger().warn(
-                    f"place: the arm policy's goal pool is unavailable ({type(e).__name__}: "
-                    f'{e}); ranking the release poses by margin alone')
-                self._goal_pool_cache = False
-        return self._goal_pool_cache or None
-
-    def _log_flips(self, poses, results, dist, n):
-        """
-        Log how many flipped set-down poses passed the reach check.
-
-        Also every passing pose's margin (rad, its joint) and distance from the training goals.
-        """
+    def _log_flips(self, poses, results, n):
+        """Log how many flipped set-down poses passed the reach check and their margins."""
         got = {i: poses(i) for i in range(n)}
         flips = [i for i, g in got.items() if not isinstance(g, str) and 'flipped' in g[2]]
         passing = [i for i in range(n) if results.get(i) is not None and results[i].why is None]
@@ -1814,7 +1741,6 @@ class PlaceSkill(PlaceServo):
             f'place: {sum(i in passing for i in flips)} of {len(flips)} flipped set-down poses '
             f'pass the reach check; {len(passing)} of {n} in all'
             + ''.join(f'; {got[i][2]}: {results[i].margin or 0.0:.3f} rad ({results[i].joint})'
-                      + (f', pool {dist[i]:.3f}' if dist.get(i) is not None else '')
                       for i in passing))
 
     def _limit_where(self, i, poses, frames, orders, arm):

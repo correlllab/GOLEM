@@ -99,9 +99,9 @@ class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PickPlaceSkill,
         """
         Wrap a skill execute callback so an escaping exception aborts the goal.
 
-        The wrapper logs the call (ModelLogger) and the run's telemetry, and an
-        exception (including a stub's NotImplementedError) aborts the goal with
-        'internal error: ...' instead of leaving it stuck in EXECUTING.
+        The wrapper logs the call (ModelLogger) and the run's telemetry, and any
+        escaping exception aborts the goal with 'internal error: ...' instead
+        of leaving it stuck in EXECUTING.
         """
         def _cb(goal_handle):
             """Run `fn` on the goal and record its outcome."""

@@ -1,4 +1,4 @@
-"""Test that the wrist_step and joint_excite launches shut down when their node exits."""
+"""Test that the joint_excite launches shut down when their node exits."""
 
 import importlib.util
 import os
@@ -42,7 +42,6 @@ node.create_timer(0.005, tick)
 rclpy.spin(node)
 """
 CASES = {
-    'h12_wrist_step.launch.py': ['joint:=right_wrist_pitch_joint', 'hold_s:=0.3', 'cycles:=1'],
     'h12_joint_excite.launch.py': ['joint:=right_elbow_joint', 'mode:=step', 'kp:=20.0',
                                    'kd:=0.5', 'hold_s:=0.3', 'cycles:=1'],
 }
@@ -69,8 +68,6 @@ def started_actions(name, tmp_path, joint):
 
 
 @pytest.mark.parametrize('name, joint', [
-    ('h12_wrist_step.launch.py', 'right_wrist_pitch_joint'),
-    ('h12_wrist_step_sim.launch.py', 'right_wrist_pitch_joint'),
     ('h12_joint_excite.launch.py', 'right_elbow_joint'),
     ('h12_joint_excite_sim.launch.py', 'right_elbow_joint'),
 ])

@@ -84,6 +84,12 @@ def generate_launch_description():
             'use_frame_task': 'false',
             'safety_config': LaunchConfiguration('safety_config'),
         }),
+        # The arm planner for golem_skills (/plan_arm_trajectory), shared with the split stack.
+        include('golem_ompl', 'planner.launch.py', {
+            **wall_time,
+            'robot': 'h12',
+            'config': 'safety_split.yaml',
+        }),
         # The policy, on all 27 joints, behind the operator gates.
         include('golem_bringup', 'h12/h12_locomanipulationgame.launch.py', {
             **wall_time,

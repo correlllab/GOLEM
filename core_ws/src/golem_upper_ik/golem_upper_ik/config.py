@@ -60,12 +60,9 @@ CLIP_DEFAULTS = {
     'torque_ratio': 0.25,
 }
 # The planner section's keys, by kind: the fields of golem_ompl's PlannerConfig but
-# max_acceleration (the controller's ACCEL_LIMIT), and enabled. The loader checks the keys a
-# file gives and fills in only enabled (true) and
-# frame_names (the profile's planner frames); PlannerConfig supplies every other default.
-# A goal can plan only when the profile has a self-collision model and enabled is true.
-PLANNER_TEXT_KEYS = ('planner',)  # the OMPL planner's name
-PLANNER_BOOLEAN_KEYS = ('enabled', 'try_direct', 'simplify', 'shortcut')
+# max_acceleration (the controller's ACCEL_LIMIT). The loader checks the keys a file gives
+# and fills in only frame_names (the profile's planner frames); PlannerConfig supplies every
+# other default. A goal can plan only when the profile has a self-collision model.
 PLANNER_POSITIVE_KEYS = (
     'timeout',  # s to plan
     'moving_speed',  # planner-frame Cartesian speed, m/s
@@ -73,7 +70,6 @@ PLANNER_POSITIVE_KEYS = (
     'validity_resolution',  # OMPL's validity-checking resolution, a fraction of the extent
 )
 PLANNER_NON_NEGATIVE_KEYS = (
-    'range',  # extension length in joint space, rad; 0 lets OMPL choose
     'simplify_time',  # s
     'frame_limit_margin',  # m
     'frame_z_corridor_margin',  # m
@@ -84,7 +80,7 @@ PLANNER_COUNT_KEYS = ('min_interpolation_steps', 'max_interpolation_steps',
 PLANNER_BOUND_KEYS = ('frame_x_max', 'frame_y_min', 'frame_y_max', 'frame_z_min',
                       'frame_z_max')  # m, or null for no bound
 PLANNER_KEYS = frozenset(
-    PLANNER_TEXT_KEYS + PLANNER_BOOLEAN_KEYS + PLANNER_POSITIVE_KEYS + PLANNER_NON_NEGATIVE_KEYS
+    PLANNER_POSITIVE_KEYS + PLANNER_NON_NEGATIVE_KEYS
     + PLANNER_COUNT_KEYS + PLANNER_BOUND_KEYS + ('frame_names',))
 SECTION_KEYS = {
     'topics': frozenset(TOPIC_DEFAULTS),
@@ -161,13 +157,6 @@ def _count(where: _Where, key: str, value) -> int:
     if not number.is_integer() or number < 1:
         raise where.error(key, f'must be a whole number of at least 1, not {value!r}')
     return int(number)
-
-
-def _boolean(where: _Where, key: str, value) -> bool:
-    """Return value if it is true or false."""
-    if not isinstance(value, bool):
-        raise where.error(key, f'must be true or false, not {value!r}')
-    return value
 
 
 def _text(where: _Where, key: str, value) -> str:
@@ -290,10 +279,8 @@ def _clip_limits(where: _Where, limits: dict, profile: RobotProfile) -> dict:
 
 
 def _planner(where: _Where, planner: dict, profile: RobotProfile) -> dict:
-    """Return the planner keys the file gives, checked, with enabled and frame_names set."""
-    checks = {key: _text for key in PLANNER_TEXT_KEYS}
-    checks.update({key: _boolean for key in PLANNER_BOOLEAN_KEYS})
-    checks.update({key: _positive for key in PLANNER_POSITIVE_KEYS})
+    """Return the planner keys the file gives, checked, with frame_names set."""
+    checks = {key: _positive for key in PLANNER_POSITIVE_KEYS}
     checks.update({key: _non_negative for key in PLANNER_NON_NEGATIVE_KEYS})
     checks.update({key: _count for key in PLANNER_COUNT_KEYS})
     checks['frame_names'] = _frame_names
@@ -303,7 +290,6 @@ def _planner(where: _Where, planner: dict, profile: RobotProfile) -> dict:
             out[key] = None if value is None else _number(where, f'planner.{key}', value)
         else:
             out[key] = checks[key](where, f'planner.{key}', value)
-    out.setdefault('enabled', True)
     out.setdefault('frame_names', list(profile.planner_frames))
     return out
 

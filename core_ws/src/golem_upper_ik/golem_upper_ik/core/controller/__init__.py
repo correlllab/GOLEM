@@ -1,1 +1,1 @@
-"""Run the upper body: UpperController (start-up, IK steps, plans, hold) and FrameController."""
+"""Run the upper body: UpperController (start-up, frame tasks, IK steps, plans, hold)."""

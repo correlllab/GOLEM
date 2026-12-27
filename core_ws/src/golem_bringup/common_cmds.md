@@ -133,9 +133,11 @@ retreat status. A failed verification can follow a successful release.
 ### Grasp-frame targets
 
 Inspect `/left_grasp_frame_pose` and `/right_grasp_frame_pose` before
-choosing an absolute pose. An omitted arm retains its target. The standard
-controller resolves other TF frames once. LMG uses stance targets, plans the
-torso with the arms and refuses a goal without a clear path. See
+choosing an absolute pose. An omitted arm retains its target. Both
+`golem_upper_ik` and `lmg_deploy` serve the same direct pose-tracking
+`/grasp_frame_target` contract, resolving non-`pelvis` TF frames once
+(collision-free path planning lives in `golem_ompl` and is called by
+`golem_skills`). See
 [upper IK](../golem_upper_ik/README.md#grasp-frame-targets) and
 [LMG](../lmg_deploy/README.md).
 
@@ -145,20 +147,19 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
   "{right: {header: {frame_id: pelvis},
             pose: {position: {x: 0.40, y: -0.25, z: 0.10},
                    orientation: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}}},
-    plan: true, timeout: {sec: 30}}" \
+    timeout: {sec: 30}}" \
   --feedback
 ```
 
 For interactive goals, run `ros2 run golem_bringup grasp_frame_target_gui`
 with a display. Use Sync to measured before adjusting position in metres
-or orientation in degrees. Planning is enabled by default. On the H1-2,
+or orientation in degrees. Goals are sent directly to `/grasp_frame_target`
+without obstacle planning, so keep the workspace clear. On the H1-2,
 Sample left, Sample right and Sample both load a random goal from the policy's
 training distribution, crouching goals included, and leave the arms' ticks as
 they are. They turn live sending off and send nothing until you click Send,
 which sends only the ticked arms. Sample both checks that the arms clear each
 other at the goal. Goals sent while one runs wait their turn; Cancel ends all of them.
-Keep the plan tick on. `lmg_deploy` refuses a sampled goal
-that touches the robot or needs a crouch, and says why in the status line.
 
 ### Frontier exploration
 

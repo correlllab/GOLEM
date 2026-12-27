@@ -644,7 +644,6 @@ class Driver:
             o = target.pose.orientation
             o.x, o.y, o.z, o.w = v[3:]
             setattr(goal, arm, target)
-        goal.plan = False
         goal.timeout.sec = int(timeout)
         self.mark(f"{name}_sent", targets=targets)
         handle = self.wait_future(self.grasp_target.send_goal_async(goal), 10.0)

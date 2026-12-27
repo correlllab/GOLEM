@@ -45,10 +45,10 @@ def planners():
 
 
 def body_q(planner, arms):
-    """Return a body q: 0, the IK joints at the named config arms (or values)."""
+    """Return a body q: 0, the arm joints at the named config arms (or values)."""
     q = np.zeros(len(planner.profile.body_joints))
     values = planner.profile.named_configs[arms] if isinstance(arms, str) else arms
-    q[planner.ik_model.reduced_mask] = values
+    q[planner.arm_mask] = values
     return q
 
 
@@ -95,16 +95,12 @@ def in_process_pose_plan(planner, measured_q, start, targets):
     for arm, target in targets.items():
         frame = planner.grasp_frames[arm]
         solver.add_frame_task(f'{frame}_task', frame, target=pin.SE3(target))
-    settings = {key: value for key, value in config['planner'].items()
-                if key not in ('enabled', 'frame_names')}
-    settings.setdefault('dt', dt)
-    settings['max_acceleration'] = ACCEL_LIMIT
+    plan_cfg = replace(planner_config_of(config), dt=dt, max_acceleration=ACCEL_LIMIT)
     plan_model = RobotModel(profile, q_limits=clip)
     plan_model.state_subscriber = FixedState(measured_q)
     plan_model.update_kinematics()
-    reference = ReducedJointPlanner(plan_model, config=PlannerConfig(
-        **settings, frame_names=tuple(config['planner']['frame_names'])))
-    mask = planner._arm_mask(targets)
+    reference = ReducedJointPlanner(plan_model, config=plan_cfg)
+    mask = planner._active_mask(targets, include_torso=False)[planner._arm_slice]
     found = {}
 
     def accept(result):
@@ -123,7 +119,7 @@ def test_a_pose_goal_plans_the_controllers_path(planners, robot, arms):
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
     # the command sits a little above the measured pose, as gravity leaves an arm
-    start = measured_q[planner.ik_model.reduced_mask] + 0.01
+    start = measured_q[planner.arm_mask] + 0.01
     targets = frame_targets(planner, body_q(planner, start), arms, shift=(0.05, 0.0, 0.0))
     plan = planner.plan_pose_goal(measured_q, start, targets, timing(planner))
     assert plan.outcome == 'planned' and plan.message == 'direct path', plan.message
@@ -140,17 +136,21 @@ def test_a_pose_goal_plans_the_controllers_path(planners, robot, arms):
 
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_a_joint_goal_plans_the_in_process_planners_path(planners, robot):
-    """A joint goal's path is exactly ReducedJointPlanner.plan's on the same models."""
+    """A joint goal's path is exactly ReducedJointPlanner.plan's on the unified upper model."""
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     goal = start.copy()
     left = [planner.arm_joints.index(name) for name in planner.arm_joint_names['left']]
     goal[left[3]] += 0.2  # the left elbow
-    plan = planner.plan_joint_goal(measured_q, start, goal, ['left'], timing(planner))
+    plan = planner.plan_joint_goal(measured_q, start, goal, timing(planner), arms=['left'])
     assert plan.outcome == 'planned', plan.message
-    reference = planner.planner.plan(start, goal, active_mask=planner._arm_mask(['left']))
-    np.testing.assert_array_equal(plan.path, reference.path)
+    reference = planner.planner.plan(
+        planner._to_upper(measured_q, start),
+        planner._to_upper(measured_q, goal),
+        active_mask=planner._active_mask(['left'], include_torso=False),
+    )
+    np.testing.assert_array_equal(plan.path, reference.path[:, planner._arm_slice])
     np.testing.assert_array_equal(plan.path[-1], goal)
     # the timing the request gives: max_acceleration and frame speed hold
     assert planner.planner.config.max_acceleration == ACCEL_LIMIT
@@ -161,15 +161,15 @@ def test_the_request_times_the_path(planners, robot):
     """A slower frame speed gives more waypoints; a longer dt fewer."""
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     goal = start.copy()
     goal[planner.arm_joints.index(planner.arm_joint_names['right'][3])] += 0.3
     dt, _, accel, budget = timing(planner)
 
     def count(dt_, speed_):
         """Return the waypoints of the joint goal at dt_ and speed_."""
-        plan = planner.plan_joint_goal(measured_q, start, goal, ['right'],
-                                       (dt_, speed_, accel, budget))
+        plan = planner.plan_joint_goal(measured_q, start, goal,
+                                       (dt_, speed_, accel, budget), arms=['right'])
         assert plan.outcome == 'planned', plan.message
         return len(plan.path)
     # slow enough that every count is above the config's min_interpolation_steps
@@ -207,20 +207,20 @@ def test_a_pose_goal_takes_the_first_seed_the_planner_reaches(planners, robot, r
         return PlanResult(success=True, path=np.array([goal]), reason='direct path')
     monkeypatch.setattr(planner.planner, 'plan', plan)
     logged = []
-    result = planner.plan_pose_goal(q, q[planner.ik_model.reduced_mask], targets,
+    result = planner.plan_pose_goal(q, q[planner.arm_mask], targets,
                                     timing(planner), ik_timeout=0.0, log=logged.append)
     if refused is None:
         assert result.outcome == 'planned_approximate', result.message
         assert len(plans) == 1
         best = planner.ik_solver.attempts_by_error()[0]
-        np.testing.assert_array_equal(plans[0], best.q[planner.ik_model.reduced_mask])
+        np.testing.assert_array_equal(plans[0][planner._arm_slice], best.q[planner.arm_mask])
     elif refused == 2:
         assert (result.outcome, result.message) == ('no_path', 'refused goal 2')
         assert len(plans) == 2
     else:
         assert result.outcome == 'planned'
         assert len(plans) == refused + 1
-        np.testing.assert_array_equal(result.path, [plans[-1]])
+        np.testing.assert_array_equal(result.path, [plans[-1][planner._arm_slice]])
         assert result.seed == ('current' if refused == 0 else 'arms_front_45')
     assert len(logged) == min(refused or 0, 2)
     assert all('trying the next seed' in line for line in logged)
@@ -244,12 +244,15 @@ def test_a_new_range_narrows_both_models_and_the_planner(planners, robot):
     narrowed[:, 1] -= 0.1
     planner.set_limits(narrowed)
     assert planner.planner is not before
-    mask = planner.ik_model.reduced_mask
-    for model in (planner.ik_model, planner.plan_model):
-        assert np.all(model.model_body_reduced.lowerPositionLimit
-                      >= narrowed[mask, 0] - 1e-12)
-        assert np.all(model.model_body_reduced.upperPositionLimit
-                      <= narrowed[mask, 1] + 1e-12)
+    ik_mask = planner.ik_model.reduced_mask
+    assert np.all(planner.ik_model.model_body_reduced.lowerPositionLimit
+                  >= narrowed[ik_mask, 0] - 1e-12)
+    assert np.all(planner.ik_model.model_body_reduced.upperPositionLimit
+                  <= narrowed[ik_mask, 1] + 1e-12)
+    assert np.all(planner.plan_model.model_body_reduced.lowerPositionLimit
+                  >= narrowed[planner.upper_index, 0] - 1e-12)
+    assert np.all(planner.plan_model.model_body_reduced.upperPositionLimit
+                  <= narrowed[planner.upper_index, 1] + 1e-12)
     assert planner.ik_solver.configuration_reduced.model is planner.ik_model.model_body_reduced
     assert planner.planner.robot_model is planner.plan_model
     empty = narrowed.copy()
@@ -257,8 +260,10 @@ def test_a_new_range_narrows_both_models_and_the_planner(planners, robot):
     with pytest.raises(PlanRefused, match='no range'):
         planner.set_limits(empty)
     np.testing.assert_array_equal(planner.limits, narrowed)
-    np.testing.assert_array_equal(planner.plan_model.model_body_reduced.lowerPositionLimit,
-                                  planner.ik_model.model_body_reduced.lowerPositionLimit)
+    np.testing.assert_array_equal(
+        planner.plan_model.model_body_reduced.lowerPositionLimit[planner._arm_slice],
+        planner.ik_model.model_body_reduced.lowerPositionLimit[-len(planner.arm_joints):],
+    )
 
 
 def test_a_robot_without_a_self_collision_model_is_refused():
@@ -274,10 +279,10 @@ def test_an_invalid_goal_ends_without_a_path(planners, robot):
     """A joint goal in self-collision or past the range ends without a path, saying why."""
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     goal = start.copy()
     goal[planner.arm_joints.index(planner.arm_joint_names['left'][3])] = 10.0
-    plan = planner.plan_joint_goal(measured_q, start, goal, ['left'], timing(planner))
+    plan = planner.plan_joint_goal(measured_q, start, goal, timing(planner), arms=['left'])
     assert plan.outcome == 'no_path' and len(plan.path) == 0
     assert plan.message.startswith('goal is outside reduced joint limits'), plan.message
 
@@ -285,7 +290,7 @@ def test_an_invalid_goal_ends_without_a_path(planners, robot):
 def with_arms(planner, measured_q, arm_q):
     """Return body q: measured_q with the IK joints at arm_q."""
     q = np.array(measured_q, dtype=float)
-    q[planner.ik_model.reduced_mask] = arm_q
+    q[planner.arm_mask] = arm_q
     return q
 
 
@@ -304,7 +309,7 @@ def test_a_target_out_of_reach_plans_to_the_closest_pose(planners, robot, arms):
     """
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     targets = frame_targets(planner, measured_q, arms, shift=OUT_OF_REACH[robot])
     plan = planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.5)
     assert plan.outcome == 'planned_approximate', plan.message
@@ -312,7 +317,7 @@ def test_a_target_out_of_reach_plans_to_the_closest_pose(planners, robot, arms):
     assert not any(attempt.success for attempt in planner.ik_solver.last_attempts)
     best = planner.ik_solver.attempts_by_error()[0]
     assert plan.seed == best.seed_name
-    end = best.q[planner.ik_model.reduced_mask]
+    end = best.q[planner.arm_mask]
     np.testing.assert_array_equal(plan.path[0], start)
     np.testing.assert_allclose(plan.path[-1], end, atol=1e-9)
     assert set(plan.errors) == set(arms)
@@ -334,7 +339,7 @@ def test_closest_attempts_the_planner_refuses_end_without_a_plan(planners, robot
     from golem_ompl.reduced_joint_planner import PlanResult
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     targets = frame_targets(planner, measured_q, ('left',), shift=OUT_OF_REACH[robot])
     plans = []
 
@@ -353,7 +358,7 @@ def test_closest_attempts_the_planner_refuses_end_without_a_plan(planners, robot
     attempts = planner.ik_solver.attempts_by_error()
     assert len(plans) == len(attempts) == len(logged) > 1
     for goal, attempt in zip(plans, attempts):
-        np.testing.assert_array_equal(goal, attempt.q[planner.ik_model.reduced_mask])
+        np.testing.assert_array_equal(goal[planner._arm_slice], attempt.q[planner.arm_mask])
         assert f"'{attempt.seed_name}': closest pose is in self-collision" in result.message
     scores = [attempt.linear_error / 1e-3 + attempt.angular_error / 1e-2 for attempt in attempts]
     assert scores == sorted(scores)
@@ -370,7 +375,7 @@ def test_the_closest_pose_keeps_off_obstacles_the_targets_clearance_excuses(plan
     from golem_ompl.voxel_obstacles import ObstacleSettings
     planner = planners(robot)
     measured_q = body_q(planner, START[robot])
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     targets = frame_targets(planner, measured_q, ('left',), shift=OUT_OF_REACH[robot])
     free = planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.5)
     assert free.outcome == 'planned_approximate', free.message
@@ -414,10 +419,10 @@ def test_a_goal_inside_the_head_has_no_path(planners):
     planner = planners('h12')
     q = body_q(planner, 'home')
     low, high = planner.limits[planner.upper_index].T
-    plan = planner.plan_upper_goal(q, q[planner.upper_index], np.clip(IN_THE_HEAD, low, high),
+    plan = planner.plan_joint_goal(q, q[planner.upper_index], np.clip(IN_THE_HEAD, low, high),
                                    timing(planner))
     assert plan.outcome == 'no_path' and 'goal' in plan.message, plan.message
-    assert plan.path.shape == (0, 14)
+    assert plan.path.shape == (0, len(planner.upper_joints))
 
 
 def test_turning_the_torso_is_checked_against_the_arms(planners):
@@ -428,7 +433,7 @@ def test_turning_the_torso_is_checked_against_the_arms(planners):
     goal = q[planner.upper_index].copy()
     goal[0] = 0.8
     goal[1] += 0.3
-    plan = planner.plan_upper_goal(q, q[planner.upper_index], goal, timing(planner))
+    plan = planner.plan_joint_goal(q, q[planner.upper_index], goal, timing(planner))
     assert plan.outcome == 'planned', plan.message
     np.testing.assert_allclose(plan.path[-1], goal, atol=1e-6)
     np.testing.assert_allclose(plan.path[:, 8:], np.tile(goal[8:], (len(plan.path), 1)))
@@ -439,7 +444,7 @@ def test_turning_the_torso_is_checked_against_the_arms(planners):
 
 
 def test_a_new_range_reaches_the_torso_planner(planners):
-    """set_limits narrows the torso-and-arms planner too: a goal outside the range is refused."""
+    """set_limits narrows the unified upper-body planner: a torso goal outside it is refused."""
     planner = planners('h12')
     q = body_q(planner, 'prep')
     goal = q[planner.upper_index].copy()
@@ -447,5 +452,28 @@ def test_a_new_range_reaches_the_torso_planner(planners):
     limits = planner.limits.copy()
     limits[planner.upper_index[0]] = (-0.5, 0.5)
     planner.set_limits(limits)
-    plan = planner.plan_upper_goal(q, q[planner.upper_index], goal, timing(planner))
+    plan = planner.plan_joint_goal(q, q[planner.upper_index], goal, timing(planner))
     assert plan.outcome == 'no_path' and 'torso_joint' in plan.message, plan.message
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_a_pose_goal_with_torso_plans_over_upper_joints(planners, robot):
+    """A pose goal whose start includes the torso/waist plans over torso + targeted arm."""
+    planner = planners(robot)
+    measured_q = body_q(planner, START[robot])
+    start_upper = measured_q[planner.upper_index].copy()
+    # Target reached by turning the torso slightly plus moving the left arm forward.
+    target_q = measured_q.copy()
+    target_q[planner.torso_index[0]] = 0.25
+    targets = frame_targets(planner, target_q, ('left',), shift=(0.05, 0.0, 0.0))
+    plan = planner.plan_pose_goal(measured_q, start_upper, targets, timing(planner))
+    assert plan.outcome == 'planned', plan.message
+    assert plan.path.shape[1] == len(planner.upper_joints)
+    np.testing.assert_array_equal(plan.path[0], start_upper)
+    # Untargeted right arm stays pinned at its start.
+    right_cols = [planner.upper_joints.index(n) for n in planner.arm_joint_names['right']]
+    np.testing.assert_array_equal(plan.path[:, right_cols],
+                                  np.tile(start_upper[right_cols], (len(plan.path), 1)))
+    # End pose hits the requested left grasp frame within IK tolerance.
+    dist, ang = planner.frame_errors(measured_q, plan.path[-1], targets)['left']
+    assert dist < 2e-3 and ang < 2e-2

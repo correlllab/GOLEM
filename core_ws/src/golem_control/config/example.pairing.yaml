@@ -1,0 +1,4 @@
+# Schema of config/<robot>/pairing.yaml, read by golem_control.lifecycle.pairing.
+# Maps each golem_safety config stem to the one upper controller config stem that runs with it.
+pairs:
+  default_safety_split: safety_split

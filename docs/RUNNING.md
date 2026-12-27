@@ -127,7 +127,7 @@ Inspect the launch arguments in a sourced ROS shell with
 The launch files live under `core_ws/src/golem_bringup/launch/{h12,g1}/`.
 
 For sensors + SLAM/nav on the real robot with no joint commanded (no estop,
-safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`; record those runs with `ros2 run golem_slam record_slam_bag --name <name>`.
+safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`.
 
 A native install, such as the robot's onboard PC, does not get the Python packages of the `ros`
 image. A node whose package is missing or too old stops as it starts, and the launch goes on
@@ -171,24 +171,23 @@ ros2 launch golem_bringup h12_sim.launch.py
 # Terminal 3 (inside golem_ros, workspace sourced)
 ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
 # Wait for the robot to stand unsupported before sending arm goals.
-# optional: both grasp frames to their poses at golem_upper_ik's 'home', planned
+# optional: both grasp frames to their poses at golem_upper_ik's 'home'
 # (the grasp skill moves the arms to its own 'prep' posture first anyway)
 ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
   "{left: {header: {frame_id: pelvis}, pose: {position: {x: 0.466, y: 0.2095, z: 0.0956},
      orientation: {w: 1.0}}},
     right: {header: {frame_id: pelvis}, pose: {position: {x: 0.466, y: -0.2095, z: 0.0956},
      orientation: {w: 1.0}}},
-    plan: true, timeout: {sec: 30}}"
+    timeout: {sec: 30}}"
 
 ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
   "{target_object: 'vertical fridge handle', arm: 'right', timeout: {sec: 60, nanosec: 0}}" \
   --feedback
 ```
 
-The implemented skills are `grasp`, `pick_place`, `place`, `step`, `locate` and
-`frontier_explore`. Other actions registered by `golem_skills` abort as
-unimplemented. Inspect endpoints with `ros2 action list -t` and check the
-result of each goal before continuing.
+The skills exposed by `golem_skills` are `grasp`, `pick_place`, `place`,
+`step`, `locate`, `navigate` and `frontier_explore`. Inspect endpoints with
+`ros2 action list -t` and check the result of each goal before continuing.
 
 ## Real robot
 

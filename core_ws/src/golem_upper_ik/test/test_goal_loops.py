@@ -1,11 +1,10 @@
 """Check frame_task_server's goal loops against a scripted controller, without ROS.
 
 FakeController answers each IK step, hold step and error read from a script and advances a
-fake robot clock, so every path of /grasp_frame_target runs in exact robot time: direct and
-planned moves, the IK's catch-up steps, the hold and its settling, cancels, timeouts, a hold
-pinned at a limit, plan and execution failures, the stale-state abort and refused goals, the
-path it can stop, and a planned goal out of reach held and judged at the closest
-pose. Each test reads the trace of what the server did, in order.
+fake robot clock, so every path of /grasp_frame_target runs in exact robot time: direct
+moves, the IK's catch-up steps, the hold and its settling, cancels, timeouts, a hold pinned
+at a limit, the stale-state abort and refused goals. Each test reads the trace of what the
+server did, in order.
 """
 from types import SimpleNamespace
 import threading
@@ -21,9 +20,6 @@ TIMEOUT = 1.0
 ITERATIONS = 8  # TIMEOUT / DT
 FAR = 1.0  # an error well outside every threshold
 NEAR = 0.0  # an error inside every threshold
-# m: the x of the pose FakeController's forward kinematics gives (the closest pose of a target
-# out of reach); the targets grasp_request sends are at 0.3
-CLOSEST_X = 0.25
 
 
 class FakeClock:
@@ -56,42 +52,22 @@ class FakeController:
     hold: what each steady_state_step returns.
     limited: the joints pinned at a limit after each hold step (a list of (name, q, limit)).
     errors: the goal's error at each read: each grasp frame's linear and angular error.
-    plan_error, execute_error: raised by the plan or by execute_path.
     stale_at: the IK or hold step (1-based, both counted) that raises StaleStateError.
     work: s of robot time each IK or hold step takes.
-    path: s of robot time a planned path takes to execute.
-    plan_time: s of robot time a plan takes, in steps of DT.
-    approximate: the planner's {arm: (m, rad)} for a target out of reach, or None (exact).
-    closest_errors: the error at each read against the closest pose (CLOSEST_X).
     """
 
     def __init__(self, trace, *, ik=(FAR,), hold=(False,), limited=((),), errors=(FAR,),
-                 plan_error=None, execute_error=None, stale_at=None, work=WORK, path=0.5,
-                 plan_time=0.0, approximate=None, closest_errors=(FAR,)):
+                 stale_at=None, work=WORK):
         """Keep the scripts; every count starts at 0."""
         self.trace = trace
         self.clock = FakeClock(trace)
         self.dt = DT
         self._work_seconds = work
-        self._path_seconds = path
-        self._plan_time = plan_time
         self._ik, self._hold, self._limited, self._errors = ik, hold, limited, errors
-        self._plan_error, self._execute_error, self._stale_at = (
-            plan_error, execute_error, stale_at)
+        self._stale_at = stale_at
         self.ik_steps = self.hold_steps = self.error_reads = 0
         self.steady_state_limited_joints = []
         self._bias_joints = None
-        self._approximate, self._closest_errors = approximate, closest_errors
-        self.planned_errors = None
-        self.closest_reads = 0
-        self.robot_model = SimpleNamespace(get_frame_transformation_reduced=self._closest_pose)
-
-    def _closest_pose(self, frame_name, q_reduced):
-        """Return the closest pose of a frame (x CLOSEST_X), recording the call."""
-        self._call('closest_pose', frame_name, len(q_reduced))
-        pose = np.eye(4)
-        pose[0, 3] = CLOSEST_X
-        return pose
 
     @property
     def bias_joints(self):
@@ -136,15 +112,8 @@ class FakeController:
         return _scripted(self._errors, self.error_reads - 1)
 
     def frame_pose_error(self, frame_name, target):
-        """Return a grasp frame's error: the scripted value, m and rad.
-
-        Against the closest pose (x CLOSEST_X), the closest_errors script's next value.
-        """
-        if target[0, 3] == CLOSEST_X:
-            self.closest_reads += 1
-            error = _scripted(self._closest_errors, self.closest_reads - 1)
-        else:
-            error = self._error()
+        """Return a grasp frame's error: the scripted value, m and rad."""
+        error = self._error()
         return error, error
 
     def _call(self, *entry):
@@ -179,44 +148,6 @@ class FakeController:
     def update_ik_solver(self):
         """Re-seed the IK."""
         self._call('update_ik_solver')
-
-    def plan_to_targets(self, targets, ik_timeout, stop=None):
-        """Record a plan to the targets' IK solution; return 3 waypoints or raise plan_error.
-
-        With plan_time, the plan takes that many s of robot time, polling stop() each step;
-        a true stop() ends it, recorded, and returns None.
-        """
-        self._call('plan_to_targets', ik_timeout)
-        self.planned_errors = None
-        if self._plan_error is not None:
-            raise self._plan_error
-        steps = int(round(self._plan_time / DT))
-        for step in range(steps):
-            if stop is not None and stop():
-                self.trace.append(('plan_stopped', step))
-                return None
-            self.clock.t += DT
-        self.planned_errors = self._approximate
-        return [np.zeros(2)] * 3
-
-    def execute_path(self, path, stop=None):
-        """Run a path for its s of robot time, or raise execute_error.
-
-        With stop, each waypoint takes its share of the time after stop() says go on; a true
-        stop() ends the path there, recorded, and returns False.
-        """
-        self._call('execute_path', len(path))
-        if stop is None:
-            self.clock.t += self._path_seconds
-        else:
-            for index in range(len(path)):
-                if stop():
-                    self._call('path_stopped', index)
-                    return False
-                self.clock.t += self._path_seconds / len(path)
-        if self._execute_error is not None:
-            raise self._execute_error
-        return True
 
 
 class FakeLogger:
@@ -306,7 +237,7 @@ def server_of(controller, trace):
     return server
 
 
-def grasp_request(arms=('left',), plan=False, timeout=0.0, frame_id='pelvis'):
+def grasp_request(arms=('left',), timeout=0.0, frame_id='pelvis'):
     """Return a GraspFrameTarget goal with a target for arms, in frame_id; timeout in s."""
     from custom_ros_messages.action import GraspFrameTarget
     goal = GraspFrameTarget.Goal()
@@ -315,18 +246,17 @@ def grasp_request(arms=('left',), plan=False, timeout=0.0, frame_id='pelvis'):
         pose.header.frame_id = frame_id
         pose.pose.position.x = 0.3
         pose.pose.orientation.w = 1.0
-    goal.plan = plan
     goal.timeout.sec = int(timeout)
     return goal
 
 
-def run_goal(plan=False, cancel_at=None, request=None, **script):
+def run_goal(cancel_at=None, request=None, **script):
     """Run one grasp goal through the server; return (trace, goal handle, result, controller)."""
     trace = []
     controller = FakeController(trace, **script)
     server = server_of(controller, trace)
     if request is None:
-        request = grasp_request(plan=plan)
+        request = grasp_request()
     handle = FakeGoalHandle(trace, request, cancel_at)
     result = server.grasp_frame_target_callback(handle)
     return trace, handle, result, controller
@@ -358,11 +288,6 @@ def outcome(name):
     """Return the GraspFrameTarget result's outcome constant called name."""
     from custom_ros_messages.action import GraspFrameTarget
     return getattr(GraspFrameTarget.Result, name)
-
-
-def messages(trace, level):
-    """Return the log messages of a level."""
-    return [entry[1] for entry in trace if entry[0] == level]
 
 
 # robot-time periods of the settling window: the reached reads a direct goal needs in a row
@@ -409,24 +334,21 @@ def test_grasp_goal_drives_only_the_targeted_arms():
 
 @pytest.mark.parametrize('arms', [('left',), ('right',), ('left', 'right')])
 @pytest.mark.parametrize('ending', [
-    {}, {'ik': (NEAR,), 'errors': (NEAR,)}, {'cancel_at': 2}, {'stale_at': 2},
-    {'plan': True, 'plan_error': RuntimeError('no path found')}])
+    {}, {'ik': (NEAR,), 'errors': (NEAR,)}, {'cancel_at': 2}, {'stale_at': 2}])
 def test_grasp_goal_changes_only_the_targeted_arms_bias(arms, ending):
     """A grasp goal changes the torque bias of its targeted arms' joints alone, until it ends.
 
-    However it ends (timed out, reached, canceled, a stale state, a failed plan), the bias
-    joints are set before the IK is seeded and cleared after its last step.
+    However it ends (timed out, reached, canceled, a stale state), the bias joints are set
+    before the IK is seeded and cleared after its last step.
     """
-    trace, handle, _, _ = run_goal(request=grasp_request(
-        arms=arms, plan=ending.get('plan', False)),
-        **{key: value for key, value in ending.items() if key != 'plan'})
+    trace, handle, _, _ = run_goal(request=grasp_request(arms=arms), **ending)
     joints = sorted(joint for arm in arms for joint in {'left': (0, 1), 'right': (2, 3)}[arm])
     assert entries(trace, 'bias_joints') == [('bias_joints', joints), ('bias_joints', None)]
     names = [entry[0] for entry in trace]
     set_at, cleared_at = [i for i, name in enumerate(names) if name == 'bias_joints']
     assert set_at < names.index('update_ik_solver')
     assert all(set_at < i < cleared_at for i, name in enumerate(names)
-               if name in ('ik_step', 'hold_step', 'execute_path'))
+               if name in ('ik_step', 'hold_step'))
     assert handle.status is not None
 
 
@@ -487,103 +409,9 @@ def test_grasp_goal_pinned_at_a_limit_aborts():
                                      'left_elbow_joint q=+1.500 (limit +1.500)')
 
 
-# s of robot time a scripted grasp path takes: 3 waypoints of one DT each
-PATH = 3 * DT
-
-
-def test_planned_grasp_goal_plans_executes_then_holds():
-    """A planned grasp goal plans, runs the path with feedback at each waypoint, then holds.
-
-    Its timeout counts from the goal's start, the path included.
-    """
-    trace, handle, result, _ = run_goal(plan=True, path=PATH)
-    names = [entry[0] for entry in trace]
-    assert ('plan_to_targets', TIMEOUT) in trace
-    start = names.index('execute_path')
-    # before each of the 3 waypoints a feedback and a cancel check, then the hold
-    assert names[start + 1:start + 7] == ['feedback', 'cancel?'] * 3
-    assert names[start + 7:start + 9] == ['init_steady_state', 'cancel?']
-    # the rest of the 1 s timeout after the path, in hold steps
-    assert steps(trace) == ['hold_step'] * (ITERATIONS - 3)
-    assert handle.status == 'aborted' and result.outcome == outcome('NOT_REACHED')
-    assert result.message.startswith('timed out after 1.0 s; the arms hold where they are (left')
-
-
-def test_planned_grasp_goal_reached():
-    """A planned grasp goal that settles after its path succeeds."""
-    trace, handle, result, _ = run_goal(plan=True, path=PATH,
-                                        errors=(FAR,) * 3 + (NEAR,) * SETTLE_READS)
-    assert handle.status == 'succeeded' and result.success
-    assert result.outcome == outcome('REACHED')
-    assert steps(trace) == ['hold_step'] * SETTLE_READS
-
-
-def test_planned_grasp_goal_ends_at_a_cancel_while_planning():
-    """A cancel while planning ends the goal at once: canceled, the arms stopped, no path."""
-    trace, handle, result, _ = run_goal(plan=True, plan_time=0.5, cancel_at=3)
-    assert ('plan_stopped', 2) in trace
-    names = [entry[0] for entry in trace]
-    assert 'execute_path' not in names and steps(trace) == []
-    assert handle.status == 'canceled' and result.outcome == outcome('CANCELED')
-    assert result.message.startswith('canceled while planning; the arms hold where they are')
-    assert entries(trace, 'stop_joints') == [('stop_joints', [0, 1], ('reference', (0, 1)))]
-    assert names.index('plan_stopped') < names.index('stop_joints') < names.index('status')
-
-
-def test_planned_grasp_goal_ends_at_its_timeout_while_planning():
-    """The timeout while planning ends the goal: not reached, the arms stopped, no path."""
-    trace, handle, result, _ = run_goal(plan=True, plan_time=3.0)
-    assert ('plan_stopped', int(TIMEOUT / DT)) in trace
-    assert 'execute_path' not in [entry[0] for entry in trace] and steps(trace) == []
-    assert handle.status == 'aborted' and result.outcome == outcome('NOT_REACHED')
-    assert result.message.startswith(
-        'timed out after 1.0 s while planning; the arms hold where they are (left')
-    assert entries(trace, 'stop_joints') == [('stop_joints', [0, 1], ('reference', (0, 1)))]
-
-
-def test_planned_grasp_goal_stops_its_path():
-    """A cancel or the timeout during the path stops it at the next waypoint."""
-    trace, handle, result, _ = run_goal(plan=True, path=PATH, cancel_at=2)
-    assert ('path_stopped', 1) in trace and steps(trace) == []
-    assert handle.status == 'canceled' and result.outcome == outcome('CANCELED')
-    assert result.message.startswith('canceled during the path; the arms hold where they are')
-    # a cancel stops the arm where it is
-    names = [entry[0] for entry in trace]
-    assert entries(trace, 'stop_joints') == [('stop_joints', [0, 1], ('reference', (0, 1)))]
-    assert names.index('stop_reference') < names.index('plan_to_targets')
-    assert names.index('path_stopped') < names.index('stop_joints') < names.index('status')
-    trace, handle, result, _ = run_goal(plan=True, path=3.0)
-    assert ('path_stopped', 1) in trace and steps(trace) == []
-    # so does the timeout
-    assert handle.status == 'aborted' and result.outcome == outcome('NOT_REACHED')
-    assert entries(trace, 'stop_joints') == [('stop_joints', [0, 1], ('reference', (0, 1)))]
-    assert result.message.startswith(
-        'timed out after 1.0 s during the path; the arms hold where they are (left')
-
-
-@pytest.mark.parametrize('failing, message, stops', [
-    ('plan_error', 'planning failed: no path found', False),
-    ('execute_error', 'execution failed: no path found; the arms hold where they are', True)])
-def test_planned_grasp_goal_failure_aborts(failing, message, stops):
-    """A planned grasp goal whose plan or path fails aborts with the reason.
-
-    A path that fails once the arms move stops them where they are; a failed plan moved
-    nothing, so it leaves the command.
-    """
-    trace, handle, result, _ = run_goal(plan=True,
-                                        **{failing: RuntimeError('no path found')})
-    assert handle.status == 'aborted' and not result.success
-    assert result.outcome == outcome('FAILED')
-    assert result.message == message
-    assert steps(trace) == []
-    assert entries(trace, 'stop_joints') == (
-        [('stop_joints', [0, 1], ('reference', (0, 1)))] if stops else [])
-
-
-@pytest.mark.parametrize('plan', [False, True])
-def test_grasp_goal_stale_state_aborts(plan):
+def test_grasp_goal_stale_state_aborts():
     """A stale /lowstate mid-goal aborts a grasp goal with the reason."""
-    trace, handle, result, _ = run_goal(plan=plan, ik=(NEAR,), stale_at=2)
+    trace, handle, result, _ = run_goal(ik=(NEAR,), stale_at=2)
     assert handle.status == 'aborted' and not result.success
     assert result.outcome == outcome('FAILED')
     assert result.message == ('/lowstate is 80 ms stale (> 50 ms); holding the last command')
@@ -652,66 +480,3 @@ def test_catch_up_ends_at_the_step_that_converges():
     assert steps(trace)[:3] == ['ik_step'] * 2 + ['hold_step']
     assert ik_steps_per_iteration(trace)[:2] == [1, 1]
     assert handle.status == 'succeeded' and result.success
-
-
-def test_planned_goal_canceled_before_its_hold_step():
-    """A planned goal checks for a cancel before each hold step, and ends canceled at once."""
-    # 3 checks before the path's waypoints, then one before each hold step
-    trace, handle, result, _ = run_goal(plan=True, path=PATH, cancel_at=6)
-    assert steps(trace) == ['hold_step'] * 2
-    assert handle.status == 'canceled' and result.outcome == outcome('CANCELED')
-    names = [entry[0] for entry in trace]
-    assert names.index('hold_step') < names.index('stop_joints') < names.index('status')
-
-
-def test_planned_goal_pinned_at_a_limit_aborts():
-    """A planned goal whose hold is pinned at a joint limit ends at once: not reached."""
-    limited = ((), (('left_elbow_joint', 1.5, 1.5),))
-    trace, handle, result, _ = run_goal(plan=True, path=PATH, limited=limited)
-    assert steps(trace) == ['hold_step'] * 2
-    assert handle.status == 'aborted' and result.outcome == outcome('NOT_REACHED')
-    # the pinned step does not sleep out its period, and the arms keep the last command
-    names = [entry[0] for entry in trace]
-    assert names[-5:] == ['hold_step', 'feedback', 'warn', 'status', 'bias_joints']
-    assert 'stop_joints' not in names
-
-
-def test_planned_goal_out_of_reach_holds_and_ends_at_the_closest_pose():
-    """A target out of reach: the path, then the hold's frame tasks at the closest pose.
-
-    The goal is judged against the closest pose, so it ends REACHED_APPROXIMATE (aborted) once
-    there, with the errors from the target in the message and in the feedback.
-    """
-    trace, handle, result, controller = run_goal(
-        plan=True, path=PATH, approximate={'left': (0.08, 0.02)},
-        closest_errors=(FAR,) * 2 + (NEAR,) * SETTLE_READS)
-    names = [entry[0] for entry in trace]
-    hold = names.index('init_steady_state')
-    # the hold's frame task moves from the target to the closest pose
-    assert names[hold + 1:hold + 4] == ['closest_pose', 'clear_frame_tasks', 'add_frame_task']
-    assert ('closest_pose', 'left_grasp', 2) in trace
-    assert steps(trace) == ['hold_step'] * (2 + SETTLE_READS)
-    assert handle.status == 'aborted' and not result.success
-    assert result.outcome == outcome('REACHED_APPROXIMATE')
-    assert result.message.startswith('the target is out of reach: reached the closest pose')
-    assert 'from the target' in result.message and 'from the closest pose' in result.message
-    # the feedback reports the errors from the target, not from the closest pose
-    assert all(entry[1] == FAR for entry in entries(trace, 'feedback'))
-    assert any('out of reach' in line for line in messages(trace, 'warn'))
-
-
-def test_planned_goal_out_of_reach_that_does_not_settle_times_out():
-    """A closest pose the hold never settles at ends NOT_REACHED at the goal's timeout."""
-    trace, handle, result, _ = run_goal(plan=True, path=PATH, approximate={'left': (0.08, 0.02)})
-    assert handle.status == 'aborted' and result.outcome == outcome('NOT_REACHED')
-    assert steps(trace) == ['hold_step'] * (ITERATIONS - 3)
-    assert 'from the closest pose' in result.message
-
-
-def test_an_exact_plan_keeps_its_target():
-    """An exact plan holds the target itself: no closest pose is looked up."""
-    trace, _, result, controller = run_goal(plan=True, path=PATH,
-                                            errors=(FAR,) * 3 + (NEAR,) * SETTLE_READS)
-    assert result.outcome == outcome('REACHED')
-    assert 'closest_pose' not in [entry[0] for entry in trace]
-    assert controller.planned_errors is None

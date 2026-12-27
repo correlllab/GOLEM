@@ -32,7 +32,7 @@ RANGES = {
 }
 AXES = ('x', 'y', 'z', 'roll', 'pitch', 'yaw')
 STEPS_PER_UNIT = {'x': 1000, 'y': 1000, 'z': 1000, 'roll': 10, 'pitch': 10, 'yaw': 10}
-OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED', 4: 'REACHED_APPROXIMATE'}
+OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED'}
 
 
 def rpy_to_quaternion(roll, pitch, yaw):
@@ -185,7 +185,7 @@ def main(args=None):
             self.goals = GoalsInFlight()
             self.status = 'idle'
 
-        def send(self, targets, plan, timeout_s):
+        def send(self, targets, timeout_s):
             """Send one goal: targets maps a ticked arm to its slider values."""
             if self._server_gone():
                 return
@@ -194,7 +194,6 @@ def main(args=None):
                 stamped = getattr(goal, arm)
                 stamped.header.frame_id = 'pelvis'
                 values_to_pose(values, stamped.pose)
-            goal.plan = plan
             goal.timeout.sec = int(timeout_s)
             goal.timeout.nanosec = int((timeout_s % 1) * 1e9)
             self.status = 'sending'
@@ -319,18 +318,16 @@ def main(args=None):
     layout.addLayout(arms_row)
 
     controls = QtWidgets.QHBoxLayout()
-    plan = QtWidgets.QCheckBox('plan (golem_ompl)')
     live = QtWidgets.QCheckBox('send on slider release or Enter')
     timeout = QtWidgets.QDoubleSpinBox()
-    plan.setChecked(True)
     timeout.setRange(0.0, 600.0)
-    timeout.setValue(120.0)  # long enough for a planned move across the workspace
+    timeout.setValue(30.0)
     timeout.setSuffix(' s timeout (0: controller default)')
     send_btn = QtWidgets.QPushButton('Send')
     cancel_btn = QtWidgets.QPushButton('Cancel')
     sync_btn = QtWidgets.QPushButton('Sync to measured')
     home_btn = QtWidgets.QPushButton('Home')
-    for w in (plan, live, timeout, home_btn):
+    for w in (live, timeout, home_btn):
         controls.addWidget(w)
     sample_column = QtWidgets.QVBoxLayout()
     controls.addLayout(sample_column)
@@ -347,7 +344,7 @@ def main(args=None):
         if not targets:
             node.status = 'tick at least one arm'
             return
-        node.send(targets, plan.isChecked(), timeout.value())
+        node.send(targets, timeout.value())
 
     def sync():
         """Put every slider back on the measured pose and follow it again."""

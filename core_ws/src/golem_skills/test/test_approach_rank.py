@@ -514,7 +514,7 @@ def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
 
 def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
     """'goal brings ... of an obstacle' is a blocked posture; a path or timeout failure is not."""
-    from golem_skills.base import goal_blocked
+    from golem_skills.arm_planner import goal_blocked
     assert goal_blocked("Planning failed: goal brings left_wrist_yaw_link_sphere2 within "
                         "0.030 m of an obstacle (/realsense/head/depth/color/points)")
     assert not goal_blocked('Planning failed: OMPL failed to find a solution before timeout; '

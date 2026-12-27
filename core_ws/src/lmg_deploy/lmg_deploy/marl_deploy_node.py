@@ -19,25 +19,23 @@ Flow
    takes over.
 4. Engage: the controller starts an episode at the measured state with a zero
    velocity command (any /cmd_vel received before engaging is dropped) and runs
-   at the policy's training rate (export.yaml's control_dt: 50 Hz, or 100 Hz
-   for the sport-mode runs; ``control_hz`` only confirms it). With
-   ``disable_elastic_band`` (the sim) the elastic band is released
-   ``band_release_delay_s`` later and the episode restarts then, so the
-   policy's first free step is its episode's first.
+   at the policy's training rate (1 / export.yaml's control_dt: 50 Hz, or 100 Hz
+   for the sport-mode runs). With ``disable_elastic_band`` (the sim) the elastic
+   band is released BAND_RELEASE_DELAY_S later and the episode restarts then, so
+   the policy's first free step is its episode's first.
 
 While engaged the robot walks on /cmd_vel, the arms at the rest pose until
 the first arm goal. With ``nav_cmd_vel_topic`` set (the lmg bringups pass Nav2's
 velocity smoother's output there) it also walks on Nav2's commands, but only
 while the operator's /cmd_vel is quiet: an operator command, zero included, that
-is at most ``cmd_vel_timeout`` old wins (velocity_input.VelocitySources). A
-command whose norm is under ``cmd_vel_deadband`` is zero velocity, and so is the
-last one once it is ``cmd_vel_timeout`` old: the legs stand, at their standing
+is at most CMD_VEL_TIMEOUT_S old wins (velocity_input.VelocitySources). A
+command whose norm is under CMD_VEL_DEADBAND is zero velocity, and so is the
+last one once it is CMD_VEL_TIMEOUT_S old: the legs stand, at their standing
 height, only on a zero command. /grasp_frame_target (custom_ros_messages/GraspFrameTarget,
-grasp_server.py) moves each arm's grasp frame to a target, the policy's wrist
-goal set to put it there; the legs keep walking on /cmd_vel through it. It is
-refused until the node has engaged (and, in the sim, released the elastic
-band); a fault, a /lowstate older than GRASP_STALE_ABORT_S or the episode's
-restart aborts the goal in flight. /left_grasp_frame_pose and /right_grasp_frame_pose (pelvis frame, the
+grasp_server.py) moves each arm's grasp frame directly to the commanded target;
+the legs keep walking on /cmd_vel through it. It is refused until the node has
+engaged (and, in the sim, released the elastic band); a fault, a /lowstate older
+than GRASP_STALE_ABORT_S or the episode's restart aborts the goal in flight. /left_grasp_frame_pose and /right_grasp_frame_pose (pelvis frame, the
 measured joints by forward kinematics) and the stance frame on TF (pelvis ->
 stance, where the controller keeps arm goals) go out at 25 Hz from the first
 /lowstate. ~/state (latched) names the current state and ~/policy (latched) the policy:
@@ -65,13 +63,13 @@ Safety
 SAFETY: the node publishes nothing, and the pre-pose does not start, before
 golem_safety's first true /safety/heartbeat (golem_safety beats once it
 relays). After that, a false beat (golem_safety's estop latched) or
-``heartbeat_timeout`` of silence latches this node silent for good.
+HEARTBEAT_TIMEOUT_S of silence latches this node silent for good.
 
-SAFETY: a /lowstate older than ``lowstate_timeout`` (wall clock) skips that
+SAFETY: a /lowstate older than LOWSTATE_TIMEOUT_S (wall clock) skips that
 tick's policy step and publish, since stepping on a frozen state would
 integrate garbage.
 
-SAFETY: a velocity command older than ``cmd_vel_timeout`` (wall clock) is zero
+SAFETY: a velocity command older than CMD_VEL_TIMEOUT_S (wall clock) is zero
 velocity, so the robot stops walking when its publisher stops or dies; a live
 operator /cmd_vel overrides Nav2's, so a Nav2 tail cannot walk the robot
 against the operator.
@@ -92,9 +90,8 @@ at every /lowstate by its tick).
 IMU calibration: the run trained with the robot's static torso-IMU offset
 removed (export.yaml ``imu.orientation`` calibrated, only a residual of
 ``imu.residual_deg`` drawn; imu_calibration.py). The robot's calibration is its
-entry in ``imu_calibration_file`` (default config/imu_calibration.yaml beside
-the installed policies), under ``robot`` (default: the policy folder's name,
-policies/<robot>/). The node hands it to MarlController, which applies it
+entry in config/imu_calibration.yaml beside the installed policies, under
+``robot`` (default: the policy folder's name, policies/<robot>/). The node hands it to MarlController, which applies it
 (corrected = reported * R_bias^-1) and refuses to start without one. Once
 engaged, after about 5 s standing still on both loaded feet at zero command,
 the node compares the policy's IMU tilt with the tilt forward kinematics gives
@@ -114,8 +111,8 @@ import numpy as np
 import rclpy
 import torch
 import yaml
-from custom_ros_messages.srv import PlanArmTrajectory
 from geometry_msgs.msg import Twist
+from golem_ros2_models.paths import urdf_path as default_urdf_path
 from golem_safety.arm_guard import ArmGuard, spheres_path
 from golem_safety.console import never_wait_for_terminal
 from rclpy.clock import Clock, ClockType
@@ -125,7 +122,6 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
-from lmg_deploy import path_client
 from lmg_deploy.arm_guard import ABORT_PREFIX, GuardedArms
 from lmg_deploy.controller import (
     ARM_START,
@@ -144,7 +140,6 @@ from lmg_deploy.imu_calibration import (
     load_calibration,
     still_and_loaded,
 )
-from lmg_deploy.goal_planner import GoalPlanner
 from lmg_deploy.grasp_goal import GRASP_FRAMES
 from lmg_deploy.grasp_server import GraspGoalServer
 from lmg_deploy.gyro_lowpass import GyroLowpass
@@ -160,6 +155,13 @@ MOTOR_MODE_PR = 1          # LowCmd motor mode: enabled
 SAFETY_HEARTBEAT_TOPIC = "/safety/heartbeat"
 PREPOSE_SETTLE_S = 0.2      # s in a row with every joint in place (prepose.PreposeGate) to count as settled
 PREPOSE_MAX_S = 8.0         # s after the ramp; from then on a joint out of place is warned about
+BAND_RELEASE_DELAY_S = 1.0  # s after engaging before releasing the sim's elastic band
+HEARTBEAT_TIMEOUT_S = 0.5   # s, wall clock: silence on /safety/heartbeat latches the node silent
+LOWSTATE_TIMEOUT_S = 0.1    # s, wall clock: older /lowstate skips stepping
+CMD_VEL_TIMEOUT_S = 0.5     # s, wall clock: older velocity command becomes zero velocity
+# norm of (m/s, m/s, rad/s); a velocity command under it is zero velocity. Not above the smallest command Nav2 is
+# tuned to send (golem_slam's nav2.yaml, VelocityDeadbandCritic), or Nav2's slow turns stall.
+CMD_VEL_DEADBAND = 0.05
 # After a tick that overran the control period, a tick this soon after its command (a fraction of the period) sends
 # nothing: rclpy runs the missed tick at once, which sent the next targets 2-5 ms after the late ones (the 11-23 bags'
 # engage). A long tick that did not overrun skips nothing (tick_timing.is_catch_up). Between policy steps only a tick
@@ -196,28 +198,16 @@ class MarlDeployNode(Node):
         super().__init__("marl_deploy_node")
         self._sim_time = bool(self.get_parameter("use_sim_time").value)   # whether time is the sim's /clock
         self.declare_parameter("config", "")   # the policy's yaml, policies/<robot>/<robot>.yaml
-        self.declare_parameter("urdf_path", "/home/code/CL_Assets/ros_assets/h1_2_magpie.urdf")
-        self.declare_parameter("control_hz", 0.0)         # Hz; 0: the policy's, 1 / control_dt, else it must match
+        self.declare_parameter("urdf_path", default_urdf_path("h12"))
         self.declare_parameter("prepose_ramp_s", 6.0)     # s, minimum ramp duration
         self.declare_parameter("prepose_max_vel", 0.25)   # rad/s, peak target speed of any joint
         self.declare_parameter("engage_wait_for_confirm", True)
         self.declare_parameter("disable_elastic_band", True)   # call /elastic_band/toggle after engaging (sim)
-        self.declare_parameter("band_release_delay_s", 1.0)   # s after engaging
-        self.declare_parameter("heartbeat_timeout", 0.5)   # s, wall clock
-        self.declare_parameter("lowstate_timeout", 0.1)    # s, wall clock
-        self.declare_parameter("cmd_vel_timeout", 0.5)     # s, wall clock; a /cmd_vel this old is zero velocity
-        # norm of (m/s, m/s, rad/s); a /cmd_vel under it is zero velocity (0: none is). Not above the smallest
-        # command Nav2 is tuned to send (golem_slam's nav2.yaml, VelocityDeadbandCritic), or Nav2's slow turns stall.
-        self.declare_parameter("cmd_vel_deadband", 0.05)
         # Nav2's velocity commands, below the operator's /cmd_vel in priority; "": none, /cmd_vel alone.
         self.declare_parameter("nav_cmd_vel_topic", "")
-        # The robot's torso-IMU calibration (config/imu_calibration.yaml); "": defaults from the policy folder.
+        # The robot's torso-IMU calibration (config/imu_calibration.yaml); "": the policy folder's name (h12).
         # robot h12_sim is the H1-2's simulators' entry (no offset), which lmg_sim passes.
-        self.declare_parameter("robot", "")                  # its entry; "": the policy folder's name (h12)
-        self.declare_parameter("imu_calibration_file", "")   # "": config/imu_calibration.yaml beside policies/
-        # Each actor's reward-share lambda (controller.py module doc), clipped into the export's trained range.
-        self.declare_parameter("reward_share_legs", 0.5)
-        self.declare_parameter("reward_share_arms", 0.5)
+        self.declare_parameter("robot", "")
 
         cfg_path = self.get_parameter("config").value
         if not cfg_path:
@@ -236,9 +226,7 @@ class MarlDeployNode(Node):
         sampler = cfg.get("arm_goal_sampler") or {}
         if sampler.get("pool"):
             sampler["pool"] = os.path.join(cfg_dir, sampler["pool"])
-        control_hz = float(self.get_parameter("control_hz").value) or 1.0 / float(cfg["control_dt"])
-        if abs(1.0 / control_hz - float(cfg["control_dt"])) > 1e-6:
-            raise ValueError(f"control_hz {control_hz} doesn't match the policy's control_dt {cfg['control_dt']}")
+        control_hz = 1.0 / float(cfg["control_dt"])
 
         imu = cfg.get("imu") or {}
         # SAFETY: the torso IMU is the only IMU this node reads; an export trained on another would be misread
@@ -269,8 +257,6 @@ class MarlDeployNode(Node):
         calibration = self._load_imu_calibration(cfg_dir)
         self.controller = MarlController(cfg, kin, legs, arms, imu_calibration=calibration)
         self.get_logger().info(self.controller.imu_calibration_note)
-        self.controller.set_reward_share(float(self.get_parameter("reward_share_legs").value),
-                                         float(self.get_parameter("reward_share_arms").value))
         self.get_logger().info(f"reward share: {self.controller.reward_share} (trained ranges "
                                f"{self.controller.reward_share_range})")
         self._kin = kin
@@ -304,11 +290,10 @@ class MarlDeployNode(Node):
         self._band_released = not bool(self.get_parameter("disable_elastic_band").value)
         self._band_release_at: float | None = None
         self._band_inflight = False
-        self._lowstate_timeout = float(self.get_parameter("lowstate_timeout").value)
-        self._hb_timeout = float(self.get_parameter("heartbeat_timeout").value)
+        self._lowstate_timeout = LOWSTATE_TIMEOUT_S
+        self._hb_timeout = HEARTBEAT_TIMEOUT_S
         self._hb_last: float | None = None
-        self._cmd_input = VelocitySources(float(self.get_parameter("cmd_vel_timeout").value),
-                                          float(self.get_parameter("cmd_vel_deadband").value))
+        self._cmd_input = VelocitySources(CMD_VEL_TIMEOUT_S, CMD_VEL_DEADBAND)
         self._nav_cmd_vel_topic = str(self.get_parameter("nav_cmd_vel_topic").value)
         self._dead = False                  # latched: never publishes again
 
@@ -334,8 +319,6 @@ class MarlDeployNode(Node):
         self._policy_pub.publish(String(data=policy))
         self.create_service(Trigger, "~/confirm_engage", self._on_confirm)
         self._band_cli = self.create_client(Trigger, "/elastic_band/toggle")
-        # only asked whether the server is there (_planner_missing): the goals' solver process calls it
-        self._planner_cli = self.create_client(PlanArmTrajectory, path_client.PLAN_SERVICE)
         grasp = {**GRASP_DEFAULTS, **(cfg.get("grasp_frame_target") or {})}
         unknown = set(grasp) - set(GRASP_DEFAULTS)
         if unknown:
@@ -347,13 +330,8 @@ class MarlDeployNode(Node):
         if unknown:
             raise ValueError(f"arm_guard has unknown keys {sorted(unknown)} (config/example.yaml)")
         spheres_file = spheres_path("h12")
-        # SAFETY: every arm goal's motion is checked before it starts, so the guard's body model must be there
         urdf_path = self.get_parameter("urdf_path").value
-        self._goal_planner = GoalPlanner((cfg, urdf_path, spheres_file, guard["margin_m"], calibration,
-                                          path_client.connect),
-                                         (grasp["tolerance_m"], grasp["tolerance_rad"]),
-                                         self.get_logger().warn)
-        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, planner=self._goal_planner, **grasp)
+        self._grasp = GraspGoalServer(self, kin, ready=self._grasp_refusal, **grasp)
         self._arms_guard = GuardedArms(ArmGuard(urdf_path, cfg["joint_names"], guard["margin_m"], guard["react_s"],
                                                 guard["brake_mps2"], spheres_file),
                                        guard["settle_s"])
@@ -370,10 +348,9 @@ class MarlDeployNode(Node):
             f"/grasp_frame_target {grasp}")
 
     def _load_imu_calibration(self, cfg_dir: str) -> dict | None:
-        """Return the robot's torso-IMU calibration from imu_calibration_file (None: unset, or no file)."""
+        """Return the robot's torso-IMU calibration from config/imu_calibration.yaml (None: unset, or no file)."""
         robot = self.get_parameter("robot").value or os.path.basename(cfg_dir)
-        path = self.get_parameter("imu_calibration_file").value or os.path.join(
-            cfg_dir, "..", "..", "config", "imu_calibration.yaml")
+        path = os.path.join(cfg_dir, "..", "..", "config", "imu_calibration.yaml")
         if not os.path.isfile(path):
             self.get_logger().warn(f"no IMU calibration file {path}: robot {robot!r} has no IMU calibration")
             return None
@@ -460,10 +437,6 @@ class MarlDeployNode(Node):
         resp.success = True
         resp.message = "already engaged" if self._engaged else "confirmed: engaging now"
         self.get_logger().info(f"operator confirm: {resp.message}")
-        missing = self._planner_missing()
-        if missing:
-            self.get_logger().warn(missing)
-            resp.message += f"; WARNING: {missing}"
         return resp
 
     def _confirm_refusal(self) -> str | None:
@@ -482,14 +455,6 @@ class MarlDeployNode(Node):
         if not self._prepose_gate.settled:
             return self._prepose_gate.off() or "the joints have only just come in place; confirm again"
         return None
-
-    def _planner_missing(self) -> str | None:
-        """Return the warning that golem_ompl's planner server is not there, or None. It holds nothing back: standing,
-        walking and direct arm goals go on without it."""
-        if self._planner_cli.service_is_ready():
-            return None
-        return (f"ARM PLANNER NOT RUNNING ({path_client.PLAN_SERVICE}): planned arm goals will be refused; see "
-                "arm_planner_server in the launch's output")
 
     def _grasp_refusal(self) -> str | None:
         """Return why a /grasp_frame_target goal may not start now, or None (read on the action server's thread)."""
@@ -521,7 +486,6 @@ class MarlDeployNode(Node):
         """Stop the /grasp_frame_target server, then destroy the node."""
         if hasattr(self, "_grasp"):
             self._grasp.shutdown()
-            self._goal_planner.shutdown()
         super().destroy_node()
 
     def _latch(self, reason: str) -> None:
@@ -776,9 +740,6 @@ class MarlDeployNode(Node):
                 f"pre-posed (settled, furthest {self._prepose_gate.largest}); holding. "
                 "Engage with: ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger",
                 throttle_duration_sec=5.0)
-            missing = self._planner_missing()
-            if missing:
-                self.get_logger().warn(missing, throttle_duration_sec=5.0)
             return
         self.get_logger().info(f"pre-posed (settled, furthest {self._prepose_gate.largest}): engaging")
         ctrl.reset(state, held_target=self._last_sent)
@@ -786,7 +747,7 @@ class MarlDeployNode(Node):
         self._zero_velocity_command()
         self._engaged = True
         if not self._band_released:
-            self._band_release_at = time.monotonic() + float(self.get_parameter("band_release_delay_s").value)
+            self._band_release_at = time.monotonic() + BAND_RELEASE_DELAY_S
 
 
 def main():

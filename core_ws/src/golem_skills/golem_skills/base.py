@@ -53,16 +53,15 @@ from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
 from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
-    SkillCloseDoor, SkillOpenDoor, SkillCloseLid, SkillOpenLid,
-    SkillNavigate, SkillGrasp, SkillPickPlace, SkillPlace, SkillPress, SkillSlideRack,
-    SkillStep,
-    SkillTurnLever, SkillTwistKnob, SkillFrontierExplore, SkillLocate,
+    SkillNavigate, SkillGrasp, SkillPickPlace, SkillPlace,
+    SkillStep, SkillFrontierExplore, SkillLocate,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
 from magpie_msgs.msg import GripperState
 from std_srvs.srv import Trigger
 
 from .actions.clients import ROBOT_WAIT_POLL_SEC, SkillClients
+from .arm_planner import ArmPlanClient
 from .perception import Perception
 from .perception_utils import (
     transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
@@ -203,76 +202,14 @@ ARM_MOVE_STABLE_STOP_MSGS = 20
 
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
 # target without a fault: its timeout or a hold pinned at a joint limit
-# (NOT_REACHED), or a planned goal out of reach that ended at the closest pose
-# the planner could reach (REACHED_APPROXIMATE). Every other abort (outcome
-# FAILED: a stale /lowstate, an execution failure, a fault, a bad target) halts
-# the arms for the rest of the skill goal (_note_arm_move_status), except a
-# planning failure (PLANNING_FAILED_PREFIX).
+# (NOT_REACHED). Every other abort (outcome FAILED: a stale /lowstate, an
+# execution failure, a fault, a bad target) halts the arms for the rest of the
+# skill goal (_note_arm_move_status). Path planning runs in golem_skills
+# (arm_planner.ArmPlanClient) before any command is sent to the controller.
 NOT_REACHED = GraspFrameTarget.Result.NOT_REACHED
-SHORT_OF_TARGET = (NOT_REACHED, GraspFrameTarget.Result.REACHED_APPROXIMATE)
 FAILED = GraspFrameTarget.Result.FAILED
-# The start of golem_upper_ik's FAILED message when its planner found no path
-# (frame_task_server._grasp_path): the plan comes before any motion and a stale
-# state is reported apart, so the arms have not moved and nothing is faulted.
-PLANNING_FAILED_PREFIX = 'planning failed:'
-# The start of lmg_deploy's FAILED message when it found no clear motion for a goal,
-# planned or direct (lmg_deploy.goal_planner.REFUSED): it too comes before any motion.
-# With the second (REFUSED_RETRY) the same goal may pass when sent once more: the planner
-# was busy or the robot still walked.
-ARM_PLANNER_PREFIX = 'arm planner: '
-ARM_PLANNER_RETRY_PREFIX = ARM_PLANNER_PREFIX + 'try again: '
-# s of robot time to wait before that second try, for the robot to stand or a new cloud
-ARM_PLANNER_RETRY_WAIT_SEC = 1.0
-# What golem_ompl's arm_planner_server starts a refusal with when it has no usable cloud of the
-# obstacles: none yet, one too old, or one TF cannot place (planner_server.obstacle_sources).
-# The arm controllers put their own prefix before it.
-OBSTACLES_UNKNOWN = 'obstacles: '
-# What a failure says when no planner looked at the way at all: golem_upper_ik's plan_client (the
-# service missing or gone, the client ended) and planning_refusal, an exception in golem_ompl's
-# planner, and lmg_deploy's path_client and goal_planner (no planner, no answer, no solver)
-NO_PLANNER = ('the planner service', 'planner shut down', 'Planning is turned off',
-              'Planning is unavailable', 'the planner failed', "golem_ompl's planner",
-              'the goal solver')
-# s past its timeout a goal's result is waited for, by its `plan`: lmg_deploy starts the
-# timeout with the motion, after up to 16 s (planned) or 3 s of solving
-# (goal_planner.ANSWER_TIMEOUT_S)
-ARM_RESULT_MARGIN_SEC = {True: 26.0, False: 13.0}
-
-
-def is_planning_failure(outcome, message):
-    """Return whether an arm goal's result is a planning failure: FAILED before any motion."""
-    return outcome == FAILED and str(message).startswith(
-        (PLANNING_FAILED_PREFIX, ARM_PLANNER_PREFIX))
-
-
-def obstacles_unknown(outcome, message):
-    """Return whether an arm goal failed because its planner does not know the obstacles now."""
-    return is_planning_failure(outcome, message) and OBSTACLES_UNKNOWN in str(message)
-
-
-def no_planner(outcome, message):
-    """Return whether an arm goal failed because no planner looked at its way (NO_PLANNER)."""
-    return is_planning_failure(outcome, message) and any(t in str(message) for t in NO_PLANNER)
-
-
-def worth_resending(response):
-    """Return whether an arm goal's response is a refusal the same goal may pass next time."""
-    if response is None or response.status != GoalStatus.STATUS_ABORTED:
-        return False
-    outcome, message = response.result.outcome, str(response.result.message)
-    return (outcome == FAILED and message.startswith(ARM_PLANNER_RETRY_PREFIX)
-            or obstacles_unknown(outcome, message))
-
-
-def goal_blocked(message):
-    """
-    Return whether a planning failure names an obstacle at the goal pose itself.
-
-    golem_ompl's arm_planner_server says 'goal brings <link> within <d> m of an obstacle'
-    when the goal is too near an observed obstacle, which no start pose changes.
-    """
-    m = str(message)
-    return 'goal brings' in m and 'obstacle' in m
+# s past its timeout a direct /grasp_frame_target goal's result is waited for
+ARM_RESULT_MARGIN_SEC = 10.0
 
 
 # s of robot time a posture move may take, planning, the path and the hold
@@ -359,18 +296,10 @@ RECORDED_SKILLS = frozenset({'grasp', 'pick_place'})
 # skill name -> (action type, action server name); SkillsNode serves every
 # entry and the grasp client below uses the grasp entry
 SKILL_ACTIONS = {
-    'close_door':  (SkillCloseDoor,  '/skill/close_door'),
-    'open_door':   (SkillOpenDoor,   '/skill/open_door'),
-    'close_lid':   (SkillCloseLid,   '/skill/close_lid'),
-    'open_lid':    (SkillOpenLid,    '/skill/open_lid'),
     'navigate':    (SkillNavigate,   '/skill/navigate'),
     'grasp':       (SkillGrasp,      '/skill/grasp'),
     'pick_place':  (SkillPickPlace,  '/skill/pick_place'),
     'place':       (SkillPlace,      '/skill/place'),
-    'press':       (SkillPress,      '/skill/press'),
-    'slide_rack':  (SkillSlideRack,  '/skill/slide_rack'),
-    'turn_lever':  (SkillTurnLever,  '/skill/turn_lever'),
-    'twist_knob':  (SkillTwistKnob,  '/skill/twist_knob'),
     'frontier_explore': (SkillFrontierExplore, '/skill/frontier_explore'),
     'step':        (SkillStep,       '/skill/step'),
     'locate':      (SkillLocate,     '/skill/locate'),
@@ -483,9 +412,11 @@ class SkillsBase(SkillClients, Perception, Node):
         self.graspgen_cli = self.create_client(
             GraspGen, 'graspgen', callback_group=self._cb_group)
 
-        # the arm controller's grasp-frame action
+        # the arm controller's grasp-frame action and golem_ompl's path planner
         self.grasp_target_cli = ActionClient(
             self, GraspFrameTarget, '/grasp_frame_target', callback_group=self._cb_group)
+        self.arm_planner = ArmPlanClient(
+            self, self.robot.name, callback_group=self._cb_group)
         # arm -> (measured pinch-frame Pose in the pelvis frame, robot time it
         # arrived [s]) from the controller's /<arm>_grasp_frame_pose (25 Hz)
         self._grasp_poses = {}
@@ -506,7 +437,7 @@ class SkillsBase(SkillClients, Perception, Node):
         # first true beat, after a false one (for the node's life), or while no
         # beat has come for `heartbeat_timeout`, and a goal in flight is
         # canceled on the server; a /grasp_frame_target goal the controller
-        # ABORTS with any outcome but SHORT_OF_TARGET (a stale robot state, an
+        # ABORTS with any outcome but NOT_REACHED (a stale robot state, an
         # execution failure, a fault) halts the arms for the rest of the skill
         # goal; a planning failure fails only that move. See arm_halt_reason().
         self.declare_parameter('heartbeat_timeout', HEARTBEAT_TIMEOUT_SEC)
@@ -656,18 +587,10 @@ class SkillsBase(SkillClients, Perception, Node):
                          'visual servo (as SkillGrasp.visual_servo) with its jaw-yaw term, '
                          'and place servoes its descent on the free hand\'s camera '
                          '(place_servo.py); read per goal')))
-        self.reach_margin_from_clip = bool(self.declare_parameter(
-            'reach_margin_from_clip', False, ParameterDescriptor(
-                description=('true: the reach model measures each candidate\'s joint margin '
-                             "from lmg_deploy's installed target clip (its export's "
-                             'target_limits) where that is nearer than the joint limit, so '
-                             'grasp and place rank candidates by how far they stay from where '
-                             'the arm policy stops commanding; read at start'))).value)
         self.declare_parameter('place_reoriented_releases', False, ParameterDescriptor(
             description=('true: place also tries set-down poses with the held cube turned '
                          'onto another face (90 and 180 deg about its horizontal axes), and '
-                         'ranks every reachable pose by joint margin then by distance from '
-                         "lmg_deploy's arm goal pool (when installed); read per place")))
+                         'ranks every reachable pose by joint margin; read per place')))
         self.declare_parameter('place_look_guard', False, ParameterDescriptor(
             description=('true: place\'s verification looks go no wider (|y|, pelvis) '
                          'than the hand after the climb, and stop once the legs\' least '
@@ -1089,19 +1012,11 @@ class SkillsBase(SkillClients, Perception, Node):
         Latch an arm halt for the rest of the goal after a failed arm move `what`.
 
         Latched when the controller aborted the move for anything but not
-        reaching its target (SHORT_OF_TARGET) or a planning failure, or when
-        the move has no result because a halt canceled it.
-
-        SAFETY: a planning failure (is_planning_failure) does not latch: the
-        controller plans before it moves and reports a stale state apart, so the
-        arms are where the move found them and the next move may still run. Every
-        other FAILED abort (a stale state, an execution failure, a fault) latches.
+        reaching its target (NOT_REACHED), or when the move has no result
+        because a halt canceled it.
         """
         if (response is not None and response.status == GoalStatus.STATUS_ABORTED
-                and is_planning_failure(response.result.outcome, response.result.message)):
-            self.get_logger().warn(f'{what}: {response.result.message}; the arms did not move')
-        elif (response is not None and response.status == GoalStatus.STATUS_ABORTED
-                and response.result.outcome not in SHORT_OF_TARGET):
+                and response.result.outcome != NOT_REACHED):
             self._arm_halt_reason = (
                 f'{what} was aborted by the arm controller: {response.result.message}')
             self.get_logger().error(f'arm halted: {self._arm_halt_reason}')
@@ -1158,54 +1073,68 @@ class SkillsBase(SkillClients, Perception, Node):
 
     def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
                                stable_stop_msgs, lin_tol, ang_tol):
-        """Send a planned move as one goal, an unplanned one split from `starts`; return ok."""
-        if do_plan:
-            return self._send_one_grasp_goal(targets, duration_sec, outer_gh, True, tag,
-                                             stable_stop_msgs, lin_tol, ang_tol)
-        goals = split_direct_goal(starts, targets)
-        if len(goals) > 1:
-            self.get_logger().info(
-                f'arm move [{tag}]: unplanned, sent as {len(goals)} goals of at most '
-                f'{DIRECT_GOAL_MAX_M * 100:.0f}cm / {DIRECT_GOAL_MAX_RAD:.2f}rad')
+        """Plan via golem_ompl (when `do_plan`) or split direct, then send poses identically."""
+        self._last_planning_failed = self._last_goal_blocked = self._last_way_unchecked = False
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
+            return False
         deadline = self.robot_now() + float(duration_sec)
+        approximate = False
+        if do_plan:
+            plan = self.arm_planner.plan(
+                targets, self.latest_joint_state(), deadline,
+                DIRECT_GOAL_MAX_M, DIRECT_GOAL_MAX_RAD,
+                outer_gh=outer_gh, halt_check=self.arm_halt_reason)
+            if not plan.ok:
+                self._last_planning_failed = True
+                self._last_way_unchecked = plan.way_unchecked
+                self._last_goal_blocked = plan.goal_blocked
+                self.get_logger().warn(
+                    f'arm move [{tag}]: planning failed: {plan.message}; the arms did not move')
+                return False
+            goals = plan.poses
+            approximate = plan.approximate
+            if len(goals) > 1:
+                self.get_logger().info(
+                    f'arm move [{tag}]: planned via golem_ompl, sent as {len(goals)} pose goals')
+        else:
+            goals = split_direct_goal(starts, targets)
+            if len(goals) > 1:
+                self.get_logger().info(
+                    f'arm move [{tag}]: unplanned, sent as {len(goals)} goals of at most '
+                    f'{DIRECT_GOAL_MAX_M * 100:.0f}cm / {DIRECT_GOAL_MAX_RAD:.2f}rad')
         for k, goal in enumerate(goals[:-1], 1):
             left = deadline - self.robot_now()
             if left <= 0.0 or not self._send_one_grasp_goal(
-                    goal, left, outer_gh, False, f'{tag} {k}/{len(goals)}',
+                    goal, left, outer_gh, do_plan, f'{tag} {k}/{len(goals)}',
                     ARM_MOVE_STABLE_STOP_MSGS, max(lin_tol, SPLIT_LIN_TOL),
                     max(ang_tol, SPLIT_ANG_TOL)):
                 return False
         left = deadline - self.robot_now()
         if left <= 0.0:
             return False
-        return self._send_one_grasp_goal(goals[-1], left, outer_gh, False, tag,
-                                         stable_stop_msgs, lin_tol, ang_tol)
+        ok = self._send_one_grasp_goal(goals[-1], left, outer_gh, do_plan, tag,
+                                       stable_stop_msgs, lin_tol, ang_tol)
+        # An approximate plan stops short of `targets` by design; judge against `targets`.
+        if ok and approximate:
+            return all(
+                pose_within(goals[-1][arm], targets[arm], lin_tol, ang_tol)
+                for arm in targets)
+        return ok
 
     def _send_one_grasp_goal(self, targets, duration_sec, outer_gh, do_plan, tag,
                              stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
         """
-        Send ONE /grasp_frame_target goal moving the pinch frames to `targets`; return reached.
+        Send ONE direct /grasp_frame_target goal moving the pinch frames to `targets`.
 
         `targets`: arm -> Pose of its pinch frame in the pelvis frame; an arm
         without one stays where it is. `duration_sec` is the goal's timeout
         (s of robot time), at least the arm_goal_min_timeout parameter.
-        Reached means the controller reported the goal
-        reached, or the move ended without reaching it (an early stop, its
-        timeout, a hold pinned at a joint limit) with the last streamed errors
-        (the largest over the targeted arms) within (`lin_tol`, `ang_tol`).
-
-        `stable_stop_msgs`: if set, cancel the goal and return once the
-        streamed (lin, ang) feedback stays within ARM_MOVE_STABLE_EPS_* of
-        its running reference for that many messages: the arm has settled
-        short of the controller's tolerance. A planned move stops so only
-        within (`lin_tol`, `ang_tol`): its feedback holds still between the
-        waypoints of a slow stretch of its path.
-
-        A goal refused for something that may pass (worth_resending) is sent once
-        more, unless a halt or a cancel came meanwhile.
+        `do_plan` marks whether this waypoint came from a planned path (for the
+        balance guard's relieving check); the controller always receives a direct
+        pose goal.
         """
-        # a goal that is not sent leaves no word of the one before it
-        self._last_planning_failed = self._last_goal_blocked = self._last_way_unchecked = False
         halt = self.arm_halt_reason()
         if halt is not None:
             self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
@@ -1216,7 +1145,6 @@ class SkillsBase(SkillClients, Perception, Node):
             target.header.frame_id = 'pelvis'
             target.pose = pose
             setattr(goal, arm, target)
-        goal.plan = bool(do_plan)
         # where the hands are as the goal goes out: the balance guard's relieving test
         goal_starts = {arm: self._latest_pinch_pose(arm) for arm in targets}
         duration_sec = max(float(duration_sec), getattr(self, 'arm_goal_min_timeout', 0.0))
@@ -1228,9 +1156,7 @@ class SkillsBase(SkillClients, Perception, Node):
         where = ', '.join(
             f'{arm} ({p.position.x:.3f}, {p.position.y:.3f}, {p.position.z:.3f})'
             for arm, p in targets.items())
-        self.get_logger().info(
-            f'arm move [{tag}]: {where} in {duration_sec}s'
-            + (' [planned]' if do_plan else ''))
+        self.get_logger().info(f'arm move [{tag}]: {where} in {duration_sec}s')
 
         # the latest streamed errors (max over the targeted arms), for the
         # throttled convergence log and the final reached test
@@ -1261,8 +1187,7 @@ class SkillsBase(SkillClients, Perception, Node):
                     stable['n'] += 1
                 else:
                     stable['ref'], stable['n'] = (last['lin'], last['ang']), 1
-                within = last['lin'] < lin_tol and last['ang'] < ang_tol
-                if stable['n'] >= stable_stop_msgs and (within or not do_plan):
+                if stable['n'] >= stable_stop_msgs:
                     self.get_logger().info(
                         f'arm move [{tag}] feedback stable (within '
                         f'{ARM_MOVE_STABLE_EPS_LIN * 1000:.1f}mm/'
@@ -1271,37 +1196,19 @@ class SkillsBase(SkillClients, Perception, Node):
                         f'ang={last["ang"]:.3f}rad) — stopping early')
                     stable_event.set()
 
-        def _send():
-            """Send the goal and return its response, or None."""
-            return self._send_action(
-                self.grasp_target_cli, goal, feedback_cb=_log_feedback,
-                result_timeout=float(duration_sec) + ARM_RESULT_MARGIN_SEC[bool(do_plan)],
-                outer_gh=outer_gh, stop_event=stable_event,
-                halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
-
-        response = _send()
-        if worth_resending(response):
-            self.get_logger().warn(f'arm move [{tag}]: {response.result.message}; once more')
-            self._sleep_robot(ARM_PLANNER_RETRY_WAIT_SEC, threading.Event())
-            canceled = outer_gh is not None and outer_gh.is_cancel_requested
-            if self.arm_halt_reason() is None and not canceled:
-                response = _send()
+        response = self._send_action(
+            self.grasp_target_cli, goal, feedback_cb=_log_feedback,
+            result_timeout=float(duration_sec) + ARM_RESULT_MARGIN_SEC,
+            outer_gh=outer_gh, stop_event=stable_event,
+            halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
         self._note_arm_move_status(response, f'arm move {tag!r}')
-        self._last_planning_failed = (
-            response is not None and response.status == GoalStatus.STATUS_ABORTED
-            and is_planning_failure(response.result.outcome, response.result.message))
-        self._last_way_unchecked = self._last_planning_failed and (
-            obstacles_unknown(response.result.outcome, response.result.message)
-            or no_planner(response.result.outcome, response.result.message))
-        self._last_goal_blocked = (self._last_planning_failed
-                                   and goal_blocked(response.result.message))
         stable_stopped = stable_event is not None and stable_event.is_set()
         succeeded = (response is not None
                      and response.status == GoalStatus.STATUS_SUCCEEDED
                      and response.result.success)
         not_reached = (response is not None
                        and response.status == GoalStatus.STATUS_ABORTED
-                       and response.result.outcome in SHORT_OF_TARGET)
+                       and response.result.outcome == NOT_REACHED)
         ok = succeeded or (
             (stable_stopped or not_reached) and bool(last)
             and last['lin'] < lin_tol and last['ang'] < ang_tol)

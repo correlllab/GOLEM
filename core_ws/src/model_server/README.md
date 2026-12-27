@@ -3,7 +3,8 @@
 Self-contained ROS 2 (ament_python) package hosting the project's heavy
 model-inference servers. Each server is a single file that imports nothing from
 other workspace perception packages; the servers share only this package's
-`model_logging` and `rotations` modules (which `golem_skills` imports too).
+`lifecycle`, `model_logging` and `rotations` modules (`model_logging` and
+`rotations` are imported by `golem_skills` too).
 
 ## Executables
 
@@ -66,5 +67,9 @@ colcon test --packages-select model_server --event-handlers console_direct+; col
 loads the model from, and that its vectors are float32 unit rows with texts padded to
 the maximum length (SigLIP's training convention), on a stubbed model; it needs no GPU
 or weights. `test/test_gemini_server.py` checks the order in which `gemini_server` sends
-a request's image, prompt, captions and further images, its refusals, and the config of
-a request that names another model; it calls no API. The other servers have no tests.
+a request's image, prompt, captions and further images, its refusals, pointing parser,
+and the config of a request that names another model; it calls no API.
+`test/test_graspgen_server.py` checks `graspgen_server`'s model lock timeout and gripper
+width lookup without loading weights. `test/test_lifecycle.py` checks startup log
+retention, `clear_logs`, and ordered server teardown on spin errors. The other servers
+have no tests.

@@ -196,9 +196,9 @@ before changing node order, flags or defaults.
 
 See [commands and timeouts](core_ws/src/golem_bringup/common_cmds.md).
 Check `SKILL_ACTIONS` in `golem_skills/golem_skills/base.py` and the matching
-skill mixin. A registered server may accept a goal and then abort it as
-unimplemented. Inspect the result. The separate memory action belongs to
-`golem_object_memory`. Enable G1 sim skills with `use_skills:=true`.
+skill mixin. Inspect each goal's result before sending the next. The separate
+memory action belongs to `golem_object_memory`. Enable G1 sim skills with
+`use_skills:=true`.
 
 - Send arm goals through `/grasp_frame_target`. Start from measured grasp
   frames and keep direct moves split into bounded steps. Preserve the live

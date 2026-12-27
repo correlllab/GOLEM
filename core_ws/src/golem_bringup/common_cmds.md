@@ -20,7 +20,7 @@ ros2 action list -t
 ```
 
 Verify a true heartbeat, completed startup and stable stance. Check each
-goal’s result before the next. A registered endpoint can still be a stub.
+goal’s result before the next.
 For the separate whole-body policy use [LMG startup](../lmg_deploy/README.md#running-in-the-sim).
 
 ## Public interfaces

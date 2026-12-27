@@ -1,0 +1,81 @@
+"""
+Start upper_control_node after validating safety-to-controller pairing.
+
+Launch usage:
+    ros2 launch golem_control upper_control.launch.py robot:=h12 config:=safety_split \
+        safety_config:=default_safety_split sim:=true use_sim_time:=true
+"""
+
+from golem_control.lifecycle.pairing import pairing_refusal
+from golem_control.model.profile import known_robots
+from launch import LaunchContext, LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import evaluate_condition_expression
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def _start(context: LaunchContext) -> list:
+    """Validate pairing when safety_config is given, then start upper_control_node."""
+    robot = LaunchConfiguration('robot').perform(context)
+    config = LaunchConfiguration('config').perform(context)
+    safety_config = LaunchConfiguration('safety_config').perform(context)
+    sim_str = LaunchConfiguration('sim').perform(context)
+    use_sim_time = evaluate_condition_expression(context, [LaunchConfiguration('use_sim_time')])
+    sim = (
+        None
+        if not sim_str
+        else evaluate_condition_expression(context, [LaunchConfiguration('sim')])
+    )
+
+    if safety_config:
+        refusal = pairing_refusal(robot, config, safety_config, sim=sim)
+        if refusal is not None:
+            raise RuntimeError(f'golem_control: not starting upper_control_node: {refusal}')
+
+    return [
+        # Split upper-body Pink QP IK controller serving /grasp_frame_target
+        Node(
+            package='golem_control',
+            executable='upper_control_node',
+            name='upper_control_node',
+            output='screen',
+            emulate_tty=True,
+            parameters=[{
+                'robot': robot,
+                'config': config,
+                'safety_config': safety_config,
+                'use_sim_time': use_sim_time,
+            }],
+        ),
+    ]
+
+
+def generate_launch_description() -> LaunchDescription:
+    """Declare arguments and launch upper_control_node."""
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'robot',
+            description='required: robot name, one of ' + ', '.join(known_robots()),
+        ),
+        DeclareLaunchArgument(
+            'config',
+            description='required: IK config name (config/<robot>/ik/<name>.yaml) or path',
+        ),
+        DeclareLaunchArgument(
+            'safety_config',
+            default_value='',
+            description='paired golem_safety config name for pairing check & torque limits',
+        ),
+        DeclareLaunchArgument(
+            'sim',
+            default_value='',
+            description='true|false|empty: checks sim/real pairing when set',
+        ),
+        DeclareLaunchArgument(
+            'use_sim_time',
+            default_value='false',
+            description='true|false: follow simulator /clock',
+        ),
+        OpaqueFunction(function=_start),
+    ])

@@ -1,0 +1,89 @@
+# The real H1-2's controller config on golem_safety's full-body input, run with the
+# *_safety_full safety configs (pairing.yaml). Every key: example.controller.yaml.
+
+topics:
+  low_cmd: /safety/lowcmd_in
+  low_state: /lowstate
+
+controller:
+  v_lim: 1.0
+  w_lim: 2.0
+  # the top speed every stepped IK joint had before the acceleration limit (Pink's 25 rad/s^2
+  # times the 1/30 s period), so the limit only makes the arms gentler, never faster
+  dq_lim: 0.83
+  d_min: 0.02
+  timeout: 5.0
+  hold_targets:
+    torso_joint: 0.0
+  threshold_ik: 0.0001
+  # m, rad: in the RoboCasa sim (on safety_split.yaml, whose gains are these) the hold settles
+  # each grasp frame within 0.6 mm and 2.1 mrad of its target, 1.0 mm and 4.1 mrad while it
+  # settles (40 goals); a planned goal holds the IK solve's solution, which stops within 1 mm
+  # and 10 mrad (ik_solver.LINEAR_THRESHOLD, ANGULAR_THRESHOLD). The G1's measure the same;
+  # unmeasured on the real H1-2
+  threshold_linear: 0.002
+  threshold_angular: 0.01
+
+planner:
+  timeout: 1.0
+  simplify_time: 1.0
+  moving_speed: 0.30
+  min_interpolation_steps: 30
+  max_interpolation_steps: 300
+  validity_resolution: 0.0025
+  constraint_check_steps: 10
+  frame_names:
+    - left_grasp_frame
+    - right_grasp_frame
+  # no workspace bound: the planner keeps the arms off the observed obstacles instead
+  # (golem_ompl's obstacle clouds, the SLAM OctoMap and the head camera's points)
+  frame_x_max: null
+  frame_y_min: null
+  frame_y_max: null
+  frame_z_min: null
+  frame_z_max: null
+  frame_limit_margin: 0.01
+  frame_z_corridor_margin: 0.05
+  start_limit_tolerance: 0.05
+
+frequency:
+  ctrl_hz: 30
+  pub_hz: 500
+
+gains:
+  # torso, then the left and right arms, in slot order.
+  # Wrists use kd=3.0 (from 12.0) to match 2026-12-16 measured wrist inertias (roll 0.011,
+  # pitch 0.006, yaw 0.017 kg*m^2 -> zeta = 1.04-1.75 instead of 4.2-7.1).
+  kp: [160.0,
+       240.0, 200.0, 150.0, 150.0, 120.0, 120.0, 120.0,
+       240.0, 200.0, 150.0, 150.0, 120.0, 120.0, 120.0]
+  kd: [10.0,
+       12.0, 12.0, 12.0, 12.0, 3.0, 3.0, 3.0,
+       12.0, 12.0, 12.0, 12.0, 3.0, 3.0, 3.0]
+  ki: [60.0,
+       600.0, 600.0, 400.0, 400.0, 100.0, 100.0, 100.0,
+       600.0, 600.0, 400.0, 400.0, 100.0, 100.0, 100.0]
+
+limits:
+  clip:
+    # rad: safety_split's clip (its comment has the overshoot measurements): each joint's
+    # target_clip_offset in CL_Assets robots/h1_2/joint_limits.yaml, 2 deg inside the
+    # measured stops (the ankles 2 deg + 0.02 rad), 1 deg inside every *_safety_full
+    # config's estop; over every body slot: legs, torso, left arm, right arm
+    position_offset: [0.034907, 0.034907, 0.034907, 0.034907, 0.054907, 0.054907,
+                      0.034907, 0.034907, 0.034907, 0.034907, 0.054907, 0.054907,
+                      0.034907,
+                      0.034907, 0.034907, 0.034907, 0.034907, 0.034907, 0.034907, 0.034907,
+                      0.034907, 0.034907, 0.034907, 0.034907, 0.034907, 0.034907, 0.034907]
+    velocity_ratio: 0.10
+    torque_ratio: 0.60
+  # N*m: the hold's integral torque bias range, per upper joint (torso, then each arm), within
+  # the clip's torque. In the H1-2 RoboCasa sim reached holds carried at most 2.5 N*m (shoulder
+  # pitch, the fridge handle) and 2.2 (elbow, open floor) on the shoulders and elbows, 1.6 on the
+  # wrists (175 holds, open floor and fridge; grasp holds that reached only by pressing on the
+  # Battery carried up to 6.3), and holds pressed on the Battery wound it to the clip (24 N*m):
+  # twice the most a free or fridge hold needed. The torso keeps its clip. Unmeasured on the real
+  # H1-2
+  integral: [120.0,
+             5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0,
+             5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0]

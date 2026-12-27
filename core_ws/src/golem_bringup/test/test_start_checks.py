@@ -163,7 +163,7 @@ def test_a_camera_that_goes_away_is_lost(graph):
 
 
 def test_the_robot_is_followed_from_one_stack_to_the_other(graph):
-    """What a stopped stack latched is forgotten; the planner is missed once one runs."""
+    """What a stopped stack latched is forgotten; only the split stack needs the arm planner."""
     node, robot, spin_until = graph
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     policy = robot.create_publisher(String, start_checks.WHOLE_BODY_TOPIC, latched)
@@ -171,12 +171,14 @@ def test_the_robot_is_followed_from_one_stack_to_the_other(graph):
     assert spin_until(lambda: node._policy)
     found = node.reports()
     assert found['robot'][0] == 'almi steps' and 'run/agent_1' in found['robot'][1]
-    assert found['planner'][0] == 'missing'
+    assert found['planner'][0] == start_checks.OFF
     robot.destroy_publisher(policy)
     legs = robot.create_publisher(String, start_checks.LEGS_TOPIC, latched)
     assert spin_until(lambda: node.count_publishers(start_checks.WHOLE_BODY_TOPIC) == 0
                       and node.count_publishers(start_checks.LEGS_TOPIC) == 1)
-    assert node.reports()['robot'] == ('', 'robot: leg controller (golem_lowerbody_rl)')
+    found = node.reports()
+    assert found['robot'] == ('', 'robot: leg controller (golem_lowerbody_rl)')
+    assert found['planner'][0] == 'missing'
     robot.destroy_publisher(legs)
 
 

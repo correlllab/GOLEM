@@ -3,8 +3,8 @@
 In this process, frame_task_server against a robot that executes and relays its commands
 (FollowingRobot), sharing the session's robot model: pelvis-frame grasp-frame goals whatever
 the IMU says, a goal's timeout in sim time, the fresh-state wait, the stale-state abort,
-planned goals (planned by ros_harness.PlanServer, which plays golem_ompl's arm_planner_server) and
-planning turned off, the goal start from the last command, the hold pinned at a limit, and
+planned goals (planned by ros_harness.PlanServer, which plays golem_ompl's arm_planner_server),
+the goal start from the last command, the hold pinned at a limit, and
 execute_path's pacing; /grasp_frame_target's goals in the pelvis frame and through TF,
 planned, refused, timed out and canceled, and the grasp pose topics.
 
@@ -358,33 +358,6 @@ def test_planned_goals(ros, models, robot):
     assert len(plans.requests) == 3
 
 
-def test_planning_turned_off(ros, models, capfd, tmp_path):
-    """planner.enabled: false refuses every planned goal before any IK solve."""
-    profile = profile_of('g1')
-    config_path = edited_config(tmp_path, 'g1', CONFIGS['g1'], planner={'enabled': False})
-    config = config_of('g1', str(config_path))
-    FollowingRobot(ros, profile, body_pose(profile, START['g1']), '/lowcmd')
-    model = shared_model(ros, models, 'g1')
-    left = PoseRecorder(ros, '/left_grasp_frame_pose')
-    log = Log(capfd)
-    recorder = CommandRecorder(ros, config['topics']['low_cmd'], profile)
-    server_of(ros, model, config_path)
-    assert wait_for(lambda: recorder.count > 0 and left.poses, 2.0)
-
-    start = time.monotonic()
-    target = _shifted(_matrix(left.poses[-1]), (0.05, 0.0, 0.0))
-    status, result = GraspClient(ros).run(grasp_goal(left=target, plan=True))
-    assert status == GoalStatus.STATUS_ABORTED and not result.success
-    assert result.outcome == grasp_outcome('FAILED')
-    assert result.message.startswith('planning failed: Planning is turned off'), result.message
-    assert f'the controller config {config_path} sets planner.enabled: false' in result.message
-    assert 'send the goal with plan=false' in result.message
-    assert wait_for(lambda: log.lines('Planning is turned off'), 2.0)
-    # nothing moved
-    sent = [s.q for s in recorder.samples if s.t >= start]
-    assert all(np.array_equal(q, sent[0]) for q in sent)
-
-
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_goals_start_from_the_last_command(ros, models, robot):
     """A goal starts from the last command within the gap, past it from the measured pose."""
@@ -437,8 +410,8 @@ def test_hold_pinned_at_a_limit_is_not_converged(ros, models, robot):
     q0 = body_pose(profile, START[robot])
     robot_ = FollowingRobot(ros, profile, q0, '/lowcmd', sag=sag)
     model = shared_model(ros, models, robot)
-    from golem_upper_ik.core.controller.frame_controller import FrameController
-    controller = FrameController(ros.node('controller'), profile, config, robot_model=model,
+    from golem_upper_ik.core.controller.upper_controller import UpperController
+    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
                                  init=False)
     ros.on_close(controller.shutdown)
     assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
@@ -457,7 +430,7 @@ def test_hold_pinned_at_a_limit_is_not_converged(ros, models, robot):
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_controller_keeps_the_ik_in_the_clip_range(ros, models, robot):
     """The controller narrows its model's range to the config's clip range."""
-    from golem_upper_ik.core.controller.frame_controller import FrameController
+    from golem_upper_ik.core.controller.upper_controller import UpperController
     profile = profile_of(robot)
     config = config_of(robot, CONFIGS[robot])
     clip = config['limits']['q_clip_limits']
@@ -466,7 +439,7 @@ def test_controller_keeps_the_ik_in_the_clip_range(ros, models, robot):
     low = np.maximum(model.model_body.lowerPositionLimit, clip[:, 0])[mask]
     high = np.minimum(model.model_body.upperPositionLimit, clip[:, 1])[mask]
     RelayedRobot(ros, profile, body_pose(profile, START[robot]), '/lowcmd').start()
-    controller = FrameController(ros.node('controller'), profile, config, robot_model=model,
+    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
                                  init=False)
     ros.on_close(controller.shutdown)
     np.testing.assert_array_equal(model.model_body_reduced.lowerPositionLimit, low)
@@ -476,7 +449,7 @@ def test_controller_keeps_the_ik_in_the_clip_range(ros, models, robot):
 
 def test_execute_path_waits_for_the_follow_gate(ros, models):
     """execute_path is refused while nothing relays the commands."""
-    from golem_upper_ik.core.controller.frame_controller import FrameController
+    from golem_upper_ik.core.controller.upper_controller import UpperController
     profile = profile_of('h12')
     config = config_of('h12', CONFIGS['h12'])
     model = shared_model(ros, models, 'h12')
@@ -484,7 +457,7 @@ def test_execute_path_waits_for_the_follow_gate(ros, models):
     # that is not following, so it is refused
     robot_ = RelayedRobot(ros, profile, body_pose(profile, START['h12']), '/lowcmd')
     robot_.start()
-    controller = FrameController(ros.node('controller'), profile, config, robot_model=model,
+    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
                                  init=False)
     ros.on_close(controller.shutdown)
     path = np.linspace(profile.named_configs['prep'], profile.named_configs['prep'] + 0.05, 30)
@@ -499,8 +472,8 @@ def test_execute_path_paces_at_dt_minus_work(ros, models, monkeypatch):
     model = shared_model(ros, models, 'h12')
     q0 = body_pose(profile, START['h12'])
     FollowingRobot(ros, profile, q0, '/lowcmd')
-    from golem_upper_ik.core.controller.frame_controller import FrameController
-    controller = FrameController(ros.node('controller'), profile, config, robot_model=model,
+    from golem_upper_ik.core.controller.upper_controller import UpperController
+    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
                                  init=False)
     ros.on_close(controller.shutdown)
     assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)

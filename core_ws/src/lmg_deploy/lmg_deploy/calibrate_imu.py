@@ -131,11 +131,22 @@ def run(data: dict, kin, th: StillThresholds, min_still_s: float, stride: int) -
     return result
 
 
+def default_urdf() -> str:
+    """Return the H1-2 URDF path: $H12_URDF, golem_ros2_models, or the container fallback."""
+    if os.environ.get("H12_URDF"):
+        return os.environ["H12_URDF"]
+    try:
+        from golem_ros2_models.paths import urdf_path
+        return urdf_path("h12")
+    except Exception:
+        return "/home/code/CL_Assets/ros_assets/h1_2_magpie.urdf"
+
+
 def main(argv: list[str] | None = None) -> int:
     """Print each bag's calibration estimate (and, with --json, write them)."""
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("bags", nargs="+", help="rosbag2 folders with /lowstate")
-    p.add_argument("--urdf", default=os.environ.get("H12_URDF", "/home/code/CL_Assets/ros_assets/h1_2_magpie.urdf"))
+    p.add_argument("--urdf", default=default_urdf())
     p.add_argument("--config", help="a deploy config, for the joint order and wrist frames (default: the shipped "
                    "policies/h12/h12.yaml)")
     p.add_argument("--msg-dir", help="unitree_hg's msg folder, for the rosbags library (outside ROS)")

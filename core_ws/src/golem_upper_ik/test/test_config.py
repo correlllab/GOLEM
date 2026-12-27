@@ -122,7 +122,7 @@ def test_defaults(robot, tmp_path):
     for key, value in expected.items():
         assert controller[key] == value, key
     assert config['frequency'] == {'ctrl_hz': 50.0, 'pub_hz': 500.0, 'check_hz': 1000.0}
-    assert config['planner'] == {'enabled': True, 'frame_names': list(profile.planner_frames)}
+    assert config['planner'] == {'frame_names': list(profile.planner_frames)}
 
     # clip limits from the profile's limits, with offset 0.001, ratios 0.10 and 0.25
     limits = config['limits']
@@ -267,7 +267,6 @@ def test_nonsensical_values_raise(tmp_path, key, value):
 
 
 @pytest.mark.parametrize('key, value', [
-    ('try_direct', 'false'),
     ('timeout', float('nan')),
     ('frame_names', 'left_grasp_frame'),
     ('frame_names', ['left_grasp_frame']),
@@ -275,11 +274,9 @@ def test_nonsensical_values_raise(tmp_path, key, value):
     ('max_interpolation_steps', 2.5),
     ('min_interpolation_steps', 0),
     ('constraint_check_steps', True),
-    ('planner', 5),
     ('moving_speed', 0.0),
     ('frame_x_max', 'far'),
     ('frame_limit_margin', -0.01),
-    ('enabled', 'yes'),
 ])
 def test_bad_planner_values_raise(tmp_path, key, value):
     """A planner value of the wrong type or range is refused, naming its key."""
@@ -290,19 +287,16 @@ def test_bad_planner_values_raise(tmp_path, key, value):
 
 
 def test_planner_values_load_with_their_types(tmp_path):
-    """Planner values load as bool, int, float or text; a bound may be null; 30.0 counts as 30."""
+    """Planner values load as int, float or frame list; a bound may be null; 30.0 counts as 30."""
     planner = load('h12', 'safety_split')['planner']
-    for key in ('enabled', 'try_direct', 'simplify', 'shortcut'):
-        assert type(planner[key]) is bool, key
     for key in ('min_interpolation_steps', 'max_interpolation_steps', 'constraint_check_steps'):
         assert type(planner[key]) is int, key
-    for key in ('timeout', 'range', 'simplify_time', 'moving_speed', 'validity_resolution',
+    for key in ('timeout', 'simplify_time', 'moving_speed', 'validity_resolution',
                 'frame_limit_margin', 'frame_z_corridor_margin', 'start_limit_tolerance'):
         assert type(planner[key]) is float, key
     # the H1-2 sets no workspace bound; the obstacle clouds keep the arms off what is there
     for key in ('frame_x_max', 'frame_y_min', 'frame_y_max', 'frame_z_min', 'frame_z_max'):
         assert planner[key] is None, key
-    assert planner['planner'] == 'RRTConnect'
     assert planner['frame_names'] == ['left_grasp_frame', 'right_grasp_frame']
 
     # a frame bound may be null (no bound); a whole-number count may be written as a float

@@ -129,5 +129,5 @@ free. Check for zero failures and run [both closed-loop tests](../../../tests/si
 | `upper_ik: not starting` | Compare both config names and the sim flag against the pairing table. |
 | Follow gate times out | Check clock, state identity, estop samples, relay output and latched faults. |
 | IK has no solution | Read the logged closest sphere pairs and `controller.d_min`. Check the initial pose and limits. |
-| Planning fails | Verify planner enablement, service availability, fresh obstacle clouds and the goal’s reachability. |
+| Planning fails | Verify planner service availability, fresh obstacle clouds and the goal’s reachability. |
 | Tracking stalls | Compare measured pose, command, saturation and safety clipping. Use the rate probes in `tools/`. |

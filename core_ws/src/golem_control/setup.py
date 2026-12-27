@@ -8,18 +8,11 @@ package_name = 'golem_control'
 
 def files(pattern):
     """Return the files matching pattern that exist, sorted."""
-    # A --symlink-install build directory keeps dangling links to files deleted from the
-    # source; they are skipped.
     return [path for path in sorted(glob(pattern)) if os.path.isfile(path)]
 
 
 def config_files():
-    """
-    Return (install dir, files) for every directory under config/.
-
-    The annotated example.*.yaml files document the schemas and stay in the source tree, so
-    no loader or listing of the installed configs can take one for a real config.
-    """
+    """Return (install dir, files) for every config file excluding example.*.yaml."""
     entries = []
     top_configs = [
         path for path in sorted(glob('config/*.yaml'))
@@ -47,15 +40,16 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'launch'), files('launch/*.launch.py')),
-        # H1-2 lower-body policies' weights and READMEs; their specs live in config/h12/policies/
+        # Lower-body & whole-body policies' weights and metadata
         (os.path.join('share', package_name, 'policies', 'walk'),
             files('policies/walk/*')),
         (os.path.join('share', package_name, 'policies', 'fame'),
             files('policies/fame/*')),
         (os.path.join('share', package_name, 'policies', 'almi'),
             files('policies/almi/*')),
-        # HOMIE's network with its licence (CC BY-NC-SA) and README; homie_policy.py and
-        # the rest of the folder serve its MuJoCo script and stay in the source tree
+        (os.path.join('share', package_name, 'policies', 'lmg_h12'),
+            files('policies/lmg_h12/*')),
+        # HOMIE's network with its licence (CC BY-NC-SA 4.0) and README isolated
         (os.path.join('share', package_name, 'policies', 'homie'),
             ['policies/homie/deploy.onnx', 'policies/homie/LICENSE',
              'policies/homie/README.md']),
@@ -78,6 +72,9 @@ setup(
     entry_points={
         'console_scripts': [
             'lower_control_node = golem_control.ros.lower_node:main',
+            'upper_control_node = golem_control.ros.upper_node:main',
+            'whole_body_control_node = golem_control.ros.whole_body_node:main',
+            'joint_state_publisher = golem_control.ros.joint_state_publisher:main',
         ],
     },
 )

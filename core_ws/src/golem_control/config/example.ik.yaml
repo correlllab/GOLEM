@@ -1,0 +1,95 @@
+# Every key of an upper-body IK controller config (config/<robot>/ik/<name>.yaml), with its
+# meaning, units and allowed values; read by golem_control.lifecycle.ik_config. This file
+# documents the schema: setup.py does not install it, and test_ik_config.py checks that it
+# loads cleanly.
+
+topics:
+  # ROS topic under /safety/ where upper-body LowCmds are published (never /lowcmd or rt/*)
+  low_cmd: /safety/lowcmd_upper_in
+  # ROS topic providing measured unitree_hg/LowState
+  low_state: /lowstate
+
+controller:
+  # end-effector linear speed limit (m/s, > 0)
+  v_lim: 1.0
+  # end-effector angular speed limit (rad/s, > 0)
+  w_lim: 2.0
+  # IK joint speed limit (rad/s, > 0)
+  dq_lim: 0.83
+  # self-collision barrier minimum sphere distance (m, >= 0)
+  d_min: 0.02
+  # default /grasp_frame_target timeout when goal duration is 0 (s, > 0)
+  timeout: 5.0
+  # URDF frame where the /lowstate IMU is mounted (defaults to robot.yaml imu_frame)
+  imu_frame: torso_link
+  # mapping {held_joint: target_rad} over robot.yaml held_joints
+  hold_targets:
+    torso_joint: 0.0
+  # largest IK joint velocity at which IK is considered converged (rad/s, > 0)
+  threshold_ik: 0.0001
+  # grasp goal linear reach tolerance (m, > 0)
+  threshold_linear: 0.002
+  # grasp goal angular reach tolerance (rad, > 0)
+  threshold_angular: 0.01
+  # max wait for first fresh /lowstate before enabling motors (s, > 0)
+  state_timeout: 5.0
+  # max wait for golem_safety to relay commands on /lowcmd (s, > 0)
+  startup_timeout: 30.0
+  # max duration for startup posture sequence after follow gate opens (s, > 0)
+  startup_move_timeout: 30.0
+  # rad (>= 0; 0 disables follow gate): max lead over measured q before safety relays
+  follow_tolerance: 0.05
+  # max /lowstate staleness on hardware domain 0 (ms; <= 0 disables check)
+  max_state_lag_ms: 50.0
+
+# Planner settings consumed by golem_ompl when planning for this controller config
+planner:
+  timeout: 1.0
+  simplify_time: 1.0
+  moving_speed: 0.30
+  min_interpolation_steps: 30
+  max_interpolation_steps: 300
+  validity_resolution: 0.0025
+  constraint_check_steps: 10
+  frame_names: [left_grasp_frame, right_grasp_frame]
+  frame_x_max: null
+  frame_y_min: null
+  frame_y_max: null
+  frame_z_min: null
+  frame_z_max: null
+  frame_limit_margin: 0.01
+  frame_z_corridor_margin: 0.05
+  start_limit_tolerance: 0.05
+
+frequency:
+  # IK control loop rate (Hz, > 0)
+  ctrl_hz: 30
+  # /safety/lowcmd_upper_in publication thread rate (Hz, > 0)
+  pub_hz: 500
+  # follow-gate check thread rate (Hz, > 0)
+  check_hz: 1000
+
+gains:
+  # scalar or list over upper_slots: position (Nm/rad), damping (Nm*s/rad), integral (Nm/(rad*s))
+  kp: [160.0,
+       240.0, 200.0, 150.0, 150.0, 120.0, 120.0, 120.0,
+       240.0, 200.0, 150.0, 150.0, 120.0, 120.0, 120.0]
+  kd: [10.0,
+       12.0, 12.0, 12.0, 12.0, 3.0, 3.0, 3.0,
+       12.0, 12.0, 12.0, 12.0, 3.0, 3.0, 3.0]
+  ki: [60.0,
+       600.0, 600.0, 400.0, 400.0, 100.0, 100.0, 100.0,
+       600.0, 600.0, 400.0, 400.0, 100.0, 100.0, 100.0]
+
+limits:
+  clip:
+    # rad (>= 0): inset inside joint table limits; scalar, upper_slots list, or body_joints list
+    position_offset: 0.034907
+    # fraction of dq_max (>= 0)
+    velocity_ratio: 0.10
+    # fraction of tau_max (>= 0)
+    torque_ratio: 0.60
+  # Nm (>= 0): steady-state integral torque bias clamp (bounded within tau_clip_limits)
+  integral: [120.0,
+             5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0,
+             5.0, 5.0, 5.0, 5.0, 3.0, 3.0, 3.0]

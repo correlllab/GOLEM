@@ -16,7 +16,7 @@ resolved into the pelvis frame through TF once, when the goal is accepted; an ar
 its command. STANCE_FRAME is one such frame, which publish_stance() broadcasts: a target given in it keeps its height
 over the ground whatever the pelvis's height when it arrives, where one in the pelvis frame sinks with a crouched
 pelvis. Goals run one at a time, in the order they came, driving the targeted arms directly to the commanded poses
-(MarlController.request_arm_goal; ``plan`` is ignored, as path planning belongs outside lmg_deploy). A running goal
+(MarlController.request_arm_goal; path planning lives outside the arm controllers in golem_ompl). A running goal
 succeeds once every targeted grasp frame stays within the tolerance for settle_s (robot time), and aborts at its
 timeout (robot time from its start; 0: the default); a cancel or the timeout stops the torso and targeted arms where
 they are (MarlController.hold_joints). abort_all() aborts the running and queued goals (a fault, a stale /lowstate,

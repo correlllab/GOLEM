@@ -190,8 +190,8 @@ class StartChecks(Node):
         legs = self.count_publishers(LEGS_TOPIC) > 0
         found['robot'] = robot_report(whole_body, legs, self._step_gait)
         ready = self._planner.service_is_ready()
-        # only the split controller (frame_task_server) calls the arm planner; lmg_deploy does not
-        missing = 'missing' if legs else OFF
+        # golem_skills calls the arm planner for both the split and whole-body stacks
+        missing = 'missing' if (whole_body is not None or legs) else OFF
         found['planner'] = ('', 'arm planner: running') if ready else (
             missing, f'arm planner: {PLAN_SERVICE} is not there; planned arm goals will be '
                      'refused. Start golem_ompl')

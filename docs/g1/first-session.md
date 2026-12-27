@@ -282,13 +282,13 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
      orientation: {x: 0.6986, y: 0.2252, z: -0.3308, w: 0.5931}}},
     right: {header: {frame_id: pelvis}, pose: {position: {x: 0.3407, y: -0.0721, z: -0.0623},
      orientation: {x: 0.6986, y: -0.2252, z: -0.3308, w: -0.5931}}},
-    plan: false, timeout: {sec: 30}}"
+    timeout: {sec: 30}}"
 ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
   "{left: {header: {frame_id: pelvis}, pose: {position: {x: 0.3213, y: 0.1116, z: 0.0952},
      orientation: {x: 0.7071, y: 0.0, z: -0.0001, w: 0.7071}}},
     right: {header: {frame_id: pelvis}, pose: {position: {x: 0.3213, y: -0.1116, z: 0.0952},
      orientation: {x: 0.7071, y: 0.0, z: -0.0001, w: -0.7071}}},
-    plan: false, timeout: {sec: 30}}"
+    timeout: {sec: 30}}"
 ```
 
 A goal reports `success: true` (`outcome` 1, `REACHED`) once both grasp frames

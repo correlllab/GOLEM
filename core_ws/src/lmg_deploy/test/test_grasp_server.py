@@ -84,9 +84,9 @@ class Rig:
         """Return the arm's grasp-frame pose (position, quaternion wxyz) at the rig's joints."""
         return self.kin.frame_poses(self.q, list(GRASP_FRAMES))[arm]
 
-    def send(self, targets, frame_id="pelvis", timeout=0.0, feedback=None, plan=False):
+    def send(self, targets, frame_id="pelvis", timeout=0.0, feedback=None):
         """Send a goal {arm: (position, quaternion wxyz)}; return its goal handle."""
-        goal = GraspFrameTarget.Goal(plan=plan)
+        goal = GraspFrameTarget.Goal()
         for arm, (pos, quat) in targets.items():
             stamped = goal.left if arm == 0 else goal.right
             stamped.header.frame_id = frame_id

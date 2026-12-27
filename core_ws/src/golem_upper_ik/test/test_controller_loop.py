@@ -20,9 +20,6 @@ of following it.
 Under use_sim_time the start-up's waits count the sim's /clock (SimClock): its timeouts are s
 of sim time, whether the sim runs faster or slower than the wall clock.
 
-A planned goal's request to golem_ompl carries the measured state, the last command and the
-clip range; without a self-collision model nothing is requested.
-
 The acceleration limit: its stop step, step bounds and per-arm factor, and over whole IK-stepped
 moves (a start-up move, a direct goal, a goal into a position limit) every command's change of
 step on both robots.
@@ -273,104 +270,30 @@ def test_startup_home_ee_target_and_zero_gain_shutdown(ros, models, robot):
             assert (motor.mode, motor.kp, motor.kd, motor.tau) == (0, 0.0, 0.0, 0.0), slot
 
 
-@pytest.mark.parametrize('raising', ['handler', 'planner'])
-def test_shutdown_stops_the_planner_and_detaches_the_state_whatever_raises(raising):
-    """A handler or plan client whose shutdown raises still leaves nothing behind.
+def test_shutdown_detaches_the_state_and_closes_the_clock_when_handler_raises():
+    """A handler whose shutdown raises still leaves nothing behind.
 
-    The plan client is still shut down, the state source detached and the robot clock
-    closed, and the error propagates.
+    The state source is still detached and the robot clock closed, and the error propagates.
     """
     from golem_upper_ik.core.controller.upper_controller import UpperController
     calls = []
 
     def part(name, method='shutdown'):
-        """Return a part whose method is noted, raising for the part under test."""
+        """Return a part whose method is noted, raising for the handler."""
         def stop():
-            """Note the call; raise for the part under test."""
+            """Note the call; raise for the handler."""
             calls.append(name)
-            if name == raising:
-                raise RuntimeError(f'the {name} failed')
+            if name == 'handler':
+                raise RuntimeError('the handler failed')
         return type(name, (), {method: staticmethod(stop)})()
 
     controller = UpperController.__new__(UpperController)
     controller.low_cmd_handler = part('handler')
-    controller.planner = part('planner')
     controller.robot_model = part('state')
     controller.clock = part('clock', 'close')
-    with pytest.raises(RuntimeError, match=f'the {raising} failed'):
+    with pytest.raises(RuntimeError, match='the handler failed'):
         controller.shutdown()
-    assert calls == ['handler', 'planner', 'state', 'clock']
-
-
-@pytest.mark.parametrize('robot', ROBOTS)
-def test_a_planned_goals_request_carries_the_controllers_state(ros, models, robot):
-    """The plan request carries what the planner needs to continue from the last command.
-
-    The measured state (every body joint), the start at the last command where the arm sags
-    below it, the clip range, each target in the pelvis frame, the control period, the
-    planner section's speed and budget, and the acceleration limit.
-    """
-    from golem_upper_ik.core.controller.upper_controller import ACCEL_LIMIT, UpperController
-    profile = profile_of(robot)
-    config = config_of(robot, CONFIGS[robot])
-    robot_ = FollowingRobot(ros, profile, body_pose(profile, 'prep' if robot == 'h12' else 'home'),
-                            '/lowcmd')
-    model = shared_model(ros, models, robot)
-    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
-                                 init=False)
-    ros.on_close(controller.shutdown)
-    assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
-    sag = np.zeros(len(profile.body_joints))
-    sag[model.reduced_mask] = 0.01
-    robot_.set_sag(sag)
-    controller._apply_joint_position(controller.low_cmd_handler.q_cmd.astype(np.float64))
-    assert wait_for(lambda: np.max(np.abs(model.state['q'] + sag
-                                          - controller.low_cmd_handler.q_cmd)) < 1e-5, 2.0)
-    target = np.eye(4)
-    target[:3, 3] = (0.3, 0.2, 0.1)
-    request = controller._plan_request({'left': target}, 3.0)
-
-    assert list(request.measured.name) == list(profile.body_joints)
-    np.testing.assert_allclose(request.measured.position, model.state['q'], atol=1e-6)
-    ik_joints = [name for name, kept in zip(profile.body_joints, model.reduced_mask) if kept]
-    assert list(request.start.name) == ik_joints
-    np.testing.assert_allclose(request.start.position,
-                               controller.low_cmd_handler.q_cmd[model.reduced_mask], atol=1e-6)
-    clip = config['limits']['q_clip_limits']
-    np.testing.assert_array_equal(request.position_lower, clip[:, 0])
-    np.testing.assert_array_equal(request.position_upper, clip[:, 1])
-    assert request.left_pose.header.frame_id == 'pelvis'
-    assert request.right_pose.header.frame_id == ''
-    position = request.left_pose.pose.position
-    assert (position.x, position.y, position.z) == (0.3, 0.2, 0.1)
-    assert request.left_pose.pose.orientation.w == pytest.approx(1.0)
-    assert list(request.goal_joints.name) == []
-    assert request.dt == pytest.approx(controller.dt)
-    # 0 where the config leaves the key out: the planner's own setting, from the same config
-    assert request.frame_speed == config['planner'].get('moving_speed', 0.0)
-    assert request.plan_timeout == config['planner'].get('timeout', 0.0)
-    assert request.max_acceleration == ACCEL_LIMIT
-    assert request.ik_timeout == 3.0
-
-
-@pytest.mark.parametrize('robot', ROBOTS)
-def test_a_robot_without_a_self_collision_model_does_not_plan(robot):
-    """Without a self-collision model, a planned goal is refused before any request."""
-    from dataclasses import replace
-    from golem_upper_ik.core.controller.upper_controller import UpperController
-    from golem_upper_ik.core.plan_client import PlannerUnavailableError
-    from golem_upper_ik.profile import robot_config
-    controller = UpperController.__new__(UpperController)
-    controller.profile = replace(profile_of(robot), collision=None)
-    controller.config = {'planner': {}, 'source': 'test'}
-    controller.planner = None  # a request would fail on it
-    display = robot_config(robot)['display_name']
-    with pytest.raises(PlannerUnavailableError) as error:
-        controller.plan_to_targets({'left': np.eye(4)}, 1.0)
-    assert str(error.value) == (
-        f'Planning is unavailable: the {display} has no self-collision model (its profile, '
-        f'golem_upper_ik/config/{robot}/robot.yaml, names no sphere URDF and SRDF); send the '
-        'goal with plan=false')
+    assert calls == ['handler', 'state', 'clock']
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -1567,45 +1490,3 @@ def test_a_flagged_joint_reaches_the_next_goal_only_if_it_moves(ros, models, rob
     assert controller._tau_bias[elbow] == pytest.approx(load[elbow],
                                                         abs=0.05 * kp[elbow] * BLOCK_LEAD)
     assert not controller._steady['blocked'][elbow]
-
-
-@pytest.mark.parametrize('outcome',
-                         ['PLANNED', 'PLANNED_APPROXIMATE', 'NO_IK_SOLUTION', 'NO_PATH'])
-def test_a_planned_goals_reply_gives_its_path_and_any_remaining_error(outcome):
-    """PLANNED and PLANNED_APPROXIMATE give the path; only the latter sets planned_errors.
-
-    planned_errors holds the targeted arms' (m, rad) from the reply; any other outcome raises,
-    and a later exact plan clears what an approximate one left.
-    """
-    from types import SimpleNamespace
-    from custom_ros_messages.srv import PlanArmTrajectory
-    from golem_upper_ik.core.controller.upper_controller import UpperController
-    from trajectory_msgs.msg import JointTrajectoryPoint
-    Response = PlanArmTrajectory.Response
-    profile = profile_of('h12')
-    controller = UpperController.__new__(UpperController)
-    controller.profile = profile
-    mask = np.zeros(len(profile.body_joints), dtype=bool)
-    mask[:2] = True
-    controller.robot_model = SimpleNamespace(reduced_mask=mask,
-                                             model_body_reduced=SimpleNamespace(nq=2))
-    controller._check_planning = lambda: None
-    controller.update_ik_solver = lambda: None
-    controller._plan_request = lambda targets, ik_timeout: 'request'
-    controller.planned_errors = {'left': (1.0, 1.0)}
-    response = Response(outcome=getattr(Response, outcome), message='why',
-                        left_error_m=0.08, left_error_rad=0.02)
-    response.trajectory.joint_names = list(profile.body_joints[:2])
-    response.trajectory.points = [JointTrajectoryPoint(positions=[0.1, 0.2])]
-    controller.planner = SimpleNamespace(call=lambda request, stop=None: response)
-    if outcome in ('NO_IK_SOLUTION', 'NO_PATH'):
-        with pytest.raises(RuntimeError, match='why'):
-            controller.plan_to_targets({'left': np.eye(4)}, 1.0)
-        assert controller.planned_errors is None
-        return
-    path = controller.plan_to_targets({'left': np.eye(4)}, 1.0)
-    np.testing.assert_array_equal(path, [[0.1, 0.2]])
-    if outcome == 'PLANNED':
-        assert controller.planned_errors is None
-    else:
-        assert controller.planned_errors == {'left': (0.08, pytest.approx(0.02))}

@@ -126,9 +126,11 @@ node's other callbacks going on. A robot without a self-collision model serves t
 refuses every request. On SIGINT or SIGTERM the process exits at once, a plan in progress with
 it (`golem_upper_ik`'s `utility.run`).
 
-`golem_bringup` starts it beside the arm controller, on the arm controller's config: the
-H1-2's `h12_control.launch.py` (with `use_frame_task`) and the G1's `g1_core.launch.py`.
-`golem_upper_ik`'s `frame_task_server` sends its `plan: true` goals here.
+`golem_bringup` starts it alongside the arm stack: the H1-2's
+`h12_control.launch.py` (with `use_frame_task`), `lmg_sim.launch.py` /
+`lmg_real.launch.py`, and the G1's `g1_core.launch.py`. `golem_skills` calls
+`/plan_arm_trajectory` for planned arm moves and streams the resulting
+grasp-frame pose waypoints to `/grasp_frame_target`.
 
 ## Tests
 

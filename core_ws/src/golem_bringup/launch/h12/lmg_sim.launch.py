@@ -85,6 +85,12 @@ def generate_launch_description():
             # Empty for the sim's estop box, as estop_node reads the real one.
             'estop_serial_port': '',
         }),
+        # The arm planner for golem_skills (/plan_arm_trajectory), shared with the split stack.
+        include('golem_ompl', 'planner.launch.py', {
+            **sim_time,
+            'robot': 'h12',
+            'config': 'safety_split.yaml',
+        }),
         # The policy, on all 27 joints, behind lmg_real's operator gates.
         include('golem_bringup', 'h12/h12_locomanipulationgame.launch.py', {
             **sim_time,

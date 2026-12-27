@@ -6,25 +6,16 @@ SkillsNode instance, so it calls SkillsBase's clients and primitives through
 `self`.
 """
 
-from .open_door import OpenDoorSkill
-from .close_door import CloseDoorSkill
-from .open_lid import OpenLidSkill
-from .close_lid import CloseLidSkill
 from .navigate import NavigateSkill
 from .grasp import GraspSkill
 from .pick_place import PickPlaceSkill
 from .place import PlaceSkill
-from .press import PressSkill
-from .slide_rack import SlideRackSkill
-from .turn import TurnSkill
 from .frontier_explore import FrontierExploreSkill
 from .step import StepSkill
 from .locate import LocateSkill
 from .find_object import FindObject
 
 __all__ = [
-    'OpenDoorSkill', 'CloseDoorSkill', 'OpenLidSkill', 'CloseLidSkill',
-    'NavigateSkill', 'GraspSkill', 'PickPlaceSkill', 'PlaceSkill', 'PressSkill',
-    'SlideRackSkill', 'TurnSkill', 'FrontierExploreSkill', 'StepSkill', 'LocateSkill',
-    'FindObject',
+    'NavigateSkill', 'GraspSkill', 'PickPlaceSkill', 'PlaceSkill',
+    'FrontierExploreSkill', 'StepSkill', 'LocateSkill', 'FindObject',
 ]

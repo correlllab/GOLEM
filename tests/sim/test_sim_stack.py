@@ -325,7 +325,6 @@ class Driver(nav_test.SimDriver):
             o = target.pose.orientation
             o.x, o.y, o.z, o.w = v[3:]
             setattr(goal, arm, target)
-        goal.plan = False
         goal.timeout.sec = ARM_GOAL_S
         self.mark(f"{name}_sent")
         self.arm_error = None

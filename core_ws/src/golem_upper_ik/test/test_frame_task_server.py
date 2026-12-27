@@ -3,10 +3,9 @@
 In this process, frame_task_server against a robot that executes and relays its commands
 (FollowingRobot), sharing the session's robot model: pelvis-frame grasp-frame goals whatever
 the IMU says, a goal's timeout in sim time, the fresh-state wait, the stale-state abort,
-planned goals (planned by ros_harness.PlanServer, which plays golem_ompl's arm_planner_server),
-the goal start from the last command, the hold pinned at a limit, and
-execute_path's pacing; /grasp_frame_target's goals in the pelvis frame and through TF,
-planned, refused, timed out and canceled, and the grasp pose topics.
+the goal start from the last command, and the hold pinned at a limit; /grasp_frame_target's
+goals in the pelvis frame and through TF, refused, timed out and canceled, and the grasp
+pose topics.
 
 Then the installed console scripts as processes: joint_state_publisher's /joint_states,
 the parameters both nodes refuse, frame_task_server's shutdown on a signal, and its command
@@ -30,7 +29,7 @@ import yaml
 from golem_upper_ik.profile import known_robots
 
 from ros_harness import (
-    TEST_DOMAIN, CommandRecorder, FakeRobot, FollowingRobot, PlanServer, RelayedRobot, SimClock,
+    TEST_DOMAIN, CommandRecorder, FakeRobot, FollowingRobot, RelayedRobot, SimClock,
     Spring, body_pose, profile_of, shared_model, slots_of, wait_for,
 )
 
@@ -317,48 +316,6 @@ def test_stale_state_does_not_abort_a_goal_off_the_real_robots_domain(ros, model
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
-def test_planned_goals(ros, models, robot):
-    """Planned goals to a posture's grasp-frame poses, back, then 5 cm forward, are reached.
-
-    The targets are the grasp frames at the named configurations (the model's forward
-    kinematics, every other joint as measured). The G1 goes out to t_pose; the H1-2, whose
-    t_pose is past its planner frames' y limit, to arms_front_45.
-    """
-    profile = profile_of(robot)
-    config = config_of(robot, CONFIGS[robot])
-    threshold_linear = config['controller']['threshold_linear']
-    robot_ = FollowingRobot(ros, profile, body_pose(profile, START[robot]), '/lowcmd')
-    model = shared_model(ros, models, robot)
-    poses = {arm: PoseRecorder(ros, f'/{arm}_grasp_frame_pose') for arm in ('left', 'right')}
-    plans = PlanServer(ros, profile)
-    server_of(ros, model, CONFIGS[robot])
-    assert wait_for(lambda: all(recorder.poses for recorder in poses.values()), 5.0)
-    frames = [frame.name for frame in profile.grasp_frames]
-    client = GraspClient(ros)
-
-    def reached(targets):
-        """Return whether both grasp frames are within threshold_linear of targets."""
-        time.sleep(0.2)
-        return all(np.linalg.norm(_matrix(poses[arm].poses[-1])[:3, 3] - targets[arm][:3, 3])
-                   <= threshold_linear + 1e-4 for arm in targets)
-
-    for name in ({'h12': 'arms_front_45', 'g1': 't_pose'}[robot], START[robot]):
-        q = body_pose(profile, name)
-        targets = {arm: model.get_frame_transformation_body(frame, q)
-                   for arm, frame in zip(('left', 'right'), frames)}
-        status, result = client.run(grasp_goal(plan=True, timeout=30.0, **targets), 40.0)
-        assert status == GoalStatus.STATUS_SUCCEEDED and result.success, (name, result)
-        assert reached(targets), name
-
-    target = _shifted(_matrix(poses['left'].poses[-1]), (0.05, 0.0, 0.0))
-    status, result = client.run(grasp_goal(left=target, plan=True, timeout=20.0))
-    assert status == GoalStatus.STATUS_SUCCEEDED and result.success, result
-    assert reached({'left': target})
-    assert robot_.commands > 0
-    assert len(plans.requests) == 3
-
-
-@pytest.mark.parametrize('robot', ROBOTS)
 def test_goals_start_from_the_last_command(ros, models, robot):
     """A goal starts from the last command within the gap, past it from the measured pose."""
     profile = profile_of(robot)
@@ -447,61 +404,13 @@ def test_controller_keeps_the_ik_in_the_clip_range(ros, models, robot):
     assert controller.ik_solver.configuration_reduced.model is model.model_body_reduced
 
 
-def test_execute_path_waits_for_the_follow_gate(ros, models):
-    """execute_path is refused while nothing relays the commands."""
-    from golem_upper_ik.core.controller.upper_controller import UpperController
-    profile = profile_of('h12')
-    config = config_of('h12', CONFIGS['h12'])
-    model = shared_model(ros, models, 'h12')
-    # nothing relays the commands: a path's absolute waypoints would run ahead of a robot
-    # that is not following, so it is refused
-    robot_ = RelayedRobot(ros, profile, body_pose(profile, START['h12']), '/lowcmd')
-    robot_.start()
-    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
-                                 init=False)
-    ros.on_close(controller.shutdown)
-    path = np.linspace(profile.named_configs['prep'], profile.named_configs['prep'] + 0.05, 30)
-    with pytest.raises(RuntimeError, match='follow gate'):
-        controller.execute_path(path)
-
-
-def test_execute_path_paces_at_dt_minus_work(ros, models, monkeypatch):
-    """A path plays back at the control period, the checks' time inside it."""
-    profile = profile_of('h12')
-    config = config_of('h12', CONFIGS['h12'])
-    model = shared_model(ros, models, 'h12')
-    q0 = body_pose(profile, START['h12'])
-    FollowingRobot(ros, profile, q0, '/lowcmd')
-    from golem_upper_ik.core.controller.upper_controller import UpperController
-    controller = UpperController(ros.node('controller'), profile, config, robot_model=model,
-                                 init=False)
-    ros.on_close(controller.shutdown)
-    assert wait_for(lambda: controller.low_cmd_handler.following, 2.0)
-    # each waypoint's checks take 10 ms: a step that slept the whole period after them would
-    # stretch a 30-waypoint path by 0.3 s
-    check = model.check_collision_free_reduced
-
-    def slow_check(q_reduced):
-        """Check collisions after 10 ms of work."""
-        time.sleep(0.01)
-        return check(q_reduced)
-    monkeypatch.setattr(model, 'check_collision_free_reduced', slow_check)
-    path = np.linspace(profile.named_configs['prep'], profile.named_configs['prep'] + 0.05, 30)
-    start = time.monotonic()
-    controller.execute_path(path)
-    elapsed = time.monotonic() - start
-    assert len(path) * controller.dt - 0.05 < elapsed < len(path) * controller.dt + 0.15
-    np.testing.assert_allclose(controller.low_cmd_handler.q_cmd[ik_slots(profile)], path[-1],
-                               atol=1e-6)
-
-
 def grasp_outcome(name):
     """Return the GraspFrameTarget result's outcome constant called name."""
     from custom_ros_messages.action import GraspFrameTarget
     return getattr(GraspFrameTarget.Result, name)
 
 
-def grasp_goal(left=None, right=None, frame_id='pelvis', plan=False, timeout=0.0):
+def grasp_goal(left=None, right=None, frame_id='pelvis', timeout=0.0):
     """Return a GraspFrameTarget goal: each arm's 4x4 target in frame_id, None for none.
 
     timeout in s, 0 for controller.timeout.
@@ -514,7 +423,6 @@ def grasp_goal(left=None, right=None, frame_id='pelvis', plan=False, timeout=0.0
             stamped = getattr(goal, arm)
             stamped.header.frame_id = frame_id
             stamped.pose = matrix_to_pose(target)
-    goal.plan = plan
     goal.timeout.sec = int(timeout)
     goal.timeout.nanosec = int((timeout - int(timeout)) * 1e9)
     return goal
@@ -732,23 +640,6 @@ def test_stop_joints_commands_the_measured_pose_plus_the_resting_offset(ros, mod
     np.testing.assert_array_equal(after[others], command[others])
 
 
-@pytest.mark.parametrize('robot', ROBOTS)
-def test_planned_grasp_frame_target(ros, models, robot):
-    """A planned goal moves both grasp frames to their targets along a plan."""
-    config = config_of(robot, CONFIGS[robot])
-    threshold_linear = config['controller']['threshold_linear']
-    PlanServer(ros, profile_of(robot))
-    _, _, _, poses = grasp_server(ros, models, robot)
-    targets = {arm: _shifted(_matrix(poses[arm].poses[-1]), (0.04, 0.0, 0.0))
-               for arm in ('left', 'right')}
-    status, result = GraspClient(ros).run(grasp_goal(plan=True, timeout=20.0, **targets))
-    assert status == GoalStatus.STATUS_SUCCEEDED and result.success, result.message
-    time.sleep(0.2)
-    for arm in ('left', 'right'):
-        reached = _matrix(poses[arm].poses[-1])
-        assert np.linalg.norm(reached[:3, 3] - targets[arm][:3, 3]) <= threshold_linear + 1e-4
-
-
 def _world(translation, yaw):
     """Return a 4x4 pose of the pelvis in a world frame: translation (m), yaw (rad)."""
     pose = np.eye(4)
@@ -894,18 +785,15 @@ def test_grasp_frame_target_times_out(ros, models):
     assert 1.0 <= time.monotonic() - start < 2.0
 
 
-@pytest.mark.parametrize('plan', [False, True])
-def test_canceled_grasp_frame_target_holds_where_it_is(ros, models, tmp_path, plan):
-    """A cancel ends a direct move or a planned path where it is, and the arms hold there."""
-    # slow enough that the move or the path is still under way at the cancel
-    planner = {'moving_speed': 0.02}
-    config = edited_config(tmp_path, 'h12', CONFIGS['h12'], planner=planner, v_lim=0.02)
-    PlanServer(ros, profile_of('h12'))
+def test_canceled_grasp_frame_target_holds_where_it_is(ros, models, tmp_path):
+    """A cancel ends a direct move where it is, and the arms hold there."""
+    # slow enough that the move is still under way at the cancel
+    config = edited_config(tmp_path, 'h12', CONFIGS['h12'], v_lim=0.02)
     following, _, _, poses = grasp_server(ros, models, 'h12', config=config)
     start = _matrix(poses['left'].poses[-1])
     target = _shifted(start, (0.05, 0.0, 0.0))
     client = GraspClient(ros)
-    handle = client.send(grasp_goal(left=target, plan=plan, timeout=30.0))
+    handle = client.send(grasp_goal(left=target, timeout=30.0))
     begun = following.measured()
     assert wait_for(lambda: np.max(np.abs(following.measured() - begun)) > 0.005, 60.0)
     time.sleep(0.5)
@@ -913,8 +801,7 @@ def test_canceled_grasp_frame_target_holds_where_it_is(ros, models, tmp_path, pl
     status, result = client.outcome(handle)
     assert status == GoalStatus.STATUS_CANCELED and not result.success
     assert result.outcome == grasp_outcome('CANCELED')
-    expected = 'canceled during the path' if plan else 'canceled; the arms hold where they are'
-    assert result.message.startswith(expected), result.message
+    assert result.message.startswith('canceled; the arms hold where they are'), result.message
     # the last step's command may still be on its way at the result
     time.sleep(0.1)
     held = following.measured()
@@ -951,38 +838,6 @@ def test_canceling_overlapping_goals_stops_the_arms_for_good(ros, models, tmp_pa
     np.testing.assert_array_equal(following.measured(), held)
     moved = np.linalg.norm(_matrix(poses['right'].poses[-1])[:3, 3] - start['right'][:3, 3])
     assert moved < 0.003, moved
-
-
-def test_a_cancel_while_planning_ends_the_goal_and_drops_the_late_reply(ros, models):
-    """A cancel while the planner works ends the goal at once; its late reply moves nothing.
-
-    The planner takes 2 s per reply: the goal canceled after 0.5 s ends canceled with the arms
-    where they were, they stay there when the abandoned reply comes, and the next planned
-    goal, answered after it, is reached.
-    """
-    plans = PlanServer(ros, profile_of('h12'), delay=2.0)
-    following, _, _, poses = grasp_server(ros, models, 'h12')
-    start = _matrix(poses['left'].poses[-1])
-    target = _shifted(start, (0.04, 0.0, 0.0))
-    client = GraspClient(ros)
-    begun = following.measured()
-    handle = client.send(grasp_goal(left=target, plan=True, timeout=30.0))
-    assert wait_for(lambda: len(plans.requests) == 1, 5.0)
-    time.sleep(0.5)
-    handle.cancel_goal_async()
-    started = time.monotonic()
-    status, result = client.outcome(handle)
-    assert time.monotonic() - started < 1.0
-    assert status == GoalStatus.STATUS_CANCELED and not result.success
-    assert result.outcome == grasp_outcome('CANCELED')
-    assert result.message.startswith('canceled while planning; the arms hold where they are'), \
-        result.message
-    # the abandoned reply comes 2 s after its request, and nothing follows it
-    time.sleep(2.0)
-    np.testing.assert_allclose(following.measured(), begun, atol=2e-3)
-    status, result = client.run(grasp_goal(left=target, plan=True, timeout=30.0), 40.0)
-    assert status == GoalStatus.STATUS_SUCCEEDED and result.success, result.message
-    assert len(plans.requests) == 2
 
 
 def executable(name):

@@ -1,0 +1,5 @@
+# The controller config each G1 safety config runs with (golem_control.lifecycle.pairing).
+# Format: ../example.pairing.yaml.
+pairs:
+  split: g1_split
+  sim_split: sim_split

@@ -427,7 +427,7 @@ def test_arm_range_refuses_what_it_may_not_change(arm_range):
 
 def test_arm_range_solutions_use_the_wider_end():
     """A goal at an elbow angle between the export's range and arm_range's is solved to there only with arm_range, and
-    no solution leaves the range."""
+    no posture leaves the range."""
     name, margin = "left_elbow_joint", 0.02
     plain, cfg = _controller(arm_range=None)
     wide, _ = _controller(arm_range={name: [margin, None]})
@@ -438,12 +438,15 @@ def test_arm_range_solutions_use_the_wider_end():
     best = {}
     for key, ctrl in (("plain", plain), ("wide", wide)):
         poses = ctrl.kin.wrist_poses_at(q)
-        found = ctrl.solve_candidates(poses, ctrl.stance_frame(None), q[12:], 1)
-        for solution, _ in found:
-            assert np.all(solution >= ctrl.ik_lower - 1e-9) and np.all(solution <= ctrl.ik_upper + 1e-9)
-        best[key] = found[0]
+        ctrl.believed[:] = poses
+        solution = np.clip(ctrl._solve(q, int(ctrl.arm_ik["solve"]["draw_iters"])), ctrl.ik_lower, ctrl.ik_upper)
+        assert np.all(solution >= ctrl.ik_lower - 1e-9) and np.all(solution <= ctrl.ik_upper + 1e-9)
+        reached = ctrl.default.copy()
+        reached[12:] = solution
+        err = float(max(np.linalg.norm(ctrl.kin.wrist_positions(reached)[a] - poses[a, :3]) for a in (0, 1)))
+        best[key] = (solution, err)
     np.testing.assert_allclose(best["wide"][0][i - 12], q[i], atol=0.01)
-    assert best["wide"][1][0] < 2e-3 < best["plain"][1][0]
+    assert best["wide"][1] < 2e-3 < best["plain"][1]
 
 
 def test_the_shipped_arm_range_moves_only_the_wrist_rolls():

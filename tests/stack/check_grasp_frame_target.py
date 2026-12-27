@@ -156,7 +156,6 @@ def main():
                 for pose in targets.values():
                     pose.position.x += args.offset
             goal = GraspFrameTarget.Goal()
-            goal.plan = False
             for side in ('left', 'right'):
                 target = PoseStamped(pose=targets[side])
                 target.header.frame_id = 'pelvis'

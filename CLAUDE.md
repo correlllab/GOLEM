@@ -68,15 +68,37 @@ Start in `core_ws/src/`. Use the [package overview](README.md#packages) and
 | Task | Where to look |
 |---|---|
 | Joint slots, identity, torque limits and estop | [golem_safety](core_ws/src/golem_safety/README.md), especially `robots/` and `config/<robot>/` |
-| Arm targets, collision checks and paths | [golem_upper_ik](core_ws/src/golem_upper_ik/README.md) and [golem_ompl](core_ws/src/golem_ompl/README.md) |
+| Direct arm pose tracking (split controller) | [golem_upper_ik](core_ws/src/golem_upper_ik/README.md) (`/grasp_frame_target`, Pink IK + self-collision barrier) |
+| Upper-body collision-free path planning | [golem_ompl](core_ws/src/golem_ompl/README.md) (`/plan_arm_trajectory`, one unified torso/waist + arms RRTConnect planner) |
 | Leg policy, startup and faults | [golem_lowerbody_rl](core_ws/src/golem_lowerbody_rl/README.md) |
-| Whole-body policy | [lmg_deploy](core_ws/src/lmg_deploy/README.md) and its [export rules](core_ws/src/lmg_deploy/policies/README.md) |
-| Navigation and lidar frames | [golem_slam](core_ws/src/golem_slam/README.md) |
+| Whole-body policy (direct arm pose tracking + walking) | [lmg_deploy](core_ws/src/lmg_deploy/README.md) and its [export rules](core_ws/src/lmg_deploy/policies/README.md) (`/grasp_frame_target`, no embedded planner) |
+| Task orchestration, grasp synthesis and stepping | `golem_skills` (`/skill/*`, calls `golem_ompl` via `arm_planner.py` and streams poses to `/grasp_frame_target`) |
+| Navigation, places, workspace bounds and lidar frames | [golem_slam](core_ws/src/golem_slam/README.md) |
 | Model paths and meshes | [golem_ros2_models](core_ws/src/golem_ros2_models/README.md) |
-| System identification | [golem_sys_id](core_ws/src/golem_sys_id/README.md) |
+| System identification and calibration bags | [golem_sys_id](core_ws/src/golem_sys_id/README.md) (`joint_excite` covers all 27 joints including wrists; `bags/` holds H1-2 recordings) |
 | Perception and memory | [model_server](core_ws/src/model_server/README.md) and [golem_object_memory](core_ws/src/golem_object_memory/README.md) |
 | Grippers and hands | `magpie_control` on H1-2 and [dex_3](core_ws/src/dex_3/README.md) on G1 |
-| ROS interfaces | `custom_ros_messages`, `magpie_msgs` and the packages nested under `unitree_ros2` |
+| ROS interfaces | `custom_ros_messages` (shared with other Correll Lab robots — preserve non-GOLEM lab messages), `magpie_msgs` and `unitree_ros2` |
+
+### Unified manipulation architecture
+
+Keep the manipulation stack strictly layered with one interface per boundary:
+
+1. **`golem_skills`** owns task flow, perception, grasp synthesis, stepping and
+   calling the planner (`golem_skills/arm_planner.py` → `/plan_arm_trajectory`).
+   It converts planned joint trajectories to pelvis grasp-frame poses via FK,
+   subsamples them to bounded pose waypoints and sends them to `/grasp_frame_target`.
+   Keep `golem_skills` decoupled from controller internals (no `lmg_deploy`
+   package dependency or controller-specific planning branches).
+2. **`golem_ompl`** is the sole collision-free arm/upper-body planner
+   (`/plan_arm_trajectory`), running one unified upper-body (torso/waist + arms)
+   direct-then-RRTConnect pipeline. Do not multiply planning modes or embed
+   alternate planners inside controllers.
+3. **`golem_upper_ik` and `lmg_deploy`** both implement the exact same direct
+   pose-tracking `/grasp_frame_target` contract (`left`, `right`, `timeout`;
+   outcomes `FAILED`, `REACHED`, `NOT_REACHED`, `CANCELED`). Neither controller
+   calls `/plan_arm_trajectory` or embeds grasp/path planning, so skills and
+   tools drive both controllers identically.
 
 Third-party/vendored (do not refactor): `FAST_LIO`, `livox_ros_driver2`,
 `unitree_ros2`, plus the top-level `unitree_sdk2_python`,
@@ -100,6 +122,10 @@ Unitree's G1 models in `CL_Assets/g1` (kept byte-for-byte upstream; its
    tree. Stage by path.
 4. Make submodule changes in their own repo. When authorized, commit and
    push there before advancing the parent pin. Never pin an unpushed commit.
+5. Prefer one reliable default pipeline and unified interfaces over multimodal
+   flags, controller-specific branches or never-set config parameters. Do not
+   ship unimplemented action/service stubs or duplicate entry points; delete
+   unused code and dead GOLEM-only interfaces together with their callers.
 
 ### Keep Markdown focused
 
@@ -191,21 +217,29 @@ before changing node order, flags or defaults.
   rotation about x before interpreting lateral velocity or yaw.
 - Run the whole-body `lmg_*` launches separately. They share the arm action
   and command inputs with the split controllers. Never run both together.
+  Both the split stack (`h12_control`, `g1_core`) and the whole-body stack
+  (`lmg_sim`, `lmg_real`) start `golem_ompl`'s `planner.launch.py` so
+  `golem_skills` calls `/plan_arm_trajectory` identically on either stack.
 
 ## 7. Skills
 
 See [commands and timeouts](core_ws/src/golem_bringup/common_cmds.md).
-Check `SKILL_ACTIONS` in `golem_skills/golem_skills/base.py` and the matching
-skill mixin. A registered server may accept a goal and then abort it as
-unimplemented. Inspect the result. The separate memory action belongs to
-`golem_object_memory`. Enable G1 sim skills with `use_skills:=true`.
+`SKILL_ACTIONS` in `golem_skills/golem_skills/base.py` lists only implemented
+skills (`locate`, `navigate`, `frontier_explore`, `step`, `grasp`, `place`,
+`pick_place`, plus `/golem_skills/reset_memory`); never register unimplemented
+stubs. Inspect each goal's result before sending the next. The separate memory
+action (`/skill/retrieve_memory`) belongs to `golem_object_memory`. Enable G1
+sim skills with `use_skills:=true`.
 
-- Send arm goals through `/grasp_frame_target`. Start from measured grasp
-  frames and keep direct moves split into bounded steps. Preserve the live
-  heartbeat check, cancellation on heartbeat loss and halt after a false beat.
-- Keep the leg balance guard active during arm moves. A recovery must never
-  extend a hand outward. Preserve obstacle checks, stale-odometry and stance
-  checks for steps, and zero velocity on every step exit.
+- Route planned arm moves through `golem_skills/arm_planner.py`
+  (`/plan_arm_trajectory`) and send every direct or planned pose waypoint
+  through `/grasp_frame_target`. Start from measured grasp frames and keep
+  direct moves split into bounded steps. Preserve the live heartbeat check,
+  cancellation on heartbeat loss and halt after a false beat.
+- Keep the leg balance guard active during arm moves. Planned waypoints never
+  count as relieving, and a recovery must never extend a hand outward. Preserve
+  obstacle checks, stale-odometry and stance checks for steps, and zero
+  velocity on every step exit.
 - Read the robot profile in `golem_skills/robots.py` for frames and postures.
   Check the action definitions for timeouts and the relevant mixin for
   prerequisites. Keep navigation and gripper behavior distinct from arm gating.
@@ -274,6 +308,11 @@ python3 -c 'from livox_ros_driver2.msg import CustomMsg'
 
 - **Only `golem_safety` writes `rt/lowcmd`.** Route body controllers through
   `/safety/*`. Dex3 hands write directly to `rt/dex3/<side>/cmd`.
+- **Keep `/grasp_frame_target` a pure direct pose-tracking interface** shared
+  identically by `golem_upper_ik` and `lmg_deploy`. Do not reintroduce a `plan`
+  flag or embedded path/grasp planners into arm controllers; keep collision-free
+  upper-body planning in `golem_ompl` (`/plan_arm_trajectory`), called from
+  `golem_skills`.
 - Require matching `mode_machine` (H1-2 6, G1 5) before engagement. Preserve
   zero gains until each input’s first valid command. Check joint limits from
   the first state. By default the relay reports quiet inputs and state and

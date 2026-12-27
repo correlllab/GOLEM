@@ -105,8 +105,8 @@ between thumb and fingers.
   5).
 - These containers use host networking on the selected domain (default 1), so their DDS traffic can
   reach other machines on your network. The test scripts keep it on the host.
-- The arm controller keeps the arms out of self-collision and plans with
-  OMPL (`plan: true`), as on the H1-2. Its spheres cover the Dex3-1 palms but
+- The arm controller keeps the arms out of self-collision, and `golem_skills`
+  plans collision-free paths with OMPL (`/plan_arm_trajectory`), as on the H1-2. Its spheres cover the Dex3-1 palms but
   not the fingers, and it keeps them 20 mm apart, as on the H1-2. `arms_down`
   rests the hands on the hips, inside the hip spheres, so a goal to it stops
   short and a planned one fails. `/grasp_frame_target` works as on the H1-2:

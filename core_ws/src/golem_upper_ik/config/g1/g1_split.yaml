@@ -29,7 +29,6 @@ controller:
   threshold_angular: 0.01
 
 planner:
-  planner: RRTConnect
   timeout: 1.0
   frame_names:
     - left_hand_palm_link

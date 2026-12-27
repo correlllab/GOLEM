@@ -30,7 +30,7 @@ setup(
     maintainer='maxconway',
     maintainer_email='maxlconway@gmail.com',
     description='Deploys the Locomanipulation_game MARL (legs + IK arms) policy on the H1-2',
-    license='TODO: License declaration',
+    license='MIT',
     extras_require={
         'test': [
             'pytest',

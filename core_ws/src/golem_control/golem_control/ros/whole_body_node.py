@@ -45,6 +45,7 @@ from golem_control.controllers.whole_body import (  # noqa: E402
     WholeBodyController,
     WholeBodyState,
     load_whole_body_config,
+    policy_key,
 )
 from golem_control.inputs.velocity import VelocitySources  # noqa: E402
 from golem_control.lifecycle.prepose import PreposeGate  # noqa: E402
@@ -92,23 +93,32 @@ class WholeBodyControlNode(Node):
         """Load policy config, calibration, controller, grasp server, and ROS interfaces."""
         super().__init__(NODE_NAME, **kwargs)
         share = get_package_share_directory('golem_control')
-        self.declare_parameter('robot', 'h12')
-        self.declare_parameter('policy_dir', os.path.join(share, 'policies', 'lmg_h12'))
-        self.declare_parameter('calibration_key', 'h12_sim')
+        self.declare_parameter('robot', '')
+        self.declare_parameter('policy_dir', '')
+        self.declare_parameter('calibration_key', '')
         self.declare_parameter(
             'imu_calibration_file', os.path.join(share, 'config', 'imu_calibration.yaml')
         )
         self.declare_parameter('wait_for_confirm', True)
         self.declare_parameter('disable_elastic_band', False)
-        self.declare_parameter('policy_name', 'lmg_h12')
+        self.declare_parameter('prepose_ramp_s', PREPOSE_RAMP_S)
+        self.declare_parameter('prepose_max_vel', PREPOSE_MAX_VEL)
+        self.declare_parameter('policy_name', '')
 
-        robot = str(self.get_parameter('robot').value)
-        policy_dir = str(self.get_parameter('policy_dir').value)
-        cal_key = str(self.get_parameter('calibration_key').value)
+        robot = str(self.get_parameter('robot').value).strip()
+        if not robot:
+            raise ValueError('parameter robot is required')
+        policy_dir = (
+            str(self.get_parameter('policy_dir').value).strip()
+            or os.path.join(share, 'policies', f'lmg_{robot}')
+        )
+        cal_key = str(self.get_parameter('calibration_key').value).strip() or robot
         cal_file = str(self.get_parameter('imu_calibration_file').value)
         self._wait_for_confirm = bool(self.get_parameter('wait_for_confirm').value)
         self._disable_band = bool(self.get_parameter('disable_elastic_band').value)
-        self._policy_name = str(self.get_parameter('policy_name').value)
+        self._prepose_ramp_s = float(self.get_parameter('prepose_ramp_s').value)
+        self._prepose_max_vel = float(self.get_parameter('prepose_max_vel').value)
+        explicit_policy_name = str(self.get_parameter('policy_name').value).strip()
         self._sim_time = bool(self.get_parameter('use_sim_time').value)
 
         self._profile = load_profile(robot)
@@ -118,6 +128,7 @@ class WholeBodyControlNode(Node):
             cfg = load_whole_body_config(policy_dir, robot=robot)
             cal = load_calibration(cal_file, cal_key)
             self._ctrl = WholeBodyController(cfg, profile=self._profile, imu_calibration=cal)
+        self._policy_name = explicit_policy_name or policy_key(self._ctrl.cfg.get('source'))
 
         self._lock = threading.Lock()
         self._state_name = 'waiting_heartbeat'
@@ -210,7 +221,7 @@ class WholeBodyControlNode(Node):
         if self._state_name != self._published_state:
             self._published_state = self._state_name
             self._state_pub.publish(String(data=self._state_name))
-        active = self._policy_name if self._state_name == 'engaged' else 'idle'
+        active = self._policy_name
         if active != self._published_policy:
             self._published_policy = active
             self._policy_pub.publish(String(data=active))
@@ -287,11 +298,12 @@ class WholeBodyControlNode(Node):
             response.message = 'engaged whole-body policy'
             return response
 
-    def _engage_locked(self, now: float) -> None:
+    def _engage_locked(self, now: float, *, blend: bool = True) -> None:
         """Transition into engaged whole-body control (lock held)."""
         state = self._latest_state
         self._vel.restart(now)
-        self._ctrl.reset(state, held_legs=self._last_cmd_q[self._ctrl.leg_slots])
+        held = self._last_cmd_q[self._ctrl.leg_slots] if blend else None
+        self._ctrl.reset(state, held_legs=held)
         self._state_name = 'engaged'
         self._engaged_at = now
         self._publish_status()
@@ -358,7 +370,9 @@ class WholeBodyControlNode(Node):
                 self._ramp_start_q = state.q.copy()
                 self._ramp_start_t = now
                 max_delta = float(np.max(np.abs(self._ctrl.default - self._ramp_start_q)))
-                self._ramp_dur = max(PREPOSE_RAMP_S, max_delta / PREPOSE_MAX_VEL)
+                self._ramp_dur = max(
+                    self._prepose_ramp_s, max_delta / max(self._prepose_max_vel, 1e-6)
+                )
                 self._state_name = 'prepose'
                 self._publish_status()
 
@@ -443,7 +457,7 @@ class WholeBodyControlNode(Node):
                 self._band_released = True
                 if self._state_name == 'engaged':
                     self._grasp.abort_all('restarting episode on elastic band release')
-                    self._engage_locked(self._now())
+                    self._engage_locked(self._now(), blend=False)
 
     def shutdown(self) -> None:
         """Shut down GraspTargetServer cleanly."""

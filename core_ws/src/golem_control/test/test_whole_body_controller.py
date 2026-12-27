@@ -35,6 +35,20 @@ def test_whole_body_controller_steps_nav_and_pink_arm_goal(torch_threads):
         gyro=np.zeros(3, dtype=np.float64),
     )
     ctrl.reset(state)
+    # Standing observation contract: gait_phase=[0, 0], gait_phase_cos=[1, 1], xyzw quats
+    obs_stand = ctrl._build_obs(
+        ('gait_phase', 'gait_phase_cos', 'ee_targets'),
+        ctrl.corrected_state(state),
+        np.zeros(27),
+        ctrl.rest_pose,
+        np.zeros((2, 6)),
+        np.zeros(12),
+        0.5,
+    )
+    np.testing.assert_allclose(obs_stand[:4], [0.0, 0.0, 1.0, 1.0], atol=1e-12)
+    # rest_pose quat is wxyz=[1, 0, 0, 0] -> xyzw=[0, 0, 0, 1]
+    np.testing.assert_allclose(obs_stand[7:11], [0.0, 0.0, 0.0, 1.0], atol=1e-12)
+
     ctrl.set_velocity_command(0.2, 0.0, 0.0)
     for _ in range(10):
         cmd = ctrl.step(state)
@@ -42,6 +56,7 @@ def test_whole_body_controller_steps_nav_and_pink_arm_goal(torch_threads):
         assert np.all(np.isfinite(cmd.q))
         assert np.all(cmd.q >= ctrl.lower - 1e-6)
         assert np.all(cmd.q <= ctrl.upper + 1e-6)
+    assert ctrl._step_count == 10
 
     # Request a reachable left grasp target slightly shifted from current grasp pose
     left_pos, left_quat = ctrl.grasp_poses(state.q)[0]

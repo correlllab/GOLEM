@@ -265,7 +265,10 @@ def test_whole_body_node_engages_and_serves_grasp_action(torch_threads):
         fut = confirm.call_async(Trigger.Request())
         assert _wait(fut.done, 2.0) and fut.result().success is True
         assert _wait(lambda: node.state_name == 'engaged', 2.0)
-        assert _wait(lambda: policies and policies[-1] == 'lmg_h12', 2.0)
+        assert _wait(
+            lambda: policies and policies[-1] == 'PPO-2026-12-21_0347_PaperV3_100Hz/agent_124800',
+            2.0,
+        )
 
         # Send a grasp goal at current pose -> REACHED
         client = ActionClient(helper, GraspFrameTarget, '/grasp_frame_target')

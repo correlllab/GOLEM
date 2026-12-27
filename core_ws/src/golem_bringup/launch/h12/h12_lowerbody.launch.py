@@ -52,7 +52,7 @@ def generate_launch_description():
         # The policy on the 12 leg joints, through safety_node's lower input. Every
         # argument is passed: Humble includes are not scoped, so an earlier include's
         # config, sim or start_delay would otherwise stand in for one left out.
-        include('golem_lowerbody_rl', 'lowerbody.launch.py', {
+        include('golem_control', 'lower_control.launch.py', {
             'robot': 'h12',
             'config': LaunchConfiguration('lowerbody_config'),
             'policy': LaunchConfiguration('policy'),

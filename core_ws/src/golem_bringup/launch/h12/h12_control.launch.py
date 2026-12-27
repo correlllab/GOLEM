@@ -115,7 +115,7 @@ def generate_launch_description():
 
     return LaunchDescription(args + [
         # First: its pairing check refuses before any node starts.
-        include('golem_upper_ik', 'upper_ik.launch.py', {
+        include('golem_control', 'upper_control.launch.py', {
             'robot': ROBOT,
             'config': LaunchConfiguration('frame_task_config'),
             'safety_config': safety_config,

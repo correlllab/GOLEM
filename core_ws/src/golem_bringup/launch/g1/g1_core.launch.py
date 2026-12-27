@@ -111,7 +111,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from golem_upper_ik.pairing import default_controller_config
+from golem_control.lifecycle.pairing import default_controller_config
 
 ROBOT = 'g1'
 # sim -> the default golem_safety config and controller config; the controller
@@ -165,8 +165,8 @@ def _setup(context):
     # elsewhere (upper_ik.launch.py's start_delay would delay safety_node).
     actions = [
         # SAFETY: first, so its pairing check refuses before any node starts; then
-        # frame_task_server after controller_delay.
-        include('golem_upper_ik', 'upper_ik.launch.py', {
+        # upper_control_node after controller_delay.
+        include('golem_control', 'upper_control.launch.py', {
             'robot': ROBOT,
             'config': controller_config,
             'safety_config': safety_config,
@@ -180,7 +180,7 @@ def _setup(context):
     # so its check refuses before any node starts; the node starts locomotion_delay
     # after the controller.
     if sim or _as_bool(context, 'start_position_verified'):
-        actions.append(include('golem_lowerbody_rl', 'lowerbody.launch.py', {
+        actions.append(include('golem_control', 'lower_control.launch.py', {
             'robot': ROBOT,
             'config': lowerbody_config,
             'policy': POLICY,
@@ -190,7 +190,7 @@ def _setup(context):
             'start_delay': str(delay + locomotion_delay),
         }))
     actions += [
-        # The arm planner for frame_task_server's planned goals, at once (after the two
+        # The arm planner for upper_control_node's planned goals, at once (after the two
         # checks): it builds its models, then serves /plan_arm_trajectory.
         # Its obstacles are the SLAM OctoMap's (use_nav): the G1 publishes no head-camera
         # cloud, and a listed cloud that never comes refuses every planned goal.
@@ -201,7 +201,7 @@ def _setup(context):
             'obstacles': obstacles_text([OCTOMAP_CLOUD]) if use_nav else 'none',
         }),
         # TF: the 29 body joints from /lowstate; the finger joints come from dex3_hands.
-        include('golem_upper_ik', 'robot_state.launch.py', {
+        include('golem_control', 'robot_state.launch.py', {
             'robot': ROBOT,
             'use_sim_time': sim_time_arg,
             'urdf_file': '',

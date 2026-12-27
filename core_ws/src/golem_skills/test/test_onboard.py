@@ -43,9 +43,9 @@ def test_what_was_latched_before_is_heard_and_forgotten_with_its_publisher(graph
     onboard_, robot, spin_until = graph
     pubs = [robot.create_publisher(String, topic, LATCHED)
             for topic in (onboard.POLICY_TOPIC, onboard.STATE_TOPIC)]
-    for pub, text in zip(pubs, ('run/agent_1', 'nav')):
+    for pub, text in zip(pubs, ('run/agent_1', 'engaged')):
         pub.publish(String(data=text))
-    assert spin_until(lambda: onboard_.stack() == ('run/agent_1', 'nav', None))
+    assert spin_until(lambda: onboard_.stack() == ('run/agent_1', 'engaged', None))
     assert onboard.refusal(onboard_.stack()) is None
     for pub in pubs:
         robot.destroy_publisher(pub)
@@ -57,15 +57,15 @@ def test_a_controller_started_again_does_not_walk_until_it_says_so(graph):
     """SAFETY: the state of a node that went does not count for the next, still silent one."""
     onboard_, robot, spin_until = graph
     first = robot.create_publisher(String, onboard.STATE_TOPIC, LATCHED)
-    first.publish(String(data='nav'))
-    assert spin_until(lambda: onboard_.stack().state == 'nav')
+    first.publish(String(data='engaged'))
+    assert spin_until(lambda: onboard_.stack().state == 'engaged')
     robot.destroy_publisher(first)
     assert spin_until(lambda: not onboard_._last)
     second = robot.create_publisher(String, onboard.STATE_TOPIC, LATCHED)
     assert spin_until(lambda: robot.count_publishers(onboard.STATE_TOPIC) == 1)
     assert onboard_.stack().state is None
     assert onboard.refusal(onboard_.stack()) is not None
-    second.publish(String(data='nav'))
+    second.publish(String(data='engaged'))
     assert spin_until(lambda: onboard.refusal(onboard_.stack()) is None)
 
 
@@ -78,19 +78,22 @@ def test_the_last_of_a_burst_of_states_is_kept(graph):
     assert len(groups) == 1
     assert type(groups.pop()).__name__ == 'MutuallyExclusiveCallbackGroup'
     for i in range(20):
-        pub.publish(String(data='nav'))
+        pub.publish(String(data='engaged'))
         pub.publish(String(data=f'fault: {i}'))
         assert spin_until(lambda: onboard_.stack().state == f'fault: {i}')
         assert onboard.refusal(onboard_.stack()) is not None
     pub.publish(String(data='fault: last'))
-    pub.publish(String(data='arm_goal'))
-    assert spin_until(lambda: onboard_.stack().state == 'arm_goal')
+    pub.publish(String(data='engaged'))
+    assert spin_until(lambda: onboard_.stack().state == 'engaged')
     assert onboard.refusal(onboard_.stack()) is None
 
 
 def test_the_states_are_the_controllers_own():
-    """A renamed state or idle word in a controller fails here, not on the robot."""
-    controller = pytest.importorskip('lmg_deploy.controller')
-    legs = pytest.importorskip('golem_lowerbody_rl.node')
-    assert set(onboard.WALKING_STATES) == {mode.value for mode in controller.Mode}
-    assert onboard.IDLE == legs.IDLE
+    """A renamed state, node name or idle word in golem_control fails here, not on the robot."""
+    supervisor = pytest.importorskip('golem_control.lifecycle.supervisor')
+    lower_node = pytest.importorskip('golem_control.ros.lower_node')
+    whole_body_node = pytest.importorskip('golem_control.ros.whole_body_node')
+    assert supervisor.Phase.RUNNING.value in onboard.LEG_STATES
+    assert onboard.IDLE == lower_node.IDLE
+    assert onboard.LOWER_NODE == lower_node.NODE_NAME
+    assert onboard.WHOLE_BODY_NODE == whole_body_node.NODE_NAME

@@ -9,10 +9,11 @@ Launch usage:
 from golem_control.lifecycle.pairing import pairing_refusal
 from golem_control.model.profile import known_robots
 from launch import LaunchContext, LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
 from launch.conditions import evaluate_condition_expression
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _start(context: LaunchContext) -> list:
@@ -33,22 +34,23 @@ def _start(context: LaunchContext) -> list:
         if refusal is not None:
             raise RuntimeError(f'golem_control: not starting upper_control_node: {refusal}')
 
-    return [
-        # Split upper-body Pink QP IK controller serving /grasp_frame_target
-        Node(
-            package='golem_control',
-            executable='upper_control_node',
-            name='upper_control_node',
-            output='screen',
-            emulate_tty=True,
-            parameters=[{
-                'robot': robot,
-                'config': config,
-                'safety_config': safety_config,
-                'use_sim_time': use_sim_time,
-            }],
-        ),
-    ]
+    start_delay = float(LaunchConfiguration('start_delay').perform(context))
+    node = Node(
+        package='golem_control',
+        executable='upper_control_node',
+        name='upper_control_node',
+        output='screen',
+        emulate_tty=True,
+        parameters=[{
+            'robot': ParameterValue(robot, value_type=str),
+            'config': ParameterValue(config, value_type=str),
+            'safety_config': ParameterValue(safety_config, value_type=str),
+            'use_sim_time': use_sim_time,
+        }],
+    )
+    if start_delay > 0.0:
+        return [TimerAction(period=start_delay, actions=[node])]
+    return [node]
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -76,6 +78,11 @@ def generate_launch_description() -> LaunchDescription:
             'use_sim_time',
             default_value='false',
             description='true|false: follow simulator /clock',
+        ),
+        DeclareLaunchArgument(
+            'start_delay',
+            default_value='0.0',
+            description='s of wall time (>= 0) before launching upper_control_node',
         ),
         OpaqueFunction(function=_start),
     ])

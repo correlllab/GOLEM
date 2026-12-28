@@ -16,7 +16,7 @@ from golem_control.ros.grasp_server import pose_error
 from golem_control.ros.pose_stream import STREAM_BEHIND, STREAM_STALL_S
 from golem_control.sensors.rotations import quat_from_matrix
 
-__all__ = ['StreamPredictor']
+__all__ = ['StreamPredictor', 'farthest_apart']
 
 
 def _behind(hands, poses):
@@ -25,6 +25,20 @@ def _behind(hands, poses):
                          pose[:3, 3], quat_from_matrix(pose[:3, :3]))
               for arm, pose in poses.items()]
     return max(m for m, _ in errors), max(rad for _, rad in errors)
+
+
+def farthest_apart(points, along):
+    """Return the largest distance (m) of the poses points from the way along.
+
+    Both: (N, P, 3) m, the same P points of the arms in N poses. Each pose is held against the
+    nearest place on the way, whenever the arms are there; every third pose is looked at.
+    """
+    parts = np.linspace(0.0, 1.0, 4, endpoint=False)[:, None, None, None]
+    between = (1.0 - parts) * along[:-1] + parts * along[1:]
+    along = np.concatenate([between.reshape(-1, *along.shape[1:]), along[-1:]])
+    looked_at = np.concatenate([points[:-1:3], points[-1:]])
+    return float(max(np.sqrt(((along - pose) ** 2).sum(axis=2).max(axis=1).min())
+                     for pose in looked_at))
 
 
 class StreamPredictor:

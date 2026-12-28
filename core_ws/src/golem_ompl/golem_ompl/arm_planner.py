@@ -35,7 +35,7 @@ from pink.exceptions import NoSolutionFound
 import pinocchio as pin
 
 from golem_ompl.reduced_joint_planner import PlannerConfig, ReducedJointPlanner
-from golem_ompl.stream_path import StreamPredictor
+from golem_ompl.stream_path import farthest_apart, StreamPredictor
 from golem_ompl.voxel_obstacles import ArmSpheres, ObstacleChecker
 from golem_control.ik.solver import IKSolver
 from golem_control.model.profile import RobotProfile, robot_config
@@ -55,6 +55,9 @@ PLANNER_UNAVAILABLE = (
 )
 # plans to one goal for a stream: the first as ever, later ones by OMPL's random search
 STREAM_TRIES = 3
+# the arms' way is itself streamed, up to STREAM_ROUNDS times, until they repeat it this closely
+STREAM_REPEAT_M = 0.02
+STREAM_ROUNDS = 3
 # a pose goal's reason when no IK seed converged
 NO_IK_SOLUTION = 'IK failed to resolve current targets'
 
@@ -414,10 +417,8 @@ class ArmPlanner:
                 if not result.success:
                     continue
             body_path = np.array([self.body_q(measured_q, q) for q in result.path])
-            way, failure = self._predictor.follow(body_path, streamed_arms)
+            way, failure, stuck = self._streamed_way(body_path, streamed_arms)
             path = way[:, self.upper_index]
-            stuck = bool(failure)
-            failure = failure or self.planner._path_validity_failure(path)
             if not failure:
                 return replace(result, path=path, reason=(
                     f'{result.reason}, followed in {(len(path) - 1) * self._predictor.dt:.1f} s'))
@@ -426,6 +427,34 @@ class ArmPlanner:
             if stuck:  # another way to the same posture seldom frees the hand
                 break
         return result
+
+    def _streamed_way(self, body_path, arms):
+        """Return (way, failure, stuck): a way (N, body joints) the arms repeat when streamed.
+
+        Following body_path's hand poses the arms take a way of their own, and following that
+        way's hand poses yet another; each is followed in turn until two agree. failure: '' or
+        why the arms must not be sent the way's poses; stuck: because a hand stays behind.
+        """
+        def placed(rows):
+            return np.array([self.spheres.centers(q)[self.spheres.arm] for q in rows])
+
+        way, failure = self._predictor.follow(body_path, arms)
+        if failure:
+            return way, failure, True
+        points = placed(way)
+        for _ in range(STREAM_ROUNDS):
+            again, failure = self._predictor.follow(way, arms)
+            if failure:
+                return way, failure, True
+            points_again = placed(again)
+            apart = farthest_apart(points_again, points)
+            if apart <= STREAM_REPEAT_M:
+                # SAFETY: the arms take again, not way, so it is checked too
+                failure = (self.planner._path_validity_failure(way[:, self.upper_index])
+                           or self.planner._path_validity_failure(again[:, self.upper_index]))
+                return way, failure, False
+            way, points = again, points_again
+        return way, f'they do not repeat their way, {apart:.3f} m apart', False
 
     def _plan_closest(self, measured_q, start_upper, targets, active_mask, include_torso,
                       log, obstacles, approximate_obstacles, stream=False):

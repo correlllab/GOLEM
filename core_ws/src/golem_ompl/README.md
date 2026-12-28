@@ -77,9 +77,10 @@ torso/waist + both arms), built at start in the config's clip range:
 `/grasp_frame_target` goal, to plan a path whose hand poses will be streamed. The arm
 controller then follows the hands alone and its solver picks the elbows, so the planned joints
 are not where the arms go. `StreamPredictor` (`golem_ompl/stream_path.py`) steps the split arm
-controller's own solver and limits along the path; that way passes every check above or the
-goal is planned again, up to 3 times a seed; when a hand gets stuck the next seed is tried. The trajectory returned is the arms' way: send its
-hand poses. It assumes that the joints follow their commands exactly and that the sender repeats
+controller's own solver and limits along the path, then along the way that gives, until the arms
+repeat it within 20 mm. That way passes every check above or the goal is planned again, up to 3
+times a seed; when a hand gets stuck the next seed is tried. The trajectory returned is the arms'
+way: send its hand poses. It assumes that the joints follow their commands exactly and that the sender repeats
 a pose while a hand is more than 10 mm or 0.05 rad behind, and it needs `dt` at the controller's
 period and a start without the torso/waist. Its distance from the arms' real way is unmeasured
 on the real robots.

@@ -15,7 +15,9 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
+from golem_ompl import arm_planner
 from golem_ompl.arm_planner import ArmPlanner, PlanRefused, planner_config_of
+from golem_ompl.stream_path import farthest_apart
 from golem_control.lifecycle.ik_config import load_ik_config
 from golem_control.model.profile import load_profile
 
@@ -535,8 +537,11 @@ def test_a_streamed_goal_whose_way_is_refused_is_planned_again(planners, monkeyp
     follow, ways = planner._predictor.follow, []
 
     def outside_first(body_path, arms):
-        """Leave the joint limits on the first way."""
-        path, reason = follow(body_path, arms)
+        """Leave the joint limits on the first plan's way, each time it is followed."""
+        if len(ways) == 1:
+            path, reason = ways[0], ''
+        else:
+            path, reason = follow(body_path, arms)
         if not ways:
             path = path.copy()
             path[1, planner.arm_mask] = 9.0
@@ -545,11 +550,60 @@ def test_a_streamed_goal_whose_way_is_refused_is_planned_again(planners, monkeyp
     monkeypatch.setattr(planner._predictor, 'follow', outside_first)
     result, asked = streamed()
     assert result.outcome == 'planned' and asked == [True, False]
-    np.testing.assert_array_equal(result.path, ways[1][:, planner.arm_mask])
+    np.testing.assert_array_equal(result.path, ways[2][:, planner.arm_mask])
     monkeypatch.setattr(planner._predictor, 'follow', lambda path, arms: (path, 'a hand is stuck'))
     result, asked = streamed()
     assert result.outcome == 'no_path' and len(result.path) == 0 and all(asked)
     assert result.message == 'the arms following the path: a hand is stuck'
+
+
+def test_a_way_the_arms_do_not_repeat_is_streamed_itself_or_refused(planners, monkeypatch):
+    """The way returned is one the arms take again when it is streamed; else there is none."""
+    planner = planners('h12')
+    q = body_q(planner, START['h12'])
+    targets = frame_targets(planner, q, ('left',), shift=(0.05, 0.0, 0.05))
+    elbow = planner.upper_index[planner.upper_joints.index('left_elbow_joint')]
+    follow, calls = planner._predictor.follow, []
+
+    def drifting(rounds):
+        """Return a follow() whose elbow goes elsewhere in each of the first rounds calls."""
+        def drift(body_path, arms):
+            path, reason = follow(body_path, arms)
+            calls.append(path.copy())
+            if len(calls) <= rounds:
+                calls[-1][1:, elbow] += 0.15 * (-1) ** len(calls)
+            return calls[-1], reason
+        return drift
+
+    def streamed():
+        """Plan the goal for a stream."""
+        return planner.plan_pose_goal(q, q[planner.arm_mask], targets, timing(planner),
+                                      stream=True)
+    monkeypatch.setattr(planner._predictor, 'follow', drifting(1))
+    result = streamed()
+    assert result.outcome == 'planned' and len(calls) >= 3
+    np.testing.assert_array_equal(result.path, calls[-2][:, planner.arm_mask])
+    way, again = (np.array([planner.spheres.centers(row) for row in rows[::3]])
+                  for rows in calls[-2:])
+    gaps = np.linalg.norm(way[:, None] - again[None], axis=3).max(axis=2).min(axis=1)
+    assert gaps.max() < 0.03
+    monkeypatch.setattr(planner._predictor, 'follow', follow)
+    monkeypatch.setattr(arm_planner, 'farthest_apart', lambda points, along: 0.021)
+    monkeypatch.setattr(arm_planner, 'STREAM_TRIES', 1)
+    result = streamed()
+    assert result.outcome == 'no_path' and 'do not repeat their way, 0.021 m' in result.message
+
+
+def test_poses_are_held_against_the_nearest_place_on_the_way():
+    """Another pace along the same way counts as no distance, a point beside it as its own."""
+    x = np.linspace(0.0, 1.0, 11)
+    along = np.stack([np.stack([x, 0 * x, 0 * x], axis=1)] * 2, axis=1)
+    slower = np.stack([np.stack([y := np.linspace(0.0, 1.0, 41), 0 * y, 0 * y], axis=1)] * 2,
+                      axis=1)
+    assert farthest_apart(slower, along) < 1e-9
+    beside = slower.copy()
+    beside[:, 1, 2] = 0.03
+    assert abs(farthest_apart(beside, along) - 0.03) < 1e-9
 
 
 def test_a_streamed_way_is_checked_against_the_obstacles(planners):

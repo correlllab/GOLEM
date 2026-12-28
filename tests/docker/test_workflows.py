@@ -917,6 +917,19 @@ if 'config' in sys.argv:
         self.assertEqual(mounts['/home/code/CL_Assets'], str(self.root / 'CL_Assets'))
         self.assertFalse([s for s in mounts.values() if 'third_party' in s])
 
+    def test_claude_login_outlives_the_ros_container(self):
+        """Claude's whole configuration directory is a host directory under the cache, made before the start for this user only."""
+        ros = self.compose_config('docker-compose.yml', profile='ros', GOLEM_CACHE_DIR='/cache')['ros']
+        target = ros['environment']['CLAUDE_CONFIG_DIR']
+        self.assertEqual([v['source'] for v in ros['volumes'] if v['target'] == target], ['/cache/claude'])
+        cache = self.root / 'a cache'
+        for _ in range(2):   # the second start keeps what the first one saved
+            r = self.run_script('docker/scripts/docker_run.sh', 'ros', GOLEM_CACHE_DIR=str(cache))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((cache / 'claude').stat().st_mode & 0o777, 0o700)
+            (cache / 'claude/login').touch()
+        self.assertTrue((cache / 'claude/login').exists())
+
     def test_base_ros_service_mounts_both_robots(self):
         """The base ros service mounts tools/ read-only, without creating it, and no policy; nor does the sim."""
         # Every ros container, the H1-2's included, runs either robot's bringup: tools/ comes

@@ -496,16 +496,20 @@ class ReducedJointPlanner:
                 min(start_pos[2], goal_pos[2]) - margin
             )
 
-    def _path_validity_failure(self, path):
-        """Return why path is invalid at a waypoint or between two, or ''."""
+    def _path_validity_failure(self, path, steps=None):
+        """Return why path is invalid at a waypoint or between two, or ''.
+
+        steps: into how many parts each segment is cut to look between its waypoints, the
+        config's constraint_check_steps by default.
+        """
         for idx, q in enumerate(path):
             reason = self._validity_failure(q, f'path waypoint {idx}')
             if reason:
                 return reason
 
         # between waypoints only the obstacles and the workspace bounds are sampled,
-        # constraint_check_steps per segment
-        steps = max(1, int(self.config.constraint_check_steps))
+        # steps per segment
+        steps = max(1, int(self.config.constraint_check_steps if steps is None else steps))
         for idx in range(len(path) - 1):
             for sub_idx in range(1, steps):
                 segment_alpha = sub_idx / steps

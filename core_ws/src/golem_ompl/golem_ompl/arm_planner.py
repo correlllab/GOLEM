@@ -29,6 +29,7 @@ prediction fails a check is planned up to STREAM_TRIES times, then the next seed
 in which a hand gets stuck goes to the next seed at once.
 """
 from dataclasses import dataclass, fields, replace
+import time
 
 import numpy as np
 from pink.exceptions import NoSolutionFound
@@ -58,6 +59,11 @@ STREAM_TRIES = 3
 # the arms' way is itself streamed, up to STREAM_ROUNDS times, until they repeat it this closely
 STREAM_REPEAT_M = 0.02
 STREAM_ROUNDS = 3
+# parts each control period of the arms' way is cut into for its checks: at their speed limits
+# the hands move about 2 cm a period, so an arm is looked at every centimetre
+STREAM_CHECK_STEPS = 2
+# s of steady time after which no further way to a streamed goal is looked for
+STREAM_PLAN_S = 10.0
 # a pose goal's reason when no IK seed converged
 NO_IK_SOLUTION = 'IK failed to resolve current targets'
 
@@ -172,6 +178,7 @@ class ArmPlanner:
         self.planner = ReducedJointPlanner(self.plan_model, config=self.base_planner_config)
         self.spheres = ArmSpheres(self.upper_profile)
         self._predictor = None  # built by the first plan for a stream
+        self._stream_until = 0.0  # s of steady time, STREAM_PLAN_S after a streamed plan began
 
     def _carrying_joints(self):
         """Return the body joints that carry both arms and do not plan by themselves, in order."""
@@ -349,11 +356,13 @@ class ArmPlanner:
         (torso/waist stays locked at measured_q). timing: (dt, frame_speed, max_acceleration,
         plan_timeout). Only the joints moving the targeted grasp frames plan; the other arm
         stays at start. stream: plan for a streamed goal (module doc); PlanRefused with the
-        torso/waist or at a dt other than the controller's. Raises NoSolutionFound when an IK iteration has no QP solution.
+        torso/waist or at a dt other than the controller's. Raises NoSolutionFound when an IK
+        iteration has no QP solution.
         """
         include_torso = self._is_upper(start)
         if stream:
             self._check_stream(include_torso, timing[0])
+            self._stream_until = time.monotonic() + STREAM_PLAN_S
         start_upper = self._to_upper(measured_q, start)
         self._set_timing(*timing)
         self.planner.obstacles = obstacles
@@ -374,10 +383,17 @@ class ArmPlanner:
                                   target=pin.SE3(np.asarray(target, dtype=float)))
 
         active_mask = self._active_mask(targets, include_torso)
-        planned = {}
+        planned = {'late': False}
 
         def plannable(ik_result):
             """Plan to a converged seed's solution; return whether a path was found."""
+            if stream and 'result' in planned and time.monotonic() > self._stream_until:
+                if not planned['late']:
+                    planned['late'] = True
+                    planned['result'] = replace(planned['result'], reason=(
+                        f'no way the arms can follow found within {STREAM_PLAN_S:.0f} s; the '
+                        f"last: {planned['result'].reason}"))
+                return False
             goal_upper = self._to_upper(measured_q, ik_result.q[ik_model.reduced_mask])
             result = self._plan(measured_q, start_upper, goal_upper, active_mask,
                                 targets if stream else None)
@@ -407,15 +423,17 @@ class ArmPlanner:
 
     def _plan(self, measured_q, start_upper, goal_upper, active_mask, streamed_arms=None):
         """Return the planner's PlanResult; with streamed_arms, of the path the arms take."""
-        result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask)
-        if streamed_arms is None or not result.success:
-            return result
+        if streamed_arms is None:
+            return self.planner.plan(start_upper, goal_upper, active_mask=active_mask)
         for attempt in range(STREAM_TRIES):
-            if attempt:
-                result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask,
-                                           direct=False)
-                if not result.success:
-                    continue
+            if attempt and time.monotonic() > self._stream_until:
+                break
+            result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask,
+                                       direct=attempt == 0)
+            if not result.success:
+                if attempt == 0:
+                    break
+                continue
             body_path = np.array([self.body_q(measured_q, q) for q in result.path])
             way, failure, stuck = self._streamed_way(body_path, streamed_arms)
             path = way[:, self.upper_index]
@@ -434,25 +452,22 @@ class ArmPlanner:
         Following body_path's hand poses the arms take a way of their own, and following that
         way's hand poses yet another; each is followed in turn until two agree. failure: '' or
         why the arms must not be sent the way's poses; stuck: because a hand stays behind.
+        SAFETY: the arms take the second of the two, not the first, so every way is checked.
         """
-        def placed(rows):
-            return np.array([self.spheres.centers(q)[self.spheres.arm] for q in rows])
-
-        way, failure = self._predictor.follow(body_path, arms)
-        if failure:
-            return way, failure, True
-        points = placed(way)
-        for _ in range(STREAM_ROUNDS):
-            again, failure = self._predictor.follow(way, arms)
+        way = points = None
+        for _ in range(1 + STREAM_ROUNDS):
+            again, failure = self._predictor.follow(body_path if way is None else way, arms)
             if failure:
-                return way, failure, True
-            points_again = placed(again)
-            apart = farthest_apart(points_again, points)
-            if apart <= STREAM_REPEAT_M:
-                # SAFETY: the arms take again, not way, so it is checked too
-                failure = (self.planner._path_validity_failure(way[:, self.upper_index])
-                           or self.planner._path_validity_failure(again[:, self.upper_index]))
-                return way, failure, False
+                return again, failure, True
+            failure = self.planner._path_validity_failure(
+                again[:, self.upper_index], steps=STREAM_CHECK_STEPS)
+            if failure:
+                return again, failure, False
+            points_again = np.array([self.spheres.centers(q)[self.spheres.arm] for q in again])
+            if way is not None:
+                apart = farthest_apart(points_again, points)
+                if apart <= STREAM_REPEAT_M:
+                    return way, '', False
             way, points = again, points_again
         return way, f'they do not repeat their way, {apart:.3f} m apart', False
 
@@ -468,6 +483,9 @@ class ArmPlanner:
                              "attempts: the goal's clearance must not excuse them")
         reasons = []
         for attempt in self.ik_solver.attempts_by_error():
+            if stream and reasons and time.monotonic() > self._stream_until:
+                reasons.append(f'no way the arms can follow found within {STREAM_PLAN_S:.0f} s')
+                break
             goal_upper = self._to_upper(measured_q, attempt.q[mask])
             result = self._plan(measured_q, start_upper, goal_upper, active_mask,
                                 targets if stream else None)

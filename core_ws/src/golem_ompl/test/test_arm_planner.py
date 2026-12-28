@@ -537,11 +537,8 @@ def test_a_streamed_goal_whose_way_is_refused_is_planned_again(planners, monkeyp
     follow, ways = planner._predictor.follow, []
 
     def outside_first(body_path, arms):
-        """Leave the joint limits on the first plan's way, each time it is followed."""
-        if len(ways) == 1:
-            path, reason = ways[0], ''
-        else:
-            path, reason = follow(body_path, arms)
+        """Leave the joint limits on the first way."""
+        path, reason = follow(body_path, arms)
         if not ways:
             path = path.copy()
             path[1, planner.arm_mask] = 9.0
@@ -550,11 +547,33 @@ def test_a_streamed_goal_whose_way_is_refused_is_planned_again(planners, monkeyp
     monkeypatch.setattr(planner._predictor, 'follow', outside_first)
     result, asked = streamed()
     assert result.outcome == 'planned' and asked == [True, False]
-    np.testing.assert_array_equal(result.path, ways[2][:, planner.arm_mask])
+    np.testing.assert_array_equal(result.path, ways[1][:, planner.arm_mask])
     monkeypatch.setattr(planner._predictor, 'follow', lambda path, arms: (path, 'a hand is stuck'))
     result, asked = streamed()
     assert result.outcome == 'no_path' and len(result.path) == 0 and all(asked)
     assert result.message == 'the arms following the path: a hand is stuck'
+
+
+def test_no_way_is_looked_for_after_the_time_limit(planners, monkeypatch):
+    """Past STREAM_PLAN_S one way is tried, then the goal is refused with that way's failure."""
+    planner = planners('h12')
+    q = body_q(planner, START['h12'])
+    targets = frame_targets(planner, q, ('left',), shift=(0.05, 0.0, 0.05))
+    follow, ways = planner._predictor.follow, []
+
+    def outside(body_path, arms):
+        """Leave the joint limits on every way."""
+        path, reason = follow(body_path, arms)
+        path = path.copy()
+        path[1, planner.arm_mask] = 9.0
+        ways.append(path)
+        return path, reason
+    monkeypatch.setattr(planner._predictor, 'follow', outside)
+    monkeypatch.setattr(arm_planner, 'STREAM_PLAN_S', 0.0)
+    result = planner.plan_pose_goal(q, q[planner.arm_mask], targets, timing(planner), stream=True)
+    assert result.outcome == 'no_path' and len(result.path) == 0 and len(ways) == 1
+    assert result.message.startswith('no way the arms can follow found within 0 s; the last: ')
+    assert 'joint limits' in result.message
 
 
 def test_a_way_the_arms_do_not_repeat_is_streamed_itself_or_refused(planners, monkeypatch):

@@ -1,0 +1,191 @@
+// Test the panel's buttons against fake services, without a display.
+#include <gtest/gtest.h>
+
+#include <QApplication>
+
+#include <functional>
+#include <memory>
+
+#include "golem_rviz/operator_panel.hpp"
+
+using std_srvs::srv::Trigger;
+
+// Hold the panel and a node that plays the robot.
+class Panel : public ::testing::Test
+{
+protected:
+  // Spin both nodes and Qt until done() or 5 s; return done().
+  bool until(const std::function<bool()> & done)
+  {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!done() && std::chrono::steady_clock::now() < end) {
+      executor.spin_some(std::chrono::milliseconds(5));
+      QApplication::processEvents();
+      if (beat) {
+        std_msgs::msg::Bool on, off;
+        on.data = true;
+        triggered->publish(off);
+        plugged->publish(on);
+      }
+    }
+    return done();
+  }
+
+  // Serve a Trigger that counts its calls.
+  rclcpp::Service<Trigger>::SharedPtr serve(const std::string & name, int & calls)
+  {
+    return robot->create_service<Trigger>(name,
+             [&calls](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr answer) {
+               ++calls;
+               answer->success = true;
+               answer->message = "done";
+             });
+  }
+
+  // Connect the panel to the fake robot.
+  void SetUp() override
+  {
+    executor.add_node(robot);
+    executor.add_node(node);
+    panel.connect_to(node);
+    engage = panel.findChild<QPushButton *>("engage");
+    stop = panel.findChild<QPushButton *>("stop");
+  }
+
+  rclcpp::Node::SharedPtr robot = std::make_shared<rclcpp::Node>("robot");
+  rclcpp::Node::SharedPtr node = std::make_shared<rclcpp::Node>("rviz");
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state =
+    robot->create_publisher<std_msgs::msg::String>(
+    "/control/state", rclcpp::QoS(1).transient_local());
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr triggered =
+    robot->create_publisher<std_msgs::msg::Bool>("/estop/triggered", 10);
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr plugged =
+    robot->create_publisher<std_msgs::msg::Bool>("/estop/plugged_in", 10);
+  bool beat = true;
+  golem_rviz::OperatorPanel panel;
+  rclcpp::executors::SingleThreadedExecutor executor;
+  QPushButton * engage = nullptr, * stop = nullptr;
+};
+
+// SAFETY: the engage button is locked until the controller waits, and again without an estop.
+TEST_F(Panel, EngagesOnlyWhenTheRobotWaits)
+{
+  int calls = 0;
+  const auto service = serve("/control/confirm_engage", calls);
+  EXPECT_FALSE(engage->isEnabled());
+  std_msgs::msg::String phase;
+  phase.data = "waiting_confirm";
+  state->publish(phase);
+  ASSERT_TRUE(until([&] {return engage->isEnabled();}));
+  engage->click();
+  EXPECT_TRUE(until([&] {return calls == 1;}));
+  beat = false;
+  EXPECT_TRUE(until([&] {return !engage->isEnabled();}));
+  engage->click();
+  EXPECT_EQ(calls, 1);
+}
+
+// SAFETY: a leg controller that holds a pose it did not reach is shown and cannot be engaged.
+TEST_F(Panel, LocksWhileTheLegsAreNotSettled)
+{
+  using rcl_interfaces::msg::Log;
+  const auto out = robot->create_publisher<Log>("/rosout", rclcpp::QoS(100).transient_local());
+  auto * pose = panel.findChild<QLabel *>("pose");
+  const auto hold = [&](const std::string & note) {
+      Log log;
+      log.name = "lower_control_node";
+      log.msg = "legs pre-posed (" + note + ") — holding";
+      out->publish(log);
+    };
+  std_msgs::msg::String phase;
+  phase.data = "holding";
+  state->publish(phase);
+  auto * shown = panel.findChild<QLabel *>("state");
+  ASSERT_TRUE(until([&] {return shown->text().contains("holding") &&
+      shown->text().contains("Estop: clear");}));
+  EXPECT_FALSE(engage->isEnabled());
+  hold("NOT SETTLED: max error 0.210 rad after 500 steps");
+  EXPECT_TRUE(until([&] {return pose->text().contains("0.210") && !pose->isHidden();}));
+  EXPECT_FALSE(engage->isEnabled());
+  hold("settled, max error 0.010 rad");
+  EXPECT_TRUE(until([&] {return engage->isEnabled() && pose->isHidden();}));
+}
+
+// Stop ends the agent's turn, cancels the goals before and after that, and sends zero velocity.
+TEST_F(Panel, StopReachesTheAgentTheGoalsAndTheLegs)
+{
+  using action_msgs::srv::CancelGoal;
+  int stops = 0, cancels = 0, zeros = 0;
+  const auto agent = serve("/agent/stop", stops);
+  const auto skill = robot->create_service<CancelGoal>("/skill/grasp/_action/cancel_goal",
+      [&](CancelGoal::Request::SharedPtr request, CancelGoal::Response::SharedPtr) {
+        const auto & id = request->goal_info.goal_id.uuid;
+        cancels += std::all_of(id.begin(), id.end(), [](auto byte) {return byte == 0;});
+      });
+  const auto legs = robot->create_subscription<geometry_msgs::msg::Twist>("/cmd_vel", 10,
+      [&](geometry_msgs::msg::Twist::ConstSharedPtr m) {zeros += m->linear.x == 0.0;});
+  const auto ready = [&] {
+      return node->count_subscribers("/cmd_vel") == 1 &&
+             node->get_service_names_and_types().count("/agent/stop") == 1 &&
+             node->get_service_names_and_types().count("/skill/grasp/_action/cancel_goal") == 1;
+    };
+  ASSERT_TRUE(until(ready));
+  const auto settled = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  until([&] {return std::chrono::steady_clock::now() > settled;});
+  stop->click();
+  EXPECT_TRUE(until([&] {return stops == 1 && cancels == 2 && zeros >= 10;}))
+    << stops << " " << cancels << " " << zeros;
+}
+
+// A start check's warning stays while other checks are well, and goes with its own.
+TEST_F(Panel, KeepsEachStartChecksWarning)
+{
+  using rcl_interfaces::msg::Log;
+  const auto out = robot->create_publisher<Log>("/rosout", rclcpp::QoS(100).transient_local());
+  const auto say = [&](uint8_t level, const std::string & text) {
+      Log log;
+      log.name = "start_checks";
+      log.level = level;
+      log.msg = "start check: " + text;
+      out->publish(log);
+    };
+  auto * checks = panel.findChild<QLabel *>("checks");
+  say(Log::WARN, "head camera: silent");
+  say(Log::INFO, "map: running");
+  say(Log::WARN, "clock: off");
+  EXPECT_TRUE(until([&] {return checks->text().contains("clock");}));
+  EXPECT_TRUE(checks->text().contains("head camera: silent"));
+  say(Log::INFO, "head camera: running");
+  EXPECT_TRUE(until([&] {return !checks->text().contains("head");}));
+  EXPECT_TRUE(checks->text().contains("clock"));
+}
+
+// A typed line goes to the agent once; without one it stays in the box.
+TEST_F(Panel, SendsWhatTheOperatorTypes)
+{
+  auto * input = panel.findChild<QLineEdit *>("input");
+  input->setText("look around");
+  Q_EMIT input->returnPressed();
+  EXPECT_EQ(input->text(), "look around");
+  std::vector<std::string> heard;
+  const auto agent = robot->create_subscription<std_msgs::msg::String>("/agent/prompt", 10,
+      [&](std_msgs::msg::String::ConstSharedPtr m) {heard.push_back(m->data);});
+  EXPECT_TRUE(until([&] {
+      if (!input->text().isEmpty()) {
+        Q_EMIT input->returnPressed();
+      }
+      return !heard.empty();
+    }));
+  EXPECT_EQ(heard, std::vector<std::string>{"look around"});
+}
+
+// Start Qt and ROS, then run the tests.
+int main(int argc, char ** argv)
+{
+  ::testing::InitGoogleTest(&argc, argv);
+  rclcpp::init(argc, argv);
+  QApplication app(argc, argv);
+  const int result = RUN_ALL_TESTS();
+  rclcpp::shutdown();
+  return result;
+}

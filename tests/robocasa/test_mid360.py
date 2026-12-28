@@ -8,6 +8,7 @@ ROS_DOMAIN_ID=231 tests/robocasa/run_in_container.sh -p test_mid360.py
 import threading
 import time
 import unittest
+from unittest import mock
 
 import mujoco
 import numpy as np
@@ -322,6 +323,23 @@ class ScanRingTests(unittest.TestCase):
             ring.tick(self.data, k * 0.002)
         ring.close()
         self.assertEqual((ring.waits, ring.casts, len(self.frames)), (0, 21, 2))
+
+    def test_a_lidar_that_cannot_cast_keeps_saying_so(self):
+        """Failing casts are counted and warned of again and again, not once."""
+        log = []
+        with mock.patch.object(mid360, "FAILED_LOG_S", 0.05):
+            ring = self.ring()
+            ring._log = log.append
+            ring.scanner.update = mock.Mock(side_effect=RuntimeError("no EGL"))
+            for k in range(30):
+                ring.tick(self.data, k * 0.01)
+                time.sleep(0.01)
+            ring.close()
+        self.assertEqual(ring.failed, 30)
+        self.assertGreater(len(log), 2)
+        self.assertLess(len(log), 10)
+        self.assertIn("*** WARNING: /livox/lidar scan failed", log[-1])
+        self.assertIn("30 CASTS FAILED", ring.stats())
 
     def test_tick_raises_when_the_scan_thread_has_stopped(self):
         """A full ring whose thread has stopped raises at once, on every later cast too."""

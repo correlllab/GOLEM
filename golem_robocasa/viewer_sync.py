@@ -1,30 +1,47 @@
-"""Run the passive MuJoCo viewer on its own thread, from its own MjData, for both RoboCasa sims.
+"""Run the passive MuJoCo viewer in a process of its own (viewer_window.py), for both RoboCasa sims.
 
-The viewer's handle.sync() takes ~11 ms because it waits for the render thread,
-so a physics loop that calls it every step runs far below real time. Here a
-60 Hz thread copies the simulation's display state into a separate MjData the
-viewer draws, syncs, and hands the mouse perturbation back for the physics loop
-to apply. The thread also shows the measured real-time factor in the viewer's
-top-left corner (RtfMeter). open_viewer and close_viewer start and end the
-viewer and the thread for both sim loops.
+With NVIDIA's driver no EGL context can be made current in a process while a window's GLX
+context is, on any thread: the lidar and the cameras, which render through EGL, would deliver
+nothing beside a viewer in the sim's own process.
+
+The two processes talk over a pipe. The sim sends (model, camera, sim_rate, display state) once,
+then display states, each only after the last was shown, so a slow window skips states instead
+of holding up the sim. The window sends (kind, value): 'ready', 'key' with a GLFW key code, and
+'shown' with the mouse's xfrc_applied. A thread of the sim serves the pipe; the physics loop
+only takes the mouse force.
 """
 import collections
 import math
+import os
+import subprocess
+import sys
 import threading
 import time
 import traceback
+from multiprocessing import Pipe
+from pathlib import Path
+from types import SimpleNamespace
 
 import mujoco
 import numpy as np
 
-from mujoco_env import draw_band
+import sim_common
 
-# Hz, wall. The sync thread's rate.
+# Hz, wall. The most display states sent a second.
 VIEWER_HZ = 60.0
 # s, wall. The real-time factor shown is the sim time advanced over this window of wall time.
 RTF_WINDOW_S = 1.0
-# s, wall. How often the shown real-time factor is refreshed, so the digits can be read.
-RTF_TEXT_PERIOD_S = 0.25
+# s, wall. How long the window may take to open.
+OPEN_S = 60.0
+# s, wall. The mouse force ends when the window has not answered for this long.
+SILENT_S = 0.5
+# s, wall. How long the window's process may take to exit before it is killed.
+EXIT_S = 5.0
+WINDOW = Path(__file__).with_name('viewer_window.py')
+# What the viewer draws and the sim changes: the state, and the colours and sizes that
+# RoboCasa's tasks and fixtures (burners, water, sauces) write into the model.
+DATA_FIELDS = ('qpos', 'qvel', 'act', 'mocap_pos', 'mocap_quat')
+MODEL_FIELDS = ('geom_rgba', 'mat_rgba', 'site_rgba', 'site_size')
 
 
 class RtfMeter:
@@ -62,154 +79,155 @@ def rtf_text(rtf, sim_time, target=None):
     return 'real-time factor\nsim time', f'{value}\n{sim_time:.1f} s'
 
 
-def copy_display_state(dst, src):
-    """Copy the state the viewer draws from src to dst; the caller holds the physics lock."""
-    dst.time = src.time
-    dst.qpos[:] = src.qpos
-    dst.qvel[:] = src.qvel
-    dst.act[:] = src.act
-    dst.mocap_pos[:] = src.mocap_pos
-    dst.mocap_quat[:] = src.mocap_quat
+def display_state(model, data, band=None, body=-1):
+    """Return a copy of what the viewer draws; the caller holds the physics lock.
+
+    band, the ElasticBand on body or None, is included as its two end points while enabled.
+    """
+    return {
+        'time': float(data.time),
+        'data': {name: np.array(getattr(data, name)) for name in DATA_FIELDS},
+        'model': {name: np.array(getattr(model, name)) for name in MODEL_FIELDS},
+        'band': ((np.array(band.point), np.array(band.hook_point(data, body)))
+                 if band is not None and band.enabled else None),
+    }
 
 
-def band_overlay(band, body_id):
-    """Return a draw callback that shows the elastic band on body_id while it is enabled."""
-    def draw(handle, viewer_data):
-        """Draw the band from its anchor to its hook on the body, or clear the overlay once released."""
-        if band.enabled:
-            draw_band(handle, band.point, band.hook_point(viewer_data, body_id))
-        else:
-            handle.user_scn.ngeom = 0
-    return draw
+def _camera_on(data, body, tag):
+    """Return the opening free camera on body as MjvCamera fields, or None without a body."""
+    if body < 0:
+        return None
+    try:
+        view = SimpleNamespace(cam=mujoco.MjvCamera())
+        sim_common.frame_viewer_on_robot(view, data, body)
+        return {'lookat': np.array(view.cam.lookat), 'distance': view.cam.distance,
+                'azimuth': view.cam.azimuth, 'elevation': view.cam.elevation}
+    except Exception as e:
+        print(f"[{tag}] viewer camera framing skipped: {e}")
+        return None
 
 
 def open_viewer(model, data, lock, band, body, tag, sim_rate=None, key_callbacks=()):
-    """Launch the passive viewer on its own copy of data, framed on body, and start its sync thread.
+    """Open the viewer's window, framed on body, and return its Viewer; close() it when done.
 
-    lock is the physics loop's lock (ViewerSync). band, the sim's ElasticBand
-    or None, is drawn while enabled and toggled by SPACE. Collision geoms are
-    hidden. Each of key_callbacks also gets every key the viewer passes on.
-    A framing failure is logged under [tag]. sim_rate, the target real-time
-    factor (sim_common.sim_rate_from_env), is shown beside the measured one.
-    Returns (handle, view_sync); close them with close_viewer.
+    lock is the lock the physics loop holds around every write of data. band, the sim's
+    ElasticBand or None, is drawn while enabled and toggled by SPACE. Each of key_callbacks also
+    gets every key the viewer passes on. Failures are logged under [tag]. sim_rate, the target
+    real-time factor (sim_common.sim_rate_from_env), is shown beside the measured one. Raises
+    RuntimeError when the window does not open.
     """
-    import mujoco.viewer
-
-    import sim_common
-
-    viewer_data = mujoco.MjData(model)
-    with lock:
-        copy_display_state(viewer_data, data)
-    mujoco.mj_forward(model, viewer_data)
-    # SPACE in the viewer toggles the band (ElasticBand.key_callback).
     callbacks = ((band.key_callback,) if band is not None else ()) + tuple(key_callbacks)
-    if callbacks:
-        def on_key(keycode):
-            """Pass a viewer key to every callback."""
-            for callback in callbacks:
-                callback(keycode)
-        handle = mujoco.viewer.launch_passive(model, viewer_data, key_callback=on_key)
-    else:
-        handle = mujoco.viewer.launch_passive(model, viewer_data)
-    handle.opt.geomgroup[0] = 0   # hide collision geoms
-    if body >= 0:
-        try:
-            with handle.lock():
-                sim_common.frame_viewer_on_robot(handle, viewer_data, body)
-        except Exception as e:
-            print(f"[{tag}] viewer camera framing skipped: {e}")
-    view_sync = ViewerSync(model, data, handle, lock, viewer_data,
-                           draw=band_overlay(band, body) if band is not None else None,
-                           sim_rate=sim_rate)
-    view_sync.start()
-    return handle, view_sync
+    return Viewer(model, data, lock, band, body, tag, sim_rate, callbacks)
 
 
-def close_viewer(handle, view_sync):
-    """Stop the sync thread, then close the viewer; either may be None."""
-    if view_sync is not None:
-        view_sync.stop()
-    if handle is not None:
-        handle.close()
+class Viewer:
+    """Feed the viewer's process with display states and take its keys and mouse force."""
 
-
-class ViewerSync:
-    """Refresh the viewer's MjData from the simulation's and sync the viewer at hz."""
-
-    def __init__(self, model, data, handle, lock, viewer_data, draw=None, hz=VIEWER_HZ,
-                 sim_rate=None):
-        """Set up the sync of data into viewer_data, drawn by the passive viewer handle.
-
-        lock is the threading.Lock the physics loop holds around mj_step and
-        after_step (and around apply_perturbation); the copy takes it too.
-        viewer_data is the MjData the viewer was launched with. draw(handle,
-        viewer_data), if given, runs once per frame before the sync to put the
-        overlay in handle.user_scn; without it the overlay is cleared.
-        Each frame also feeds data.time to an RtfMeter, whose real-time factor, with
-        sim_rate (the target, if given), is set as the viewer's text every RTF_TEXT_PERIOD_S.
-        """
+    def __init__(self, model, data, lock, band, body, tag, sim_rate, key_callbacks):
+        """Start the process, wait for its window and start the thread (open_viewer's arguments)."""
         self._model = model
         self._data = data
-        self._handle = handle
         self._lock = lock
-        self._viewer_data = viewer_data
-        self._draw = draw
-        self._period = 1.0 / hz
-        self._perturb = np.zeros_like(data.xfrc_applied)
-        self._sim_rate = sim_rate
-        self._rtf = RtfMeter()
-        self._next_text = 0.0
+        self._band = band
+        self._body = body
+        self._tag = tag
+        self._key_callbacks = key_callbacks
+        # The last mouse force and the wall time it came, replaced as one.
+        self._mouse = (np.zeros_like(data.xfrc_applied), 0.0)
+        self._colours = {}   # the model fields last sent
         self._stop = threading.Event()
-        self._thread = None
-
-    def start(self):
-        """Start the sync thread."""
+        self._conn, theirs = Pipe()
+        # Its own session: Ctrl-C reaches the sim alone, which then closes the window. Without
+        # MUJOCO_GL, which chooses the sim's offscreen renderer.
+        env = {name: value for name, value in os.environ.items() if name != 'MUJOCO_GL'}
+        self._process = subprocess.Popen(
+            [sys.executable, str(WINDOW), str(theirs.fileno())], pass_fds=[theirs.fileno()],
+            stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+        theirs.close()
+        try:
+            with lock:
+                state = display_state(model, data, band, body)
+                camera = _camera_on(data, body, tag)
+            self._conn.send((model, camera, sim_rate, state))
+            if not self._conn.poll(OPEN_S):
+                raise RuntimeError(f"no window after {OPEN_S:g} s")
+            while self._conn.recv()[0] != 'ready':
+                pass
+        except (EOFError, OSError, RuntimeError) as e:
+            self._end()
+            raise RuntimeError("the MuJoCo viewer did not open (its error is above; --headless "
+                               f"runs without it): {e!r}") from e
         self._thread = threading.Thread(target=self._run, daemon=True, name="viewer_sync")
         self._thread.start()
 
-    def stop(self):
-        """Ask the thread to end and wait for it; a stop before start() does nothing."""
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join()
+    def is_running(self):
+        """Return whether the window is open."""
+        return self._thread.is_alive()
 
     def apply_perturbation(self):
-        """Copy the viewer's mouse perturbation into data.xfrc_applied; the caller holds the lock."""
-        self._data.xfrc_applied[:] = self._perturb
+        """Copy the viewer's mouse force into data.xfrc_applied; the caller holds the lock.
+
+        SAFETY: the force ends after SILENT_S, so a window that hangs during a drag does not go
+        on pushing the robot.
+        """
+        force, when = self._mouse
+        self._data.xfrc_applied[:] = force if time.perf_counter() - when < SILENT_S else 0.0
+
+    def close(self):
+        """Close the window and wait for its process to end."""
+        self._stop.set()
+        self._thread.join(EXIT_S)
+        if self._thread.is_alive():   # stuck in a send to a window that hangs
+            self._process.kill()
+            self._thread.join()
 
     def _run(self):
-        """Sync frames at the configured rate until stop() or the viewer closes.
-
-        An exception ends the thread, logged with its traceback; the physics loop goes on with
-        the viewer no longer refreshed.
-        """
+        """Serve the pipe until close() or the window's end, then end the process and say why."""
         try:
-            while not self._stop.is_set() and self._handle.is_running():
-                frame_start = time.perf_counter()
-                self._frame()
-                self._stop.wait(max(0.0, self._period - (time.perf_counter() - frame_start)))
+            self._serve()
+        except (EOFError, ConnectionError):
+            pass   # the window was closed or its process died: the exit code tells
         except Exception:
-            print("[viewer_sync] the viewer's sync thread stopped; the viewer no longer "
-                  "refreshes:\n" + traceback.format_exc(), flush=True)
+            print(f"[{self._tag}] the viewer's thread failed:\n" + traceback.format_exc(), flush=True)
+        finally:
+            code = self._end()
+            if code:
+                print(f"[{self._tag}] *** WARNING: the viewer's process failed (exit code {code}) ***",
+                      flush=True)
 
-    def _frame(self):
-        """Copy the state, show the real-time factor, draw the overlay, sync and keep the mouse force."""
-        viewer_data = self._viewer_data
-        with self._lock:
-            copy_display_state(viewer_data, self._data)
-        now = time.perf_counter()
-        self._rtf.add(now, viewer_data.time)
-        if now >= self._next_text:
-            self._next_text = now + RTF_TEXT_PERIOD_S
-            label, value = rtf_text(self._rtf.rtf(), viewer_data.time, self._sim_rate)
-            self._handle.set_texts((None, mujoco.mjtGridPos.mjGRID_TOPLEFT, label, value))
-        mujoco.mj_forward(self._model, viewer_data)
-        # Zeroed so that after sync() it holds only the mouse perturbation.
-        viewer_data.xfrc_applied[:] = 0.0
-        if self._draw is not None:
-            self._draw(self._handle, viewer_data)
-        else:
-            self._handle.user_scn.ngeom = 0
-        self._handle.sync()
-        with self._lock:
-            self._perturb[:] = viewer_data.xfrc_applied
+    def _serve(self):
+        """Send the newest state at most at VIEWER_HZ, once the last was shown; take what comes back."""
+        shown, sent = True, 0.0
+        while not self._stop.is_set():
+            now = time.perf_counter()
+            if shown and now - sent >= 1.0 / VIEWER_HZ:
+                with self._lock:
+                    state = display_state(self._model, self._data, self._band, self._body)
+                state['model'] = self._changed(state['model'])
+                self._conn.send(state)
+                shown, sent = False, now
+            if not self._conn.poll(max(0.0, sent + 1.0 / VIEWER_HZ - now) if shown else 0.05):
+                continue
+            kind, value = self._conn.recv()
+            if kind == 'shown':
+                shown = True
+                self._mouse = (value, time.perf_counter())
+            elif kind == 'key':
+                for callback in self._key_callbacks:
+                    callback(value)
+
+    def _changed(self, fields):
+        """Return those of the model fields that differ from what was last sent."""
+        new = {name: value for name, value in fields.items()
+               if not np.array_equal(value, self._colours.get(name))}
+        self._colours.update(new)
+        return new
+
+    def _end(self):
+        """Close the pipe, which ends the process, kill it if it hangs, and return its exit code."""
+        self._conn.close()
+        try:
+            return self._process.wait(EXIT_S)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            return self._process.wait()

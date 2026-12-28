@@ -3,7 +3,8 @@ Start golem_object_memory's object_memory node.
 
 The node alone: it needs model_server's embedding_server (/embed) running, the head
 camera publishing, and TF from world_frame to robot_frame (golem_slam's map -> ... ->
-pelvis). It captures nothing until /embed answers. No bringup includes this file yet.
+pelvis). It captures nothing until /embed answers. golem_bringup's
+h12_desktop.launch.py includes this file.
 """
 
 from launch import LaunchDescription

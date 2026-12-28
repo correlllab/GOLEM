@@ -175,5 +175,5 @@ def test_the_sims_leave_the_desktops_part_out(launch_file, monkeypatch):
     """The robot's half starts no model server, skills or RViz: h12_desktop does."""
     monkeypatch.setenv('ROS_DOMAIN_ID', SIM_DOMAIN)
     desktop = _packages('h12_desktop.launch.py', {})
-    assert desktop == {'model_server', 'golem_skills', 'rviz2'}
+    assert desktop == {'model_server', 'golem_skills', 'golem_object_memory', 'rviz2'}
     assert _packages(launch_file, {}).isdisjoint(desktop)

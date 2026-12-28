@@ -75,8 +75,8 @@ ros2 action send_goal /skill/navigate custom_ros_messages/action/SkillNavigate \
   "{target_object: 'yellow block', explore_timeout: {sec: 300, nanosec: 0}}" --feedback
 ```
 
-Start Nav2, `embedding_server` and `object_memory` first. No bringup starts
-the last two. A failed search says what ended it:
+Nav2 runs with the robot's launch, and `embedding_server` and `object_memory` with
+`h12_desktop.launch.py` (`use_memory:=false` leaves both out). A failed search says what ended it:
 
 - everything reachable in the workspace has been observed
 - the explore limit was reached: `explore_timeout` in the goal, or the skills

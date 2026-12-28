@@ -1,11 +1,11 @@
 """
 Start the perception model servers and the /skill/* action servers.
 
-All start at once: with use_model_servers gemini_server, sam_server, yolo_server and, under
-use_skills, graspgen_server; golem_skills with use_skills. It
-waits up to 10 s in total for the perception and gripper services and the arm actions
-(a missing one is not fatal), then serves goals. A skills_params_file that is not there
-stops the launch.
+All start at once: with use_model_servers gemini_server, sam_server, yolo_server, under
+use_memory embedding_server and, under use_skills, graspgen_server; golem_skills with
+use_skills. It waits up to 10 s in total for the perception and gripper services and the arm
+actions (a missing one is not fatal), then serves goals. A skills_params_file that is not
+there stops the launch.
 """
 import os
 
@@ -48,6 +48,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_skills', default_value='true',
             description='true: start graspgen_server and the golem_skills action servers'),
+        DeclareLaunchArgument(
+            'use_memory', default_value='false',
+            description='true: start embedding_server, which golem_object_memory needs'),
         DeclareLaunchArgument(
             'use_model_servers', default_value='true',
             description='false: start no model server, only golem_skills: for a test that '
@@ -130,6 +133,17 @@ def generate_launch_description():
             output='screen',
             emulate_tty=True,
             condition=IfCondition(servers),
+        ),
+
+        # SigLIP embeddings (/embed), by which golem_object_memory finds its frames.
+        Node(
+            package='model_server',
+            executable='embedding_server',
+            name='embedding_server',
+            parameters=[sim_time_param, model_log_params],
+            output='screen',
+            emulate_tty=True,
+            condition=IfCondition(AndSubstitution(servers, LaunchConfiguration('use_memory'))),
         ),
 
         # GraspGenX grasp planning loads a heavy GPU model, so it starts only with

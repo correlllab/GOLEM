@@ -26,6 +26,7 @@
   <exec_depend>magpie_msgs</exec_depend>
   <exec_depend>golem_slam</exec_depend>
   <exec_depend>golem_skills</exec_depend>
+  <exec_depend>golem_object_memory</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>

@@ -10,7 +10,7 @@
 #   rotate_gyro: false (training biased the quaternion only: an estimator offset); true re-expresses the gyro (and
 #     the specific force) in the level frame, for an offset that is a physical mounting tilt.
 #
-# Measure with calibrate_imu (README "IMU calibration"): both feet flat on level ground, still. Write the date, the
+# Measure with calibrate_imu (README "IMU calibration (H1-2)"): both feet flat on level ground, still. Write the date, the
 # method and each bag's numbers beside the value. Yaw is unobservable that way: leave it 0.
 
 # H1-2: roll +1.0, pitch -1.7 (2026-11-24), calibrate_imu averaged over two 180-deg turned pairs. Valid only with

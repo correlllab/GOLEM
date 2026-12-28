@@ -138,6 +138,9 @@ OBSTACLE_MAX_Z = 1.60
 # m: scene points this close to a hand's pinch frame are the hand (at 'prep' the head
 # camera sees both, about 0.25 m ahead of the pelvis)
 HAND_CLEAR_M = 0.15
+# m or rad a move may be over its cap: SkillStep's fields are 32-bit floats, so a caller's move of
+# exactly the cap arrives up to 1e-7 longer once it is turned into the base frame
+CAP_ROUNDING = 1e-4
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
@@ -1249,6 +1252,11 @@ def way_poses(dx, dy, dyaw, cfg):
     coast = cfg.lmg_coast_turn_left if dyaw > 0.0 else cfg.lmg_coast_turn_right
     turned = (0.0, 0.0, dyaw - coast[2])
     return turned, compose(turned, *coast), goal
+
+
+def over_cap(value, cap):
+    """Return whether a move (m or rad) is over its cap by more than the rounding of a goal."""
+    return value > cap + CAP_ROUNDING
 
 
 def too_long(lin, ang, cfg):
@@ -2478,7 +2486,7 @@ class StepSkill:
         if lin <= cfg.lin_tol and ang <= cfg.ang_tol:
             return self._step_finish(run, R.REACHED, 'nothing to move: the move is inside '
                                                      'the tolerance')
-        if ang > cfg.max_ang:
+        if over_cap(ang, cfg.max_ang):
             # what is near can shorten a walk under its cap, but no turn
             return self._step_finish(run, R.REFUSED, too_long(lin, ang, cfg))
         timeout = self._timeout_sec(goal, default=default_timeout(
@@ -2550,7 +2558,7 @@ class StepSkill:
                 self._step_target = compose(self._step_start, dx, dy, dyaw)
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
-            if math.hypot(dx, dy) > cfg.max_lin:
+            if over_cap(math.hypot(dx, dy), cfg.max_lin):
                 raise _StepEnd(R.REFUSED, too_long(math.hypot(dx, dy), ang, cfg))
 
             # A forward move that ends near a mapped obstacle walks in two stages: to

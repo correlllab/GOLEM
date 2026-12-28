@@ -28,7 +28,8 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       lmg_stop_lag,
                                       default_config, default_timeout, keeps_clearance,
                                       profile_config,
-                                      is_still, nearest_edge_ahead, passes_target, predicted_pose,
+                                      is_still, nearest_edge_ahead, over_cap, passes_target,
+                                      predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, TIMEOUT_AIMED_SEC, TIMEOUT_BASE_SEC,
                                       TIMEOUT_SEC_PER_M, velocity_command)
@@ -1219,6 +1220,28 @@ def test_a_turn_over_its_cap_is_refused_before_the_arms_move():
     node = StubNode()
     node._step_arms_at_prep = lambda: pytest.fail('the arms were asked for')
     assert _run(node, dx=-0.2, dyaw=1.2)[0].outcome == R.REFUSED
+
+
+@pytest.mark.parametrize('cap', [CFG.max_lin, CFG.lmg_max_lin])
+def test_a_step_of_exactly_the_cap_is_walked_whatever_its_heading(cap):
+    """The rounding of the goal's 32-bit fields does not make a move over its cap; 1 mm does."""
+    def length(lin, heading):
+        """Return the length of the goal as its fields hold it."""
+        return math.hypot(*np.float32([lin * math.cos(heading), lin * math.sin(heading)]).tolist())
+
+    headings = np.linspace(-math.pi, math.pi, 600)
+    assert max(length(cap, h) for h in headings) > cap  # the case is real
+    assert not any(over_cap(length(cap, h), cap) for h in headings)
+    assert all(over_cap(length(cap + 0.001, h), cap) for h in headings)
+
+
+def test_a_goal_of_exactly_a_cap_is_not_refused_for_rounding():
+    """A walk and a turn that a rounding over their caps are driven, longer ones are not."""
+    for name, cap in (('dx', CFG.max_lin), ('dyaw', CFG.max_ang)):
+        back = -1.0 if name == 'dx' else 1.0
+        assert _run(StubNode(), **{name: back * (cap + 1e-7)})[0].outcome == R.REACHED
+        result, _ = _run(StubNode(), **{name: back * (cap + 0.01)})
+        assert result.outcome == R.REFUSED and 'too long' in result.message
 
 
 def test_a_long_step_the_table_cuts_under_the_cap_is_walked():

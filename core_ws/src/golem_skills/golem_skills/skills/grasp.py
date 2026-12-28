@@ -54,6 +54,7 @@ from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
 from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
                                 pose_quat, pose_to_matrix, pose_xyz, quat_geodesic,
                                 transform_to_matrix)
+from ..robots import ARMS
 from .grasp_detection import GraspDetection, perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
 from .grasp_reach import (MARGIN_ENOUGH_RAD, MARGIN_FLOOR_RAD, GraspReach, closest_miss,
@@ -75,6 +76,13 @@ FAILURE_RETRACT_SEC = 12.0
 # Fraction of the gripper's range opened before the approach (1.0 fully open).
 # The final close is force-based, so there is no closed fraction.
 OPEN_PERCENT = 1.0
+
+# m from the pelvis's middle (y = 0): an object nearer to it keeps the arm whose camera
+# saw it, so a reading that moves across the middle does not switch arms. In the Blocks
+# sim the arm across the body reached only blocks within 0.09 m of the middle (4 of 16),
+# and 3 of 4 blocks within 0.05 m were reached with the arm the grasp had; unmeasured on
+# the real robots
+ARM_MIDDLE_BAND_M = 0.05
 # m backed off along the grasp's +Z approach axis for the pre-grasp. A visual
 # servo starts from there, so this is also its starting standoff; 10 cm starts
 # it close to the object.
@@ -727,8 +735,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         else:
             bottom_p = held_object_bottom(obj_cloud, scene)
             held_height = object_height(obj_cloud, bottom_p)
-        if arm is None and found.arm is not None:
-            arm = found.arm
         centroid_p = obj_cloud.mean(axis=0)
         # one pose for the clouds and every anchor: a second lookup would lose the sway between
         seen_from = found.seen_from if found.seen_from is not None else self._pelvis_in_world()
@@ -737,9 +743,12 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         # the standing robot, so the clouds are re-expressed in the pelvis frame of the
         # moment the candidates are made (follow_pelvis)
         self._seen_from = seen_from
-        # no arm requested: the arm whose gripper is closest to the object
         if arm is None:
-            arm = self._closest_arm(centroid_p)
+            arm = self._free_near_arm(centroid_p, found.arm)
+            if arm is None:
+                return fail(f'no free hand to grasp {obj!r}: both hold something')
+        # the other hand looked and may still be over the object
+        crossed = found.arm is not None and found.arm != arm
         self._note_run_arm(arm)
 
         # Opened after 'prep' and before staging, so the arm travels to the
@@ -749,9 +758,14 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         # A staged method starts from the arm's staging posture: a repeatable
         # posture above the workspace for a steep top-down approach, with the
-        # other arm at prep. Other methods start from prep.
-        if method.staged:
-            why = self._stage_or_stay(f'staging {arm}', self.robot.staging_postures[arm], gh)
+        # other arm at prep. Other methods start from prep, or from the look's posture
+        # when the grasping arm itself looked.
+        # SAFETY: a hand that looked for the other arm's grasp is cleared from the object
+        # first, or the grasp ends here: the approach does not check against that hand.
+        if method.staged or crossed:
+            name, posture = ((f'staging {arm}', self.robot.staging_postures[arm])
+                             if method.staged else ('prep', self.robot.prep_posture))
+            why = self._stage_or_stay(name, posture, gh, must_arrive=crossed)
             if why:
                 return fail(why)
 
@@ -1410,14 +1424,15 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         return (f'the pelvis moved {moved * 100:.0f} cm and turned {turned:.0f} deg since the '
                 'object was seen (the robot walked): every plan is void, stopped')
 
-    def _stage_or_stay(self, name, posture, gh):
+    def _stage_or_stay(self, name, posture, gh, must_arrive=False):
         """
         Move the arms to a staging (or reset) posture; return why the grasp must stop, or None.
 
         The posture is a convenient start, not a requirement: every candidate's approach
         is checked on the reach model from wherever the hand is (its take-off climbs
         clear of the object first), so a posture move that fails without a halt or a
-        cancel leaves the grasp going on from where the hand stopped.
+        cancel leaves the grasp going on from where the hand stopped. With `must_arrive`
+        (the move also clears the other hand from the object) it stops the grasp instead.
         """
         if self.goto_posture(name, posture, outer_gh=gh):
             return None
@@ -1433,6 +1448,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             return f'arm halted during the move to {name!r}: {halt}'
         if gh.is_cancel_requested:
             return f'canceled during the move to {name!r}'
+        if must_arrive:
+            return f'{name!r} not reached; the hand that looked may still be over the object'
         self.get_logger().warn(
             f'grasp: {name!r} not reached; the candidates are taken from where the hand is')
         return None
@@ -1854,6 +1871,29 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         return np.array([t.position.x - o.position.x,
                          t.position.y - o.position.y,
                          t.position.z - o.position.z])
+
+    def _free_near_arm(self, centroid_p, saw):
+        """
+        Return the arm to grasp the object at `centroid_p` (pelvis xyz) with, or None.
+
+        Only a hand the memory has holding nothing; None when both hold. Of two free ones
+        the arm on the object's side of the pelvis, whichever camera saw it: a hand that
+        looked is near the object now, not better placed to reach it. Within
+        ARM_MIDDLE_BAND_M of the middle `saw`, the arm whose camera saw it, keeps it (None:
+        the head or the memory; then the arm whose gripper is closest).
+        """
+        free = [a for a in ARMS if self.object_memory.held_by(a) is None]
+        if len(free) < 2:
+            return free[0] if free else None
+        y = float(centroid_p[1])
+        if abs(y) > ARM_MIDDLE_BAND_M:
+            arm = 'left' if y > 0.0 else 'right'
+        else:
+            arm = saw or self._closest_arm(centroid_p)
+        self.get_logger().info(
+            f'grasp: {arm} arm for an object at y={y:+.3f} m'
+            + (f' (seen by the {saw} hand camera)' if saw else ''))
+        return arm
 
     def _closest_arm(self, centroid_p):
         """

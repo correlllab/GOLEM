@@ -39,7 +39,6 @@ def test_whole_body_controller_steps_nav_and_pink_arm_goal(torch_threads):
     obs_stand = ctrl._build_obs(
         ('gait_phase', 'gait_phase_cos', 'ee_targets'),
         ctrl.corrected_state(state),
-        np.zeros(27),
         ctrl.rest_pose,
         np.zeros((2, 6)),
         np.zeros(12),

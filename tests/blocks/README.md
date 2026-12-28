@@ -49,7 +49,7 @@ settings and controller when comparing runs.
 
 1. Start with `blocks/report.md` and `blocks/summary.json`. A scored suite
    requires at least 80% of runs to pass. Inspect the failing sequence’s
-   run JSON under `blocks/runs/` in its run directory. With `lmg_deploy` the
+   run JSON under `blocks/runs/` in its run directory. With the whole-body policy the
    report also counts the control steps the leg policy lost. Treat a run that
    lost more than a few in one second with care: the computer may have been
    too busy.

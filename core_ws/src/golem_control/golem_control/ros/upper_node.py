@@ -36,6 +36,7 @@ from golem_control.ros.grasp_server import (  # noqa: E402
     GoalTurns,
     GraspPosePublisher,
     REPLACED,
+    RESULT_KEPT_S,
     resolve_grasp_targets,
 )
 from golem_control.ros.ros_io import StaleStateError  # noqa: E402
@@ -121,6 +122,7 @@ class UpperControlNode(Node):
             GRASP_ACTION,
             execute_callback=self.grasp_frame_target_callback,
             cancel_callback=lambda _: CancelResponse.ACCEPT,
+            result_timeout=RESULT_KEPT_S,
         )
         self.get_logger().info(f'upper_control_node ready ({self.summary})')
 

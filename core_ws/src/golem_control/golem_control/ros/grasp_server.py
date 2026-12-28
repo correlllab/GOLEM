@@ -42,6 +42,7 @@ __all__ = [
     'GraspTargetServer',
     'POSE_FRAME',
     'REPLACED',
+    'RESULT_KEPT_S',
     'STANCE_FRAME',
     'TF_MAX_AGE_S',
     'TF_POLL_S',
@@ -64,6 +65,9 @@ GOALS_IN_FLIGHT = 8
 # golem_skills knows a replaced goal by this text
 REPLACED = 'replaced by a newer goal'
 FEEDBACK_PERIOD_S = 0.04
+# s an ended goal's result can still be fetched. Until then the goal is in every status message,
+# three per goal, which each client and subscriber unpacks whole; rclpy's default is 900 s
+RESULT_KEPT_S = 10
 TF_WAIT_S = 1.0
 TF_MAX_AGE_S = 0.5
 TF_POLL_S = 0.02
@@ -386,6 +390,7 @@ class GraspTargetServer:
             goal_callback=lambda _: GoalResponse.ACCEPT,
             cancel_callback=lambda _: CancelResponse.ACCEPT,
             callback_group=ReentrantCallbackGroup(),
+            result_timeout=RESULT_KEPT_S,
         )
         self._executor = MultiThreadedExecutor(
             num_threads=GOALS_IN_FLIGHT + 1, context=node.context

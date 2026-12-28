@@ -9,6 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+from action_msgs.msg import GoalStatusArray
 from custom_ros_messages.action import GraspFrameTarget
 import numpy as np
 import pytest
@@ -16,10 +17,12 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from unitree_hg.msg import LowCmd, LowState
 from whole_body_harness import BEST_EFFORT, Rig, wait_for
 
 from golem_control.model.profile import load_profile
+from golem_control.ros import grasp_server, upper_node
 from golem_control.ros.grasp_server import _QueuedGoal, GoalTurns, GraspTargetServer, REPLACED
 from golem_control.ros.upper_node import UpperControlNode
 
@@ -302,6 +305,31 @@ def ended(future, timeout=10.0):
     """Return a goal's (outcome, message)."""
     assert wait_for(future.done, timeout)
     return future.result().result.outcome, future.result().result.message
+
+
+@pytest.fixture
+def kept_one_second(monkeypatch):
+    """Let the nodes keep an ended goal's result for 1 s."""
+    for module in (grasp_server, upper_node):
+        monkeypatch.setattr(module, 'RESULT_KEPT_S', 1)
+
+
+def test_ended_goals_leave_the_status_messages(kept_one_second, rig):
+    """Six goals in a row are listed; a goal sent once their time is over is listed alone."""
+    listed = []
+    rig.plant.create_subscription(
+        GoalStatusArray, '/grasp_frame_target/_action/status',
+        lambda msg: listed.append(len(msg.status_list)),
+        QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    pos, quat = rig.grasp_pose(0)
+    futures = [rig.send_goal(0, pos, quat, timeout=8.0)[1] for _ in range(6)]
+    for future in futures:
+        ended(future)
+    assert max(listed) == 6
+    time.sleep(1.5)
+    listed.clear()
+    assert ended(rig.send_goal(0, pos, quat, timeout=8.0)[1])[0] == Result.REACHED
+    assert wait_for(lambda: listed, 5.0) and max(listed) == 1
 
 
 def test_a_row_of_goals_moves_the_hand_without_a_stop(rig):

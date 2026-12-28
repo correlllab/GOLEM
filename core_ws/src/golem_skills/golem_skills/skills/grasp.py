@@ -185,9 +185,9 @@ def held_object_bottom(obj_cloud, scene):
     Return the point on the object's bottom face under its centre (x, y, z), or None.
 
     `obj_cloud`, `scene`: (N, 3) clouds in one z-up frame (pelvis), m. The
-    centre is the midpoint of the object cloud's robust horizontal extents (a
-    cube's visible top and front faces span its whole footprint, where their
-    mean leans toward the camera); the bottom is the median height of the
+    centre is the midpoint of the object cloud's robust horizontal extents, taken clear
+    of its support (above_support; a cube's visible top and front faces span its whole
+    footprint, where their mean leans toward the camera); the bottom is the median height of the
     scene points on a ring around that footprint, within SUPPORT_MAX_UNSEEN_M
     below and SUPPORT_ABOVE_LOW_M above the object cloud's lowest point. None
     when the ring holds fewer than SUPPORT_MIN_POINTS such points.
@@ -196,6 +196,7 @@ def held_object_bottom(obj_cloud, scene):
     if scene is None or len(obj) == 0 or len(scene) == 0:
         return None
     lo, hi = robust_extents(obj)
+    lo[:2], hi[:2] = robust_extents(above_support(obj)[:, :2])
     s = np.asarray(scene, dtype=float)
     dx = np.maximum(np.maximum(lo[0] - s[:, 0], s[:, 0] - hi[0]), 0.0)
     dy = np.maximum(np.maximum(lo[1] - s[:, 1], s[:, 1] - hi[1]), 0.0)

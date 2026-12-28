@@ -17,6 +17,7 @@ from geometry_msgs.msg import Twist
 from golem_skills import step_gaits
 from golem_skills.balance_guard import LeanTrend
 from golem_skills.base import SKILL_ACTIONS
+from golem_skills.odom_watch import OdomWatch
 from golem_skills.onboard import Stack
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
                                       corridor_room,
@@ -313,6 +314,7 @@ class StubNode(StepSkill):
         self.sent = []
         self.sent_t = []
         self.odom_age = 0.05
+        self._step_jump, self.past = OdomWatch(), {}
         self.halt = None
         # why the map tells nothing, or None
         self.map_fault = None
@@ -390,6 +392,10 @@ class StubNode(StepSkill):
     def _step_base_pose(self, parent='odom'):
         """Return the fake base pose and odometry age."""
         return (tuple(self.pose), self.odom_age), None
+
+    def _step_place_at(self, stamp):
+        """Know no pose but the latest, unless a test put some in `past` (stamp -> x, y)."""
+        return next((at for t, at in self.past.items() if abs(t - stamp) < 1e-3), None)
 
     def _step_arms_at_prep(self):
         """Report the arms at prep."""
@@ -724,14 +730,17 @@ def test_a_step_to_the_table_is_shortened_and_says_so():
 
 
 def test_a_lurch_toward_the_table_steps_back_and_blocks():
-    """A base thrown to 0.05 m from the table during a side-step backs off and ends BLOCKED."""
+    """A base that lurches to 0.05 m from the table in a side-step backs off, ends BLOCKED."""
     node = StubNode()
-    node.table_x = 0.25
+    node.table_x, lurched = 0.25, []
 
     def lurch(n):
-        """Throw the base forward once, mid-step."""
-        n.pose[0] = 0.20
-    node.hooks.append(_after(1.0, lurch))
+        """Carry the base forward at 1 m/s to there, once the side-step walks."""
+        if n.pose[1] > 0.02 and not lurched:
+            n.pose[0] += 0.05
+            if n.pose[0] > 0.199:
+                lurched.append(n.t)
+    node.hooks.append(lurch)
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.BLOCKED and 'stepped back' in result.message
     assert (-CFG.min_cmd[1], 0.0, 0.0) in node.sent
@@ -1645,6 +1654,75 @@ def test_settle_before_prep_moves_the_arms_anyway_after_its_wait():
 # a 6 m square around the stub's start, whose footprint and stop margin leave the base 2 m
 # or so to every side
 ROOM = Workspace([(-3, -3), (3, -3), (3, 3), (-3, 3)], SQUARE.footprint, SQUARE.stop_margin)
+
+
+def _odometry_off(node):
+    """Put the odometry 4 m from the robot, with a fresh stamp."""
+    node.pose[0] -= 1.1
+    node.pose[1] += 3.8
+
+
+@pytest.mark.parametrize('goal', [{'dx': 0.3}, {'dyaw': 0.3}, {'dx': -0.3}])
+def test_a_step_whose_odometry_jumps_ends_and_the_next_is_refused(goal):
+    """SAFETY: it ends HALTED on zeros within one command, and no step starts from there."""
+    node = StubNode()
+    jumped = {}
+
+    def jump(n):
+        """Jump once the step walks, and remember how much was sent by then."""
+        if any(any(cmd) for cmd in n.sent) and not jumped:
+            jumped['sent'] = len(n.sent)
+            _odometry_off(n)
+    node.hooks.append(jump)
+    result, _ = _run(node, **goal)
+    assert result.outcome == R.HALTED and 'farther than the robot can walk' in result.message
+    assert not any(any(cmd) for cmd in node.sent[jumped['sent']:])
+    sent = len(node.sent)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.REFUSED and 'position is not known' in result.message
+    assert not any(any(cmd) for cmd in node.sent[sent:])
+
+
+def test_a_jump_while_the_arms_move_ends_the_step_before_it_walks():
+    """The target was set on the good pose; no walk to it starts from the wrong one."""
+    node = StubNode()
+    node._step_arms_at_prep = lambda: False
+    node.robot = SimpleNamespace(name='h12', prep_posture={})
+    node._step_look_at_odom()
+
+    def goto_posture(*args, **kwargs):
+        """Reach the posture, the odometry off by then."""
+        node.t += 0.6
+        _odometry_off(node)
+        return True
+    node.goto_posture = goto_posture
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.HALTED, result.message
+    assert not any(any(cmd) for cmd in node.sent)
+
+
+def test_a_jump_inside_a_burst_is_seen_although_only_the_last_pose_is_read():
+    """0.38 m off 0.7 s after the last look is a walk; the poses in between show the jump."""
+    node = StubNode()
+    node._step_look_at_odom()
+    last = node.t - node.odom_age
+    node.t += 0.7
+    node.pose = [0.10, 0.38, 0.0]
+    assert OdomWatch().update(last, 0.0, 0.0) is None
+    node.past = {last + 0.1 * k: (0.0, 0.0) if k < 5 else (0.1, 0.33) for k in range(1, 7)}
+    assert _run(node, dy=0.2)[0].outcome == R.REFUSED
+
+
+def test_steps_go_on_once_the_odometry_is_back():
+    """A pose back at the last good one is good: the next step is walked."""
+    node = StubNode()
+    node._step_look_at_odom()
+    node.t += 0.1
+    good = list(node.pose)
+    _odometry_off(node)
+    assert _run(node, dy=0.2)[0].outcome == R.REFUSED
+    node.pose = good
+    assert _run(node, dy=0.2)[0].outcome == R.REACHED
 
 
 def test_a_step_out_of_the_workspace_is_refused_before_the_base_moves():

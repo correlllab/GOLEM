@@ -16,7 +16,7 @@ import time
 import numpy as np
 import pinocchio as pin
 
-from golem_control.controllers.arm_guard import load_guard
+from golem_control.controllers.arm_guard import ABORT_PREFIX, load_guard
 from golem_control.ik.solver import IKSolver, NoIKSolution
 from golem_control.model.profile import load_profile
 from golem_control.model.robot_model import FixedState, RobotModel
@@ -128,7 +128,9 @@ def _touching(guard, solver: IKSolver, q: np.ndarray, solution: np.ndarray) -> s
     room = guard.room(there)
     worse = np.where(room < np.minimum(0.0, guard.room(q) - NEARER_M), room, np.inf)
     worst = int(np.argmin(worse))
-    return '' if np.isinf(worse[worst]) else '{} would touch {}'.format(*guard.links(worst))
+    if np.isinf(worse[worst]):
+        return ''
+    return ABORT_PREFIX + '{} would touch {}'.format(*guard.links(worst))
 
 
 def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool,

@@ -13,7 +13,8 @@ CONFIRM_TICKS = 4
 MARGIN_M = -0.005
 REACT_S = 0.06
 BRAKE_MPS2 = 5.0
-ABORT_PREFIX = 'arm guard: '  # starts the message of every goal the guard ends; callers match it
+# starts each message of a goal the guard ends or refuses; callers match it
+ABORT_PREFIX = 'arm guard: '
 
 
 def load_guard(profile) -> ArmGuard:

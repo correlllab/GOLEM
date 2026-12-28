@@ -39,18 +39,6 @@ from custom_ros_messages.srv import GraspGen
 
 from model_server.model_logging import ModelLogger, declare_logging_params
 from model_server.rotations import mat_to_quat
-import cv2
-
-# viser (imported by graspgenx.utils.viser_utils) is an optional,
-# visualization-only dependency; without it the live viser scene is skipped
-try:
-    from graspgenx.utils.viser_utils import (
-        create_visualizer, visualize_pointcloud, visualize_x_grasp,
-        visualize_bbox, get_color_from_score,
-    )
-    _VISER_OK = True
-except Exception:
-    _VISER_OK = False
 
 
 # gripper planned for when a request's `gripper_name` is empty: the magpie
@@ -87,21 +75,14 @@ NUM_COLLISION_SAMPLES = 2000
 # grippers reach ~0.11-0.19 m from the base.
 DUMMY_MESH_MIN_EXTENT_M = 0.05
 
-# port of the viser web view (http://localhost:VISER_PORT) of the scene, object
-# and ranked grasps; the ros service uses host networking, so it is reachable
-# from the host
-VISER_PORT = 8080
+# s a request waits for the model lock. An inference takes a few seconds; a lock
+# held far longer means a previous call has wedged (CUDA stall or OOM), and
+# failing with a clear error beats queueing every later request behind it.
+LOCK_ACQUIRE_TIMEOUT_SEC = 20.0
 
-# Every grasp the server returns is appended to one (N, 4, 4) .npy file, always
-# (unlike the per-call artifacts, which need enable_logging). It sits at the
-# model_server logs root, the parent of the graspgen log directory, so
-# clear_logs leaves it; GRASPGEN_GRASPS_FILE overrides the full path.
-GRASPGEN_GRASPS_FILENAME = 'generated_grasps.npy'
-
-# per-gripper cache entry: the sampler, its opening width [m], the gripper info
-# (sweep volume and collision mesh), and the surface points for the collision
-# filter (None disables filtering for that gripper)
-_Gripper = namedtuple('_Gripper', 'sampler width info surf_pts')
+# per-gripper cache entry: the sampler, its opening width [m], and the surface
+# points for the collision filter (None disables filtering for that gripper)
+_Gripper = namedtuple('_Gripper', 'sampler width surf_pts')
 
 # run_planner_on_object kwargs, filtered to its installed signature. Tuned for
 # the most grasps and variety: the server does not filter by approach
@@ -163,12 +144,9 @@ class GraspGenServer(Node):
         sig = inspect.signature(run_planner_on_object)
         self._kwargs = {k: v for k, v in PLANNER_KWARGS.items() if k in sig.parameters}
 
-        self._grasps_file = os.environ.get(
-            'GRASPGEN_GRASPS_FILE',
-            os.path.join(os.path.dirname(self.logger.dir), GRASPGEN_GRASPS_FILENAME))
-        self._grasps_lock = threading.Lock()
-        self.get_logger().info(
-            f'accumulating generated grasps -> {self._grasps_file}')
+        # GraspGenX runs on the GPU and lazy-loads per-gripper samplers into
+        # self._samplers, so service calls run one at a time
+        self._lock = threading.RLock()
 
         # gripper_name -> _Gripper
         self._samplers = {}
@@ -192,18 +170,6 @@ class GraspGenServer(Node):
             PointCloud2, 'scene_cloud',
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
-        # live viser scene, redrawn by every plan; None without viser
-        self._vis = None
-        if _VISER_OK:
-            try:
-                self._vis = create_visualizer(port=VISER_PORT)
-                self.get_logger().info(
-                    f'viser visualizer at http://localhost:{VISER_PORT}')
-            except Exception as e:
-                self.get_logger().warn(f'viser init failed ({e}); no live grasp viz')
-        else:
-            self.get_logger().info('viser not installed; no live grasp viz')
-
         self.create_service(GraspGen, 'graspgen', self._plan_cb,
                             callback_group=ReentrantCallbackGroup())
         self.get_logger().info("graspgen_server ready on 'graspgen'")
@@ -215,7 +181,7 @@ class GraspGenServer(Node):
             self.get_logger().info(f'Building GraspGenXSampler (gripper={name}) ...')
             sampler = GraspGenXSampler(
                 self._model_cfg, name, assets_dir=self._assets_dir)
-            # gripper geometry for the collision filter and viser, best-effort:
+            # gripper geometry for the collision filter, best-effort:
             # a GraspGenX version may expose none
             info = getattr(sampler, 'gripper', None)
             if info is None and hasattr(sampler, 'get_gripper_info'):
@@ -225,15 +191,15 @@ class GraspGenServer(Node):
                     info = None
             surf_pts = self._gripper_surface_points(info, name)
             self._samplers[name] = _Gripper(
-                sampler, _sampler_width(sampler), info, surf_pts)
+                sampler, _sampler_width(sampler), surf_pts)
         return self._samplers[name]
 
     def _gripper_surface_points(self, info, name):
         """
         Return (M, 3) gripper-frame surface points for the collision filter, or None.
 
-        Sampled from the gripper's SWEEP-VOLUME box (the jaw region viser
-        draws), not the visual mesh, which includes the wide body and mount
+        Sampled from the gripper's SWEEP-VOLUME box (the jaw region), not the
+        visual mesh, which includes the wide body and mount
         (magpie: 21.8 x 17.3 cm against an 11.2 x 11.6 cm jaw sweep) and would
         reject grasps whose jaws are clear of the scene. Without a sweep volume
         it samples a real collision mesh; None (filtering off for this gripper)
@@ -322,24 +288,35 @@ class GraspGenServer(Node):
                     f'scene_cloud decode failed ({e}); skipping collision filter')
                 scene_pts = None
 
-        try:
-            gr = self._get_sampler(request.gripper_name)
-        except Exception as e:
-            response.success, response.message = False, f'sampler load failed: {e}'
-            self.get_logger().error(response.message)
+        if not self._lock.acquire(timeout=LOCK_ACQUIRE_TIMEOUT_SEC):
+            response.success = False
+            response.message = (
+                f'GraspGen busy: model lock held > {LOCK_ACQUIRE_TIMEOUT_SEC:.0f}s '
+                '(prior inference wedged or GPU overloaded)')
+            self.get_logger().warn(response.message)
             rec.finish(success=False, message=response.message)
             return response
-        width = gr.width
+        try:
+            try:
+                gr = self._get_sampler(request.gripper_name)
+            except Exception as e:
+                response.success, response.message = False, f'sampler load failed: {e}'
+                self.get_logger().error(response.message)
+                rec.finish(success=False, message=response.message)
+                return response
+            width = gr.width
 
-        # GraspGenX centers the cloud itself and returns grasps in the input
-        # frame, so the raw cloud goes in and the grasps come back in `frame`
-        try:
-            out = run_planner_on_object(pts, gr.sampler, **self._kwargs)
-        except Exception as e:
-            response.success, response.message = False, f'planner failed: {e}'
-            self.get_logger().error(response.message)
-            rec.finish(success=False, message=response.message)
-            return response
+            # GraspGenX centers the cloud itself and returns grasps in the input
+            # frame, so the raw cloud goes in and the grasps come back in `frame`
+            try:
+                out = run_planner_on_object(pts, gr.sampler, **self._kwargs)
+            except Exception as e:
+                response.success, response.message = False, f'planner failed: {e}'
+                self.get_logger().error(response.message)
+                rec.finish(success=False, message=response.message)
+                return response
+        finally:
+            self._lock.release()
 
         grasps = np.asarray(out[0] if isinstance(out, (tuple, list)) else out)
         # before any len() or indexing: a 0-d return must fail the request, not
@@ -354,8 +331,6 @@ class GraspGenServer(Node):
         # scores that do not match the grasps are replaced, not used to drop grasps
         if confs.shape[0] != n:
             confs = np.ones(n)
-        # out[3], the object's bounding box, is drawn in viser only; may be absent
-        obb_dict = out[3] if isinstance(out, (tuple, list)) and len(out) > 3 else None
 
         # The planner returns its grasps unsorted; the response is ranked
         # best-first by confidence (the filter below keeps the order).
@@ -395,10 +370,7 @@ class GraspGenServer(Node):
                 f'collision filter: {len(kept)}/{n_before} free '
                 f'(thr={COLLISION_THRESHOLD_M}m, scene_pts={len(scene_obstacles)})')
             if len(kept) == 0:
-                # draw the rejected grasps against the filter's obstacles, so
-                # viser and the PNG show why every grasp collided
-                self._render_viser(pts, scene_obstacles, grasps, confs,
-                                   gr.info, obb_dict)
+                # draw the rejected grasps so the PNG shows why every grasp collided
                 self._save_grasp_viz(rec, pts, grasps, width)
                 response.success, response.message = False, \
                     'all grasps in collision with scene'
@@ -437,9 +409,7 @@ class GraspGenServer(Node):
         # (M, 4, 4) in the cloud frame
         rec.save_array('grasps', grasps)
         rec.save_array('scores', confs)
-        self._append_generated_grasps(grasps)
         self._save_grasp_viz(rec, pts, grasps, width)
-        self._render_viser(pts, scene_pts, grasps, confs, gr.info, obb_dict)
         rec.finish(success=True, message=response.message)
         return response
 
@@ -460,87 +430,6 @@ class GraspGenServer(Node):
             scene_pts = scene_pts[idx]
         return scene_pts.astype(np.float32)
 
-    def _append_generated_grasps(self, grasps):
-        """
-        Append (M, 4, 4) grasp poses to the cumulative grasps file, best-effort.
-
-        Load, concatenate and save under a lock, so concurrent service calls do
-        not overwrite each other, through a temporary file and os.replace, so a
-        crash mid-write cannot corrupt the file. A failure is logged and never
-        fails the request.
-        """
-        try:
-            new = np.asarray(grasps, dtype=np.float64).reshape(-1, 4, 4)
-            if new.shape[0] == 0:
-                return
-            with self._grasps_lock:
-                allg = new
-                if os.path.exists(self._grasps_file):
-                    try:
-                        existing = np.load(self._grasps_file).reshape(-1, 4, 4)
-                        allg = np.concatenate([existing, new], axis=0)
-                    except Exception as e:
-                        self.get_logger().warn(
-                            f'could not read {self._grasps_file} ({e}); recreating')
-                os.makedirs(os.path.dirname(self._grasps_file), exist_ok=True)
-                tmp = self._grasps_file + '.tmp'
-                with open(tmp, 'wb') as f:
-                    np.save(f, allg)
-                os.replace(tmp, self._grasps_file)
-            self.get_logger().info(
-                f'appended {new.shape[0]} grasps -> {self._grasps_file} '
-                f'({allg.shape[0]} total)')
-        except Exception as e:
-            self.get_logger().warn(f'grasp accumulation failed: {e}')
-
-    def _render_viser(self, object_pts, scene_pts, grasps, confs,
-                      gripper_info, obb_dict=None):
-        """
-        Redraw the live viser scene; do nothing without viser.
-
-        Gray scene cloud, blue object cloud, the bounding-box wireframe, and the
-        ranked grasps (best thick blue, the rest colored by score), all in the
-        cloud frame. Drawing errors are logged, never raised.
-        """
-        if self._vis is None:
-            return
-        try:
-            vis = self._vis
-            vis.scene.reset()
-            if scene_pts is not None and len(scene_pts):
-                visualize_pointcloud(vis, 'scene', scene_pts,
-                                     color=[150, 150, 150], size=0.0025)
-            visualize_pointcloud(vis, 'object', np.asarray(object_pts),
-                                 color=[0, 150, 255], size=0.004)
-            if not len(grasps):
-                return
-            G = np.asarray(grasps, dtype=np.float64)
-            # guarded on its own: the installed viser's add_box() lacks the
-            # `wireframe` argument visualize_bbox passes, and an unguarded error
-            # here would stop the grasps from being drawn
-            if obb_dict is not None:
-                try:
-                    T = np.eye(4)
-                    T[:3, :3] = obb_dict['R']
-                    T[:3, 3] = np.asarray(obb_dict['center'])
-                    visualize_bbox(vis, 'obb',
-                                   2.0 * np.asarray(obb_dict['half_extent']),
-                                   T=T, color=[255, 130, 0])
-                except Exception as e:
-                    self.get_logger().warn(f'viser OBB draw skipped: {e}')
-            colors = get_color_from_score(np.asarray(confs, dtype=np.float32),
-                                          use_255_scale=True)
-            colors = np.atleast_2d(colors)
-            for i in range(len(G)):
-                # grasps are sorted best-first
-                best = (i == 0)
-                color = [0, 100, 255] if best else colors[i]
-                visualize_x_grasp(vis, f'grasps/g{i:03d}', G[i], color=color,
-                                  gripper_info=gripper_info,
-                                  linewidth=5.0 if best else 1.5)
-        except Exception as e:
-            self.get_logger().warn(f'viser render failed: {e}')
-
     def _save_grasp_viz(self, rec, pts, grasps, width):
         """
         Save orthographic front (Y-Z) and side (X-Z) views of the cloud and the top grasps.
@@ -553,6 +442,7 @@ class GraspGenServer(Node):
             return
 
         try:
+            import cv2
             G = np.asarray([np.asarray(g, dtype=np.float64).reshape(4, 4) for g in grasps])
             centers = G[:, :3, 3]
             # GraspGenX pose: +Z approaches the object, +X is the finger-closing axis
@@ -571,7 +461,7 @@ class GraspGenServer(Node):
                                          f'{label}  (top {topk}/{len(G)})')
                 for (ai, bi), label in (((1, 2), 'front Y-Z'), ((0, 2), 'side X-Z'))
             ]
-            cv2.imwrite(rec.path('grasps', 'png'), np.hstack(panels))
+            rec.save_overlay('grasps', np.hstack(panels))
         except Exception as e:
             self.get_logger().warn(f'grasp viz failed: {e}')
 

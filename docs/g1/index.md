@@ -2,7 +2,7 @@
 
 GOLEM runs a second robot beside the H1-2: the Correll Lab's Unitree G1
 (29 DoF, two Dex3-1 hands). Its own ROS 2 package is `core_ws/src/dex_3`, the Dex3-1 hands; its
-legs run HOMIE's walking policy in the shared `golem_lowerbody_rl`, and navigation
+legs run HOMIE's walking policy in the shared `golem_control`, and navigation
 and frontier exploration use the shared `golem_slam` and `golem_skills`; its
 models (Unitree's URDFs, MJCFs and meshes, and a sphere-packed self-collision
 model) are in `CL_Assets/g1`, installed for ROS by `golem_ros2_models` with the
@@ -88,12 +88,12 @@ ros2 service call /left/hand/open std_srvs/srv/Trigger
 
 **What to expect:** the robot starts hanging from the sim's elastic band with
 every motor off, as the real G1 starts in Unitree's debug mode. The arms move
-to `home` once the stack is up. The leg node (`golem_lowerbody_rl`, running
+to `home` once the stack is up. The leg node (`golem_control`, running
 HOMIE), which the sim bringup always starts, moves the legs to its default pose, starts its policy and
 releases the band (`elastic band released` in the bringup's log); from then on
 it keeps the robot standing. The goal then raises the right hand 5 cm, and the
 left hand closes and opens. The goal's pose is the right grasp frame's at the
-named posture `home` of `core_ws/src/golem_upper_ik/config/g1/robot.yaml`
+named posture `home` of `core_ws/src/golem_control/config/g1/robot.yaml`
 (forward kinematics), 5 cm higher; the grasp frames sit on the Dex3-1 palms,
 between thumb and fingers.
 
@@ -105,8 +105,8 @@ between thumb and fingers.
   5).
 - These containers use host networking on the selected domain (default 1), so their DDS traffic can
   reach other machines on your network. The test scripts keep it on the host.
-- The arm controller keeps the arms out of self-collision and plans with
-  OMPL (`plan: true`), as on the H1-2. Its spheres cover the Dex3-1 palms but
+- The arm controller keeps the arms out of self-collision, and `golem_skills`
+  plans collision-free paths with OMPL (`/plan_arm_trajectory`), as on the H1-2. Its spheres cover the Dex3-1 palms but
   not the fingers, and it keeps them 20 mm apart, as on the H1-2. `arms_down`
   rests the hands on the hips, inside the hip spheres, so a goal to it stops
   short and a planned one fails. `/grasp_frame_target` works as on the H1-2:
@@ -131,7 +131,7 @@ between thumb and fingers.
 
 ## Licence
 
-The packages the G1 runs (`dex_3`, `golem_lowerbody_rl` and the other shared
+The packages the G1 runs (`dex_3`, `golem_control` and the other shared
 `golem_*` packages) are MIT. HOMIE's walking policy in
-`core_ws/src/golem_lowerbody_rl/policies/homie/` is for non-commercial use only (CC BY-NC
+`core_ws/src/golem_control/policies/homie/` is for non-commercial use only (CC BY-NC
 4.0 by its `LICENSE`; treat it as CC BY-NC-SA 4.0); see its `README.md`.

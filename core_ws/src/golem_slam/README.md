@@ -65,7 +65,7 @@ The same nodes, executables and remaps on every robot:
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
-  pass `/nav_cmd_vel`, which `lmg_deploy` arbitrates with the operator's `/cmd_vel`).
+  pass `/nav_cmd_vel`, which `golem_control` arbitrates with the operator's `/cmd_vel`).
 
 ## Workspace polygon
 
@@ -175,8 +175,7 @@ against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: fal
 ## Before the first real H1-2 run
 
 The H1-2's graph has not run on the real robot. Replay at least 3 recorded
-real-robot bags (`record_slam_bag` recordings) through `navigation.launch.py
-robot:=h12` and check FAST-LIO, `level_odom` and the map. Those bags' points
+real-robot bags through `navigation.launch.py robot:=h12` and check FAST-LIO, `level_odom` and the map. Those bags' points
 were recorded with the driver's roll 180 and the IMU upright, so rotate both
 back to the raw frame (180° about x) first. Keep the MID-360 unsynced (no PTP:
 the driver then stamps with the host clock, so lidar and joint-state stamps

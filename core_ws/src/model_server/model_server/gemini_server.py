@@ -497,6 +497,18 @@ class GeminiServer(Node):
         self.get_logger().info(f"Gemini point response: {text}")
         return response
 
+    def _save_captioned_overlay(self, rec, bgr, prompt_prefix, prompt, answer):
+        """Append a wrapped prompt/answer caption banner below `bgr` and save it as the overlay."""
+        import cv2
+        import numpy as np
+        w = bgr.shape[1]
+        lines = _wrap(f"{prompt_prefix}: {prompt}", 70) + _wrap(f"A: {answer}", 70)
+        banner = np.full((18 * len(lines) + 12, w, 3), 32, np.uint8)
+        for i, ln in enumerate(lines):
+            cv2.putText(banner, ln, (6, 18 * (i + 1)), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45, (255, 255, 255), 1, cv2.LINE_AA)
+        rec.save_overlay('overlay', np.vstack([bgr, banner]))
+
     def _save_point_overlay(self, rec, rgb, prompt, answer, points=()):
         """
         Save the input image with pixel `(x, y, label)` points drawn and a Q/A caption.
@@ -507,7 +519,6 @@ class GeminiServer(Node):
             return
         try:
             import cv2
-            import numpy as np
             bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR).copy()
             h, w = bgr.shape[:2]
             for x_px, y_px, label in points:
@@ -518,13 +529,7 @@ class GeminiServer(Node):
                 if label:
                     cv2.putText(bgr, label, (cx + 8, max(14, cy - 6)),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1, cv2.LINE_AA)
-            lines = _wrap(f"Point: {prompt}", 70) + _wrap(f"A: {answer}", 70)
-            banner = np.full((18 * len(lines) + 12, w, 3), 32, np.uint8)
-            for i, ln in enumerate(lines):
-                cv2.putText(banner, ln, (6, 18 * (i + 1)), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.45, (255, 255, 255), 1, cv2.LINE_AA)
-            out = np.vstack([bgr, banner])
-            cv2.imwrite(rec.path('overlay', 'png'), out)
+            self._save_captioned_overlay(rec, bgr, "Point", prompt, answer)
         except Exception as e:
             self.get_logger().warn(f'gemini point overlay failed: {e}')
 
@@ -539,20 +544,13 @@ class GeminiServer(Node):
             return
         try:
             import cv2
-            import numpy as np
             bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR).copy()
             h, w = bgr.shape[:2]
             for y1, x1, y2, x2 in boxes:
                 p1 = (int(x1 / 1000.0 * w), int(y1 / 1000.0 * h))
                 p2 = (int(x2 / 1000.0 * w), int(y2 / 1000.0 * h))
                 cv2.rectangle(bgr, p1, p2, (0, 255, 0), 2)
-            lines = _wrap(f"Q: {prompt}", 70) + _wrap(f"A: {answer}", 70)
-            banner = np.full((18 * len(lines) + 12, w, 3), 32, np.uint8)
-            for i, ln in enumerate(lines):
-                cv2.putText(banner, ln, (6, 18 * (i + 1)), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.45, (255, 255, 255), 1, cv2.LINE_AA)
-            out = np.vstack([bgr, banner])
-            cv2.imwrite(rec.path('overlay', 'png'), out)
+            self._save_captioned_overlay(rec, bgr, "Q", prompt, answer)
         except Exception as e:
             self.get_logger().warn(f'gemini overlay failed: {e}')
 

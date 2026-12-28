@@ -55,7 +55,7 @@ the H1-2's, keeps the pelvis and hip-pitch spheres active against the torso, arm
 - `model_dir(robot)`: `share/golem_ros2_models/<robot>`.
 - `urdf_path(robot, ros=False)`: the Pinocchio URDF, or with `ros=True` its ROS copy.
 - `collision_paths(robot)`: `(sphere URDF, SRDF)`.
-- `model_paths(robot)`: `{'urdf_path', 'collision'}`, as `golem_upper_ik`'s robot profiles
+- `model_paths(robot)`: `{'urdf_path', 'collision'}`, as `golem_control`'s robot profiles
   name them.
 
 Any other robot name raises `ValueError`.
@@ -73,6 +73,7 @@ It starts `robot_state_publisher` on the robot's ROS copy, `joint_state_publishe
 ## Tests
 
 ```bash
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 colcon test --packages-select golem_ros2_models --event-handlers console_direct+
 colcon test-result --verbose --test-result-base build/golem_ros2_models
 ```

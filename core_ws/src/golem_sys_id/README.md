@@ -1,7 +1,7 @@
 # golem_sys_id
 
-Use this package to record H1-2 joint stops, wrist steps and single-joint
-responses. For existing bags, start with [offline analysis](analysis/README.md).
+Use this package to record H1-2 joint stops and single-joint responses.
+For existing bags, start with [offline analysis](analysis/README.md).
 
 **Before any hardware launch, follow the [preflight and stop rules](reports/2026-12-16_sysid_plan.md).**
 Each launch starts its own safety writer. Stop other controllers and support
@@ -52,80 +52,44 @@ Mode 1 keeps the drivers on with every gain and torque 0, and the joints move fr
 the wrist, excitation, IMU and policy recordings. The [bag index](bags/README.md)
 lists recording conditions and incomplete runs.
 
-## Wrist step test
-
-`launch/h12_wrist_step.launch.py` (real robot) and `h12_wrist_step_sim.launch.py` (the H1-2
-sim) step one wrist joint around where it hangs and record a bag, to measure the joint's
-inertia, damping and friction. The robot hangs from its gantry; every other motor is off.
-
-```bash
-# real robot, onboard PC (about 30 s per joint)
-export ROS_DOMAIN_ID=0
-ros2 launch golem_sys_id h12_wrist_step.launch.py joint:=right_wrist_pitch_joint
-```
-
-For analysis from the package directory, set `bag` to the recorded bag’s
-absolute path. Use a sourced ROS shell for extraction.
-
-```bash
-python3 analysis/extract.py /tmp/wrist_npz '' "${bag:?Set the bag path first}"
-python3 analysis/wrists.py step --bag "/tmp/wrist_npz/$(basename "$bag").npz" \
-  --joint right_wrist_pitch_joint
-```
-
-The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
-`config/h12/wrist_step_full.yaml` after `safety_delay` (3 s), and `wrist_step` after
-`step_delay` (5 s). `wrist_step` (`golem_sys_id/wrist_step.py`) takes the joint's angle q0 from
-the first `/lowstate`, ramps its gains in over 1 s at q0, holds q0 + step, q0, q0 − step, q0
-for `hold_s` each, `cycles` times, ramps the gains out, sends the zero command and exits. It
-refuses (exit 1, before it publishes) any joint but the six wrists, kp above 30, kd above 2, a
-step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. When it
-exits (done, refused or interrupted), the launch shuts itself down: the bag is closed with its
-`metadata.yaml`, and `safety_node` and `estop_node` stop. If the launch does not exit, press
-the estop box first, then Ctrl-C it; a bag left without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`.
-
-| Argument | Default | Meaning |
-|---|---|---|
-| `joint` | required | the wrist joint, e.g. `left_wrist_yaw_joint` |
-| `kp`, `kd` | 20.0, 0.5 | the joint's gains during the steps (the policies run kp 20) |
-| `step` | 0.1 | rad each side of q0 |
-| `hold_s`, `cycles` | 1.5, 3 | s per target; repeats of the four targets |
-
-`config/h12/wrist_step_full.yaml` is `zero_torque_full` with kp up to 30 and kd up to 2 on every
-joint (the node sends 0 on all but the tested one), no feed-forward torque, and the total-torque
-bound at 0.05 of the effort on every joint but the wrists (0.30 there).
-
 ## Joint excitation
 
 `launch/h12_joint_excite.launch.py` (real robot) and `h12_joint_excite_sim.launch.py` (the
-H1-2 sim) excite one joint of the hanging robot and record a bag: `mode:=step` (inertia,
-damping, friction), `chirp` (frequency response, actuation delay, the hip roll's series drive)
-or `sweep` (friction and damping with gravity separated). The robot hangs from its gantry with
-its feet clear; every other motor is off. Check the group caps in
+H1-2 sim) excite one joint of the hanging robot (including all six wrists) and record a bag:
+`mode:=step` (inertia, damping, friction), `chirp` (frequency response, actuation delay, the
+hip roll's series drive) or `sweep` (friction and damping with gravity separated). The robot
+hangs from its gantry with its feet clear; every other motor is off. Check the group caps in
 `golem_sys_id/joint_excite.py` and the installed launch arguments with `--show-args`.
 
 ```bash
 export ROS_DOMAIN_ID=0
 ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=right_elbow_joint mode:=step \
   kp:=40.0 kd:=1.0 amplitude:=0.1
+# or a wrist joint (wrist group caps: kp <= 30, kd <= 2, amplitude <= 0.2)
+ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=right_wrist_pitch_joint mode:=step
 ```
 
 After extraction, use the matching joint and mode in the analysis shell.
 
 ```bash
-python3 analysis/excite.py step --bag "${npz:?Set the extracted file path first}" --joint right_elbow_joint
+python3 analysis/extract.py /tmp/excite_npz '' "${bag:?Set the bag path first}"
+python3 analysis/excite.py step --bag "/tmp/excite_npz/$(basename "$bag").npz" --joint right_elbow_joint
 ```
 
-The launch starts what `h12_wrist_step` does, with `config/h12/joint_excite_full.yaml` (kp up to
-200 and kd up to 5 relayed, no feed-forward torque, the total-torque bound at 0.15 of the effort
-on hips, knees and torso and 0.30 on arms, wrists and ankles) and `joint_excite`
-(`golem_sys_id/joint_excite.py`). The node ramps the joint's gains in at its angle q0, moves to
-q0 + `center_offset`, runs the mode, moves back, ramps out, sends the zero command and exits,
-and the launch shuts down with it, as `h12_wrist_step`'s does. It
-refuses, before it publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude,
-chirp frequency (or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an
-excursion within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`,
-`kd`, `amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
+The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
+`config/h12/joint_excite_full.yaml` (kp up to 200 and kd up to 5 relayed, no feed-forward
+torque, the total-torque bound at 0.15 of the effort on hips, knees and torso and 0.30 on
+arms, wrists and ankles) after `safety_delay` (3 s), and `joint_excite`
+(`golem_sys_id/joint_excite.py`) after `step_delay` (5 s). The node ramps the joint's gains in
+at its angle q0, moves to q0 + `center_offset`, runs the mode, moves back, ramps out, sends
+the zero command and exits. When it exits (done, refused or interrupted), the launch shuts
+itself down: the bag is closed with its `metadata.yaml`, and `safety_node` and `estop_node`
+stop. If the launch does not exit, press the estop box first, then Ctrl-C it; a bag left
+without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`. It refuses, before it
+publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude, chirp frequency
+(or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an excursion
+within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`, `kd`,
+`amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
 launch argument's description gives units and meaning).
 
 ## Analysis and reports

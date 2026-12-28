@@ -10,11 +10,16 @@ GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel')
 NAV_CMD_VEL_TOPIC = '/nav_cmd_vel'
 
 
-def game_arguments():
-    """Create new launch actions each time so simulation and hardware keep separate contexts."""
+def game_arguments(start_position_verified='false'):
+    """
+    Return new declarations of the game's arguments.
+
+    SAFETY: start_position_verified is the default of the operator's check. Only a sim
+    bringup, which refuses the real robot's domain, may pass 'true'.
+    """
     return [
-        # SAFETY: false by default, so a bare launch never commands the robot.
-        DeclareLaunchArgument('start_position_verified', default_value='false',
+        DeclareLaunchArgument('start_position_verified',
+                              default_value=start_position_verified,
                               description='true only after checking the robot is in a '
                                           'safe start pose: starts whole_body_control_node'),
         DeclareLaunchArgument('prepose_ramp_s', default_value='6.0',

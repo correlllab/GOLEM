@@ -13,8 +13,9 @@ services:
       GOLEM_SIM_TIMEOUT: ${GOLEM_SIM_TIMEOUT:-180}
     # Build, wait, then the robot's bringup. docker_stack.sh sets
     # GOLEM_BRINGUP_LAUNCH to g1_sim.launch.py for the G1; unset, the H1-2's
-    # h12_sim.launch.py runs. GOLEM_USE_RVIZ is true or false (docker_stack.sh
-    # defaults it to true when a DISPLAY is set).
+    # h12_sim.launch.py runs, whose RViz h12_desktop.launch.py starts. For the G1
+    # and the Mac GOLEM_USE_RVIZ is true or false (docker_stack.sh defaults it to
+    # true when a DISPLAY is set).
     command:
       - /home/code/h12_sim_scripts/launch_ros.sh
       - ros2

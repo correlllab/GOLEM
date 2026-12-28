@@ -22,8 +22,8 @@ Set up the host and build the images first ([`SETUP.md`](SETUP.md)).
   `policy:=almi`) and follows `/cmd_vel` directly (stands at zero, walks
   otherwise).
 - **Frontier exploration** — the `/skill/frontier_explore` action (the
-  `FrontierExploreSkill` in `golem_skills`, started with `use_skills`, on by
-  default) repeatedly sends the nearest unexplored frontier as a nav2 goal until
+  `FrontierExploreSkill` in `golem_skills`, started by `h12_desktop.launch.py`)
+  repeatedly sends the nearest unexplored frontier as a nav2 goal until
   the reachable space is mapped.
 
 ## Run it
@@ -45,6 +45,7 @@ for the leg node's "elastic band released" in the logs, then send the explorer:
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger
+ros2 launch golem_bringup h12_desktop.launch.py use_model_servers:=false   # leave running; the rest in another such shell
 ros2 action send_goal /skill/frontier_explore custom_ros_messages/action/SkillFrontierExplore \
   "{min_frontier_cells: 6, blacklist_radius: 0.6, min_goal_distance: 0.7, goal_timeout: 120.0, timeout: {sec: 1800, nanosec: 0}}" \
   --feedback

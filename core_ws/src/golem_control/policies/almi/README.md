@@ -35,7 +35,7 @@ Upper body: during ALMI-X collection the torso+arms were PD-driven externally
 
 ### Real robot (onboard PC)
 
-The onboard bringup, `h12_real_robot.launch.py`, defaults to ALMI
+The onboard bringup, `h12_real.launch.py`, defaults to ALMI
 (`policy:=almi`); every leg path stays behind the `start_position_verified`
 interlock, and the arms with it. Put the robot in Unitree's debug mode, hoist
 it — snug, legs free to bend — and keep a hand on the e-stop. Launching IS the
@@ -43,7 +43,7 @@ start of motion, of the legs and, about 5 s later, of both arms, which swing
 back and then forward to home without a confirmation:
 
 ```bash
-ros2 launch golem_bringup h12_real_robot.launch.py start_position_verified:=true
+ros2 launch golem_bringup h12_real.launch.py start_position_verified:=true
 ```
 
 What happens, in order (`lower_control_node`):

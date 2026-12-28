@@ -96,10 +96,9 @@
 #      with GOLEM_SIM_EXPERIMENT=1 (the opt-in /sim/ground_truth and /sim/reset_objects,
 #      read only by this suite's test-side programs) and GOLEM_SIM_ODOM=0;
 #   2. in the sim's network namespace, the ros container runs
-#      'ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false'
-#      (use_rviz:=true with GOLEM_TEST_VIDEO=1)
-#      (use_vision:=false: no gemini, sam or graspgen server and no golem_skills of the
-#      bringup's; this suite starts its own), the band release with the leg policy's
+#      'ros2 launch golem_bringup h12_sim.launch.py' (with GOLEM_TEST_VIDEO=1 also
+#      h12_desktop.launch.py for its RViz alone; no model server and no golem_skills of
+#      the bringup's: this suite starts its own), the band release with the leg policy's
 #      /control/confirm_engage (stack_harness.py engage), standin_perception.py
 #      (gemini_query and sam_segment from ground truth), golem_skills on sim time
 #      (robot h12, wait_for_services false, the H1-2's Nav2 footprint, grasp_method
@@ -279,8 +278,10 @@ if [ "$SIM_TEST_VIDEO" = 1 ]; then
 fi
 sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
 
-RVIZ=false
-[ "$SIM_TEST_VIDEO" != 1 ] || RVIZ=true
+# RViz only for the video.
+RVIZ=:
+[ "$SIM_TEST_VIDEO" != 1 ] ||
+    RVIZ="ros2 launch golem_bringup h12_desktop.launch.py use_model_servers:=false use_skills:=false"
 
 # The run's settings, compose overlay and build lock (suite 'blocks'), then tests/blocks
 # mounted read-only into both containers, which common.sh's overlay does not mount.
@@ -316,8 +317,8 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 # the whole-body controller's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
 # started by this script for both
 case "$ARM_STACK" in
-    upper_ik) LAUNCH_ARGS="h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false" CONFIRM=/control/confirm_engage ;;
-    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false" CONFIRM=/control/confirm_engage ;;
+    upper_ik) LAUNCH_ARGS="h12_sim.launch.py" CONFIRM=/control/confirm_engage ;;
+    lmg) LAUNCH_ARGS="lmg_sim.launch.py" CONFIRM=/control/confirm_engage ;;
     *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
 esac
 HARNESS_CMD=true
@@ -346,6 +347,8 @@ fi
 sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
         > /out/launch.log 2>&1 &
     LAUNCH=\$!
+    $RVIZ > /out/rviz.log 2>&1 &
+    RVIZ=\$!
     # The legs: confirm the policy and wait for the band's release.
     python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out --confirm-service $CONFIRM 2>&1 | tee /out/engage.log
     [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
@@ -411,7 +414,7 @@ PY
     fi
     touch /out/stop
     sleep 5
-    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG_PID 2>/dev/null
+    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG_PID \$RVIZ 2>/dev/null
     kill -INT \$LAUNCH
     wait \$LAUNCH
     exit \$rc"

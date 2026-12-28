@@ -211,7 +211,7 @@ def _launch_module(path):
 
 @pytest.mark.parametrize('package, launch_file', [
     ('golem_bringup', 'h12/h12_sim.launch.py'),
-    ('golem_bringup', 'h12/h12_real_robot.launch.py'),
+    ('golem_bringup', 'h12/h12_real.launch.py'),
     ('golem_bringup', 'h12/lmg_sim.launch.py'),
     ('golem_bringup', 'h12/lmg_real.launch.py'),
     ('golem_bringup', 'h12/h12_real_slam.launch.py'),

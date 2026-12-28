@@ -323,7 +323,7 @@ RUN grep -viE '^psutil==' /opt/graspgenx-constraints.txt \
 RUN mkdir -p "$GRASPGENX_CHECKPOINT_DIR" "$GRASPGENX_GRIPPER_CFG_DIR"
 
 # -----------------------------------------------------------------------------
-# The Intel RealSense ROS driver: h12_real_desktop.launch.py includes
+# The Intel RealSense ROS driver: h12_real_drivers.launch.py includes
 # cl_realsense's h12_hand_cameras.launch.py, which runs realsense2_camera_node
 # for the wrist cameras. image-transport-plugins supplies the compressed
 # transports; with no plugin the node's image publishers fail with "No plugins

@@ -1,8 +1,8 @@
 """
 Start the perception model servers and the /skill/* action servers.
 
-All start at once: with use_model_servers gemini_server and sam_server, yolo_server
-under use_yolo, and graspgen_server under use_skills; golem_skills with use_skills. It
+All start at once: with use_model_servers gemini_server, sam_server, yolo_server and, under
+use_skills, graspgen_server; golem_skills with use_skills. It
 waits up to 10 s in total for the perception and gripper services and the arm actions
 (a missing one is not fatal), then serves goals. A skills_params_file that is not there
 stops the launch.
@@ -10,6 +10,7 @@ stops the launch.
 import os
 
 from golem_bringup.h12_footprint import h12_footprint
+from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
@@ -48,17 +49,14 @@ def generate_launch_description():
             'use_skills', default_value='true',
             description='true: start graspgen_server and the golem_skills action servers'),
         DeclareLaunchArgument(
-            'use_yolo', default_value='false',
-            description='true: start the YOLO-World detection publisher'),
-        DeclareLaunchArgument(
             'use_model_servers', default_value='true',
             description='false: start no model server, only golem_skills: for a test that '
                         'serves /gemini_query and /sam_segment itself'),
         # Each node's debug output lands in its package's logs/<model>/.
-        DeclareLaunchArgument('model_logging', default_value='true',
+        DeclareLaunchArgument('model_logging', default_value='false',
                               description="true: every node saves each call's inputs and "
                                           'outputs (enable_logging)'),
-        DeclareLaunchArgument('model_visualization', default_value='true',
+        DeclareLaunchArgument('model_visualization', default_value='false',
                               description='true: every node saves annotated overlay images '
                                           '(enable_visualization)'),
         DeclareLaunchArgument('model_clear_logs', default_value='false',
@@ -68,16 +66,6 @@ def generate_launch_description():
                               description='true: golem_skills records each grasp run '
                                           '(base-sway telemetry) under its '
                                           'logs/runs/<skill>/<stamp>/'),
-        DeclareLaunchArgument('step_gait', default_value='',
-                              description="'whole_body': golem_skills steps with the settings "
-                                          'measured in the sim for the whole-body policy the '
-                                          'robot runs (unmeasured on the real H1-2); empty '
-                                          "(default): with the ALMI legs' settings"),
-        DeclareLaunchArgument('step_nav_cmd_vel_topic', default_value='',
-                              description="Nav2's velocity topic when it is not /cmd_vel: a step "
-                                          'waits for its silence and, with the whole-body '
-                                          'policy, which must listen there, sends its '
-                                          'velocities there; empty (default): /cmd_vel'),
         DeclareLaunchArgument('skills_params_file', default_value='',
                               description='Path of a ROS parameter file for golem_skills, which '
                                           'wins over every argument here; under any node name '
@@ -98,10 +86,12 @@ def generate_launch_description():
     skills_params = {
         'record_runs': ParameterValue(
             LaunchConfiguration('record_runs'), value_type=bool),
-        'step_gait': ParameterValue(
-            LaunchConfiguration('step_gait'), value_type=str),
-        'step_nav_cmd_vel_topic': ParameterValue(
-            LaunchConfiguration('step_nav_cmd_vel_topic'), value_type=str),
+        # the settings measured in the sim (unmeasured on the real H1-2) for the whole-body
+        # policy the robot runs; under the split leg controller the node's own defaults
+        'step_gait': 'whole_body',
+        # SAFETY: with the whole-body policy a step sends its velocities on Nav2's topic, so
+        # the operator's /cmd_vel wins; under the split leg controller it steps on /cmd_vel
+        'step_nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
         # exploring plans with Nav2's outline of the robot; the node's own default is the G1's
         'footprint': h12_footprint(),
     }
@@ -139,7 +129,7 @@ def generate_launch_description():
             parameters=[sim_time_param, model_log_params],
             output='screen',
             emulate_tty=True,
-            condition=IfCondition(AndSubstitution(servers, LaunchConfiguration('use_yolo'))),
+            condition=IfCondition(servers),
         ),
 
         # GraspGenX grasp planning loads a heavy GPU model, so it starts only with

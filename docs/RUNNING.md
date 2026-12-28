@@ -102,8 +102,10 @@ coloured 5 cm blocks on it, in two rows of three, at the same poses every run
 (`golem_robocasa/blocks_env.py`); it has no success check and refuses
 `--layout` and `--style` too. Its table top is 0.85 m high; `--task Blocks75`,
 `Blocks80` and `Blocks90` (any case) are the same scene with the top at 0.75, 0.80 and
-0.90 m. The spawn backs the robot off until it clears the table, so it stands further
-back at a taller table; whether its arms reach the blocks depends on that stance.
+0.90 m. Each robot has its own start per table height
+(`golem_robocasa/spawns.yaml`); whether its arms reach the blocks depends on it.
+In a kitchen the robot always starts at its layout's place in the same file, whatever
+the task, style and seed; it may have to walk to the task's fixture.
 
 ### Isaac
 

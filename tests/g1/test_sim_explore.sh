@@ -6,8 +6,8 @@
 #   tests/g1/test_sim_explore.sh                    # FAST_LIO on the sim's MID-360
 #
 # Builds core_ws for the G1 and starts the sim (golem_sim.py --g1) headless,
-# with its sensors on, in the layout 9 / style 9 / seed 42 kitchen, the spawn
-# backed EXPLORE_BACKOFF m into open floor, as test_sim_nav.sh does. In its
+# with its sensors on, in the layout 9 / style 9 / seed 42 kitchen, as
+# test_sim_nav.sh does. In its
 # network namespace a ros container then runs 'ros2 launch golem_bringup
 # g1_sim.launch.py use_rviz:=false use_nav:=true use_skills:=true' and the
 # test's steps (test_sim_explore.py drive): wait for
@@ -33,7 +33,6 @@
 #   SIM_IMAGE   default golem_sim_robocasa:latest
 #   ROS_IMAGE   default golem_ros:latest
 #   ROS_DOMAIN_ID   default 198
-#   EXPLORE_BACKOFF m the spawn is backed into open floor (default 2.0)
 #   GOLEM_TEST_RECORD_EVERY  physics steps per recorded sample (default 10, 50 Hz)
 #   GOLEM_LIDAR_POINTS, GOLEM_LIDAR_HZ, GOLEM_CAMERAS, GOLEM_CAMERA_HZ,
 #   GOLEM_CAMERA_SCALE   passed to the sim as the shell has them, docker/.env's
@@ -60,7 +59,7 @@ case "$(echo "${GOLEM_SIM_ODOM:-0}" | tr '[:upper:]' '[:lower:]')" in
 esac
 
 # The sim's knobs; the lidar stays on: navigation needs it.
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e "GOLEM_SPAWN_BACKOFF=${EXPLORE_BACKOFF:-2.0}" -e GOLEM_LIDAR=)
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_LIDAR=)
 source "$HERE/../sim/common.sh"
 if [ -n "${GOLEM_TEST_RECORD_EVERY:-}" ]; then
     SIM_ENV+=(-e "GOLEM_TEST_RECORD_EVERY=$GOLEM_TEST_RECORD_EVERY")

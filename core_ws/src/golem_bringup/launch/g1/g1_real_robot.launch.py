@@ -37,10 +37,10 @@ The legs:
   and upright rt/lowstate, moves the legs from where they are to the policy's
   default pose over 2 s, and holds that pose. golem_safety engages the leg
   input on its first command.
-- /lowerbody/confirm_engage starts the policy, once rt/lowstate has been
+- /control/confirm_engage starts the policy, once rt/lowstate has been
   steady for 1 s and the arm controller commands (the node logs why it waits).
   Check the stance, then
-  `ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger`; until
+  `ros2 service call /control/confirm_engage std_srvs/srv/Trigger`; until
   then the legs hold the default pose. The policy starts at zero velocity and
   0.74 m height and walks on /cmd_vel.
 - A false or missing heartbeat (golem_safety's estop latched, or it stopped)

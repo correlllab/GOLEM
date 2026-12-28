@@ -10,7 +10,7 @@ H1-2 counterpart of tests/g1/test_sim_explore.py, built on test_sim_stack.py.
           (<out>/model.mjb) for the video role. The stack test's goal (goal.json) is not used.
   drive   in the ros container, beside 'ros2 launch golem_bringup lmg_sim.launch.py
           start_position_verified:=true use_rviz:=false use_skills:=true': calls
-          /marl_deploy_node/confirm_engage, as the operator does on the robot, and waits
+          /control/confirm_engage, as the operator does on the robot, and waits
           until the policy node has released the sim's elastic band, Nav2 is active and
           /skill/frontier_explore is served, stands STAND_S, sends one SkillFrontierExplore goal (timeout EXPLORE_TIMEOUT_S, the
           explorer's defaults otherwise) and waits for its result; records what the stack

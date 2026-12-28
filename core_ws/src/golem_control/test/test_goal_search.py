@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from whole_body_harness import make_controller, state_at
 
+from golem_control.controllers.arm_guard import ABORT_PREFIX
 from golem_control.controllers.whole_body import NEAR_M, NEAR_RAD
 from golem_control.ik import goal_search
 from golem_control.ik.goal_search import (
@@ -246,7 +247,8 @@ def test_a_goal_that_puts_the_hand_into_the_body_is_refused(near):
     if near:
         ctrl.request_grasp_goal({0: (goal, turned)})
         ctrl.step(state)
-        assert 'would touch torso_link' in ctrl.take_arm_fault()
+        fault = ctrl.take_arm_fault()
+        assert fault.startswith(ABORT_PREFIX) and 'would touch torso_link' in fault
         np.testing.assert_allclose(ctrl.seed_q, before, atol=1e-9)
     else:
         targets = ctrl.believed.copy()

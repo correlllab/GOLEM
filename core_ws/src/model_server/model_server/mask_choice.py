@@ -1,0 +1,46 @@
+"""Choose one of the masks SAM3 finds: the one that fits the given box, else the best score."""
+
+import numpy as np
+
+# least overlap (intersection over union) of a mask's bounding box with a positive box: a box
+# drawn around the object with a margin of half its size on every side still gives 0.25
+MIN_BOX_IOU = 0.2
+
+
+def mask_box(mask):
+    """Return the pixel [x1, y1, x2, y2] around an HxW bool mask, or None for an empty one."""
+    rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    if len(rows) == 0:
+        return None
+    return [float(cols[0]), float(rows[0]), float(cols[-1] + 1), float(rows[-1] + 1)]
+
+
+def box_iou(a, b):
+    """Return the intersection over union of two pixel boxes [x1, y1, x2, y2]."""
+    wide = min(a[2], b[2]) - max(a[0], b[0])
+    high = min(a[3], b[3]) - max(a[1], b[1])
+    if wide <= 0.0 or high <= 0.0:
+        return 0.0
+    both = wide * high
+    return both / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - both)
+
+
+def choose_mask(masks, scores, positive_boxes):
+    """
+    Return the index of the mask to answer with, or None when none fits.
+
+    `masks` (N, H, W) bool, `scores` (N,). To SAM3 a box is an example of what to find: it
+    also returns every other object like it, with any score. So with `positive_boxes` the
+    mask that overlaps one of them most is taken, and none under MIN_BOX_IOU; without a box,
+    the best score.
+    """
+    if len(masks) == 0:
+        return None
+    if not positive_boxes:
+        return int(np.argmax(scores))
+    fits = []
+    for mask in masks:
+        found = mask_box(np.asarray(mask))
+        fits.append(0.0 if found is None else max(box_iou(found, b) for b in positive_boxes))
+    best = int(np.argmax(fits))
+    return best if fits[best] >= MIN_BOX_IOU else None

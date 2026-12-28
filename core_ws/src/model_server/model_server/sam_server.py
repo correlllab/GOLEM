@@ -3,9 +3,9 @@
 Serve custom_ros_messages/srv/SamSegment on `sam_segment` with SAM3.
 
 A request carries an image and a text prompt and/or positive and negative box
-exemplars; the response is the single best mask (mono8) and its score. SAM3's
-image API takes text and box prompts only (no click points), so the service
-takes boxes.
+exemplars; the response is one mask (mono8) and its score: the one that fits a
+positive box, else the best (mask_choice.py). SAM3's image API takes text and box
+prompts only (no click points), so the service takes boxes.
 """
 import os
 import threading
@@ -17,6 +17,7 @@ from PIL import Image as PILImage
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
 from model_server.lifecycle import spin_server
+from model_server.mask_choice import choose_mask
 
 from cv_bridge import CvBridge
 
@@ -67,12 +68,13 @@ class SAM3:
 
     def segment(self, rgb_img, positive_boxes, negative_boxes, text):
         """
-        Segment `rgb_img` with every prompt at once; return (mask, score) of the best mask.
+        Segment `rgb_img` with every prompt at once; return (mask, score) of one mask.
 
         `text` is a concept prompt, `positive_boxes` / `negative_boxes`
         foreground / background exemplars as pixel [x1, y1, x2, y2]; give a
         text or at least one positive box. The mask is an (H, W) bool array at
-        the input resolution; (None, 0.0) when SAM3 produces none.
+        the input resolution; (None, 0.0) when SAM3 finds none, or none that
+        fits a positive box (mask_choice.choose_mask).
         """
         self._set_image(rgb_img)
         state = self._inference_state
@@ -104,10 +106,11 @@ class SAM3:
         scores = state.get("scores")  # (N,)
         if masks is None or masks.shape[0] == 0:
             return None, 0.0
-        best = int(scores.argmax().item()) if scores is not None else 0
-        mask_np = masks[best, 0].cpu().numpy().astype(bool)
-        score = float(scores[best].item()) if scores is not None else 1.0
-        return mask_np, score
+        found = masks[:, 0].cpu().numpy().astype(bool)
+        # float(): numpy has no bfloat16
+        sure = np.ones(len(found)) if scores is None else scores.float().cpu().numpy()
+        best = choose_mask(found, sure, positive_boxes)
+        return (None, 0.0) if best is None else (found[best], float(sure[best]))
 
 
 def _group_boxes(flat):
@@ -180,7 +183,7 @@ class SamServer(Node):
             self._lock.release()
 
         if mask is None:
-            return self._fail(response, "SAM3 produced no mask for the given prompts", rec)
+            return self._fail(response, "SAM3 found nothing that fits the given prompts", rec)
 
         mask_u8 = mask.astype(np.uint8) * 255
         response.mask = self.bridge.cv2_to_imgmsg(mask_u8, encoding="mono8")

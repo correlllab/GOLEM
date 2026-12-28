@@ -19,6 +19,7 @@
   <exec_depend>golem_safety</exec_depend>
   <exec_depend>golem_control</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
   <exec_depend>pinocchio</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

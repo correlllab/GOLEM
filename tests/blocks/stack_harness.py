@@ -697,7 +697,7 @@ def classify_run(rec):
 
 # ---------------------------------------------------------------- ROS side
 
-def engage(out, confirm_service="/lowerbody/confirm_engage"):
+def engage(out, confirm_service="/control/confirm_engage"):
     """Wait for the band's release, confirming the leg policy on `confirm_service`; return 0 once released."""
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "g1"))
     import test_sim_bringup as bringup_test
@@ -2232,7 +2232,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="print the sequences and exit")
     parser.add_argument("--shuffle-seed", type=int, default=None,
                         help="seed of a shuffle sequence's tower order (default: a new one each run)")
-    parser.add_argument("--confirm-service", default="/lowerbody/confirm_engage",
+    parser.add_argument("--confirm-service", default="/control/confirm_engage",
                         help="engage: the leg node's confirm service")
     parser.add_argument("--visual-servo", action="store_true",
                         help="ask every grasp for the hand-camera visual servo (SkillGrasp.visual_servo)")

@@ -56,7 +56,7 @@ def test_sample_trajectory_poses_respects_rotation_limit():
 def test_trajectory_to_poses_runs_fk_on_planned_joints():
     """trajectory_to_poses merges planned joints into measured_q and evaluates FK per arm."""
     class _FakeModel:
-        """Minimal stand-in for golem_upper_ik RobotModel."""
+        """Minimal stand-in for golem_control RobotModel."""
 
         body_joints = ('torso_joint', 'left_j0', 'right_j0')
 
@@ -102,7 +102,7 @@ def test_arm_plan_client_retries_once_on_obstacles_unknown():
     )
 
     class _FakeModel:
-        """Minimal stand-in for golem_upper_ik RobotModel."""
+        """Minimal stand-in for golem_control RobotModel."""
 
         body_joints = ('torso_joint', 'left_j0')
 
@@ -149,3 +149,12 @@ def test_arm_plan_client_retries_once_on_obstacles_unknown():
     assert len(calls) == 2
     assert len(out.poses) >= 2
     assert out.poses[-1]['left'] is target['left']
+
+
+def test_arm_plan_client_ensure_model_loads_golem_control():
+    """_ensure_model loads the profile and RobotModel from golem_control."""
+    node = Mock()
+    planner = ArmPlanClient(node, 'h12')
+    profile, model = planner._ensure_model()
+    assert profile.robot == 'h12'
+    assert tuple(model.body_joints) == tuple(profile.body_joints)

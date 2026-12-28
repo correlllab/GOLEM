@@ -10,8 +10,8 @@ import pytest
 
 from golem_ompl.arm_planner import ArmPlanner, planner_config_of
 from golem_ompl.voxel_obstacles import ArmSpheres, ObstacleChecker, ObstacleSettings, VoxelGrid
-from golem_upper_ik.config import load_controller_config
-from golem_upper_ik.profile import load_profile
+from golem_control.lifecycle.ik_config import load_ik_config
+from golem_control.model.profile import load_profile
 
 ROBOTS = ('h12', 'g1')
 CONFIGS = {'h12': 'safety_split', 'g1': 'sim_split'}
@@ -27,7 +27,7 @@ def planners():
         """Return robot's ArmPlanner on its sim config."""
         if robot not in built:
             built[robot] = ArmPlanner(load_profile(robot),
-                                      load_controller_config(robot, CONFIGS[robot]))
+                                      load_ik_config(robot, CONFIGS[robot]))
         return built[robot]
     return planner
 

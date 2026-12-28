@@ -25,7 +25,7 @@ def generate_launch_description():
                         "(default: golem_ros2_models' H1-2 ROS URDF)"),
         # The robot's TF from its measured joints.
         include(
-            'golem_upper_ik', 'robot_state.launch.py',
+            'golem_control', 'robot_state.launch.py',
             {
                 'robot': 'h12',
                 'use_sim_time': LaunchConfiguration('use_sim_time'),

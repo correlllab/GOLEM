@@ -2,8 +2,8 @@
 
     ros2 run golem_ompl arm_planner_server --ros-args -p robot:=h12 -p config:=safety_split
 
-Parameters: robot (required; a robot with data in golem_upper_ik's config/) and config
-(required; a golem_upper_ik controller config name under share/golem_upper_ik/config/<robot>/,
+Parameters: robot (required; a robot with data in golem_control's config/) and config
+(required; a golem_control IK config name under share/golem_control/config/<robot>/ik/,
 or a path), whose planner section, controller.d_min, controller.timeout and clip range the
 planner runs on (ArmPlanner).
 
@@ -31,7 +31,7 @@ budgets are s of steady time; the returned path is timed in s of robot time.
 """
 import os
 
-# One BLAS thread before numpy loads, as frame_task_server: the planner is single-threaded
+# One BLAS thread before numpy loads, as upper_control_node: the planner is single-threaded
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
@@ -57,9 +57,9 @@ from golem_ompl.arm_planner import (  # noqa: E402
 )
 from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, ObstacleSettings  # noqa: E402
 from golem_safety.console import never_wait_for_terminal  # noqa: E402
-from golem_upper_ik.config import load_controller_config  # noqa: E402
-from golem_upper_ik.profile import load_profile  # noqa: E402
-from golem_upper_ik.ros2.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
+from golem_control.lifecycle.ik_config import load_ik_config  # noqa: E402
+from golem_control.model.profile import load_profile  # noqa: E402
+from golem_control.ros.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
 
 __all__ = ['PLAN_SERVICE', 'PlannerServer', 'main', 'parse_request']
 
@@ -228,10 +228,10 @@ class PlannerServer(Node):
         self.config_name = self.declare_parameter('config', '').value
         if not self.config_name:
             raise ValueError(f'robot {self.robot}: the config parameter is required: a '
-                             'golem_upper_ik controller config name or path, e.g. '
+                             'golem_control IK config name or path, e.g. '
                              'config:=safety_split')
         self.summary = f'robot {self.robot}, config {self.config_name}'
-        self.config = load_controller_config(self.robot, self.config_name)
+        self.config = load_ik_config(self.robot, self.config_name)
         self._declare_obstacles()
         self.planner = None
         self.unavailable = None
@@ -403,7 +403,7 @@ class PlannerServer(Node):
 
 
 def main(args=None):
-    """Run the node until SIGINT or SIGTERM (golem_upper_ik's utility.run)."""
+    """Run the node until SIGINT or SIGTERM (golem_control's utility.run)."""
     never_wait_for_terminal(1)  # OMPL's own lines; run() sees to stderr
     run('arm_planner_server', PlannerServer, args=args)
 

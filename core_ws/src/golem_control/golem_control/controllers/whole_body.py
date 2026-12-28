@@ -1,0 +1,646 @@
+"""
+Run the unified whole-body MARL controller (legs policy + single Pink QP IK + ArmPipeline).
+
+Pure-Python controller (no ROS): takes WholeBodyState in, returns 27-DoF JointCommand out.
+Uses GOLEM's single Pink QP IKSolver (with SelfCollisionBarrier and torso-centering
+PostureTask) on the unlocked 15-DoF upper body, shared ArmPipeline (trajectory limiter +
+gravity offset + integral + RL residual hook + torque bounds), and lazy-loaded
+RecurrentTorchScriptRuntime for both actors.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from enum import Enum
+from pathlib import PurePosixPath
+import os
+import re
+
+import numpy as np
+import pinocchio as pin
+import yaml
+
+from golem_control.ik.arm_pipeline import ArmPipeline, ArmPipelineConfig
+from golem_control.ik.solver import IKSolver
+from golem_control.inference.action_map import ActionLowpass, torque_bounds
+from golem_control.inference.runtime import RecurrentTorchScriptRuntime, TorchScriptRuntime
+from golem_control.model.profile import RobotProfile, load_profile
+from golem_control.model.robot_model import FixedState, RobotModel, compute_stance_frame
+from golem_control.sensors.imu import correct_imu, resolve_calibration
+from golem_control.sensors.rotations import (
+    compute_pose_error,
+    projected_gravity,
+    quat_apply,
+    quat_conjugate,
+    quat_mul,
+    quat_unique,
+    wxyz_to_xyzw,
+)
+
+__all__ = [
+    'JointCommand',
+    'Mode',
+    'WholeBodyController',
+    'WholeBodyState',
+    'load_whole_body_config',
+    'policy_key',
+]
+
+
+def policy_key(source: dict | None) -> str:
+    """Return '<run>/<agent>' of an export's source block, or '' when unnamed."""
+    path = PurePosixPath(str((source or {}).get('checkpoint') or ''))
+    run = path.parent.parent.name
+    return f'{run}/{path.stem}' if path.parent.name == 'checkpoints' and run else ''
+
+
+REWARD_SHARE = 0.5
+TORSO_CENTER_COST = 1.0  # Pink PostureTask weight pulling torso toward 0 when arms can reach
+
+
+@dataclass
+class WholeBodyState:
+    """Hold one measured whole-body state sample in /lowcmd slot order."""
+
+    q: np.ndarray  # (num_joints,) rad
+    dq: np.ndarray  # (num_joints,) rad/s
+    quat: np.ndarray  # (4,) IMU quaternion wxyz
+    gyro: np.ndarray  # (3,) rad/s, IMU frame
+
+
+@dataclass
+class JointCommand:
+    """Hold one step's whole-body position targets and PD gains."""
+
+    q: np.ndarray
+    kp: np.ndarray
+    kd: np.ndarray
+
+
+class Mode(Enum):
+    """Whole-body manipulation mode."""
+
+    NAV = 'nav'
+    ARM = 'arm_goal'
+
+
+def _apply_frame(frame: tuple[np.ndarray, np.ndarray], pose: np.ndarray) -> np.ndarray:
+    """Express pose (7: xyz + wxyz) from child frame in parent frame."""
+    pos, quat = frame
+    return np.concatenate([
+        pos + quat_apply(quat, pose[:3]),
+        quat_unique(quat_mul(quat, pose[3:])),
+    ])
+
+
+def _relative_frame(frame: tuple[np.ndarray, np.ndarray], pose: np.ndarray) -> np.ndarray:
+    """Express parent-frame pose (7: xyz + wxyz) in child frame."""
+    pos, quat = frame
+    q_inv = quat_conjugate(quat)
+    return np.concatenate([
+        quat_apply(q_inv, pose[:3] - pos),
+        quat_unique(quat_mul(q_inv, pose[3:])),
+    ])
+
+
+def _pose7_to_se3(pose: np.ndarray) -> pin.SE3:
+    """Convert (x, y, z, qw, qx, qy, qz) pose to pin.SE3."""
+    pos = np.asarray(pose[:3], dtype=np.float64)
+    q = np.asarray(pose[3:7], dtype=np.float64)
+    q = q / np.linalg.norm(q)
+    rot = np.column_stack([
+        quat_apply(q, np.array([1.0, 0.0, 0.0])),
+        quat_apply(q, np.array([0.0, 1.0, 0.0])),
+        quat_apply(q, np.array([0.0, 0.0, 1.0])),
+    ])
+    return pin.SE3(rot, pos)
+
+
+def load_whole_body_config(policy_dir: str, robot: str) -> dict:
+    """Merge <policy_dir>/<robot>.yaml and <policy_dir>/export.yaml into one config dict."""
+    base_path = os.path.join(policy_dir, f'{robot}.yaml')
+    export_path = os.path.join(policy_dir, 'export.yaml')
+    with open(base_path, encoding='utf-8') as handle:
+        cfg = yaml.safe_load(handle)
+    with open(export_path, encoding='utf-8') as handle:
+        export = yaml.safe_load(handle)
+    cfg.update(export)
+    cfg['policy_dir'] = policy_dir
+    cfg['robot'] = robot
+    return cfg
+
+
+def _load_actor(path: str, num_obs: int, num_actions: int, threads: int = 1):
+    """Load RecurrentTorchScriptRuntime or TorchScriptRuntime lazily and warm up."""
+    import torch
+
+    probe = torch.jit.load(path, map_location='cpu')
+    if hasattr(probe, 'hidden_size'):
+        runtime = RecurrentTorchScriptRuntime(path, threads=threads)
+    else:
+        runtime = TorchScriptRuntime(path, reset=None, threads=threads)
+    runtime.check(num_obs, num_actions)
+    runtime.warm_up(num_obs)
+    return runtime
+
+
+class WholeBodyController:
+    """Dual-actor whole-body controller using single Pink QP IK and shared ArmPipeline."""
+
+    def __init__(
+        self,
+        cfg: dict,
+        profile: RobotProfile | None = None,
+        imu_calibration: dict | None = None,
+        legs_runtime=None,
+        arms_runtime=None,
+        robot_model: RobotModel | None = None,
+        d_min: float = 0.02,
+        torso_center_cost: float = TORSO_CENTER_COST,
+    ):
+        """Build unified kinematics, single Pink IK, ArmPipeline, and both actor runtimes."""
+        self.cfg = cfg
+        self.profile = load_profile(cfg['robot']) if profile is None else profile
+        self.imu_calibration, self.imu_note = resolve_calibration(cfg, imu_calibration)
+        self.dt = float(cfg['control_dt'])
+        self.num_joints = len(self.profile.body_joints)
+        self.leg_slots = self.profile.slots(self.profile.legs)
+        self.upper_joints = tuple(self.profile.held_joints) + tuple(self.profile.enabled_joints)
+        self.upper_slots = self.profile.slots(self.upper_joints)
+        self.num_legs = len(self.leg_slots)
+        self.num_upper = len(self.upper_slots)
+        self.ee_frames = tuple(cfg['arms']['ee_frames'])
+        self.num_arms = len(self.ee_frames)
+
+        self.kp = np.asarray(cfg['kp'], dtype=np.float64)
+        self.kd = np.asarray(cfg['kd'], dtype=np.float64)
+        self.default = np.asarray(cfg['default_joint_pos'], dtype=np.float64)
+        self.effort_limits = np.asarray(cfg['effort_limits'], dtype=np.float64)
+        self.clip_actions = float(cfg.get('clip_actions', 10.0))
+        self.torque_headroom = cfg.get('torque_headroom')
+        self.leg_scales = np.asarray(cfg['leg_action_scales'], dtype=np.float64)
+        self.arm_residual_scales = np.asarray(
+            cfg.get('arm_residual_scales', np.zeros(self.num_upper)), dtype=np.float64
+        )
+
+        # Target bounds from profile limits + target_margin + optional target_limits override
+        margin = float(cfg.get('target_margin', 0.0))
+        lower = np.array(self.profile.q_low, dtype=np.float64) - margin
+        upper = np.array(self.profile.q_high, dtype=np.float64) + margin
+        target_limits = cfg.get('target_limits') or {}
+        for idx, name in enumerate(self.profile.body_joints):
+            if name in target_limits:
+                lo, hi = target_limits[name]
+                lower[idx] = max(lower[idx], float(lo))
+                upper[idx] = min(upper[idx], float(hi))
+        self.lower = lower
+        self.upper = upper
+
+        # Unified Pinocchio RobotModel with unlocked upper body (torso + arms)
+        imu_frame = cfg.get('imu', {}).get('frame', self.profile.imu_frame)
+        if robot_model is None:
+            q_limits = np.stack([self.lower, self.upper], axis=1)
+            self.robot_model = RobotModel(
+                self.profile,
+                imu_frame=imu_frame,
+                q_limits=q_limits,
+                enabled_joints=self.upper_joints,
+            )
+        else:
+            self.robot_model = robot_model
+
+        # Single Pink QP IK solver with SelfCollisionBarrier & torso centering
+        self.ik_solver = IKSolver(
+            self.robot_model,
+            self.profile.named_configs,
+            dt=self.dt,
+            d_min=d_min,
+            torso_center_cost=torso_center_cost,
+        )
+        for arm, frame in enumerate(self.ee_frames):
+            self.ik_solver.add_frame_task(f'arm_{arm}', frame)
+
+        # Rigid wrist -> grasp frame transforms from RobotModel (for /grasp_frame_target)
+        q0 = np.zeros(self.num_joints, dtype=np.float64)
+        self._wrist_to_grasp: list[tuple[np.ndarray, np.ndarray]] = []
+        for arm, gf in enumerate(self.profile.grasp_frames):
+            p_w, q_w = self.robot_model.get_frame_pose_body(self.ee_frames[arm], q0)
+            p_g, q_g = self.robot_model.get_frame_pose_body(gf.name, q0)
+            q_wi = quat_conjugate(q_w)
+            self._wrist_to_grasp.append((quat_apply(q_wi, p_g - p_w), quat_mul(q_wi, q_g)))
+
+        # Shared ArmPipeline (trajectory limiter + gravity offset + integral + residual RL)
+        arm_ik = cfg['arm_ik']
+        lim_margin = float(arm_ik.get('limit_margin', 0.05))
+        u_low = self.lower[self.upper_slots]
+        u_high = self.upper[self.upper_slots]
+        self.arm_pipeline = ArmPipeline(ArmPipelineConfig(
+            dt=self.dt,
+            lower=u_low,
+            upper=u_high,
+            ik_lower=np.minimum(u_low + lim_margin, u_high),
+            ik_upper=np.maximum(u_high - lim_margin, u_low),
+            kp=self.kp[self.upper_slots],
+            kd=self.kd[self.upper_slots],
+            effort_limits=self.effort_limits[self.upper_slots],
+            trajectory_max_vel=float(arm_ik.get('trajectory_max_vel', 2.0)),
+            trajectory_max_acc=float(arm_ik.get('trajectory_max_acc', 10.0)),
+            arrived_tol=float(arm_ik.get('arrived_tol', 0.01)),
+            arrived_reach_tol=float(arm_ik.get('arrived_reach_tol', 0.01)),
+            integral_gain=float(arm_ik['integral'].get('gain', 0.01)),
+            integral_leak_s=float(arm_ik['integral'].get('leak_s', 60.0)),
+            integral_clamp=float(arm_ik['integral'].get('clamp', 0.3)),
+            residual_scales=self.arm_residual_scales,
+            residual_gain=float(arm_ik['residual_integrate'].get('gain', 0.02)),
+            residual_leak_s=float(arm_ik['residual_integrate'].get('leak_s', 5.0)),
+            residual_clamp=float(arm_ik['residual_integrate'].get('clamp', 1.0)),
+            freeze_pos_tol=float(arm_ik['freeze'].get('pos_tol', 0.001)),
+            freeze_rot_tol=float(arm_ik['freeze'].get('rot_tol', 0.08726646259971647)),
+            freeze_settle_s=float(arm_ik['freeze'].get('settle_s', 0.5)),
+            torque_headroom=(
+                None if self.torque_headroom is None else float(self.torque_headroom)
+            ),
+        ))
+
+        policy_dir = cfg.get('policy_dir', '')
+        self.legs_net = legs_runtime or _load_actor(
+            os.path.join(policy_dir, cfg['legs']['policy']),
+            int(cfg['legs']['num_obs']),
+            int(cfg['legs']['num_actions']),
+        )
+        self.arms_net = arms_runtime or _load_actor(
+            os.path.join(policy_dir, cfg['arms']['policy']),
+            int(cfg['arms']['num_obs']),
+            int(cfg['arms']['num_actions']),
+        )
+        self.legs_terms = tuple(cfg['legs_obs_terms'])
+        self.arms_terms = tuple(cfg['arms_obs_terms'])
+        self.gait_period = float(cfg.get('gait_period', 0.7))
+        self.zero_cmd_eps = float(cfg.get('zero_cmd_eps', 0.03))
+        self.command_filter_tau = float(cfg.get('command_filter_tau', 0.0))
+        self.engage_blend_s = float(cfg.get('engage_blend_s', 0.0))
+        ranges = cfg.get('command_ranges') or {}
+        self.cmd_low = np.array([
+            float(ranges.get('lin_vel_x', (-np.inf, np.inf))[0]),
+            float(ranges.get('lin_vel_y', (-np.inf, np.inf))[0]),
+            float(ranges.get('ang_vel_z', (-np.inf, np.inf))[0]),
+        ], dtype=np.float64)
+        self.cmd_high = np.array([
+            float(ranges.get('lin_vel_x', (-np.inf, np.inf))[1]),
+            float(ranges.get('lin_vel_y', (-np.inf, np.inf))[1]),
+            float(ranges.get('ang_vel_z', (-np.inf, np.inf))[1]),
+        ], dtype=np.float64)
+        self.stance_height = float(cfg.get('arm_goal_sampler', {}).get('stance_height', 0.98))
+        self.rest_pose = np.asarray(cfg['rest_pose'], dtype=np.float64)
+        for arm in range(self.num_arms):
+            self.rest_pose[arm, 3:] = quat_unique(self.rest_pose[arm, 3:])
+
+        leg_lp_hz = cfg.get('leg_action_lowpass_hz')
+        self._leg_lowpass = (
+            ActionLowpass(float(leg_lp_hz), self.dt) if leg_lp_hz else None
+        )
+        # Joint velocity low-pass mask (optional in export.yaml)
+        jvlp = cfg.get('joint_vel_lowpass')
+        self._dq_lp_alpha = 1.0
+        self._dq_lp_mask = np.zeros(self.num_joints, dtype=bool)
+        if jvlp and jvlp.get('cutoff_hz'):
+            self._dq_lp_alpha = float(
+                1.0 - np.exp(-2.0 * np.pi * float(jvlp['cutoff_hz']) * self.dt)
+            )
+            patterns = [re.compile(f'^{pat}$') for pat in jvlp.get('joints', [])]
+            self._dq_lp_mask = np.array(
+                [any(p.match(j) for p in patterns) for j in self.profile.body_joints],
+                dtype=bool,
+            )
+
+        self.reward_share = {'legs': REWARD_SHARE, 'arms': REWARD_SHARE}
+        self.mode = Mode.NAV
+        self.believed = self.rest_pose.copy()
+        self.goal_v = self.rest_pose.copy()
+        self.goal_arm = np.zeros(self.num_arms, dtype=bool)
+        self.joint_hold = False
+        self.seed_q = self.default[self.upper_slots].copy()
+        self.seed_error = 0.0
+        self._cmd_raw = np.zeros(3)
+        self._cmd_filt = np.zeros(3)
+        self._phase = 0.0
+        self._step_count = 0
+        self._held_legs: np.ndarray | None = None
+        self._last_leg_action = np.zeros(self.num_legs)
+        self._dq_filt = np.zeros(self.num_joints)
+        self._last_state: WholeBodyState | None = None
+
+    def corrected_state(self, state: WholeBodyState) -> WholeBodyState:
+        """Apply static torso-IMU calibration to state."""
+        quat, gyro = correct_imu(state.quat, state.gyro, self.imu_calibration)
+        return replace(state, quat=quat, gyro=gyro)
+
+    def stance_frame(self, state: WholeBodyState | None) -> tuple[np.ndarray, np.ndarray]:
+        """Return upright foot-referenced stance frame (pos m, quat wxyz) in pelvis frame."""
+        if state is None:
+            return np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0])
+        corr = self.corrected_state(state)
+        return compute_stance_frame(self.robot_model, corr.q, corr.quat, self.stance_height)
+
+    def grasp_to_wrist_pose(
+        self, arm: int, pos: np.ndarray, quat_wxyz: np.ndarray
+    ) -> np.ndarray:
+        """Convert pelvis-frame grasp target (pos, quat wxyz) to 7-vector wrist target."""
+        p_wg, q_wg = self._wrist_to_grasp[arm]
+        q_w = quat_mul(quat_wxyz, quat_conjugate(q_wg))
+        return np.concatenate([pos - quat_apply(q_w, p_wg), quat_unique(q_w)])
+
+    def wrist_to_grasp_pose(
+        self, arm: int, wrist_pos: np.ndarray, wrist_quat: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Convert pelvis-frame wrist pose to (pos, quat wxyz) grasp pose."""
+        p_wg, q_wg = self._wrist_to_grasp[arm]
+        return wrist_pos + quat_apply(wrist_quat, p_wg), quat_unique(quat_mul(wrist_quat, q_wg))
+
+    def grasp_poses(
+        self, q: np.ndarray
+    ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
+        """Return measured (left, right) grasp frame poses in pelvis frame at body q."""
+        return tuple(
+            self.robot_model.get_frame_pose_body(gf.name, q)
+            for gf in self.profile.grasp_frames
+        )
+
+    def set_velocity_command(self, vx: float, vy: float, yaw: float) -> None:
+        """Update desired base velocity command (m/s, m/s, rad/s), clipped to command_ranges."""
+        raw = np.array([vx, vy, yaw], dtype=np.float64)
+        self._cmd_raw = np.clip(raw, self.cmd_low, self.cmd_high)
+
+    def reset(
+        self, state: WholeBodyState | None = None, held_legs: np.ndarray | None = None
+    ) -> None:
+        """Reset LSTM states, filters, ArmPipeline, and Pink IK at state (or default)."""
+        self.legs_net.reset()
+        self.arms_net.reset()
+        self.mode = Mode.NAV
+        self.believed = self.rest_pose.copy()
+        self.goal_v = self.rest_pose.copy()
+        self.goal_arm[:] = False
+        self.joint_hold = False
+        self._cmd_raw[:] = 0.0
+        self._cmd_filt[:] = 0.0
+        self._phase = 0.0
+        self._step_count = 0
+        self._dq_filt[:] = 0.0
+        self._last_state = state
+
+        q_init = self.default.copy() if state is None else np.asarray(state.q, dtype=np.float64)
+        q_legs = q_init[self.leg_slots]
+        self._last_leg_action = (
+            (q_legs - self.default[self.leg_slots])
+            / np.where(self.leg_scales != 0.0, self.leg_scales, 1.0)
+        )
+        self.seed_q = q_init[self.upper_slots].copy()
+        self.seed_error = 0.0
+        self.arm_pipeline.reset(self.seed_q)
+        self._held_legs = (
+            None
+            if held_legs is None or self.engage_blend_s <= 0.0
+            else np.asarray(held_legs, dtype=np.float64).copy()
+        )
+        if self._leg_lowpass is not None:
+            self._leg_lowpass.reset(
+                q_legs if held_legs is None else np.asarray(held_legs, dtype=np.float64)
+            )
+        self.ik_solver.update_configurations(q_init)
+
+    def request_grasp_goal(self, grasp_targets: dict[int, tuple[np.ndarray, np.ndarray]]) -> None:
+        """
+        Command targeted arms to pelvis-frame grasp targets using single Pink QP IK.
+
+        grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame.
+        """
+        stance = self.stance_frame(self._last_state)
+        self.mode = Mode.ARM
+        self.joint_hold = False
+        for arm, (pos, quat) in grasp_targets.items():
+            wrist_pose = self.grasp_to_wrist_pose(arm, pos, quat)
+            self.believed[arm] = wrist_pose
+            self.goal_v[arm] = _relative_frame(stance, wrist_pose)
+            self.goal_arm[arm] = True
+
+        for arm in range(self.num_arms):
+            self.ik_solver.set_frame_target(f'arm_{arm}', _pose7_to_se3(self.believed[arm]))
+
+        q_curr = (
+            self.default.copy()
+            if self._last_state is None
+            else np.asarray(self._last_state.q, dtype=np.float64)
+        )
+        self.robot_model.state_subscriber = FixedState(q_curr)
+        res = self.ik_solver.solve_ik_reduced(alpha=0.1, timeout=0.15)
+        self.seed_q = res.q[self.upper_slots].copy()
+        self.seed_error = self._compute_seed_error()
+
+    def hold_joints(self, q_measured: np.ndarray, arms: list[int] | None = None) -> None:
+        """Hold upper body at current trajectory target (cancel/timeout)."""
+        del arms
+        self.joint_hold = True
+        self.seed_q = self.arm_pipeline.ik_q.copy()
+        q_full = np.asarray(q_measured, dtype=np.float64).copy()
+        q_full[self.upper_slots] = self.seed_q
+        stance = self.stance_frame(self._last_state)
+        for arm, frame in enumerate(self.ee_frames):
+            pos, quat = self.robot_model.get_frame_pose_body(frame, q_full)
+            pose7 = np.concatenate([pos, quat])
+            self.believed[arm] = pose7
+            self.goal_v[arm] = _relative_frame(stance, pose7)
+
+    def _compute_seed_error(self) -> float:
+        """Return max position error (m) between Pink seed_q wrists and believed targets."""
+        arms = np.flatnonzero(self.goal_arm).tolist()
+        if not arms:
+            return 0.0
+        q_full = self.default.copy()
+        q_full[self.upper_slots] = self.seed_q
+        return float(
+            max(
+                np.linalg.norm(
+                    self.robot_model.get_frame_pose_body(self.ee_frames[arm], q_full)[0]
+                    - self.believed[arm, :3]
+                )
+                for arm in arms
+            )
+        )
+
+    def _update_arm_command(self, state: WholeBodyState) -> None:
+        """Re-express active goals in pelvis frame and step Pink IK once for stance tracking."""
+        arms = np.flatnonzero(self.goal_arm).tolist()
+        if not arms or self.joint_hold:
+            self.seed_error = 0.0
+            return
+        stance = self.stance_frame(state)
+        for arm in arms:
+            self.believed[arm] = _apply_frame(stance, self.goal_v[arm])
+        for arm in range(self.num_arms):
+            self.ik_solver.set_frame_target(f'arm_{arm}', _pose7_to_se3(self.believed[arm]))
+        res = self.ik_solver.solve_steps(self.seed_q, iters=1, alpha=0.05)
+        self.seed_q = res.q[self.upper_slots].copy()
+        self.seed_error = self._compute_seed_error()
+
+    def _build_obs(
+        self,
+        terms: tuple[str, ...],
+        corr: WholeBodyState,
+        dq_obs: np.ndarray,
+        wrist_poses: np.ndarray,
+        wrist_errors: np.ndarray,
+        actions: np.ndarray,
+        reward_share: float,
+    ) -> np.ndarray:
+        """Assemble actor observation vector in export.yaml term order."""
+        standing = float(np.linalg.norm(self._cmd_filt)) < self.zero_cmd_eps
+        phase = (
+            np.zeros(2)
+            if standing
+            else np.array([self._phase, (self._phase + 0.5) % 1.0])
+        )
+        angle = 2.0 * np.pi * phase
+        gait_sin = np.sin(angle)
+        gait_cos = np.cos(angle)
+        ee_targets_xyzw = np.concatenate([
+            np.concatenate([p[:3], wxyz_to_xyzw(p[3:])]) for p in self.believed
+        ])
+        wrist_poses_xyzw = np.concatenate([
+            np.concatenate([p[:3], wxyz_to_xyzw(p[3:])]) for p in wrist_poses
+        ])
+        table = {
+            'base_ang_vel': corr.gyro,
+            'projected_gravity': projected_gravity(corr.quat),
+            'velocity_commands': self._cmd_filt,
+            'ee_targets': ee_targets_xyzw,
+            'joint_pos': corr.q - self.default,
+            'joint_vel': dq_obs,
+            'gait_phase': gait_sin,
+            'gait_phase_cos': gait_cos,
+            'actions': actions,
+            'wrist_poses': wrist_poses_xyzw,
+            'wrist_errors': wrist_errors.reshape(-1),
+            'reward_share': np.array([reward_share]),
+        }
+        return np.concatenate([np.asarray(table[t], dtype=np.float64) for t in terms])
+
+    def step(self, state: WholeBodyState) -> JointCommand:
+        """Run one whole-body control tick: legs RL + Pink IK + ArmPipeline."""
+        self._last_state = state
+        corr = self.corrected_state(state)
+
+        # 1. Velocity command filter & gait phase (phase stays 0 on episode step 0)
+        if self._step_count:
+            self._phase = (self._phase + self.dt / self.gait_period) % 1.0
+        if self.command_filter_tau > 0.0:
+            alpha = float(1.0 - np.exp(-self.dt / self.command_filter_tau))
+            self._cmd_filt = self._cmd_filt + alpha * (self._cmd_raw - self._cmd_filt)
+        else:
+            self._cmd_filt = self._cmd_raw.copy()
+
+        # 2. Joint velocity low-pass
+        if self._dq_lp_mask.any():
+            self._dq_filt = np.where(
+                self._dq_lp_mask,
+                self._dq_filt + self._dq_lp_alpha * (corr.dq - self._dq_filt),
+                corr.dq,
+            )
+        else:
+            self._dq_filt = corr.dq.copy()
+
+        # 3. Update stance-tracked Pink IK solution
+        self._update_arm_command(state)
+
+        # 4. Measured wrist poses & pose errors
+        wrist_poses_list = []
+        wrist_errs_list = []
+        wrist_err_norms: list[tuple[float, float]] = []
+        for arm, frame in enumerate(self.ee_frames):
+            pos, quat = self.robot_model.get_frame_pose_body(frame, corr.q)
+            wrist_poses_list.append(np.concatenate([pos, quat]))
+            p_err, r_err = compute_pose_error(
+                pos, quat, self.believed[arm, :3], self.believed[arm, 3:]
+            )
+            wrist_errs_list.append(np.concatenate([p_err, r_err]))
+            wrist_err_norms.append((float(np.linalg.norm(p_err)), float(np.linalg.norm(r_err))))
+        wrist_poses = np.stack(wrist_poses_list)
+        wrist_errors = np.stack(wrist_errs_list)
+
+        # 5. Build observations & run both actors
+        legs_obs = self._build_obs(
+            self.legs_terms,
+            corr,
+            self._dq_filt,
+            wrist_poses,
+            wrist_errors,
+            self._last_leg_action,
+            self.reward_share['legs'],
+        )
+        arms_obs = self._build_obs(
+            self.arms_terms,
+            corr,
+            self._dq_filt,
+            wrist_poses,
+            wrist_errors,
+            self.arm_pipeline.residual,
+            self.reward_share['arms'],
+        )
+        leg_raw = np.clip(
+            np.asarray(self.legs_net(legs_obs), dtype=np.float64),
+            -self.clip_actions,
+            self.clip_actions,
+        )
+        arm_raw = np.clip(
+            np.asarray(self.arms_net(arms_obs), dtype=np.float64),
+            -self.clip_actions,
+            self.clip_actions,
+        )
+
+        # 6. Leg targets (scale, engage blend, lowpass, bounds, torque headroom)
+        leg_target = self.leg_scales * leg_raw + self.default[self.leg_slots]
+        if self._held_legs is not None and self.engage_blend_s > 0.0:
+            blend = min(1.0, (self._step_count + 1) * self.dt / self.engage_blend_s)
+            leg_target = (1.0 - blend) * self._held_legs + blend * leg_target
+        if self._leg_lowpass is not None:
+            leg_target = self._leg_lowpass(leg_target)
+        leg_target = np.clip(leg_target, self.lower[self.leg_slots], self.upper[self.leg_slots])
+        if self.torque_headroom is not None:
+            leg_target = torque_bounds(
+                leg_target,
+                corr.q[self.leg_slots],
+                corr.dq[self.leg_slots],
+                self.kp[self.leg_slots],
+                self.kd[self.leg_slots],
+                self.effort_limits[self.leg_slots],
+                float(self.torque_headroom),
+            )
+        self._last_leg_action = (
+            (leg_target - self.default[self.leg_slots]) / np.where(
+                self.leg_scales != 0.0, self.leg_scales, 1.0
+            )
+        )
+
+        # 7. Upper-body targets via shared ArmPipeline (gravity comp at ik_q + integral + residual)
+        q_grav = corr.q.copy()
+        q_grav[self.upper_slots] = self.arm_pipeline.ik_q
+        gravity_tau = self.robot_model.dynamics.get_gravity_compensation(
+            q_grav, imu_quat=corr.quat
+        )[self.upper_slots]
+        upper_target = self.arm_pipeline.step(
+            self.seed_q,
+            corr.q[self.upper_slots],
+            corr.dq[self.upper_slots],
+            gravity_tau,
+            residual_action=arm_raw,
+            seed_error_m=self.seed_error,
+            wrist_errors=wrist_err_norms,
+            arm_mode=self.mode == Mode.ARM,
+            joint_hold=self.joint_hold,
+        )
+
+        q_cmd = self.default.copy()
+        q_cmd[self.leg_slots] = leg_target
+        q_cmd[self.upper_slots] = upper_target
+        self._step_count += 1
+        return JointCommand(q=q_cmd, kp=self.kp.copy(), kd=self.kd.copy())

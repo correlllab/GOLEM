@@ -56,9 +56,9 @@ def test_every_posture_is_a_pelvis_position_and_a_unit_quaternion(name):
 
 
 @pytest.mark.parametrize('name', sorted(ROBOTS))
-def test_the_pinch_frames_are_golem_upper_iks_grasp_frames(name):
-    """Each arm's pinch frame is the grasp frame golem_upper_ik's /grasp_frame_target drives."""
-    from golem_upper_ik.profile import load_profile
+def test_the_pinch_frames_are_golem_controls_grasp_frames(name):
+    """Each arm's pinch frame is the grasp frame golem_control's /grasp_frame_target drives."""
+    from golem_control.model.profile import load_profile
     upper = load_profile(name)
     p = ROBOTS[name]
     assert [p.pinch_frames[arm] for arm in ARMS] == [f.name for f in upper.grasp_frames]
@@ -125,9 +125,9 @@ def _old_dex3_frames(arm):
 
 
 @pytest.mark.parametrize('arm', ARMS)
-def test_g1_frames_from_golem_upper_ik_are_the_dex3_frames_the_skills_had(arm):
-    """golem_upper_ik's G1 grasp frame and the convention frame on it keep the old poses."""
-    from golem_upper_ik.profile import load_profile
+def test_g1_frames_from_golem_control_are_the_dex3_frames_the_skills_had(arm):
+    """golem_control's G1 grasp frame and the convention frame on it keep the old poses."""
+    from golem_control.model.profile import load_profile
     g1 = robot_profile('g1')
     upper = dict(zip(ARMS, load_profile('g1').grasp_frames))[arm]
     assert upper.parent == f'{arm}_hand_palm_link'

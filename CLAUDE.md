@@ -270,7 +270,9 @@ and closed-loop acceptance. Use FAST-LIO for navigation. Record test truth
 inside the simulator. Only isolated experiments such as the
 [Blocks suite](tests/blocks/README.md) may opt into the measurement bridge.
 Never depend on simulator-only reward, success, task or truth topics in robot
-code. Do not add ungated truth publishers or per-step scene serialization.
+code. One exception: `golem_agent`'s `get_robocasa_task` tool may read the
+task's name and instruction, as words an operator could have said. Do not add
+ungated truth publishers or per-step scene serialization.
 
 ### Do NOT bump the `livox_ros_driver2` submodule
 

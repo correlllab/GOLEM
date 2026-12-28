@@ -8,7 +8,8 @@
   <license>MIT</license>
 
   <exec_depend>rviz2</exec_depend>
-  <exec_depend>golem_rviz</exec_depend>
+  <!-- main.rviz also shows golem_rviz's panel. Not a dependency: colcon would then refuse to
+       build this package on a robot computer that has no RViz to build golem_rviz with. -->
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>estop</exec_depend>

@@ -2,11 +2,11 @@
 
 Plans collision-free arm paths for the Unitree H1-2 and G1, for any arm controller: the
 `arm_planner_server` node serves `/plan_arm_trajectory`
-(`custom_ros_messages/srv/PlanArmTrajectory`). It imports `golem_upper_ik`'s robot model,
-profile, IK solver and controller configs; every robot-specific value comes from there.
+(`custom_ros_messages/srv/PlanArmTrajectory`). It imports `golem_control`'s robot model,
+profile, IK solver and IK configs; every robot-specific value comes from there.
 
 It needs Python packages that ROS does not install: OMPL's (`ompl`, in no `package.xml`) and, through
-`golem_upper_ik`, Pink (`pin-pink`). The `ros` image has them at the versions of
+`golem_control`, Pink (`pin-pink`). The `ros` image has them at the versions of
 [its lock file](../../../docker/locks/ros-amd64.txt); a native install, such as the robot's onboard PC,
 needs the same: `ompl==2.0.1`, `pin-pink==4.4.0`. With one missing or too old `arm_planner_server` stops as
 it starts, and every planned arm goal is refused. [Check it before a session](../../../docs/RUNNING.md#bringup).
@@ -52,7 +52,7 @@ torso/waist + both arms), built at start in the config's clip range:
 
 - The IK's. For each pose goal its reduced model keeps either `upper_joints` (when `start`
   includes the torso/waist) or `arm_joints` unfrozen, re-locked at the measured angles of the
-  other joints, and `golem_upper_ik`'s `IKSolver` iterates from its seeds in turn:
+  other joints, and `golem_control`'s `IKSolver` iterates from its seeds in turn:
   the measured pose (`'current'`), then the named configs `home`, `t_pose`,
   `arms_front_45`, in two passes (`SEED_FIRST_PASS`). A converged seed's solution is taken only
   once the planner finds a path to it; otherwise the next seed to converge is tried, and the
@@ -118,13 +118,13 @@ ros2 run golem_ompl arm_planner_server --ros-args -p robot:=h12 -p config:=safet
 ros2 launch golem_ompl planner.launch.py robot:=g1 config:=sim_split use_sim_time:=true
 ```
 
-`robot` and `config` (a `golem_upper_ik` controller config by name or path, the arm
+`robot` and `config` (a `golem_control` IK config by name or path, the arm
 controller's own) are required. The node builds its models, then serves the service, so the
 service appearing means the planner is ready (`Planner server ready (...)`). The service runs
 on a callback group of its own: one plan at a time, later requests waiting their turn, the
 node's other callbacks going on. A robot without a self-collision model serves the service and
 refuses every request. On SIGINT or SIGTERM the process exits at once, a plan in progress with
-it (`golem_upper_ik`'s `utility.run`).
+it (`golem_control`'s `utility.run`).
 
 `golem_bringup` starts it alongside the arm stack: the H1-2's
 `h12_control.launch.py` (with `use_frame_task`), `lmg_sim.launch.py` /
@@ -140,7 +140,7 @@ docker/scripts/docker_run.sh ros --restart /home/code/h12_sim_scripts/launch_ros
 ```
 
 The ROS tests run on `ROS_DOMAIN_ID` 93 (`test/conftest.py`). `test_arm_planner.py` checks, on
-both robots' models, that a pose goal and a joint goal give exactly the path `golem_upper_ik`'s
+both robots' models, that a pose goal and a joint goal give exactly the path `golem_control`'s
 controller planned in process, the seed rule, the request's timing, a new position range and a
 robot without a self-collision model; `test_planner_server.py` the request parsing and its
 refusals, the node's responses, and the installed console script and launch file;

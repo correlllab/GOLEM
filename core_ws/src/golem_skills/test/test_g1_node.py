@@ -51,8 +51,8 @@ def _lookup(node, target, source):
 
 
 def test_g1_grasp_frames_are_on_tf_static(g1):
-    """golem_upper_ik's grasp frame on the palm and the convention frame on it are on TF."""
-    from golem_upper_ik.profile import load_profile
+    """golem_control's grasp frame on the palm and the convention frame on it are on TF."""
+    from golem_control.model.profile import load_profile
     left = load_profile('g1').grasp_frames[0]
     np.testing.assert_allclose(_lookup(g1, 'left_hand_palm_link', 'left_grasp_frame'),
                                left.offset, atol=1e-6)

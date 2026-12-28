@@ -68,10 +68,8 @@ Start in `core_ws/src/`. Use the [package overview](README.md#packages) and
 | Task | Where to look |
 |---|---|
 | Joint slots, identity, torque limits and estop | [golem_safety](core_ws/src/golem_safety/README.md), especially `robots/` and `config/<robot>/` |
-| Direct arm pose tracking (split controller) | [golem_upper_ik](core_ws/src/golem_upper_ik/README.md) (`/grasp_frame_target`, Pink IK + self-collision barrier) |
+| Unified control (split legs, split upper-body Pink IK, whole-body MARL) | [golem_control](core_ws/src/golem_control/README.md) (`lower_control_node`, `upper_control_node`, `whole_body_control_node`, `joint_state_publisher`; one shared Pink QP IK solver and `/control/*` + `/grasp_frame_target` interfaces) |
 | Upper-body collision-free path planning | [golem_ompl](core_ws/src/golem_ompl/README.md) (`/plan_arm_trajectory`, one unified torso/waist + arms RRTConnect planner) |
-| Leg policy, startup and faults | [golem_lowerbody_rl](core_ws/src/golem_lowerbody_rl/README.md) |
-| Whole-body policy (direct arm pose tracking + walking) | [lmg_deploy](core_ws/src/lmg_deploy/README.md) and its [export rules](core_ws/src/lmg_deploy/policies/README.md) (`/grasp_frame_target`, no embedded planner) |
 | Task orchestration, grasp synthesis and stepping | `golem_skills` (`/skill/*`, calls `golem_ompl` via `arm_planner.py` and streams poses to `/grasp_frame_target`) |
 | Navigation, places, workspace bounds and lidar frames | [golem_slam](core_ws/src/golem_slam/README.md) |
 | Model paths and meshes | [golem_ros2_models](core_ws/src/golem_ros2_models/README.md) |
@@ -88,24 +86,27 @@ Keep the manipulation stack strictly layered with one interface per boundary:
    calling the planner (`golem_skills/arm_planner.py` → `/plan_arm_trajectory`).
    It converts planned joint trajectories to pelvis grasp-frame poses via FK,
    subsamples them to bounded pose waypoints and sends them to `/grasp_frame_target`.
-   Keep `golem_skills` decoupled from controller internals (no `lmg_deploy`
-   package dependency or controller-specific planning branches).
+   Keep `golem_skills` decoupled from controller internals (no controller-specific
+   planning branches).
 2. **`golem_ompl`** is the sole collision-free arm/upper-body planner
    (`/plan_arm_trajectory`), running one unified upper-body (torso/waist + arms)
    direct-then-RRTConnect pipeline. Do not multiply planning modes or embed
    alternate planners inside controllers.
-3. **`golem_upper_ik` and `lmg_deploy`** both implement the exact same direct
-   pose-tracking `/grasp_frame_target` contract (`left`, `right`, `timeout`;
-   outcomes `FAILED`, `REACHED`, `NOT_REACHED`, `CANCELED`). Neither controller
-   calls `/plan_arm_trajectory` or embeds grasp/path planning, so skills and
-   tools drive both controllers identically.
+3. **`golem_control`** owns all three motion controllers (`lower_control_node`,
+   `upper_control_node`, `whole_body_control_node`) and `joint_state_publisher`
+   on one shared Pink QP IK solver (`golem_control.ik.solver.IKSolver`), one
+   `ArmPipeline`, and one unified `/control/*` + `/grasp_frame_target` contract
+   (`left`, `right`, `timeout`; outcomes `FAILED`, `REACHED`, `NOT_REACHED`,
+   `CANCELED`). Neither arm-capable node calls `/plan_arm_trajectory` or embeds
+   grasp/path planning, so skills and tools drive split and whole-body stacks
+   identically.
 
 Third-party/vendored (do not refactor): `FAST_LIO`, `livox_ros_driver2`,
 `unitree_ros2`, plus the top-level `unitree_sdk2_python`,
 Unitree's G1 models in `CL_Assets/g1` (kept byte-for-byte upstream; its
 `README.md`), MuJoCo-LiDAR's MID-360 scan pattern in
 `golem_robocasa/third_party/mujoco_lidar/` (MIT; its `README.md`), and HOMIE's policy in
-`core_ws/src/golem_lowerbody_rl/policies/homie/` (non-commercial licence, §8).
+`core_ws/src/golem_control/policies/homie/` (non-commercial licence, §8).
 
 ## 5. Development and review
 
@@ -208,7 +209,7 @@ before changing node order, flags or defaults.
   separate from that check. A real leg run requires both.
 - H1-2 uses the estop box in hardware and a socket emulation in simulation.
   Allow the box to connect before safety startup. A failed connection can
-  latch the estop. The sim waits for `/lowerbody/confirm_engage`.
+  latch the estop. The sim waits for `/control/confirm_engage`.
 - G1 has no estop node. The sim starts HOMIE automatically. On hardware the
   Unitree controller must be released and the robot supported. The hands
   bypass body safety. See [G1 safety](docs/g1/safety.md).
@@ -309,10 +310,10 @@ python3 -c 'from livox_ros_driver2.msg import CustomMsg'
 - **Only `golem_safety` writes `rt/lowcmd`.** Route body controllers through
   `/safety/*`. Dex3 hands write directly to `rt/dex3/<side>/cmd`.
 - **Keep `/grasp_frame_target` a pure direct pose-tracking interface** shared
-  identically by `golem_upper_ik` and `lmg_deploy`. Do not reintroduce a `plan`
-  flag or embedded path/grasp planners into arm controllers; keep collision-free
-  upper-body planning in `golem_ompl` (`/plan_arm_trajectory`), called from
-  `golem_skills`.
+  identically by `golem_control`'s `upper_control_node` and
+  `whole_body_control_node`. Do not reintroduce a `plan` flag or embedded
+  path/grasp planners into arm controllers; keep collision-free upper-body
+  planning in `golem_ompl` (`/plan_arm_trajectory`), called from `golem_skills`.
 - Require matching `mode_machine` (H1-2 6, G1 5) before engagement. Preserve
   zero gains until each input’s first valid command. Check joint limits from
   the first state. By default the relay reports quiet inputs and state and
@@ -328,7 +329,7 @@ python3 -c 'from livox_ros_driver2.msg import CustomMsg'
   before changing startup, timing, limits, writer handover or shutdown.
 - Preserve the arm controller’s final zero-gain command on exit and failed
   startup after first publication. The G1 waist keeps its hold. See
-  [controller behavior](core_ws/src/golem_upper_ik/README.md#behavior).
+  [golem_control](core_ws/src/golem_control/README.md).
 - Keep simulation nodes on `use_sim_time`. Safety requires `sim:=true` for
   this mode. Keep heartbeat, silence watchdogs and exits independent of a
   paused simulation clock.
@@ -336,10 +337,10 @@ python3 -c 'from livox_ros_driver2.msg import CustomMsg'
 ### Licences and build constraints
 
 - **HOMIE's policy is non-commercial.**
-  `core_ws/src/golem_lowerbody_rl/policies/homie/` holds OpenHomie's
+  `core_ws/src/golem_control/policies/homie/` holds OpenHomie's
   pretrained policy and its code (`homie_policy.py`, `mujoco_deploy_g1.py`,
   `g1.yaml`), CC BY-NC 4.0 by its `LICENSE` (its README says CC BY-NC-SA 4.0):
-  treat it as CC BY-NC-SA 4.0, unlike the MIT `golem_lowerbody_rl` around it,
+  treat it as CC BY-NC-SA 4.0, unlike the MIT `golem_control` around it,
   whose `config/g1/policies/homie.yaml` transcribes its values. Keep its
   `LICENSE` and `README.md` beside the files (the package installs both with
   `deploy.onnx`), and keep `homie_policy.py` inside `policies/homie/`.

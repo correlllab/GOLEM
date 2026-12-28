@@ -16,8 +16,8 @@ import pinocchio as pin
 import pytest
 
 from golem_ompl.arm_planner import ArmPlanner, PlanRefused, planner_config_of
-from golem_upper_ik.config import load_controller_config
-from golem_upper_ik.profile import load_profile
+from golem_control.lifecycle.ik_config import load_ik_config
+from golem_control.model.profile import load_profile
 
 ROBOTS = ('h12', 'g1')
 # each robot's controller config in its sim bringup
@@ -37,7 +37,7 @@ def planners():
         """Return robot's ArmPlanner on its sim config, the clip range restored."""
         if robot not in built:
             built[robot] = ArmPlanner(load_profile(robot),
-                                      load_controller_config(robot, CONFIGS[robot]))
+                                      load_ik_config(robot, CONFIGS[robot]))
         arm_planner = built[robot]
         arm_planner.set_limits(arm_planner.config['limits']['q_clip_limits'])
         return arm_planner
@@ -76,9 +76,9 @@ def in_process_pose_plan(planner, measured_q, start, targets):
     planner subprocess's ReducedJointPlanner on a model frozen at 0 holding the measured q,
     with the controller config's planner settings at ACCEL_LIMIT.
     """
-    from golem_upper_ik.core.ik_solver import IKSolver
+    from golem_control.ik.solver import IKSolver
     from golem_ompl.reduced_joint_planner import PlannerConfig, ReducedJointPlanner
-    from golem_upper_ik.core.robot_model import FixedState, RobotModel
+    from golem_control.model.robot_model import FixedState, RobotModel
     profile, config = planner.profile, planner.config
     controller = config['controller']
     clip = config['limits']['q_clip_limits']
@@ -271,7 +271,7 @@ def test_a_robot_without_a_self_collision_model_is_refused():
     profile = replace(load_profile('g1'), collision=None)
     with pytest.raises(PlanRefused, match='Planning is unavailable: the .* has no '
                                           'self-collision model'):
-        ArmPlanner(profile, load_controller_config('g1', CONFIGS['g1']))
+        ArmPlanner(profile, load_ik_config('g1', CONFIGS['g1']))
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -427,7 +427,7 @@ def test_a_goal_inside_the_head_has_no_path(planners):
 
 def test_turning_the_torso_is_checked_against_the_arms(planners):
     """Self-collision follows the torso: every waypoint is clear on a model turned with it."""
-    from golem_upper_ik.core.robot_model import RobotModel
+    from golem_control.model.robot_model import RobotModel
     planner = planners('h12')
     q = body_q(planner, 'prep')
     goal = q[planner.upper_index].copy()

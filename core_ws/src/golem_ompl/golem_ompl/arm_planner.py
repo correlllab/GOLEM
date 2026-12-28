@@ -30,9 +30,9 @@ import pinocchio as pin
 
 from golem_ompl.reduced_joint_planner import PlannerConfig, ReducedJointPlanner
 from golem_ompl.voxel_obstacles import ArmSpheres, ObstacleChecker
-from golem_upper_ik.core.ik_solver import IKSolver
-from golem_upper_ik.core.robot_model import FixedState, RobotModel
-from golem_upper_ik.profile import RobotProfile, robot_config
+from golem_control.ik.solver import IKSolver
+from golem_control.model.profile import RobotProfile, robot_config
+from golem_control.model.robot_model import FixedState, RobotModel
 
 __all__ = ['ARMS', 'ArmPlan', 'ArmPlanner', 'NO_IK_SOLUTION', 'NoSolutionFound', 'PlanRefused',
            'planner_config_of', 'unavailable_reason']
@@ -43,7 +43,7 @@ ARMS = ('left', 'right')
 # {module} its name
 PLANNER_UNAVAILABLE = (
     'Planning is unavailable: the {robot} has no self-collision model (its profile, '
-    'golem_upper_ik/config/{module}/robot.yaml, names no sphere URDF and SRDF); send the '
+    'golem_control/config/{module}/robot.yaml, names no sphere URDF and SRDF); send the '
     'goal with plan=false'
 )
 # a pose goal's reason when no IK seed converged
@@ -100,7 +100,7 @@ class ArmPlanner:
     def __init__(self, profile: RobotProfile, config: dict):
         """Build the IK model and the unified upper-body planner in the config's clip range.
 
-        config: the robot's controller config (golem_upper_ik.config.load_controller_config).
+        config: the robot's IK config (golem_control.lifecycle.ik_config.load_ik_config).
         Raises PlanRefused when the robot has no self-collision model.
         """
         if config['robot'] != profile.robot:

@@ -1,0 +1,10 @@
+# The controller config each H1-2 safety config runs with (golem_control.lifecycle.pairing).
+# Format: ../example.pairing.yaml.
+pairs:
+  relax_safety_split: safety_split
+  default_safety_split: safety_split
+  tight_safety_split: safety_split
+  relax_safety_full: safety_full
+  default_safety_full: safety_full
+  tight_safety_full: safety_full
+  locomotion_safety_full: safety_full

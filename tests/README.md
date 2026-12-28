@@ -15,10 +15,10 @@ its `cpu` job as a required branch-protection check to gate merges.
 | `tests/robocasa/surface/` | the topic surface of the RoboCasa sim, per robot, against a golden | [Suite guide](robocasa/surface/README.md) |
 | `tests/stack/` | H1-2 sim + ROS stack integration (arms, locomotion) | [Suite guide](stack/README.md) |
 | `tests/g1/` | the G1 acceptance tests: sim + whole G1 bringup | [Suite guide](g1/README.md) |
-| `tests/sim/` | one closed-loop test of either robot: sim + whole bringup with navigation (standing, walking to a goal, arm moves, SLAM); and the H1-2's frontier exploration on `lmg_deploy`'s policy | [Suite guide](sim/README.md) |
+| `tests/sim/` | one closed-loop test of either robot: sim + whole bringup with navigation (standing, walking to a goal, arm moves, SLAM); and the H1-2's frontier exploration on `golem_control`'s whole-body policy | [Suite guide](sim/README.md) |
 | `tests/blocks/` | H1-2 stacking with simulated perception | [Suite guide](blocks/README.md) |
 | `tests/docker/` | the wrappers, compose files, launchers and pins (CPU) | this page |
-| `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_upper_ik`, `lmg_deploy`, `golem_lowerbody_rl`) against `CL_Assets/robots/h1_2/joint_limits.yaml`, and of its joint dynamics (CPU, NumPy and PyYAML) | this page |
+| `tests/model/` | every copy of the H1-2's joint position limits (models, `golem_safety`, `golem_control`) against `CL_Assets/robots/h1_2/joint_limits.yaml`, and of its joint dynamics (CPU, NumPy and PyYAML) | this page |
 
 Keep tests off domain 0. Check each suite’s guide for its DDS domain
 and isolation requirements.

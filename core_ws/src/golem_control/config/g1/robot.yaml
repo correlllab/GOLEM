@@ -1,0 +1,88 @@
+# Unified G1 profile (29-DoF with Dex3-1 hands), read by golem_control.model.profile.
+# Its joint table is golem_safety's robots/g1.yaml. Every key is described in ../example.robot.yaml.
+#
+# SAFETY: the self-collision model (golem_ros2_models) was packed on the rubber-hand G1, two
+# spheres per hand at the Dex3-1 palm and none on the fingers, so the barrier and the planner
+# do not see the Dex3-1 fingers. On the real G1 in debug mode the arms hang limp until the
+# first command, so they must hang clear of the body.
+
+display_name: G1
+
+legs:
+  - left_hip_pitch_joint
+  - left_hip_roll_joint
+  - left_hip_yaw_joint
+  - left_knee_joint
+  - left_ankle_pitch_joint
+  - left_ankle_roll_joint
+  - right_hip_pitch_joint
+  - right_hip_roll_joint
+  - right_hip_yaw_joint
+  - right_knee_joint
+  - right_ankle_pitch_joint
+  - right_ankle_roll_joint
+
+policies: [homie]
+default_policy: homie
+
+enabled_joints:
+  - left_shoulder_pitch_joint
+  - left_shoulder_roll_joint
+  - left_shoulder_yaw_joint
+  - left_elbow_joint
+  - left_wrist_roll_joint
+  - left_wrist_pitch_joint
+  - left_wrist_yaw_joint
+  - right_shoulder_pitch_joint
+  - right_shoulder_roll_joint
+  - right_shoulder_yaw_joint
+  - right_elbow_joint
+  - right_wrist_roll_joint
+  - right_wrist_pitch_joint
+  - right_wrist_yaw_joint
+
+held_joints:
+  - waist_yaw_joint
+  - waist_roll_joint
+  - waist_pitch_joint
+# SAFETY: a walking policy may balance on the legs, trained with a stiff waist, so the
+# upper controller's shutdown command keeps the waist at its hold and only the arms go limp
+shutdown_keeps_held_joints: true
+
+ee_frames: [left_hand_palm_link, right_hand_palm_link]
+planner_frames: [left_hand_palm_link, right_hand_palm_link]
+# The Dex3-1 pinch points, which the URDF lacks (unmeasured on the real G1 and its sim)
+grasp_frames:
+  left:
+    frame: left_grasp_frame
+    parent: left_hand_palm_link
+    xyz: [0.08, -0.04, 0.0]
+    rot: [[1.0, 0.0, 0.0],
+          [0.0, 0.0, -1.0],
+          [0.0, 1.0, 0.0]]
+  right:
+    frame: right_grasp_frame
+    parent: right_hand_palm_link
+    xyz: [0.08, 0.04, 0.0]
+    rot: [[1.0, 0.0, 0.0],
+          [0.0, 0.0, 1.0],
+          [0.0, -1.0, 0.0]]
+# unmeasured on the real G1: controller.imu_frame overrides this if needed
+imu_frame: imu_in_pelvis
+
+named_configs:
+  home: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  # SAFETY: arms_down is in self-collision (wrists/hands touch hip spheres)
+  arms_down: [0.0, 0.0, 0.0, 1.5707963267948966, 0.0, 0.0, 0.0,
+              0.0, 0.0, 0.0, 1.5707963267948966, 0.0, 0.0, 0.0]
+  t_pose: [0.0, 1.5707963267948966, 0.0, 1.5707963267948966, 0.0, 0.0, 0.0,
+           0.0, -1.5707963267948966, 0.0, 1.5707963267948966, 0.0, 0.0, 0.0]
+  arms_front_45: [-0.7853981633974483, 0.0, 0.0, 1.5707963267948966, 0.0, 0.0, 0.0,
+                  -0.7853981633974483, 0.0, 0.0, 1.5707963267948966, 0.0, 0.0, 0.0]
+
+startup_sequence: [home]
+
+config_defaults:
+  # 0 (off): its /lowstate tick lag is unmeasured on the real G1
+  controller.max_state_lag_ms: 0.0

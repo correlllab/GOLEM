@@ -21,7 +21,7 @@ ros2 action list -t
 
 Verify a true heartbeat, completed startup and stable stance. Check each
 goal’s result before the next.
-For the separate whole-body policy use [LMG startup](../lmg_deploy/README.md#running-in-the-sim).
+For the separate whole-body policy use [golem_control](../golem_control/README.md).
 
 ## Public interfaces
 
@@ -134,12 +134,11 @@ retreat status. A failed verification can follow a successful release.
 
 Inspect `/left_grasp_frame_pose` and `/right_grasp_frame_pose` before
 choosing an absolute pose. An omitted arm retains its target. Both
-`golem_upper_ik` and `lmg_deploy` serve the same direct pose-tracking
-`/grasp_frame_target` contract, resolving non-`pelvis` TF frames once
-(collision-free path planning lives in `golem_ompl` and is called by
-`golem_skills`). See
-[upper IK](../golem_upper_ik/README.md#grasp-frame-targets) and
-[LMG](../lmg_deploy/README.md).
+`upper_control_node` (split) and `whole_body_control_node` in `golem_control`
+serve the exact same direct pose-tracking `/grasp_frame_target` contract,
+resolving non-`pelvis` TF frames once (collision-free path planning lives in
+`golem_ompl` and is called by `golem_skills`). See
+[golem_control](../golem_control/README.md).
 
 ```bash
 # right grasp frame to a point in front of the robot, the wrist level (pelvis frame)
@@ -154,12 +153,8 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
 For interactive goals, run `ros2 run golem_bringup grasp_frame_target_gui`
 with a display. Use Sync to measured before adjusting position in metres
 or orientation in degrees. Goals are sent directly to `/grasp_frame_target`
-without obstacle planning, so keep the workspace clear. On the H1-2,
-Sample left, Sample right and Sample both load a random goal from the policy's
-training distribution, crouching goals included, and leave the arms' ticks as
-they are. They turn live sending off and send nothing until you click Send,
-which sends only the ticked arms. Sample both checks that the arms clear each
-other at the goal. Goals sent while one runs wait their turn; Cancel ends all of them.
+without obstacle planning, so keep the workspace clear. Goals sent while one
+runs wait their turn; Cancel ends all of them.
 
 ### Frontier exploration
 
@@ -206,7 +201,7 @@ robot's clock is off, the arm planner is missing, or a camera is lost, silent
 or slow. They stop nothing and don't see an image lost on the network, so read
 them before the first goal and still check the images.
 
-Under `lmg_real.launch.py` consider `step_gait:=lmg_deploy`: the default step
+Under `lmg_real.launch.py` consider `step_gait:=whole_body`: the default step
 settings were measured for the ALMI legs. The policy's own were measured in
 simulation only, so try `/skill/step` on the gantry first.
 
@@ -221,7 +216,7 @@ coordinates blindly to hardware.
 - Check both [closed-loop tests](../../../tests/sim/README.md) for arm motion
   while walking. Use [Blocks](../../../tests/blocks/README.md) for manipulation
   with simulated masks. Check every action result as well as the test exit code.
-- Missing arm action — inspect [startup and pairing](../golem_upper_ik/README.md#behavior).
+- Missing arm action — inspect [golem_control](../golem_control/README.md).
 - No heartbeat or a latch — inspect [safety events](../golem_safety/README.md#testing-and-troubleshooting)
   and restart the whole bringup after resolving the cause.
 - Detection or grip failure — check visibility, target description, selected

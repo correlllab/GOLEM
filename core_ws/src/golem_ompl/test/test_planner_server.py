@@ -22,9 +22,9 @@ from custom_ros_messages.srv import PlanArmTrajectory
 from geometry_msgs.msg import TransformStamped
 from golem_ompl.arm_planner import ArmPlanner, PlanRefused
 from golem_ompl.planner_server import PLAN_SERVICE, PlannerServer, parse_request
-from golem_upper_ik.config import load_controller_config
-from golem_upper_ik.profile import load_profile
-from golem_upper_ik.ros2.utility import matrix_to_pose
+from golem_control.lifecycle.ik_config import load_ik_config
+from golem_control.model.profile import load_profile
+from golem_control.ros.utility import matrix_to_pose
 from rclpy.clock import ClockType
 from rclpy.duration import Duration
 from rclpy.time import Time
@@ -44,7 +44,7 @@ def planners():
         """Return robot's ArmPlanner on its sim config."""
         if robot not in built:
             built[robot] = ArmPlanner(load_profile(robot),
-                                      load_controller_config(robot, CONFIGS[robot]))
+                                      load_ik_config(robot, CONFIGS[robot]))
         return built[robot]
     return planner
 

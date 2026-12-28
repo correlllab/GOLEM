@@ -558,9 +558,10 @@ class WholeBodyControlNode(Node):
         self._last_cmd_q = cmd.q.copy()
         # SAFETY: a fault of the arms ends their goal, never the legs' policy
         arm_fault = self._ctrl.take_arm_fault()
-        if arm_fault is not None and not self._grasp.refuse_replacement(arm_fault):
+        if arm_fault is not None and not self._grasp.refuse_replacement(*arm_fault):
             self._ctrl.hold_joints(state.q)
-            self._grasp.fail_active(f'{arm_fault}; arms hold where they are')
+            self._grasp.fail_active(
+                f'{arm_fault.why}; arms hold where they are', arm_fault.refused)
 
         # Sim-only elastic band release once after delay
         if (

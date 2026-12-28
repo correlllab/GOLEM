@@ -59,14 +59,18 @@ class Script:
         self.held.append(tuple(arms))
         self.left = 0
 
-    def tick(self, count=1, refuse=None):
-        """Run count ticks; refuse: why the search that ends in them has no solution."""
+    def tick(self, count=1, refuse=None, broken=False):
+        """
+        Run count ticks; refuse: why the search that ends in them has no solution.
+
+        broken: whether the search itself failed.
+        """
         for _ in range(count):
             self.now += 0.01
             ending = self.left == 1
             self.left = max(0, self.left - 1)
-            if ending and refuse and not self.server.refuse_replacement(refuse):
-                self.server.fail_active(refuse)
+            if ending and refuse and not self.server.refuse_replacement(refuse, not broken):
+                self.server.fail_active(refuse, not broken)
             self.server.step(self.now, self.start, lambda _: [(self.error, 0.0)] * 2, self.hold,
                              searching=self.left > 0)
 
@@ -81,7 +85,7 @@ def test_a_newer_goal_replaces_the_active_one_once_it_is_solved(first, second):
     script.tick(2)
     assert not old.done.is_set() and script.server.replacing
     script.tick()
-    assert old.outcome == (Result.NOT_REACHED, REPLACED) and script.server._active is new
+    assert old.outcome == (Result.REPLACED, REPLACED) and script.server._active is new
     assert script.started == [(first, False), (second, True)] and not script.held
     script.error = 0.0
     script.tick()
@@ -102,18 +106,41 @@ def test_a_goal_for_fewer_or_other_arms_waits(first, second):
     assert script.started[-1] == (second, False)
 
 
-def test_a_goal_without_a_solution_replaces_nothing():
-    """The refused goal fails with the reason; the active one goes on and is reached."""
+@pytest.mark.parametrize('broken, outcome', [(False, Result.REFUSED), (True, Result.FAILED)])
+def test_a_goal_without_a_solution_replaces_nothing(broken, outcome):
+    """The goal ends with the reason, REFUSED or as a fault; the active one goes on."""
+    script = Script()
+    old = script.add(LEFT)
+    script.tick(5)
+    new = script.add(LEFT)
+    script.tick(3, refuse='out of reach', broken=broken)
+    assert new.outcome == (outcome, 'out of reach')
+    assert not old.done.is_set() and not script.held
+    script.error = 0.0
+    script.tick()
+    assert old.outcome[0] == Result.REACHED
+
+
+@pytest.mark.parametrize('broken, outcome', [(False, Result.REFUSED), (True, Result.FAILED)])
+def test_a_first_goal_without_a_solution_says_whether_its_pose_is_the_reason(broken, outcome):
+    """A caller may try another pose after REFUSED, never after a search that broke."""
+    script = Script()
+    goal = script.add(LEFT)
+    script.tick(4, refuse='out of reach', broken=broken)
+    assert goal.outcome == (outcome, 'out of reach')
+
+
+def test_the_running_goal_can_be_canceled_after_a_newer_one_was_refused():
+    """SAFETY: its own cancel still stops the arms once a refused goal has left it running."""
     script = Script()
     old = script.add(LEFT)
     script.tick(5)
     new = script.add(LEFT)
     script.tick(3, refuse='out of reach')
-    assert new.outcome == (Result.FAILED, 'out of reach')
-    assert not old.done.is_set() and not script.held
-    script.error = 0.0
+    assert new.outcome[0] == Result.REFUSED and not script.held
+    old.handle.is_cancel_requested = True
     script.tick()
-    assert old.outcome[0] == Result.REACHED
+    assert old.outcome[0] == Result.CANCELED and script.held == [LEFT]
 
 
 def test_goals_faster_than_the_search_still_move_the_arms():
@@ -125,7 +152,7 @@ def test_goals_faster_than_the_search_still_move_the_arms():
         script.tick(2)
     script.tick(12)
     assert 8 <= len(script.started) < 30 and not script.held
-    assert all(goal.outcome == (Result.NOT_REACHED, REPLACED) for goal in goals[:-1])
+    assert all(goal.outcome == (Result.REPLACED, REPLACED) for goal in goals[:-1])
     assert script.server._active is goals[-1]
 
 
@@ -140,7 +167,7 @@ def test_canceling_the_newest_goal_stops_the_arms(ticks):
     new.handle.is_cancel_requested = True
     script.tick()
     assert script.held == [BOTH] and new.outcome[0] == Result.CANCELED
-    assert old.outcome == (Result.NOT_REACHED, REPLACED)
+    assert old.outcome == (Result.REPLACED, REPLACED)
     script.tick(10)
     assert not script.server.busy and len(script.started) == (1 if ticks == 0 else 2)
 
@@ -199,9 +226,9 @@ def test_a_timeout_during_the_next_ones_search_waits_for_its_answer(refuse):
     assert script.now > old.deadline and not old.done.is_set() and not script.held
     script.tick(1, refuse=refuse)
     if refuse is None:
-        assert old.outcome == (Result.NOT_REACHED, REPLACED) and not script.held
+        assert old.outcome == (Result.REPLACED, REPLACED) and not script.held
     else:
-        assert new.outcome == (Result.FAILED, refuse) and script.held == [LEFT]
+        assert new.outcome == (Result.REFUSED, refuse) and script.held == [LEFT]
         assert old.outcome[0] == Result.NOT_REACHED and 'timed out' in old.outcome[1]
 
 
@@ -324,7 +351,7 @@ def test_a_row_of_goals_moves_the_hand_without_a_stop(rig):
     sending = False
     watcher.join()
     for future in futures[:-1]:
-        assert ended(future) == (Result.NOT_REACHED, REPLACED)
+        assert ended(future) == (Result.REPLACED, REPLACED)
     assert ended(futures[-1])[0] == Result.REACHED
     path = np.array(path)
     speeds = np.linalg.norm(path[5:] - path[:-5], axis=1) / 0.1
@@ -341,7 +368,7 @@ def test_a_refused_goal_leaves_the_running_one(rig):
     if isinstance(rig, Rig):
         _, far = rig.send_goal(0, pos + [2.0, 0.0, 0.0], quat)
         outcome, message = ended(far)
-        assert outcome == Result.FAILED and 'no solution' in message
+        assert outcome == Result.REFUSED and 'no solution' in message
     assert ended(first)[0] == Result.REACHED
 
 
@@ -351,7 +378,7 @@ def test_a_cancel_stops_the_arm_and_an_old_goals_does_not(rig):
     old, first = rig.send_goal(0, pos + 4 * STEP, quat, timeout=8.0)
     time.sleep(0.2)
     new, second = rig.send_goal(0, pos + 18 * STEP, quat, timeout=8.0)
-    assert ended(first) == (Result.NOT_REACHED, REPLACED)
+    assert ended(first) == (Result.REPLACED, REPLACED)
     old.cancel_goal_async()
     time.sleep(0.1)
     assert not second.done()

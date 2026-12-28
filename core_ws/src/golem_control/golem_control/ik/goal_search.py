@@ -44,10 +44,15 @@ NICE = 5   # the search gives way to the control tick on a shared core
 
 @dataclass(frozen=True)
 class SearchResult:
-    """Hold what a search found: the upper joints (rad), or None and why."""
+    """
+    Hold what a search found: the upper joints (rad), or None and why.
+
+    broken: whether the search itself failed, which says nothing about the goal.
+    """
 
     q: np.ndarray | None
     failure: str = ''
+    broken: bool = False
 
 
 @dataclass(frozen=True)
@@ -219,7 +224,7 @@ def _serve(spec: SolverSpec, pipe) -> None:
                 try:
                     result = search_goal(solver, *goal, given_up=pipe.poll, guard=guard)
                 except Exception as error:
-                    result = SearchResult(None, f'{type(error).__name__}: {error}')
+                    result = SearchResult(None, f'{type(error).__name__}: {error}', broken=True)
             if result is not None:
                 pipe.send((number, result))
     except (EOFError, OSError):
@@ -281,7 +286,8 @@ class GoalSearchProcess:
                     return result
         except (EOFError, OSError):
             self._waiting = False
-            return SearchResult(None, 'the process that searches arm goals has ended')
+            return SearchResult(
+                None, 'the process that searches arm goals has ended', broken=True)
         return None
 
     def cancel(self) -> None:

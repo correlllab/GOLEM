@@ -76,7 +76,7 @@ def test_a_qp_without_a_solution_keeps_the_last_arm_target(monkeypatch):
     ctrl.request_grasp_goal({0: (goal[0][0] + [0.05, 0.0, 0.05], goal[0][1])})
     assert np.isfinite(ctrl.step(state).q).all()
     np.testing.assert_allclose(ctrl.seed_q, kept, atol=1e-9)
-    assert 'NoSolutionFound' in ctrl.take_arm_fault()
+    assert 'NoSolutionFound' in ctrl.take_arm_fault().why
 
 
 # -- point 21: the arms' integral ----------------------------------------------------------

@@ -159,7 +159,7 @@ class UpperControlNode(Node):
             goal_handle.canceled()
         else:
             logger = self.get_logger()
-            (logger.debug if message == REPLACED else logger.warning)(
+            (logger.debug if outcome == Result.REPLACED else logger.warning)(
                 f'grasp frame target abort: {message}'
             )
             goal_handle.abort()
@@ -188,7 +188,7 @@ class UpperControlNode(Node):
                 finally:
                     self._turns.end()
             # the newer goal moves the arms already while this one ends
-            return result or self._end_grasp(goal_handle, Result.NOT_REACHED, REPLACED)
+            return result or self._end_grasp(goal_handle, Result.REPLACED, REPLACED)
         except (GoalError, StaleStateError) as error:
             return self._end_grasp(goal_handle, Result.FAILED, str(error))
 

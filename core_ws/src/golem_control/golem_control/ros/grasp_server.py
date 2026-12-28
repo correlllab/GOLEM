@@ -61,7 +61,6 @@ STANCE_FRAME = 'stance'
 GRASP_SETTLE_S = 0.2
 # as many as may come while a far goal's search takes its longest
 GOALS_IN_FLIGHT = 8
-# golem_skills knows a replaced goal by this text
 REPLACED = 'replaced by a newer goal'
 FEEDBACK_PERIOD_S = 0.04
 TF_WAIT_S = 1.0
@@ -469,7 +468,7 @@ class GraspTargetServer:
         how = {Result.REACHED: 'succeed', Result.CANCELED: 'canceled'}.get(outcome, 'abort')
         if outcome == Result.REACHED:
             self._node.get_logger().info(f'grasp frame target {how}: {message}')
-        elif message == REPLACED:
+        elif outcome == Result.REPLACED:
             self._node.get_logger().debug(f'grasp frame target {how}: {message}')
         else:
             self._node.get_logger().warn(f'grasp frame target {how}: {message}')
@@ -556,9 +555,9 @@ class GraspTargetServer:
         """End the goals that newer replaces: the active one and those before it (lock held)."""
         for goal in [g for g in self._queue if g.number < newer.number and newer.replaces(g)]:
             self._queue.remove(goal)
-            self._finish(goal, Result.NOT_REACHED, REPLACED)
+            self._finish(goal, Result.REPLACED, REPLACED)
         if self._active is not None:
-            self._finish(self._active, Result.NOT_REACHED, REPLACED)
+            self._finish(self._active, Result.REPLACED, REPLACED)
             self._active = None
 
     def _cancel_waiting(self, hold_fn) -> bool:
@@ -590,12 +589,16 @@ class GraspTargetServer:
             self._finish(goal, Result.CANCELED, message)
         return void
 
-    def refuse_replacement(self, message: str) -> bool:
-        """End the goal that was to replace the active one as FAILED; False if there is none."""
+    def refuse_replacement(self, message: str, refused: bool) -> bool:
+        """
+        End the goal that was to replace the active one; return False if there is none.
+
+        refused: whether its pose is the reason (REFUSED), not a fault (FAILED).
+        """
         with self._lock:
             goal, self._next = self._next, None
             if goal is not None:
-                self._finish(goal, Result.FAILED, message)
+                self._finish(goal, Result.REFUSED if refused else Result.FAILED, message)
         return goal is not None
 
     def _end_active(self, outcome: int, message: str, goes_on: bool = False) -> None:
@@ -620,9 +623,13 @@ class GraspTargetServer:
         goal.outcome = (outcome, message)
         goal.done.set()
 
-    def fail_active(self, message: str) -> None:
-        """End the running goal, if any, as FAILED with message; a queued goal starts next."""
-        self._end_active(Result.FAILED, message)
+    def fail_active(self, message: str, refused: bool = False) -> None:
+        """
+        End the running goal, if any, as FAILED with message; a queued goal starts next.
+
+        refused: whether the goal's pose is the reason; it ends REFUSED then.
+        """
+        self._end_active(Result.REFUSED if refused else Result.FAILED, message)
 
     def abort_all(self, message: str) -> None:
         """Abort running and queued goals as FAILED with message."""

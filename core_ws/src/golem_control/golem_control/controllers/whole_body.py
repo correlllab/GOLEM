@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import PurePosixPath
 import os
+from typing import NamedTuple
 
 import numpy as np
 import yaml
@@ -100,6 +101,13 @@ class JointCommand:
     q: np.ndarray
     kp: np.ndarray
     kd: np.ndarray
+
+
+class ArmFault(NamedTuple):
+    """Say why the arms do not follow a goal; refused: its pose is the reason, not a fault."""
+
+    why: str
+    refused: bool
 
 
 class Mode(Enum):
@@ -357,7 +365,7 @@ class WholeBodyController:
         self._wanted: dict[int, np.ndarray] = {}
         self._searching = False
         self._replaces = False   # whether the goal searched follows one the arms still move to
-        self._arm_fault: str | None = None
+        self._arm_fault: ArmFault | None = None
         self.last_obs: dict[str, np.ndarray] = {}
         self._cmd_raw = np.zeros(3)
         self._cmd_filt = np.zeros(3)
@@ -544,9 +552,10 @@ class WholeBodyController:
             return False
         self._searching = False
         if result.q is None:
-            self._arm_fault = (
+            self._arm_fault = ArmFault(
                 result.failure if result.failure.startswith(ABORT_PREFIX)
-                else f'the arm IK has no solution ({result.failure})'
+                else f'the arm IK has no solution ({result.failure})',
+                refused=not result.broken,
             )
             self._wanted.clear()
             return False
@@ -601,7 +610,7 @@ class WholeBodyController:
         """Return whether a goal's joint solution is still searched."""
         return self._searching
 
-    def take_arm_fault(self) -> str | None:
+    def take_arm_fault(self) -> ArmFault | None:
         """Return why the arms cannot follow their goal, once; None if they can."""
         fault, self._arm_fault = self._arm_fault, None
         return fault

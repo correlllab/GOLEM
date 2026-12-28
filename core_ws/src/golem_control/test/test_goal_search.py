@@ -248,7 +248,8 @@ def test_a_goal_that_puts_the_hand_into_the_body_is_refused(near):
         ctrl.request_grasp_goal({0: (goal, turned)})
         ctrl.step(state)
         fault = ctrl.take_arm_fault()
-        assert fault.startswith(ABORT_PREFIX) and 'would touch torso_link' in fault
+        assert fault.refused and fault.why.startswith(ABORT_PREFIX)
+        assert 'would touch torso_link' in fault.why
         np.testing.assert_allclose(ctrl.seed_q, before, atol=1e-9)
     else:
         targets = ctrl.believed.copy()
@@ -292,7 +293,7 @@ def test_the_policy_sees_a_goal_only_once_it_is_solved():
         # until that is refused
         ahead = 1.5 if fault is None else 0.0
         np.testing.assert_allclose(ctrl.goal_pose(0)[0] - before[0, 0], ahead, atol=1e-6)
-        assert fault is None or fault in ctrl.take_arm_fault()
+        assert fault is None or fault in ctrl.take_arm_fault().why
     ctrl.request_grasp_goal({0: (near, quat)})
     ctrl.step(state)
     np.testing.assert_allclose(ctrl.believed, before, atol=1e-9)

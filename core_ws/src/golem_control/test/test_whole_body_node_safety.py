@@ -262,7 +262,7 @@ def test_a_goal_out_of_reach_while_walking_ends_and_the_next_one_works(whole_bod
     sent = time.monotonic()
     _, far = rig.send_goal(0, *shifted_goal(rig, 0, [1.5, 0.0, 0.0]), timeout=20.0)
     result = outcome(far, 20.0)
-    assert result.outcome == Result.FAILED and 'out of reach' in result.message, result.message
+    assert result.outcome == Result.REFUSED and 'out of reach' in result.message, result.message
     _, near = rig.send_goal(0, *shifted_goal(rig, 0, [0.0, 0.0, 0.04]), timeout=10.0)
     result = outcome(near, 12.0)
     assert result.outcome == Result.REACHED, result.message
@@ -287,7 +287,7 @@ def test_a_goal_without_an_ik_solution_fails_and_the_legs_go_on(whole_body):
     _, failed = rig.send_goal(0, *shifted_goal(rig, 0, [0.1, 0.0, 0.1]), timeout=10.0)
     result = outcome(failed, 5.0)
     rig.ctrl.search.poll = poll
-    assert result.outcome == Result.FAILED and 'NoSolutionFound' in result.message, result.message
+    assert result.outcome == Result.REFUSED and 'NoSolutionFound' in result.message, result.message
     ended = rig.upper[-1].q(UPPER)
     time.sleep(1.0)      # to brake
     held = rig.upper[-1].q(UPPER)

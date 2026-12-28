@@ -1,4 +1,4 @@
-"""Test that a planned arm move passes through its pose goals with blend_planned_moves."""
+"""Test that arm moves pass through their pose goals: blend_planned_moves, blend_straight_moves."""
 
 import threading
 import time
@@ -9,6 +9,8 @@ from custom_ros_messages.action import GraspFrameTarget
 from geometry_msgs.msg import Point, Pose, Quaternion
 from golem_skills import base
 from golem_skills.arm_planner import PlanOutcome
+from golem_skills.skills.grasp import GraspSkill
+import numpy as np
 import pytest
 from rclpy.parameter import Parameter
 from rclpy.task import Future
@@ -231,3 +233,157 @@ def test_a_gap_in_the_feedback_only_makes_the_arms_later(move):
     for number, goal in enumerate(arm.goals[3:], 1):
         assert goal.sent - after >= 0.05 * number - base.BLEND_CATCH_UP_SEC - 0.005
     assert arm.goals[-1].sent - after >= 0.15
+
+
+@pytest.fixture
+def row(skills, monkeypatch):  # noqa: F811
+    """Yield a function that sends a straight 7.6 cm row and returns (reached, the arm)."""
+    monkeypatch.setattr(base, 'BLEND_STALL_SEC', 0.3)
+    skills._latest_pinch_pose = lambda arm: _pose(0.30)
+    skills.measured_frame_pose = lambda frame, *args: _pose(0.30)
+    skills._pinch_offset = lambda frame: np.eye(4)
+    skills._retract_after_trip = Mock()
+    _beat(skills, True)
+    _joints(skills, 'left_ankle_roll_joint')
+
+    def run(script=None, end=0.376, **kwargs):
+        """Send the row to an arm that plays `script`."""
+        arm = skills.grasp_target_cli = Arm(script)
+        kwargs = {'speed': 0.4, 'duration_sec': 5.0, 'outer_gh': None, 'label': 'transit',
+                  'lin_tol': 0.025, 'ang_tol': 0.1, **kwargs}
+        frame = skills.robot.pinch_frames['left']
+        return skills.move_frame_along(frame, _pose(0.30), _pose(end), **kwargs), arm
+    run.skills = skills
+    return run
+
+
+def _ahead(arm):
+    """Return how far ahead (m) each goal of `arm` was."""
+    return [goal.request.left.pose.position.x for goal in arm.goals]
+
+
+def test_a_straight_row_is_passed_through_to_its_end(row):
+    """The goals are at most 2 cm apart, each replaced by the next, and the last one is reached."""
+    reached, arm = row()
+    assert reached
+    assert _ahead(arm) == pytest.approx([0.319, 0.338, 0.357, 0.376])
+    assert not any(goal.canceled for goal in arm.goals[:-1])
+
+
+def test_a_row_starts_and_ends_slowly():
+    """The poses are due along a smoothstep whose mean speed is the one asked for."""
+    due = np.array(base.row_times(10, _pose(0.3), _pose(0.5), 0.2))
+    assert due[-1] == pytest.approx(1.0)
+    share = due * due * (3.0 - 2.0 * due)
+    assert share == pytest.approx(np.arange(1, 11) / 10)
+
+
+def test_a_row_follows_the_pelvis(row):
+    """Each goal is stated in the pelvis frame as it is when the goal goes out."""
+    drift = [0.0]
+
+    def live(pose):
+        """Return `pose` 5 mm farther ahead at every call."""
+        drift[0] += 0.005
+        return _pose(pose.position.x + drift[0])
+    reached, arm = row(live=live)
+    assert reached
+    assert np.diff(_ahead(arm)) == pytest.approx([0.024, 0.024, 0.024])
+
+
+@pytest.mark.parametrize('lost_after', [0, 4])
+def test_a_row_ends_when_the_world_frame_is_lost(row, lost_after):
+    """SAFETY: without the live pose no further goal goes out and none is left running."""
+    calls = [0]
+
+    def live(pose):
+        """Return `pose` for the first `lost_after` calls, then None."""
+        calls[0] += 1
+        return pose if calls[0] <= lost_after else None
+    reached, arm = row(live=live)
+    assert not reached
+    assert len(arm.goals) < 4 and all(goal.result.done() for goal in arm.goals)
+
+
+def test_a_tight_row_does_not_pass_a_hand_that_stands_off(row):
+    """SAFETY: a hand held 23 mm off ends a descent, whose tolerance is 12.5 mm."""
+    reached, arm = row({1: 'stand'}, lin_tol=0.0125, ang_tol=0.05)
+    assert not reached and len(arm.goals) == 2 and arm.goals[1].canceled
+
+
+@pytest.mark.parametrize('end, reached', [(0.376, False), (0.224, True)])
+def test_the_balance_guard_lets_only_a_row_inward_go_on(row, end, reached):
+    """SAFETY: while the guard warns, a row away from the body stops and one toward it runs."""
+    at = [0.30]
+    row.skills._latest_pinch_pose = lambda arm: _pose(at[0])
+
+    def live(pose):
+        """Put the hand at the goal before."""
+        at[0] = pose.position.x + (0.02 if end < 0.3 else -0.02)
+        return pose
+    row.skills.balance_halt_reason = lambda: 'the stance leans'
+    row.skills._worst_leg_margin = lambda limits=None: ('left_ankle_roll_joint', 0.12)
+    got, arm = row(end=end, live=live)
+    assert got == reached
+    assert row.skills._retract_after_trip.called != reached
+
+
+class LineNode:
+    """Stand in for a skill node that drives a straight line from x 0.30 and records its moves."""
+
+    world_frame = 'odom'
+
+    def __init__(self, blend, row_ok=True):
+        """Set the parameter blend_straight_moves and whether the row is reached."""
+        self.blend, self.row_ok, self.moves = blend, row_ok, []
+
+    def get_parameter(self, name):
+        """Return the one parameter the line reads."""
+        assert name == 'blend_straight_moves'
+        return Mock(value=self.blend)
+
+    def get_logger(self):
+        """Return a logger that keeps nothing."""
+        return Mock()
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand's pose at the start."""
+        return _pose(0.30)
+
+    def move_frame_along(self, frame, start, target, **kwargs):
+        """Record a row by its end and speed."""
+        self.moves.append(('row', round(target.position.x, 3), kwargs['speed']))
+        return self.row_ok
+
+    def move_frame_to(self, frame, target, **kwargs):
+        """Record a step by its target; it is reached."""
+        self.moves.append(('step', round(target.position.x, 3)))
+        return True
+
+    def line(self, end, last_m):
+        """Drive the line to x `end` in 2 cm steps."""
+        return GraspSkill._straight_line_move(
+            self, 'left_pinch', _pose(end), Mock(remaining=lambda: 60.0),
+            Mock(is_cancel_requested=False), 0.02, 0.35, 6.0, 0.0125, 0.05, 'descent',
+            speed=0.08, last_m=last_m)
+
+
+@pytest.mark.parametrize('blend, end, last_m, moves', [
+    (False, 0.376, 0.02, [('step', x) for x in (0.319, 0.338, 0.357, 0.376)]),
+    (True, 0.376, 0.0, [('row', 0.376, 0.08)]),
+    # the step that ends 19 mm before the target is one of the last ones too
+    (True, 0.376, 0.02, [('row', 0.338, 0.08), ('step', 0.357), ('step', 0.376)]),
+    (True, 0.33, 0.02, [('step', 0.315), ('step', 0.33)]),
+])
+def test_a_line_stops_before_its_last_steps(blend, end, last_m, moves):
+    """SAFETY: a descent is passed through only up to `last_m` above the release pose."""
+    node = LineNode(blend)
+    assert node.line(end, last_m)
+    assert node.moves == moves
+
+
+def test_a_line_ends_where_its_row_was_missed():
+    """SAFETY: after a row that was not reached, the last steps to the object are not sent."""
+    node = LineNode(True, row_ok=False)
+    assert not node.line(0.376, 0.02)
+    assert [move[0] for move in node.moves] == ['row']

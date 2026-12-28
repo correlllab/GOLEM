@@ -85,7 +85,7 @@ from rclpy.duration import Duration as RclpyDuration
 from custom_ros_messages.action import SkillPlace
 
 from ..actions.execution import MotionRun
-from ..base import ARM_MOVE_STABLE_STOP_MSGS
+from ..base import ARM_MOVE_STABLE_STOP_MSGS, BLEND_ROW_SPEED
 from ..perception import GEMINI_GRASP_PROMPT, GEMINI_TIMEOUT_SEC
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
@@ -165,6 +165,10 @@ PRE_RELEASE_CLEARANCE_M = 0.08
 # and s of robot time each may take
 DESCENT_STEP_M = 0.02
 DESCENT_STEP_SEC = 6.0
+# m/s: the mean speed of the descent passed through (blend_straight_moves), up to the stop
+# DESCENT_STEP_M above the release pose, of the climbs beside the target, and of the way to
+# 'prep' at a marginal leg balance. Unmeasured on the real H1-2
+DESCENT_SPEED = 0.08
 # m, pelvis frame: a place target nearer than this in x, or farther, is likely out of
 # reach for being too close or too far ahead, and one more than REACH_ACROSS_M past
 # the midline on the other arm's side for being across the body (reach_hint).
@@ -1346,7 +1350,7 @@ class PlaceSkill(PlaceServo):
         climbed = self._straight_line_move(
             frame, up_p, run, gh, DESCENT_STEP_M,
             LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
-            APPROACH_ANG_TOL, 'climb after the release', target_w=up_w)
+            APPROACH_ANG_TOL, 'climb after the release', target_w=up_w, speed=DESCENT_SPEED)
         if opened_at is not None and self.robot.hand == 'magpie':
             self._log_release_trace(arm, opened_at, climb_at)
         if not climbed:
@@ -1369,7 +1373,8 @@ class PlaceSkill(PlaceServo):
                 self.robot.pinch_frames[arm], prep, run, gh,
                 RETREAT_MARGINAL_STEP_M if marginal else LINEAR_APPROACH_SEG_M,
                 LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL,
-                APPROACH_ANG_TOL, f"the {arm} hand to 'prep'"):
+                APPROACH_ANG_TOL, f"the {arm} hand to 'prep'",
+                speed=DESCENT_SPEED if marginal else BLEND_ROW_SPEED):
             return f"the {arm} hand's move to 'prep' stopped short"
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
@@ -1905,7 +1910,8 @@ class PlaceSkill(PlaceServo):
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
                 DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,
-                f'descent to the release pose ({label})', target_w=pose_w):
+                f'descent to the release pose ({label})', target_w=pose_w,
+                speed=DESCENT_SPEED, last_m=DESCENT_STEP_M):
             if pose_w is None:
                 return True
             if self.arm_halt_reason() is None and self.servo_frame_to_world(
@@ -2019,5 +2025,5 @@ class PlaceSkill(PlaceServo):
                 SimpleNamespace(is_cancel_requested=False), DESCENT_STEP_M,
                 LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
                 APPROACH_ANG_TOL, f'back up to the pre-release pose ({label})',
-                target_w=pre_w):
+                target_w=pre_w, speed=DESCENT_SPEED):
             self.get_logger().warn('place: back-up to the pre-release pose incomplete')

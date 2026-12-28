@@ -45,7 +45,7 @@ from tf2_ros import TransformException
 from custom_ros_messages.action import SkillGrasp
 
 from ..actions.execution import MotionRun
-from ..base import ARM_MOVE_STABLE_STOP_MSGS, OPEN_GRIP_MIN_MM
+from ..base import ARM_MOVE_STABLE_STOP_MSGS, BLEND_ROW_SPEED, OPEN_GRIP_MIN_MM
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
 from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at,
                                       robust_extents)
@@ -371,6 +371,12 @@ def grip_failure(aperture_mm, width_mm=None):
     if aperture_mm >= OPEN_GRIP_MIN_MM:
         return f'the fingers did not close ({aperture_mm:.1f} mm open)'
     return None
+
+
+def passed_through(waypoints, target, last_m):
+    """Return the leading `waypoints` of a line that lie `last_m` m or more before `target`."""
+    return [wp for wp in waypoints
+            if np.linalg.norm(pose_xyz(target) - pose_xyz(wp)) >= last_m - 1e-6]
 
 
 def approach_waypoints(cur, pregrasp, contact):
@@ -1523,7 +1529,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         return _Contact(idx, pose_p, pose_w), None
 
     def _straight_line_move(self, frame, target, run, gh, step_m, step_rad,
-                            seg_sec, lin_tol, ang_tol, label, target_w=None):
+                            seg_sec, lin_tol, ang_tol, label, target_w=None,
+                            speed=BLEND_ROW_SPEED, last_m=0.0):
         """
         Move `frame` to `target` (pelvis frame) along a straight line; return reached.
 
@@ -1533,6 +1540,10 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         waypoint is re-resolved into the live pelvis frame just before it is
         sent; without a world TF at the start the pelvis-frame line is driven.
         Returns False on the first missed segment, cancel, timeout or halt.
+
+        With the parameter blend_straight_moves the hand passes through the line without a
+        stop (move_frame_along), at the mean `speed` [m/s], except its last `last_m` m: it
+        stops before them and goes on in the steps above.
         """
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
@@ -1546,11 +1557,25 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         dist = float(np.linalg.norm(pose_xyz(target) - pose_xyz(cur)))
         angle = quat_geodesic(pose_quat(cur), pose_quat(target))
         waypoints = line_waypoints(cur, target, step_m, step_rad)
+        tracking = f', tracking {self.world_frame}' if target_w is not None else ''
+        if self.get_parameter('blend_straight_moves').value:
+            through = passed_through(waypoints, target, last_m)
+            if through and (len(through) > 1 or not last_m):
+                self.get_logger().info(
+                    f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
+                    f'passed through{tracking}, {len(waypoints) - len(through)} step(s) after it')
+                if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.move_frame_along(
+                        frame, cur, through[-1], speed=speed,
+                        duration_sec=min(seg_sec * len(through), run.remaining()), outer_gh=gh,
+                        label=label, lin_tol=lin_tol, ang_tol=ang_tol,
+                        live=None if target_w is None else self._live_pelvis_pose):
+                    return False
+                waypoints = waypoints[len(through):]
         n = len(waypoints)
-        self.get_logger().info(
-            f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
-            f'in {n} unplanned step(s)'
-            f'{f", tracking {self.world_frame}" if target_w is not None else ""}')
+        if n:
+            self.get_logger().info(
+                f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
+                f'in {n} unplanned step(s){tracking}')
         for k, wp in enumerate(waypoints, 1):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return False

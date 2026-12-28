@@ -1,6 +1,11 @@
 """
 Start paired split control stack: upper_control_node + lower_control_node in separate processes.
 
+Startup order:
+1. The leg node's refusals (lower_control_check, and start_position_verified on a real robot).
+2. upper_control.launch.py: its pairing check, then upper_control_node.
+3. lower_control.launch.py: its refusals again, then lower_control_node.
+
 Launch usage:
     ros2 launch golem_control split_control.launch.py robot:=h12 \
         upper_config:=safety_split safety_config:=default_safety_split \
@@ -10,6 +15,7 @@ Launch usage:
 import os
 
 from ament_index_python.packages import get_package_share_directory
+from golem_control.lifecycle.launch_check import lower_control_check, verified_start_check
 from golem_control.model.profile import known_robots
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -18,7 +24,7 @@ from launch.substitutions import LaunchConfiguration
 
 
 def generate_launch_description() -> LaunchDescription:
-    """Include upper_control.launch.py and lower_control.launch.py."""
+    """Run the leg refusals, then include upper_control.launch.py and lower_control.launch.py."""
     launch_dir = os.path.join(get_package_share_directory('golem_control'), 'launch')
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -31,8 +37,7 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument(
             'safety_config',
-            default_value='',
-            description='paired golem_safety config name',
+            description='required: golem_safety config name or path, paired with upper_config',
         ),
         DeclareLaunchArgument(
             'lower_config',
@@ -56,6 +61,16 @@ def generate_launch_description() -> LaunchDescription:
             'use_sim_time',
             default_value='false',
             description='true|false: follow simulator /clock',
+        ),
+        # SAFETY: first, so no arm node runs beside legs that are refused
+        lower_control_check(
+            LaunchConfiguration('robot'),
+            LaunchConfiguration('lower_config'),
+            LaunchConfiguration('policy'),
+            LaunchConfiguration('sim'),
+        ),
+        verified_start_check(
+            LaunchConfiguration('sim'), LaunchConfiguration('start_position_verified')
         ),
         # Split upper-body Pink QP IK controller
         IncludeLaunchDescription(

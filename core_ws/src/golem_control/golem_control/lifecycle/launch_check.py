@@ -2,7 +2,8 @@
 Refuse a lower_control_node launch that violates robot, domain, sim or real-robot rules.
 
 Both launch/lower_control.launch.py and LowerControlNode apply lower_control_refusal so
-direct node runs and launch bringups enforce the exact same safety gates.
+direct node runs and launch bringups enforce the exact same safety gates. split_control.launch.py
+runs the launch files' checks before its first node.
 """
 
 import os
@@ -18,7 +19,7 @@ from golem_control.lifecycle.policy_spec import load_policy_spec
 from golem_control.lifecycle.run_config import load_run_config
 from golem_control.model.profile import known_robots, load_profile
 
-__all__ = ['lower_control_check', 'lower_control_refusal']
+__all__ = ['lower_control_check', 'lower_control_refusal', 'verified_start_check']
 
 
 def lower_control_refusal(
@@ -99,3 +100,26 @@ def lower_control_check(
         return []
 
     return OpaqueFunction(function=check, condition=condition)
+
+
+def verified_start_check(
+    sim: SomeSubstitutionsType,
+    start_position_verified: SomeSubstitutionsType,
+) -> OpaqueFunction:
+    """Return a launch action refusing a real robot whose start pose nobody has verified."""
+    def check(context: LaunchContext) -> list:
+        """Raise RuntimeError before starting any node on an unverified real robot."""
+        def flag(value: SomeSubstitutionsType) -> bool:
+            """Return substitution value in context as a boolean."""
+            return evaluate_condition_expression(
+                context, normalize_to_list_of_substitutions(value))
+
+        if not flag(sim) and not flag(start_position_verified):
+            raise RuntimeError(
+                'golem_control: not starting: on a real robot the legs move to the pre-pose as '
+                'soon as golem_safety relays. Support the robot, check its start pose and pass '
+                'start_position_verified:=true'
+            )
+        return []
+
+    return OpaqueFunction(function=check)

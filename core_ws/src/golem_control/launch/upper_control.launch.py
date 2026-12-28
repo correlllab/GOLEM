@@ -17,22 +17,18 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _start(context: LaunchContext) -> list:
-    """Validate pairing when safety_config is given, then start upper_control_node."""
+    """Refuse a pair that must not run together, else return upper_control_node."""
     robot = LaunchConfiguration('robot').perform(context)
     config = LaunchConfiguration('config').perform(context)
     safety_config = LaunchConfiguration('safety_config').perform(context)
-    sim_str = LaunchConfiguration('sim').perform(context)
     use_sim_time = evaluate_condition_expression(context, [LaunchConfiguration('use_sim_time')])
-    sim = (
-        None
-        if not sim_str
-        else evaluate_condition_expression(context, [LaunchConfiguration('sim')])
-    )
+    sim = evaluate_condition_expression(context, [LaunchConfiguration('sim')])
 
-    if safety_config:
-        refusal = pairing_refusal(robot, config, safety_config, sim=sim)
-        if refusal is not None:
-            raise RuntimeError(f'golem_control: not starting upper_control_node: {refusal}')
+    # SAFETY: an unpaired controller writes an input golem_safety doesn't relay, or limits it
+    # wasn't tuned with
+    refusal = pairing_refusal(robot, config, safety_config, sim=sim)
+    if refusal is not None:
+        raise RuntimeError(f'golem_control: not starting upper_control_node: {refusal}')
 
     start_delay = float(LaunchConfiguration('start_delay').perform(context))
     node = Node(
@@ -66,13 +62,13 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument(
             'safety_config',
-            default_value='',
-            description='paired golem_safety config name for pairing check & torque limits',
+            description='required: golem_safety config name or path, paired with config; its '
+                        'torque limits bound the hold',
         ),
         DeclareLaunchArgument(
             'sim',
-            default_value='',
-            description='true|false|empty: checks sim/real pairing when set',
+            description='required, true|false: true for simulation, false for hardware; a config '
+                        'of the other one is refused',
         ),
         DeclareLaunchArgument(
             'use_sim_time',

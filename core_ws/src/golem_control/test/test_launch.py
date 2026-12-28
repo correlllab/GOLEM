@@ -7,7 +7,12 @@ from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from golem_control.lifecycle.launch_check import lower_control_refusal
 from launch import LaunchContext
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+    TimerAction,
+)
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.actions import Node
 from launch_ros.utilities import evaluate_parameters
@@ -159,3 +164,53 @@ def test_launch_starts_lower_control_node(robot, config, sim, policy):
         'policy': policy,
         'use_sim_time': sim == 'true',
     }
+
+
+def _split_includes(**args):
+    """Run split_control.launch.py's checks; return the files it includes, in order."""
+    spec = importlib.util.spec_from_file_location(
+        'split_control_launch', LAUNCH_FILE.with_name('split_control.launch.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    context = LaunchContext()
+    context.launch_configurations.update(
+        {'policy': '', 'start_position_verified': 'false', **args})
+    included = []
+    for entity in module.generate_launch_description().entities:
+        if isinstance(entity, OpaqueFunction):
+            assert not included, 'a check after the first include'
+            entity.execute(context)
+        elif isinstance(entity, IncludeLaunchDescription):
+            entity.launch_description_source.get_launch_description(context)
+            included.append(Path(entity.launch_description_source.location).name)
+    return included
+
+
+@pytest.mark.parametrize('lower, sim, reason', [
+    ('real', 'true', "run config 'real' is for the real robot"),
+    ('real', 'false', 'on a real robot the legs move'),
+])
+def test_split_control_refuses_the_legs_before_any_arm_node(lower, sim, reason):
+    """SAFETY: refused legs start no arm node, whose include comes after both checks."""
+    with pytest.raises(RuntimeError, match=REFUSED + reason):
+        _split_includes(robot='h12', lower_config=lower, sim=sim)
+
+
+def test_split_control_starts_the_arms_then_the_legs():
+    """Permitted runs include the arm controller, then the leg controller."""
+    assert _split_includes(robot='h12', lower_config='sim', sim='true') == [
+        'upper_control.launch.py', 'lower_control.launch.py']
+
+
+@pytest.mark.parametrize('name, required', [
+    ('upper_control.launch.py', ('robot', 'config', 'safety_config', 'sim')),
+    ('split_control.launch.py', ('robot', 'upper_config', 'safety_config', 'lower_config', 'sim')),
+])
+def test_the_pairing_check_cannot_be_skipped(name, required):
+    """SAFETY: safety_config and sim have no default, which would skip the pairing check."""
+    spec = importlib.util.spec_from_file_location('launch_file', LAUNCH_FILE.with_name(name))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    declared = _declared(module.generate_launch_description())
+    for argument in required:
+        assert declared[argument].default_value is None, argument

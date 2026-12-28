@@ -131,11 +131,11 @@ BAND_RELEASED_LINE = "elastic band released at t="
 # the leg node (golem_lowerbody_rl): its ROS logger, and its log lines: its run config,
 # the policy's start, each call of the band's toggle with its reason, and the toggle's
 # success
-LEG_NODE = "lowerbody_controller_node"
+LEG_NODE = "lower_control_node"
 RUN_CONFIG = re.compile(r"loaded run config (\S+\.yaml) and policy ")
 POLICY_STARTED = "policy started at zero velocity"
-# the bringup's refusals: golem_upper_ik's pairing check and golem_lowerbody_rl's
-LAUNCH_REFUSALS = ("upper_ik: not starting", "lowerbody: not starting")
+# the bringup's refusals: golem_control's pairing check and lower-body launch check
+LAUNCH_REFUSALS = ("golem_control: not starting upper_control_node", "golem_control: not starting")
 BAND_CALL = "releasing the elastic band: "
 # BandRelease's reason once /left_grasp_frame_pose has come; band.max_wait's names the maximum wait
 BAND_CALL_BY_POSE = BAND_CALL + "the policy runs and the arm controller is up (/left_grasp_frame_pose)"
@@ -160,8 +160,8 @@ def posture_targets(robot, name, held=None):
     """
     import numpy as np
     from pyquaternion import Quaternion
-    from golem_upper_ik.core.robot_model import RobotModel
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
+    from golem_control.model.robot_model import RobotModel
     profile = load_profile(robot)
     model = RobotModel(profile)
     joints = list(profile.body_joints)
@@ -644,7 +644,6 @@ class Driver:
             o = target.pose.orientation
             o.x, o.y, o.z, o.w = v[3:]
             setattr(goal, arm, target)
-        goal.plan = False
         goal.timeout.sec = int(timeout)
         self.mark(f"{name}_sent", targets=targets)
         handle = self.wait_future(self.grasp_target.send_goal_async(goal), 10.0)
@@ -678,7 +677,7 @@ class Driver:
         """Stop frame_task_server alone, with SIGINT to its process, as Ctrl-C would."""
         import signal
         import subprocess
-        pids = subprocess.run(["pgrep", "-f", "lib/golem_upper_ik/frame_task_server"],
+        pids = subprocess.run(["pgrep", "-f", "lib/golem_control/upper_control_node"],
                               capture_output=True, text=True).stdout.split()
         for pid in pids:
             os.kill(int(pid), signal.SIGINT)  # as Ctrl-C
@@ -819,7 +818,7 @@ class Driver:
 def run_drive(out, walk):
     """Run the arm test's steps, or the walk test's; return 0 when they all ran."""
     from dex_3.dex3 import JOINT_NAMES, named_pose
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
 
     profile = load_profile("g1")
     d = Driver(out)

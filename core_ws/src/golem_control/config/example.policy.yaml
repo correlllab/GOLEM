@@ -1,0 +1,132 @@
+# Every key of a policy spec (config/<robot>/policies/<name>.yaml), with its meaning, units
+# and allowed values; read by golem_control.lifecycle.policy_spec, which requires every key
+# and refuses any other. This file documents the schema: setup.py does not install it, and
+# test_policy_spec.py checks that it holds every key and every term and loads cleanly.
+
+runtime:
+  # torchscript, recurrent_torchscript, or onnx (lazy-imported on load)
+  kind: torchscript
+  # model file relative to share/golem_control/
+  file: policies/almi/policy_lstm_12800.pt
+  # TorchScript method clearing internal state at reset, or null (must be null for onnx)
+  reset: reset_memory
+  # intra-op CPU threads (integer > 0)
+  threads: 1
+  # true runs the network on zeros at load then resets it
+  warmup: false
+
+# Hz (> 0): policy control rate
+rate_hz: 50
+
+# URDF joint names observed by joint_pos_rel and joint_vel in network order
+observed_joints:
+  - left_hip_yaw_joint
+  - left_hip_pitch_joint
+  - left_hip_roll_joint
+  - left_knee_joint
+  - left_ankle_pitch_joint
+  - left_ankle_roll_joint
+  - right_hip_yaw_joint
+  - right_hip_pitch_joint
+  - right_hip_roll_joint
+  - right_knee_joint
+  - right_ankle_pitch_joint
+  - right_ankle_roll_joint
+  - torso_joint
+  - left_shoulder_pitch_joint
+  - left_shoulder_roll_joint
+  - left_shoulder_yaw_joint
+  - left_elbow_joint
+  - right_shoulder_pitch_joint
+  - right_shoulder_roll_joint
+  - right_shoulder_yaw_joint
+  - right_elbow_joint
+
+# rad: default joint angles; every leg must be listed (pre-pose and action offset)
+default_pose:
+  left_hip_yaw_joint: 0.0
+  left_hip_pitch_joint: -0.4
+  left_hip_roll_joint: 0.0
+  left_knee_joint: 0.8
+  left_ankle_pitch_joint: -0.4
+  left_ankle_roll_joint: 0.0
+  right_hip_yaw_joint: 0.0
+  right_hip_pitch_joint: -0.4
+  right_hip_roll_joint: 0.0
+  right_knee_joint: 0.8
+  right_ankle_pitch_joint: -0.4
+  right_ankle_roll_joint: 0.0
+  torso_joint: 0.0
+  left_shoulder_pitch_joint: 0.4
+  left_shoulder_roll_joint: 0.2
+  left_shoulder_yaw_joint: 0.0
+  left_elbow_joint: 0.3
+  right_shoulder_pitch_joint: 0.4
+  right_shoulder_roll_joint: -0.2
+  right_shoulder_yaw_joint: 0.0
+  right_elbow_joint: 0.3
+
+# observation groups concatenated in order; each keeps its last `history` frames (oldest first)
+groups:
+  - history: 1
+    terms:
+      - {term: ang_vel, scale: 0.25}
+      - {term: projected_gravity}
+      - {term: velocity_command, scale: [2.0, 2.0, 0.25]}
+      - {term: height_command, scale: 1.0}
+      - {term: joint_pos_rel, scale: 1.0}
+      - {term: joint_vel, scale: 0.05}
+      - {term: last_action, clipped: false}
+      - {term: gait_phase, period: 0.8, form: left_right_sin, offset: 0.5, stand_below: 0.1}
+  - history: 3
+    terms:
+      - term: latent
+        encoder:
+          file: policies/fame/encoder_3600.pt
+          hidden: [256, 128]
+          activation: elu
+          latent: 8
+        joints:
+          - torso_joint
+          - left_shoulder_pitch_joint
+          - left_shoulder_roll_joint
+          - left_shoulder_yaw_joint
+          - left_elbow_joint
+          - left_wrist_roll_joint
+          - left_wrist_pitch_joint
+          - left_wrist_yaw_joint
+          - right_shoulder_pitch_joint
+          - right_shoulder_roll_joint
+          - right_shoulder_yaw_joint
+          - right_elbow_joint
+          - right_wrist_roll_joint
+          - right_wrist_pitch_joint
+          - right_wrist_yaw_joint
+        forces: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+
+# velocity & height command shaping pipeline
+command:
+  trained_range:
+    vx: [-1.0, 1.0]
+    vy: [-1.0, 1.0]
+    yaw: [-1.0, 1.0]
+  gain: [1.5, 1.0, 2.0]
+  clip: 1.0
+  smooth_alpha: 0.15
+  onset_reset: {rise: 0.1, fall: 0.05}
+  height: {default: 1.0, range: null}
+
+# action mapping: clip(raw, +-clip_raw) * scale + default, then clip_targets
+action:
+  scale: 0.25
+  clip_raw: 100.0
+  clip_targets:
+    lower: [-0.37, -3.13, -0.42, -0.11, -0.887334, -0.181799,
+            -0.37, -3.13, -3.13, -0.11, -0.887334, -0.181799]
+    upper: [0.37, 2.49, 3.13, 2.18, 0.513599, 0.181799,
+            0.37, 2.49, 0.42, 2.18, 0.513599, 0.181799]
+  kp: [200, 200, 200, 300, 40, 40, 200, 200, 200, 300, 40, 40]
+  kd: [2.5, 2.5, 2.5, 4, 2, 2, 2.5, 2.5, 2.5, 4, 2, 2]
+
+# lifecycle events that reset the policy: subset of [engage, band_release]
+reset_on: [engage, band_release]

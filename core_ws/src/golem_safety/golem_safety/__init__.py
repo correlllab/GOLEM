@@ -1,1 +1,1 @@
-"""Launch helpers of golem_safety: the safety layer of each robot, in a sim and for real."""
+"""Python utilities of golem_safety: launch builders, running-stack and terminal guards, and the arm self-collision guard."""

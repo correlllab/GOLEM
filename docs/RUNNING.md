@@ -42,7 +42,7 @@ ros2 launch golem_bringup h12_sim.launch.py  # bringup is a manual step
 # The H1-2 sim runs the real robot's operator gates. The sim serves the estop box
 # (ENTER in terminal 1 or in its viewer presses it; golem_safety then latches until
 # you restart the bringup), and the legs hold their pre-pose until the confirm:
-#   ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+#   ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 # Terminal 3 — drive the robot from inside the running ROS container
 docker exec -it golem_ros bash
@@ -127,7 +127,7 @@ Inspect the launch arguments in a sourced ROS shell with
 The launch files live under `core_ws/src/golem_bringup/launch/{h12,g1}/`.
 
 For sensors + SLAM/nav on the real robot with no joint commanded (no estop,
-safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`; record those runs with `ros2 run golem_slam record_slam_bag --name <name>`.
+safety or IK), use `ros2 launch golem_bringup h12_real_slam.launch.py`.
 
 A native install, such as the robot's onboard PC, does not get the Python packages of the `ros`
 image. A node whose package is missing or too old stops as it starts, and the launch goes on
@@ -137,10 +137,10 @@ planner builds, in a sourced shell there. It starts no node and moves nothing:
 ```bash
 python3 -c "
 from golem_ompl.arm_planner import ArmPlanner
-from golem_upper_ik.config import load_controller_config
-from golem_upper_ik.profile import load_profile
-import lmg_deploy.marl_deploy_node
-ArmPlanner(load_profile('h12'), load_controller_config('h12', 'safety_split'))
+from golem_control.lifecycle.ik_config import load_ik_config
+from golem_control.model.profile import load_profile
+import golem_control.ros.whole_body_node
+ArmPlanner(load_profile('h12'), load_ik_config('h12', 'safety_split'))
 print('ok')"
 ```
 
@@ -149,7 +149,7 @@ It prints `ok`, or an error that names the missing package or the call that fail
 then, and install the version pinned there.
 
 The sim bringup starts the state publishers, `estop_node` on the sim's estop box,
-`safety_node` and the `frame_task_server` IK solver with the real robot's configs and
+`safety_node` and `upper_control_node` (Pink IK) with the real robot's configs and
 delays (3 s, 5 s), the Gemini/SAM/GraspGen model servers (`golem_vision_models.launch.py`),
 the RL lower-body controller, the skills node, nav (always), and RViz. Common arguments:
 
@@ -169,26 +169,25 @@ docker/scripts/docker_run.sh ros
 ros2 launch golem_bringup h12_sim.launch.py
 
 # Terminal 3 (inside golem_ros, workspace sourced)
-ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 # Wait for the robot to stand unsupported before sending arm goals.
-# optional: both grasp frames to their poses at golem_upper_ik's 'home', planned
+# optional: both grasp frames to their poses at golem_control's 'home'
 # (the grasp skill moves the arms to its own 'prep' posture first anyway)
 ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
   "{left: {header: {frame_id: pelvis}, pose: {position: {x: 0.466, y: 0.2095, z: 0.0956},
      orientation: {w: 1.0}}},
     right: {header: {frame_id: pelvis}, pose: {position: {x: 0.466, y: -0.2095, z: 0.0956},
      orientation: {w: 1.0}}},
-    plan: true, timeout: {sec: 30}}"
+    timeout: {sec: 30}}"
 
 ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
   "{target_object: 'vertical fridge handle', arm: 'right', timeout: {sec: 60, nanosec: 0}}" \
   --feedback
 ```
 
-The implemented skills are `grasp`, `pick_place`, `place`, `step`, `locate` and
-`frontier_explore`. Other actions registered by `golem_skills` abort as
-unimplemented. Inspect endpoints with `ros2 action list -t` and check the
-result of each goal before continuing.
+The skills exposed by `golem_skills` are `grasp`, `pick_place`, `place`,
+`step`, `locate`, `navigate` and `frontier_explore`. Inspect endpoints with
+`ros2 action list -t` and check the result of each goal before continuing.
 
 ## Real robot
 
@@ -216,12 +215,12 @@ set it only after physically verifying the robot's pose. **About 5 s after the l
 swings both arms back and then forward to home, with no confirmation: keep clear of them,
 about 0.4 m behind to 0.6 m ahead of the pelvis.** `use_arms:=false` leaves the arms limp;
 the legs then hold their crouch and cannot engage. The `policy:=` policy
-(default `almi`; `golem_lowerbody_rl`'s `config/h12/robot.yaml` lists the H1-2's)
+(default `almi`; `golem_control`'s `config/h12/robot.yaml` lists the H1-2's)
 then ramps the legs to its pre-pose crouch and, once `/lowstate` has been steady
 for 1 s and the arm controller commands, holds until
 
 ```bash
-ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 ```
 
 The companion desktop runs `h12_real_desktop.launch.py` for the model
@@ -237,7 +236,7 @@ anywhere in their arguments, or with `GOLEM_ROBOT=g1` in the shell or
 (`robot: g1`) before the DDS domain check. The robot matters where it is
 inherent: which robot the sim runs, and which bringup `docker_stack.sh` starts
 and which sim it waits for. Every `ros` container mounts and builds both
-robots' packages (`dex_3` and `golem_lowerbody_rl` included) and uses the default
+robots' packages (`dex_3` and `golem_control` included) and uses the default
 CycloneDDS configuration (`core_ws/cyclonedds.xml`), so `docker_run.sh ros`
 takes no `--g1` flag and runs both `g1_sim.launch.py` / `g1_real_robot.launch.py`
 and the H1-2's launches. The G1 runs with RoboCasa only. Both

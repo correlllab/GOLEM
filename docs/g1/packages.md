@@ -3,9 +3,8 @@
 The G1's own ROS 2 package is `dex_3`, in
 `core_ws/src/`. `launch_ros.sh` builds
 it in every `ros` container, whichever robot the wrappers selected, so one
-container runs either robot's bringup. The G1 shares eight packages with the H1-2, built for both robots: the
-safety layer `golem_safety`, the arm controller `golem_upper_ik` and the leg node
-`golem_lowerbody_rl`, each with a profile or data and configs per robot, the arm planner `golem_ompl`, the models `golem_ros2_models`, the
+container runs either robot's bringup. The G1 shares seven packages with the H1-2, built for both robots: the
+safety layer `golem_safety`, the unified controller `golem_control` (split upper-body Pink IK and lower-body RL policies), each with a profile or data and configs per robot, the arm planner `golem_ompl`, the models `golem_ros2_models`, the
 bringup `golem_bringup`, navigation `golem_slam`, and skills `golem_skills`. Each package
 below has its own README with the full details, except the launch-only
 `golem_bringup`.
@@ -23,9 +22,8 @@ below has its own README with the full details, except the launch-only
 | `golem_bringup` | starts the whole stack, on the real G1 or in the sim; launch only. The G1's files are in `launch/g1/`; each launch file's docstring and `CLAUDE.md` §6 describe them. |
 | `golem_ros2_models` | both robots' models from `CL_Assets`, installed for ROS ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_ros2_models/README.md)). |
 | `golem_safety` | the safety layer, `safety_node`, the only writer of `rt/lowcmd` ([Safety layer](safety.md), [README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_safety/README.md)). |
-| `golem_upper_ik` | the arm IK controller, `frame_task_server` (`/grasp_frame_target`, the arm interface every arm controller serves), and `joint_state_publisher` ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_upper_ik/README.md)). |
-| `golem_ompl` | the arm planner, `arm_planner_server` (`/plan_arm_trajectory`), which plans `frame_task_server`'s goals sent with `plan: true` ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_ompl/README.md)). |
-| `golem_lowerbody_rl` | the leg node, running HOMIE on the G1's legs ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_lowerbody_rl/README.md)). |
+| `golem_control` | the unified motion control package: `upper_control_node` (Pink QP IK on `/grasp_frame_target`), `lower_control_node` (HOMIE on the G1's legs), and `joint_state_publisher` ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_control/README.md)). |
+| `golem_ompl` | the arm planner, `arm_planner_server` (`/plan_arm_trajectory`), which plans collision-free arm trajectories for `golem_skills` ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_ompl/README.md)). |
 | `golem_slam` | the SLAM and Nav2 graph both robots run, `navigation.launch.py robot:=g1` ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_slam/README.md)). |
 | `golem_skills` | action servers for `/skill/*`, including `/skill/frontier_explore`, started by `use_skills:=true` in the G1 bringup on its G1 profile (`robot: g1`): `/skill/grasp` and `/skill/pick_place` close the Dex3-1 hands with the heuristic grasp methods (no GraspGenX, no visual servo). |
 | `custom_ros_messages` | the actions and services (`GraspFrameTarget`, `PlanArmTrajectory`, `SetHandPose`, `SkillFrontierExplore`, ...). |
@@ -36,7 +34,7 @@ below has its own README with the full details, except the launch-only
 Outside `core_ws`:
 
 - `unitree_sdk2_python/` is the Unitree DDS SDK that `dex_3` and the sim
-  use. `golem_safety`, `golem_upper_ik` and `golem_lowerbody_rl` reach the
+  use. `golem_safety` and `golem_control` reach the
   same DDS topics as ROS 2 topics (ROS `/lowcmd` is DDS `rt/lowcmd`).
 - `CL_Assets/g1` (in the `CL_Assets` submodule) holds the G1's models, which
   `golem_ros2_models` installs and the sim builds its robot from. The wrappers
@@ -44,9 +42,9 @@ Outside `core_ws`:
   (`git -C CL_Assets lfs pull`). `CL_Assets/g1/README.md` has their
   provenance, the Dex3-1 joint order and the loader quirks; our unit is
   [Our G1](hardware.md).
-- HOMIE's policy is in `core_ws/src/golem_lowerbody_rl/policies/homie/`
-  ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_lowerbody_rl/policies/homie/README.md)), for
-  non-commercial use only. `golem_lowerbody_rl` installs its network; the sim
+- HOMIE's policy is in `core_ws/src/golem_control/policies/homie/`
+  ([README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_control/policies/homie/README.md)), for
+  non-commercial use only. `golem_control` installs its network; the sim
   reads none of its files.
 
 ## Tests
@@ -56,7 +54,7 @@ The package tests run in the `ros` container
 `/home/code/core_ws/src/<package>`. Each README's Tests section has the
 command; start it with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, or pytest fails to
 load the `anyio` plugin. The DDS tests use domain 97 and fake robot peers; some
-tests are skipped when ROS is missing, and a skip is not a failure. `golem_safety` and `golem_upper_ik` run through `colcon test` in the
+tests are skipped when ROS is missing, and a skip is not a failure. `golem_safety` and `golem_control` run in the
 same container, on domains 91 and 92; their READMEs have the commands.
 `golem_bringup`'s G1 launch logic is in `test_g1_launch.py`, `test_nav_launch.py`
 and the G1 case of `test_bringup_packages.py` (whose other cases are the
@@ -70,7 +68,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest test/test_g1_launch.py test/t
 HOMIE's policy test needs no simulator:
 
 ```bash
-cd /home/code/core_ws/src/golem_lowerbody_rl/policies/homie && python3 test_homie_policy.py
+cd /home/code/core_ws/src/golem_control && PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest test/test_runner_goldens.py
 ```
 
 The G1 sim's unit tests, the topic-surface probe and the acceptance tests run

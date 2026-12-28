@@ -3,6 +3,7 @@
 import math
 import types
 
+from golem_skills.arm_planner import PlanOutcome
 from golem_skills.balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                                         PULL_IN_MAX_M, arm_extension, relieves)
 from golem_skills.base import SkillsBase
@@ -37,9 +38,15 @@ class FakeSkills:
         self.trip_on_goal = trip_on_goal
         self.sent = []
         self._balance_trip = None
+        self.arm_planner = types.SimpleNamespace(
+            plan=lambda targets, *_a, **_k: PlanOutcome(ok=True, poses=[targets]))
         for name in ('_send_grasp_move', '_send_split_or_planned', '_retract_after_trip',
                      '_send_relieving', '_latest_pinch_pose', '_arm_move_halt_reason'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
+
+    def latest_joint_state(self):
+        """Return no joint state for the stub arm planner."""
+        return None
 
     def hand(self):
         """Return the right hand's position now."""

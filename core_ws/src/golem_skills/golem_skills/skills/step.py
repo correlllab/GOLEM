@@ -1301,7 +1301,7 @@ class StepSkill:
         """Declare the parameters, and the /cmd_vel publisher and watcher."""
         self.declare_parameter('step_gait', '', ParameterDescriptor(description=(
             "whose measured step_* values (config/<robot>/step_gaits.yaml) replace the defaults "
-            "while the whole-body policy walks: 'lmg_deploy' for the policy the robot runs, "
+            "while the whole-body policy walks: 'whole_body' for the policy the robot runs, "
             "'<run>/<agent>' for that one alone (another or an unmeasured one refuses "
             "/skill/step), or '' for none; the leg controller always gets the defaults and a "
             'step_* parameter set explicitly, at launch or later, wins until the node restarts; '
@@ -1494,7 +1494,7 @@ class StepSkill:
             elif almi:
                 self.get_logger().warning(
                     f"step: the ALMI legs' settings drive the whole-body policy {stack.policy!r}; "
-                    'step_gait:=lmg_deploy uses those measured for it in the sim')
+                    'step_gait:=whole_body uses those measured for it in the sim')
             else:
                 self.get_logger().info('step: default settings' + (
                     f', but set explicitly: {explicit}' if explicit else ''))
@@ -1551,8 +1551,7 @@ class StepSkill:
         Only the whole-body policy does; the leg controller hears /cmd_vel alone.
         """
         stack = self._step_onboard.stack()
-        self._step_to_nav = (self._step_nav_pub is not None and stack.whole_body
-                             and not stack.legs_walk)
+        self._step_to_nav = self._step_nav_pub is not None and stack.whole_body
 
     def _step_publish(self, cmd):
         """Publish `cmd` (vx, vy, wz) where the controller takes it; remember it as our own."""

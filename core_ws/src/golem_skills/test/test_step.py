@@ -335,7 +335,7 @@ class StubNode(StepSkill):
         self.params['step_gait'] = ''
         self.bounds = Bounds()
         self.robot = SimpleNamespace(name='h12')
-        self._step_onboard = Controllers(legs='almi')
+        self._step_onboard = Controllers(policy='almi', state='running', kind='lower')
         self._step_explicit, self._step_said = set(), None
 
     def inside_workspace(self, x, y, yaw, start=None):
@@ -518,8 +518,8 @@ def test_zeros_on_nav_cmd_vel_do_not_block_the_step():
 
 
 @pytest.mark.parametrize('said, topic', [
-    ({'policy': 'run/agent_1', 'state': 'nav'}, 'nav'), ({'legs': 'almi'}, 'cmd'),
-    ({'legs': 'almi', 'policy': 'run/agent_1', 'state': 'fault: x'}, 'cmd')])
+    ({'policy': 'run/agent_1', 'state': 'engaged', 'kind': 'whole_body'}, 'nav'),
+    ({'policy': 'almi', 'state': 'running', 'kind': 'lower'}, 'cmd')])
 @pytest.mark.parametrize('nav_topic', [True, False])
 def test_a_step_goes_where_the_running_controller_takes_it(said, topic, nav_topic):
     """The whole-body policy takes Nav2's topic; the leg controller hears only /cmd_vel."""
@@ -545,7 +545,7 @@ def test_a_step_goes_where_the_running_controller_takes_it(said, topic, nav_topi
 def _shared(node=None):
     """Return a stub (`node`) whose step goes out on Nav2's topic and is echoed back there."""
     node = StubNode() if node is None else node
-    node._step_onboard = Controllers(policy='run/agent_1', state='nav')
+    node._step_onboard = Controllers(policy='run/agent_1', state='engaged', kind='whole_body')
     node._step_nav_pub = SimpleNamespace()
     node.params['step_nav_cmd_vel_topic'] = '/nav_cmd_vel'
 
@@ -2112,7 +2112,8 @@ def test_an_aimed_move_has_time_for_its_corrections():
 
 
 RUN = 'run/agent_1'
-WALKING = {'policy': RUN, 'state': 'nav'}
+WALKING = {'policy': RUN, 'state': 'engaged', 'kind': 'whole_body'}
+LEGS = {'policy': 'almi', 'state': 'running', 'kind': 'lower'}
 
 
 def _measured(monkeypatch, **values):
@@ -2125,17 +2126,19 @@ def _measured(monkeypatch, **values):
 
 
 @pytest.mark.parametrize('said, gait, lin_tol, why', [
-    (WALKING, 'lmg_deploy', 0.07, None),
+    (WALKING, 'whole_body', 0.07, None),
     (WALKING, RUN, 0.07, None),
     (WALKING, '', CFG.lin_tol, None),
-    # a robot whose lmg_deploy does not name its policy yet steps with the defaults as before
-    ({'state': 'nav'}, '', CFG.lin_tol, None),
-    ({'legs': 'almi'}, 'lmg_deploy', CFG.lin_tol, None),
-    ({'legs': 'almi', 'policy': RUN, 'state': 'fault: x'}, 'lmg_deploy', CFG.lin_tol, None),
+    # a robot whose whole-body policy is unnamed yet steps with the defaults as before
+    ({'state': 'engaged', 'kind': 'whole_body'}, '', CFG.lin_tol, None),
+    (LEGS, 'whole_body', CFG.lin_tol, None),
     (WALKING, 'run/agent_2', CFG.lin_tol, 'the robot runs'),
-    ({'policy': 'run/agent_2', 'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'step-sweep'),
-    ({'policy': '', 'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'does not say which'),
-    ({'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'does not say which'),
+    ({'policy': 'run/agent_2', 'state': 'engaged', 'kind': 'whole_body'}, 'whole_body',
+     CFG.lin_tol, 'step-sweep'),
+    ({'policy': '', 'state': 'engaged', 'kind': 'whole_body'}, 'whole_body',
+     CFG.lin_tol, 'does not say which'),
+    ({'state': 'engaged', 'kind': 'whole_body'}, 'whole_body',
+     CFG.lin_tol, 'does not say which'),
 ])
 def test_measured_settings_need_the_policy_they_were_measured_for(said, gait, lin_tol, why,
                                                                   monkeypatch):
@@ -2160,19 +2163,18 @@ def test_the_settings_change_with_the_robots_controller(monkeypatch):
     """A robot restarted with the other stack gets that stack's settings, with no restart here."""
     _measured(monkeypatch, step_lin_tol=0.07)
     node = StubNode()
-    node.params['step_gait'] = 'lmg_deploy'
-    for said, want in ((WALKING, 0.07), ({'legs': 'almi'}, CFG.lin_tol), (WALKING, 0.07)):
+    node.params['step_gait'] = 'whole_body'
+    for said, want in ((WALKING, 0.07), (LEGS, CFG.lin_tol), (WALKING, 0.07)):
         node._step_onboard.now = Stack(**said)
         assert node._step_config().lin_tol == want
 
 
 @pytest.mark.parametrize('said, why', [
-    ({'policy': RUN, 'state': 'waiting_confirm'}, 'waiting_confirm'),
-    ({'policy': RUN, 'state': 'preposing'}, 'preposing'),
-    ({'policy': RUN, 'state': 'idle'}, 'idle'),
-    ({'policy': RUN, 'state': 'fault: lowstate stale'}, 'lowstate stale'),
-    ({'legs': 'idle'}, 'idle'),
-    ({'policy': RUN, 'state': 'arm_goal', 'legs': 'almi'}, 'both active'),
+    ({'policy': RUN, 'state': 'waiting_confirm', 'kind': 'whole_body'}, 'waiting_confirm'),
+    ({'policy': RUN, 'state': 'prepose', 'kind': 'whole_body'}, 'prepose'),
+    ({'policy': RUN, 'state': 'faulted', 'kind': 'whole_body'}, 'faulted'),
+    ({'policy': 'idle', 'state': 'holding', 'kind': 'lower'}, 'holding'),
+    ({'policy': RUN, 'state': 'engaged', 'kind': 'conflict'}, 'multiple locomotion'),
     ({}, 'no controller heard'),
 ])
 def test_a_step_needs_a_controller_that_walks(said, why, monkeypatch):
@@ -2185,7 +2187,7 @@ def test_a_step_needs_a_controller_that_walks(said, why, monkeypatch):
     assert node.sent == []
 
 
-@pytest.mark.parametrize('said', [{'policy': RUN, 'state': 'fault: x'}, {}])
+@pytest.mark.parametrize('said', [{'policy': RUN, 'state': 'faulted', 'kind': 'whole_body'}, {}])
 def test_a_controller_that_stops_walking_ends_the_step(said):
     """SAFETY: a fault or a node that went ends the move with zeros, not with the stall check."""
     node = StubNode()
@@ -2202,12 +2204,14 @@ def test_no_refusal_is_logged_before_the_controller_has_said_its_policy(monkeypa
     node, errors = StubNode(), []
     monkeypatch.setattr(node, 'get_logger', lambda: SimpleNamespace(
         info=lambda _: None, warning=lambda _: None, error=errors.append))
-    node.params['step_gait'] = 'lmg_deploy'
-    for said in ({'state': 'idle'}, {'policy': RUN, 'state': 'idle'}):
+    node.params['step_gait'] = 'whole_body'
+    for said in ({'state': 'waiting_confirm', 'kind': 'whole_body'},
+                 {'policy': RUN, 'state': 'waiting_confirm', 'kind': 'whole_body'}):
         node._step_onboard.now = Stack(**said)
         node._step_choice()
     assert errors == []
-    node._step_onboard.now = Stack(policy='run/agent_2', state='idle')
+    node._step_onboard.now = Stack(policy='run/agent_2', state='waiting_confirm',
+                                   kind='whole_body')
     node._step_choice()
     node._step_choice()
     assert len(errors) == 1 and 'step-sweep' in errors[0]
@@ -2226,7 +2230,7 @@ def test_a_step_waits_for_a_controller_that_has_not_been_heard_yet():
             """Return the Stack once asked often enough."""
             self.asked += 1
             return self.now if self.asked > 3 else Stack()
-    node._step_onboard = Late(legs='almi')
+    node._step_onboard = Late(**LEGS)
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.REACHED, result.message
 
@@ -2244,7 +2248,7 @@ def test_a_parameter_somebody_set_beats_the_measured_value(monkeypatch):
 
     node = Skills('step_parameters', context=context, start_parameter_services=False,
                   parameter_overrides=[Parameter('step_ang_tol', value=0.2),
-                                       Parameter('step_gait', value='lmg_deploy')])
+                                       Parameter('step_gait', value='whole_body')])
     try:
         node._cb_group = None
         node._step_init()

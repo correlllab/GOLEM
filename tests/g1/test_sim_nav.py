@@ -518,7 +518,7 @@ class SimDriver:
             return False
 
     def wait_band_released(self, timeout=120.0, refusals=(), confirm=False,
-                           confirm_service="/lowerbody/confirm_engage"):
+                           confirm_service="/control/confirm_engage"):
         """Wait for the sim to log the band's release; return False on a timeout or at once on a refusal.
 
         The robot's leg node asks for the release once its policy runs and frame_task_server is

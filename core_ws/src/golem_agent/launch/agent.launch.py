@@ -1,22 +1,37 @@
 """
-Start golem_agent's agent node.
+Start golem_agent's agent node and, with agent:=claude, the chat that runs a terminal agent.
 
-The node alone: it reads and drives a simulator or robot bringup that already runs, and warns
-about each stream it does not hear. It starts its MCP server with it, for the terminal agents
-(scripts/golem_cli.sh), and moves nothing until one of them calls a tool. No bringup includes
-this file.
+Both start at once. The agent node reads and drives a simulator or robot bringup that already
+runs, and warns about each stream it does not hear. It starts its MCP server with it, for the
+terminal agents (scripts/golem_cli.sh), and moves nothing until one of them calls a tool. The
+chat takes the operator's text on /agent/prompt and starts the agent for each
+(golem_agent/chat.py). Both run at a lower priority than the controllers (NICE), on the CPUs of
+cpus.
 """
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.conditions import LaunchConfigurationNotEquals
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+# nice(1)'s number for both nodes and the agent; the controllers run at 0
+NICE = 10
+# s ros2 launch waits before it kills the node: longer than node.py's EXIT_CANCEL_SEC, in which
+# the node waits for its canceled motion
+EXIT_SEC = '15'
 
 
 def generate_launch_description():
     """Declare the node's arguments and start it."""
     arguments = [
+        DeclareLaunchArgument(
+            'agent', default_value='none', choices=['none', 'claude'],
+            description='the terminal agent the chat runs; none: no chat, only the tools'),
+        DeclareLaunchArgument(
+            'cpus', default_value='',
+            description="CPUs both nodes may use, as taskset's list ('4-7'); empty: all"),
         DeclareLaunchArgument(
             'use_sim_time', default_value='false',
             description='true in the sim (robot time from /clock), false on the real robot'),
@@ -41,12 +56,17 @@ def generate_launch_description():
             description='s of wall time without any tool call after which a motion that a tool '
                         'started is canceled (> 0)'),
     ]
+    cpus = LaunchConfiguration('cpus')
+    prefix = PythonExpression(["'nice -n ", str(NICE), "' + (' taskset -c ", cpus, "' if '",
+                               cpus, "' else '')"])
     # the node: holds the robot's data and its action and service clients
     agent_node = Node(
         package='golem_agent',
         executable='agent',
         name='agent',
         output='screen',
+        prefix=prefix,
+        sigterm_timeout=EXIT_SEC,
         parameters=[{
             'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
             'robot': LaunchConfiguration('robot'),
@@ -60,4 +80,17 @@ def generate_launch_description():
                 LaunchConfiguration('mcp_lease_sec'), value_type=float),
         }],
     )
-    return LaunchDescription([*arguments, agent_node])
+    # the chat: runs the terminal agent for the operator's prompts
+    chat_node = Node(
+        package='golem_agent',
+        executable='chat',
+        name='agent_chat',
+        output='screen',
+        prefix=prefix,
+        parameters=[{
+            'agent': LaunchConfiguration('agent'),
+            'mcp_port': ParameterValue(LaunchConfiguration('mcp_port'), value_type=int),
+        }],
+        condition=LaunchConfigurationNotEquals('agent', 'none'),
+    )
+    return LaunchDescription([*arguments, agent_node, chat_node])

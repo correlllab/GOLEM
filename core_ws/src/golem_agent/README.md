@@ -20,6 +20,9 @@ source install/setup.bash
 ros2 launch golem_agent agent.launch.py use_sim_time:=true robot:=h12
 ```
 
+With `agent:=claude` it also runs Claude for the prompts on `/agent/prompt`
+([Talk to it over ROS](#talk-to-it-over-ros)).
+
 It is ready when it logs `receiving every stream`, or names only streams you do not run.
 No bringup starts it. The node starts its MCP server on `http://127.0.0.1:8765/mcp`; without the
 `mcp` Python package, an `ros` image built before it was added, rebuild the image or pass
@@ -32,8 +35,23 @@ core_ws/src/golem_agent/scripts/golem_cli.sh claude                      # chat
 core_ws/src/golem_agent/scripts/golem_cli.sh agy --yes -p 'Step 0.2 m left'   # once, sim only
 ```
 
-A chat asks before every motion. `--yes` does not, and is refused on domain 0. A one-shot
+A chat asks before every motion. `--yes` does not, and is refused on domain 0 (the chat's own option is not). A one-shot
 run without `--yes` can look but not move.
+
+### Talk to it over ROS
+
+`agent:=claude` starts the `agent_chat` node. Log Claude in once on that computer (`claude`,
+then `/login`), as the user that runs the launch.
+
+```bash
+ros2 topic pub --once /agent/prompt std_msgs/msg/String "{data: 'what do you see?'}"
+ros2 topic echo /agent/log --qos-durability transient_local
+ros2 service call /agent/stop std_srvs/srv/Trigger
+```
+
+**Nobody is asked before a motion, on the real robot either** (`golem_cli.sh --unattended`,
+which only the chat uses). Keep the estop in hand. A prompt during a turn is refused, not queued.
+`/agent/stop` ends the turn, then cancels what the agent moved; it is not an emergency stop.
 
 ## Public interfaces
 
@@ -48,6 +66,11 @@ run without `--yes` can look but not move.
 | `send_goal(name, goal)` | a `GoalCall`: `feedback`, `done()`, `wait(s)`, `result`, `succeeded`, `error`, `cancel()` |
 | `call(name, request)` | a service's rclpy future |
 | `cancel_motion()`, `halt_reason()` | stop the running motion; why none may start |
+
+| Topic or service | What it is |
+|---|---|
+| `/agent/cancel_motion` (Trigger) | cancel the agent's motion; succeeds once none runs, so call it until then |
+| `/agent/prompt`, `/agent/log`, `/agent/state`, `/agent/stop` | the chat; [chat.py](golem_agent/chat.py) has types and formats |
 
 The MCP tools are the methods of [tools.py](golem_agent/tools.py) that
 [toolnames.py](golem_agent/toolnames.py) lists; a tool's docstring is what the model reads. A
@@ -87,6 +110,12 @@ The launch arguments; see `ros2 launch golem_agent agent.launch.py --show-args`.
 - A motion that a tool started is canceled after `mcp_lease_sec` (30 s) without a tool call, so an
   approval left waiting that long can end one. The model takes seconds per decision: it
   is no substitute for the operator's estop.
+- **Whoever can publish on the robot's domain can prompt the agent**, as they could publish
+  `/cmd_vel`. The tool server itself answers this computer only.
+- With the split leg controller the H1-2 tips backwards when it places or looks with a block in the
+  other hand, and it moves forward up to 0.25 m while it turns, so its hip, knee or arm can hit a table
+  nearer than 0.33 m. The agent is told not to do either; nothing enforces it.
+- The chat runs Claude alone; `agy` and `codex` work only in a terminal.
 - Codex has not been tried with the robot's tools. An organization can switch MCP servers off for it;
   the script then says so, and only its admin can allow this one. Codex also keeps some
   built-in tools (`apply_patch`, subagents), in a read-only sandbox.

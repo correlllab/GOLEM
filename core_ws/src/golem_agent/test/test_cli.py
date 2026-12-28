@@ -97,9 +97,11 @@ def test_codex_has_no_shell_and_heeds_its_organization(cli):
 
 
 def test_real_robot_needs_a_person(cli):
-    """On domain 0 --yes is refused and a chat warns; without a node nothing starts."""
+    """On domain 0 --yes is refused; a chat and --unattended warn; no node, no agent."""
     refused = cli('claude', '--yes', on='0')
     assert refused.returncode == 1 and refused.stdout == ''
     assert 'REAL ROBOT' in cli('claude', on='0').stderr
+    unattended = cli('claude', '--unattended', on='0')
+    assert 'REAL ROBOT' in unattended.stderr and 'mcp__golem__step' in unattended.stdout
     assert cli('claude', port=1).returncode == 1
     assert cli('gpt').returncode == 2

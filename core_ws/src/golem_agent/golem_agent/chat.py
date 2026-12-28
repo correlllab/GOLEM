@@ -1,0 +1,266 @@
+"""
+Let an operator talk to the terminal agent over ROS: text in, its answers and tool calls out.
+
+    ros2 topic pub --once /agent/prompt std_msgs/msg/String "{data: 'what do you see?'}"
+    ros2 topic echo /agent/log --qos-durability transient_local
+
+One prompt is one turn: scripts/golem_cli.sh starts the agent, which goes on with the
+conversation of the turns before. The agent reaches the robot through the MCP server of the
+agent node (node.py) alone, on this computer.
+
+- sub /agent/prompt (std_msgs/String): what the operator says. SAFETY: one that comes during a
+  turn is refused and logged, not kept, so that a repeated message is not carried out later.
+- pub /agent/log (std_msgs/String, the last LOG_KEPT latched): JSON {"kind", "text"}; kind is
+  prompt, text (the agent's words), tool, result, error or note
+- pub /agent/state (std_msgs/String, latched): idle, working or stopping
+- srv /agent/stop (std_srvs/Trigger): end the turn, then cancel the motion the agent started and
+  wait until it has ended. SAFETY: not an emergency stop: a skill takes seconds to end.
+
+ROS parameters: agent (claude), mcp_port (the agent node's).
+"""
+
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import threading
+import time
+
+from ament_index_python.packages import get_package_prefix
+import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.signals import SignalHandlerOptions
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+# the agents whose output parse() reads
+AGENTS = ('claude',)
+# lines a late subscriber still gets
+LOG_KEPT = 200
+# characters of a tool's result that are logged; the agent gets all of them
+RESULT_SHOWN = 600
+# s the agent may take to end after SIGTERM before it is killed
+KILL_AFTER_SEC = 3.0
+# s of wall time /agent/stop waits for the motion to end; a skill can need 10 s
+STOP_SEC = 15.0
+# s between looks at the motion, and the looks in a row that must find none. SAFETY: more than
+# one, as a tool call that was on its way when the turn ended can still start a motion
+STOP_LOOK_SEC = 0.3
+STOP_LOOKS = 3
+
+
+def _shown(content):
+    """Return a tool result's content as short text; a picture is only named."""
+    if isinstance(content, str):
+        text = content
+    else:
+        text = '\n'.join(part.get('text', '') if part.get('type') == 'text'
+                         else f"[{part.get('type', 'unknown')}]" for part in content or [])
+    return text if len(text) <= RESULT_SHOWN else text[:RESULT_SHOWN] + ' ...'
+
+
+def parse(line):
+    """
+    Return (conversation id or None, [(kind, text)]) of one line of claude's stream-json.
+
+    A line that is not JSON is an error message of the agent or the script. The id comes with
+    the agent's own events, so a turn that never reached the model does not change it.
+    """
+    try:
+        event = json.loads(line)
+    except ValueError:
+        event = None
+    if not isinstance(event, dict):
+        return None, [('error', line.strip())] if line.strip() else []
+    kind, out = event.get('type'), []
+    if kind in ('assistant', 'user'):
+        content = event.get('message', {}).get('content')
+        for part in content if isinstance(content, list) else []:
+            if part.get('type') == 'text' and kind == 'assistant':
+                out.append(('text', part['text']))
+            elif part.get('type') == 'tool_use':
+                name = part['name'].rpartition('__')[2]
+                arguments = ', '.join(f'{k}={v}' for k, v in part.get('input', {}).items())
+                out.append(('tool', f'{name}({arguments})'))
+            elif part.get('type') == 'tool_result':
+                out.append(('error' if part.get('is_error') else 'result',
+                            _shown(part.get('content'))))
+    elif kind == 'result' and event.get('is_error'):
+        errors = event.get('errors') or [event.get('result') or event.get('subtype', 'failed')]
+        out.append(('error', '; '.join(str(error) for error in errors)))
+    return event.get('session_id') if kind == 'assistant' else None, out
+
+
+class Chat(Node):
+    """Run one turn of the agent at a time (the module docstring)."""
+
+    def __init__(self, **kwargs):
+        """Offer the topics and the stop; kwargs go to rclpy's Node. ValueError: unknown agent."""
+        super().__init__('agent_chat', **kwargs)
+        self.agent = self.declare_parameter('agent', 'claude').value
+        if self.agent not in AGENTS:
+            raise ValueError(f'agent {self.agent!r} is not supported yet; known: {list(AGENTS)}')
+        self._port = self.declare_parameter('mcp_port', 8765).value
+        self._script = Path(get_package_prefix('golem_agent'), 'lib', 'golem_agent',
+                            'golem_cli.sh')
+        self._lock = threading.Lock()
+        self._process = None       # the running agent
+        self._turn = None          # the thread that reads it
+        self._stopping = False
+        self._session = None       # the conversation's id, None before the first answer
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        kept = QoSProfile(depth=LOG_KEPT, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._log = self.create_publisher(String, '/agent/log', kept)
+        self._state = self.create_publisher(String, '/agent/state', latched)
+        self.create_subscription(String, '/agent/prompt', self._on_prompt, 10)
+        # groups of their own: the stop waits, and the answers it waits for must come through
+        self._cancel = self.create_client(Trigger, '/agent/cancel_motion',
+                                          callback_group=MutuallyExclusiveCallbackGroup())
+        self.create_service(Trigger, '/agent/stop', self._on_stop,
+                            callback_group=MutuallyExclusiveCallbackGroup())
+        self._state.publish(String(data='idle'))
+        self.say('note', f'{self.agent} is ready')
+
+    def say(self, kind, text):
+        """Publish one entry of the log, and print it."""
+        self._log.publish(String(data=json.dumps({'kind': kind, 'text': text})))
+        self.get_logger().info(f'{kind}: {text}')
+
+    def command(self):
+        """Return the command line of one turn; the prompt goes to its standard input."""
+        # --unattended: nobody is there to answer a question, on the real robot either.
+        # SAFETY: the operator's checks are the estop, /agent/stop and the agent node's own
+        command = ['bash', str(self._script), self.agent, '--unattended',
+                   '-p', '--output-format', 'stream-json', '--verbose']
+        return command + (['--resume', self._session] if self._session else [])
+
+    def _on_prompt(self, message):
+        """Start a turn with the operator's text, unless one runs."""
+        text = message.data.strip()
+        if not text:
+            return
+        with self._lock:
+            if self._stopping or self._turn is not None:
+                refused = True
+            else:
+                refused = False
+                self._turn = threading.Thread(target=self._run, args=(text,), daemon=True)
+        if refused:
+            self.say('error', f'not sent, the agent is still working; stop it or wait: {text}')
+            return
+        self.say('prompt', text)
+        self._state.publish(String(data='working'))
+        self._turn.start()
+
+    def _run(self, text):
+        """Run one turn to its end on a thread of its own."""
+        try:
+            with self._lock:
+                if self._stopping:
+                    return
+                # a session of its own, so that the whole group can be ended
+                process = self._process = subprocess.Popen(
+                    self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, errors='replace',
+                    start_new_session=True,
+                    env={**os.environ, 'GOLEM_MCP_PORT': str(self._port)})
+            try:
+                process.stdin.write(text)
+                process.stdin.close()
+            except BrokenPipeError:
+                pass    # it ended at once; its output says why
+            for line in process.stdout:
+                session, entries = parse(line)
+                self._session = session or self._session
+                for entry in entries:
+                    self.say(*entry)
+            code = process.wait()
+            if code and not self._stopping:
+                self.say('error', f'{self.agent} ended with status {code}')
+        except Exception as error:
+            self.say('error', f'the turn failed: {error}')
+        finally:
+            with self._lock:
+                self._process = self._turn = None
+                stopping = self._stopping
+            if not stopping:
+                self._state.publish(String(data='idle'))
+
+    def end_turn(self):
+        """End the running turn, if any, and return once the agent is gone."""
+        with self._lock:
+            process, turn = self._process, self._turn
+        if process is not None:
+            for number, seconds in ((signal.SIGTERM, KILL_AFTER_SEC), (signal.SIGKILL, None)):
+                try:
+                    os.killpg(process.pid, number)
+                    process.wait(seconds)
+                    break
+                except ProcessLookupError:
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        if turn is not None and turn.ident is not None:
+            turn.join(KILL_AFTER_SEC)
+
+    def _cancel_motion(self):
+        """Cancel the agent's motion; return why it may still run, or None once it has ended."""
+        end, quiet, last = time.monotonic() + STOP_SEC, 0, 'the agent node does not answer'
+        while time.monotonic() < end:
+            if self._cancel.service_is_ready():
+                answered = threading.Event()
+                future = self._cancel.call_async(Trigger.Request())
+                future.add_done_callback(lambda _: answered.set())
+                if answered.wait(1.0) and future.result() is not None:
+                    last = future.result().message
+                    quiet = quiet + 1 if future.result().success else 0
+                    if quiet >= STOP_LOOKS:
+                        return None
+            time.sleep(STOP_LOOK_SEC)
+        return last
+
+    def _on_stop(self, _request, response):
+        """End the turn first, so that the agent starts nothing new, then cancel its motion."""
+        with self._lock:
+            self._stopping = True
+        self._state.publish(String(data='stopping'))
+        try:
+            self.end_turn()
+            reason = self._cancel_motion()
+        finally:
+            with self._lock:
+                self._stopping = False
+            self._state.publish(String(data='idle'))
+        response.success = reason is None
+        response.message = ('the agent has stopped and nothing it started is moving'
+                            if reason is None else
+                            f'the agent has stopped, but the robot may still move: {reason}')
+        self.say('note' if response.success else 'error', response.message)
+        return response
+
+
+def main(args=None):
+    """Run the chat until SIGINT or SIGTERM, then end the turn; the agent node ends its motion."""
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    stop = threading.Event()
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: stop.set())
+    try:
+        node = Chat()
+        executor = MultiThreadedExecutor(num_threads=4)
+        executor.add_node(node)
+        while not stop.is_set():
+            executor.spin_once(timeout_sec=0.1)
+        node.end_turn()
+    except ExternalShutdownException:
+        pass
+    finally:
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

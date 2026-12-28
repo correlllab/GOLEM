@@ -20,7 +20,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-from golem_control.lifecycle.launch_check import lower_control_check
+from golem_control.lifecycle.launch_check import lower_control_check, verified_start_check
 from golem_control.model.profile import known_robots
 
 
@@ -32,17 +32,6 @@ def _text(context: LaunchContext, name: str) -> str:
 def _flag(context: LaunchContext, name: str) -> bool:
     """Return launch argument name evaluated as a boolean."""
     return evaluate_condition_expression(context, [LaunchConfiguration(name)])
-
-
-def _require_verified_start(context: LaunchContext) -> list:
-    """Raise RuntimeError on a real robot without start_position_verified:=true."""
-    if not _flag(context, 'sim') and not _flag(context, 'start_position_verified'):
-        raise RuntimeError(
-            'golem_control: not starting: on a real robot the legs move to the pre-pose as soon '
-            'as golem_safety relays. Support the robot, check its start pose and pass '
-            'start_position_verified:=true'
-        )
-    return []
 
 
 def _start(context: LaunchContext) -> list:
@@ -107,6 +96,8 @@ def generate_launch_description() -> LaunchDescription:
             LaunchConfiguration('policy'),
             LaunchConfiguration('sim'),
         ),
-        OpaqueFunction(function=_require_verified_start),
+        verified_start_check(
+            LaunchConfiguration('sim'), LaunchConfiguration('start_position_verified')
+        ),
         OpaqueFunction(function=_start),
     ])

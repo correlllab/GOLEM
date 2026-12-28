@@ -98,9 +98,9 @@ Keep the manipulation stack strictly layered with one interface per boundary:
    `ArmPipeline`, and one unified `/control/*` + `/grasp_frame_target` contract
    (`left`, `right`, `timeout`; outcomes `FAILED`, `REACHED`, `NOT_REACHED`,
    `CANCELED`). A goal in `pelvis_stream` follows hand poses streamed while it
-   runs; today only `upper_control_node` follows them. Neither arm-capable node calls `/plan_arm_trajectory` or embeds
-   grasp/path planning, so skills and tools drive split and whole-body stacks
-   identically.
+   runs; today only `upper_control_node` follows them. Neither arm-capable
+   node calls `/plan_arm_trajectory` or embeds grasp/path planning, so skills
+   and tools drive split and whole-body stacks identically.
 
 Third-party/vendored (do not refactor): `FAST_LIO`, `livox_ros_driver2`,
 `unitree_ros2`, plus the top-level `unitree_sdk2_python`,

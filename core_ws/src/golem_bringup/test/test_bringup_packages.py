@@ -324,7 +324,7 @@ def test_the_desktop_starts_the_models_and_skills_for_the_h12():
     models = 'golem_vision_models.launch.py'
     nodes = _walk(models, **_passed_to('h12_desktop.launch.py', models))
     assert set(nodes) == {'gemini_server', 'sam_server', 'yolo_server', 'graspgen_server',
-                          'skills'}
+                          'embedding_server', 'skills'}
     skills = nodes['skills'].parameters
     assert skills['footprint'] == h12_footprint()
     assert skills['step_gait'] == 'whole_body'
@@ -332,6 +332,20 @@ def test_the_desktop_starts_the_models_and_skills_for_the_h12():
     for name, node in nodes.items():
         assert node.parameters['enable_logging'] is False, name
         assert node.parameters['enable_visualization'] is False, name
+
+
+@pytest.mark.parametrize('args, starts', [
+    ({}, True), ({'use_memory': 'false'}, False), ({'use_model_servers': 'false'}, False)])
+def test_the_desktop_starts_the_memory_with_its_model(args, starts):
+    """The object memory never runs without embedding_server, which it waits for."""
+    models = 'golem_vision_models.launch.py'
+    description = _load('h12_desktop.launch.py').generate_launch_description()
+    (memory,) = [entity for entity in description.entities
+                 if isinstance(entity, IncludeLaunchDescription)
+                 and Path(_location(entity)).name == 'object_memory.launch.py']
+    assert memory.condition.evaluate(_context(description, **args)) is starts
+    servers = _walk(models, **_passed_to('h12_desktop.launch.py', models, **args))
+    assert ('embedding_server' in servers) is starts
 
 
 @pytest.mark.parametrize('domain, sim', [(None, False), ('', False), ('0', False), ('42', True)])

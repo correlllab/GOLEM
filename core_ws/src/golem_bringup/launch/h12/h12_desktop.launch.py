@@ -10,7 +10,8 @@ After an estop restart this file too: golem_skills keeps its arm halt until then
 Start no golem_skills by hand beside this file: two nodes would serve the same actions.
 
 All start at once: the model servers (use_model_servers: Gemini, SAM, YOLO and, with
-use_skills, GraspGen), golem_skills (use_skills), RViz (use_rviz) and, on the real robot,
+use_skills, GraspGen), golem_skills (use_skills), the object memory with its embedding server
+(use_memory, not without the model servers), RViz (use_rviz) and, on the real robot,
 start_checks, whose `start check:` lines say what the robot runs and what it is not
 delivering. Everything that commands, senses or navigates runs with the robot's launch file.
 """
@@ -20,14 +21,15 @@ from golem_bringup.include import include
 from golem_bringup.rviz import h12_rviz
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import UnlessCondition
-from launch.substitutions import LaunchConfiguration
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import AndSubstitution, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 # passed through to golem_vision_models.launch.py as they are
-MODEL_ARGS = ('use_sim_time', 'use_model_servers', 'use_skills', 'model_logging',
-              'model_visualization', 'model_clear_logs', 'record_runs', 'skills_params_file')
+MODEL_ARGS = ('use_sim_time', 'use_model_servers', 'use_skills', 'use_memory',
+              'model_logging', 'model_visualization', 'model_clear_logs', 'record_runs',
+              'skills_params_file')
 
 
 def generate_launch_description():
@@ -46,6 +48,11 @@ def generate_launch_description():
         DeclareLaunchArgument('use_skills', default_value='true',
                               description='true: start golem_skills (/skill/*) and, with the '
                                           'model servers, graspgen_server'),
+        DeclareLaunchArgument('use_memory', default_value='true',
+                              description='true: with the model servers, remember what the head '
+                                          'camera saw and where (/skill/retrieve_memory): it '
+                                          'loads one more model on the graphics card and keeps '
+                                          'pictures under ~/.ros/golem_object_memory'),
         DeclareLaunchArgument('model_logging', default_value='false',
                               description="true: the model servers and golem_skills save each "
                                           "call's inputs and outputs (enable_logging); YOLO "
@@ -72,6 +79,13 @@ def generate_launch_description():
         # The model servers and the LLM-callable skills.
         include('golem_bringup', 'h12/golem_vision_models.launch.py',
                 {name: LaunchConfiguration(name) for name in MODEL_ARGS}),
+
+        # Remembers where the head camera saw things, for the navigate skill and the agent.
+        include('golem_object_memory', 'object_memory.launch.py',
+                {'use_sim_time': LaunchConfiguration('use_sim_time')},
+                condition=IfCondition(AndSubstitution(
+                    LaunchConfiguration('use_model_servers'),
+                    LaunchConfiguration('use_memory')))),
 
         # Says what the robot runs, and when its clock is off, the arm planner is missing or a
         # camera is silent or slow; it only prints. The rates it checks are the real cameras'.

@@ -1,0 +1,162 @@
+"""Test the chat node with a stand-in for golem_cli.sh and the agent node."""
+
+import json
+import threading
+import time
+
+from golem_agent import chat
+import pytest
+import rclpy
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+# answers with its prompt and arguments; the prompt 'long' runs until it is ended
+STAND_IN = """#!/bin/bash
+text=$(cat)
+say() { printf '{"type":"assistant","session_id":"s1","message":{"content":[%s]}}\\n' "$1"; }
+say "{\\"type\\":\\"text\\",\\"text\\":\\"$text|$*\\"}"
+[ "$text" != long ] || sleep 60
+[ "$text" != fail ] || { echo 'not logged in'; exit 1; }
+"""
+
+
+def _until(done, timeout=10.0):
+    """Wait up to `timeout` s for done(); return it."""
+    end = time.monotonic() + timeout
+    while not done() and time.monotonic() < end:
+        time.sleep(0.01)
+    return done()
+
+
+@pytest.fixture
+def talk(tmp_path):
+    """Yield (chat node, operator node, log entries, states, motion looks still to answer busy)."""
+    rclpy.init()
+    script = tmp_path / 'cli.sh'
+    script.write_text(STAND_IN)
+    node, operator = chat.Chat(), rclpy.create_node('operator')
+    node._script = script
+    log, states, busy = [], [], []
+    latched = QoSProfile(depth=200, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    operator.create_subscription(
+        String, '/agent/log', lambda m: log.append(tuple(json.loads(m.data).values())), latched)
+    operator.create_subscription(
+        String, '/agent/state', lambda m: states.append(m.data), latched)
+
+    def cancel(_request, response):
+        """Answer as the agent node: busy while looks are left."""
+        response.success = not busy
+        response.message = busy.pop() if busy else 'nothing'
+        return response
+
+    operator.create_service(Trigger, '/agent/cancel_motion', cancel)
+    executor = MultiThreadedExecutor(num_threads=6)
+    executor.add_node(node)
+    executor.add_node(operator)
+    thread = threading.Thread(target=executor.spin, daemon=True)
+    thread.start()
+    prompts = operator.create_publisher(String, '/agent/prompt', 10)
+    operator.say = lambda text: prompts.publish(String(data=text))
+    try:
+        assert _until(lambda: prompts.get_subscription_count() == 1 and states == ['idle'])
+        yield node, operator, log, states, busy
+    finally:
+        node.end_turn()
+        executor.shutdown()
+        thread.join(5.0)
+        node.destroy_node()
+        operator.destroy_node()
+        rclpy.try_shutdown()
+
+
+def _texts(log, kind):
+    """Return the texts of the log's entries of one kind."""
+    return [text for found, text in log if found == kind]
+
+
+def test_a_prompt_is_a_turn_of_one_conversation(talk):
+    """The text goes to the agent as it is, and the next turn resumes the conversation."""
+    _, operator, log, states, _ = talk
+    operator.say('--help $(id)')
+    assert _until(lambda: states[-1] == 'idle' and len(_texts(log, 'text')) == 1)
+    first = _texts(log, 'text')[0]
+    assert first.startswith('--help $(id)|claude --yes -p') and '--resume' not in first
+    operator.say('again')
+    assert _until(lambda: len(_texts(log, 'text')) == 2)
+    assert _texts(log, 'text')[1].endswith('--resume s1')
+
+
+def test_a_failed_turn_says_why(talk):
+    """What the agent prints without JSON and its exit status reach the operator."""
+    _, operator, log, states, _ = talk
+    operator.say('fail')
+    assert _until(lambda: len(_texts(log, 'error')) == 2 and states[-1] == 'idle')
+    assert _texts(log, 'error') == ['not logged in', 'claude ended with status 1']
+
+
+def test_stop_ends_the_turn_before_the_motion(talk):
+    """
+    A prompt during a turn is refused; a stop kills the agent, then waits for the motion's end.
+
+    SAFETY: the agent must be gone before the cancel, or it could start the next motion.
+    """
+    node, operator, log, states, busy = talk
+    operator.say('long')
+    assert _until(lambda: _texts(log, 'text'))
+    process = node._process
+    operator.say('more')
+    assert _until(lambda: any('not sent' in text for text in _texts(log, 'error')))
+    busy.extend(['step is being canceled'] * 2)
+    client = operator.create_client(Trigger, '/agent/stop')
+    assert client.wait_for_service(5.0)
+    future = client.call_async(Trigger.Request())
+    assert _until(future.done)
+    assert future.result().success and not busy
+    assert process.poll() is not None
+    assert _until(lambda: states[-1] == 'idle') and 'stopping' in states
+    operator.say('next')
+    assert _until(lambda: len(_texts(log, 'text')) == 2)
+
+
+def test_a_motion_that_does_not_end_is_said(talk, monkeypatch):
+    """SAFETY: a stop that cannot confirm the motion's end says the robot may still move."""
+    _, operator, _, _, busy = talk
+    monkeypatch.setattr(chat, 'STOP_SEC', 1.0)
+    busy.extend(['grasp is being canceled'] * 50)
+    client = operator.create_client(Trigger, '/agent/stop')
+    assert client.wait_for_service(5.0)
+    future = client.call_async(Trigger.Request())
+    assert _until(future.done)
+    assert not future.result().success and 'grasp is being canceled' in future.result().message
+
+
+def test_parses_claudes_events():
+    """Tool calls and results become short lines; a picture is named and an error is an error."""
+    def line(kind, *content):
+        """Return one stream-json line."""
+        return json.dumps({'type': kind, 'session_id': 's', 'message': {'content': content}})
+
+    assert chat.parse(line('assistant', {'type': 'tool_use', 'name': 'mcp__golem__step',
+                                         'input': {'forward_m': 0.2}})) == \
+        ('s', [('tool', 'step(forward_m=0.2)')])
+    assert chat.parse(line('user', {'type': 'tool_result', 'content': [
+        {'type': 'text', 'text': 'head'}, {'type': 'image'}]})) == \
+        (None, [('result', 'head\n[image]')])
+    assert chat.parse(line('user', {'type': 'tool_result', 'is_error': True,
+                                    'content': 'no'})) == (None, [('error', 'no')])
+    assert chat.parse('{"type":"result","is_error":true,"session_id":"x","errors":["gone"]}') == \
+        (None, [('error', 'gone')])
+    assert chat.parse('{"type":"system"}\n') == (None, []) == chat.parse('\n')
+
+
+def test_refuses_an_agent_it_cannot_read():
+    """An agent other than Claude is refused with a clear message."""
+    rclpy.init()
+    try:
+        with pytest.raises(ValueError, match='not supported yet'):
+            chat.Chat(parameter_overrides=[Parameter('agent', value='codex')])
+    finally:
+        rclpy.try_shutdown()

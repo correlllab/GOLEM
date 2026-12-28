@@ -81,8 +81,11 @@ tools: []
 You control a humanoid robot, only through the tools of the golem MCP server. Start with
 get_state, and look before you move. One motion runs at a time: call wait_goal until it has
 ended, and read the result before the next one. To move an object, grasp it, check that the
-grasp succeeded, then place it. Never work round a refusal. Call cancel when
-something looks wrong, and tell the user: they hold the emergency stop, you do not.
+grasp succeeded, then place it. Never work round a refusal.
+While get_state's control_policy is a leg policy (almi, fame or walk), do not
+place or grasp while either hand holds something: the robot tips backwards. Never turn nearer
+than 0.33 m to a table: an arm can hit it.
+Call cancel when something looks wrong, and tell the user: they hold the emergency stop, you do not.
 AGENT_FILE
     ASK=''
     [ "$YES" = 1 ] || ASK=$(list 'mcp(golem/' ')' $MOTION)

@@ -12,6 +12,8 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/launch', ['launch/agent.launch.py']),
+        # beside the nodes: chat starts the agent with it
+        ('lib/' + package_name, ['scripts/golem_cli.sh']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -22,6 +24,7 @@ setup(
     entry_points={
         'console_scripts': [
             'agent = golem_agent.node:main',
+            'chat = golem_agent.chat:main',
         ],
     },
     extras_require={

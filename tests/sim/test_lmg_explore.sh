@@ -11,7 +11,7 @@
 # Builds core_ws and starts the sim (golem_sim.py --h12) headless, with its sensors on, in the
 # layout 9 / style 9 / seed 42 kitchen, the spawn backed EXPLORE_BACKOFF m into open floor, as
 # test_sim_stack.sh does. In its network namespace a ros container then runs
-# 'ros2 launch golem_bringup lmg_sim.launch.py', golem_skills alone from
+# 'ros2 launch golem_bringup lmg_sim.launch.py agent:=none', golem_skills alone from
 # 'h12_desktop.launch.py use_model_servers:=false use_rviz:=false' and the test's steps (test_lmg_explore.py drive): call
 # /control/confirm_engage, as the operator does on the robot, wait for the policy
 # node's release of the elastic band, Nav2 and /skill/frontier_explore, send one SkillFrontierExplore goal, record,
@@ -83,7 +83,7 @@ if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     echo 'Unset GOLEM_SIM_ODOM: the test runs on FAST-LIO odometry, never the sim'"'"'s ground truth.' >&2
     exit 2
 fi
-BRINGUP="lmg_sim.launch.py"
+BRINGUP="lmg_sim.launch.py agent:=none"
 DESKTOP="h12_desktop.launch.py use_model_servers:=false use_rviz:=false"
 
 # The sim's knobs: odometry off, the spawn backed into open floor, the shell's sensor knobs.

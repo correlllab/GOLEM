@@ -11,7 +11,7 @@
 # headless, with its sensors on, in the layout 9 / style 9 / seed 42 kitchen,
 # the spawn backed 2.0 m into open floor. In its network namespace a ros
 # container then runs the robot's sim bringup with navigation
-# ('ros2 launch golem_bringup h12_sim.launch.py'
+# ('ros2 launch golem_bringup h12_sim.launch.py agent:=none'
 # or 'g1_sim.launch.py use_rviz:=false') and the test's steps
 # (test_sim_stack.py drive): wait for the elastic band's release and Nav2, send
 # one NavigateToPose goal, move the arms out and back 'home' while the
@@ -85,7 +85,7 @@ if [ "$ROBOT" = g1 ]; then
     BRINGUP="g1_sim.launch.py use_rviz:=false"
 else
     sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
-    BRINGUP="h12_sim.launch.py"
+    BRINGUP="h12_sim.launch.py agent:=none"
 fi
 
 # RViz only for the video: the G1's bringup starts it, the H1-2's desktop launch does.

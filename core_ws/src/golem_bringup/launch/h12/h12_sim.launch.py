@@ -12,7 +12,8 @@ everything starts at once: the state publishers (h12_state), the command path
 (h12_control as on the real robot: the safety/controller pairing check before any node,
 then estop_node on the sim's estop box, safety_node and upper_control_node with the real
 robot's configs and delays), the leg controller (h12_lowerbody, with the start pose taken
-as verified), navigation and the static camera_link -> camera_color_optical_frame TF.
+as verified), navigation, the static camera_link -> camera_color_optical_frame TF and the agent
+with its tool server (agent).
 
 SAFETY: the sim runs the real robot's operator gates: the estop box the sim serves (ENTER
 on the sim's terminal or viewer presses it; golem_safety then latches until restart), and
@@ -22,6 +23,7 @@ the leg policy holds its pre-pose until
 Every node joins the launching shell's ROS_DOMAIN_ID; safety_node refuses sim:=true on
 domain 0, the real robot's command bus, so export a sim domain first.
 """
+from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
 from golem_ros2_models.paths import urdf_path
@@ -50,6 +52,7 @@ def generate_launch_description():
         DeclareLaunchArgument('policy', default_value='almi',
                               description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
+        *agent_arguments(),
 
         # SAFETY: first, so a refused policy or run config starts no node: the leg
         # block, which checks them too, is included after the others.
@@ -91,4 +94,7 @@ def generate_launch_description():
             output='screen',
             emulate_tty=True,
         ),
+        # The agent and its tool server, unless agent is none; it moves nothing before the
+        # operator's first prompt.
+        agent_block(sim_time),
     ])

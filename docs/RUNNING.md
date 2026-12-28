@@ -44,6 +44,7 @@ ros2 launch golem_bringup h12_sim.launch.py  # bringup is a manual step
 # (ENTER in terminal 1 or in its viewer presses it; golem_safety then latches until
 # you restart the bringup), and the legs hold their pre-pose until the confirm:
 #   ros2 service call /control/confirm_engage std_srvs/srv/Trigger
+# or Confirm engage in the GOLEM panel of RViz (terminal 3).
 
 # Terminal 3 — the model servers, skills and RViz, in the running ROS container; open
 # another such shell to drive the robot
@@ -165,6 +166,38 @@ ros2 launch golem_bringup h12_desktop.launch.py use_rviz:=false use_skills:=fals
 
 The model servers save no pictures unless started with `model_logging:=true` or
 `model_visualization:=true`; YOLO then saves some several times a second.
+
+## The agent
+
+`h12_sim`, `lmg_sim`, `h12_real` and `lmg_real` start the agent (Claude) and its
+[tool server](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_agent/README.md)
+beside the controllers. Type to it in the GOLEM panel at the bottom of RViz.
+
+**It moves the robot without asking, the real one too.** Keep the estop in hand. Stop motion in
+the panel ends its turn and its motion; it is not an emergency stop. `agent:=none` starts neither
+the agent nor the tools.
+
+Log in once on the computer that runs the bringup, as the user that starts it:
+
+```bash
+claude          # then /login, and /exit
+```
+
+In the simulator that is inside the running `golem_ros`, where the login lasts as long as the
+container. The image needs Claude and the `mcp` package. `claude --version` says whether it has
+them; an older image is rebuilt with `docker/scripts/docker_build.sh ros`.
+
+A robot's onboard PC runs without Docker. Install there, in the versions that
+`docker/RosDockerfile` pins, Claude Code and `mcp`:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash -s 2.1.358
+python3 -m pip install --user -c docker/locks/ros-amd64-13.txt mcp==1.19.0   # in the checkout
+```
+
+Before the first walk with the agent on the robot, compare the controllers' timing with
+`agent:=claude` and `agent:=none` on the supported robot. `agent_cpus:=` keeps the agent on CPUs
+the controllers don't need.
 
 ## Worked example — grasp a fridge handle
 

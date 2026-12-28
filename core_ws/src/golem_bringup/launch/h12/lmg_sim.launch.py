@@ -7,9 +7,9 @@ Start the loco-manipulation game against the sim: golem_control's whole-body MAR
 Start the simulator first. Everything starts at once: the state publishers (h12_state),
 the command path (h12_control without upper_control_node, with the sim's estop box and the
 real robot's delay), the policy (h12_locomanipulationgame: golem_control's policies/lmg_h12/),
-the arm planner and navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy
-walks on only while the operator's /cmd_vel is quiet). h12_desktop.launch.py starts the rest:
-the model servers, golem_skills and RViz.
+the arm planner, navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy walks on
+only while the operator's /cmd_vel is quiet) and the agent with its tool server (agent).
+h12_desktop.launch.py starts the rest: the model servers, golem_skills and RViz.
 safety_config defaults to the real robot's preset, relax_safety_split: the policy was
 trained against its estops, and the sim is where to see that it does not trip them.
 lmg_real.launch.py is the real-robot counterpart.
@@ -29,6 +29,7 @@ scripts confirm the engage themselves), so it refuses an unset or 0 ROS_DOMAIN_I
 """
 import os
 
+from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
 from golem_ros2_models.paths import urdf_path
@@ -54,6 +55,7 @@ def generate_launch_description():
                                           'false: only the safety layer does'),
         # The domain check above keeps this default off the real robot's bus.
         *game_arguments(start_position_verified='true'),
+        *agent_arguments(),
 
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', {
@@ -94,4 +96,7 @@ def generate_launch_description():
                 {**sim_time, 'robot': 'h12', 'arm_footprint': 'false',
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
+        # The agent and its tool server, unless agent is none; it moves nothing before the
+        # operator's first prompt.
+        agent_block(sim_time),
     ])

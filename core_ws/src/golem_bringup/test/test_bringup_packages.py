@@ -190,6 +190,21 @@ def test_lmg_real_starts_the_policy_only_once_verified():
     assert 'whole_body_control_node' in _walk(game, start_position_verified='true')
 
 
+@pytest.mark.parametrize('launch_file', [
+    'h12_real.launch.py', 'lmg_real.launch.py', 'h12_sim.launch.py', 'lmg_sim.launch.py'])
+@pytest.mark.parametrize('agent', ['claude', 'none'])
+def test_the_robots_half_starts_the_agent_unless_told_not_to(launch_file, agent, monkeypatch):
+    """Each bringup passes the agent and its CPUs on; agent:=none starts not even the tools."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    passed = _passed_to(launch_file, 'agent.launch.py', agent_cpus='4-7')
+    assert (passed['agent'], passed['cpus'], passed['robot']) == ('claude', '4-7', 'h12')
+    description = _load(launch_file).generate_launch_description()
+    (block,) = [entity for entity in description.entities
+                if isinstance(entity, IncludeLaunchDescription)
+                and Path(_location(entity)).name == 'agent.launch.py']
+    assert block.condition.evaluate(_context(description, agent=agent)) is (agent == 'claude')
+
+
 @pytest.mark.parametrize('launch_file', ['h12_real.launch.py', 'lmg_real.launch.py'])
 def test_the_robot_starts_its_drivers_unless_told_not_to(launch_file):
     """Both real bringups start every sensor and the grippers, each behind its argument."""

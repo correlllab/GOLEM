@@ -131,12 +131,14 @@ MAX_STANCE_STEPS = 6  # /skill/step goals one stance phase may send before it gi
 MAX_SIDE_STEPS = 2  # side-steps per stance phase or restance (none after one that STALLED or was UNSTEADY)
 RESET_EDGE = 0.45  # m from the table's edge: where each run's reset puts the robot before its stance
 RESET_MAX_Y = 0.25  # m: a robot farther than this from the table's centre line after the reset fails as stance
-# m: the shortest move /skill/step makes: its step_lin_tol parameter (0.04, golem_skills
-# skills/step.py STEP_PARAMS) plus a margin; a shorter goal is answered "nothing to move:
-# the move is inside the tolerance" and costs a step from the budget for nothing
+# m: /skill/step's step_lin_tol without a measured gait (golem_skills skills/step.py
+# STEP_PARAMS). A run replaces it with the running policy's own (set_step_tolerance).
 STEP_LIN_TOL = 0.04
+# m: the shortest move /skill/step makes, the tolerance plus a margin; a shorter goal is answered
+# "nothing to move: the move is inside the tolerance" and costs a step from the budget for nothing
 STEP_MIN_MOVE = STEP_LIN_TOL + 0.01
-REACH_STEP_MIN = 0.06  # m: a reach step shorter than this is scaled up (STEP_MIN_MOVE plus a margin)
+REACH_STEP_MIN = STEP_MIN_MOVE + 0.01  # m: a reach step shorter than this is scaled up
+POLICY_WAIT_S = 30.0  # s of sim time for the whole-body controller to name its policy
 TURN_MIN_EDGE = 0.30  # m: no yaw goal from nearer the table's edge; a turn there swings a corner into the pelvis
 TURN_EDGE = 0.40  # m: where the robot backs off to before turning
 BACKOFF_DX = -0.4  # m: the step back that lets the navigation map see the table's edge
@@ -486,14 +488,41 @@ def stance_drift(stance, band):
             or abs(band["y"] - stance["y"]) > DRIFT_Y)
 
 
+def set_step_tolerance(tol):
+    """Set the step skill's translation tolerance (m) and the shortest moves that follow from it, module-wide."""
+    global STEP_LIN_TOL, STEP_MIN_MOVE, REACH_STEP_MIN
+    STEP_LIN_TOL = float(tol)
+    STEP_MIN_MOVE = STEP_LIN_TOL + 0.01
+    REACH_STEP_MIN = STEP_MIN_MOVE + 0.01
+
+
+def step_tolerance(explicit, gait, policy, defaults, load):
+    """Return the step_lin_tol (m) /skill/step works with, chosen as golem_skills chooses it.
+
+    `explicit`: the value set on the node (m) or None, which wins; `gait`: its step_gait ("" for the
+    defaults); `policy`: the whole-body policy's name; `defaults`: {step_* parameter: default};
+    `load(policy, defaults)`: the policy's measured values, raising ValueError or OSError without
+    any. Raises ValueError with a gait but no policy name.
+    """
+    if explicit is not None:
+        return float(explicit)
+    if not gait:
+        return float(defaults["step_lin_tol"])
+    if not policy or policy == "idle":
+        raise ValueError(f"step_gait is {gait!r}, but no whole-body policy says its name")
+    return float({**defaults, **load(policy, defaults)}["step_lin_tol"])
+
+
 def executable(d):
     """Return d (m) as a move /skill/step will make: at least STEP_MIN_MOVE in its direction is
     left as is, a shorter one is None (the skill answers "inside the tolerance" and stays)."""
     return d if abs(d) >= STEP_MIN_MOVE else None
 
 
-def scale_reach(vec, minimum=REACH_STEP_MIN):
-    """Return a reach step vector (dx, dy) at least `minimum` long along its own direction, never shorter."""
+def scale_reach(vec, minimum=None):
+    """Return a reach step vector (dx, dy) at least `minimum` (m, default REACH_STEP_MIN) long along its own
+    direction, never shorter."""
+    minimum = REACH_STEP_MIN if minimum is None else minimum
     n = math.hypot(*vec)
     if n == 0.0 or n >= minimum:
         return tuple(vec)
@@ -526,7 +555,7 @@ def stance_action(stance, band, done=None, edge_only=False, coarse=False, longes
     `done`: what the phase has sent so far ({"yaw", "back"}: bool, "edge", "y": counts,
     "y_blocked": bool). With `edge_only` (the restance before a grasp or place) only the
     edge distance is corrected. A move shorter than STEP_MIN_MOVE, which the step skill would not
-    make, aims at the band's far side in its direction instead. With `coarse` (--coarse-stance) the
+    make, is made that long when it still ends inside the band, else aims at the band's far side. With `coarse` (--coarse-stance) the
     yaw is squared beyond the band's yaw_tol, there is one forward or back move and no side-step.
     No forward move is longer than `longest` (m).
     """
@@ -551,7 +580,10 @@ def stance_action(stance, band, done=None, edge_only=False, coarse=False, longes
     if err["edge_distance"] and done.get("edge", 0) < (1 if coarse else MAX_EDGE_MOVES):
         aim = band.get("aim", (band["edge_min"] + band["edge_max"]) / 2)
         far = band["edge_min"] if e > band["edge_max"] else band["edge_max"]
-        dX = executable(e - aim) or executable(e - far)  # world +x: forward toward the table
+        least = math.copysign(STEP_MIN_MOVE, e - aim)
+        if not band["edge_min"] <= e - least <= band["edge_max"]:
+            least = executable(e - far)
+        dX = executable(e - aim) or least  # world +x: forward toward the table
         if dX is not None:
             dX = min(dX, longest)
             return "edge", (c * dX, -s * dX, 0.0)
@@ -790,6 +822,10 @@ class Harness:
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.node.create_subscription(Bool, "/blocks_standin/ready",
                                       lambda m: setattr(self, "standin_ready", bool(m.data)), latched)
+        # the whole-body controller's latched policy name, which picks the step skill's tolerance
+        self.policy = None
+        self.node.create_subscription(String, "/control/active_policy",
+                                      lambda m: setattr(self, "policy", m.data), latched)
         self.tf = Buffer()
         self.tf_node = Node("blocks_stack_harness_tf", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.tf_listener = TransformListener(self.tf, self.tf_node, spin_thread=True)
@@ -1284,10 +1320,12 @@ class Harness:
         done = dict(fresh)
         retries = 0 if edge_only else self.stance_retries
         max_steps += 3 * retries
+        why = f"all {max_steps} steps used"
         while len(rec["steps"]) < max_steps and not self.base_wandered:
             kind, (dx, dy, dyaw) = stance_action(stance_of(self.latest()[1]), band, done, edge_only, self.coarse_stance,
                                                  self.approach_max)
             if kind in ("ok", "stop"):
+                why = "no correction left to try"
                 break
             # The step back that lets the map see the edge: only before a forward edge move (a
             # robot already in band, or one that only needs a turn or a side-step, stays put).
@@ -1344,8 +1382,11 @@ class Harness:
             else stance_ok(rec["after"], band)
         if rec["reached"]:
             rec["message"] = ""
-        elif not rec["message"]:
-            rec["message"] = f"stance not reached in {max_steps} steps"
+        else:
+            if self.base_wandered:
+                why = "the base went astray, so no further move"
+            rec["message"] = (f"stance not reached after {len(rec['steps'])} of at most {max_steps} steps: "
+                              + (rec["message"] or why))
         rec["sim_s"], rec["wall_s"] = self.latest()[0] - t0, time.time() - w0
         return rec
 
@@ -1533,7 +1574,8 @@ class Harness:
             "after": {"success": first["success"], "message": first["message"]},
             "step": {k: st.get(k) for k in ("outcome", "message", "moved", "residual_gt", "done")},
             "stance_before": stance0, "stance_after": stance1}
-        if entry["did_not_move"] or st.get("outcome") == "REFUSED":
+        entry["refused_after_moving"] = st.get("outcome") == "REFUSED" and not entry["did_not_move"]
+        if entry["did_not_move"]:
             # nothing changed: retrying the skill would repeat the refusal
             first["reach_retries"] = first.get("reach_retries", []) + [entry]
             first["reach_stopped"] = True
@@ -1631,7 +1673,7 @@ class Harness:
             print(f"[stack_harness] {seq['name']}#{index} random order (seed {seed}): {' <- '.join(seq['tower'])}",
                   flush=True)
         rec = {"sequence": seq["name"], "run": index, "shuffle_seed": seed, "tower": seq["tower"], "steps": [], "passed": False,
-               "stances": []}
+               "stances": [], "step_lin_tol": STEP_LIN_TOL}
         self.runs_started += 1
         self.base_wandered = False  # set by a base move that went astray: no further base move this run
         self.turned = 0.0
@@ -2087,6 +2129,14 @@ def select(seqs, names, group):
     return [s for s in seqs if group == "all" or s.get("group") == group]
 
 
+def running_step_tolerance(explicit, gait, policy):
+    """Return step_tolerance with golem_skills' own defaults and measured H1-2 gaits (needs the ROS workspace)."""
+    from golem_skills import step_gaits
+    from golem_skills.skills.step import STEP_PARAMS
+    return step_tolerance(explicit, gait, policy, {k: v[0] for k, v in STEP_PARAMS.items()},
+                          lambda key, defaults: step_gaits.load(key, "h12", defaults))
+
+
 def run(args):
     """Run the chosen sequences args.runs times each; return the exit code."""
     try:
@@ -2118,6 +2168,14 @@ def run(args):
             print(f"[stack_harness] the stand-in perception did not pass its self-check within {STANDIN_WAIT_S:.0f} s "
                   "of sim time (see standin.log)", file=sys.stderr)
             return 1
+        if args.step_gait and args.step_lin_tol is None:
+            h.wait_until(lambda: bool(h.policy) and h.policy != "idle", POLICY_WAIT_S)
+        try:
+            set_step_tolerance(running_step_tolerance(args.step_lin_tol, args.step_gait, h.policy))
+        except (OSError, ValueError) as e:
+            print(f"[stack_harness] the step skill's tolerance is not known: {e}", file=sys.stderr)
+            return 1
+        print(f"[stack_harness] step tolerance {STEP_LIN_TOL:.2f} m, shortest move {STEP_MIN_MOVE:.2f} m", flush=True)
         for i in range(args.runs):
             for seq in seqs:
                 rec = h.run_sequence(seq, i, use_stance=not args.no_stance)
@@ -2228,6 +2286,11 @@ def main():
     parser.add_argument("--approach-max", type=float, default=APPROACH_MAX,
                         help="m: the longest forward approach goal, golem_skills' cap on a step (0.7 under its lmg "
                              "profile); a longer approach goes in several walks")
+    parser.add_argument("--step-gait", default="",
+                        help="the golem_skills node's step_gait: whole_body takes the step tolerance measured for the "
+                             "running policy (default: none, golem_skills' default tolerance)")
+    parser.add_argument("--step-lin-tol", type=float, default=None,
+                        help="m: step_lin_tol where it is set on the golem_skills node, which wins over the gait's")
     parser.add_argument("--stance-retries", type=int, default=0,
                         help="re-approaches per stance phase after a forward move that ends BLOCKED, STALLED "
                              "or yawed out of the band (default 0)")

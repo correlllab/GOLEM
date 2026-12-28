@@ -385,6 +385,29 @@ class TestReachStep(unittest.TestCase):
             self.assertEqual(bool(out.get("reach_stopped")), len(sent) == 1)
             self.assertAlmostEqual(out["reach_retries"][0]["turned_gt"], reached)
 
+    def test_a_refusal_after_moving_is_retried(self):
+        """A reach step whose rest is refused is followed by the skill when the robot moved at least half of it, else not."""
+        for moved, skills in ((0.18, ["step", "step", "grasp"]), (0.05, ["step", "step"])):
+            h, calls, at = H.Harness.__new__(H.Harness), [], [0.0]
+            h.latest = lambda at=at: (0.0, pelvis(0.0, at[0], 0.0), {})
+
+            def run_step(step, state, ref, calls=calls, at=at, moved=moved):
+                """Walk sideways on the first step, refuse the second, and let the grasp succeed."""
+                calls.append(step["skill"])
+                if step["skill"] == "grasp":
+                    return {"skill": "grasp", "success": True, "message": "ok"}
+                if len(calls) > 1:
+                    return {"skill": "step", "outcome": "REFUSED", "message": "no room", "done": False}
+                at[0] = moved
+                return {"skill": "step", "outcome": "REACHED", "message": "reached", "done": False}
+
+            h.run_step = run_step
+            first = {"skill": "grasp", "success": False, "message": "after step dx=+0.18 dy=+0.08 an approach"}
+            out = h.step_and_retry({"skill": "grasp"}, first, H.reach_step(first["message"]), {"placed": []}, {}, None)
+            self.assertEqual(calls, skills)
+            self.assertEqual(out["reach_retries"][0]["refused_after_moving"], moved == 0.18)
+            self.assertEqual(bool(out.get("reach_stopped")), moved != 0.18)
+
     def test_unsteady_outcome(self):
         """SkillStep's UNSTEADY outcome (7) has its name."""
         self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")
@@ -749,6 +772,71 @@ class LongApproachTest(unittest.TestCase):
         h = self._harness(0.85, 0.7)
         self.assertTrue(h.reach_stance(H.load_sequences(task="Blocks")[0]["stance"], backoff=False)["reached"])
         self.assertEqual(h.sent, [0.57])
+
+
+class StepToleranceTest(unittest.TestCase):
+    """The harness plans with the tolerance the step skill works with."""
+
+    def setUp(self):
+        """Put the default tolerance back after each test."""
+        self.addCleanup(H.set_step_tolerance, H.STEP_LIN_TOL)
+
+    def test_source(self):
+        """An explicit value wins, then the running policy's gait, then golem_skills' default; a gait needs a policy."""
+        defaults = {"step_lin_tol": 0.04, "step_ang_tol": 0.08}
+        gaits = {"run/agent": {"step_lin_tol": 0.08}, "run/other": {"step_ang_tol": 0.15}}
+
+        def load(key, _):
+            """Return the policy's values, as golem_skills' step_gaits.load."""
+            if key not in gaits:
+                raise ValueError(key)
+            return gaits[key]
+
+        self.assertEqual(H.step_tolerance(None, "", None, defaults, load), 0.04)
+        self.assertEqual(H.step_tolerance(None, "whole_body", "run/agent", defaults, load), 0.08)
+        self.assertEqual(H.step_tolerance(None, "whole_body", "run/other", defaults, load), 0.04)
+        self.assertEqual(H.step_tolerance(0.06, "whole_body", "run/agent", defaults, load), 0.06)
+        for policy in (None, "", "idle", "run/unknown"):
+            with self.assertRaises(ValueError):
+                H.step_tolerance(None, "whole_body", policy, defaults, load)
+
+    def test_near_miss_moves_by_what_the_skill_walks(self):
+        """Stances measured 4-10 mm too near step back by more than a 0.08 m tolerance and end inside the band."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        H.set_step_tolerance(0.08)
+        for edge, y, yaw in ((0.2239, -0.0427, -0.0591), (0.2265, 0.0789, -0.0895),
+                             (0.2198, 0.0174, -0.1461), (0.2202, -0.0278, 0.0377), (0.35, 0.0, 0.0)):
+            kind, (dx, dy, _) = H.stance_action({"edge_distance": edge, "y": y, "yaw": yaw}, band, {"edge": 1})
+            self.assertEqual(kind, "edge")
+            self.assertAlmostEqual(math.hypot(dx, dy), H.STEP_MIN_MOVE)
+            after = edge - (math.cos(yaw) * dx - math.sin(yaw) * dy)
+            self.assertTrue(band["edge_min"] < after < band["edge_max"], after)
+
+    def test_reach_step_is_longer_than_the_tolerance(self):
+        """A short reach step is scaled past the tolerance in force, not past the default one."""
+        self.assertAlmostEqual(math.hypot(*H.scale_reach((0.04, 0.0))), 0.06)
+        H.set_step_tolerance(0.08)
+        self.assertAlmostEqual(math.hypot(*H.scale_reach((0.06, 0.0))), 0.10)
+
+
+class StanceMessageTest(unittest.TestCase):
+    """A stance that is not reached says how many steps were sent and why no more were."""
+
+    _harness = LongApproachTest._harness
+
+    def test_names_the_steps_sent_and_the_reason(self):
+        """Two short approaches spend the edge moves: two steps sent, no correction left."""
+        h = self._harness(0.60, 0.7, short=(0.15, 0.10))
+        got = h.reach_stance(H.load_sequences(task="Blocks")[0]["stance"], backoff=False)
+        self.assertFalse(got["reached"])
+        self.assertEqual(got["message"], "stance not reached after 2 of at most 6 steps: no correction left to try")
+
+    def test_names_a_base_that_went_astray(self):
+        """A wandered base ends the phase after the step it wandered on."""
+        h = self._harness(0.60, 0.7, short=(0.15,))
+        h.check_wandered = lambda *a: setattr(h, "base_wandered", True)
+        got = h.reach_stance(H.load_sequences(task="Blocks")[0]["stance"], backoff=False)
+        self.assertIn("after 1 of at most 6 steps: the base went astray", got["message"])
 
 
 class StanceRetryGateTest(unittest.TestCase):

@@ -1,26 +1,23 @@
-"""Check g1_robosuite's collision-free spawn, and the joint dynamics and stance it gives the G1 MJCF.
+"""Check the G1's floor clearance, and the joint dynamics and stance g1_robosuite gives its MJCF.
 
 Runs on the host as well as in the container: where robosuite is missing it is stood in for
 (tests/robocasa/spawn_scene.py), and spawn_scene's small MjModel (a robot0_-prefixed free body
-and a fixed counter) exercises the real geometry, contact filtering and back-off loop. The spawn
-in a real kitchen, hanging from the band, is test_g1_band.py's. The placement helpers both robots
+and a fixed counter) exercises the real geometry. The spawn in a real
+kitchen, hanging from the band, is test_g1_band.py's. The placement helpers both robots
 share are test_robosuite_common.py's.
 
-Run from the repo root: PYTHONPATH=golem_robocasa python3 tests/robocasa/g1/test_g1_spawn_collision.py
+Run from the repo root: PYTHONPATH=golem_robocasa python3 tests/robocasa/g1/test_g1_model.py
 (g1_robosuite reads CL_Assets/g1's MJCF and URDF at import).
 """
-import io
 import os
 import sys
 import unittest
-from contextlib import redirect_stdout
 
-import mujoco
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # tests/robocasa
 import robosuite_common as rc  # noqa: E402
-from spawn_scene import FakeEnv, SCENE, free_qadr, import_robot_module, load, total_penetration  # noqa: E402
+from spawn_scene import FakeEnv, SCENE, import_robot_module, load  # noqa: E402
 
 gr = import_robot_module("g1.g1_robosuite")
 
@@ -37,41 +34,8 @@ UNITREE_LEGS = {"hip_pitch": -0.1, "hip_roll": 0.0, "hip_yaw": 0.0,
                 "knee": 0.3, "ankle_pitch": -0.2, "ankle_roll": 0.0}
 
 
-def _place(m, d, base_pos=(0.0, 0.0, 1.0), **kwargs):
-    """Run place_robot_collision_free from base_pos at yaw 0 with its output silenced."""
-    with redirect_stdout(io.StringIO()):
-        gr.place_robot_collision_free(FakeEnv(m, d), np.array(base_pos), IDENTITY, **kwargs)
-
-
 class PlacementTests(unittest.TestCase):
-    """Check the G1's spawn search: back off until nothing penetrates."""
-
-    def test_backs_off(self):
-        """A spawn in collision is backed off along -x until it is clear."""
-        m, d = load()
-        _place(m, d, step=0.02, max_iters=50, clearance=0.02)
-        mujoco.mj_forward(m, d)
-        self.assertEqual(rc.robot_env_contacts(m, d), [])
-        self.assertLess(d.qpos[free_qadr(m)], 0.0)
-
-    def test_no_move_when_already_clear(self):
-        """A spawn already clear is not moved."""
-        m, d = load()
-        _place(m, d, base_pos=(-1.0, 0.0, 1.0), step=0.02, max_iters=50, clearance=0.02)
-        self.assertAlmostEqual(float(d.qpos[free_qadr(m)]), -1.0, places=9)
-
-    def test_keeps_best_on_giveup(self):
-        """With too few iterations to clear, the least-penetrating placement tried is kept."""
-        m, d = load()
-        # The raw placement penetrates; clearing the counter takes about 11 steps.
-        gr.place_robot_clear(FakeEnv(m, d), np.array([0.0, 0.0, 1.0]), IDENTITY, 0.02)
-        start_pen = total_penetration(m, d)
-        self.assertGreater(start_pen, 0, "the scene must start in collision")
-        # Too few iterations to clear it, so the give-up path runs.
-        _place(m, d, step=0.02, max_iters=3, clearance=0.02, lateral_offsets=(0.0,))
-        mujoco.mj_forward(m, d)
-        self.assertLessEqual(total_penetration(m, d), start_pen + 1e-9)
-        self.assertLess(d.qpos[free_qadr(m)], 0.0, "give-up keeps the most-backed-off (least-penetrating) try")
+    """Check the height the G1 is placed at."""
 
     def test_floor_clearance_skips_visual_geoms(self):
         """The G1's floor clearance counts only colliding geoms: the visual box may reach below the floor."""

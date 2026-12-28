@@ -1,4 +1,4 @@
-"""Check robosuite_common's placement helpers, which both robots' spawn searches build on.
+"""Check robosuite_common's placement helpers, which both robots' spawns build on.
 
 The tests use spawn_scene's small MjModel (a robot0_-prefixed free body and a fixed counter) and
 its stand-in env, so they need only mujoco and numpy.
@@ -10,6 +10,7 @@ import mujoco
 import numpy as np
 
 import robosuite_common as rc
+from spawn_room import robot_env_contacts
 from spawn_scene import FakeEnv, SCENE, free_qadr, load
 
 # SCENE with a visual box (contype and conaffinity 0) on the robot reaching 5 cm below its
@@ -20,37 +21,20 @@ VISUAL_SCENE = SCENE.replace(
     'conaffinity="0"/><geom name="robot0_hand"')
 
 
-class BackwardDirTests(unittest.TestCase):
-    """Check backward_dir: the level unit vector behind the robot."""
-
-    def test_identity(self):
-        """Backward is world -x for a robot at yaw 0, facing +x."""
-        b = rc.backward_dir(np.array([1.0, 0.0, 0.0, 0.0]))
-        np.testing.assert_allclose(b, [-1.0, 0.0, 0.0], atol=1e-6)
-
-    def test_yaw_90(self):
-        """Backward is world -y, unit and level, for a robot yawed +90 deg."""
-        q = np.array([math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4)])  # wxyz
-        b = rc.backward_dir(q)
-        np.testing.assert_allclose(b, [0.0, -1.0, 0.0], atol=1e-6)
-        self.assertAlmostEqual(float(np.linalg.norm(b)), 1.0, places=6)
-        self.assertLess(abs(b[2]), 1e-9)
-
-
 class RobotEnvContactsTests(unittest.TestCase):
-    """Check robot_env_contacts: the robot's penetrating contacts with the environment."""
+    """Check spawn_room.robot_env_contacts: the robot's penetrating contacts with the environment."""
 
     def test_detected(self):
         """An overlapping hand and counter give a robot-environment contact."""
         m, d = load()
-        self.assertGreaterEqual(len(rc.robot_env_contacts(m, d)), 1)
+        self.assertGreaterEqual(len(robot_env_contacts(m, d)), 1)
 
     def test_clear_when_moved_back(self):
         """No contact remains once the base is 0.5 m back."""
         m, d = load()
         d.qpos[free_qadr(m)] = -0.5
         mujoco.mj_forward(m, d)
-        self.assertEqual(rc.robot_env_contacts(m, d), [])
+        self.assertEqual(robot_env_contacts(m, d), [])
 
 
 class FloorClearanceTests(unittest.TestCase):

@@ -561,14 +561,14 @@ if 'config' in sys.argv:
                 (self.root / 'calls').unlink(missing_ok=True)
                 # The stub sim never comes up, so start_sim stops the run.
                 self.run_sim_test(self.root / f'{robot} out', f'sim_test_setup {robot} sim t stack-{robot} stack 199; '
-                                  'SIM_ENV=(-e GOLEM_SPAWN_BACKOFF=2.0); sim_test_start_sim x.py "${SIM_ENV[@]}"')
+                                  'SIM_ENV=(-e GOLEM_SIM_RATE=2); sim_test_start_sim x.py "${SIM_ENV[@]}"')
                 run = next(c for c in self.run_calls() if '-d' in c)
                 env = [b for a, b in zip(run, run[1:]) if a == '-e']
                 self.assertIn(f'GOLEM_ROBOT={robot}', env)
-                self.assertIn('GOLEM_SPAWN_BACKOFF=2.0', env)
+                self.assertIn('GOLEM_SIM_RATE=2', env)
                 self.assertEqual('GOLEM_CMD_TIMEOUT=' in env, robot == 'g1')
                 self.assertFalse(any(e.startswith('GOLEM_CMD_TIMEOUT') for e in env if e != 'GOLEM_CMD_TIMEOUT='))
-                self.assertIn('GOLEM_SPAWN_MARGIN=', env)
+                self.assertEqual('GOLEM_LIDAR_SELF_FILTER=' in env, robot == 'h12')
                 self.assertEqual(self.overlay() in self.compose_files(run), robot == 'g1')
                 self.assertIn('/home/code/tests/sim/x.py sim --out /out', run[-1])
                 # The H1-2 sim imports magpie_msgs, which launch_robocasa.sh builds into msgs_ws.
@@ -854,15 +854,15 @@ if 'config' in sys.argv:
         self.assertNotIn('GOLEM_CMD_TIMEOUT', env)
         self.assertNotIn('GOLEM_ROBOT', env)
 
-    def test_base_robocasa_service_passes_spawn_and_lidar_knobs_empty(self):
-        """The base robocasa service passes the spawn backoff and lidar self-filter knobs, empty unless set."""
-        # Empty: the sim's own defaults (no backoff, self-filter on).
+    def test_base_robocasa_service_passes_rate_and_lidar_knobs_empty(self):
+        """The base robocasa service passes the rate and lidar self-filter knobs, empty unless set."""
+        # Empty: the sim's own defaults (real time, self-filter on).
         env = self.compose_config('docker-compose.yml', profile='robocasa')['robocasa']['environment']
-        for key in ('GOLEM_SPAWN_BACKOFF', 'GOLEM_LIDAR_SELF_FILTER'):
+        for key in ('GOLEM_SIM_RATE', 'GOLEM_LIDAR_SELF_FILTER'):
             self.assertEqual(env[key], '', key)
         env = self.compose_config('docker-compose.yml', profile='robocasa',
-                                  GOLEM_SPAWN_BACKOFF='2.0')['robocasa']['environment']
-        self.assertEqual(env['GOLEM_SPAWN_BACKOFF'], '2.0')
+                                  GOLEM_SIM_RATE='2')['robocasa']['environment']
+        self.assertEqual(env['GOLEM_SIM_RATE'], '2')
 
     def test_robocasa_service_keeps_the_images_egl_and_its_gpu(self):
         """The robocasa service runs on the NVIDIA runtime and leaves MUJOCO_GL to the image's egl, whatever the shell says."""
@@ -902,7 +902,7 @@ if 'config' in sys.argv:
         self.assertEqual(sim['GOLEM_ROBOT'], 'g1')
         # Empty: the sim's own defaults (g1_sensors.py), e.g. camera scale 0.5.
         for key in ('GOLEM_CMD_TIMEOUT', 'GOLEM_LIDAR', 'GOLEM_LIDAR_POINTS', 'GOLEM_LIDAR_HZ',
-                    'GOLEM_CAMERA_HZ', 'GOLEM_CAMERA_SCALE', 'GOLEM_SPAWN_BACKOFF'):
+                    'GOLEM_CAMERA_HZ', 'GOLEM_CAMERA_SCALE'):
             self.assertEqual(sim[key], '', key)
         self.assertNotIn('G1_DDS_INTERFACE', sim)
         self.assertNotIn('GOLEM_ARM_SDK_TIMEOUT', sim)

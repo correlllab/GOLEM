@@ -9,7 +9,7 @@
 #   tests/sim/test_lmg_explore.sh --video OUT             # re-render OUT/explore.mp4 of a finished run
 #
 # Builds core_ws and starts the sim (golem_sim.py --h12) headless, with its sensors on, in the
-# layout 9 / style 9 / seed 42 kitchen, the spawn backed EXPLORE_BACKOFF m into open floor, as
+# layout 9 / style 9 / seed 42 kitchen, as
 # test_sim_stack.sh does. In its network namespace a ros container then runs
 # 'ros2 launch golem_bringup lmg_sim.launch.py agent:=none', golem_skills alone from
 # 'h12_desktop.launch.py use_model_servers:=false use_rviz:=false' and the test's steps (test_lmg_explore.py drive): call
@@ -36,7 +36,6 @@
 #   SIM_IMAGE   default golem_sim_robocasa:latest
 #   ROS_IMAGE   default golem_ros:latest
 #   ROS_DOMAIN_ID   default 197
-#   EXPLORE_BACKOFF m the spawn is backed into open floor (default 2.0)
 #   GOLEM_TEST_RECORD_EVERY  physics steps per recorded sample (default 10, 50 Hz)
 #   GOLEM_CAMERAS, GOLEM_CAMERA_SCALE   passed to the sim as the shell has them, docker/.env's never
 #   GOLEM_SIM_RATE   passed to the sim as the shell has it, docker/.env's never: the target
@@ -86,8 +85,8 @@ fi
 BRINGUP="lmg_sim.launch.py agent:=none"
 DESKTOP="h12_desktop.launch.py use_model_servers:=false use_rviz:=false"
 
-# The sim's knobs: odometry off, the spawn backed into open floor, the shell's sensor knobs.
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e "GOLEM_SPAWN_BACKOFF=${EXPLORE_BACKOFF:-2.0}")
+# The sim's knobs: odometry off, the shell's sensor knobs.
+SIM_ENV=(-e GOLEM_SIM_ODOM=0)
 source "$HERE/common.sh"
 if [ -n "${GOLEM_TEST_RECORD_EVERY:-}" ]; then
     SIM_ENV+=(-e "GOLEM_TEST_RECORD_EVERY=$GOLEM_TEST_RECORD_EVERY")

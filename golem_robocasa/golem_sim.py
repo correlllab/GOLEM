@@ -38,7 +38,7 @@ class SimRobot(Protocol):
         """Return the robot's name resolver for the reset env's model."""
 
     def spawn(self, env, resolver):
-        """Put the robot at rest at its spawn, clear of the scene; reads the robot's spawn knobs."""
+        """Put the robot at rest at the scene's start position (spawns.yaml)."""
 
     def make_band(self, data, resolver, lowering=True):
         """Return (ElasticBand, body id) of the band that holds the robot at its spawn.
@@ -158,10 +158,7 @@ def sim_loop(robot, task, viewer=True, layout=None, style=None, seed=None, durat
     data = env.sim.data._data
     resolver = robot.make_resolver(env)
 
-    try:
-        robot.spawn(env, resolver)
-    except Exception as e:
-        print(f"[{TAG}] clean reset skipped: {e}")
+    robot.spawn(env, resolver)
 
     # The band holds the robot from the first physics step; every motor is off until the
     # first valid rt/lowcmd.

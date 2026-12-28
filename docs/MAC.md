@@ -50,13 +50,13 @@ before switching. Use a dedicated nonzero DDS domain.
 
 ```bash
 # The G1: the sim plus g1_mac_sim; the leg node releases the band by itself
-GOLEM_SPAWN_BACKOFF=2.0 docker/scripts/docker_stack.sh up robocasa --g1
+docker/scripts/docker_stack.sh up robocasa --g1
 docker/scripts/docker_stack.sh logs robocasa      # wait for "elastic band released"
 ```
 
 ```bash
 # The H1-2: the sim plus h12_mac_sim; the legs hold until the operator confirms
-GOLEM_SPAWN_BACKOFF=2.0 docker/scripts/docker_stack.sh up robocasa --h12
+docker/scripts/docker_stack.sh up robocasa --h12
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger

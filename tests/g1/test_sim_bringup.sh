@@ -5,7 +5,7 @@
 #   tests/g1/test_sim_bringup.sh --walk    # the walk test
 #
 # Builds core_ws for the G1, starts the sim (golem_sim.py --g1) headless in the
-# layout 9 / style 9 / seed 42 kitchen, then, in its network namespace, a ros
+# layout 9 (the walk test: 34) / style 9 / seed 42 kitchen, then, in its network namespace, a ros
 # container that runs 'ros2 launch golem_bringup g1_sim.launch.py
 # use_rviz:=false' and the test's steps (test_sim_bringup.py drive). It then stops
 # the sim (OUT/stop) and, once the sim has saved its recording, the bringup, so the
@@ -25,7 +25,6 @@
 #   SIM_IMAGE   default golem_sim_robocasa:latest
 #   ROS_IMAGE   default golem_ros:latest
 #   ROS_DOMAIN_ID   default 195 for the arm test, 196 for the walk test
-#   WALK_BACKOFF    m the walk test backs the spawn into open floor (default 2.0)
 #   GOLEM_TEST_RECORD_EVERY  physics steps per recorded sample (default 10, 50 Hz)
 #   GOLEM_LIDAR, GOLEM_LIDAR_POINTS, GOLEM_LIDAR_HZ, GOLEM_CAMERAS, GOLEM_CAMERA_HZ,
 #   GOLEM_CAMERA_SCALE   passed to the sim as the shell has them, docker/.env's
@@ -46,14 +45,14 @@ TEST=arm
 NAME=bringup
 DOMAIN=195
 LAUNCH_ARGS="use_rviz:=false use_nav:=false"
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_SPAWN_BACKOFF=)
+SIM_ENV=(-e GOLEM_SIM_ODOM=0)
 DRIVE_ARGS=""
 if [ "${1:-}" = "--walk" ]; then
     TEST=walk
     NAME=walk
     DOMAIN=196
-    # The spawn faces a counter: the robot walks into open floor behind it instead.
-    SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e "GOLEM_SPAWN_BACKOFF=${WALK_BACKOFF:-2.0}")
+    # In layout 9 the start faces a counter; in this one 2.5 m of open floor.
+    SIM_LAYOUT=34
     DRIVE_ARGS="--walk"
 elif [ -n "${1:-}" ]; then
     echo "usage: $0 [--walk]" >&2

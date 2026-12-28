@@ -33,7 +33,7 @@ workspace first and starts `h12_sim.launch.py` once the sim publishes:
 
 ```bash
 # from the repo root; --headless when there is no display
-GOLEM_CAMERAS=0 GOLEM_SPAWN_BACKOFF=1.5 docker/scripts/docker_stack.sh up robocasa --gui
+GOLEM_CAMERAS=0 docker/scripts/docker_stack.sh up robocasa --gui
 docker/scripts/docker_stack.sh logs robocasa     # wait for the leg node's "holding; the policy may start"
 ```
 
@@ -64,7 +64,6 @@ when no frontiers remain.
 | Variable | For the nav demo | Notes |
 |---|---|---|
 | `GOLEM_SIM_ODOM` | unset or `0` | Leave it off: FAST-LIO's odometry already parents `pelvis`, and the sim's ground truth would give it a second parent. |
-| `GOLEM_SPAWN_BACKOFF` | `~1.5` | Metres to back the robot into open floor at spawn so nav2 has room. Read when the container is created (see gotchas). |
 | `GOLEM_CAMERAS` | `0` | Drops the 3 RGBD renders, the heaviest per-step CPU cost; the nav demo doesn't need them. |
 
 ## A single goal (without exploration)
@@ -86,15 +85,14 @@ MuJoCo (robocasa)                  ROS (golem_ros)
 
 ## Gotchas specific to the nav demo
 
-- **Change a sim knob with a restart of the pair.** `GOLEM_SPAWN_BACKOFF` and the
-  other knobs are read when the container is created; `docker restart` keeps the
+- **Change a sim knob with a restart of the pair.** The
+  knobs are read when the container is created; `docker restart` keeps the
   old values. Restart both containers through the wrapper:
   ```bash
-  GOLEM_CAMERAS=0 GOLEM_SPAWN_BACKOFF=1.5 docker/scripts/docker_stack.sh restart robocasa --gui
+  GOLEM_CAMERAS=0 docker/scripts/docker_stack.sh restart robocasa --gui
   ```
-  The layout is randomized each launch, so a restart also re-rolls the kitchen —
-  handy if the robot spawns cramped against a counter. `1.5`–`2.0` reliably
-  clears the fixtures.
+  The layout is randomized each launch, so a restart also re-rolls the kitchen.
+  The robot starts at the layout's place in `golem_robocasa/spawns.yaml`.
 - **Restart the two containers coherently.** The sim owns `/clock`; if you restart
   it, its sim time resets to 0 and the still-running ROS side sees the clock jump
   backward (TF extrapolation errors, a frozen `0x0` SLAM map). The stack

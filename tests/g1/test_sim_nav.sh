@@ -6,8 +6,7 @@
 #   NAV_GOAL=0.62,-5.08,180 tests/g1/test_sim_nav.sh   # the corridor behind the counter peninsula
 #
 # Builds core_ws for the G1 and starts the sim (golem_sim.py --g1) headless,
-# with its sensors on, in the layout 9 / style 9 / seed 42 kitchen, the spawn
-# backed NAV_BACKOFF m into open floor. In its network namespace a ros container
+# with its sensors on, in the layout 9 / style 9 / seed 42 kitchen. In its network namespace a ros container
 # then runs 'ros2 launch golem_bringup g1_sim.launch.py use_rviz:=false
 # use_nav:=true use_hands:=$NAV_USE_HANDS' and the test's steps
 # (test_sim_nav.py drive): wait for the walking node, the elastic band's release and Nav2, send one NavigateToPose
@@ -32,7 +31,6 @@
 #   SIM_IMAGE   default golem_sim_robocasa:latest
 #   ROS_IMAGE   default golem_ros:latest
 #   ROS_DOMAIN_ID   default 197
-#   NAV_BACKOFF m the spawn is backed into open floor (default 2.0)
 #   NAV_USE_HANDS  the bringup's use_hands (default true); false runs the test with no
 #               hand driver, so the Dex3 finger links have no TF
 #   NAV_GOAL    "x,y[,yaw_deg]" in the world frame instead of the sim's pick (the heading
@@ -71,7 +69,7 @@ case "${NAV_USE_HANDS:-true}" in
 esac
 
 # The sim's knobs; the lidar stays on: navigation needs it.
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e "GOLEM_SPAWN_BACKOFF=${NAV_BACKOFF:-2.0}" -e "NAV_GOAL=${NAV_GOAL:-}"
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e "NAV_GOAL=${NAV_GOAL:-}"
          -e GOLEM_LIDAR=)
 source "$HERE/../sim/common.sh"
 if [ -n "${GOLEM_TEST_RECORD_EVERY:-}" ]; then

@@ -8,6 +8,7 @@
   <license>MIT</license>
 
   <exec_depend>rviz2</exec_depend>
+  <exec_depend>golem_rviz</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>estop</exec_depend>

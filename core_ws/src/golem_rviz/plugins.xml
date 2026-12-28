@@ -1,0 +1,5 @@
+<library path="golem_rviz">
+  <class name="golem_rviz/OperatorPanel" type="golem_rviz::OperatorPanel" base_class_type="rviz_common::Panel">
+    <description>Engage the controllers, confirm the workspace, stop a motion, and talk to the agent.</description>
+  </class>
+</library>

@@ -50,10 +50,10 @@ def test_an_unreachable_goal_winds_nothing_up():
     ctrl = make_controller(torque_headroom=None)
     ctrl.reset(state_at(ctrl.default))
     goal = rest_goal(ctrl)
-    ctrl.request_grasp_goal({a: (p + [1.5, 0.0, 0.0], o) for a, (p, o) in goal.items()})
+    ctrl.request_grasp_goal({a: (p + [0.0, 0.0, -0.14], o) for a, (p, o) in goal.items()})
     for _ in range(150):
         ctrl.step(state_at(ctrl.default))
-    assert ctrl.seed_error > 0.5
+    assert ctrl.seed_error > 0.02
     np.testing.assert_allclose(ctrl.arm_pipeline.integral, 0.0, atol=1e-9)
     assert not ctrl.arm_pipeline.frozen
 
@@ -173,6 +173,7 @@ def arrived(before, now, off):
     ctrl.reset(state_at(ctrl.default))
     ctrl.arm_pipeline.integral[:] = before
     ctrl.request_grasp_goal(rest_goal(ctrl))
+    ctrl.step(state_at(ctrl.default))
     ctrl.arm_pipeline.integral[:] = now
     q = ctrl.default.copy()
     q[UPPER] = ctrl.arm_pipeline.ik_q

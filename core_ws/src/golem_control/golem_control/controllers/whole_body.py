@@ -346,6 +346,8 @@ class WholeBodyController:
         self._goal_q = self.seed_q.copy()   # rad: the posture the goal was solved to
         self._integral_before = np.zeros(self.num_upper)   # rad: when the last goal began
         self.holds = 0   # hold_joints() calls so far, by which the arm guard knows its own
+        # the goals still searched: {arm: wrist pose in the stance frame}
+        self._wanted: dict[int, np.ndarray] = {}
         self._searching = False
         self._arm_fault: str | None = None
         self.last_obs: dict[str, np.ndarray] = {}
@@ -427,6 +429,7 @@ class WholeBodyController:
         self.joint_hold = False
         self.search.cancel()
         self._searching = False
+        self._wanted.clear()
         self._arm_fault = None
         self._cmd_raw[:] = 0.0
         self._cmd_filt[:] = 0.0
@@ -461,48 +464,65 @@ class WholeBodyController:
         Command targeted arms to pelvis-frame grasp targets using single Pink QP IK.
 
         grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame.
-        The arms keep their last joint target until the joint solution has been searched
-        (ik/goal_search.py).
+        SAFETY: the arms and what the policy sees keep the last targets until the joint solution
+        has been searched (ik/goal_search.py). The policy walks after a target far out of reach.
         """
         stance = self.stance_frame(self._last_state)
         self.mode = Mode.ARM
-        if self.joint_hold:
-            # the pelvis may have moved since the hold: the other arm goes on from where it is now
-            for arm in range(self.num_arms):
-                self.goal_v[arm] = _relative_frame(stance, self.believed[arm])
-        self.joint_hold = False
         self._arm_fault = None
-        self._integral_before = self.arm_pipeline.integral.copy()
-        near = True
+        if not self._searching:
+            self._wanted.clear()
         for arm, (pos, quat) in grasp_targets.items():
-            now = self.wrist_to_grasp_pose(arm, self.believed[arm, :3], self.believed[arm, 3:])
-            far_m, far_rad = map(np.linalg.norm, compute_pose_error(*now, pos, quat))
+            self._wanted[arm] = _relative_frame(stance, self.grasp_to_wrist_pose(arm, pos, quat))
+        targets = np.stack([self.goal_pose(arm) for arm in range(self.num_arms)])
+        near = True
+        for arm in self._wanted:
+            now, goal = (self.wrist_to_grasp_pose(arm, pose[:3], pose[3:])
+                         for pose in (self.believed[arm], targets[arm]))
+            far_m, far_rad = map(np.linalg.norm, compute_pose_error(*now, *goal))
             near = near and far_m <= NEAR_M and far_rad <= NEAR_RAD
-            wrist_pose = self.grasp_to_wrist_pose(arm, pos, quat)
-            self.believed[arm] = wrist_pose
-            self.goal_v[arm] = _relative_frame(stance, wrist_pose)
-            self.goal_arm[arm] = True
 
         q_curr = (
             self.default.copy()
             if self._last_state is None
             else np.asarray(self._last_state.q, dtype=np.float64)
         )
-        self.search.start(self.believed, q_curr, near)
+        self.search.start(targets, q_curr, near)
         self._searching = True
-        self.seed_error = self._compute_seed_error()
 
-    def _take_solution(self) -> None:
-        """Go to the search's solution if it is there, or note why there is none."""
+    def goal_pose(self, arm: int) -> np.ndarray:
+        """Return arm's newest wrist goal (7: m, wxyz) in the pelvis frame, searched or not."""
+        if arm in self._wanted:
+            return _apply_frame(self.stance_frame(self._last_state), self._wanted[arm])
+        return self.believed[arm]
+
+    def _take_solution(self, state: WholeBodyState) -> bool:
+        """
+        Take the goal and the search's solution once it is there; return whether it was taken.
+
+        Without a solution the goal is dropped, and take_arm_fault() says why.
+        """
         result = self.search.poll()
         if result is None:
-            return
+            return False
         self._searching = False
         if result.q is None:
             self._arm_fault = f'the arm IK has no solution ({result.failure})'
-            return
+            return False
+        stance = self.stance_frame(state)
+        if self.joint_hold:
+            # the pelvis may have moved since the hold: the other arm goes on from where it is now
+            for arm in range(self.num_arms):
+                self.goal_v[arm] = _relative_frame(stance, self.believed[arm])
+        self.joint_hold = False
+        self._integral_before = self.arm_pipeline.integral.copy()
+        for arm, wanted in self._wanted.items():
+            self.goal_v[arm] = wanted
+            self.goal_arm[arm] = True
+        self._wanted.clear()
         self.seed_q = result.q.copy()
         self._goal_q = result.q.copy()
+        return True
 
     def _follow_step(self) -> None:
         """
@@ -582,6 +602,7 @@ class WholeBodyController:
         self._goal_q = self.seed_q.copy()
         self.search.cancel()
         self._searching = False
+        self._wanted.clear()
         self.joint_hold = True
         self.holds += 1
         self.mode = Mode.ARM
@@ -636,6 +657,7 @@ class WholeBodyController:
 
     def _update_arm_command(self, state: WholeBodyState) -> None:
         """Re-express active goals in the pelvis frame and bring the joint solution after them."""
+        taken = self._searching and self._take_solution(state)
         arms = np.flatnonzero(self.goal_arm).tolist()
         if not arms or self.joint_hold:
             self.seed_error = 0.0
@@ -643,9 +665,7 @@ class WholeBodyController:
         stance = self.stance_frame(state)
         for arm in arms:
             self.believed[arm] = _apply_frame(stance, self.goal_v[arm])
-        if self._searching:
-            self._take_solution()
-        else:
+        if not taken:
             self._follow_step()
         self.seed_error = self._compute_seed_error()
 

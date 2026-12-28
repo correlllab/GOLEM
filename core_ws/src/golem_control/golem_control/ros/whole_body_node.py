@@ -583,16 +583,15 @@ class WholeBodyControlNode(Node):
     def _grasp_errors(
         self, q: np.ndarray, targets: dict[int, tuple[np.ndarray, np.ndarray]]
     ) -> list[tuple[float, float]]:
-        """Return [(left_m, left_rad), (right_m, right_rad)] vs believed goals."""
+        """Return [(left_m, left_rad), (right_m, right_rad)] vs the newest goals."""
         measured = self._ctrl.grasp_poses(q)
         out = []
         for arm in range(len(ARMS)):
             if arm not in targets:
                 out.append((0.0, 0.0))
                 continue
-            b_pos, b_quat = self._ctrl.wrist_to_grasp_pose(
-                arm, self._ctrl.believed[arm, :3], self._ctrl.believed[arm, 3:]
-            )
+            goal = self._ctrl.goal_pose(arm)
+            b_pos, b_quat = self._ctrl.wrist_to_grasp_pose(arm, goal[:3], goal[3:])
             out.append(pose_error(measured[arm][0], measured[arm][1], b_pos, b_quat))
         return out
 

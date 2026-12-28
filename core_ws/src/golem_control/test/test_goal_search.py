@@ -13,6 +13,7 @@ from golem_control.ik.goal_search import (
     NEAR_ITERS,
     REACHED_M,
     search_goal,
+    SearchResult,
 )
 from golem_control.model.robot_model import FixedState
 from golem_control.sensors.rotations import quat_from_rotvec, quat_mul
@@ -189,7 +190,7 @@ def test_a_far_goal_takes_another_start_only_when_it_reaches(solver_and_starts, 
     ends = {0: 0.02, 1: 0.02, 2: 0.01}
     names = [start for _, start in solver.seeds()]
 
-    def descend(_solver, start, iters, stalls, given_up):
+    def descend(_solver, start, iters, given_up):
         """Return the start itself, as far off as ends says."""
         number = [np.array_equal(start, name) for name in names].index(True)
         return start, ends[number], 0.0
@@ -224,3 +225,72 @@ def test_arms_that_touch_the_body_get_away(solver_and_starts, searched, near, ar
     for arm in arms:
         pos, _ = ctrl.poses.get_frame_pose_body(ctrl.ee_frames[arm], q)
         assert np.linalg.norm(pos - targets[arm, :3]) < REACHED_M
+
+
+def test_the_policy_sees_a_goal_only_once_it_is_solved():
+    """SAFETY: a goal still searched, or refused, moves neither the arms nor the policy."""
+    ctrl = make_controller()
+    state = state_at(ctrl.default)
+    ctrl.reset(state)
+    results = [None, SearchResult(None, 'out of reach'), None, SearchResult(ctrl.default[12:])]
+    ctrl.search.start = lambda *_: None
+    ctrl.search.poll = lambda: results.pop(0)
+    before, still = ctrl.believed.copy(), ctrl.seed_q.copy()
+    pos, quat = ctrl.grasp_poses(state.q)[0]
+    far, near = pos + [1.5, 0.0, 0.0], pos + [0.03, 0.0, 0.0]
+    ctrl.request_grasp_goal({0: (far, quat)})
+    for fault in (None, 'out of reach'):
+        ctrl.step(state)
+        np.testing.assert_allclose(ctrl.believed, before, atol=1e-9)
+        np.testing.assert_allclose(ctrl.seed_q, still, atol=1e-9)
+        assert not ctrl.goal_arm.any()
+        # the node measures the hand against the goal it was sent, not the one still held
+        np.testing.assert_allclose(ctrl.goal_pose(0)[0] - before[0, 0], 1.5, atol=1e-6)
+        assert fault is None or fault in ctrl.take_arm_fault()
+    ctrl.request_grasp_goal({0: (near, quat)})
+    ctrl.step(state)
+    np.testing.assert_allclose(ctrl.believed, before, atol=1e-9)
+    ctrl.step(state)
+    np.testing.assert_allclose(ctrl.believed[0, 0] - before[0, 0], 0.03, atol=1e-6)
+    assert ctrl.goal_arm.tolist() == [True, False]
+
+
+def test_a_second_hands_goal_keeps_the_first_one_searched():
+    """A goal of the other hand joins the one still searched, and is far if either is."""
+    ctrl = make_controller()
+    state = state_at(ctrl.default)
+    ctrl.reset(state)
+    asked = []
+    ctrl.search.start = lambda targets, q, near: asked.append((targets, near))
+    ctrl.search.poll = lambda: None
+    (left, left_quat), (right, right_quat) = ctrl.grasp_poses(state.q)
+    ctrl.request_grasp_goal({0: (left + [0.3, 0.0, 0.0], left_quat)})
+    ctrl.step(state)
+    ctrl.request_grasp_goal({1: (right + [0.03, 0.0, 0.0], right_quat)})
+    targets, near = asked[-1]
+    np.testing.assert_allclose(targets[:, 0] - ctrl.believed[:, 0], [0.3, 0.03], atol=1e-6)
+    assert not near
+
+
+def test_a_pause_at_a_wrists_limit_does_not_end_the_search(solver_and_starts, searched):
+    """Hands 14 cm higher are out of reach until the elbows have turned; the search goes on."""
+    ctrl = make_controller()
+    _, solver, _ = solver_and_starts
+    targets = searched[2].copy()
+    targets[:, 2] += 0.14
+    assert search_goal(solver, targets, ctrl.default, False).q is not None
+
+
+def test_the_staging_goal_is_found_with_the_torso_ahead(searched):
+    """The left hand turned down in front of the body, as stacking begins, is found."""
+    ctrl = make_controller()
+    poses = ((np.array([0.303, 0.203, 0.056]), np.array([0.76544, -0.00106, 0.6435, -0.00192])),
+             (np.array([0.25, -0.281, 0.18]), np.array([0.98606, -0.16402, 0.0014, 0.02783])))
+    targets = np.stack([ctrl.grasp_to_wrist_pose(arm, pos, quat / np.linalg.norm(quat))
+                        for arm, (pos, quat) in enumerate(poses)])
+    q = ctrl.default.copy()
+    q[ARMS.start - 1:] = [0.0, 0.69, 0.21, 0.14, -0.69, 0.01, -0.04, -0.19,
+                          0.69, -0.19, -0.16, -0.70, -0.02, -0.03, 0.22]
+    result = search_goal(ctrl.search.solver, targets, q, False)
+    assert result.q is not None, result.failure
+    assert abs(result.q[0]) < 0.3

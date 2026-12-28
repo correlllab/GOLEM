@@ -25,11 +25,9 @@ __all__ = [
     'search_goal',
 ]
 
-# The most iterations from one start posture, and the share by which its error has to fall every
-# SEARCH_CHECK iterations for it to go on
-SEARCH_ITERS = 60
-SEARCH_CHECK = 10
-SEARCH_GAIN = 0.05
+# The most iterations from one start posture. With a wrist at its limit the error can stand still
+# for 40 of them before the elbow has turned far enough, so a pause is no reason to stop
+SEARCH_ITERS = 100
 SEARCH_ALPHA = 0.1
 # A near goal, as golem_skills sends them one after another: this many iterations from the present
 # posture, whose result is taken as it is. Another start swings the arm between two waypoints
@@ -103,26 +101,20 @@ def _farthest(solver: IKSolver) -> tuple[float, float]:
             max(float(np.linalg.norm(error[3:])) for error in errors))
 
 
-def _descend(solver: IKSolver, start: np.ndarray, iters: int, stalls: bool, given_up):
+def _descend(solver: IKSolver, start: np.ndarray, iters: int, given_up):
     """
     Return (upper joints, worst wrist's m and rad off) after up to iters iterations from start.
 
-    stalls: stop as soon as the error no longer falls. Returns None if given_up(); raises
-    NoIKSolution.
+    Returns None if given_up(); raises NoIKSolution.
     """
-    now, checked = start, np.inf
-    for iteration in range(1, iters + 1):
+    now = start
+    for _ in range(iters):
         if given_up():
             return None
         result = solver.solve_steps(now, iters=1, alpha=SEARCH_ALPHA)
         now = result.q[solver.robot_model.reduced_mask].copy()
         if result.success:
             break
-        if stalls and iteration % SEARCH_CHECK == 0:
-            error = solver.error_score(result)
-            if error > (1.0 - SEARCH_GAIN) * checked:
-                break
-            checked = error
     return now, *_farthest(solver)
 
 
@@ -145,8 +137,8 @@ def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool
     for number, (_, start) in enumerate(solver.seeds()):
         first = number == 0
         try:
-            found = _descend(solver, start, NEAR_ITERS if near and first else SEARCH_ITERS,
-                             not (near and first), given_up)
+            found = _descend(
+                solver, start, NEAR_ITERS if near and first else SEARCH_ITERS, given_up)
         except NoIKSolution as reason:
             stuck, failure = stuck or first, str(reason)
             continue

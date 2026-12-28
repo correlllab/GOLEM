@@ -44,6 +44,7 @@ def test_a_breach_holds_the_joints_until_a_new_goal():
     np.testing.assert_allclose(ctrl.arm_pipeline.integral, 0.0)
     assert not arms.settled(1.2) and arms.settled(1.6)
     ctrl.request_grasp_goal(rest_goal(ctrl))
+    ctrl.step(state_at(coasted))
     assert not ctrl.joint_hold
 
 

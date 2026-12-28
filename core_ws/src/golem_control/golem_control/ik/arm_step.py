@@ -1,16 +1,24 @@
 """
 Bound one IK step to the arms' speed and acceleration limits: ArmStepLimits.
 
-UpperController commands the arms through it, so whoever steps an IKSolver through it too
-gets the joint steps the arms will be sent.
+UpperController commands the arms with the solver and limits arm_solver() builds, so whoever
+steps those too gets the joint steps the arms will be sent.
 """
 
 import numpy as np
 
 from golem_control.ik.solver import IKSolver
+from golem_control.model.profile import RobotProfile
 from golem_control.model.robot_model import RobotModel
 
-__all__ = ['ACCEL_LIMIT', 'ArmStepLimits', 'accel_scale', 'step_bounds', 'stop_step']
+__all__ = [
+    'ACCEL_LIMIT',
+    'ArmStepLimits',
+    'accel_scale',
+    'arm_solver',
+    'step_bounds',
+    'stop_step',
+]
 
 ACCEL_LIMIT = 5.0  # rad/s^2 of each arm joint's command
 
@@ -150,3 +158,24 @@ class ArmStepLimits:
                 vel[arm] * dt, np.asarray(vel_ik)[arm] * dt, self.last_step[arm], change
             )
         return vel
+
+
+def arm_solver(
+    robot_model: RobotModel, profile: RobotProfile, config: dict
+) -> tuple[IKSolver, ArmStepLimits]:
+    """Return the solver and step limits upper_control_node runs on config (an IK config)."""
+    controller = config['controller']
+    solver = IKSolver(
+        robot_model,
+        profile.named_configs,
+        dt=1.0 / float(config['frequency']['ctrl_hz']),
+        d_min=controller['d_min'],
+    )
+    return solver, ArmStepLimits(
+        robot_model,
+        solver,
+        profile.ee_frames,
+        dq_lim=controller['dq_lim'],
+        v_lim=controller['v_lim'],
+        w_lim=controller['w_lim'],
+    )

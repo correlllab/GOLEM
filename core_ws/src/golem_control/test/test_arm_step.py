@@ -1,7 +1,6 @@
 """Check the speed and acceleration limits every arm step is held to."""
 
-from golem_control.ik.arm_step import ACCEL_LIMIT, ArmStepLimits
-from golem_control.ik.solver import IKSolver
+from golem_control.ik.arm_step import ACCEL_LIMIT, arm_solver
 from golem_control.lifecycle.ik_config import load_ik_config
 from golem_control.model.profile import load_profile
 from golem_control.model.robot_model import FixedState, RobotModel
@@ -23,10 +22,8 @@ def test_a_move_keeps_the_speeds_and_the_acceleration_and_arrives(robot, config_
     model.state_subscriber = FixedState(q)
     model.update_kinematics()
     dt = 1.0 / config['frequency']['ctrl_hz']
-    solver = IKSolver(model, profile.named_configs, dt=dt, d_min=controller['d_min'])
+    solver, limits = arm_solver(model, profile, config)
     solver.update_configurations(q)
-    limits = ArmStepLimits(model, solver, profile.ee_frames, controller['dq_lim'],
-                           controller['v_lim'], controller['w_lim'])
     frame = profile.grasp_frames[0].name
     target = model.get_frame_transformation_body(frame, q)
     target[:3, 3] += (0.09, 0.09, 0.09)

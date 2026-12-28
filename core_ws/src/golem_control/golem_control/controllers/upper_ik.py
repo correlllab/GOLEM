@@ -11,8 +11,7 @@ import numpy as np
 from pink.exceptions import NoSolutionFound
 import pinocchio as pin
 
-from golem_control.ik.arm_step import ArmStepLimits
-from golem_control.ik.solver import IKSolver
+from golem_control.ik.arm_step import arm_solver
 from golem_control.lifecycle.ik_config import SAFETY_OUTPUT_TOPIC
 from golem_control.lifecycle.timing import RobotClock
 from golem_control.model.profile import RobotProfile
@@ -105,7 +104,6 @@ class UpperController:
 
         self.dt = 1.0 / float(config['frequency']['ctrl_hz'])
         self.dq_lim = controller['dq_lim']
-        self.d_min = controller['d_min']
         self._tau_bias = np.zeros(robot_model.num_motor)
         self._tau_bias_decay = float(np.exp(-self.dt / TAU_BIAS_FADE_SEC))
         self._kp = np.asarray(config['gains']['kp'], dtype=np.float64)
@@ -163,17 +161,7 @@ class UpperController:
                 q_init=q_measured,
                 tau=robot_model.dynamics.get_gravity_compensation(q_measured),
             )
-            self.ik_solver = IKSolver(
-                robot_model, profile.named_configs, dt=self.dt, d_min=self.d_min
-            )
-            self._step_limits = ArmStepLimits(
-                robot_model,
-                self.ik_solver,
-                profile.ee_frames,
-                dq_lim=self.dq_lim,
-                v_lim=controller['v_lim'],
-                w_lim=controller['w_lim'],
-            )
+            self.ik_solver, self._step_limits = arm_solver(robot_model, profile, config)
             if init:
                 self._startup_routine()
         except BaseException:

@@ -11,6 +11,7 @@ import numpy as np
 from pink.exceptions import NoSolutionFound
 import pinocchio as pin
 
+from golem_control.ik.arm_step import ArmStepLimits
 from golem_control.ik.solver import IKSolver
 from golem_control.lifecycle.ik_config import SAFETY_OUTPUT_TOPIC
 from golem_control.lifecycle.timing import RobotClock
@@ -20,14 +21,10 @@ from golem_control.ros.lowcmd_publisher import LowCmdHandler
 from golem_control.ros.ros_io import StaleStateError, StateSubscriber
 
 __all__ = [
-    'ACCEL_LIMIT',
     'UpperController',
-    'accel_scale',
     'back_calculation',
     'ros_domain_id',
     'saturated_increment',
-    'step_bounds',
-    'stop_step',
 ]
 
 REAL_ROBOT_DOMAIN_ID = 0
@@ -44,7 +41,6 @@ TAU_BIAS_FADE_SEC = 1.0
 HOLD_SPEED = 0.3
 STARTUP_THRESHOLD = 1e-3
 STOP_REFERENCE_MAX_SPEED = 0.05
-ACCEL_LIMIT = 5.0
 
 
 def saturated_increment(increment, tau_motor, tau_limit) -> np.ndarray:
@@ -62,62 +58,6 @@ def back_calculation(tau_motor, tau_limit, t_track, dt: float) -> np.ndarray:
     tau_limit = np.asarray(tau_limit, dtype=np.float64)
     excess = np.clip(tau_motor, -tau_limit, tau_limit) - tau_motor
     return excess / np.asarray(t_track, dtype=np.float64) * dt
-
-
-def stop_step(remaining, change: float) -> np.ndarray:
-    """Return largest step (rad) from which a joint can still brake within remaining."""
-    remaining = np.maximum(np.asarray(remaining, dtype=np.float64), 0.0)
-    m = np.floor(np.sqrt(0.25 + 2.0 * remaining / change) - 0.5)
-    m = np.where(change * m * (m + 1.0) / 2.0 > remaining, m - 1.0, m)
-    return m * change + (remaining - change * m * (m + 1.0) / 2.0) / (m + 1.0)
-
-
-def step_bounds(remaining, last, change: float) -> tuple[np.ndarray, np.ndarray]:
-    """Return (low, high) step bounds (rad) enforcing acceleration and braking limits."""
-    remaining = np.asarray(remaining, dtype=np.float64)
-    low, high = last - change, last + change
-    stop = stop_step(np.abs(remaining), change)
-    high = np.where(remaining > 0.0, np.minimum(high, np.maximum(stop, low)), high)
-    low = np.where(remaining < 0.0, np.maximum(low, np.minimum(-stop, high)), low)
-    return low, high
-
-
-def accel_scale(step, remaining, last, change: float) -> float:
-    """Return scalar factor in [0, 1] scaling one arm's IK step to the acceleration limit."""
-    step = np.asarray(step, dtype=np.float64)
-    moving = step != 0.0
-    if not moving.any():
-        return 1.0
-    step, last = step[moving], np.asarray(last, dtype=np.float64)[moving]
-    most = min(
-        1.0,
-        float(
-            np.min(
-                stop_step(np.abs(np.asarray(remaining, dtype=np.float64)[moving]), change)
-                / np.abs(step)
-            )
-        ),
-    )
-    ends = np.stack([(last - change) / step, (last + change) / step])
-    low, high = float(np.max(np.min(ends, axis=0))), float(np.min(np.max(ends, axis=0)))
-    if max(low, 0.0) <= min(high, most):
-        return min(high, most)
-    with np.errstate(divide='ignore', invalid='ignore'):
-        crossings = np.concatenate(
-            [
-                (last[:, None] - last[None, :]) / (step[:, None] - step[None, :]),
-                (last[:, None] + last[None, :]) / (step[:, None] + step[None, :]),
-            ],
-            axis=None,
-        )
-    candidates = np.clip(
-        np.concatenate([[0.0, most], last / step, crossings[np.isfinite(crossings)]]),
-        0.0,
-        most,
-    )
-    worst = np.max(np.abs(candidates[:, None] * step[None, :] - last[None, :]), axis=1)
-    best = candidates[worst <= worst.min() + 1e-12]
-    return float(best.max())
 
 
 def ros_domain_id(node) -> int:
@@ -164,12 +104,9 @@ class UpperController:
         self.clock = RobotClock(node)
 
         self.dt = 1.0 / float(config['frequency']['ctrl_hz'])
-        self.v_lim = controller['v_lim']
-        self.w_lim = controller['w_lim']
         self.dq_lim = controller['dq_lim']
         self.d_min = controller['d_min']
         self._tau_bias = np.zeros(robot_model.num_motor)
-        self._last_step = np.zeros(robot_model.num_motor)
         self._tau_bias_decay = float(np.exp(-self.dt / TAU_BIAS_FADE_SEC))
         self._kp = np.asarray(config['gains']['kp'], dtype=np.float64)
         self._tau_limit = np.array(
@@ -201,7 +138,6 @@ class UpperController:
         self.enabled_ids = [body.index(joint) for joint in profile.enabled_joints]
         self._held_ids = [body.index(joint) for joint in profile.held_joints]
         self.upper_ids = list(profile.upper_slots)
-        self.left_ee_name, self.right_ee_name = profile.ee_frames
         self.steady_state_limited_joints: list[tuple[str, float, float]] = []
         self._steady = None
 
@@ -229,6 +165,14 @@ class UpperController:
             )
             self.ik_solver = IKSolver(
                 robot_model, profile.named_configs, dt=self.dt, d_min=self.d_min
+            )
+            self._step_limits = ArmStepLimits(
+                robot_model,
+                self.ik_solver,
+                profile.ee_frames,
+                dq_lim=self.dq_lim,
+                v_lim=controller['v_lim'],
+                w_lim=controller['w_lim'],
             )
             if init:
                 self._startup_routine()
@@ -398,7 +342,7 @@ class UpperController:
         self._blocked_release = {}
         self._lead, self._lead_next = self._lead_next, {}
         self.ik_solver.update_configurations(q_seed)
-        self._last_step[:] = 0.0
+        self._step_limits.rest()
 
     def _release_blocked_bias(self) -> None:
         """Restore pre-hold torque bias for joints previously flagged blocked."""
@@ -474,9 +418,7 @@ class UpperController:
 
     def _step_ik(self, vel_ik: np.ndarray, vel_free: np.ndarray, capped: bool = False):
         """Apply speed and acceleration limits to IK velocity and integrate/command."""
-        vel = self._limit_joint_vel(
-            self._limit_joint_acc(self._limit_joint_vel(vel_ik), vel_free, capped)
-        )
+        vel = self._step_limits.limited(vel_ik, vel_free, capped)
         self._apply_velocity_command(vel)
         return np.maximum(np.abs(vel_ik), np.abs(vel))
 
@@ -636,47 +578,6 @@ class UpperController:
         q_error = self._steady['target'] - self.robot_model.state['q']
         return bool(np.max(np.abs(q_error[self.upper_ids])) < threshold)
 
-    def _limit_joint_vel(self, vel: np.ndarray) -> np.ndarray:
-        """Scale each arm's velocity to satisfy dq_lim, v_lim and w_lim."""
-        dynamics = self.robot_model.dynamics
-        vel_scaled = np.array(vel, dtype=np.float64)
-        for frame, arm in (
-            (self.left_ee_name, self.robot_model.left_arm_index),
-            (self.right_ee_name, self.robot_model.right_arm_index),
-        ):
-            twist = dynamics.compute_frame_twist(frame, vel)
-            scaler = min([
-                1.0,
-                float(np.min(self.dq_lim / (np.abs(vel[arm]) + 1e-6))),
-                float(self.v_lim / (np.linalg.norm(twist[:3]) + 1e-6)),
-                float(self.w_lim / (np.linalg.norm(twist[3:]) + 1e-6)),
-            ])
-            vel_scaled[arm] = scaler * vel[arm]
-        return vel_scaled
-
-    def _limit_joint_acc(
-        self, vel: np.ndarray, vel_ik: np.ndarray, capped: bool = False
-    ) -> np.ndarray:
-        """Project step into ACCEL_LIMIT while keeping Pink limits and collision barrier."""
-        dt = self.dt
-        change = ACCEL_LIMIT * dt * dt
-        mask = self.robot_model.reduced_mask
-        vel = np.array(vel, dtype=np.float64)
-        step = vel[mask] * dt
-        remaining = np.asarray(vel_ik, dtype=np.float64)[mask] * dt
-        low, high = step_bounds(remaining, self._last_step[mask], change)
-        limited = None
-        if np.all(low <= high):
-            limited = self.ik_solver.limited_step(step, low, high, capped)
-        if limited is not None:
-            vel[mask] = limited / dt
-            return vel
-        for arm in (self.robot_model.left_arm_index, self.robot_model.right_arm_index):
-            vel[arm] *= accel_scale(
-                vel[arm] * dt, np.asarray(vel_ik)[arm] * dt, self._last_step[arm], change
-            )
-        return vel
-
     def _bound_bias(self, q: np.ndarray) -> None:
         """Bound integral bias so bias alone never pushes past clip + BIAS_PAST_CLIP."""
         low, high = self._q_clip_limits[:, 0], self._q_clip_limits[:, 1]
@@ -708,14 +609,14 @@ class UpperController:
         step = self.ik_solver.q - q_before
         self._apply_joint_position(self.ik_solver.q)
         if self.low_cmd_handler.following:
-            self._last_step = step
+            self._step_limits.last_step = step
         self.update_robot_model()
         return vel
 
     def _command(self, q: np.ndarray, dq: np.ndarray, tau: np.ndarray) -> None:
         """Forward command to LowCmdHandler and sync IK while FollowGate is shut."""
         self.low_cmd_handler.set_joint_commands(q, dq, tau)
-        self._last_step = np.zeros(self.robot_model.num_motor)
+        self._step_limits.rest()
         if not self.low_cmd_handler.following:
             q_cmd = self.low_cmd_handler.q_cmd.astype(np.float64)
             self.ik_solver.configuration.update(q_cmd)

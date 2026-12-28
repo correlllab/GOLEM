@@ -193,6 +193,19 @@ class ObstacleChecker:
         self.arm_radii = spheres.radii[spheres.arm]
         self.arm_links = [link for link, arm in zip(spheres.links, spheres.arm) if arm]
 
+    def blocked(self, body_qs):
+        """Return, per body q (rad per body joint), whether failure() names an obstacle.
+
+        One grid query per source answers for every sphere of every pose.
+        """
+        centers = np.array([self.spheres.centers(q)[self.spheres.arm] for q in body_qs])
+        blocked = np.zeros(len(centers), dtype=bool)
+        for _, grid, inflation in self.grids:
+            reaches = self.arm_radii + self.settings.padding + inflation
+            hit = grid.within(centers, np.tile(reaches, len(centers)))
+            blocked |= hit.reshape(len(centers), -1).any(axis=1)
+        return blocked
+
     def failure(self, body_q, name):
         """Return why body_q (called name) brings an arm sphere too near an obstacle, or ''."""
         centers = self.spheres.centers(body_q)[self.spheres.arm]

@@ -43,7 +43,8 @@ def test_a_goal_computes_the_stance_frame_of_a_state_once(monkeypatch):
     tilted = state_at(ctrl.default)
     tilted.quat = np.array([np.cos(0.05), 0.0, np.sin(0.05), 0.0])
     ctrl.step(tilted)
-    assert len(computed) == 2 and np.linalg.norm(ctrl.goal_pose(0) - first) > 0.01
+    assert np.linalg.norm(ctrl.goal_pose(0) - first) > 0.01
+    assert len(computed) == 2
 
 
 def test_a_goal_is_judged_from_the_tick_after_its_start():

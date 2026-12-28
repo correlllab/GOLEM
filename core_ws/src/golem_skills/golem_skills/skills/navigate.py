@@ -62,6 +62,9 @@ SETTLE_POLL_SEC = 0.1
 # 1 mm outside the H1-2's outline (golem_slam's nav2.yaml), which leaves the elbow 41 mm; at
 # 0.15 rad it is 10 mm. Sag and tracking error have to fit in too: unmeasured on the real H1-2.
 HOME_JOINT_TOL = 0.12
+# rad: the farthest a joint may be off 'home' for the arms to go by walk_unwind. A grasp leaves
+# up to 1.3; past this the elbow is bent the other way, and the posture can end at a joint limit
+UNWIND_MAX = 2.0
 
 # one frame of the visual memory: where the robot stood (x m, y m, yaw rad, map), how well it
 # matches the query, and its id
@@ -229,14 +232,14 @@ class NavigateSkill:
         missed = "the arms did not reach 'home', where Nav2's outline covers them"
         if not self.arms_at(posture) and not self.goto_posture('home', posture, outer_gh=gh):
             return missed
-        off = self._joints_off_home()
-        if off:
+        off, most = self._joints_off_home()
+        if off and most <= UNWIND_MAX:
             self.get_logger().warn(f"the hands are at 'home', but not the joints ({off}); "
                                    'unwinding the arms')
             if not (self.goto_posture('unwind', self.robot.walk_unwind, outer_gh=gh)
                     and self.goto_posture('home', posture, outer_gh=gh)):
                 return f'{missed}: the joints were off ({off}) and unwinding the arms failed'
-            off = self._joints_off_home()
+            off, _ = self._joints_off_home()
         if off is None:
             return f'{missed}: the arm joints are not measured (/joint_states)'
         if off:
@@ -246,7 +249,9 @@ class NavigateSkill:
 
     def _joints_off_home(self):
         """
-        Return which measured arm joints are off golem_control's 'home', '' or None (unmeasured).
+        Return which measured arm joints are off golem_control's 'home', and the most (rad).
+
+        The joints are '' when all are home and None when they are not measured.
 
         SAFETY: the hands' poses leave each elbow free to stand out, past Nav2's outline. Only
         readings that arrive after this call count, so a silent /joint_states refuses the walk.
@@ -255,11 +260,13 @@ class NavigateSkill:
         names = profile.enabled_joints
         q = self.joint_positions_since(names, self.robot_now(), GRASP_POSE_WAIT_SEC)
         if q is None:
-            return None
+            return None, math.nan
         # not <=, so that a NaN reading counts as off
-        return ', '.join(f'{name} by {q[name] - home:+.2f} rad'
-                         for name, home in zip(names, profile.named_configs['home'])
-                         if not abs(q[name] - home) <= HOME_JOINT_TOL)
+        off = {name: q[name] - home for name, home in zip(names, profile.named_configs['home'])
+               if not abs(q[name] - home) <= HOME_JOINT_TOL}
+        most = math.inf if any(map(math.isnan, off.values())) else max(map(abs, off.values()),
+                                                                       default=0.0)
+        return ', '.join(f'{name} by {rad:+.2f} rad' for name, rad in off.items()), most
 
     def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
         """

@@ -7,7 +7,12 @@ from golem_control.model.profile import load_profile
 import pytest
 
 from golem_skills.robots import robot_profile
-from golem_skills.skills.navigate import HOME_JOINT_TOL, NavigateSkill, viewpoints
+from golem_skills.skills.navigate import (
+    HOME_JOINT_TOL,
+    NavigateSkill,
+    UNWIND_MAX,
+    viewpoints,
+)
 
 HERE = (0.0, 0.0, 0.0)
 
@@ -98,6 +103,14 @@ def test_an_elbow_out_is_brought_in_before_a_walk(at_home):
     arms = Arms(at_home=at_home, joints=[0.55, 0.03])
     assert arms.arms_ready_to_walk(None) is None
     assert arms.sent == ([] if at_home else [HOME]) + [UNWIND, HOME]
+
+
+@pytest.mark.parametrize('off', [UNWIND_MAX + 0.1, math.nan])
+def test_an_elbow_bent_the_other_way_is_not_unwound(off):
+    """SAFETY: a joint too far off home, or without a number, refuses the walk at once."""
+    arms = Arms(at_home=True, joints=[off])
+    assert f'left_shoulder_roll_joint by {off:+.2f} rad' in arms.arms_ready_to_walk(None)
+    assert arms.sent == []
 
 
 @pytest.mark.parametrize('sag', [-0.9, 0.9])

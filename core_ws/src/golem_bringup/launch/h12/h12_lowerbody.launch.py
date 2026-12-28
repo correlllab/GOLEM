@@ -14,7 +14,7 @@ first (golem_bringup.h12_legs.leg_check): a refusal starts no node.
 SAFETY: start_position_verified is the operator's word that the robot is in a safe start
 pose; without it nothing here starts, and safety_node keeps the legs on its zero-gain
 stream. The leg node then waits for safety_node's heartbeat, pre-poses the legs and, on the
-real robot, holds the pre-pose until /lowerbody/confirm_engage.
+real robot, holds the pre-pose until /control/confirm_engage.
 """
 from golem_bringup.h12_legs import leg_node_condition
 from golem_bringup.include import include

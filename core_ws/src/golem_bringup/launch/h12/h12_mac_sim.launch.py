@@ -14,7 +14,7 @@ the SLAM OctoMap only: the Mac sim renders no cameras by default (GOLEM_CAMERAS=
 SAFETY: the operator gates are h12_sim's: the sim's estop box (ENTER on the sim's
 terminal; golem_safety then latches until restart), and the leg policy holds its
 pre-pose until
-    ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+    ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 Start the simulator first; every node joins the launching shell's ROS_DOMAIN_ID, which
 must be a sim domain (safety_node refuses sim:=true on domain 0).

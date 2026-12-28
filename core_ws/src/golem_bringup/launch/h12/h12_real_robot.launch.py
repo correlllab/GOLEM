@@ -19,7 +19,7 @@ start_position_verified:=true:
      and holds there, and the arm controller (use_arms, which follows it), which about 5 s
      after the launch swings BOTH ARMS back, then forward to home, with no confirmation:
      keep clear of them, about 0.4 m behind to 0.6 m ahead of the pelvis;
-  2. ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger engages the policy.
+  2. ros2 service call /control/confirm_engage std_srvs/srv/Trigger engages the policy.
      The leg node refuses it while no arm controller commands, so not with use_arms:=false.
 
 Before the first real run, besides measuring the leg node's worst /lowstate gap

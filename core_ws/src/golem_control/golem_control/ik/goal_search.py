@@ -16,6 +16,7 @@ import time
 import numpy as np
 import pinocchio as pin
 
+from golem_control.controllers.arm_guard import load_guard
 from golem_control.ik.solver import IKSolver, NoIKSolution
 from golem_control.model.profile import load_profile
 from golem_control.model.robot_model import FixedState, RobotModel
@@ -36,6 +37,8 @@ NEAR_ITERS = 20
 REACHED_M = 0.015
 REACHED_RAD = 0.1
 WAY_OUT_M = 0.05
+# A solution may be this much (m) nearer to the body than the arms if those are too near already
+NEARER_M = 0.002
 NICE = 5   # the search gives way to the control tick on a shared core
 
 
@@ -118,8 +121,18 @@ def _descend(solver: IKSolver, start: np.ndarray, iters: int, given_up):
     return now, *_farthest(solver)
 
 
+def _touching(guard, solver: IKSolver, q: np.ndarray, solution: np.ndarray) -> str:
+    """Name the links that solution brings too near, by the arm guard's spheres; empty if none."""
+    there = q.copy()
+    there[solver.robot_model.reduced_mask] = solution
+    room = guard.room(there)
+    worse = np.where(room < np.minimum(0.0, guard.room(q) - NEARER_M), room, np.inf)
+    worst = int(np.argmin(worse))
+    return '' if np.isinf(worse[worst]) else '{} would touch {}'.format(*guard.links(worst))
+
+
 def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool,
-                given_up=lambda: False) -> SearchResult | None:
+                given_up=lambda: False, guard=None) -> SearchResult | None:
     """
     Return the upper joints that bring the wrists to targets, or why not; None if given_up().
 
@@ -129,6 +142,8 @@ def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool
     SAFETY: a far goal that no start reaches fails: its closest solution can take the other hand
     along, into the robot's own body. Close to the body the present posture may have no solution
     at all; then the arms get away with another start's, at most WAY_OUT_M off.
+    guard: the ArmGuard that watches the arms. SAFETY: a solution it would stop is none: the
+    solver's own spheres leave out up to 5 cm of hand and torso.
     """
     for arm, pose in enumerate(targets):
         solver.set_frame_target(f'arm_{arm}', _se3(pose))
@@ -145,6 +160,12 @@ def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool
         if found is None:
             return None
         now, metres, radians = found
+        touching = '' if guard is None else _touching(guard, solver, q, now)
+        if touching:
+            failure = touching
+            if near and first:
+                return SearchResult(None, failure)
+            continue
         if (near and first) or (metres <= REACHED_M and radians <= REACHED_RAD):
             return SearchResult(now)
         if best is None or metres < best[1]:
@@ -159,14 +180,14 @@ def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool
 class InlineGoalSearch:
     """Search in the caller's thread, which waits for it."""
 
-    def __init__(self, solver: IKSolver) -> None:
-        """Search with solver, whose wrist tasks are set."""
-        self.solver = solver
+    def __init__(self, solver: IKSolver, guard=None) -> None:
+        """Search with solver, whose wrist tasks are set, and guard (search_goal)."""
+        self.solver, self.guard = solver, guard
         self._result: SearchResult | None = None
 
     def start(self, targets: np.ndarray, q: np.ndarray, near: bool) -> None:
         """Search the solution for targets from body q (search_goal)."""
-        self._result = search_goal(self.solver, targets, q, near)
+        self._result = search_goal(self.solver, targets, q, near, guard=self.guard)
 
     def poll(self) -> SearchResult | None:
         """Return the result of the search started last, once; None without one."""
@@ -187,14 +208,14 @@ def _serve(spec: SolverSpec, pipe) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     os.nice(NICE)
     try:
-        solver = spec.build()
+        solver, guard = spec.build(), load_guard(load_profile(spec.robot))
         pipe.send('ready')
         while True:
             number, *goal = pipe.recv()
             result = None
             if goal:
                 try:
-                    result = search_goal(solver, *goal, given_up=pipe.poll)
+                    result = search_goal(solver, *goal, given_up=pipe.poll, guard=guard)
                 except Exception as error:
                     result = SearchResult(None, f'{type(error).__name__}: {error}')
             if result is not None:

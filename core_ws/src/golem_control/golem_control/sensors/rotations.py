@@ -22,8 +22,6 @@ __all__ = [
     'xyzw_to_wxyz',
 ]
 
-_DOWN = np.array([0.0, 0.0, -1.0])
-
 
 def quat_mul(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
     """Return the Hamilton product q1 * q2 in float64."""
@@ -50,9 +48,15 @@ def quat_unique(q: np.ndarray) -> np.ndarray:
 
 def quat_apply(q: np.ndarray, v: np.ndarray) -> np.ndarray:
     """Rotate 3-vector v by unit quaternion q (w, x, y, z)."""
-    xyz = q[1:]
-    t = 2.0 * np.cross(xyz, v)
-    return v + q[0] * t + np.cross(xyz, t)
+    # plain numbers: np.cross on one vector takes ten times as long, many times a control tick
+    w, x, y, z = (float(c) for c in q)
+    a, b, c = (float(c) for c in v)
+    tx, ty, tz = 2.0 * (y * c - z * b), 2.0 * (z * a - x * c), 2.0 * (x * b - y * a)
+    return np.array([
+        a + w * tx + y * tz - z * ty,
+        b + w * ty + z * tx - x * tz,
+        c + w * tz + x * ty - y * tx,
+    ])
 
 
 def quat_apply_inverse(q: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -142,12 +146,12 @@ def projected_gravity(q_wxyz: np.ndarray) -> np.ndarray:
     norm = float(np.linalg.norm(q))
     if not np.isfinite(norm) or norm == 0.0:
         raise ValueError(f'the IMU quaternion {q.tolist()} is not a rotation')
-    w, u = q[0] / norm, q[1:] / norm
-    return (
-        _DOWN * (2.0 * w * w - 1.0)
-        - np.cross(u, _DOWN) * w * 2.0
-        + u * np.dot(u, _DOWN) * 2.0
-    )
+    w, x, y, z = (float(c) / norm for c in q)
+    return np.array([
+        2.0 * (w * y - x * z),
+        -2.0 * (w * x + y * z),
+        1.0 - 2.0 * (w * w + z * z),
+    ])
 
 
 def compute_pose_error(pos_cur, quat_cur, pos_des, quat_des) -> tuple[np.ndarray, np.ndarray]:

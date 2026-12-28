@@ -336,6 +336,9 @@ def test_phase2_launch_safety_checks(monkeypatch):
 
     with pytest.raises(RuntimeError, match='start_position_verified:=true'):
         _run_launch('whole_body_control.launch.py', robot='h12', sim='false')
+    with pytest.raises(RuntimeError, match="h12_sim is a simulator's"):
+        _run_launch('whole_body_control.launch.py', robot='h12', sim='false',
+                    start_position_verified='true', calibration_key='h12_sim')
     monkeypatch.setenv('ROS_DOMAIN_ID', '0')
     with pytest.raises(RuntimeError, match='ROS domain 0'):
         _run_launch('whole_body_control.launch.py', robot='h12', sim='true')

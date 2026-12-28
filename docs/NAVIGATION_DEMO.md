@@ -44,7 +44,7 @@ for the leg node's "elastic band released" in the logs, then send the explorer:
 ```bash
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
-ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 ros2 action send_goal /skill/frontier_explore custom_ros_messages/action/SkillFrontierExplore \
   "{min_frontier_cells: 6, blacklist_radius: 0.6, min_goal_distance: 0.7, goal_timeout: 120.0, timeout: {sec: 1800, nanosec: 0}}" \
   --feedback
@@ -79,7 +79,7 @@ MuJoCo (robocasa)                  ROS (golem_ros)
                                       level_odom (odom → base_footprint) ◄─────────────────────────────────┤
                                       OctoMap ─/projected_map─► nav2 costmaps ◄─────────────────────────────┤
                                       level_cloud + pointcloud_to_laserscan ─/converted_scan─► slam_toolbox ┘
-                                      nav2 ─ plan ─► controller ─/cmd_vel─► lowerbody_controller_node
+                                      nav2 ─ plan ─► controller ─/cmd_vel─► lower_control_node
   rt/lowcmd ◄─────────────────────────────────────────── safety_node ◄──────────────┘  (ALMI policy)
 ```
 

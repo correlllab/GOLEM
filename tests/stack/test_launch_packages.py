@@ -1,4 +1,4 @@
-"""Check that the stack test's launch file starts golem_safety and golem_upper_ik.
+"""Check that the stack test's launch file starts golem_safety and golem_control.
 
 It only parses the file, so it runs anywhere:
     python3 -m unittest discover -s tests/stack -p 'test_*.py' -v

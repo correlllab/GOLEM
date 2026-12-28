@@ -1,13 +1,13 @@
 """
-Start the H1-2's leg control: golem_lowerbody_rl's leg node.
+Start the H1-2's leg control: golem_control's leg node.
 
-It starts only with start_position_verified:=true: golem_lowerbody_rl's lowerbody.launch.py
+It starts only with start_position_verified:=true: golem_control's lower_control.launch.py
 (robot h12) runs the policy:= policy on the lowerbody_config run config, the only
 lower-body controller feeding /safety/lowcmd_lower_in.
 
-lowerbody.launch.py refuses, before its node starts, a run config whose sim differs from
+lower_control.launch.py refuses, before its node starts, a run config whose sim differs from
 sim, a real-robot run config without the operator's confirm or with the elastic band's
-release, and a policy the H1-2 does not list (golem_lowerbody_rl's config/h12/robot.yaml).
+release, and a policy the H1-2 does not list (golem_control's config/h12/robot.yaml).
 The top-level files include this block after the others, so each runs the same check
 first (golem_bringup.h12_legs.leg_check): a refusal starts no node.
 
@@ -36,7 +36,7 @@ def generate_launch_description():
                         'starts the leg node'),
         DeclareLaunchArgument(
             'policy', default_value='almi',
-            description="The leg node's policy: almi, fame or walk (golem_lowerbody_rl's "
+            description="The leg node's policy: almi, fame or walk (golem_control's "
                         'config/h12/robot.yaml); any other is refused'),
         DeclareLaunchArgument(
             'sim',
@@ -45,7 +45,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'lowerbody_config',
             description="Required: the leg node's run config, sim or real "
-                        "(golem_lowerbody_rl's config/h12/<name>.yaml) or a path"),
+                        "(golem_control's config/h12/<name>.yaml) or a path"),
     ]
 
     return LaunchDescription(args + [

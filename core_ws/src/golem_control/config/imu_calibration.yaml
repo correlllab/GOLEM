@@ -1,5 +1,5 @@
 # Each robot's torso-IMU (/lowstate imu_state) orientation calibration, keyed by the robot's policy folder name
-# (policies/<robot>/), and each robot's simulators' as <robot>_sim. marl_deploy_node reads the entry its `robot`
+# (policies/<robot>/), and each robot's simulators' as <robot>_sim. whole_body_control_node reads the entry its `robot`
 # parameter names (default the policy folder's name; lmg_sim passes h12_sim) and passes it to
 # MarlController(imu_calibration=...). Exports must have imu.orientation: calibrated (raw policies are refused at
 # start), and a calibrated policy on a robot whose entry is null is refused at start.

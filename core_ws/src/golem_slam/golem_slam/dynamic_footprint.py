@@ -13,10 +13,10 @@ executing or cancelling), the footprint is the body polygon alone: a hand
 reaching for a handle or a counter must not read as the robot colliding with
 it, or Nav2 would stop the base during a grasp. The same body polygon goes out
 until the first message on ``arms_ready_topic``, the arm controller's
-``/left_grasp_frame_pose``: golem_upper_ik's frame_task_server publishes it
+``/left_grasp_frame_pose``: golem_control's upper_control_node publishes it
 once its start-up moves are done (those moves swing the arms behind the
 pelvis, past the local costmap's inflation radius, while the robot cannot
-drive yet); lmg_deploy's marl_deploy_node publishes it whenever /lowstate is
+drive yet); golem_control's whole_body_control_node publishes it whenever /lowstate is
 fresh, so under it the arms count from its start. It also goes
 out while any arm link has no TF within ``max_tf_age``.
 

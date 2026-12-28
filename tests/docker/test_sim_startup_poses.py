@@ -1,4 +1,4 @@
-"""Check each robot's sim copy of the controller's start-up arm moves against golem_upper_ik's config."""
+"""Check each robot's sim copy of the controller's start-up arm moves against golem_control's config."""
 import ast
 from pathlib import Path
 import unittest

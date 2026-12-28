@@ -1,5 +1,5 @@
 # The real G1's config (g1_real_robot.launch.py): the legs from the walking policy, the waist
-# and arms from golem_upper_ik, merged. Keys, units and allowed values: config/example.yaml.
+# and arms from golem_control, merged. Keys, units and allowed values: config/example.yaml.
 # SAFETY: the layer writes every motor from boot, so the robot must already be in Unitree's
 # debug mode, on a gantry, when it starts.
 mode: split_mode

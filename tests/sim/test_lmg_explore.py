@@ -1,4 +1,4 @@
-"""Test the H1-2's frontier exploration on lmg_deploy's policy in the sim, closed loop: the roles run in the containers.
+"""Test the H1-2's frontier exploration on golem_control's policy in the sim, closed loop: the roles run in the containers.
 
 golem_skills' frontier explorer walks the H1-2, on the loco-manipulation game's MARL policy
 (lmg_sim.launch.py), through Nav2 from the spawn until it reports the RoboCasa kitchen

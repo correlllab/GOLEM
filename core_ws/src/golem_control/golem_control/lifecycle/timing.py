@@ -171,12 +171,12 @@ def uses_sim_time(node) -> bool:
     return bool(node.get_parameter('use_sim_time').value)
 
 
-def robot_timer(node, period: float, callback):
+def robot_timer(node, period: float, callback, callback_group=None):
     """Return a timer on node's /clock under use_sim_time, else STEADY_TIME."""
     from rclpy.clock import Clock, ClockType
 
     clock = node.get_clock() if uses_sim_time(node) else Clock(clock_type=ClockType.STEADY_TIME)
-    return node.create_timer(period, callback, clock=clock)
+    return node.create_timer(period, callback, callback_group, clock=clock)
 
 
 class RobotClock:

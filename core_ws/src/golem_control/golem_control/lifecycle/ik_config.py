@@ -31,8 +31,6 @@ CONTROLLER_DEFAULTS = {
     'd_min': 0.02,
     'timeout': 10.0,
     'threshold_ik': 0.001,
-    'threshold_linear': 0.002,
-    'threshold_angular': 0.01,
     'state_timeout': 5.0,
     'startup_timeout': 30.0,
     'startup_move_timeout': 30.0,

@@ -9,6 +9,7 @@ import pinocchio as pin
 from whole_body_harness import make_controller, state_at
 
 from golem_control.controllers import whole_body
+from golem_control.model.profile import GraspTolerance
 from golem_control.ros.grasp_server import _QueuedGoal, GraspTargetServer
 from golem_control.sensors.rotations import projected_gravity, quat_apply
 
@@ -51,7 +52,7 @@ def test_a_goal_is_judged_from_the_tick_after_its_start():
     """The starting tick measures nothing; the goal then runs, and can be canceled, as before."""
     server = GraspTargetServer.__new__(GraspTargetServer)
     server._lock, server._active, server._next = threading.Lock(), None, None
-    server._tolerance = (0.01, 0.1, 0.0)
+    server._tolerance = GraspTolerance(0.01, 0.1, 0.0)
     goal = _QueuedGoal(SimpleNamespace(is_cancel_requested=False), {0: None}, 5.0)
     server._queue = deque([goal])
     calls = []

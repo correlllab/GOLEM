@@ -6,6 +6,7 @@ Shared identically by upper_control_node (split mode) and whole_body_control_nod
 """
 
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import threading
 import time
@@ -20,6 +21,7 @@ from rclpy.node import Node
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
+from golem_control.model.profile import GraspTolerance
 from golem_control.sensors.rotations import (
     quat_apply,
     quat_mul,
@@ -34,7 +36,6 @@ __all__ = [
     'GOALS_IN_FLIGHT',
     'GRASP_ACTION',
     'GRASP_POSE_TOPICS',
-    'GRASP_SETTLE_S',
     'GoalError',
     'GoalJudge',
     'GoalTurns',
@@ -58,7 +59,6 @@ GRASP_ACTION = '/grasp_frame_target'
 GRASP_POSE_TOPICS = ('/left_grasp_frame_pose', '/right_grasp_frame_pose')
 POSE_FRAME = 'pelvis'
 STANCE_FRAME = 'stance'
-GRASP_SETTLE_S = 0.2
 # as many as may come while a far goal's search takes its longest
 GOALS_IN_FLIGHT = 8
 REPLACED = 'replaced by a newer goal'
@@ -129,6 +129,12 @@ class GoalTurns:
         with self._changed:
             return self._successor() is not None
 
+    @contextmanager
+    def between(self):
+        """Yield whether no goal runs or waits, and let none begin inside the block."""
+        with self._changed:
+            yield self._running is None and not self._waiting
+
     def end(self) -> None:
         """End the running goal's turn."""
         with self._changed:
@@ -154,24 +160,30 @@ def pose_error(
 
 
 class GoalJudge:
-    """Decide a goal is reached once every targeted arm stays within tolerance for settle_s."""
+    """Decide a goal is reached once every targeted arm has stayed within the tolerance."""
 
-    def __init__(self, tolerance_m: float, tolerance_rad: float, settle_s: float):
-        """Set tolerances (m, rad) and required continuous settle duration (s)."""
-        self.tolerance_m = float(tolerance_m)
-        self.tolerance_rad = float(tolerance_rad)
-        self.settle_s = float(settle_s)
+    def __init__(self, tolerance: GraspTolerance):
+        """Set the tolerance."""
+        self.tolerance = tolerance
         self._within_since: float | None = None
 
+    @property
+    def within(self) -> bool:
+        """Return whether the errors judged last were within the tolerance."""
+        return self._within_since is not None
+
     def reached(self, now: float, errors: list[tuple[float, float]]) -> bool:
-        """Return True once every (m, rad) error has held within tolerance for settle_s."""
-        within = all(m < self.tolerance_m and rad < self.tolerance_rad for m, rad in errors)
+        """Return True once every (m, rad) error has stayed within the tolerance."""
+        within = all(
+            m < self.tolerance.position_m and rad < self.tolerance.rotation_rad
+            for m, rad in errors
+        )
         if not within:
             self._within_since = None
             return False
         if self._within_since is None:
             self._within_since = now
-        return now - self._within_since >= self.settle_s - 1e-9
+        return now - self._within_since >= self.tolerance.settle_s - 1e-9
 
 
 def lookup_pelvis_transforms(node: Node, frames: list[str]) -> dict[str, tuple]:
@@ -350,16 +362,14 @@ class GraspTargetServer:
     def __init__(
         self,
         node: Node,
-        tolerance_m: float,
-        tolerance_rad: float,
-        settle_s: float,
+        tolerance: GraspTolerance,
         default_timeout_s: float,
         ready,
         broadcast_stance: bool = False,
     ):
         """Start /grasp_frame_target action server on an isolated node/executor."""
         self._node = node
-        self._tolerance = (float(tolerance_m), float(tolerance_rad), float(settle_s))
+        self._tolerance = tolerance
         self._default_timeout_s = float(default_timeout_s)
         self._ready = ready
         self._lock = threading.Lock()
@@ -508,7 +518,7 @@ class GraspTargetServer:
                 self._queue.remove(goal)
                 start_fn(goal.targets, self._active is not None)
                 goal.deadline = now + goal.timeout_s
-                goal.judge = GoalJudge(*self._tolerance)
+                goal.judge = GoalJudge(self._tolerance)
                 if self._active is None:
                     self._active = goal
                 else:

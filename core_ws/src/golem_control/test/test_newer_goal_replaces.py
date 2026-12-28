@@ -19,7 +19,7 @@ from rclpy.parameter import Parameter
 from unitree_hg.msg import LowCmd, LowState
 from whole_body_harness import BEST_EFFORT, Rig, wait_for
 
-from golem_control.model.profile import load_profile
+from golem_control.model.profile import GraspTolerance, load_profile
 from golem_control.ros.grasp_server import _QueuedGoal, GoalTurns, GraspTargetServer, REPLACED
 from golem_control.ros.upper_node import UpperControlNode
 
@@ -36,7 +36,7 @@ class Script:
         self.server = GraspTargetServer.__new__(GraspTargetServer)
         self.server._lock, self.server._queue = threading.Lock(), deque()
         self.server._active = self.server._next = None
-        self.server._tolerance = (0.01, 0.1, 0.0)
+        self.server._tolerance = GraspTolerance(0.01, 0.1, 0.0)
         self.ticks, self.left, self.now = search_ticks, 0, 0.0
         self.started, self.held, self.count = [], [], 0
         self.error = 1.0   # m: every active goal's
@@ -357,6 +357,18 @@ def test_a_row_of_goals_moves_the_hand_without_a_stop(rig):
     speeds = np.linalg.norm(path[5:] - path[:-5], axis=1) / 0.1
     print('hand speed over 0.1 s, m/s:', speeds.min(), np.median(speeds), speeds.max())
     assert speeds.min() > 0.3 * np.median(speeds) and np.median(speeds) > 0.03
+
+
+def test_a_reached_goal_is_still_approached(rig):
+    """REACHED comes within the tolerance; 1.5 s later the hand is nearer to the pose."""
+    pos, quat = rig.grasp_pose(0)
+    goal = pos + 10 * STEP
+    assert ended(rig.send_goal(0, goal, quat, timeout=8.0)[1])[0] == Result.REACHED
+    then = np.linalg.norm(rig.grasp_pose(0)[0] - goal)
+    time.sleep(1.5)
+    rest = np.linalg.norm(rig.grasp_pose(0)[0] - goal)
+    print(f'{then * 1e3:.1f} mm off when reached, {rest * 1e3:.1f} mm at rest')
+    assert then < 0.015 and rest < 0.005
 
 
 def test_a_refused_goal_leaves_the_running_one(rig):

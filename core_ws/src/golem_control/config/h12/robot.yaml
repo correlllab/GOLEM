@@ -49,6 +49,11 @@ planner_frames: [left_grasp_frame, right_grasp_frame]
 grasp_frames:
   left: {frame: left_grasp_frame}
   right: {frame: right_grasp_frame}
+# the whole-body goal search takes solutions up to 15 mm and 0.1 rad off
+grasp_tolerance:
+  position_m: 0.015
+  rotation_rad: 0.1
+  settle_s: 0.2
 imu_frame: torso_link
 
 # Arm postures over enabled_joints (left arm, then right), rad, all inside the joint limits.

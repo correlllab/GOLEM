@@ -66,6 +66,14 @@ grasp_frames:
   left: {frame: left_grasp_frame}
   right: {frame: right_grasp_frame}
 
+# when a /grasp_frame_target goal is REACHED, whichever arm controller runs: every targeted grasp
+# frame has stayed within position_m (m, > 0) and rotation_rad (rad, > 0) of its goal for settle_s
+# (s, > 0). The arm goes on to the goal pose after that
+grasp_tolerance:
+  position_m: 0.015
+  rotation_rad: 0.1
+  settle_s: 0.2
+
 # URDF frame where the /lowstate IMU is mounted
 imu_frame: torso_link
 

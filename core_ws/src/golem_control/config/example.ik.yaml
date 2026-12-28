@@ -27,10 +27,6 @@ controller:
     torso_joint: 0.0
   # largest IK joint velocity at which IK is considered converged (rad/s, > 0)
   threshold_ik: 0.0001
-  # grasp goal linear reach tolerance (m, > 0)
-  threshold_linear: 0.002
-  # grasp goal angular reach tolerance (rad, > 0)
-  threshold_angular: 0.01
   # max wait for first fresh /lowstate before enabling motors (s, > 0)
   state_timeout: 5.0
   # max wait for golem_safety to relay commands on /lowcmd (s, > 0)

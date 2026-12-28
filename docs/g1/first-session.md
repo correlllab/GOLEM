@@ -292,8 +292,8 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
 ```
 
 A goal reports `success: true` (`outcome` 1, `REACHED`) once both grasp frames
-have stayed within `controller.threshold_linear` and `threshold_angular` of
-their targets for 0.2 s. `outcome` 2 (`NOT_REACHED`) means the arms did not
+have stayed within the `grasp_tolerance` of `golem_control`'s
+`config/g1/robot.yaml` of their targets. `outcome` 2 (`NOT_REACHED`) means the arms did not
 get there before the goal's 30 s timeout: check where they stopped (the
 result's message gives each arm's error) before sending the next goal.
 `outcome` 0 (`FAILED`) is a fault: go to step 9.

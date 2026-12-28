@@ -15,11 +15,12 @@ import os
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
-from typing import NamedTuple  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
 
 from custom_ros_messages.action import GraspFrameTarget  # noqa: E402
 import numpy as np  # noqa: E402
 from rclpy.action import ActionServer, CancelResponse  # noqa: E402
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 
 from golem_control.controllers.upper_ik import UpperController  # noqa: E402
@@ -30,7 +31,6 @@ from golem_control.model.profile import load_profile  # noqa: E402
 from golem_control.ros.grasp_server import (  # noqa: E402
     ARMS,
     GRASP_ACTION,
-    GRASP_SETTLE_S,
     GoalError,
     GoalJudge,
     GoalTurns,
@@ -50,13 +50,19 @@ PUBLISH_ERROR_LOG_PERIOD = 1.0
 Result = GraspFrameTarget.Result
 
 
-class _DriveOutcome(NamedTuple):
-    """Hold how one direct Pink IK goal loop ended."""
+@dataclass
+class _Motion:
+    """
+    Hold what moves the arms to a goal, also after it was reached or replaced.
 
-    canceled: bool
-    ik_converged: bool
-    reached: bool
-    blocked: str | None
+    targets: arm -> 4x4 grasp frame in the pelvis frame. stop_ref: stop_reference() of joint_ids.
+    converged: whether the joints have stopped and only their sag is still corrected.
+    """
+
+    targets: dict[str, np.ndarray]
+    joint_ids: list[int]
+    stop_ref: tuple | None = None
+    converged: bool = False
 
 
 def _pose_to_se3_matrix(pos: np.ndarray, quat_wxyz: np.ndarray) -> np.ndarray:
@@ -93,14 +99,12 @@ class UpperControlNode(Node):
         controller = self.config['controller']
         self.timeout = controller['timeout']
         self.threshold_ik = controller['threshold_ik']
-        self.threshold_linear = controller['threshold_linear']
-        self.threshold_angular = controller['threshold_angular']
         self.controller: UpperController | None = None
         self._robot_model = robot_model
         self._init = init
         self._turns = GoalTurns()
-        # (joints, stop reference) of a goal replaced while its arms moved, for the next one
-        self._moving: tuple[list[int], tuple] | None = None
+        self._frames = dict(zip(ARMS, (gf.name for gf in self.profile.grasp_frames)))
+        self._motion: _Motion | None = None   # of the last goal, if it was reached or replaced
         self._pose_pub: GraspPosePublisher | None = None
 
     def start(self) -> None:
@@ -115,6 +119,9 @@ class UpperControlNode(Node):
         )
         self._pose_pub = GraspPosePublisher(self, broadcast_stance=False)
         self.publisher_timer = robot_timer(self, 1.0 / PUBLISH_HZ, self.publisher_callback)
+        self._go_on_timer = robot_timer(
+            self, self.controller.dt, self._go_on, MutuallyExclusiveCallbackGroup()
+        )
         self.grasp_frame_target_server = ActionServer(
             self,
             GraspFrameTarget,
@@ -127,6 +134,9 @@ class UpperControlNode(Node):
     def shutdown(self) -> None:
         """Shut down UpperController (zero-gain or G1 waist hold, then silence)."""
         if self.controller is not None:
+            # SAFETY: no step of the last goal may follow the final command
+            with self._turns.between():
+                self._motion = None
             self.controller.shutdown()
 
     def publisher_callback(self) -> None:
@@ -194,40 +204,89 @@ class UpperControlNode(Node):
 
     def _execute_grasp(self, goal_handle, targets: dict[str, np.ndarray]):
         """
-        Drive targeted grasp frames via Pink IK then settle in steady-state hold.
+        Drive targeted grasp frames via Pink IK until they are within the grasp tolerance.
 
         Return the goal's result, or None once a newer goal waits to replace it.
         """
         ctrl = self.controller
-        frames = dict(zip(ARMS, (gf.name for gf in self.profile.grasp_frames)))
-        joint_ids = ctrl.arm_joint_ids(targets)
-        ctrl.bias_joints = joint_ids
+        motion = None
         try:
-            return self._move_grasp_frames(goal_handle, targets, frames, joint_ids)
+            motion = self._begin_motion(targets)
+            return self._drive(goal_handle, motion, targets)
         finally:
-            ctrl.clear_frame_tasks()
-            ctrl.bias_joints = None
+            # a goal that was reached or replaced leaves its motion to _go_on() or the next goal
+            if self._motion is None:
+                ctrl.clear_frame_tasks()
+                ctrl.bias_joints = None
 
-    def _move_grasp_frames(self, goal_handle, targets, frames, joint_ids):
-        """Run _execute_grasp's goal on the targeted arms' joints; None if it was replaced."""
+    def _begin_motion(self, targets: dict[str, np.ndarray]) -> _Motion:
+        """
+        Set the solver to targets and return their motion.
+
+        If the last goal's motion still moves joints, the solver goes on from their speed, and an
+        arm without a target now goes on to its last one.
+        """
         ctrl = self.controller
+        last, self._motion = self._motion, None
+        moving = last is not None and not last.converged
+        if moving:
+            targets = {**last.targets, **targets}
+        motion = _Motion(targets, ctrl.arm_joint_ids(targets))
+        ctrl.bias_joints = motion.joint_ids
         ctrl.clear_frame_tasks()
         for arm, mat in targets.items():
-            ctrl.add_frame_task(f'{arm}_grasp', frames[arm], mat)
-        moving, self._moving = self._moving, None
-        if moving is None:
+            ctrl.add_frame_task(f'{arm}_grasp', self._frames[arm], mat)
+        if not moving:
             ctrl.update_ik_solver()
-        # else the solver goes on from its present joints and speed, which seeding would stop
         # SAFETY: only after update_ik_solver(), which may change the torque bias a cancel's stop
         # measures from: with the bias before it the stopped arms would step. Joints that move
         # keep what was measured while they rested
-        stop_ref = ctrl.stop_reference(joint_ids, moving)
+        motion.stop_ref = ctrl.stop_reference(
+            motion.joint_ids, (last.joint_ids, last.stop_ref) if moving else None
+        )
+        return motion
 
+    def _step_motion(self, motion: _Motion, steps: int = 1) -> None:
+        """Move the joints by up to steps IK steps, or correct the hold once they stopped."""
+        ctrl = self.controller
+        if motion.converged:
+            ctrl.steady_state_step()
+            return
+        for _ in range(steps):
+            if float(np.max(np.abs(ctrl.control_step_reduced()))) < self.threshold_ik:
+                motion.converged = True
+                ctrl.init_steady_state()
+                return
+
+    def _go_on(self) -> None:
+        """
+        Step the motion of the last goal, if it was reached, while no other goal runs or waits.
+
+        A goal is reached some way off its pose: the arms go on to it, and hold there.
+        """
+        with self._turns.between() as free:
+            if not free or self._motion is None:
+                return
+            try:
+                self._step_motion(self._motion)
+            except Exception as error:
+                # SAFETY: the last command holds; the next goal starts from the measured joints
+                self._drop_motion()
+                self.get_logger().error(f'the arms stop short of their goal: {error}')
+
+    def _drop_motion(self) -> None:
+        """Forget the last goal's motion."""
+        self._motion = None
+        self.controller.clear_frame_tasks()
+        self.controller.bias_joints = None
+
+    def _drive(self, goal_handle, motion: _Motion, targets: dict[str, np.ndarray]):
+        """Step motion until targets are reached or the goal ends; None if it was replaced."""
+        ctrl = self.controller
         timeout = self._goal_timeout(goal_handle.request.timeout)
-        judge = GoalJudge(self.threshold_linear, self.threshold_angular, GRASP_SETTLE_S)
+        judge = GoalJudge(self.profile.grasp_tolerance)
         clock = ctrl.clock
         start_time = clock.now()
-        ik_converged = False
         reached = False
         blocked = None
         steps_owed = 1
@@ -235,43 +294,31 @@ class UpperControlNode(Node):
         while clock.now() - start_time < timeout:
             step_start = clock.now()
             if self._turns.replaced():
-                if not ik_converged:
-                    self._moving = (joint_ids, stop_ref)
+                self._motion = motion
                 return None
-            if not ik_converged:
-                for _ in range(steps_owed):
-                    vel_err = float(np.max(np.abs(ctrl.control_step_reduced())))
-                    if vel_err < self.threshold_ik:
-                        break
-            else:
-                ctrl.steady_state_step()
+            self._step_motion(motion, steps_owed)
 
             if goal_handle.is_cancel_requested:
-                ctrl.stop_joints(joint_ids, stop_ref)
+                ctrl.stop_joints(motion.joint_ids, motion.stop_ref)
                 return self._end_grasp(goal_handle, Result.CANCELED, 'canceled')
 
-            for arm in ARMS:
-                if arm in targets:
-                    errors[arm] = ctrl.frame_pose_error(frames[arm], targets[arm])
+            for arm in targets:
+                errors[arm] = ctrl.frame_pose_error(self._frames[arm], targets[arm])
             fb = GraspFrameTarget.Feedback()
             fb.left_error_m, fb.left_error_rad = errors['left']
             fb.right_error_m, fb.right_error_rad = errors['right']
             goal_handle.publish_feedback(fb)
 
-            if not ik_converged:
-                if vel_err < self.threshold_ik:
-                    ik_converged = True
-                    ctrl.init_steady_state()
-            else:
-                limited = ctrl.steady_state_limited_joints
-                if limited:
-                    blocked = ', '.join(
-                        f'{n} q={q:+.3f} (limit {lim:+.3f})' for n, q, lim in limited
-                    )
-                    break
-                if judge.reached(clock.now(), [errors[arm] for arm in targets]):
-                    reached = True
-                    break
+            if judge.reached(clock.now(), [errors[arm] for arm in targets]):
+                reached = True
+                break
+            if (motion.converged and ctrl.steady_state_limited_joints
+                    and not judge.within):
+                blocked = ', '.join(
+                    f'{n} q={q:+.3f} (limit {lim:+.3f})'
+                    for n, q, lim in ctrl.steady_state_limited_joints
+                )
+                break
 
             dt = ctrl.dt
             clock.sleep(max(0.0, dt - (clock.now() - step_start)))
@@ -284,12 +331,13 @@ class UpperControlNode(Node):
             for arm in targets
         )
         if reached:
+            self._motion = motion
             return self._end_grasp(goal_handle, Result.REACHED, f'reached ({summary})')
         if blocked is not None:
             return self._end_grasp(
                 goal_handle, Result.NOT_REACHED, f'pinned at limit ({blocked}; {summary})'
             )
-        ctrl.stop_joints(joint_ids, stop_ref)
+        ctrl.stop_joints(motion.joint_ids, motion.stop_ref)
         return self._end_grasp(
             goal_handle,
             Result.NOT_REACHED,

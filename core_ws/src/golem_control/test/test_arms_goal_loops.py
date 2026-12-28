@@ -18,6 +18,7 @@ DT = 0.125
 WORK = 0.03125
 TIMEOUT = 1.0
 ITERATIONS = 8  # TIMEOUT / DT
+SETTLE_S = 0.2
 FAR = 1.0  # an error well outside every threshold
 NEAR = 0.0  # an error inside every threshold
 
@@ -225,6 +226,7 @@ def server_of(controller, trace):
     read (the profile, the thresholds, the controller, the goal's frames and the turns); a new
     one the goal paths read must be added here too.
     """
+    from golem_control.model.profile import GraspTolerance
     from golem_control.ros.grasp_server import GoalTurns
     from golem_control.ros.upper_node import UpperControlNode
     server = UpperControlNode.__new__(UpperControlNode)
@@ -232,14 +234,14 @@ def server_of(controller, trace):
     server.get_logger = lambda: logger
     server.robot = 'h12'
     server.profile = SimpleNamespace(
-        grasp_frames=(SimpleNamespace(name='left_grasp'), SimpleNamespace(name='right_grasp')))
+        grasp_frames=(SimpleNamespace(name='left_grasp'), SimpleNamespace(name='right_grasp')),
+        grasp_tolerance=GraspTolerance(position_m=0.015, rotation_rad=0.1, settle_s=SETTLE_S))
     server.controller = controller
     server.timeout = TIMEOUT
     server.threshold_ik = 1e-3
-    server.threshold_linear = 0.002
-    server.threshold_angular = 0.01
     server._turns = GoalTurns()
-    server._moving = None
+    server._frames = {'left': 'left_grasp', 'right': 'right_grasp'}
+    server._motion = None
     return server
 
 
@@ -297,18 +299,34 @@ def outcome(name):
 
 
 # robot-time periods of the settling window: the reached reads a direct goal needs in a row
-SETTLE_READS = 3  # reached at t, t + DT and t + 2 * DT >= t + GRASP_SETTLE_S
+SETTLE_READS = 3  # reached at t, t + DT and t + 2 * DT >= t + SETTLE_S
 
 
 def test_grasp_settling_time_is_whole_periods():
     """The scripted loops' settling takes SETTLE_READS reached reads at DT."""
-    from golem_control.ros.upper_node import GRASP_SETTLE_S
-    assert (SETTLE_READS - 2) * DT < GRASP_SETTLE_S <= (SETTLE_READS - 1) * DT
+    assert (SETTLE_READS - 2) * DT < SETTLE_S <= (SETTLE_READS - 1) * DT
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_both_arm_nodes_judge_a_goal_by_the_robots_one_tolerance(robot):
+    """No node and no IK config has a tolerance of its own, so skills see one on every stack."""
+    from golem_control.lifecycle.ik_config import CONTROLLER_DEFAULTS
+    from golem_control.model.profile import load_profile
+    from golem_control.ros import grasp_server, whole_body_node
+    tolerance = load_profile(robot).grasp_tolerance
+    judge = grasp_server.GoalJudge(tolerance)
+    near = [(0.9 * tolerance.position_m, 0.9 * tolerance.rotation_rad)]
+    assert not judge.reached(0.0, near) and judge.within
+    assert judge.reached(tolerance.settle_s, near)
+    assert not judge.reached(1.0, [(1.1 * tolerance.position_m, 0.0)]) and not judge.within
+    assert not any(key.startswith(('threshold_lin', 'threshold_ang')) for key in
+                   CONTROLLER_DEFAULTS)
+    assert not hasattr(whole_body_node, 'GRASP_TOL_M')
 
 
 def test_grasp_goal_succeeds_once_the_targets_have_settled():
     """
-    A grasp goal succeeds only after its targets stay reached for GRASP_SETTLE_S.
+    A grasp goal succeeds only after its targets stay reached for the settling time.
 
     A read outside the thresholds restarts the window; the hold step's own convergence ends
     nothing.
@@ -346,14 +364,17 @@ def test_grasp_goal_changes_only_the_targeted_arms_bias(arms, ending):
     """
     A grasp goal changes the torque bias of its targeted arms' joints alone, until it ends.
 
-    However it ends (timed out, reached, canceled, a stale state), the bias joints are set
-    before the IK is seeded and cleared after its last step.
+    However it ends (timed out, canceled, a stale state), the bias joints are set before the IK
+    is seeded and cleared after its last step. Reached, the arms go on, and they stay set.
     """
     trace, handle, _, _ = run_goal(request=grasp_request(arms=arms), **ending)
     joints = sorted(joint for arm in arms for joint in {'left': (0, 1), 'right': (2, 3)}[arm])
-    assert entries(trace, 'bias_joints') == [('bias_joints', joints), ('bias_joints', None)]
+    goes_on = handle.status == 'succeeded'
+    assert entries(trace, 'bias_joints') == [('bias_joints', joints)] + (
+        [] if goes_on else [('bias_joints', None)])
     names = [entry[0] for entry in trace]
-    set_at, cleared_at = [i for i, name in enumerate(names) if name == 'bias_joints']
+    set_at, cleared_at = [
+        i for i, name in enumerate([*names, 'bias_joints']) if name == 'bias_joints'][:2]
     assert set_at < names.index('update_ik_solver')
     assert all(set_at < i < cleared_at for i, name in enumerate(names)
                if name in ('ik_step', 'hold_step'))
@@ -462,8 +483,8 @@ def test_direct_goal_steps_the_ik_then_holds_until_reached():
     """
     A direct goal steps the IK until it converges, then holds until the target settles.
 
-    The hold starts after the feedback of the step whose velocity was under threshold_ik, and
-    each period sleeps what is left of it after the step's work.
+    The hold starts with the step whose velocity was under threshold_ik, and each period
+    sleeps what is left of it after the step's work.
     """
     trace, handle, result, _ = run_goal(ik=(FAR, FAR, NEAR),
                                         errors=(FAR,) * 3 + (NEAR,) * SETTLE_READS)
@@ -471,7 +492,7 @@ def test_direct_goal_steps_the_ik_then_holds_until_reached():
     assert handle.status == 'succeeded' and result.success
     start = trace.index(('cancel?', 3))
     assert [entry[0] for entry in trace[start:start + 4]] == [
-        'cancel?', 'feedback', 'init_steady_state', 'sleep']
+        'cancel?', 'feedback', 'sleep', 'hold_step']
     # the last period, which ends the goal, does not sleep
     assert entries(trace, 'sleep') == [('sleep', DT - WORK)] * (3 + SETTLE_READS - 1)
 
@@ -499,3 +520,79 @@ def test_catch_up_ends_at_the_step_that_converges():
     assert steps(trace)[:3] == ['ik_step'] * 2 + ['hold_step']
     assert ik_steps_per_iteration(trace)[:2] == [1, 1]
     assert handle.status == 'succeeded' and result.success
+
+
+def test_a_goal_is_reached_while_the_joints_still_move():
+    """The hand's way to the goal ends a goal, not the joints' rest, as in the other arm node."""
+    trace, handle, result, controller = run_goal(errors=(FAR,) + (NEAR,) * SETTLE_READS)
+    assert steps(trace) == ['ik_step'] * (1 + SETTLE_READS)
+    assert handle.status == 'succeeded' and result.outcome == outcome('REACHED')
+
+
+def test_a_joint_at_its_limit_does_not_fail_a_hand_within_the_tolerance():
+    """A hold that is pinned a few mm off its goal has reached it."""
+    limited = ((('left_elbow_joint', 1.5, 1.5),),)
+    _, handle, _, _ = run_goal(ik=(NEAR,), limited=limited, errors=(NEAR,))
+    assert handle.status == 'succeeded'
+
+
+def reached_server(**script):
+    """Return (server, trace) after a left goal that ended REACHED; the trace starts empty."""
+    trace = []
+    controller = FakeController(trace, **script)
+    server = server_of(controller, trace)
+    handle = FakeGoalHandle(trace, grasp_request())
+    assert server.grasp_frame_target_callback(handle).success
+    trace.clear()
+    return server, trace
+
+
+def test_the_arm_goes_on_to_its_goal_and_holds_there_after_reached():
+    """The IK steps go on until the joints rest, then the hold's; the tasks and bias stay."""
+    server, trace = reached_server(ik=(FAR,) * (SETTLE_READS + 1) + (NEAR,), errors=(NEAR,))
+    for _ in range(4):
+        server._go_on()
+    assert steps(trace) == ['ik_step'] * 2 + ['hold_step'] * 2
+    assert entries(trace, 'clear_frame_tasks', 'bias_joints', 'stop_joints') == []
+
+
+def test_the_arm_does_not_go_on_beside_another_goal():
+    """SAFETY: only one of them commands the joints."""
+    server, trace = reached_server(errors=(NEAR,))
+    assert server._turns.begin(('right',))
+    server._go_on()
+    assert steps(trace) == []
+    server._turns.end()
+    server._go_on()
+    assert steps(trace) == ['ik_step']
+
+
+@pytest.mark.parametrize('ending', [{'cancel_at': 2}, {}, {'ik': (NEAR,), 'stale_at': 2}])
+def test_the_arm_does_not_go_on_after_a_goal_that_was_not_reached(ending):
+    """SAFETY: a canceled, timed-out or stale goal leaves the arms at rest."""
+    trace, script = [], dict(ending)
+    handle = FakeGoalHandle(trace, grasp_request(), script.pop('cancel_at', None))
+    server = server_of(FakeController(trace, **script), trace)
+    server.grasp_frame_target_callback(handle)
+    trace.clear()
+    server._go_on()
+    assert steps(trace) == []
+
+
+def test_a_stale_state_after_reached_ends_the_motion():
+    """SAFETY: the last command holds, and later steps don't go on from an old solution."""
+    server, trace = reached_server(ik=(NEAR,), errors=(NEAR,), stale_at=SETTLE_READS + 1)
+    server._go_on()
+    server._go_on()
+    assert steps(trace) == ['hold_step'] and server.controller.bias_joints is None
+    assert len(entries(trace, 'error')) == 1
+
+
+def test_a_goal_for_the_other_arm_lets_the_first_one_arrive():
+    """The left hand, still on its last way, keeps its task beside the right one's goal."""
+    server, trace = reached_server(errors=(NEAR,))
+    server.grasp_frame_target_callback(FakeGoalHandle(trace, grasp_request(arms=('right',))))
+    assert [entry[2] for entry in entries(trace, 'add_frame_task')] == [
+        'left_grasp', 'right_grasp']
+    assert entries(trace, 'update_ik_solver') == []
+    assert ('stop_reference', [0, 1, 2, 3]) in trace

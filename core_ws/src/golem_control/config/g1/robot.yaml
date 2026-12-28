@@ -67,6 +67,11 @@ grasp_frames:
     rot: [[1.0, 0.0, 0.0],
           [0.0, 0.0, 1.0],
           [0.0, -1.0, 0.0]]
+# the H1-2's values; unmeasured on the real G1
+grasp_tolerance:
+  position_m: 0.015
+  rotation_rad: 0.1
+  settle_s: 0.2
 # unmeasured on the real G1: controller.imu_frame overrides this if needed
 imu_frame: imu_in_pelvis
 

@@ -88,9 +88,6 @@ PREPOSE_MAX_VEL = 0.25      # rad/s, the fastest joint target on that ramp
 PREPOSE_SETTLE_TICKS = 10
 TILT_CHECK_HOLD_S = 5.0     # s standing still before the IMU's tilt is compared, once
 TILT_CHECK_TOL_DEG = 1.0    # deg from the soles' tilt; more is warned about
-GRASP_TOL_M = 0.015
-GRASP_TOL_RAD = 0.1
-GRASP_SETTLE_S = 0.5
 # s a hold of the arm guard gets to stop the arms
 GUARD_SETTLE_S = 0.5
 GRASP_TIMEOUT_S = 10.0
@@ -220,9 +217,7 @@ class WholeBodyControlNode(Node):
 
         self._grasp = GraspTargetServer(
             self,
-            tolerance_m=GRASP_TOL_M,
-            tolerance_rad=GRASP_TOL_RAD,
-            settle_s=GRASP_SETTLE_S,
+            tolerance=self._profile.grasp_tolerance,
             default_timeout_s=GRASP_TIMEOUT_S,
             ready=self._grasp_ready_refusal,
             broadcast_stance=True,

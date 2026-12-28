@@ -15,10 +15,11 @@ import pytest
 from whole_body_harness import Actor, make_controller, Result, SharedSearch, UPPER, wait_for
 
 from golem_control.ik.goal_search import SearchResult
+from golem_control.model.profile import load_profile
 
 LOWSTATE_TIMEOUT_S = 0.1     # s: no command on an older /lowstate
 MARGIN_S = 0.04              # s for a message under way
-SETTLE_S = 0.5               # s a goal must hold
+SETTLE_S = load_profile('h12').grasp_tolerance.settle_s
 # rad and rad/s: the H1-2's upper body 0.2 s before its right wrist met its head, torso, left
 # and right arm
 APPROACH_Q = [-0.761, -0.761, 0.039, 0.612, -0.428, 0.846, -0.014, 0.122,
@@ -497,7 +498,7 @@ def test_a_hand_20_mm_off_has_not_reached_its_goal(whole_body):
     assert outcome(result, 4.0).outcome == Result.NOT_REACHED
 
 
-def test_a_reached_goal_has_been_held_for_half_a_second(whole_body):
+def test_a_reached_goal_has_been_held_for_the_settling_time(whole_body):
     """A hand that only swings through its goal has not reached it (point 15)."""
     rig = whole_body()
     rig.engage()

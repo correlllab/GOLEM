@@ -9,7 +9,7 @@ and URDF/sphere paths come from golem_ros2_models.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import math
 import os
 from types import MappingProxyType
@@ -26,6 +26,7 @@ __all__ = [
     'ROBOT_CONFIG_KEYS',
     'RobotProfile',
     'known_robots',
+    'GraspTolerance',
     'load_profile',
     'robot_config',
 ]
@@ -42,6 +43,7 @@ ROBOT_CONFIG_KEYS = (
     'ee_frames',
     'planner_frames',
     'grasp_frames',
+    'grasp_tolerance',
     'imu_frame',
     'named_configs',
     'startup_sequence',
@@ -67,6 +69,19 @@ class GraspFrame:
     name: str
     parent: str | None
     offset: np.ndarray | None
+
+
+@dataclass(frozen=True)
+class GraspTolerance:
+    """
+    Hold when a hand counts as at its goal, whichever controller moves it.
+
+    It is within position_m and rotation_rad of the goal pose for settle_s on end.
+    """
+
+    position_m: float
+    rotation_rad: float
+    settle_s: float
 
 
 @dataclass(frozen=True, eq=False)
@@ -98,6 +113,7 @@ class RobotProfile:
     ee_frames: tuple[str, str]
     planner_frames: tuple[str, str]
     grasp_frames: tuple[GraspFrame, GraspFrame]
+    grasp_tolerance: GraspTolerance
     imu_frame: str
     held_joints: tuple[str, ...]
     # SAFETY: true keeps held joints at their hold, gains and torque on upper shutdown
@@ -250,6 +266,18 @@ def _grasp_frame(config: dict) -> GraspFrame:
     return GraspFrame(name=config['frame'], parent=config['parent'], offset=_read_only(offset))
 
 
+def _grasp_tolerance(where: str, value) -> dict[str, float]:
+    """Return the checked grasp_tolerance: exactly GraspTolerance's keys, all positive."""
+    keys = [field.name for field in fields(GraspTolerance)]
+    if not isinstance(value, dict) or sorted(value) != sorted(keys):
+        raise ValueError(f"{where}: 'grasp_tolerance' must map exactly {keys} to numbers")
+    numbers = {key: float(_number(where, f'grasp_tolerance.{key}', value[key])) for key in keys}
+    for key, number in numbers.items():
+        if not (np.isfinite(number) and number > 0.0):
+            raise ValueError(f"{where}: 'grasp_tolerance.{key}' must be positive, not {number}")
+    return numbers
+
+
 def _parse_robot_yaml(robot: str, path: str) -> dict:
     """Return the checked data of a robot.yaml file, keyed by ROBOT_CONFIG_KEYS."""
     with open(path, encoding='utf-8') as handle:
@@ -285,6 +313,7 @@ def _parse_robot_yaml(robot: str, path: str) -> dict:
     for key in ('ee_frames', 'planner_frames'):
         _strings(where, key, raw[key], 2)
     config['grasp_frames'] = _grasp_frames(where, raw['grasp_frames'])
+    config['grasp_tolerance'] = _grasp_tolerance(where, raw['grasp_tolerance'])
     if not isinstance(raw['imu_frame'], str) or not raw['imu_frame']:
         raise ValueError(f"{where}: 'imu_frame' must be a name, not {raw['imu_frame']!r}")
     if not isinstance(raw['shutdown_keeps_held_joints'], bool):
@@ -405,6 +434,7 @@ def load_profile(robot: str, robot_yaml: str | None = None) -> RobotProfile:
         ee_frames=tuple(config['ee_frames']),
         planner_frames=tuple(config['planner_frames']),
         grasp_frames=tuple(_grasp_frame(config['grasp_frames'][arm]) for arm in ARMS),
+        grasp_tolerance=GraspTolerance(**config['grasp_tolerance']),
         imu_frame=config['imu_frame'],
         held_joints=held_joints,
         shutdown_keeps_held_joints=bool(config['shutdown_keeps_held_joints']),

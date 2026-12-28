@@ -238,8 +238,13 @@ BLEND_STEP_M = 0.02
 BLEND_STEP_RAD = 0.07
 BLEND_NEAR_M = 0.02
 BLEND_NEAR_RAD = 0.10
-# s of robot time a hand may take to come that near a goal, past the goal's time in the plan
+# s of robot time a hand may go without coming nearer to a goal that is due, and how much
+# nearer (m, rad) counts: a slow arm is waited for, one that stands is not
 BLEND_STALL_SEC = 3.0
+BLEND_PROGRESS_M = 0.002
+BLEND_PROGRESS_RAD = 0.01
+# s of robot time a whole move may fall behind its plan
+BLEND_LATE_MAX_SEC = 20.0
 # s of delay (feedback, a slow hand) the goals after it may make up; the rest shifts the plan
 BLEND_CATCH_UP_SEC = 0.1
 # s of robot time each goal of a retraction after a balance trip may take
@@ -1205,7 +1210,8 @@ class SkillsBase(SkillClients, Perception, Node):
         Each goal goes out while the one before still runs, which the arm controller then ends
         as replaced: once every hand is within BLEND_NEAR_M / BLEND_NEAR_RAD of the running one
         and not before its time in the plan (`times`, s from the start), so the arms never
-        outrun the plan. A hand that takes BLEND_STALL_SEC longer ends the move. A goal passed
+        outrun the plan. A slow hand is waited for (_pass_goal), until the move is
+        BLEND_LATE_MAX_SEC behind its plan. A goal passed
         more than BLEND_CATCH_UP_SEC late moves the times of all later ones: after a gap in the
         feedback the arms go on at the plan's pace and do not rush after it.
 
@@ -1215,10 +1221,12 @@ class SkillsBase(SkillClients, Perception, Node):
         starts = {arm: self._latest_pinch_pose(arm) for arm in goals[-1]}
         check = self._move_halt_check(goals[-1], True, starts, tag)
         began, running, ok = self.robot_now(), None, False
+        late_at = began + BLEND_LATE_MAX_SEC
         try:
             for k, goal in enumerate(goals[:-1]):
-                left = deadline - self.robot_now()
+                left = min(deadline, late_at + times[k]) - self.robot_now()
                 if left <= 0.0:
+                    self.get_logger().warn(f'arm move [{tag}] ended on the way: out of time')
                     return False
                 handle, passed = self._pass_goal(
                     goal, began + times[k], left, outer_gh, f'{tag} {k + 1}/{len(goals)}', check)
@@ -1241,7 +1249,9 @@ class SkillsBase(SkillClients, Perception, Node):
         Send one goal of a path the arms pass through; return (its handle or None, passed).
 
         Returns while the goal still runs, once every hand is near it and robot time `due` [s]
-        has come, or passed False when it ended elsewhere, stalled, was halted or not accepted.
+        has come, or passed False when it ended elsewhere, was halted or not accepted. A hand
+        that is due and comes no nearer for BLEND_STALL_SEC has stopped there: passed if within
+        SPLIT_LIN_TOL / SPLIT_ANG_TOL, as the goals on the way of any split move.
         `left`: s of robot time the goal may run.
         """
         halt = self.arm_halt_reason()
@@ -1249,6 +1259,7 @@ class SkillsBase(SkillClients, Perception, Node):
             self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
             return None, False
         near, last, ended = threading.Event(), {}, Future()
+        best = {'lin': math.inf, 'ang': math.inf, 'at': max(due, self.robot_now())}
 
         def on_feedback(feedback_msg):
             """Note whether every hand is near its target and the plan's time has come."""
@@ -1257,6 +1268,10 @@ class SkillsBase(SkillClients, Perception, Node):
                       'right': (fb.right_error_m, fb.right_error_rad)}
             last['lin'] = max(float(errors[arm][0]) for arm in targets)
             last['ang'] = max(float(errors[arm][1]) for arm in targets)
+            if (last['lin'] < best['lin'] - BLEND_PROGRESS_M
+                    or last['ang'] < best['ang'] - BLEND_PROGRESS_RAD):
+                best.update(lin=min(best['lin'], last['lin']), ang=min(best['ang'], last['ang']),
+                            at=max(due, self.robot_now()))
             if (last['lin'] < BLEND_NEAR_M and last['ang'] < BLEND_NEAR_RAD
                     and self.robot_now() >= due and not near.is_set()):
                 near.set()
@@ -1270,12 +1285,22 @@ class SkillsBase(SkillClients, Perception, Node):
             return None, False
         result = handle.get_result_async()
         result.add_done_callback(ended.set_result)
-        # wakes at once for either: the goals are closer together than the wait's polls
-        self._wait_future(
-            ended, min(left, max(0.0, due - self.robot_now()) + BLEND_STALL_SEC),
-            outer_gh, halt_check=halt_check, robot_time=True)
+        until, stood = self.robot_now() + left, False
+        while not ended.done():
+            # it moves on while the hand comes nearer
+            end = min(until, best['at'] + BLEND_STALL_SEC)
+            # wakes at once for either: the goals are closer together than the wait's polls
+            self._wait_future(ended, end - self.robot_now(), outer_gh, halt_check=halt_check,
+                              robot_time=True)
+            if self.robot_now() < end:
+                break   # ended, halted or canceled
+            if end < until and best['at'] + BLEND_STALL_SEC <= end:
+                stood = bool(last) and last['lin'] < SPLIT_LIN_TOL and last['ang'] < SPLIT_ANG_TOL
+                break
+            if end >= until:
+                break
         response = result.result() if result.done() else None
-        if near.is_set() and response is None:
+        if (near.is_set() or stood) and response is None:
             return handle, True
         self._note_arm_move_status(response, f'arm move {tag!r}')
         at = (f'{last["lin"] * 1000:.1f}mm {last["ang"]:.3f}rad off' if last

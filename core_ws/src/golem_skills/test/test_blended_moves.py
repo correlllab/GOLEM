@@ -55,7 +55,8 @@ class Arm:
     Stand in for an arm controller in which a newer goal replaces the running one.
 
     `script`: goal number -> what happens to it: 'reach' (the default), 'off' (the hand stays
-    50 mm away), 'gap' (its feedback comes only after 0.25 s), 'refuse' (it ends FAILED and
+    50 mm away), 'slow' (it comes from 60 mm in 0.6 s), 'stand' (it stops 23 mm away),
+    'gap' (its feedback comes only after 0.25 s), 'refuse' (it ends FAILED and
     replaces nothing) or 'short' (it ends NOT_REACHED 10 mm away).
     """
 
@@ -84,7 +85,9 @@ class Arm:
         for _ in range(500):
             if goal.result.done():
                 return
-            goal.report(0.05 if what == 'off' else 0.01 if what == 'short' else 0.001)
+            since = time.monotonic() - goal.sent
+            goal.report({'off': 0.05, 'short': 0.01, 'stand': 0.023,
+                         'slow': max(0.001, 0.06 - 0.1 * since)}.get(what, 0.001))
             if what == 'short':
                 goal.end(GoalStatus.STATUS_ABORTED, Result.NOT_REACHED, 'held off')
             elif what == 'reach' and time.monotonic() - goal.sent > 0.4:
@@ -153,6 +156,27 @@ def test_a_hand_that_stays_behind_ends_the_move(move, at):
     reached, arm = move({at: 'off'})
     assert not reached
     assert len(arm.goals) == at + 1 and arm.goals[-1].canceled
+
+
+def test_a_slow_hand_is_waited_for_while_it_comes_nearer(move):
+    """A hand that needs longer than BLEND_STALL_SEC but keeps coming does not end the move."""
+    reached, arm = move({1: 'slow'})
+    assert reached and len(arm.goals) == 3
+    assert arm.goals[2].sent - arm.goals[1].sent > base.BLEND_STALL_SEC
+
+
+def test_a_slow_hand_is_not_waited_for_without_end(move, monkeypatch):
+    """A move that falls BLEND_LATE_MAX_SEC behind its plan ends, its goal canceled."""
+    monkeypatch.setattr(base, 'BLEND_LATE_MAX_SEC', 0.2)
+    reached, arm = move({1: 'slow'})
+    assert not reached and len(arm.goals) == 2 and arm.goals[1].canceled
+
+
+def test_a_hand_that_stops_within_the_split_tolerance_goes_on(move):
+    """A goal on the way counts as reached 23 mm off, as in a move that stops at each goal."""
+    reached, arm = move({1: 'stand'})
+    assert reached and len(arm.goals) == 3
+    assert arm.goals[2].sent - arm.goals[1].sent >= base.BLEND_STALL_SEC
 
 
 @pytest.mark.parametrize('at', [1, 2])

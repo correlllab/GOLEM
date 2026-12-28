@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>golem_agent</name>
+  <version>0.0.0</version>
+  <description>Agent node: the robot's data and its skills, arms, hands and navigation (both robots)</description>
+  <maintainer email="maxlconway@gmail.com">maxconway</maintainer>
+  <license>MIT</license>
+
+  <depend>rclpy</depend>
+  <depend>action_msgs</depend>
+  <depend>custom_ros_messages</depend>
+  <depend>geometry_msgs</depend>
+  <depend>magpie_msgs</depend>
+  <depend>nav2_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>rosidl_runtime_py</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>tf2_ros</depend>
+  <depend>unitree_hg</depend>
+  <!-- the arms' home posture -->
+  <exec_depend>golem_control</exec_depend>
+  <!-- the workspace state's format -->
+  <exec_depend>golem_slam</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <!-- mcp (with anyio, starlette and uvicorn) has no rosdep key; the ros image pip-installs it
+       at its locked version (docker/locks/ros-amd64-13.txt). -->
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <!-- the skills' names and types, compared with interfaces.py -->
+  <test_depend>golem_skills</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

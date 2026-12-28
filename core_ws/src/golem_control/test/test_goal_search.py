@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from whole_body_harness import make_controller, state_at
 
+from golem_control.controllers.arm_guard import ABORT_PREFIX
 from golem_control.controllers.whole_body import NEAR_M, NEAR_RAD
 from golem_control.ik import goal_search
 from golem_control.ik.goal_search import (
@@ -225,6 +226,49 @@ def test_arms_that_touch_the_body_get_away(solver_and_starts, searched, near, ar
     for arm in arms:
         pos, _ = ctrl.poses.get_frame_pose_body(ctrl.ee_frames[arm], q)
         assert np.linalg.norm(pos - targets[arm, :3]) < REACHED_M
+
+
+# rad: torso and left arm in the simulator, one step of 8 cm before the wrist reached the torso
+BESIDE_THE_TORSO = [0.234, -0.516, 0.903, -1.874, -0.753, -0.664, 0.201, 1.055]
+
+
+@pytest.mark.parametrize('near', [True, False])
+def test_a_goal_that_puts_the_hand_into_the_body_is_refused(near):
+    """SAFETY: a goal no posture reaches without a touch has no solution; the arms stay."""
+    ctrl = make_controller()
+    q = ctrl.default.copy()
+    q[12:20] = BESIDE_THE_TORSO
+    state = state_at(q)
+    ctrl.reset(state)
+    before = ctrl.seed_q.copy()
+    turned = quat_mul(quat_from_rotvec(np.array([0.0, 0.0, -np.pi / 4])),
+                      quat_from_rotvec(np.array([0.0, np.pi / 4, 0.0])))
+    goal = np.array([0.162, 0.107, 0.014])
+    if near:
+        ctrl.request_grasp_goal({0: (goal, turned)})
+        ctrl.step(state)
+        fault = ctrl.take_arm_fault()
+        assert fault.startswith(ABORT_PREFIX) and 'would touch torso_link' in fault
+        np.testing.assert_allclose(ctrl.seed_q, before, atol=1e-9)
+    else:
+        targets = ctrl.believed.copy()
+        targets[0] = ctrl.grasp_to_wrist_pose(0, goal, turned)
+        result = search_goal(ctrl.search.solver, targets, q, False, guard=ctrl.search.guard)
+        assert result.q is None and result.failure
+
+
+def test_arms_too_near_the_body_may_move_away(solver_and_starts, searched):
+    """From a posture the arm guard would not allow, a goal that leads out of it is taken."""
+    ctrl = make_controller()
+    q, solver, _ = solver_and_starts
+    q = q.copy()
+    q[ARMS.start - 1:] = TOUCHING
+    guard = ctrl.search.guard
+    assert guard.room(q).min() < 0.0
+    result = search_goal(solver, searched[2], q, False, guard=guard)
+    assert result.q is not None
+    q[ARMS.start - 1:] = result.q
+    assert guard.room(q).min() >= 0.0
 
 
 def test_the_policy_sees_a_goal_only_once_it_is_solved():

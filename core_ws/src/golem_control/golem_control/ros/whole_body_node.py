@@ -29,7 +29,6 @@ import time  # noqa: E402
 
 from ament_index_python.packages import get_package_share_directory  # noqa: E402
 from geometry_msgs.msg import Twist  # noqa: E402
-from golem_safety.arm_guard import ArmGuard, spheres_path  # noqa: E402
 from golem_safety.console import never_wait_for_terminal  # noqa: E402
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
@@ -41,7 +40,7 @@ from std_msgs.msg import Bool, String  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 from unitree_hg.msg import LowCmd, LowState  # noqa: E402
 
-from golem_control.controllers.arm_guard import ABORT_PREFIX, GuardedArms  # noqa: E402
+from golem_control.controllers.arm_guard import ABORT_PREFIX, GuardedArms, load_guard  # noqa: E402
 from golem_control.controllers.whole_body import (  # noqa: E402
     WholeBodyController,
     WholeBodyState,
@@ -92,12 +91,7 @@ TILT_CHECK_TOL_DEG = 1.0    # deg from the soles' tilt; more is warned about
 GRASP_TOL_M = 0.015
 GRASP_TOL_RAD = 0.1
 GRASP_SETTLE_S = 0.5
-# The arm guard's room between the spheres (m), reaction time (s), braking (m/s^2) and the time a
-# hold gets to stop the arms (s).
-# SAFETY: a middle value from one stop on the real H1-2 and the sim's, not a bound
-GUARD_MARGIN_M = -0.005
-GUARD_REACT_S = 0.06
-GUARD_BRAKE_MPS2 = 5.0
+# s a hold of the arm guard gets to stop the arms
 GUARD_SETTLE_S = 0.5
 GRASP_TIMEOUT_S = 10.0
 SEARCH_START_S = 60.0       # the arm goals' search process loads its model in this time
@@ -177,14 +171,7 @@ class WholeBodyControlNode(Node):
         self._policy_name = explicit_policy_name or policy_key(self._ctrl.cfg.get('source'))
 
         self._guard = GuardedArms(
-            ArmGuard(
-                self._profile.urdf_path,
-                list(self._profile.body_joints),
-                GUARD_MARGIN_M,
-                GUARD_REACT_S,
-                GUARD_BRAKE_MPS2,
-                spheres_path(self._profile.robot),
-            ),
+            load_guard(self._profile),
             GUARD_SETTLE_S,
         )
 

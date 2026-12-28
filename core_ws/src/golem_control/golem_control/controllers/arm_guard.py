@@ -1,14 +1,32 @@
 """Hold the arms when golem_safety's ArmGuard sees one about to touch the body or the other arm."""
 
-from golem_safety.arm_guard import ArmGuard, Breach
+from golem_safety.arm_guard import ArmGuard, Breach, spheres_path
 import numpy as np
 
-__all__ = ['ABORT_PREFIX', 'CONFIRM_TICKS', 'GuardedArms']
+__all__ = ['ABORT_PREFIX', 'CONFIRM_TICKS', 'GuardedArms', 'load_guard']
 
 # Control ticks in a row a breach must last. In recorded walks the arms' swing breached for one to
 # three at a time, a real collision for 20 or more
 CONFIRM_TICKS = 4
-ABORT_PREFIX = 'arm guard: '  # starts the message of every goal the guard ends; callers match it
+# The guard's room between the spheres (m), reaction time (s) and braking (m/s^2).
+# SAFETY: a middle value from one stop on the real H1-2 and the sim's, not a bound
+MARGIN_M = -0.005
+REACT_S = 0.06
+BRAKE_MPS2 = 5.0
+# starts each message of a goal the guard ends or refuses; callers match it
+ABORT_PREFIX = 'arm guard: '
+
+
+def load_guard(profile) -> ArmGuard:
+    """Return the guard of profile's robot, for its body joints in /lowcmd slot order."""
+    return ArmGuard(
+        profile.urdf_path,
+        list(profile.body_joints),
+        MARGIN_M,
+        REACT_S,
+        BRAKE_MPS2,
+        spheres_path(profile.robot),
+    )
 
 
 class GuardedArms:

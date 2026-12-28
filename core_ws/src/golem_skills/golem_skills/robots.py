@@ -68,7 +68,7 @@ class RobotProfile:
     # None: they stay where they are
     walk_posture: Optional[dict] = None
     # arm -> pinch-frame pose (as prep_posture) the hands go by when they reach walk_posture
-    # with an elbow out: one that leaves the elbows a single place, from where they end right
+    # with an elbow out: one from which they end with walk_posture's joints
     walk_unwind: Optional[dict] = None
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
@@ -117,14 +117,15 @@ H12_HOME = {
     'right': (0.4660, -0.2095, 0.0956, 0.0, 0.0, 0.0, 1.0),
 }
 
-# The hands beside the chest, raised and turned outward: the body and the wrists' pitch limits
-# leave the elbows one place there, and from it the hands' way to 'home' ends with home's
-# joints. Found and checked by kinematics on golem_control's two arm controllers, from the
-# staging and look postures; golem_control may stop up to 14 mm and 0.10 rad short of it.
-# Unmeasured on the real H1-2.
+# The hands ahead of the shoulders, 0.28 m above the pelvis and rolled palm up: sent there and
+# back, they reach 'home' with home's joints from nearly every elbow position a grasp leaves.
+# Found and checked by kinematics on golem_control's two arm controllers. At the posture every
+# torso and arm joint has at least 0.12 rad to the angle where golem_safety's estop latches.
+# SAFETY: on the way the split controller's wrist pitch comes as near as 0.017 rad to it, where
+# it often stands already with the elbow out. Unmeasured on the real H1-2.
 H12_UNWIND = {
-    'left': (0.3460, 0.3444, 0.3440, -0.4654, -0.4899, -0.0315, 0.7365),
-    'right': (0.3460, -0.3444, 0.3440, 0.4654, -0.4899, 0.0315, 0.7365),
+    'left': (0.3670, 0.2204, 0.2777, 0.9661, -0.0757, 0.1424, 0.2016),
+    'right': (0.3670, -0.2204, 0.2777, -0.9661, -0.0757, -0.1424, 0.2016),
 }
 
 # The H1-2's hand-camera looks (look_aim.py), designed offline on golem_upper_ik's IK

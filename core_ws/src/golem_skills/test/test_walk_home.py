@@ -5,6 +5,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from golem_control.ik.solver import IKSolver
+from golem_control.lifecycle.ik_config import load_ik_config
 from golem_control.model.profile import load_profile
 from golem_control.model.robot_model import FixedState, RobotModel
 from golem_skills.perception_utils import line_waypoints, matrix_to_pose, pose_to_matrix
@@ -19,14 +20,17 @@ import yaml
 
 # an arm link's name: the hands' links have others
 ARM_LINKS = ('shoulder', 'elbow', 'wrist')
+# rad: the least each torso and arm joint may keep to its estop angle at walk_unwind
+ESTOP_ROOM = 0.1
 
 
 @pytest.fixture(scope='module')
 def arms():
-    """Return the H1-2's model, its IK solver and the arm joints' indices."""
+    """Return the H1-2's model in the split controller's clip, its IK solver, the arm joints."""
     profile = load_profile('h12')
     model = RobotModel(profile)
     model.state_subscriber = FixedState(np.zeros(len(profile.body_joints)))
+    model.set_position_limits(load_ik_config('h12', 'safety_split')['limits']['q_clip_limits'])
     solver = IKSolver(model, profile.named_configs, dt=1 / 30, d_min=0.02)
     return model, solver, profile.slots(profile.enabled_joints)
 
@@ -61,8 +65,28 @@ def _poses(posture):
     return out
 
 
+def _estop_room(q):
+    """Return the least room (rad) of a torso or arm joint to where golem_safety latches."""
+    share = get_package_share_directory('golem_safety')
+    with open(os.path.join(share, 'robots', 'h12.yaml')) as f:
+        robot = yaml.safe_load(f)
+    # the default config of the split and the whole-body launches
+    with open(os.path.join(share, 'config', 'h12', 'relax_safety_split.yaml')) as f:
+        offset = yaml.safe_load(f)['limits']['estop']['position_offset']
+    first, last = robot['upper_slots']
+    upper = [joint for joint in robot['joints'] if first <= joint['slot'] <= last]
+    index = load_profile('h12').slots([joint['name'] for joint in upper])
+    low, high = np.array([(joint['position'][0] + offset[joint['slot']],
+                           joint['position'][1] - offset[joint['slot']]) for joint in upper]).T
+    return np.minimum(q[index] - low, high - q[index]).min()
+
+
 def test_the_unwinding_posture_brings_the_elbows_home(arms):
-    """From a staging posture the hands reach home with an elbow out, and by the posture right."""
+    """
+    From a staging posture the hands reach home with an elbow out, and by the posture right.
+
+    SAFETY: at the posture no joint is near the angle where golem_safety's estop latches.
+    """
     _, solver, joints = arms
     robot = robot_profile('h12')
     home, unwind = _poses(robot.walk_posture), _poses(robot.walk_unwind)
@@ -72,7 +96,9 @@ def test_the_unwinding_posture_brings_the_elbows_home(arms):
         q[joints] = named[f'staging_{side}']
         out = _follow(solver, q, home)
         assert np.abs(out[joints] - named['home']).max() > 0.5
-        back = _follow(solver, _follow(solver, out, unwind), home)
+        there = _follow(solver, out, unwind)
+        assert _estop_room(there) > ESTOP_ROOM
+        back = _follow(solver, there, home)
         # a third of the tolerance is left for the real arms' sag and tracking error
         assert np.abs(back[joints] - named['home']).max() < HOME_JOINT_TOL * 2 / 3
 

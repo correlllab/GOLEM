@@ -415,26 +415,20 @@ class FindObject:
 
     def _visit(self, pose, how, obj, run, gh, search, end=None):
         """
-        Walk to `pose` (x, y, yaw in map), settle and look; the step slot is held to the settle.
+        Walk to `pose` (x, y, yaw in map), settle and look.
 
         The walk is canceled at `end` (s, robot_now()'s; None: no limit), when the time for
         exploring is over. Return (ObjectSighting or None, whether the robot got there).
         """
-        if not self._step_slot.acquire(False):
-            self.get_logger().warn('find: a /skill/step is running; not walking')
+        search.new_walk()
+        limit = math.inf if end is None else max(0.0, end - self.robot_now())
+        why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk, limit=limit)
+        if why is not None:
+            self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
             return None, False
-        try:
-            search.new_walk()
-            limit = math.inf if end is None else max(0.0, end - self.robot_now())
-            why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk, limit=limit)
-            if why is not None:
-                self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
-                return None, False
-            self._settle_after_walk(run, gh)
-            # the observed grid is stamped by the camera's clock, not robot_now()'s
-            self._arrived = self.get_clock().now().nanoseconds * 1e-9
-        finally:
-            self._step_slot.release()
+        self._settle_after_walk(run, gh)
+        # the observed grid is stamped by the camera's clock, not robot_now()'s
+        self._arrived = self.get_clock().now().nanoseconds * 1e-9
         for look in range(ARRIVAL_LOOKS):
             if look:
                 self._sleep_robot(LOOK_AGAIN_SEC, threading.Event())

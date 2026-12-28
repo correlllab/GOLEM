@@ -136,7 +136,8 @@ class SkillClients:
         steady time, `result_timeout` s of robot time. When the result wait
         ends early (timeout, outer-skill cancel, `stop_event` set or
         `halt_check` returning a reason), the goal is canceled ON THE SERVER.
-        Arm goals pass `halt_check=self.arm_halt_reason`.
+        Arm goals pass `halt_check=self.arm_halt_reason`. Its result then stays in
+        _open_results: the cancel's answer does not say that the motion has ended.
         """
         if result_timeout <= 0.05:
             self.get_logger().error('no time left to send action goal')
@@ -150,12 +151,14 @@ class SkillClients:
             self.get_logger().error('action goal rejected or send timed out')
             return None
         # the result comes when the robot has moved: robot time
-        response = self._wait_future(handle.get_result_async(), result_timeout,
+        result = handle.get_result_async()
+        response = self._wait_future(result, result_timeout,
                                      outer_gh, stop_event=stop_event,
                                      halt_check=halt_check, robot_time=True)
         if response is None:
             # SAFETY: cancel on the server; dropping the local future would
             # leave the robot executing an orphaned goal
             self.get_logger().warn('canceling in-flight inner action goal')
+            self._open_results = [r for r in self._open_results if not r.done()] + [result]
             self._wait_future(handle.cancel_goal_async(), 2.0)
         return response

@@ -37,7 +37,8 @@ ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
   "{dy: 0.2}" --feedback
 ```
 
-Wait for the active step to finish. Overlapping step requests are rejected.
+One skill runs at a time. A goal sent meanwhile is accepted and aborted at once with
+`busy: <skill> is running`; after a cancel, wait for the result before the next goal.
 Read `outcome`, `message` and `moved_dx`, `moved_dy`, `moved_dyaw`. A step can
 be shortened. Stop arm work on `UNSTEADY`. Check actual pose after `OVERSHOT`.
 

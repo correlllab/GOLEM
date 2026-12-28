@@ -27,8 +27,9 @@ HOST = '127.0.0.1'
 # what the model is told before its first turn
 INSTRUCTIONS = """You control a real or simulated humanoid robot through these tools.
 Start with get_state, and look before you move. One motion runs at a time: it returns a goal_id;
-call wait_goal until it has ended, and read the result before the next one. If it failed, find
-out why before trying again. Never work round a refusal. Call cancel when something looks wrong,
+call wait_goal until it has ended, and read the result before the next one. To move an object,
+grasp it, check that the grasp succeeded, then place it. If a motion failed, find out why before
+trying again. Never work round a refusal. Call cancel when something looks wrong,
 and tell the user: they hold the emergency stop, you do not."""
 
 

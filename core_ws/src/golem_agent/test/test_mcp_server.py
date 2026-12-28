@@ -142,6 +142,17 @@ def test_leaves_the_arm_to_the_skill(served):
     assert all(goal.timeout.sec == 300 for _, goal in served[0].sent)
 
 
+def test_places_what_the_hand_holds(served):
+    """By default place sets down; a drop height reaches the skill, a wild one is refused."""
+    down, drop, wild = _talk(
+        served[2], ('place', {'place_target': 'blue block'}),
+        ('place', {'place_target': 'bowl', 'drop_height_m': 0.1}),
+        ('place', {'place_target': 'bowl', 'drop_height_m': 2.0}))[2]
+    assert not down.isError and not drop.isError and wild.isError
+    assert [name for name, _ in served[0].sent] == ['place', 'place']
+    assert [goal.height for _, goal in served[0].sent] == pytest.approx([0.0, 0.1])
+
+
 def test_moves_a_hand_from_where_it_is(served):
     """move_hand adds to the measured pose and leaves the other hand without a target."""
     agent = served[0]

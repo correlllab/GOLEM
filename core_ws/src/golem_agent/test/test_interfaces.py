@@ -10,7 +10,11 @@ def test_every_skill_is_listed():
     """Each of golem_skills' actions is there under its name, topic and type, as a motion."""
     for robot in ROBOTS:
         table = actions(robot)
+        # golem_skills drops pick_place: a caller grasps, reads the result, then places
+        assert 'pick_place' not in table
         for name, (kind, topic) in base.SKILL_ACTIONS.items():
+            if name == 'pick_place':
+                continue
             assert (table[name].kind, table[name].name, table[name].moves) == (kind, topic, True)
 
 
@@ -21,6 +25,15 @@ def test_no_low_level_or_operator_interface(robot):
     names += [e.name for e in (*actions(robot).values(), *services(robot).values())]
     for word in ('lowcmd', 'cmd_vel', 'confirm', 'elastic_band', '/workspace/clear', '/sim/'):
         assert not [name for name in names if word in name]
+
+
+def test_listens_to_golem_control():
+    """The controller's state and policy come from golem_control's latched topics."""
+    for robot in ROBOTS:
+        table = streams(robot)
+        assert table['control_state'].topic == '/control/state'
+        assert table['control_policy'].topic == '/control/active_policy'
+        assert table['control_state'].latched and table['control_policy'].latched
 
 
 def test_g1_has_its_own_hands_and_one_camera():

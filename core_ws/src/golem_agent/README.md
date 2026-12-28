@@ -55,10 +55,10 @@ motion returns a `goal_id` at once and `wait_goal` follows it. The vision models
 grip force are only in the Python interface.
 
 ```python
-goal = SkillPickPlace.Goal(target_object='mug', place_target='sink')
-call = agent.send_goal('pick_place', goal)    # raises Refused, with the reason
-call.wait(300.0)                              # in the agent's thread, never in a callback
-print(call.succeeded, call.error or call.result.message)
+grasp = agent.send_goal('grasp', SkillGrasp.Goal(target_object='mug'))   # may raise Refused
+grasp.wait(300.0)                             # in the agent's thread, never in a callback
+if grasp.succeeded:                           # the hand holds the mug until place opens it
+    place = agent.send_goal('place', SkillPlace.Goal(place_target='sink'))
 ```
 
 ## Configuration

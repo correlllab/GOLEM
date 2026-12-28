@@ -37,6 +37,8 @@ FRAME_MAX_AGE_SEC = 2.0
 HAND_CALL_SEC = 15.0
 # s one hand move may take
 HAND_MOVE_SEC = 15.0
+# m: the highest a tool lets place drop an object from
+DROP_MAX_M = 0.3
 # ended goals wait_goal can still be asked for
 GOALS_KEPT = 50
 
@@ -242,23 +244,25 @@ class Toolbox:
     def grasp(self, target_object: str, arm: AutoArm = 'auto', from_above: bool = False,
               time_limit_sec: float = 300.0) -> dict:
         """
-        Pick up an object and lift it.
+        Pick up an object and lift it. The hand holds it until place or set_hand opens it.
 
         Name the part to hold when it matters: 'screwdriver handle'.
         """
         return self._start('grasp', timeout=time_limit_sec, target_object=target_object, arm=arm,
                            top_down=from_above)
 
-    def place(self, place_target: str, arm: AutoArm = 'auto',
+    def place(self, place_target: str, arm: AutoArm = 'auto', drop_height_m: float = 0.0,
               time_limit_sec: float = 180.0) -> dict:
-        """Release the held object above something, such as 'blue bowl'."""
-        return self._start('place', timeout=time_limit_sec, place_target=place_target, arm=arm)
+        """
+        Set the held object down on something, such as 'blue block'. Grasp it first.
 
-    def pick_place(self, target_object: str, place_target: str, arm: AutoArm = 'auto',
-                   time_limit_sec: float = 420.0) -> dict:
-        """Pick up an object and release it above another thing."""
-        return self._start('pick_place', timeout=time_limit_sec, target_object=target_object,
-                           place_target=place_target, arm=arm)
+        A drop_height_m above 0 opens the hand that far above the target instead, as for 'bowl'.
+        The object can be released although the goal failed: read the message, then look.
+        """
+        if not 0.0 <= drop_height_m <= DROP_MAX_M:
+            raise Refused(f'drop_height_m must be from 0 to {DROP_MAX_M}')
+        return self._start('place', timeout=time_limit_sec, place_target=place_target, arm=arm,
+                           height=float(drop_height_m))
 
     def move_hand(self, arm: Arm, forward_m: float = 0.0, left_m: float = 0.0,
                   up_m: float = 0.0) -> dict:

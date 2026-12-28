@@ -38,7 +38,7 @@ fi
 
 # toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)
 READ='get_state look wait_goal cancel recall'
-MOTION='step go_to navigate explore locate grasp place pick_place move_hand set_hand'
+MOTION='step go_to navigate explore locate grasp place move_hand set_hand'
 ALLOWED=$READ
 [ "$YES" = 0 ] || ALLOWED="$READ $MOTION"
 
@@ -80,7 +80,8 @@ tools: []
 ---
 You control a humanoid robot, only through the tools of the golem MCP server. Start with
 get_state, and look before you move. One motion runs at a time: call wait_goal until it has
-ended, and read the result before the next one. Never work round a refusal. Call cancel when
+ended, and read the result before the next one. To move an object, grasp it, check that the
+grasp succeeded, then place it. Never work round a refusal. Call cancel when
 something looks wrong, and tell the user: they hold the emergency stop, you do not.
 AGENT_FILE
     ASK=''

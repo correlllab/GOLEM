@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from custom_ros_messages.action import (
     GraspFrameTarget, SkillFrontierExplore, SkillGrasp, SkillLocate, SkillNavigate,
-    SkillPickPlace, SkillPlace, SkillRetrieveMemory, SkillStep)
+    SkillPlace, SkillRetrieveMemory, SkillStep)
 from custom_ros_messages.msg import DetectionBundle
 from custom_ros_messages.srv import (
     GeminiPoint, GeminiQuery, MarkMemoryStale, SamSegment, SavePlace, SetHandPose)
@@ -82,9 +82,9 @@ def streams(robot):
         'workspace': Stream(String, '/workspace/state'),
         # the map cells object memory has seen
         'observed': Stream(OccupancyGrid, '/object_memory/observed', latched=True, steady=False),
-        # which controller runs: golem_lowerbody_rl's leg policy or lmg_deploy's state
-        'leg_policy': Stream(String, '/lowerbody/active_policy', latched=True, steady=False),
-        'whole_body_state': Stream(String, '/marl_deploy_node/state', latched=True, steady=False),
+        # golem_control's lifecycle state, and the policy that drives the robot, or idle
+        'control_state': Stream(String, '/control/state', latched=True, steady=False),
+        'control_policy': Stream(String, '/control/active_policy', latched=True, steady=False),
     }
     for camera in cameras(robot):
         base = f'/realsense/{camera}'
@@ -110,9 +110,8 @@ def streams(robot):
 def actions(robot):
     """Return {name: Endpoint} of the robot's actions; a skill goes by golem_skills' name."""
     skills = {
-        'navigate': SkillNavigate, 'grasp': SkillGrasp, 'pick_place': SkillPickPlace,
-        'place': SkillPlace, 'frontier_explore': SkillFrontierExplore, 'step': SkillStep,
-        'locate': SkillLocate,
+        'navigate': SkillNavigate, 'grasp': SkillGrasp, 'place': SkillPlace,
+        'frontier_explore': SkillFrontierExplore, 'step': SkillStep, 'locate': SkillLocate,
     }
     found = {name: Endpoint(kind, f'/skill/{name}', True) for name, kind in skills.items()}
     found.update({

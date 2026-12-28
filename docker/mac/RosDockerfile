@@ -63,7 +63,7 @@ RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2 && \
     ldconfig && \
     rm -rf /tmp/Livox-SDK2
 
-# 3. Python: golem_upper_ik's controller stack and open3d (0.18.0 here: 0.19.0
+# 3. Python: golem_control's controller stack and open3d (0.18.0 here: 0.19.0
 #    has no linux/aarch64 wheel). Base's NumPy-2 pinocchio closure goes first,
 #    as on x86 (docker/RosDockerfile step 3 says why).
 RUN pip uninstall -y pin libpinocchio coal libcoal eigenpy \
@@ -128,7 +128,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The G1's additions: joint_state_publisher_gui (golem_ros2_models'
 # display.launch.py) and onnxruntime 1.23.2, which runs HOMIE's walking policy
-# in golem_lowerbody_rl.
+# in golem_control.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-joint-state-publisher-gui \
     && rm -rf /var/lib/apt/lists/*

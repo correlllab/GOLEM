@@ -67,7 +67,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-rclcpp \
         ros-humble-rclcpp-components \
         ros-humble-rviz2 \
-        # the pinocchio that golem_upper_ik and lmg_deploy exec_depend on; with
+        # the pinocchio that golem_control imports; with
         # ROS sourced, `import pinocchio` resolves to this build, ahead of the
         # pip `pin` of step 3 on PYTHONPATH
         ros-humble-pinocchio \
@@ -87,7 +87,7 @@ RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2 && \
     rm -rf /tmp/Livox-SDK2
 
 # -----------------------------------------------------------------------------
-# 3. Python: golem_upper_ik's controller stack (Pink differential IK, the QP
+# 3. Python: golem_control's controller stack (Pink differential IK, the QP
 #    backends, OMPL planning, meshcat) and open3d.
 # -----------------------------------------------------------------------------
 # Remove base's NumPy-2 kinematics closure (pinocchio and its cmeel C++
@@ -346,7 +346,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # -----------------------------------------------------------------------------
 # The G1's additions. joint_state_publisher_gui: golem_ros2_models'
-# display.launch.py. onnxruntime 1.23.2: golem_lowerbody_rl runs HOMIE's
+# display.launch.py. onnxruntime 1.23.2: golem_control runs HOMIE's
 # walking policy with it.
 # -----------------------------------------------------------------------------
 RUN apt-get update && apt-get install -y --no-install-recommends \

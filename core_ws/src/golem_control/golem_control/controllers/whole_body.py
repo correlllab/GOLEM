@@ -18,6 +18,7 @@ import os
 import numpy as np
 import yaml
 
+from golem_control.controllers.arm_guard import load_guard
 from golem_control.controllers.whole_body_export import check_export
 from golem_control.ik.arm_pipeline import ArmPipeline, ArmPipelineConfig
 from golem_control.ik.goal_search import InlineGoalSearch, SolverSpec, add_wrist_tasks
@@ -248,7 +249,7 @@ class WholeBodyController:
                 torso_center_cost=spec.torso_center_cost,
             )
             add_wrist_tasks(solver, self.ee_frames)
-            self.search = InlineGoalSearch(solver)
+            self.search = InlineGoalSearch(solver, load_guard(self.profile))
         else:
             self.search = make_search(spec)
         self._solve_low, self._solve_high = q_limits[self.upper_slots].T

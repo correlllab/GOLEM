@@ -36,7 +36,9 @@ core_ws/src/golem_agent/scripts/golem_cli.sh agy --yes -p 'Step 0.2 m left'   # 
 ```
 
 A chat asks before every motion. `--yes` does not, and is refused on domain 0 (the chat's own option is not). A one-shot
-run without `--yes` can look but not move.
+run without `--yes` can look but not move. `golem_cli.sh` unsets `ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY` before starting the CLI so it always uses
+the logged-in subscription account.
 
 ### Talk to it over ROS
 

@@ -262,6 +262,7 @@ def test_a_silent_heartbeat_cancels_the_arm_goal_in_flight(skills):
     client = FakeArmClient()
     skills.grasp_target_cli = client
     _beat(skills, True)
+    skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
         target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
@@ -287,6 +288,7 @@ def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     client = FakeArmClient()
     skills.grasp_target_cli = client
     _beat(skills, True)
+    skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
         target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))

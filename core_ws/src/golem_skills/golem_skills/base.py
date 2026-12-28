@@ -7,7 +7,7 @@ inherits from it and from every mixin under skills/). It owns:
 
   * the clients: /grasp_frame_target (the arm controller) and the measured
     grasp-frame poses it publishes, the per-arm gripper services,
-    gemini_query, sam_segment and graspgen, and the node's own /skill/grasp (for pick_place);
+    gemini_query, sam_segment and graspgen;
   * the head-camera caches (color, aligned depth, intrinsics), the hand
     cameras' recent frames (hand_camera.HandCameraCache: color, aligned depth
     and intrinsics, paired by stamp in hand_frame) and TF;
@@ -53,7 +53,7 @@ from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
 from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
-    SkillNavigate, SkillGrasp, SkillPickPlace, SkillPlace,
+    SkillNavigate, SkillGrasp, SkillPlace,
     SkillStep, SkillFrontierExplore, SkillLocate,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
@@ -197,8 +197,8 @@ ARM_MOVE_STABLE_EPS_ANG = 0.002     # rad
 # Unchanged feedbacks in a row (25 Hz from the arm controller) that end a
 # move early: the arm has settled short of the controller's own tolerance
 # (golem_upper_ik's configs' threshold_linear and threshold_angular), where
-# it would hover until the goal's timeout. The grasp and pick_place skills
-# pass it to every move they command.
+# it would hover until the goal's timeout. The grasp and place skills
+# pass it to the moves they command.
 ARM_MOVE_STABLE_STOP_MSGS = 20
 
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
@@ -287,17 +287,14 @@ GRASP_POSE_WAIT_SEC = 0.5
 # /safety/heartbeat (10 Hz) may stay silent before arm motion halts
 HEARTBEAT_TIMEOUT_SEC = 0.5
 
-# Skills whose runs get a run_telemetry directory: the implemented manipulation
-# skills that move the base. pick_place's in-process grasp shares the outer
-# pick_place recorder.
-RECORDED_SKILLS = frozenset({'grasp', 'pick_place'})
+# Skills whose runs get a run_telemetry directory
+RECORDED_SKILLS = frozenset({'grasp'})
 
 # skill name -> (action type, action server name); SkillsNode serves every
-# entry and the grasp client below uses the grasp entry
+# entry
 SKILL_ACTIONS = {
     'navigate':    (SkillNavigate,   '/skill/navigate'),
     'grasp':       (SkillGrasp,      '/skill/grasp'),
-    'pick_place':  (SkillPickPlace,  '/skill/pick_place'),
     'place':       (SkillPlace,      '/skill/place'),
     'frontier_explore': (SkillFrontierExplore, '/skill/frontier_explore'),
     'step':        (SkillStep,       '/skill/step'),
@@ -314,7 +311,7 @@ class SkillsBase(SkillClients, Perception, Node):
 
         # One reentrant group for everything, so a skill's execute callback can
         # block on inner futures while the executor's other threads complete
-        # them, and pick_place can call this node's own /skill/grasp.
+        # them.
         self._cb_group = ReentrantCallbackGroup()
 
         # The robot the skills drive (robots.py): its grasp frames, named
@@ -476,15 +473,9 @@ class SkillsBase(SkillClients, Perception, Node):
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
 
-        # pick_place runs the grasp through this node's own /skill/grasp server
-        # (safe under the reentrant group and multithreaded executor). The
-        # server comes up with this node, so there is no wait_for_server. The
-        # SkillGrasp result carries only success and message, so the grasp
-        # hands its GraspOutcome to the caller on the instance (skills/grasp.py).
-        self.grasp_skill_cli = ActionClient(
-            self, SkillGrasp, SKILL_ACTIONS['grasp'][1],
-            callback_group=self._cb_group)
-        # GraspOutcome of the last successful grasp, or None
+        # GraspOutcome (skills/grasp.py) of the last successful grasp, or None: the
+        # SkillGrasp result carries only success and message, so the grasp leaves it
+        # here for the place
         self._last_grasp_outcome = None
 
         self.tf_buffer = Buffer()
@@ -628,7 +619,7 @@ class SkillsBase(SkillClients, Perception, Node):
 
         # `record_runs`: each RECORDED_SKILLS run writes run_telemetry files under
         # <package>/logs/runs/<skill>/. One recorder is active at a time
-        # (_active_run), so pick_place's inner grasp shares the outer one.
+        # (_active_run).
         self._record_runs = bool(
             self.declare_parameter('record_runs', True).value)
         self._run_log_root = _log_root('golem_skills', __file__)
@@ -1971,8 +1962,7 @@ class SkillsBase(SkillClients, Perception, Node):
         Start a run_telemetry recorder for `skill`; return it, or None when not recording.
 
         None when `record_runs` is off, `skill` is not in RECORDED_SKILLS, or
-        a recorder is already active (pick_place's in-process grasp shares the
-        outer one). The caller hands the return value to _finish_run_telemetry.
+        a recorder is already active. The caller hands the return value to _finish_run_telemetry.
         """
         if not self._record_runs or skill not in RECORDED_SKILLS:
             return None
@@ -1984,7 +1974,7 @@ class SkillsBase(SkillClients, Perception, Node):
             out_dir = run_dir(self._run_log_root, skill,
                               getattr(goal, 'target_object', ''))
             request = describe_goal(goal)
-            # grasp and pick_place goals
+            # grasp goals
             if hasattr(goal, 'top_down'):
                 request['grasp_method'] = method_name(
                     goal.top_down, self.get_parameter('grasp_method').value)

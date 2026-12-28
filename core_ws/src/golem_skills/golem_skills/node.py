@@ -31,13 +31,13 @@ from .base import SkillsBase, SKILL_ACTIONS  # noqa: E402
 from .run_telemetry import describe_goal  # noqa: E402
 from model_server.model_logging import ModelLogger, declare_logging_params  # noqa: E402
 from .skills import (  # noqa: E402
-    NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
+    NavigateSkill, GraspSkill, PlaceSkill,
     FrontierExploreSkill, StepSkill, LocateSkill, FindObject,
 )
 
 
-class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PickPlaceSkill,
-                 PlaceSkill, FrontierExploreSkill, StepSkill, LocateSkill,
+class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PlaceSkill,
+                 FrontierExploreSkill, StepSkill, LocateSkill,
                  FindObject):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
@@ -56,7 +56,6 @@ class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PickPlaceSkill,
         executors = {
             'navigate':   self._exec_navigate,
             'grasp':      self._exec_grasp,
-            'pick_place': self._exec_pick_place,
             'place':      self._exec_place,
             'frontier_explore': self._exec_frontier_explore,
             'step':       self._exec_step,
@@ -81,8 +80,7 @@ class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PickPlaceSkill,
             for name in SKILL_ACTIONS
         }
 
-        # skill goals executing now (pick_place's inner grasp counts too), which
-        # reset_memory refuses to run under
+        # skill goals executing now, which reset_memory refuses to run under
         self._active_goals = 0
         self._active_lock = threading.Lock()
         self.reset_memory_srv = self.create_service(
@@ -109,7 +107,7 @@ class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PickPlaceSkill,
             rec.set(skill=label, request=describe_goal(goal_handle.request))
             self._log_head_frame(rec, f'{label}_start')
             # None unless recording is on, the skill is recorded and no
-            # recorder is active (pick_place's inner grasp shares the outer one)
+            # recorder is active
             run_rec = self._start_run_telemetry(label, goal_handle)
             with self._active_lock:
                 self._active_goals += 1

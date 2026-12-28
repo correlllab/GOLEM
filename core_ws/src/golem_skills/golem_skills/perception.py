@@ -215,7 +215,7 @@ class Perception:
         Gemini box -> SAM mask -> pelvis-frame object cloud, plus the
         whole-frame scene cloud as obstacle context and the pelvis pose they
         belong to (head_sighting); (None, None, reason, None) on failure.
-        pick_place uses it for the place target (the grasp skill has its own
+        The place skill uses it for the place target (the grasp skill has its own
         detect_object / segment_object). SAM always gets the object name, and
         Gemini's box too when there is one, so text and box together pick the
         right instance. The mask and both clouds are of one frame.

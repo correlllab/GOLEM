@@ -9,8 +9,8 @@ frame), not the object's; viewpoints() picks the poses worth a walk, and _walk_t
 there through Nav2. Only a detection on arrival counts as found, because the retrieval
 always has a best frame, whether or not the object is in it, and the object may have moved.
 
-Grasp and pick_place search the same way when the object is not found where the robot stands
-and the node's `memory_navigate` parameter is true (default false: neither walks).
+Grasp searches the same way when the object is not found where the robot stands and the
+node's `memory_navigate` parameter is true (default false: it does not walk).
 
 SAFETY: a walk is one Nav2 goal at a time, canceled on the server when the skill is
 canceled, its deadline passes or the safety heartbeat is lost (_send_action's halt_check).
@@ -102,9 +102,9 @@ class NavigateSkill:
     def _navigate_init(self):
         """Declare the parameters and create the memory's and Nav2's action clients."""
         self.declare_parameter('memory_navigate', False, ParameterDescriptor(
-            description=('true: /skill/grasp and /skill/pick_place search for an object they '
-                         'do not find where the robot stands: they walk to where '
-                         'golem_object_memory saw it, then explore; read per goal')))
+            description=('true: /skill/grasp searches for an object it does '
+                         'not find where the robot stands: it walks to where '
+                         'golem_object_memory saw it, then explores; read per goal')))
         self.declare_parameter('memory_min_score', 0.025, ParameterDescriptor(
             description=('the least retrieval score (SigLIP cosine) of a frame worth walking '
                          'to; read per goal (in the Blocks sim frames showing the named block '
@@ -117,7 +117,7 @@ class NavigateSkill:
                                           callback_group=self._cb_group)
 
     def memory_navigate_on(self):
-        """Return whether grasp and pick_place may walk to search for an object."""
+        """Return whether a grasp may walk to search for an object."""
         return bool(self.get_parameter('memory_navigate').value)
 
     def _exec_navigate(self, gh):
@@ -143,16 +143,6 @@ class NavigateSkill:
         return run.succeed(
             f'{obj!r} is in view from map ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} deg), '
             + ('where it was remembered' if sighting.how == 'memory' else 'found by exploring'))
-
-    def bring_into_view(self, obj, run, gh):
-        """
-        Search for `obj` unless it is at hand (find_object); return None or why it failed.
-
-        Does nothing with `memory_navigate` off.
-        """
-        if not self.memory_navigate_on():
-            return None
-        return self.find_object(obj, run, gh, self.explore_limit(gh.request))[1]
 
     def _settle_after_walk(self, run, gh):
         """

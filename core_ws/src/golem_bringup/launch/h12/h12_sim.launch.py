@@ -59,8 +59,8 @@ def generate_launch_description():
                               description='true: start graspgen_server and golem_skills '
                                           '(/skill/*)'),
         DeclareLaunchArgument('record_runs', default_value='true',
-                              description="true: golem_skills records each grasp and "
-                                          "pick_place run under its logs/runs/<skill>/"),
+                              description="true: golem_skills records each grasp run "
+                                          "under its logs/runs/<skill>/"),
         DeclareLaunchArgument('policy', default_value='almi',
                               description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),

@@ -29,7 +29,7 @@ PLACE_HEIGHT_STEP higher each time, PLACE_HEIGHT_TRIES heights in all.
 At each height (release_candidates): with the node's last grasp made by the
 releasing hand, first the hand's orientation at that grasp (world-anchored, so
 a cube grasped top-down is released level and the fingers open along the axis
-they closed on); then top-down (pick_place's release pose); then the hand's
+they closed on); then top-down; then the hand's
 current orientation (its orientation at 'prep'). Only the first carries the
 object's geometry: the bottom point is known for the grasp's orientation.
 
@@ -67,7 +67,7 @@ holds something, else the hand of the node's last grasp, else the hand closest
 to the target (holding_arm).
 
 The place point is anchored in self.world_frame at detection and re-resolved into
-the live pelvis frame for each release pose, as pick_place's is. Without a world
+the live pelvis frame for each release pose. Without a world
 TF the detect-time pelvis point is used, with one direct move and no drift fixes.
 """
 
@@ -108,9 +108,16 @@ from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LO
                         LOOK_SETTLE_SEC,
                         posture_pose)
 from .place_servo import PlaceServo
-from .pick_place import _top_face_point, PLACE_HEIGHT, PLACE_TARGET_FRAME, TOP_FACE_BAND
 
 
+# m, the drop height: the released object's contact point above the place
+# target's top face
+PLACE_HEIGHT = 0.10
+# m below the place cloud's top percentile counted as its top face when
+# averaging the drop point; excludes side-face points that would skew it
+TOP_FACE_BAND = 0.015
+# debug TF (RViz) of the detected place point, then the commanded place pose
+PLACE_TARGET_FRAME = 'place_target_frame'
 # golem_slam's level_odom frame: gravity-aligned, the floor at z = 0; the heights in
 # place's log are given in it (_log_level_height)
 LEVEL_FRAME = 'odom'
@@ -304,11 +311,27 @@ RELEASE_MAX_SHIFT_M = 0.03
 PINCH, GRASP = 'pinch', 'grasp'
 
 
+def _top_face_point(cloud):
+    """
+    Return (x, y, z_top) of `cloud`'s top face, in the cloud's own (z-up) frame.
+
+    z_top is the 95th-percentile z (robust to depth speckle); x and y average
+    only the points within TOP_FACE_BAND below it, so side-face points do not
+    skew the drop point. An empty band falls back to the whole cloud.
+    """
+    z = cloud[:, 2]
+    z_top = float(np.percentile(z, 95))
+    top = cloud[z > z_top - TOP_FACE_BAND]
+    if len(top) == 0:
+        top = cloud
+    return np.array([float(np.mean(top[:, 0])), float(np.mean(top[:, 1])), z_top])
+
+
 def top_face_centre(cloud):
     """
     Return (x, y, z_top) of `cloud`'s top face, its x and y the band's extent midpoint.
 
-    As pick_place._top_face_point, whose z_top and band it uses, but x and y
+    As _top_face_point, whose z_top and band it uses, but x and y
     are the midpoint of the band's robust extents (EXTENT_PERCENTILE cut at
     each end) instead of its mean: the band takes in the top strip of a box's
     camera-facing side, which pulls the mean toward the camera, while the
@@ -804,6 +827,10 @@ class PlaceSkill(PlaceServo):
         height = float(goal.height)
         if not math.isfinite(height) or height < 0.0:
             return run.abort(f'invalid height {goal.height!r}: metres above the target, >= 0')
+        # the prep below would drag an unlifted object across what it stands on
+        last = getattr(self, '_last_grasp_outcome', None)
+        if last is not None and last.lift_error is not None:
+            return run.abort(f"the {last.arm} hand's object was not lifted: {last.lift_error}")
         # built in the background while perception runs
         self._reach_model_start()
 

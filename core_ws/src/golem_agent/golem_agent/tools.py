@@ -39,6 +39,9 @@ HAND_CALL_SEC = 15.0
 HAND_MOVE_SEC = 15.0
 # m: the highest a tool lets place drop an object from
 DROP_MAX_M = 0.3
+# characters one give_feedback entry may have, and bytes at which the file takes no more
+FEEDBACK_MAX_CHARS = 4000
+FEEDBACK_FILE_MAX = 1_000_000
 # ended goals wait_goal can still be asked for
 GOALS_KEPT = 50
 
@@ -51,12 +54,17 @@ def yaw_deg(rotation):
 class Toolbox:
     """Hold the tools and the goals they started; tools are callable from any thread."""
 
-    def __init__(self, agent, lease):
-        """Serve AgentNode `agent`; lease (s) is the module docstring's, ValueError if not > 0."""
+    def __init__(self, agent, lease, feedback_file):
+        """
+        Serve AgentNode `agent`; give_feedback appends to the Path feedback_file.
+
+        lease (s) is the module docstring's, ValueError if not > 0.
+        """
         if not lease > 0.0:
             raise ValueError('mcp_lease_sec must be positive')
         self._agent = agent
         self._lease = lease
+        self._feedback_file = feedback_file
         self._lock = threading.Lock()
         self._goals = OrderedDict()    # number -> GoalCall
         self._last_number = 0
@@ -219,6 +227,33 @@ class Toolbox:
         if name is None or goal is None:
             raise Refused('no RoboCasa task: this is the real robot, or the simulator is not up')
         return {'name': name.data, 'instruction': goal.data}
+
+    def give_feedback(self, text: str) -> dict:
+        """
+        Write a remark on the robot's software to a file its developers read later.
+
+        For a tool that misled you, failed for no clear reason or is missing: say what you tried,
+        what you expected and what happened, one problem per call. Nobody reads it now, so tell
+        the user what matters to them yourself.
+        """
+        text = text.strip()
+        if not text or len(text) > FEEDBACK_MAX_CHARS:
+            raise Refused(f'the feedback must have 1 to {FEEDBACK_MAX_CHARS} characters')
+        agent, path = self._agent, self._feedback_file
+        policy = agent.latest.get('control_policy')
+        entry = (f"## {time.strftime('%Y-%m-%d %H:%M:%S')}, {agent.robot}, "
+                 f'domain {agent.context.get_domain_id()}, '
+                 f"policy {policy.data if policy is not None else 'unknown'}\n\n{text}\n\n")
+        try:
+            with self._lock:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.exists() and path.stat().st_size > FEEDBACK_FILE_MAX:
+                    raise Refused(f'{path} is full: its reader must empty it')
+                with path.open('a', encoding='utf-8') as file:
+                    file.write(entry)
+        except OSError as error:
+            raise Refused(f'cannot write the feedback: {error}') from error
+        return {'status': 'written', 'file': str(path)}
 
     # --- moving -----------------------------------------------------------------------------
 

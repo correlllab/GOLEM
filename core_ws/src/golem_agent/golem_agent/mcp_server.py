@@ -36,6 +36,7 @@ While get_state's control_policy is a leg policy (almi, fame or walk), do not
 place or grasp while either hand holds something: the robot tips backwards. Never turn nearer
 than 0.33 m to a table: the robot moves forward up to 0.25 m while it turns, and its hip, knee
 or arm hits the table.
+When a tool misleads you, fails for no clear reason or is missing, call give_feedback once.
 Call cancel when something looks wrong, and tell the user: they hold the emergency stop, you
 do not."""
 

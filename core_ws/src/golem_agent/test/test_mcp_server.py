@@ -44,6 +44,7 @@ class _Agent:
     """Stand in for an H1-2 AgentNode that records the goals sent."""
 
     robot = 'h12'
+    context = SimpleNamespace(get_domain_id=lambda: 95)
 
     def __init__(self):
         """Hold a hand pose and a picture."""
@@ -85,10 +86,10 @@ class _Agent:
 
 
 @pytest.fixture
-def served():
+def served(tmp_path):
     """Yield (agent, toolbox, server) with the server up on a free port."""
     agent = _Agent()
-    toolbox = Toolbox(agent, 30.0)
+    toolbox = Toolbox(agent, 30.0, tmp_path / 'logs/feedback.md')
     server = McpServer(toolbox, 0, 95)
     yield agent, toolbox, server
     server.stop()
@@ -178,6 +179,18 @@ def test_tells_the_robocasa_task(served):
                                                 'instruction': 'Open the fridge.'}
 
 
+def test_keeps_feedback_in_a_file(served, tmp_path):
+    """Each remark is appended with the robot and the domain; an empty or huge one is refused."""
+    first, second, empty, huge = _talk(
+        served[2], ('give_feedback', {'text': 'look was dark'}),
+        ('give_feedback', {'text': 'no tool opens a door'}), ('give_feedback', {'text': ' '}),
+        ('give_feedback', {'text': 'x' * 5000}))[2]
+    assert not first.isError and not second.isError and empty.isError and huge.isError
+    written = (tmp_path / 'logs/feedback.md').read_text()
+    assert written.index('look was dark') < written.index('no tool opens a door')
+    assert written.count('h12, domain 95, policy unknown') == 2 and 'xxx' not in written
+
+
 def test_answers_a_refusal_as_an_error(served):
     """A motion without a distance, a bad argument and an old picture are errors that say why."""
     agent = served[0]
@@ -204,7 +217,7 @@ def test_shows_pictures_and_state(served):
 
 def test_lease_cancels_a_motion_nobody_follows():
     """Without a tool call for the lease the motion is canceled; a running tool holds it."""
-    toolbox = Toolbox(_Agent(), 10.0)
+    toolbox = Toolbox(_Agent(), 10.0, None)
     with toolbox.in_use():
         toolbox.step(forward_m=0.1)
         toolbox._last_call -= 60.0
@@ -216,7 +229,7 @@ def test_lease_cancels_a_motion_nobody_follows():
     toolbox.watch_lease()
     assert toolbox._motion.canceled
     with pytest.raises(ValueError):
-        Toolbox(_Agent(), 0.0)
+        Toolbox(_Agent(), 0.0, None)
 
 
 def test_refuses_web_pages_and_a_taken_port(served):

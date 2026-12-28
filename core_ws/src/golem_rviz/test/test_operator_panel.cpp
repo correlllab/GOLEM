@@ -85,6 +85,32 @@ TEST_F(Panel, EngagesOnlyWhenTheRobotWaits)
   EXPECT_EQ(calls, 1);
 }
 
+// SAFETY: a leg controller that holds a pose it did not reach is shown and cannot be engaged.
+TEST_F(Panel, LocksWhileTheLegsAreNotSettled)
+{
+  using rcl_interfaces::msg::Log;
+  const auto out = robot->create_publisher<Log>("/rosout", rclcpp::QoS(100).transient_local());
+  auto * pose = panel.findChild<QLabel *>("pose");
+  const auto hold = [&](const std::string & note) {
+      Log log;
+      log.name = "lower_control_node";
+      log.msg = "legs pre-posed (" + note + ") — holding";
+      out->publish(log);
+    };
+  std_msgs::msg::String phase;
+  phase.data = "holding";
+  state->publish(phase);
+  auto * shown = panel.findChild<QLabel *>("state");
+  ASSERT_TRUE(until([&] {return shown->text().contains("holding") &&
+      shown->text().contains("Estop: clear");}));
+  EXPECT_FALSE(engage->isEnabled());
+  hold("NOT SETTLED: max error 0.210 rad after 500 steps");
+  EXPECT_TRUE(until([&] {return pose->text().contains("0.210") && !pose->isHidden();}));
+  EXPECT_FALSE(engage->isEnabled());
+  hold("settled, max error 0.010 rad");
+  EXPECT_TRUE(until([&] {return engage->isEnabled() && pose->isHidden();}));
+}
+
 // Stop ends the agent's turn, cancels the goals before and after that, and sends zero velocity.
 TEST_F(Panel, StopReachesTheAgentTheGoalsAndTheLegs)
 {

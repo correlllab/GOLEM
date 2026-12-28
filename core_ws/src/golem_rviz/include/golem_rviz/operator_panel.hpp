@@ -74,7 +74,7 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr velocity_;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
 
-  QLabel * state_label_, * check_label_, * answer_label_;
+  QLabel * state_label_, * pose_label_, * check_label_, * answer_label_;
   QPushButton * engage_button_, * workspace_button_, * stop_button_, * send_button_;
   QTextEdit * log_;
   QLineEdit * input_;

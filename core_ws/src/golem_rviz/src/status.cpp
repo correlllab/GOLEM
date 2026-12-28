@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QRegularExpression>
 
 namespace golem_rviz
 {
@@ -20,6 +21,14 @@ QString estop_text(const Status & status)
   return status.estop_triggered ? "PRESSED" : "clear";
 }
 
+// Return what the leg controller's log line says of its pre-pose.
+QString pose_note(const QString & line)
+{
+  // golem_control's supervisor.py: as it starts to hold the pose, and every 5 s once ready
+  static const QRegularExpression held("^legs pre-posed \\(([^)]*)\\)");
+  return held.match(line).captured(1);
+}
+
 // Return why the operator may not engage now, or an empty string.
 QString engage_block(const Status & status)
 {
@@ -29,6 +38,12 @@ QString engage_block(const Status & status)
   // the leg controller and the whole-body controller name the same phase differently
   if (status.controller != "holding" && status.controller != "waiting_confirm") {
     return "the controller is " + status.controller;
+  }
+  // SAFETY: the leg controller holds, and takes a confirm, also from a pose it did not reach, and
+  // says so only in its log. The whole-body controller waits only once it is settled.
+  if (status.controller == "holding" && !status.pose.startsWith("settled")) {
+    return status.pose.isEmpty() ? "the leg controller has not said that the pose is settled" :
+           "the legs are not in the start pose: " + status.pose;
   }
   const QString estop = estop_text(status);
   return estop == "clear" ? QString() : "the estop is " + estop;

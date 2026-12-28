@@ -18,10 +18,16 @@ struct Status
   bool estop_heard = false;
   bool estop_plugged_in = false;
   bool estop_triggered = true;
+  // what the leg controller says of the pose it holds (pose_note); empty while it said nothing
+  QString pose;
 };
 
 // Return the estop's state in a few words.
 QString estop_text(const Status & status);
+
+// Return what the leg controller's log line says of its pre-pose ("settled, ..." or "NOT SETTLED:
+// ..."), or an empty string for any other line.
+QString pose_note(const QString & line);
 
 // Return why the operator may not engage now, or an empty string.
 // SAFETY: engaging starts the policy on the legs. Whatever is unknown counts as not ready.

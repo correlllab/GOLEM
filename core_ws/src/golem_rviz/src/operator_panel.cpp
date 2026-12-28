@@ -36,7 +36,7 @@ constexpr int LOG_LINES = 1000;
 // Build the widgets.
 OperatorPanel::OperatorPanel(QWidget * parent)
 : rviz_common::Panel(parent),
-  state_label_(new QLabel), check_label_(new QLabel), answer_label_(new QLabel),
+  state_label_(new QLabel), pose_label_(new QLabel), check_label_(new QLabel), answer_label_(new QLabel),
   engage_button_(new QPushButton("Confirm engage")),
   workspace_button_(new QPushButton("Confirm workspace")),
   stop_button_(new QPushButton("Stop motion (not an emergency stop)")),
@@ -54,10 +54,12 @@ OperatorPanel::OperatorPanel(QWidget * parent)
   state_label_->setObjectName("state");
 
   stop_button_->setStyleSheet("background-color: #c62828; color: white; font-weight: bold;");
-  for (QLabel * label : {state_label_, check_label_, answer_label_}) {
+  for (QLabel * label : {state_label_, pose_label_, check_label_, answer_label_}) {
     label->setWordWrap(true);
     label->setTextFormat(Qt::PlainText);
   }
+  pose_label_->setObjectName("pose");
+  pose_label_->setStyleSheet("color: #c62828; font-weight: bold;");
   check_label_->setStyleSheet("color: #e65100;");
   check_label_->setObjectName("checks");
   log_->setReadOnly(true);
@@ -74,6 +76,7 @@ OperatorPanel::OperatorPanel(QWidget * parent)
   line->addWidget(send_button_);
   auto * all = new QVBoxLayout;
   all->addWidget(state_label_);
+  all->addWidget(pose_label_);
   all->addWidget(check_label_);
   all->addLayout(buttons);
   all->addWidget(log_, 1);
@@ -130,7 +133,13 @@ void OperatorPanel::connect_to(rclcpp::Node::SharedPtr node)
   const auto latched = rclcpp::QoS(1).transient_local();
   subscriptions_ = {
     node->create_subscription<String>("/control/state", latched,
-      [this](String::ConstSharedPtr m) {status_.controller = QString::fromStdString(m->data);}),
+      [this](String::ConstSharedPtr m) {
+        status_.controller = QString::fromStdString(m->data);
+        // another pre-pose is judged anew
+        if (status_.controller != "holding") {
+          status_.pose.clear();
+        }
+      }),
     node->create_subscription<String>("/control/active_policy", latched,
       [this](String::ConstSharedPtr m) {status_.policy = QString::fromStdString(m->data);}),
     node->create_subscription<Bool>("/estop/triggered", rclcpp::SensorDataQoS(),
@@ -148,11 +157,16 @@ void OperatorPanel::connect_to(rclcpp::Node::SharedPtr node)
         const auto json = QJsonDocument::fromJson(QByteArray::fromStdString(m->data)).object();
         workspace_text_ = json["ready"].toBool() ? "confirmed" : json["reason"].toString();
       }),
-    // what start_checks warns of, on the real robot
+    // the leg controller's word on its pose, and what start_checks warns of on the real robot
     node->create_subscription<rcl_interfaces::msg::Log>("/rosout",
       rclcpp::QoS(100).transient_local(),
       [this](rcl_interfaces::msg::Log::ConstSharedPtr m) {
-        if (m->name == "start_checks") {
+        if (m->name == "lower_control_node") {
+          const QString note = pose_note(QString::fromStdString(m->msg));
+          if (!note.isEmpty()) {
+            status_.pose = note;
+          }
+        } else if (m->name == "start_checks") {
           // "start check: <item>: <what>"; an item's warning holds until the item is well
           const QString text = QString::fromStdString(m->msg);
           const QString item = text.section(": ", 1, 1);
@@ -183,6 +197,7 @@ void OperatorPanel::refresh()
   if (node_->count_publishers("/control/state") == 0) {
     status_.controller.clear();
     status_.policy.clear();
+    status_.pose.clear();
   }
   if (node_->count_publishers("/agent/state") == 0) {
     agent_text_ = "not running";
@@ -197,6 +212,9 @@ void OperatorPanel::refresh()
       agent_text_));
   check_label_->setText(QStringList(checks_.values()).join("\n"));
   check_label_->setVisible(!checks_.isEmpty());
+  const bool off_pose = !status_.pose.isEmpty() && !status_.pose.startsWith("settled");
+  pose_label_->setText("Legs not in the start pose: " + status_.pose);
+  pose_label_->setVisible(off_pose);
   const QString block = engage_block(status_);
   engage_button_->setEnabled(block.isEmpty());
   engage_button_->setToolTip(

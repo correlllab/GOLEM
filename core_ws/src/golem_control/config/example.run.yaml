@@ -38,7 +38,7 @@ band:
   max_wait: 34.0
 
 commands:
-  # s of robot time (> 0): /cmd_vel or /nav_cmd_vel older than this becomes zero velocity
+  # s of robot time (> 0): a /cmd_vel older than this becomes zero velocity
   timeout: 0.5
   # [low, high] with low <= 0 <= high: deployment limits on vx (m/s), vy (m/s), yaw (rad/s)
   vx: [-1.0, 1.0]

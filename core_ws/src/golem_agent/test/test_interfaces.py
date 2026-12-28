@@ -1,0 +1,38 @@
+"""Test the tables of what the agent can reach."""
+
+from golem_agent.interfaces import actions, ROBOTS, services, streams
+from golem_agent.node import HAND_STEP_MAX_M, HAND_STEP_MAX_RAD, HEARTBEAT_TIMEOUT_SEC
+from golem_skills import base
+import pytest
+
+
+def test_every_skill_is_listed():
+    """Each of golem_skills' actions is there under its name, topic and type, as a motion."""
+    for robot in ROBOTS:
+        table = actions(robot)
+        for name, (kind, topic) in base.SKILL_ACTIONS.items():
+            assert (table[name].kind, table[name].name, table[name].moves) == (kind, topic, True)
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_no_low_level_or_operator_interface(robot):
+    """No joint or velocity command, operator gate or simulator truth is within reach."""
+    names = [s.topic for s in streams(robot).values()]
+    names += [e.name for e in (*actions(robot).values(), *services(robot).values())]
+    for word in ('lowcmd', 'cmd_vel', 'confirm', 'elastic_band', '/workspace/clear', '/sim/'):
+        assert not [name for name in names if word in name]
+
+
+def test_g1_has_its_own_hands_and_one_camera():
+    """The G1 gets the Dex3 services and the head camera, and no Magpie gripper or estop box."""
+    assert 'left_hand_set_pose' in services('g1')
+    assert not [n for n in (*services('g1'), *actions('g1')) if 'gripper' in n or 'deli' in n]
+    assert not [n for n in streams('g1') if n.startswith(('left_hand_color', 'estop'))]
+    assert 'left_gripper_open' in services('h12') and 'left_hand_color' in streams('h12')
+
+
+def test_limits_are_the_skills():
+    """The heartbeat timeout and the hand's step are golem_skills' own."""
+    assert HEARTBEAT_TIMEOUT_SEC == base.HEARTBEAT_TIMEOUT_SEC
+    assert (HAND_STEP_MAX_M, HAND_STEP_MAX_RAD) == (
+        base.DIRECT_GOAL_MAX_M, base.DIRECT_GOAL_MAX_RAD)

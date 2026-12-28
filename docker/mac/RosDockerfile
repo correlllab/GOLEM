@@ -141,6 +141,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-serial 
     && rm -rf /var/lib/apt/lists/* \
     && python3 -c "import serial; serial.serial_for_url('loop://')"
 
+# -----------------------------------------------------------------------------
+# mcp 1.19.0: the MCP Python SDK golem_agent serves its tools to terminal agents
+# with. The newest release that runs on apt's PyJWT 2.3.0.
+# -----------------------------------------------------------------------------
+RUN pip install -c /opt/golem-locks/ros-arm64-13.txt --no-cache-dir mcp==1.19.0 \
+    && python3 -c "import mcp.server.fastmcp, uvicorn"
+
 # 6. Clamp numpy, setuptools and wheel to what colcon and the ABI need, last, so
 #    it covers every pip step above (docker/RosDockerfile steps 6 and 8 say
 #    why each pin, and why the stale files are deleted first).

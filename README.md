@@ -56,6 +56,7 @@ each configured per robot.
 | `golem_lowerbody_rl` | Leg controller running the walking policies (ALMI, FAME and walk on the H1-2; HOMIE on the G1) |
 | `golem_slam` | FAST-LIO odometry, slam_toolbox mapping and Nav2 navigation |
 | `golem_skills` | The `/skill/*` actions an LLM can call (grasp, pick and place, frontier exploration) |
+| `golem_agent` | Agent node: the robot's data, its skills, hands and Nav2 as Python calls and as MCP tools for `claude`, `agy` and `codex` |
 | `golem_ros2_models` | Both robots' URDFs, meshes and self-collision models for ROS |
 | `model_server` | Gemini, SAM3, GraspGenX and YOLO behind ROS services |
 | `lmg_deploy` | The loco-manipulation game's whole-body MARL policy |

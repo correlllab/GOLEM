@@ -263,3 +263,48 @@ def test_a_solution_is_one_the_arms_are_let_to_take():
         q[UPPER] = ctrl.arm_pipeline.ik_q
     off = np.linalg.norm(wrists(ctrl, q)[0] - ctrl.believed[0, :3])
     assert off < ctrl.seed_error + 0.01, f'{off:.3f} m off, the solve says {ctrl.seed_error:.3f}'
+
+
+# -- a joint outside its bounds --------------------------------------------------------------
+
+@pytest.mark.parametrize('how', ['engage', 'hold', 'goal'])
+def test_a_joint_pushed_out_of_its_bounds_comes_back_without_a_jump(how):
+    """SAFETY: the target starts at the measured joint and returns within the speed limit."""
+    ctrl = make_controller()
+    slot = ctrl.profile.body_joints.index('right_shoulder_roll_joint')
+    q = ctrl.default.copy()
+    if how != 'engage':
+        ctrl.reset(state_at(q))
+        ctrl.step(state_at(q))
+    q[slot] = ctrl.upper[slot] + 0.12
+    if how == 'engage':
+        ctrl.reset(state_at(q))
+    else:
+        ctrl.hold_joints(q)
+    if how == 'goal':
+        ctrl.step(state_at(q))
+        ctrl.request_grasp_goal(rest_goal(ctrl))
+    pipe, targets = ctrl.arm_pipeline, [q[slot]]
+    for _ in range(150):
+        ctrl.step(state_at(q))
+        targets.append(pipe.ik_q[slot - UPPER.start])
+        q[slot] = targets[-1]
+    steps = np.abs(np.diff(targets))
+    assert steps.max() <= pipe.cfg.trajectory_max_vel * ctrl.dt + 1e-9
+    assert steps[0] < 0.005 and targets[-1] <= ctrl.upper[slot] + 1e-9
+
+
+def test_a_commanded_target_leaves_the_bounds_no_further_than_the_joint():
+    """SAFETY: gravity offset and residual push no target past the bounds or the joint outside."""
+    ctrl = make_controller(arms=Actor(np.full(15, 5.0)))
+    slot = ctrl.profile.body_joints.index('right_shoulder_roll_joint')
+    q = ctrl.default.copy()
+    q[slot] = ctrl.upper[slot] + 0.12
+    ctrl.reset(state_at(q))
+    for _ in range(150):
+        before = ctrl.arm_pipeline.ik_q.copy()
+        command = ctrl.step(state_at(q)).q
+        high = np.maximum(ctrl.upper[UPPER], np.maximum(before, ctrl.arm_pipeline.ik_q))
+        low = np.minimum(ctrl.lower[UPPER], np.minimum(before, ctrl.arm_pipeline.ik_q))
+        assert (command[UPPER] <= high + 1e-9).all() and (command[UPPER] >= low - 1e-9).all()
+        q[UPPER] = ctrl.arm_pipeline.ik_q

@@ -14,7 +14,6 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import PurePosixPath
 import os
-import re
 
 import numpy as np
 import pinocchio as pin
@@ -262,6 +261,14 @@ class WholeBodyController:
             ),
         ))
 
+        integral = arm_ik['integral']
+        self._integral_damping = float(integral['damping'])
+        self._integral_rows = np.array([1.0] * 3 + [float(integral['rot_weight'])] * 3)
+        self._integral_columns = np.array([
+            float(integral['torso_weight']) if joint in self.profile.held_joints else 1.0
+            for joint in self.upper_joints
+        ])
+
         policy_dir = cfg.get('policy_dir', '')
         self.legs_net = legs_runtime or _load_actor(
             os.path.join(policy_dir, cfg['legs']['policy']),
@@ -299,20 +306,6 @@ class WholeBodyController:
         self._leg_lowpass = (
             ActionLowpass(float(leg_lp_hz), self.dt) if leg_lp_hz else None
         )
-        # Joint velocity low-pass mask (optional in export.yaml)
-        jvlp = cfg.get('joint_vel_lowpass')
-        self._dq_lp_alpha = 1.0
-        self._dq_lp_mask = np.zeros(self.num_joints, dtype=bool)
-        if jvlp and jvlp.get('cutoff_hz'):
-            self._dq_lp_alpha = float(
-                1.0 - np.exp(-2.0 * np.pi * float(jvlp['cutoff_hz']) * self.dt)
-            )
-            patterns = [re.compile(f'^{pat}$') for pat in jvlp.get('joints', [])]
-            self._dq_lp_mask = np.array(
-                [any(p.match(j) for p in patterns) for j in self.profile.body_joints],
-                dtype=bool,
-            )
-
         self.reward_share = {'legs': REWARD_SHARE, 'arms': REWARD_SHARE}
         self.mode = Mode.NAV
         self.believed = self.rest_pose.copy()
@@ -327,7 +320,6 @@ class WholeBodyController:
         self._step_count = 0
         self._held_legs: np.ndarray | None = None
         self._last_leg_action = np.zeros(self.num_legs)
-        self._dq_filt = np.zeros(self.num_joints)
         self._last_state: WholeBodyState | None = None
 
     def corrected_state(self, state: WholeBodyState) -> WholeBodyState:
@@ -386,7 +378,6 @@ class WholeBodyController:
         self._cmd_filt[:] = 0.0
         self._phase = 0.0
         self._step_count = 0
-        self._dq_filt[:] = 0.0
         self._last_state = state
 
         q_init = self.default.copy() if state is None else np.asarray(state.q, dtype=np.float64)
@@ -395,9 +386,10 @@ class WholeBodyController:
             (q_legs - self.default[self.leg_slots])
             / np.where(self.leg_scales != 0.0, self.leg_scales, 1.0)
         )
-        self.seed_q = q_init[self.upper_slots].copy()
+        # the arms start measured and go to the default posture, which lifts one that sags
+        self.seed_q = self.default[self.upper_slots].copy()
         self.seed_error = 0.0
-        self.arm_pipeline.reset(self.seed_q)
+        self.arm_pipeline.reset(q_init[self.upper_slots])
         self._held_legs = (
             None
             if held_legs is None or self.engage_blend_s <= 0.0
@@ -468,6 +460,23 @@ class WholeBodyController:
             )
         )
 
+    def _integral_step(self, q: np.ndarray, wrist_errors: np.ndarray) -> np.ndarray:
+        """
+        Return the upper joints' damped least-squares step (rad) on both wrists' pose errors.
+
+        q: measured body joints (rad). wrist_errors: (arms, 6), m and axis-angle rad. The rows are
+        weighted by arm_ik.integral's rot_weight and the held joints' columns by its
+        torso_weight, as the policy trained.
+        """
+        rows = np.tile(self._integral_rows, self.num_arms)
+        jac = np.vstack([
+            self.robot_model.get_link_com_jacobian_body(frame, q)[:, self.upper_slots]
+            for frame in self.ee_frames
+        ]) * rows[:, None]
+        jac_q = jac * self._integral_columns[None, :]
+        damping = self._integral_damping ** 2 * np.eye(len(rows))
+        return jac_q.T @ np.linalg.solve(jac_q @ jac.T + damping, wrist_errors.reshape(-1) * rows)
+
     def _update_arm_command(self, state: WholeBodyState) -> None:
         """Re-express active goals in pelvis frame and step Pink IK once for stance tracking."""
         arms = np.flatnonzero(self.goal_arm).tolist()
@@ -487,7 +496,6 @@ class WholeBodyController:
         self,
         terms: tuple[str, ...],
         corr: WholeBodyState,
-        dq_obs: np.ndarray,
         wrist_poses: np.ndarray,
         wrist_errors: np.ndarray,
         actions: np.ndarray,
@@ -515,7 +523,7 @@ class WholeBodyController:
             'velocity_commands': self._cmd_filt,
             'ee_targets': ee_targets_xyzw,
             'joint_pos': corr.q - self.default,
-            'joint_vel': dq_obs,
+            'joint_vel': corr.dq,   # the motor drivers filter the reported speeds already
             'gait_phase': gait_sin,
             'gait_phase_cos': gait_cos,
             'actions': actions,
@@ -539,20 +547,10 @@ class WholeBodyController:
         else:
             self._cmd_filt = self._cmd_raw.copy()
 
-        # 2. Joint velocity low-pass
-        if self._dq_lp_mask.any():
-            self._dq_filt = np.where(
-                self._dq_lp_mask,
-                self._dq_filt + self._dq_lp_alpha * (corr.dq - self._dq_filt),
-                corr.dq,
-            )
-        else:
-            self._dq_filt = corr.dq.copy()
-
-        # 3. Update stance-tracked Pink IK solution
+        # 2. Update stance-tracked Pink IK solution
         self._update_arm_command(state)
 
-        # 4. Measured wrist poses & pose errors
+        # 3. Measured wrist poses & pose errors
         wrist_poses_list = []
         wrist_errs_list = []
         wrist_err_norms: list[tuple[float, float]] = []
@@ -567,11 +565,10 @@ class WholeBodyController:
         wrist_poses = np.stack(wrist_poses_list)
         wrist_errors = np.stack(wrist_errs_list)
 
-        # 5. Build observations & run both actors
+        # 4. Build observations & run both actors
         legs_obs = self._build_obs(
             self.legs_terms,
             corr,
-            self._dq_filt,
             wrist_poses,
             wrist_errors,
             self._last_leg_action,
@@ -580,7 +577,6 @@ class WholeBodyController:
         arms_obs = self._build_obs(
             self.arms_terms,
             corr,
-            self._dq_filt,
             wrist_poses,
             wrist_errors,
             self.arm_pipeline.residual,
@@ -597,7 +593,7 @@ class WholeBodyController:
             self.clip_actions,
         )
 
-        # 6. Leg targets (scale, engage blend, lowpass, bounds, torque headroom)
+        # 5. Leg targets (scale, engage blend, lowpass, bounds, torque headroom)
         leg_target = self.leg_scales * leg_raw + self.default[self.leg_slots]
         if self._held_legs is not None and self.engage_blend_s > 0.0:
             blend = min(1.0, (self._step_count + 1) * self.dt / self.engage_blend_s)
@@ -621,7 +617,7 @@ class WholeBodyController:
             )
         )
 
-        # 7. Upper-body targets via shared ArmPipeline (gravity comp at ik_q + integral + residual)
+        # 6. Upper-body targets via shared ArmPipeline (gravity comp at ik_q + integral + residual)
         q_grav = corr.q.copy()
         q_grav[self.upper_slots] = self.arm_pipeline.ik_q
         gravity_tau = self.robot_model.dynamics.get_gravity_compensation(
@@ -633,6 +629,7 @@ class WholeBodyController:
             corr.dq[self.upper_slots],
             gravity_tau,
             residual_action=arm_raw,
+            integral_step=self._integral_step(corr.q, wrist_errors),
             seed_error_m=self.seed_error,
             wrist_errors=wrist_err_norms,
             arm_mode=self.mode == Mode.ARM,

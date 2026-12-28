@@ -4,7 +4,7 @@ Shared upper-body arm command pipeline on top of Pink IK.
 Combines:
 1. Synchronized velocity/acceleration trajectory shaping toward Pink IK's joint solution.
 2. Gravity feedforward offset (tau_g / kp).
-3. Leaky steady-state position-error integral hold (optional).
+3. Leaky integral of the caller's correction step, added once the trajectory has arrived.
 4. Pluggable RL residual integration hook (zero for pure IK; learned actor output for
    residual RL policies over Pink IK).
 5. Joint position clipping and PD torque headroom clamping.
@@ -102,6 +102,7 @@ class ArmPipeline:
         dq_measured: np.ndarray,
         gravity_tau: np.ndarray,
         *,
+        integral_step: np.ndarray | None = None,
         residual_action: np.ndarray | None = None,
         seed_error_m: float = 0.0,
         wrist_errors: list[tuple[float, float]] | None = None,
@@ -113,6 +114,7 @@ class ArmPipeline:
 
         gravity_tau: gravity-holding torque (Pinocchio RNEA at zero vel/acc, Nm, upper order),
         so PD holds ik_q with position offset +gravity_tau / kp.
+        integral_step: correction (rad) whose integral_gain share is added once arrived; None: 0.
         """
         c = self.cfg
         q_meas = np.asarray(q_measured, dtype=np.float64)
@@ -137,12 +139,9 @@ class ArmPipeline:
         )
         if not joint_hold:
             self.integral *= float(np.exp(-c.dt / c.integral_leak_s))
-            if arrived:
-                self.integral = np.clip(
-                    self.integral + c.integral_gain * (self.ik_q - q_meas),
-                    -c.integral_clamp,
-                    c.integral_clamp,
-                )
+            if arrived and integral_step is not None:
+                self.integral = self.integral + c.integral_gain * np.asarray(integral_step)
+            self.integral = np.clip(self.integral, -c.integral_clamp, c.integral_clamp)
 
         safe_kp = np.where(c.kp > 0.0, c.kp, np.inf)
         gravity_offset = np.asarray(gravity_tau, dtype=np.float64) / safe_kp

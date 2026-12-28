@@ -316,8 +316,8 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 # lmg_deploy's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
 # started by this script for both
 case "$ARM_STACK" in
-    upper_ik) LAUNCH_ARGS="h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false" CONFIRM=/lowerbody/confirm_engage ;;
-    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false" CONFIRM=/marl_deploy_node/confirm_engage ;;
+    upper_ik) LAUNCH_ARGS="h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false" CONFIRM=/control/confirm_engage ;;
+    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false" CONFIRM=/control/confirm_engage ;;
     *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
 esac
 HARNESS_CMD=true
@@ -377,7 +377,7 @@ print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
     'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp,
     'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False),
-    **({'step_gait': 'lmg_deploy'} if '$STEP_PROFILE' == 'gait' else {'step_profile': '$STEP_PROFILE'}),
+    **({'step_gait': 'whole_body'} if '$STEP_PROFILE' == 'gait' else {'step_profile': '$STEP_PROFILE'}),
     **({'step_nav_cmd_vel_topic': '/nav_cmd_vel'} if '$ARM_STACK' == 'lmg' else {}),
     **({'step_lin_tol': 0.08, 'step_ang_tol': 0.15} if '$COARSE' == 'on' else {}),
     **({'arm_goal_min_timeout': 15.0, 'step_still_max_wait': 12.0, 'step_stall_sec': 8.0,

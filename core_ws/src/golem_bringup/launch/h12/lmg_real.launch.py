@@ -16,9 +16,9 @@ marl_deploy_node owns both safety inputs, the policy (h12_locomanipulationgame) 
 navigation (use_slam). Keep the lower-body RL controller off.
 
 SAFETY: nothing commands the robot until both operator gates pass:
-  1. start_position_verified:=true starts marl_deploy_node; it ramps all 27 joints to
+  1. start_position_verified:=true starts whole_body_control_node; it ramps all 27 joints to
      the policy's default pose and holds there;
-  2. ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger engages it.
+  2. ros2 service call /control/confirm_engage std_srvs/srv/Trigger engages it.
 The robot then walks on the operator's /cmd_vel, and on Nav2's /nav_cmd_vel while that is quiet.
 
 SAFETY: marl_deploy_node has no fall check, and a stale /lowstate only
@@ -31,7 +31,6 @@ command bus; ROS uses 0 when it is unset.
 
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
-from golem_ros2_models.paths import urdf_path
 from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, TimerAction
@@ -84,12 +83,16 @@ def generate_launch_description():
             'use_frame_task': 'false',
             'safety_config': LaunchConfiguration('safety_config'),
         }),
+        # The arm planner for golem_skills (/plan_arm_trajectory), shared with the split stack.
+        include('golem_ompl', 'planner.launch.py', {
+            **wall_time,
+            'robot': 'h12',
+            'config': 'safety_split.yaml',
+        }),
         # The policy, on all 27 joints, behind the operator gates.
         include('golem_bringup', 'h12/h12_locomanipulationgame.launch.py', {
             **wall_time,
             **{name: LaunchConfiguration(name) for name in GAME_ARGS},
-            'urdf_path': urdf_path('h12'),
-            'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
             # SAFETY: the operator gate is fixed on the real robot, not an argument;
             # the real robot has no elastic band to release.
             'engage_wait_for_confirm': 'true',

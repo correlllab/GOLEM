@@ -7,9 +7,9 @@ launch. **Hardware sessions remain [blocked](first-session.md).**
 ## The path of a command
 
 ```text
-frame_task_server (arm IK) -- rt/safety/lowcmd_upper_in --+
-                                                          +--> safety_node --> rt/lowcmd  (all 29 motors)
-lowerbody_controller_node -- rt/safety/lowcmd_lower_in --+
+upper_control_node (arm IK) -- rt/safety/lowcmd_upper_in --+
+                                                           +--> safety_node --> rt/lowcmd  (all 29 motors)
+lower_control_node ----------- rt/safety/lowcmd_lower_in --+
   (HOMIE)
 dex3_hands ------------------ rt/dex3/{left,right}/cmd ---------------------> hands (no safety layer)
 everything reads <---------- rt/lowstate, rt/dex3/{left,right}/state
@@ -34,8 +34,8 @@ instead of copying the numbers.
 | Silence on `rt/lowcmd` | not measured | `GOLEM_CMD_TIMEOUT` turns the motors off |
 | Time | robot time on the boot and steady clocks | robot time is sim time under `use_sim_time`, paced to `GOLEM_SIM_RATE` (default real time); the heartbeat and its watchdogs stay on the steady clock |
 | Safety timings | `golem_safety/config/g1/split.yaml` | `sim_split.yaml`: longer stale times, in sim time, where the controllers' wall-time delays on a loaded host add up; estop limits relaxed for the sim's contact spikes |
-| Arm speed limits (`controller.v_lim`, `w_lim`, `dq_lim`) | `golem_upper_ik/config/g1/g1_split.yaml`: deliberately low for the first sessions | `sim_split.yaml` |
-| The leg node | `golem_lowerbody_rl/config/g1/real.yaml`: starts only with `start_position_verified:=true`, holds the default pose until `/lowerbody/confirm_engage` | `sim.yaml`: always starts, no confirm, releases the band |
+| Arm speed limits (`controller.v_lim`, `w_lim`, `dq_lim`) | `golem_control/config/g1/ik/g1_split.yaml`: deliberately low for the first sessions | `sim_split.yaml` |
+| The leg node | `golem_control/config/g1/real.yaml`: starts only with `start_position_verified:=true`, holds the default pose until `/control/confirm_engage` | `sim.yaml`: always starts, no confirm, releases the band |
 | Walking speed limits (`commands.vx`, `vy`, `yaw`) | `real.yaml`: inside the trained ranges | `sim.yaml`: the trained ranges |
 | Navigation | on by default (`use_nav`): the MID-360 driver, `golem_slam`'s `config/g1/fastlio.yaml`; not yet run | on by default (`use_nav`): `config/g1/fastlio_sim.yaml` |
 

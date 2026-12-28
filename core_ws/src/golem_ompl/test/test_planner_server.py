@@ -22,9 +22,9 @@ from custom_ros_messages.srv import PlanArmTrajectory
 from geometry_msgs.msg import TransformStamped
 from golem_ompl.arm_planner import ArmPlanner, PlanRefused
 from golem_ompl.planner_server import PLAN_SERVICE, PlannerServer, parse_request
-from golem_upper_ik.config import load_controller_config
-from golem_upper_ik.profile import load_profile
-from golem_upper_ik.ros2.utility import matrix_to_pose
+from golem_control.lifecycle.ik_config import load_ik_config
+from golem_control.model.profile import load_profile
+from golem_control.ros.utility import matrix_to_pose
 from rclpy.clock import ClockType
 from rclpy.duration import Duration
 from rclpy.time import Time
@@ -44,15 +44,15 @@ def planners():
         """Return robot's ArmPlanner on its sim config."""
         if robot not in built:
             built[robot] = ArmPlanner(load_profile(robot),
-                                      load_controller_config(robot, CONFIGS[robot]))
+                                      load_ik_config(robot, CONFIGS[robot]))
         return built[robot]
     return planner
 
 
 def body_q(planner, arms):
-    """Return a body q: 0, the IK joints at the named config arms."""
+    """Return a body q: 0, the arm joints at the named config arms."""
     q = np.zeros(len(planner.profile.body_joints))
-    q[planner.ik_model.reduced_mask] = planner.profile.named_configs[arms]
+    q[planner.arm_mask] = planner.profile.named_configs[arms]
     return q
 
 
@@ -69,7 +69,7 @@ def make_request(planner, measured_q, targets=None, goal=None, limits=None, dt=1
     request.measured.name = [body[i] for i in order]
     request.measured.position = [float(measured_q[i]) for i in order]
     arm = list(planner.arm_joints)
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     arm_order = list(reversed(range(len(arm)))) if reverse else list(range(len(arm)))
     request.start.name = [arm[i] for i in arm_order]
     request.start.position = [float(start[i]) for i in arm_order]
@@ -108,7 +108,7 @@ def test_a_request_is_read_in_the_robots_joint_order(planners, robot):
     parsed = parse_request(make_request(planner, q, targets=targets_of(planner, q),
                                         limits=limits, reverse=True), planner)
     np.testing.assert_array_equal(parsed['measured_q'], q)
-    np.testing.assert_array_equal(parsed['start'], q[planner.ik_model.reduced_mask])
+    np.testing.assert_array_equal(parsed['start'], q[planner.arm_mask])
     np.testing.assert_array_equal(parsed['limits'], limits)
     assert list(parsed['targets']) == ['left']
     assert parsed['timing'] == (1.0 / 30.0, None, None, None)
@@ -125,7 +125,7 @@ def test_a_joint_goal_moves_the_arms_it_names(planners):
     goal = {name: 0.1 for name in planner.arm_joint_names['right']}
     parsed = parse_request(make_request(planner, q, goal=goal), planner)
     assert parsed['arms'] == ['right']
-    start = q[planner.ik_model.reduced_mask]
+    start = q[planner.arm_mask]
     for index, name in enumerate(planner.arm_joints):
         expected = 0.1 if name in goal else start[index]
         assert parsed['goal'][index] == expected
@@ -252,7 +252,7 @@ def test_the_node_serves_a_timed_trajectory(ros, planners, robot):
         seconds = point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
         assert seconds == pytest.approx(index * dt, abs=1e-9)
     np.testing.assert_array_equal(trajectory.points[0].positions,
-                                  q[planner.ik_model.reduced_mask])
+                                  q[planner.arm_mask])
     np.testing.assert_array_equal(response.goal.position, trajectory.points[-1].positions)
     assert server.planner is not planner
 
@@ -266,8 +266,8 @@ def upper_request(planner, measured_q, goal, start=None, dt=1.0 / 30.0):
     return request
 
 
-def test_a_start_with_the_torso_plans_it_only_if_the_goal_names_it(planners):
-    """The torso joins the start and the goal by name, and holds its start when not in the goal."""
+def test_a_start_with_the_torso_plans_it_for_joint_and_pose_goals(planners):
+    """The torso joins start for both joint goals and pose goals."""
     planner = planners('h12')
     assert planner.torso_joints == ('torso_joint',)
     q = body_q(planner, 'prep')
@@ -283,8 +283,8 @@ def test_a_start_with_the_torso_plans_it_only_if_the_goal_names_it(planners):
     request.goal_joints.name, request.goal_joints.position = [], []
     pose = make_request(planner, q, targets=targets_of(planner, q))
     request.left_pose = pose.left_pose
-    with pytest.raises(PlanRefused, match='a pose goal does not move the torso'):
-        parse_request(request, planner)
+    parsed_pose = parse_request(request, planner)
+    assert parsed_pose['start'].shape == (15,) and list(parsed_pose['targets']) == ['left']
 
 
 @pytest.mark.parametrize('robot', ['h12', 'g1'])
@@ -303,6 +303,25 @@ def test_the_node_plans_the_torso_with_the_arms(ros, planners, robot):
     np.testing.assert_allclose(first, q[planner.upper_index])
     for name, start, end in zip(planner.upper_joints, first, last):
         assert end == pytest.approx(goal.get(name, start), abs=1e-6)
+
+
+def test_the_node_plans_a_pose_goal_with_the_torso(ros, planners):
+    """A pose goal with torso in start returns an upper_joints trajectory reaching the target."""
+    server_of(ros, 'h12')
+    planner = planners('h12')
+    q = body_q(planner, 'prep')
+    target_q = q.copy()
+    target_q[planner.torso_index[0]] = 0.2
+    targets = targets_of(planner, target_q, shift=(0.05, 0.0, 0.0), arms=('left',))
+    request = make_request(planner, q, targets=targets)
+    request.start.name = list(planner.upper_joints)
+    request.start.position = [float(value) for value in q[planner.upper_index]]
+    response = call(ros, request)
+    assert response.outcome == PlanArmTrajectory.Response.PLANNED, response.message
+    assert tuple(response.trajectory.joint_names) == planner.upper_joints
+    end = np.array(response.trajectory.points[-1].positions)
+    dist, ang = planner.frame_errors(q, end, targets)['left']
+    assert dist < 2e-3 and ang < 2e-2
 
 
 def test_the_node_refuses_a_malformed_request(ros, planners):

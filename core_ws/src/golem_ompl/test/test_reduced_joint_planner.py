@@ -13,7 +13,7 @@ from golem_ompl.reduced_joint_planner import PlannerConfig, ReducedJointPlanner
 
 def profile_of(robot):
     """Return robot's RobotProfile."""
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
     return load_profile(robot)
 
 

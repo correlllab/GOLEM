@@ -1,8 +1,8 @@
 """
-Start the loco-manipulation game against the sim: lmg_deploy's MARL policy on all 27 joints.
+Start the loco-manipulation game against the sim: golem_control's whole-body MARL policy.
 
     ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true [use_skills:=true]
-    ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
+    ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 Start the simulator first. Everything starts at once: the state publishers (h12_state),
 the command path (h12_control without frame_task_server, with the sim's estop box and the
@@ -85,12 +85,16 @@ def generate_launch_description():
             # Empty for the sim's estop box, as estop_node reads the real one.
             'estop_serial_port': '',
         }),
+        # The arm planner for golem_skills (/plan_arm_trajectory), shared with the split stack.
+        include('golem_ompl', 'planner.launch.py', {
+            **sim_time,
+            'robot': 'h12',
+            'config': 'safety_split.yaml',
+        }),
         # The policy, on all 27 joints, behind lmg_real's operator gates.
         include('golem_bringup', 'h12/h12_locomanipulationgame.launch.py', {
             **sim_time,
             **{name: LaunchConfiguration(name) for name in GAME_ARGS},
-            'urdf_path': urdf_path('h12'),
-            'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
             # SAFETY: the operator's confirm, fixed as in lmg_real, not an argument.
             'engage_wait_for_confirm': 'true',
             # Sim only: release the elastic band once engaged.
@@ -116,7 +120,7 @@ def generate_launch_description():
                                                         value_type=bool),
                          'wait_for_services': False,
                          # the policy's own measured step settings; the defaults are ALMI's
-                         'step_gait': 'lmg_deploy',
+                         'step_gait': 'whole_body',
                          # steps wait for Nav2 to stop on the topic the policy takes it from
                          'step_nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
                          'footprint': h12_footprint()}],

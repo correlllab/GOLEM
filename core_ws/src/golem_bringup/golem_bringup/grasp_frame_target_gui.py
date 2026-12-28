@@ -7,23 +7,13 @@ pelvis frame's fixed axes x, y, z in that order), all in the pelvis frame, each 
 number field for an exact value. They start at the measured pose from
 /<arm>_grasp_frame_pose and follow it until a slider or field is changed. A goal carries
 only the ticked arms; an unticked arm stays where it is. Home puts the controls on the
-grasp frames' poses at the robot's ``home`` named configuration (golem_upper_ik's
+grasp frames' poses at the robot's ``home`` named configuration (golem_control's
 robot.yaml); the ``robot`` parameter (h12 or g1, default h12) picks the robot.
-
-Sample left, Sample right and Sample both put that arm's or both arms' controls on a
-random goal from the distribution lmg_deploy's policy trained on (arm_goal_pool.py), a
-crouching goal included. Sample both draws a pair whose arms clear each other at the goal.
-The arm controller has the last word: it refuses a goal it finds no clear motion to. The
-other arm's controls and both arms' ticks stay as they are. Sampling sends nothing and
-turns live sending off: the goal goes out only on Send. A robot without a policy has the
-buttons off.
 """
 import math
 import sys
 
-import numpy as np
-
-from golem_bringup.arm_goal_pool import ARMS, load_arm_goal_pool
+ARMS = ('left', 'right')
 
 # Slider ranges, pelvis frame: (min, max) in m for x, y, z and deg for roll, pitch, yaw.
 RANGES = {
@@ -32,7 +22,7 @@ RANGES = {
 }
 AXES = ('x', 'y', 'z', 'roll', 'pitch', 'yaw')
 STEPS_PER_UNIT = {'x': 1000, 'y': 1000, 'z': 1000, 'roll': 10, 'pitch': 10, 'yaw': 10}
-OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED', 4: 'REACHED_APPROXIMATE'}
+OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED'}
 
 
 def rpy_to_quaternion(roll, pitch, yaw):
@@ -93,8 +83,8 @@ def matrix_to_values(transform):
 
 def home_values(robot):
     """Return {arm: slider values} of each grasp frame at robot's home configuration."""
-    from golem_upper_ik.core.robot_model import RobotModel
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
+    from golem_control.model.robot_model import RobotModel
     profile = load_profile(robot)
     model = RobotModel(profile)
     return {arm: matrix_to_values(model.get_frame_transformation_reduced(
@@ -156,7 +146,6 @@ def main(args=None):
     import rclpy
     from rclpy.action import ActionClient
     from rclpy.node import Node
-    from ament_index_python.packages import get_package_share_directory
     from geometry_msgs.msg import PoseStamped
     from custom_ros_messages.action import GraspFrameTarget
     from python_qt_binding import QtCore, QtWidgets
@@ -169,13 +158,6 @@ def main(args=None):
             super().__init__('grasp_frame_target_gui')
             self.robot = self.declare_parameter('robot', 'h12').value
             self.home = home_values(self.robot)
-            self.goal_pool, self.no_pool = None, ''
-            try:
-                self.goal_pool = load_arm_goal_pool(
-                    self.robot, get_package_share_directory('lmg_deploy'))
-            except (OSError, LookupError, ValueError) as e:
-                self.no_pool = f'no training goals for {self.robot}: {e}'
-                self.get_logger().warn(self.no_pool)
             self.measured = {arm: None for arm in ARMS}
             for arm in ARMS:
                 self.create_subscription(
@@ -185,7 +167,7 @@ def main(args=None):
             self.goals = GoalsInFlight()
             self.status = 'idle'
 
-        def send(self, targets, plan, timeout_s):
+        def send(self, targets, timeout_s):
             """Send one goal: targets maps a ticked arm to its slider values."""
             if self._server_gone():
                 return
@@ -194,7 +176,6 @@ def main(args=None):
                 stamped = getattr(goal, arm)
                 stamped.header.frame_id = 'pelvis'
                 values_to_pose(values, stamped.pose)
-            goal.plan = plan
             goal.timeout.sec = int(timeout_s)
             goal.timeout.nanosec = int((timeout_s % 1) * 1e9)
             self.status = 'sending'
@@ -319,22 +300,16 @@ def main(args=None):
     layout.addLayout(arms_row)
 
     controls = QtWidgets.QHBoxLayout()
-    plan = QtWidgets.QCheckBox('plan (golem_ompl)')
     live = QtWidgets.QCheckBox('send on slider release or Enter')
     timeout = QtWidgets.QDoubleSpinBox()
-    plan.setChecked(True)
     timeout.setRange(0.0, 600.0)
-    timeout.setValue(120.0)  # long enough for a planned move across the workspace
+    timeout.setValue(30.0)
     timeout.setSuffix(' s timeout (0: controller default)')
     send_btn = QtWidgets.QPushButton('Send')
     cancel_btn = QtWidgets.QPushButton('Cancel')
     sync_btn = QtWidgets.QPushButton('Sync to measured')
     home_btn = QtWidgets.QPushButton('Home')
-    for w in (plan, live, timeout, home_btn):
-        controls.addWidget(w)
-    sample_column = QtWidgets.QVBoxLayout()
-    controls.addLayout(sample_column)
-    for w in (sync_btn, send_btn, cancel_btn):
+    for w in (live, timeout, home_btn, sync_btn, send_btn, cancel_btn):
         controls.addWidget(w)
     layout.addLayout(controls)
     status = QtWidgets.QLabel()
@@ -347,7 +322,7 @@ def main(args=None):
         if not targets:
             node.status = 'tick at least one arm'
             return
-        node.send(targets, plan.isChecked(), timeout.value())
+        node.send(targets, timeout.value())
 
     def sync():
         """Put every slider back on the measured pose and follow it again."""
@@ -359,18 +334,6 @@ def main(args=None):
         for arm, panel in panels.items():
             panel.touched = True
             panel.set_values(node.home[arm])
-
-    def sample(arms):
-        """Put the controls of arms on a random training goal, ticks unchanged (sends nothing)."""
-        live.setChecked(False)  # a later field edit must not send the sample: only Send does
-        goal = node.goal_pool.draw(arms, rng)
-        if goal is None:
-            node.status = 'no pair of goals with the arms clear of each other: sample again'
-            return
-        for arm, pose in goal.items():
-            panels[arm].touched = True
-            panels[arm].set_values(matrix_to_values(pose))
-        node.status = f"sampled {' and '.join(arms)}: not sent, Send sends the ticked arms"
 
     def on_released():
         """Send on a slider's release or a field's Enter when live sending is on."""
@@ -386,15 +349,6 @@ def main(args=None):
     cancel_btn.clicked.connect(node.cancel)
     sync_btn.clicked.connect(sync)
     home_btn.clicked.connect(home)
-    rng = np.random.default_rng()
-    for label, arms in (('left', ('left',)), ('right', ('right',)), ('both', ARMS)):
-        button = QtWidgets.QPushButton(f'Sample {label}')
-        button.setEnabled(node.goal_pool is not None)
-        # Taking focus would end a field's edit, which sends when live sending is on.
-        button.setFocusPolicy(QtCore.Qt.NoFocus)
-        button.setToolTip(node.no_pool or 'a random goal of the policy\'s training; sends nothing')
-        button.clicked.connect(lambda _, a=arms: sample(a))
-        sample_column.addWidget(button)
 
     def tick():
         """Spin ROS once, let untouched sliders follow the measured pose, show the status."""

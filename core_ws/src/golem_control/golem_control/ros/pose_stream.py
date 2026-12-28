@@ -67,6 +67,7 @@ class StreamedPose:
     quat: np.ndarray  # wxyz, unit
     stamp: float  # s, the sender's ROS time
     arrival: float  # s, robot time
+    age: float = 0.0  # s from stamp to arrival, by this node's clock
 
 
 def streamed_goal(goal):
@@ -124,7 +125,10 @@ class PoseStreams:
         elif norm < 1e-6:
             problem = 'it has no orientation'
         elif abs(age) > STREAM_SILENT_S:
-            problem = f'its stamp is {age:.2f} s old'
+            problem = (
+                f'its stamp is {age:.2f} s old: the clocks of the two computers differ, or the '
+                'network is late'
+            )
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         with self._lock:
             if problem is None and arm in self._newest and stamp < self._newest[arm].stamp:
@@ -134,7 +138,7 @@ class PoseStreams:
                 return
             self._refused.pop(arm, None)
             self._newest[arm] = StreamedPose(
-                pos, quat_unique(quat / norm), stamp, self._clock.now()
+                pos, quat_unique(quat / norm), stamp, self._clock.now(), age
             )
 
     def newest(self, arm: int) -> tuple[StreamedPose | None, str | None]:
@@ -158,6 +162,7 @@ class StreamFollower:
         self._last: dict[int, StreamedPose] = {}
         self._behind_since: dict[int, float] = {}
         self._at_end: set[int] = set()
+        self._ages: list[float] = []
 
     @property
     def delivered(self) -> bool:
@@ -167,6 +172,16 @@ class StreamFollower:
         It turns False again when a path that only passes the goal's pose moves on.
         """
         return len(self._at_end) == len(self._goals)
+
+    def ages_text(self) -> str:
+        """Return how long after their stamps the followed poses arrived."""
+        if not self._ages:
+            return 'followed no streamed pose'
+        low, mid, high = (1000.0 * np.quantile(self._ages, q) for q in (0.0, 0.5, 1.0))
+        return (
+            f'followed {len(self._ages)} streamed poses, {low:.0f} to {high:.0f} ms old on '
+            f'arrival (median {mid:.0f})'
+        )
 
     def follow(self, now: float, hands: dict[int, Pose]) -> dict[int, Pose]:
         """
@@ -216,6 +231,7 @@ class StreamFollower:
                         f'the {what}'
                     )
             self._last[arm] = pose
+            self._ages.append(pose.age)
         self._watch(arm, now, hand, last)
 
     def _watch(self, arm: int, now: float, hand: Pose, before: StreamedPose | None) -> None:

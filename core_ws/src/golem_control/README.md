@@ -72,7 +72,7 @@ Edit per-robot configs in `config/<robot>/`:
 
 - **Only `golem_safety` writes `rt/lowcmd`.** `golem_control` publishes only to `/safety/lowcmd_*`.
 - **Single IK solver:** Both `upper_control_node` and `whole_body_control_node` use Pink QP IK (`golem_control.ik.solver.IKSolver`) with `SelfCollisionBarrier` (32 closest sphere pairs).
-- **Streamed goals follow only the hands:** the solver picks the elbows, so check the arms' path for clearance before streaming. The sender's clock must agree with this computer's to well under 0.2 s.
+- **Streamed goals follow only the hands:** the solver picks the elbows, so check the arms' path for clearance before streaming. The sender's clock must agree with this computer's to well under 0.2 s; each streamed goal logs how old its poses arrived. Both 0.2 s limits are unmeasured over the real robot's network.
 - **Mutually exclusive stacks:** Never run `split_control` (`upper_control_node` + `lower_control_node`) alongside `whole_body_control_node`.
 - **Real-robot startup:** Requires `sim:=false` and `start_position_verified:=true` after physically supporting the robot and verifying its start pose.
 - **Lazy ML imports:** Importing `golem_control`, `golem_control.model.profile`, or `golem_control.lifecycle.*` never imports `torch`, `onnxruntime`, `pinocchio`, or `pink`.

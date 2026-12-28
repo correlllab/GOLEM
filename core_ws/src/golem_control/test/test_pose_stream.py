@@ -68,6 +68,7 @@ def test_follows_the_newest_pose_until_the_goals_own():
         streams.send(x, now)
         assert follow.follow(now, {0: at(x)})[0][0][0] == pytest.approx(x)
         assert follow.delivered == (x == 0.2)
+    assert follow.ages_text().startswith('followed 21 streamed poses')
     assert follow.follow(now + 10.0, {0: at(0.2)})[0][0][0] == 0.2, 'silence no longer matters'
 
 
@@ -205,7 +206,7 @@ def message(stamp, frame='pelvis', x=0.3, w=2.0):
     (message(100.0, x=float('nan')), 'not finite'),
     (message(100.0, w=float('inf')), 'not finite'),
     (message(100.0, w=0.0), 'no orientation'),
-    (message(99.7), 'old'),
+    (message(99.7), 'clocks of the two computers differ'),
     (message(100.3), 'old'),
     (message(99.9), 'older than the last'),
 ])
@@ -216,6 +217,7 @@ def test_an_unusable_pose_is_refused_and_the_last_one_kept(bad, words):
     streams.receive(0, bad)
     pose, refused = streams.newest(0)
     assert pose.stamp == pytest.approx(99.95) and words in refused
+    assert pose.age == pytest.approx(0.05)
     np.testing.assert_allclose(pose.quat, QUAT)
     streams.receive(0, message(100.0))
     pose, refused = streams.newest(0)

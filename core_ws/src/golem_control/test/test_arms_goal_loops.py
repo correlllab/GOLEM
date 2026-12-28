@@ -517,6 +517,10 @@ class ScriptedStream:
         """Return whether the newest pose is the goal's, 0.3 m."""
         return self._now == 0.3
 
+    def ages_text(self):
+        """Return the text the node logs at the goal's end."""
+        return 'ages'
+
     def follow(self, now, hands):
         """Play the next entry."""
         entry = self._now = self._script.pop(0) if self._script else self._now

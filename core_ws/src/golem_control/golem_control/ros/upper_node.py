@@ -210,6 +210,8 @@ class UpperControlNode(Node):
         finally:
             ctrl.clear_frame_tasks()
             ctrl.bias_joints = None
+            if stream is not None:
+                self.get_logger().info(f'grasp frame target {stream.ages_text()}')
 
     def _aim_at_stream(self, stream, frames) -> bool:
         """Aim the IK at stream's newest poses; return False while it has not begun."""

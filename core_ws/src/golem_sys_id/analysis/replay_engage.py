@@ -155,6 +155,20 @@ def _build_plant(mjcf_path: str, joint_names: list, variant: str,
     return m, jids, qadr, vadr, frc, cfg
 
 
+def _engage_time(z, t0: int) -> float | None:
+    """
+    Return when the whole-body policy took over, s after t0 (ns), or None if z does not say.
+
+    A recording names the controller's state topic and its engaged state by the node that ran.
+    """
+    for topic, engaged in (('control__state', 'engaged'), ('marl_deploy_node__state', 'nav')):
+        if topic + '__t' in z:
+            for t, state in zip(z[topic + '__t'], z[topic + '__d']):
+                if str(state).strip() == engaged:
+                    return float((t - t0) * 1e-9)
+    return None
+
+
 def replay_bag(
     npz_path: str,
     mjcf_path: str,
@@ -170,14 +184,7 @@ def replay_bag(
     ts = (z['ls_t'] - t0).astype(np.float64) * 1e-9
     tc = (z['lc_t'] - t0).astype(np.float64) * 1e-9
 
-    # Find engage timestamp from marl_deploy_node/state == 'nav'.
-    t_eng = None
-    if 'marl_deploy_node__state__t' in z.files:
-        for t_st, st in zip((z['marl_deploy_node__state__t'] - t0) * 1e-9,
-                            z['marl_deploy_node__state__d']):
-            if str(st).strip() == 'nav':
-                t_eng = float(t_st)
-                break
+    t_eng = _engage_time(z, t0)
     if t_eng is None:
         t_eng = float(ts[0]) + pre_s
 

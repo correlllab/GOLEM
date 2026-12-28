@@ -6,6 +6,7 @@ published /cmd_vel exactly. Importing the skill needs the workspace's messages.
 """
 
 import math
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,6 +15,7 @@ import pytest
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills import step_gaits
+from golem_skills.balance_guard import LeanTrend
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.onboard import Stack
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
@@ -26,7 +28,8 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       lmg_stop_lag,
                                       default_config, default_timeout, keeps_clearance,
                                       profile_config,
-                                      is_still, nearest_edge_ahead, passes_target, predicted_pose,
+                                      is_still, nearest_edge_ahead, over_cap, passes_target,
+                                      predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, TIMEOUT_AIMED_SEC, TIMEOUT_BASE_SEC,
                                       TIMEOUT_SEC_PER_M, velocity_command)
@@ -334,7 +337,7 @@ class StubNode(StepSkill):
         self.params['step_gait'] = ''
         self.bounds = Bounds()
         self.robot = SimpleNamespace(name='h12')
-        self._step_onboard = Controllers(legs='almi')
+        self._step_onboard = Controllers(policy='almi', state='running', kind='lower')
         self._step_explicit, self._step_said = set(), None
 
     def inside_workspace(self, x, y, yaw, start=None):
@@ -517,8 +520,8 @@ def test_zeros_on_nav_cmd_vel_do_not_block_the_step():
 
 
 @pytest.mark.parametrize('said, topic', [
-    ({'policy': 'run/agent_1', 'state': 'nav'}, 'nav'), ({'legs': 'almi'}, 'cmd'),
-    ({'legs': 'almi', 'policy': 'run/agent_1', 'state': 'fault: x'}, 'cmd')])
+    ({'policy': 'run/agent_1', 'state': 'engaged', 'kind': 'whole_body'}, 'nav'),
+    ({'policy': 'almi', 'state': 'running', 'kind': 'lower'}, 'cmd')])
 @pytest.mark.parametrize('nav_topic', [True, False])
 def test_a_step_goes_where_the_running_controller_takes_it(said, topic, nav_topic):
     """The whole-body policy takes Nav2's topic; the leg controller hears only /cmd_vel."""
@@ -544,7 +547,7 @@ def test_a_step_goes_where_the_running_controller_takes_it(said, topic, nav_topi
 def _shared(node=None):
     """Return a stub (`node`) whose step goes out on Nav2's topic and is echoed back there."""
     node = StubNode() if node is None else node
-    node._step_onboard = Controllers(policy='run/agent_1', state='nav')
+    node._step_onboard = Controllers(policy='run/agent_1', state='engaged', kind='whole_body')
     node._step_nav_pub = SimpleNamespace()
     node.params['step_nav_cmd_vel_topic'] = '/nav_cmd_vel'
 
@@ -800,11 +803,23 @@ def test_legs_are_steady_only_outside_the_guards_trend_margin_and_not_closing():
     assert not legs_steady(None, None)
 
 
+def _script_legs(node, legs):
+    """Make `legs()` the stub's _step_legs; the end stops are as far away as the estop."""
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    last = [None]
+
+    def read():
+        """Return legs() and keep its margin for the end stops."""
+        last[0] = legs()
+        return last[0]
+    node._step_legs = read
+    node._step_stop_margin = lambda: (last[0] or read())[0]
+
+
 def _legs(node, margin_of_t):
     """Make the stub's legs report margin_of_t(t) [rad], not closing."""
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
-    node._step_legs = lambda: (('left_ankle_roll_joint', margin_of_t(node.t), 0.0, -0.26, 0.26),
-                               0.0)
+    _script_legs(node, lambda: (
+        ('left_ankle_roll_joint', margin_of_t(node.t), 0.0, -0.26, 0.26), 0.0))
 
 
 def test_a_leg_near_its_limit_during_a_step_ends_it_unsteady_without_a_correction():
@@ -937,14 +952,12 @@ def test_only_a_straight_step_back_far_enough_is_a_recovery():
 
 def _marginal_legs(node, start, after):
     """Make the stub's legs report `start` rad, closing fast, until the base walked 0.1 m back."""
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
-
     def legs():
         """Report the margin by how far the base has walked back."""
         back = node.pose[0] <= -0.10
         return (('left_ankle_roll_joint', after if back else start, 0.0, -0.26, 0.26),
                 0.0 if back else 0.1)
-    node._step_legs = legs
+    _script_legs(node, legs)
 
 
 def test_a_marginal_stance_walks_back_in_one_drive_and_recovers():
@@ -1004,7 +1017,6 @@ def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals
 def test_a_stance_steady_only_now_and_then_is_still_marginal():
     """Legs that read 0.17 and 0.15 rad in turn are marginal: a 0.12 m step back recovers."""
     node = StubNode()
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
     calls = [0]
 
     def legs():
@@ -1012,7 +1024,7 @@ def test_a_stance_steady_only_now_and_then_is_still_marginal():
         calls[0] += 1
         m = 0.21 if node.pose[0] <= -0.10 else (0.17 if calls[0] % 2 else 0.15)
         return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), 0.0
-    node._step_legs = legs
+    _script_legs(node, legs)
     result, _ = _run(node, dx=-0.12)
     assert result.outcome == R.REACHED and 'recovered' in result.message, result.message
 
@@ -1041,7 +1053,6 @@ def test_an_approach_stops_before_a_pulse_that_could_end_inside_the_clearance():
 
 def _swinging_legs(node, moving, resting):
     """Make the stub's legs report `moving` while it walks or just stopped, `resting` after."""
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
     last_move = [-1e9]
 
     def legs():
@@ -1050,7 +1061,70 @@ def _swinging_legs(node, moving, resting):
             last_move[0] = node.t
         m, r = moving if node.t - last_move[0] < 0.5 else resting
         return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), r
-    node._step_legs = legs
+    _script_legs(node, legs)
+
+
+# rad: an ankle whose estop latches 0.04 rad before its end stop
+ANKLE_STOP, ANKLE_ESTOP = 0.30, 0.26
+
+
+def _ankle(node, angle):
+    """Give the stub fresh readings of a left ankle roll at `angle(node)` rad."""
+    class Joints(dict):
+        """Read the ankle anew at every look."""
+
+        def items(self):
+            """Return the ankle's reading, arrived now."""
+            return [('left_ankle_roll_joint', (angle(node), node.t))]
+    node._leg_limits = {'left_ankle_roll_joint': (-ANKLE_STOP, ANKLE_STOP)}
+    node._estop_limits = {'left_ankle_roll_joint': (-ANKLE_ESTOP, ANKLE_ESTOP)}
+    node._joints, node._joints_lock = Joints(), threading.Lock()
+    node._step_lean = LeanTrend()
+
+
+def test_a_step_stops_by_the_distance_to_the_estop():
+    """SAFETY: 0.12 rad from the estop while walking ends the step, 0.16 rad from the end stop."""
+    node = StubNode()
+    _ankle(node, lambda n: 0.0 if n.cmd == (0.0, 0.0, 0.0) else ANKLE_ESTOP - 0.12)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.UNSTEADY and 'rad from its estop' in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize('stop_margin, walks', [
+    (CFG.recover_below + 0.02, False), (CFG.recover_below - 0.005, True),
+    (CFG.recover_floor + 0.01, True)])
+def test_the_recovery_walk_goes_by_the_distance_to_the_end_stop(stop_margin, walks):
+    """The recovery walk's thresholds are distances to the end stop, not to the estop."""
+    node = StubNode()
+    _ankle(node, lambda n: 0.05 if n.pose[0] <= -0.10 else ANKLE_STOP - stop_margin)
+    result, _ = _run(node, dx=-0.12)
+    assert ('recovered' in result.message) == walks, result.message
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_stance_under_the_floor_of_the_end_stop_is_refused():
+    """Just under step_recover_floor from the end stop the recovery walk is refused."""
+    node = StubNode()
+    _ankle(node, lambda n: ANKLE_STOP - CFG.recover_floor + 0.005)
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REFUSED and 'rad from its end stop' in result.message
+
+
+@pytest.mark.parametrize('stop_margin, outcome', [
+    (CFG.recover_abort + 0.01, R.REACHED), (CFG.recover_abort - 0.01, R.UNSTEADY)])
+def test_the_recovery_walk_aborts_by_the_distance_to_the_end_stop(stop_margin, outcome):
+    """SAFETY: a recovery walk ends under step_recover_abort from the end stop, not above it."""
+    node = StubNode()
+
+    def angle(n):
+        """Lean at rest, lean further in the walk's first half, stand upright after it."""
+        if n.pose[0] <= -0.06:
+            return 0.05
+        return ANKLE_STOP - (0.16 if n.pose[0] > -0.02 else stop_margin)
+    _ankle(node, angle)
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == outcome, result.message
 
 
 def test_an_ankle_swing_during_a_side_step_does_not_end_it():
@@ -1146,6 +1220,28 @@ def test_a_turn_over_its_cap_is_refused_before_the_arms_move():
     node = StubNode()
     node._step_arms_at_prep = lambda: pytest.fail('the arms were asked for')
     assert _run(node, dx=-0.2, dyaw=1.2)[0].outcome == R.REFUSED
+
+
+@pytest.mark.parametrize('cap', [CFG.max_lin, CFG.lmg_max_lin])
+def test_a_step_of_exactly_the_cap_is_walked_whatever_its_heading(cap):
+    """The rounding of the goal's 32-bit fields does not make a move over its cap; 1 mm does."""
+    def length(lin, heading):
+        """Return the length of the goal as its fields hold it."""
+        return math.hypot(*np.float32([lin * math.cos(heading), lin * math.sin(heading)]).tolist())
+
+    headings = np.linspace(-math.pi, math.pi, 600)
+    assert max(length(cap, h) for h in headings) > cap  # the case is real
+    assert not any(over_cap(length(cap, h), cap) for h in headings)
+    assert all(over_cap(length(cap + 0.001, h), cap) for h in headings)
+
+
+def test_a_goal_of_exactly_a_cap_is_not_refused_for_rounding():
+    """A walk and a turn that a rounding over their caps are driven, longer ones are not."""
+    for name, cap in (('dx', CFG.max_lin), ('dyaw', CFG.max_ang)):
+        back = -1.0 if name == 'dx' else 1.0
+        assert _run(StubNode(), **{name: back * (cap + 1e-7)})[0].outcome == R.REACHED
+        result, _ = _run(StubNode(), **{name: back * (cap + 0.01)})
+        assert result.outcome == R.REFUSED and 'too long' in result.message
 
 
 def test_a_long_step_the_table_cuts_under_the_cap_is_walked():
@@ -2089,7 +2185,8 @@ def test_an_aimed_move_has_time_for_its_corrections():
 
 
 RUN = 'run/agent_1'
-WALKING = {'policy': RUN, 'state': 'nav'}
+WALKING = {'policy': RUN, 'state': 'engaged', 'kind': 'whole_body'}
+LEGS = {'policy': 'almi', 'state': 'running', 'kind': 'lower'}
 
 
 def _measured(monkeypatch, **values):
@@ -2102,17 +2199,19 @@ def _measured(monkeypatch, **values):
 
 
 @pytest.mark.parametrize('said, gait, lin_tol, why', [
-    (WALKING, 'lmg_deploy', 0.07, None),
+    (WALKING, 'whole_body', 0.07, None),
     (WALKING, RUN, 0.07, None),
     (WALKING, '', CFG.lin_tol, None),
-    # a robot whose lmg_deploy does not name its policy yet steps with the defaults as before
-    ({'state': 'nav'}, '', CFG.lin_tol, None),
-    ({'legs': 'almi'}, 'lmg_deploy', CFG.lin_tol, None),
-    ({'legs': 'almi', 'policy': RUN, 'state': 'fault: x'}, 'lmg_deploy', CFG.lin_tol, None),
+    # a robot whose whole-body policy is unnamed yet steps with the defaults as before
+    ({'state': 'engaged', 'kind': 'whole_body'}, '', CFG.lin_tol, None),
+    (LEGS, 'whole_body', CFG.lin_tol, None),
     (WALKING, 'run/agent_2', CFG.lin_tol, 'the robot runs'),
-    ({'policy': 'run/agent_2', 'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'step-sweep'),
-    ({'policy': '', 'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'does not say which'),
-    ({'state': 'nav'}, 'lmg_deploy', CFG.lin_tol, 'does not say which'),
+    ({'policy': 'run/agent_2', 'state': 'engaged', 'kind': 'whole_body'}, 'whole_body',
+     CFG.lin_tol, 'step-sweep'),
+    ({'policy': '', 'state': 'engaged', 'kind': 'whole_body'}, 'whole_body',
+     CFG.lin_tol, 'does not say which'),
+    ({'state': 'engaged', 'kind': 'whole_body'}, 'whole_body',
+     CFG.lin_tol, 'does not say which'),
 ])
 def test_measured_settings_need_the_policy_they_were_measured_for(said, gait, lin_tol, why,
                                                                   monkeypatch):
@@ -2137,19 +2236,18 @@ def test_the_settings_change_with_the_robots_controller(monkeypatch):
     """A robot restarted with the other stack gets that stack's settings, with no restart here."""
     _measured(monkeypatch, step_lin_tol=0.07)
     node = StubNode()
-    node.params['step_gait'] = 'lmg_deploy'
-    for said, want in ((WALKING, 0.07), ({'legs': 'almi'}, CFG.lin_tol), (WALKING, 0.07)):
+    node.params['step_gait'] = 'whole_body'
+    for said, want in ((WALKING, 0.07), (LEGS, CFG.lin_tol), (WALKING, 0.07)):
         node._step_onboard.now = Stack(**said)
         assert node._step_config().lin_tol == want
 
 
 @pytest.mark.parametrize('said, why', [
-    ({'policy': RUN, 'state': 'waiting_confirm'}, 'waiting_confirm'),
-    ({'policy': RUN, 'state': 'preposing'}, 'preposing'),
-    ({'policy': RUN, 'state': 'idle'}, 'idle'),
-    ({'policy': RUN, 'state': 'fault: lowstate stale'}, 'lowstate stale'),
-    ({'legs': 'idle'}, 'idle'),
-    ({'policy': RUN, 'state': 'arm_goal', 'legs': 'almi'}, 'both active'),
+    ({'policy': RUN, 'state': 'waiting_confirm', 'kind': 'whole_body'}, 'waiting_confirm'),
+    ({'policy': RUN, 'state': 'prepose', 'kind': 'whole_body'}, 'prepose'),
+    ({'policy': RUN, 'state': 'faulted', 'kind': 'whole_body'}, 'faulted'),
+    ({'policy': 'idle', 'state': 'holding', 'kind': 'lower'}, 'holding'),
+    ({'policy': RUN, 'state': 'engaged', 'kind': 'conflict'}, 'multiple locomotion'),
     ({}, 'no controller heard'),
 ])
 def test_a_step_needs_a_controller_that_walks(said, why, monkeypatch):
@@ -2162,7 +2260,7 @@ def test_a_step_needs_a_controller_that_walks(said, why, monkeypatch):
     assert node.sent == []
 
 
-@pytest.mark.parametrize('said', [{'policy': RUN, 'state': 'fault: x'}, {}])
+@pytest.mark.parametrize('said', [{'policy': RUN, 'state': 'faulted', 'kind': 'whole_body'}, {}])
 def test_a_controller_that_stops_walking_ends_the_step(said):
     """SAFETY: a fault or a node that went ends the move with zeros, not with the stall check."""
     node = StubNode()
@@ -2179,12 +2277,14 @@ def test_no_refusal_is_logged_before_the_controller_has_said_its_policy(monkeypa
     node, errors = StubNode(), []
     monkeypatch.setattr(node, 'get_logger', lambda: SimpleNamespace(
         info=lambda _: None, warning=lambda _: None, error=errors.append))
-    node.params['step_gait'] = 'lmg_deploy'
-    for said in ({'state': 'idle'}, {'policy': RUN, 'state': 'idle'}):
+    node.params['step_gait'] = 'whole_body'
+    for said in ({'state': 'waiting_confirm', 'kind': 'whole_body'},
+                 {'policy': RUN, 'state': 'waiting_confirm', 'kind': 'whole_body'}):
         node._step_onboard.now = Stack(**said)
         node._step_choice()
     assert errors == []
-    node._step_onboard.now = Stack(policy='run/agent_2', state='idle')
+    node._step_onboard.now = Stack(policy='run/agent_2', state='waiting_confirm',
+                                   kind='whole_body')
     node._step_choice()
     node._step_choice()
     assert len(errors) == 1 and 'step-sweep' in errors[0]
@@ -2203,7 +2303,7 @@ def test_a_step_waits_for_a_controller_that_has_not_been_heard_yet():
             """Return the Stack once asked often enough."""
             self.asked += 1
             return self.now if self.asked > 3 else Stack()
-    node._step_onboard = Late(legs='almi')
+    node._step_onboard = Late(**LEGS)
     result, _ = _run(node, dy=0.2)
     assert result.outcome == R.REACHED, result.message
 
@@ -2221,7 +2321,7 @@ def test_a_parameter_somebody_set_beats_the_measured_value(monkeypatch):
 
     node = Skills('step_parameters', context=context, start_parameter_services=False,
                   parameter_overrides=[Parameter('step_ang_tol', value=0.2),
-                                       Parameter('step_gait', value='lmg_deploy')])
+                                       Parameter('step_gait', value='whole_body')])
     try:
         node._cb_group = None
         node._step_init()

@@ -1,10 +1,10 @@
 #!/bin/bash
-# Run the H1-2's closed-loop frontier-exploration test on lmg_deploy's policy in the RoboCasa
+# Run the H1-2's closed-loop frontier-exploration test on golem_control's policy in the RoboCasa
 # sim, from the host: golem_skills' frontier explorer walks the H1-2, on the loco-manipulation
 # game's MARL policy, through Nav2 from the spawn until it reports the kitchen explored, or
 # its time runs out.
 #
-#   tests/sim/test_lmg_explore.sh                         # lmg_deploy's policies/h12/
+#   tests/sim/test_lmg_explore.sh                         # golem_control's policies/lmg_h12/
 #   GOLEM_TEST_VIDEO=1 tests/sim/test_lmg_explore.sh      # and the video
 #   tests/sim/test_lmg_explore.sh --video OUT             # re-render OUT/explore.mp4 of a finished run
 #
@@ -13,7 +13,7 @@
 # test_sim_stack.sh does. In its network namespace a ros container then runs
 # 'ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false
 # use_skills:=true' and the test's steps (test_lmg_explore.py drive): call
-# /marl_deploy_node/confirm_engage, as the operator does on the robot, wait for the policy
+# /control/confirm_engage, as the operator does on the robot, wait for the policy
 # node's release of the elastic band, Nav2 and /skill/frontier_explore, send one SkillFrontierExplore goal, record,
 # wait for its result. Then it stops the sim first (OUT/stop), with the robot standing under
 # the policy, and the bringup once the sim has saved its recording: stopping the bringup first

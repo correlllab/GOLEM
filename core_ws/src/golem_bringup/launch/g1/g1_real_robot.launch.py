@@ -32,15 +32,15 @@ The legs:
   node does not start: the leg motors stay off on golem_safety's zero-gain
   stream while the arms run. Set start_position_verified:=true only after
   checking the robot is in a safe start pose.
-- With it, the leg node (golem_lowerbody_rl's lowerbody_controller_node,
+- With it, the leg node (golem_control's lower_control_node,
   running HOMIE on its config/g1/real.yaml) waits for golem_safety's heartbeat
   and upright rt/lowstate, moves the legs from where they are to the policy's
   default pose over 2 s, and holds that pose. golem_safety engages the leg
   input on its first command.
-- /lowerbody/confirm_engage starts the policy, once rt/lowstate has been
+- /control/confirm_engage starts the policy, once rt/lowstate has been
   steady for 1 s and the arm controller commands (the node logs why it waits).
   Check the stance, then
-  `ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger`; until
+  `ros2 service call /control/confirm_engage std_srvs/srv/Trigger`; until
   then the legs hold the default pose. The policy starts at zero velocity and
   0.74 m height and walks on /cmd_vel.
 - A false or missing heartbeat (golem_safety's estop latched, or it stopped)
@@ -55,7 +55,7 @@ The legs:
   zero, keep_writing) turns every motor off and keeps writing that command.
 
 This launch refuses sim configs (any sim_* safety_config), and the controller
-config follows safety_config (golem_upper_ik's config/g1/pairing.yaml);
+config follows safety_config (golem_control's config/g1/pairing.yaml);
 g1_core's docstring lists every setting it refuses. When the controller exits
 it sends one last command, with zero gains on the arms; the waist keeps its
 hold and golem_safety relays it, so only the arms go limp. The controller
@@ -86,7 +86,7 @@ Hazards not handled in code:
   controller's first command, so the start-up begins wherever they hang. If a
   sphere pair starts about 10 mm apart or closer (half the keep-out; a hand or
   wrist in its hip-pitch sphere, or an upper arm rolled in against the torso),
-  the start-up's first IK step has no solution and frame_task_server stops at
+  the start-up's first IK step has no solution and upper_control_node stops at
   once: it logs "the IK has no solution; closest self-collision pairs
   (controller.d_min 20 mm): ..." with each pair's distance, and its "did not
   start" error says how many of them are inside controller.d_min. Hanging
@@ -133,7 +133,7 @@ def generate_launch_description():
                 'use_rviz': LaunchConfiguration('use_rviz'),
                 'use_hands': LaunchConfiguration('use_hands'),
                 'safety_config': LaunchConfiguration('safety_config'),
-                # Empty: the one golem_upper_ik's config/g1/pairing.yaml pairs with
+                # Empty: the one golem_control's config/g1/pairing.yaml pairs with
                 # safety_config.
                 'controller_config': '',
                 'start_position_verified': LaunchConfiguration('start_position_verified'),

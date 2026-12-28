@@ -1,14 +1,12 @@
 """
 Build golem_slam's navigation graph, one for every robot (launch/navigation.launch.py).
 
-The robot argument picks a config directory, config/<robot>/: FAST-LIO
-(fastlio.yaml), Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline
-profile (pipeline.yaml: the lidar link, the scan's height band, level_odom's
-values, the arm links that widen the local costmap's footprint and the workspace's
-stop margin). The nodes,
-their executables and remaps are the same on every robot. Nav2's velocity
-smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names
-another topic.
+The robot argument picks a config directory, config/<robot>/: FAST-LIO (fastlio.yaml),
+Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline profile (pipeline.yaml: the
+lidar link, the scan's height band, level_odom's values, the fingers self_filter joins,
+the arm links that widen the local costmap's footprint and the workspace's stop margin).
+The nodes, their executables and remaps are the same on every robot. Nav2's velocity
+smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names another topic.
 
 Every node starts at once, with no delays or conditions, except dynamic_footprint, which
 needs arm_footprint; each waits for its inputs (TF, clouds, the map) itself. Data flows:
@@ -40,8 +38,9 @@ from golem_slam.places import storage_dir
 DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
-                 ('level_odom', 'min_floor_depth'), ('footprint', 'arm_links'),
-                 ('footprint', 'padding'), ('workspace', 'stop_margin'))
+                 ('level_odom', 'min_floor_depth'), ('self_filter', 'finger_pairs'),
+                 ('footprint', 'arm_links'), ('footprint', 'padding'),
+                 ('workspace', 'stop_margin'))
 
 
 def _config_dir():
@@ -141,7 +140,9 @@ def _pipeline(context):
         executable='self_filter',
         name='self_filter',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
+        # ROS has no empty list of strings: [''] is none
+        parameters=[{'finger_pairs': profile['self_filter']['finger_pairs'] or [''],
+                     'use_sim_time': use_sim_time}],
         remappings=[
             ('cloud_in', '/cloud_registered_body'),
             ('cloud_out', '/cloud_body_filtered'),

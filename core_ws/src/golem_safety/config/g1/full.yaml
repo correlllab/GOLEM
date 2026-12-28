@@ -1,4 +1,4 @@
-# A real-G1 config with one full-body input; no bringup runs it, and golem_upper_ik's
+# A real-G1 config with one full-body input; no bringup runs it, and golem_control's
 # pairing refuses it. Keys, units and allowed values:
 # config/example.yaml.
 # SAFETY: the layer writes every motor from boot, so the robot must already be in Unitree's

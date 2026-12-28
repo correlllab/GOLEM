@@ -1,4 +1,4 @@
-"""Check that the stack test's launch file starts golem_safety and golem_upper_ik.
+"""Check that the stack test's launch file starts golem_safety and golem_control.
 
 It only parses the file, so it runs anywhere:
     python3 -m unittest discover -s tests/stack -p 'test_*.py' -v
@@ -21,10 +21,10 @@ def node_packages(tree):
 class LaunchPackagesTests(unittest.TestCase):
     """Check the packages minimal_stack.launch.py starts."""
 
-    def test_minimal_stack_starts_golem_safety_and_golem_upper_ik(self):
-        """minimal_stack.launch.py starts nodes from golem_safety and golem_upper_ik."""
+    def test_minimal_stack_starts_golem_safety_and_golem_control(self):
+        """minimal_stack.launch.py starts nodes from golem_safety and golem_control."""
         tree = ast.parse((STACK / 'minimal_stack.launch.py').read_text(encoding='utf-8'))
-        self.assertLessEqual({'golem_safety', 'golem_upper_ik'}, node_packages(tree))
+        self.assertLessEqual({'golem_safety', 'golem_control'}, node_packages(tree))
 
 
 if __name__ == '__main__':

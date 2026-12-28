@@ -1,6 +1,6 @@
 """Check that the packages both robots run name no robot in their code.
 
-golem_safety, golem_upper_ik, golem_slam and golem_lowerbody_rl serve both robots: what
+golem_safety, golem_control and golem_slam serve both robots: what
 differs per robot is data (golem_safety's `robots/<robot>.yaml` profiles and `layers/<robot>.yaml`, each
 package's `config/<robot>/`), never a branch or a literal in code. The robot names are the profiles golem_safety ships.
 """
@@ -18,15 +18,12 @@ SCANNED = [
     SRC / 'golem_safety/include',
     SRC / 'golem_safety/launch',
     SRC / 'golem_safety/golem_safety',
-    SRC / 'golem_upper_ik/golem_upper_ik',
-    SRC / 'golem_upper_ik/launch',
-    SRC / 'golem_upper_ik/setup.py',
+    SRC / 'golem_control/golem_control',
+    SRC / 'golem_control/launch',
+    SRC / 'golem_control/setup.py',
     SRC / 'golem_slam/golem_slam',
     SRC / 'golem_slam/launch',
     SRC / 'golem_slam/setup.py',
-    SRC / 'golem_lowerbody_rl/golem_lowerbody_rl',
-    SRC / 'golem_lowerbody_rl/launch',
-    SRC / 'golem_lowerbody_rl/setup.py',
 ]
 CODE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc'}
 

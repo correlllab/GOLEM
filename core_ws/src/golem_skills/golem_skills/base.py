@@ -78,7 +78,8 @@ from .contact_guard import ContactGuard, guarded, load_arm_joints
 from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                             LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, PULL_IN_MAX_M,
                             PULL_IN_STEP_M, RELIEVE_SLACK_M, LeanTrend, arm_extension,
-                            lean_warning, load_leg_limits, pull_in, relieves, worst_margin)
+                            lean_warning, load_estop_limits, load_leg_limits, pull_in,
+                            relieves, worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -242,11 +243,9 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     `starts` and `targets`: arm -> Pose in one frame. Each arm's straight line is
     cut into waypoints at most `step_m` / `step_rad` apart (line_waypoints); the
     goals advance every arm together, an arm with fewer waypoints holding its
-    target, and the last goal is `targets` itself. An arm with no start keeps its
-    target in every goal.
+    target, and the last goal is `targets` itself.
     """
-    lines = {arm: (line_waypoints(starts[arm], pose, step_m, step_rad)
-                   if starts.get(arm) is not None else [pose])
+    lines = {arm: line_waypoints(starts[arm], pose, step_m, step_rad)
              for arm, pose in targets.items()}
     n = max(len(w) for w in lines.values())
     goals = [{arm: w[min(k, len(w) - 1)] for arm, w in lines.items()} for k in range(n)]
@@ -460,12 +459,18 @@ class SkillsBase(SkillClients, Perception, Node):
         self._last_goal_blocked = False
         # whether nobody checked its way against the obstacles (OBSTACLES_UNKNOWN, NO_PLANNER)
         self._last_way_unchecked = False
-        # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
+        # {leg joint: (lower, upper)} [rad] where golem_safety latches its estop, which the
+        # balance guard measures to (balance_guard.py)
+        self._estop_limits = self._load_estop_limits()
+        # {leg joint: (lower, upper)} [rad], the end stops
         self._leg_limits = load_leg_limits(self.robot.name)
+        # self._monotonic() when a leg joint last came on /joint_states, None before the first
+        self._last_leg_reading = None
         # the least leg margin over the last seconds (the guard's trend term), and the
         # reason the guard stopped the arm move in flight (None while it has not)
         self._lean_trend = LeanTrend()
         self._balance_trip = None
+        self._last_move_tripped = False
         self._stance_halt = None
         self.safety_heartbeat_sub = self.create_subscription(
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
@@ -682,9 +687,9 @@ class SkillsBase(SkillClients, Perception, Node):
         golem_upper_ik's grasp frames that its profile defines on a parent link,
         then the skills profile's tool frames.
         """
-        # imported here: it reads golem_upper_ik's and golem_safety's installed
+        # imported here: it reads golem_control's and golem_safety's installed
         # data, for the one robot this node drives
-        from golem_upper_ik.profile import load_profile
+        from golem_control.model.profile import load_profile
         frames = [(f.name, f.parent, np.asarray(f.offset))
                   for f in load_profile(self.robot.name).grasp_frames if f.parent]
         frames += [(name, tool.parent, tool.matrix())
@@ -842,9 +847,10 @@ class SkillsBase(SkillClients, Perception, Node):
         sent and the one in flight is canceled, so a skill aborts rather than
         try another target. Halted after a false /safety/heartbeat (for the
         node's life: golem_safety's estop latches until restart), before the
-        first beat, while the last beat is older than `heartbeat_timeout`, and
-        for the rest of the goal after a move the controller aborted for a
-        fault (_note_arm_move_status) or a halt that canceled a move in flight.
+        first beat, while the last beat is older than `heartbeat_timeout`, before the
+        first leg reading and while the leg readings are silent (_legs_silent_reason),
+        and for the rest of the goal after a move the controller aborted for a fault
+        (_note_arm_move_status) or a halt that canceled a move in flight.
         """
         if self._safety_latched:
             return ('golem_safety estop latched; once the robot runs again, restart golem_skills '
@@ -854,33 +860,67 @@ class SkillsBase(SkillClients, Perception, Node):
         silent = self._monotonic() - self._last_beat
         if silent > self.get_parameter('heartbeat_timeout').value:
             return f'safety heartbeat silent for {silent:.1f} s'
-        return self._arm_halt_reason
+        return self._arm_halt_reason or self._legs_silent_reason()
 
-    def _worst_leg_margin(self):
-        """Return balance_guard.worst_margin of the fresh leg readings, or None without any."""
+    def _legs_silent_reason(self):
+        """
+        Return why the balance guard is blind, or None.
+
+        SAFETY: without leg readings the guard stops nothing, so the arms and the steps
+        halt instead: before the first reading, and once none has come for
+        LEG_STATE_MAX_AGE_SEC of steady time, which a sim that stands still reaches too.
+        Always None without leg limits: the guard is off then.
+        """
         if not self._leg_limits:
+            return None
+        if self._last_leg_reading is None:
+            return ('no leg reading on /joint_states received yet, so the balance guard '
+                    'cannot judge the stance')
+        silent = self._monotonic() - self._last_leg_reading
+        if silent <= LEG_STATE_MAX_AGE_SEC:
+            return None
+        return (f'no leg reading on /joint_states for {silent:.1f} s, so the balance guard '
+                'cannot judge the stance')
+
+    def _load_estop_limits(self):
+        """Return balance_guard.load_estop_limits of the robot; log when it had to fall back."""
+        limits, problem = load_estop_limits(self.robot.name)
+        if problem is not None:
+            self.get_logger().error('balance guard: the angles of the estop are unknown, so it '
+                                    f'measures to the end stops and stops late: {problem}')
+        return limits
+
+    def _worst_leg_margin(self, limits=None):
+        """
+        Return balance_guard.worst_margin of the fresh leg readings, or None without any.
+
+        `limits`: what it measures to; None: the estop (_estop_limits).
+        """
+        limits = self._estop_limits if limits is None else limits
+        if not limits:
             return None
         now = self.robot_now()
         with self._joints_lock:
             positions = {name: v[0] for name, v in self._joints.items()
-                         if name in self._leg_limits
+                         if name in limits
                          and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
-        return worst_margin(positions, self._leg_limits)
+        return worst_margin(positions, limits)
 
     def leg_balance(self):
         """
         Return (least leg margin [rad] or None, joint name or None, marginal) now.
 
         For a skill deciding whether to make a move that may lean the robot (e.g.
-        place's verification look): `marginal` is True when the least margin is inside
-        LEG_TREND_MARGIN_RAD, where the guard watches the trend and a far reach may
-        trip it, or when no fresh leg reading is there to judge (None margin).
+        place's verification look). The margin and the joint are the leg nearest its end
+        stop. `marginal` is True when a leg is inside LEG_TREND_MARGIN_RAD of its estop,
+        where the guard watches the trend and a far reach may trip it, or when no fresh
+        leg reading is there to judge (None margin).
         Cheap: reads the latest /joint_states, sends nothing.
         """
-        worst = self._worst_leg_margin()
-        if worst is None:
+        worst, stop = self._worst_leg_margin(), self._worst_leg_margin(self._leg_limits)
+        if worst is None or stop is None:
             return None, None, True
-        return worst[1], worst[0], worst[1] < LEG_TREND_MARGIN_RAD
+        return stop[1], stop[0], worst[1] < LEG_TREND_MARGIN_RAD
 
     def balance_halt_reason(self):
         """
@@ -891,7 +931,8 @@ class SkillsBase(SkillClients, Perception, Node):
         reach that leans the robot toward a leg joint's estop limit is undone before
         golem_safety latches. It stops inside LEG_WARN_MARGIN_RAD, or inside
         LEG_TREND_MARGIN_RAD while the margin shrinks fast (balance_guard.lean_warning).
-        It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged.
+        It does not latch. Only leg readings newer than LEG_STATE_MAX_AGE_SEC are judged;
+        None without one, which halts the arms by itself (_legs_silent_reason).
         """
         worst = self._worst_leg_margin()
         if worst is None:
@@ -1037,8 +1078,10 @@ class SkillsBase(SkillClients, Perception, Node):
         the arm controller never runs a long direct move at full speed. The
         intermediate goals count as reached within SPLIT_LIN_TOL / SPLIT_ANG_TOL;
         the last is `_send_one_grasp_goal` with the caller's arguments, sharing
-        the `duration_sec` budget. A planned goal goes as one. An arm whose
-        pose is not measured within GRASP_POSE_WAIT_SEC is not split.
+        the `duration_sec` budget. A planned move goes as the waypoints of its path
+        (arm_planner.sample_trajectory_poses). When the pose of an arm in `targets` is
+        not measured within GRASP_POSE_WAIT_SEC, no unplanned goal is sent: how long
+        the move is, is not known.
 
         SAFETY: when the balance guard stops the move (balance_halt_reason), the
         arms go back to the poses the move started from (_retract_after_trip) and
@@ -1054,6 +1097,7 @@ class SkillsBase(SkillClients, Perception, Node):
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
                                          stable_stop_msgs, lin_tol, ang_tol)
         if self._balance_trip is not None:
+            self._last_move_tripped = True
             self._retract_after_trip(starts, outer_gh, tag)
             self._balance_trip = None
             return False
@@ -1097,6 +1141,12 @@ class SkillsBase(SkillClients, Perception, Node):
                 self.get_logger().info(
                     f'arm move [{tag}]: planned via golem_ompl, sent as {len(goals)} pose goals')
         else:
+            unmeasured = [arm for arm in targets if starts.get(arm) is None]
+            if unmeasured:
+                self.get_logger().error(
+                    f'arm move [{tag}] not sent: the pose of the {" and ".join(unmeasured)} hand '
+                    'is not measured, so the move cannot be split into short goals')
+                return False
             goals = split_direct_goal(starts, targets)
             if len(goals) > 1:
                 self.get_logger().info(
@@ -1394,6 +1444,10 @@ class SkillsBase(SkillClients, Perception, Node):
         leaves the frame far from the target (unreachable: the caller tries
         its next candidate).
 
+        SAFETY: False as well once the balance guard stops a move (_last_move_tripped is True
+        then): the hand was pulled in from where it stopped, so it is not at the target, and
+        the caller must not open or close it as if it were.
+
         With `world_pose` None (no world anchor: navigation or odometry down),
         or when the world TF drops mid-servo, it makes ONE direct pelvis-frame
         move to `fallback_pose` without drift compensation.
@@ -1427,6 +1481,7 @@ class SkillsBase(SkillClients, Perception, Node):
         ok, lin, ang = False, None, None
         best_lin = None
         anchor = None  # the first move's pelvis-frame target position (m)
+        self._last_move_tripped = False
         for i in range(int(max_iter)):
             if outer_gh is not None and outer_gh.is_cancel_requested:
                 return False
@@ -1451,6 +1506,10 @@ class SkillsBase(SkillClients, Perception, Node):
                                     duration_sec=dur, do_plan=do_plan,
                                     label=iter_label,
                                     stable_stop_msgs=stable_stop_msgs)
+            if self._last_move_tripped:
+                self.get_logger().warn(
+                    f'servo[{tag}]: the balance guard stopped the move; not at the target')
+                return False
             lin, ang = self._world_frame_error(frame, tp, tq)
             # unmeasurable in the world frame: report the pelvis-frame result
             if lin is None:
@@ -1496,6 +1555,8 @@ class SkillsBase(SkillClients, Perception, Node):
     def _on_joint_state(self, msg):
         """Keep each joint's latest /joint_states position and when it arrived."""
         t = self.robot_now()
+        if any(name in self._leg_limits for name in msg.name):
+            self._last_leg_reading = self._monotonic()
         with self._joints_lock:
             for name, position in zip(msg.name, msg.position):
                 self._joints[name] = (float(position), t)

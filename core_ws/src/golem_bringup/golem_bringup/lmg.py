@@ -4,7 +4,7 @@ from launch.actions import DeclareLaunchArgument
 
 # The arguments passed through to h12_locomanipulationgame.launch.py as they are.
 GAME_ARGS = ('start_position_verified', 'prepose_ramp_s', 'prepose_max_vel')
-# Nav2's velocity smoother publishes here, not on /cmd_vel, and marl_deploy_node walks on
+# Nav2's velocity smoother publishes here, not on /cmd_vel, and whole_body_control_node walks on
 # it only while the operator's /cmd_vel is quiet, so a Nav2 tail cannot walk the robot
 # against the operator.
 NAV_CMD_VEL_TOPIC = '/nav_cmd_vel'
@@ -16,7 +16,7 @@ def game_arguments():
         # SAFETY: false by default, so a bare launch never commands the robot.
         DeclareLaunchArgument('start_position_verified', default_value='false',
                               description='true only after checking the robot is in a '
-                                          'safe start pose: starts marl_deploy_node'),
+                                          'safe start pose: starts whole_body_control_node'),
         DeclareLaunchArgument('prepose_ramp_s', default_value='6.0',
                               description='s, the shortest ramp into the default pose'),
         DeclareLaunchArgument('prepose_max_vel', default_value='0.25',

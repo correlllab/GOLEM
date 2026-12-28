@@ -16,7 +16,7 @@ from .sim_names import BODY_JOINTS, NameResolver
 from .unitree_interface import SimInterface
 
 # The fall logger's test: the pelvis tilted more than 60 deg from upright (as
-# golem_lowerbody_rl's policies/homie/mujoco_deploy_g1.py tests it), or down on
+# golem_control's policies/homie/mujoco_deploy_g1.py tests it), or down on
 # the floor.
 FALL_UPRIGHTNESS = 0.5   # pelvis z-axis . world up
 FALL_PELVIS_HEIGHT = 0.2  # m
@@ -27,7 +27,7 @@ FALL_PELVIS_HEIGHT = 0.2  # m
 # above the shoulders, lifts the robot BAND_LIFT over BAND_LIFT_DURATION, then lowers it in two
 # stages. The waist is limp until the arm controller holds it, and a lower body standing under a
 # limp waist folds once the feet carry more than its own share (~53 %): with the feet at 56 % the
-# waist pitched to -0.17 rad and frame_task_server's start found the wrists inside the hips. So
+# waist pitched to -0.17 rad and upper_control_node's start found the wrists inside the hips. So
 # BAND_LOWER_DELAY after every leg motor is held the anchor comes down BAND_LOWER_DROP over
 # BAND_LOWER_DURATION, onto the feet with the rope still carrying ~75 % (waist -0.04 rad, as
 # hanging), and once the waist is held too, BAND_WAIST_DROP more over BAND_WAIST_DURATION, so the
@@ -71,8 +71,8 @@ _WAIST_PITCH, _ARMS = 14, (15, 22)
 # waist stays within 0.08 rad.
 LIMP_ARM_POSES = ((-0.06, 0.07, 1.31, -0.10), (-0.37, 0.07, 1.95, -0.59))
 LIMP_WAIST_PITCH = (0.08, -0.07)   # rad, with each arm pose above
-# The arm postures (rad, left arm then right) golem_upper_ik's frame_task_server moves through
-# at start, while the band still holds the robot at its spawn: golem_upper_ik/config/g1/
+# The arm postures (rad, left arm then right) golem_control's upper_control_node moves through
+# at start, while the band still holds the robot at its spawn: golem_control/config/g1/
 # robot.yaml's startup_sequence and named_configs, copied because the sim reads no controller
 # config (tests/docker/test_sim_startup_poses.py keeps them equal).
 STARTUP_ARM_STAGES = (

@@ -17,7 +17,7 @@ FAME then oscillates and topples ~2.8 s after standing free.
 Each driven motor's -kd dq term is MuJoCo's to integrate, implicitly: write_ctrl adds the
 command's kd to the joint's damping for the step and leaves kp (q_cmd - q) + kd dq_cmd + tau
 in ctrl. An explicit kd every 2 ms step is stable only while kd dt / I < 2, and the wrists
-under golem_upper_ik's kd 12 have I near 0.01 kg m^2 at the measured armature; the motors'
+under golem_control's kd 12 have I near 0.01 kg m^2 at the measured armature; the motors'
 own servo runs fast enough never to meet that limit. A motor whose whole torque would pass
 its joint's actuatorfrcrange takes the explicit, clamped torque that step instead (implicit
 damping is never clamped), and rt/lowstate's tau_est adds the implicit -kd dq back, so it

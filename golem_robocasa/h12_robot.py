@@ -70,8 +70,8 @@ def _limp_upper_body_poses(model, motor_qpos, spawn):
 
 
 # The arm postures (rad, left arm then right, each shoulder pitch/roll/yaw, elbow, wrist
-# roll/pitch/yaw) golem_upper_ik's frame_task_server moves through at start, while the band
-# still holds the robot at its spawn: golem_upper_ik/config/h12/robot.yaml's
+# roll/pitch/yaw) golem_control's upper_control_node moves through at start, while the band
+# still holds the robot at its spawn: golem_control/config/h12/robot.yaml's
 # startup_sequence and named_configs, copied because the sim reads no controller config
 # (tests/docker/test_sim_startup_poses.py keeps them equal).
 STARTUP_ARM_STAGES = (

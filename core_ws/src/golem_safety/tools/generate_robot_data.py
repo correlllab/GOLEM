@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Write the robot profiles golem_safety and golem_upper_ik read: robots/h12.yaml and robots/g1.yaml.
+Write the robot profiles golem_safety and golem_control read: robots/h12.yaml and robots/g1.yaml.
 
 Sources: tools/h12_joint_limits.py and tools/g1_joint_limits.py (JOINT_NAMES,
 URDF_POSITION_LIMITS, URDF_VELOCITY_LIMITS, URDF_TORQUE_LIMITS; the G1's also its slot

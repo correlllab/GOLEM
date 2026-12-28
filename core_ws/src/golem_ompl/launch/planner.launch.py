@@ -3,7 +3,7 @@ r"""Start the arm planner, arm_planner_server, which serves /plan_arm_trajectory
 It starts at once: it builds the robot's models (seconds) and then serves the service, so a
 bringup that includes it before the arm controller has it ready by the first planned goal.
 golem_bringup's h12_control.launch.py (with use_frame_task) and g1_core.launch.py include it,
-with the controller config frame_task_server runs. On its own:
+with the controller config upper_control_node runs. On its own:
 
     ros2 launch golem_ompl planner.launch.py robot:=h12 config:=safety_split use_sim_time:=true
 
@@ -21,7 +21,7 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, obstacles_text
-from golem_upper_ik.profile import known_robots
+from golem_control.model.profile import known_robots
 
 
 def parse_obstacles(text: str) -> tuple:
@@ -84,9 +84,9 @@ def generate_launch_description() -> LaunchDescription:
             description='the robot whose arms are planned: ' + ' or '.join(known_robots())),
         DeclareLaunchArgument(
             'config',
-            description="the golem_upper_ik controller config whose planner settings, IK "
+            description="the golem_control IK config whose planner settings, IK "
                         "d_min and timeout and clip range the planner runs on: a name under "
-                        "share/golem_upper_ik/config/<robot>/ (with or without .yaml), or a "
+                        "share/golem_control/config/<robot>/ik/ (with or without .yaml), or a "
                         "path; the arm controller's own"),
         DeclareLaunchArgument(
             'use_sim_time', default_value='false',

@@ -6,7 +6,7 @@ and the sim's or the real robot's arguments, beside the leg node the sim
 always starts; on the real robot also the MID-360 driver. The real and sim
 launches pass use_nav on. use_skills starts golem_skills on the G1 bringup. The
 H1-2's includers pass robot h12. Needs the workspace built and sourced
-(golem_bringup, golem_ros2_models, golem_slam and golem_upper_ik installed).
+(golem_bringup, golem_ros2_models, golem_slam and golem_control installed).
 """
 
 import importlib.util
@@ -39,7 +39,7 @@ def _includes(**args):
     """
     Return the IncludeLaunchDescription actions g1_core starts with args.
 
-    Not the golem_safety and golem_upper_ik launch files, which start the core's own nodes.
+    Not the golem_safety and golem_control launch files, which start the core's own nodes.
     """
     return _core(**args)[1]
 
@@ -137,7 +137,7 @@ def test_sim_bringup_includes_navigation():
     passed = _passed_to_core('g1_sim.launch.py', use_nav='true')
     assert passed['use_nav'] == 'true'
     # The leg node starts; navigation comes with the core, on sim time.
-    assert 'lowerbody_controller_node' in _core_nodes(**passed)
+    assert 'lower_control_node' in _core_nodes(**passed)
     path, arguments = _nav_include(**passed)
     assert path == NAV_LAUNCH
     assert arguments == {'robot': 'g1', 'use_sim_time': 'true',
@@ -188,7 +188,7 @@ def test_sim_nav_with_the_legs():
     """The sim always starts the leg node, which Nav2 drives through /cmd_vel."""
     passed = _passed_to_core('g1_sim.launch.py', use_nav='true')
     nodes = _core_nodes(**passed)
-    assert nodes['lowerbody_controller_node'].parameters['config'] == 'sim'
+    assert nodes['lower_control_node'].parameters['config'] == 'sim'
     path, arguments = _nav_include(**passed)
     assert path == NAV_LAUNCH
     assert arguments['fast_lio_config'] == os.path.join(G1_CONFIG, 'fastlio_sim.yaml')
@@ -198,7 +198,7 @@ def test_real_nav_with_the_legs():
     """The real G1 with verified legs starts both navigation and the leg node."""
     passed = _passed_to_core('g1_real_robot.launch.py', **REAL_VERIFIED)
     assert (passed['sim'], passed['use_nav']) == ('false', 'true')
-    assert 'lowerbody_controller_node' in _core_nodes(**passed)
+    assert 'lower_control_node' in _core_nodes(**passed)
 
 
 def _launch_module(path):

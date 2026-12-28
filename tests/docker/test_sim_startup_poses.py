@@ -1,4 +1,4 @@
-"""Check each robot's sim copy of the controller's start-up arm moves against golem_upper_ik's config."""
+"""Check each robot's sim copy of the controller's start-up arm moves against golem_control's config."""
 import ast
 from pathlib import Path
 import unittest
@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # Each robot's sim module and its controller's robot.yaml.
 ROBOTS = {
     'h12': (ROOT / 'golem_robocasa' / 'h12_robot.py',
-            ROOT / 'core_ws' / 'src' / 'golem_upper_ik' / 'config' / 'h12' / 'robot.yaml'),
+            ROOT / 'core_ws' / 'src' / 'golem_control' / 'config' / 'h12' / 'robot.yaml'),
     'g1': (ROOT / 'golem_robocasa' / 'g1' / 'g1_robot.py',
-           ROOT / 'core_ws' / 'src' / 'golem_upper_ik' / 'config' / 'g1' / 'robot.yaml'),
+           ROOT / 'core_ws' / 'src' / 'golem_control' / 'config' / 'g1' / 'robot.yaml'),
 }
 
 

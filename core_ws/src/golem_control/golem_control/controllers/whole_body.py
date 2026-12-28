@@ -349,6 +349,7 @@ class WholeBodyController:
         # the goals still searched: {arm: wrist pose in the stance frame}
         self._wanted: dict[int, np.ndarray] = {}
         self._searching = False
+        self._replaces = False   # whether the goal searched follows one the arms still move to
         self._arm_fault: str | None = None
         self.last_obs: dict[str, np.ndarray] = {}
         self._cmd_raw = np.zeros(3)
@@ -468,18 +469,21 @@ class WholeBodyController:
                 q_legs if held_legs is None else np.asarray(held_legs, dtype=np.float64)
             )
 
-    def request_grasp_goal(self, grasp_targets: dict[int, tuple[np.ndarray, np.ndarray]]) -> None:
+    def request_grasp_goal(
+        self, grasp_targets: dict[int, tuple[np.ndarray, np.ndarray]], replaces: bool = False
+    ) -> None:
         """
         Command targeted arms to pelvis-frame grasp targets using single Pink QP IK.
 
-        grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame.
+        grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame. replaces:
+        whether the arms still move to an earlier goal, which they do until this one is solved.
         SAFETY: the arms and what the policy sees keep the last targets until the joint solution
         has been searched (ik/goal_search.py). The policy walks after a target far out of reach.
         """
         stance = self.stance_frame(self._last_state)
         self.mode = Mode.ARM
         self._arm_fault = None
-        if not self._searching:
+        if replaces or not self._searching:
             self._wanted.clear()
         for arm, (pos, quat) in grasp_targets.items():
             self._wanted[arm] = _relative_frame(stance, self.grasp_to_wrist_pose(arm, pos, quat))
@@ -497,7 +501,7 @@ class WholeBodyController:
             else np.asarray(self._last_state.q, dtype=np.float64)
         )
         self.search.start(targets, q_curr, near)
-        self._searching = True
+        self._searching, self._replaces = True, replaces
 
     def goal_pose(self, arm: int) -> np.ndarray:
         """Return arm's newest wrist goal (7: m, wxyz) in the pelvis frame, searched or not."""
@@ -517,6 +521,7 @@ class WholeBodyController:
         self._searching = False
         if result.q is None:
             self._arm_fault = f'the arm IK has no solution ({result.failure})'
+            self._wanted.clear()
             return False
         stance = self.stance_frame(state)
         if self.joint_hold:
@@ -524,7 +529,9 @@ class WholeBodyController:
             for arm in range(self.num_arms):
                 self.goal_v[arm] = _relative_frame(stance, self.believed[arm])
         self.joint_hold = False
-        self._integral_before = self.arm_pipeline.integral.copy()
+        if not self._replaces:
+            # goals that replace each other are one move: a hold goes back to before the first
+            self._integral_before = self.arm_pipeline.integral.copy()
         for arm, wanted in self._wanted.items():
             self.goal_v[arm] = wanted
             self.goal_arm[arm] = True

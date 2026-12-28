@@ -8,7 +8,6 @@ at a limit, the stale-state abort and refused goals. Each test reads the trace o
 server did, in order.
 """
 from types import SimpleNamespace
-import threading
 
 import numpy as np
 import pytest
@@ -127,7 +126,7 @@ class FakeController:
         """Start the hold."""
         self._call('init_steady_state')
 
-    def stop_reference(self, joint_ids):
+    def stop_reference(self, joint_ids, moving=None):
         """Return a stand-in for the joints' resting offsets, recording the call."""
         self._call('stop_reference', list(joint_ids))
         return ('reference', tuple(joint_ids))
@@ -223,9 +222,10 @@ def server_of(controller, trace):
     Return a UpperControlNode on controller, built without a ROS node.
 
     Its attributes mirror those UpperControlNode.__init__ and start() set that the goal paths
-    read (the profile, the thresholds, the controller, the goal's frames and the lock); a new
+    read (the profile, the thresholds, the controller, the goal's frames and the turns); a new
     one the goal paths read must be added here too.
     """
+    from golem_control.ros.grasp_server import GoalTurns
     from golem_control.ros.upper_node import UpperControlNode
     server = UpperControlNode.__new__(UpperControlNode)
     logger = FakeLogger(trace)
@@ -238,7 +238,8 @@ def server_of(controller, trace):
     server.threshold_ik = 1e-3
     server.threshold_linear = 0.002
     server.threshold_angular = 0.01
-    server._controller_lock = threading.Lock()
+    server._turns = GoalTurns()
+    server._moving = None
     return server
 
 

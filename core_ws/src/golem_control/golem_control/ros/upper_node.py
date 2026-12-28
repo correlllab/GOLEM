@@ -15,7 +15,6 @@ import os
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
-import threading  # noqa: E402
 from typing import NamedTuple  # noqa: E402
 
 from custom_ros_messages.action import GraspFrameTarget  # noqa: E402
@@ -34,7 +33,9 @@ from golem_control.ros.grasp_server import (  # noqa: E402
     GRASP_SETTLE_S,
     GoalError,
     GoalJudge,
+    GoalTurns,
     GraspPosePublisher,
+    REPLACED,
     resolve_grasp_targets,
 )
 from golem_control.ros.ros_io import StaleStateError  # noqa: E402
@@ -97,7 +98,9 @@ class UpperControlNode(Node):
         self.controller: UpperController | None = None
         self._robot_model = robot_model
         self._init = init
-        self._controller_lock = threading.Lock()
+        self._turns = GoalTurns()
+        # (joints, stop reference) of a goal replaced while its arms moved, for the next one
+        self._moving: tuple[list[int], tuple] | None = None
         self._pose_pub: GraspPosePublisher | None = None
 
     def start(self) -> None:
@@ -155,7 +158,10 @@ class UpperControlNode(Node):
             self.get_logger().warning(f'grasp frame target canceled: {message}')
             goal_handle.canceled()
         else:
-            self.get_logger().warning(f'grasp frame target abort: {message}')
+            logger = self.get_logger()
+            (logger.debug if message == REPLACED else logger.warning)(
+                f'grasp frame target abort: {message}'
+            )
             goal_handle.abort()
         result = Result()
         result.outcome = outcome
@@ -164,20 +170,34 @@ class UpperControlNode(Node):
         return result
 
     def grasp_frame_target_callback(self, goal_handle):
-        """Execute one direct /grasp_frame_target goal via Pink QP IK."""
+        """
+        Execute one direct /grasp_frame_target goal via Pink QP IK.
+
+        A newer valid goal for at least the same arms replaces it, and the arms do not stop.
+        """
         try:
             targets_pq = resolve_grasp_targets(self, goal_handle.request)
             targets = {
                 ARMS[arm]: _pose_to_se3_matrix(pos, quat)
                 for arm, (pos, quat) in targets_pq.items()
             }
-            with self._controller_lock:
-                return self._execute_grasp(goal_handle, targets)
+            result = None
+            if self._turns.begin(targets):
+                try:
+                    result = self._execute_grasp(goal_handle, targets)
+                finally:
+                    self._turns.end()
+            # the newer goal moves the arms already while this one ends
+            return result or self._end_grasp(goal_handle, Result.NOT_REACHED, REPLACED)
         except (GoalError, StaleStateError) as error:
             return self._end_grasp(goal_handle, Result.FAILED, str(error))
 
     def _execute_grasp(self, goal_handle, targets: dict[str, np.ndarray]):
-        """Drive targeted grasp frames via Pink IK then settle in steady-state hold."""
+        """
+        Drive targeted grasp frames via Pink IK then settle in steady-state hold.
+
+        Return the goal's result, or None once a newer goal waits to replace it.
+        """
         ctrl = self.controller
         frames = dict(zip(ARMS, (gf.name for gf in self.profile.grasp_frames)))
         joint_ids = ctrl.arm_joint_ids(targets)
@@ -189,15 +209,19 @@ class UpperControlNode(Node):
             ctrl.bias_joints = None
 
     def _move_grasp_frames(self, goal_handle, targets, frames, joint_ids):
-        """Run _execute_grasp's goal on the targeted arms' joints and end it."""
+        """Run _execute_grasp's goal on the targeted arms' joints; None if it was replaced."""
         ctrl = self.controller
         ctrl.clear_frame_tasks()
         for arm, mat in targets.items():
             ctrl.add_frame_task(f'{arm}_grasp', frames[arm], mat)
-        ctrl.update_ik_solver()
+        moving, self._moving = self._moving, None
+        if moving is None:
+            ctrl.update_ik_solver()
+        # else the solver goes on from its present joints and speed, which seeding would stop
         # SAFETY: only after update_ik_solver(), which may change the torque bias a cancel's stop
-        # measures from: with the bias before it the stopped arms would step
-        stop_ref = ctrl.stop_reference(joint_ids)
+        # measures from: with the bias before it the stopped arms would step. Joints that move
+        # keep what was measured while they rested
+        stop_ref = ctrl.stop_reference(joint_ids, moving)
 
         timeout = self._goal_timeout(goal_handle.request.timeout)
         judge = GoalJudge(self.threshold_linear, self.threshold_angular, GRASP_SETTLE_S)
@@ -210,6 +234,10 @@ class UpperControlNode(Node):
         errors = {arm: (0.0, 0.0) for arm in ARMS}
         while clock.now() - start_time < timeout:
             step_start = clock.now()
+            if self._turns.replaced():
+                if not ik_converged:
+                    self._moving = (joint_ids, stop_ref)
+                return None
             if not ik_converged:
                 for _ in range(steps_owed):
                     vel_err = float(np.max(np.abs(ctrl.control_step_reduced())))

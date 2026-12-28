@@ -50,14 +50,15 @@ def test_a_goal_computes_the_stance_frame_of_a_state_once(monkeypatch):
 def test_a_goal_is_judged_from_the_tick_after_its_start():
     """The starting tick measures nothing; the goal then runs, and can be canceled, as before."""
     server = GraspTargetServer.__new__(GraspTargetServer)
-    server._lock, server._active, server._tolerance = threading.Lock(), None, (0.01, 0.1, 0.0)
+    server._lock, server._active, server._next = threading.Lock(), None, None
+    server._tolerance = (0.01, 0.1, 0.0)
     goal = _QueuedGoal(SimpleNamespace(is_cancel_requested=False), {0: None}, 5.0)
     server._queue = deque([goal])
     calls = []
 
     def tick(now):
         """Run one tick of the server with a hand 1 m from its goal."""
-        server.step(now, lambda _: calls.append('start'),
+        server.step(now, lambda *_: calls.append('start'),
                     lambda _: calls.append('errors') or [(1.0, 0.0), (0.0, 0.0)],
                     lambda arms: calls.append(f'hold {arms}'))
 

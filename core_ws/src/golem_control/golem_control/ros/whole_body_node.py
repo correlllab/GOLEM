@@ -547,7 +547,7 @@ class WholeBodyControlNode(Node):
         self._last_cmd_q = cmd.q.copy()
         # SAFETY: a fault of the arms ends their goal, never the legs' policy
         arm_fault = self._ctrl.take_arm_fault()
-        if arm_fault is not None:
+        if arm_fault is not None and not self._grasp.refuse_replacement(arm_fault):
             self._ctrl.hold_joints(state.q)
             self._grasp.fail_active(f'{arm_fault}; arms hold where they are')
 
@@ -569,6 +569,7 @@ class WholeBodyControlNode(Node):
             errors_fn=lambda targets: self._grasp_errors(state.q, targets),
             hold_fn=lambda arms: self._ctrl.hold_joints(state.q, arms),
             may_start=self._guard.settled(now),
+            searching=self._ctrl.searching,
         )
         self._tick_times.append((time.monotonic() - start, searching))
 
@@ -583,14 +584,15 @@ class WholeBodyControlNode(Node):
     def _grasp_errors(
         self, q: np.ndarray, targets: dict[int, tuple[np.ndarray, np.ndarray]]
     ) -> list[tuple[float, float]]:
-        """Return [(left_m, left_rad), (right_m, right_rad)] vs the newest goals."""
+        """Return [(left_m, left_rad), (right_m, right_rad)] vs the active goal."""
         measured = self._ctrl.grasp_poses(q)
         out = []
         for arm in range(len(ARMS)):
             if arm not in targets:
                 out.append((0.0, 0.0))
                 continue
-            goal = self._ctrl.goal_pose(arm)
+            goal = (self._ctrl.believed[arm] if self._grasp.replacing
+                    else self._ctrl.goal_pose(arm))
             b_pos, b_quat = self._ctrl.wrist_to_grasp_pose(arm, goal[:3], goal[3:])
             out.append(pose_error(measured[arm][0], measured[arm][1], b_pos, b_quat))
         return out

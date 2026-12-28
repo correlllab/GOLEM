@@ -122,9 +122,11 @@ class Toolbox:
             running = {number: call.name for number, call in self._goals.items()
                        if not call.done()}
         pose = agent.robot_pose()
+        policy = agent.latest.get('control_policy')
         state = {
             'robot': agent.robot,
             'may_move': agent.halt_reason() or 'yes',
+            'control_policy': policy.data if policy is not None else 'unknown',
             'running_goals': running,
             'pose_map': None if pose is None else {
                 'x': round(pose.transform.translation.x, 3),

@@ -29,8 +29,13 @@ INSTRUCTIONS = """You control a real or simulated humanoid robot through these t
 Start with get_state, and look before you move. One motion runs at a time: it returns a goal_id;
 call wait_goal until it has ended, and read the result before the next one. To move an object,
 grasp it, check that the grasp succeeded, then place it. If a motion failed, find out why before
-trying again. Never work round a refusal. Call cancel when something looks wrong,
-and tell the user: they hold the emergency stop, you do not."""
+trying again. Never work round a refusal. A motion ends by itself after 30 s without a tool call.
+While get_state's control_policy is a leg policy (almi, fame or walk), do not
+place or grasp while either hand holds something: the robot tips backwards. Never turn nearer
+than 0.33 m to a table: the robot moves forward up to 0.25 m while it turns, and its hip, knee
+or arm hits the table.
+Call cancel when something looks wrong, and tell the user: they hold the emergency stop, you
+do not."""
 
 
 def _as_tool(toolbox, name):

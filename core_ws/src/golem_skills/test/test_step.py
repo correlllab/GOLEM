@@ -6,6 +6,7 @@ published /cmd_vel exactly. Importing the skill needs the workspace's messages.
 """
 
 import math
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,6 +15,7 @@ import pytest
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
 from golem_skills import step_gaits
+from golem_skills.balance_guard import LeanTrend
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.onboard import Stack
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
@@ -26,7 +28,8 @@ from golem_skills.skills.step import (approach_anchor, base_error, bound_move, c
                                       lmg_stop_lag,
                                       default_config, default_timeout, keeps_clearance,
                                       profile_config,
-                                      is_still, nearest_edge_ahead, passes_target, predicted_pose,
+                                      is_still, nearest_edge_ahead, over_cap, passes_target,
+                                      predicted_pose,
                                       relative, settle_action, StallWatch, STEP_PARAMS,
                                       StepSkill, TIMEOUT_AIMED_SEC, TIMEOUT_BASE_SEC,
                                       TIMEOUT_SEC_PER_M, velocity_command)
@@ -800,11 +803,23 @@ def test_legs_are_steady_only_outside_the_guards_trend_margin_and_not_closing():
     assert not legs_steady(None, None)
 
 
+def _script_legs(node, legs):
+    """Make `legs()` the stub's _step_legs; the end stops are as far away as the estop."""
+    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
+    last = [None]
+
+    def read():
+        """Return legs() and keep its margin for the end stops."""
+        last[0] = legs()
+        return last[0]
+    node._step_legs = read
+    node._step_stop_margin = lambda: (last[0] or read())[0]
+
+
 def _legs(node, margin_of_t):
     """Make the stub's legs report margin_of_t(t) [rad], not closing."""
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
-    node._step_legs = lambda: (('left_ankle_roll_joint', margin_of_t(node.t), 0.0, -0.26, 0.26),
-                               0.0)
+    _script_legs(node, lambda: (
+        ('left_ankle_roll_joint', margin_of_t(node.t), 0.0, -0.26, 0.26), 0.0))
 
 
 def test_a_leg_near_its_limit_during_a_step_ends_it_unsteady_without_a_correction():
@@ -937,14 +952,12 @@ def test_only_a_straight_step_back_far_enough_is_a_recovery():
 
 def _marginal_legs(node, start, after):
     """Make the stub's legs report `start` rad, closing fast, until the base walked 0.1 m back."""
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
-
     def legs():
         """Report the margin by how far the base has walked back."""
         back = node.pose[0] <= -0.10
         return (('left_ankle_roll_joint', after if back else start, 0.0, -0.26, 0.26),
                 0.0 if back else 0.1)
-    node._step_legs = legs
+    _script_legs(node, legs)
 
 
 def test_a_marginal_stance_walks_back_in_one_drive_and_recovers():
@@ -1004,7 +1017,6 @@ def test_a_step_at_rest_inside_tolerance_is_reached_even_after_growing_residuals
 def test_a_stance_steady_only_now_and_then_is_still_marginal():
     """Legs that read 0.17 and 0.15 rad in turn are marginal: a 0.12 m step back recovers."""
     node = StubNode()
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
     calls = [0]
 
     def legs():
@@ -1012,7 +1024,7 @@ def test_a_stance_steady_only_now_and_then_is_still_marginal():
         calls[0] += 1
         m = 0.21 if node.pose[0] <= -0.10 else (0.17 if calls[0] % 2 else 0.15)
         return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), 0.0
-    node._step_legs = legs
+    _script_legs(node, legs)
     result, _ = _run(node, dx=-0.12)
     assert result.outcome == R.REACHED and 'recovered' in result.message, result.message
 
@@ -1041,7 +1053,6 @@ def test_an_approach_stops_before_a_pulse_that_could_end_inside_the_clearance():
 
 def _swinging_legs(node, moving, resting):
     """Make the stub's legs report `moving` while it walks or just stopped, `resting` after."""
-    node._leg_limits = {'left_ankle_roll_joint': (-0.26, 0.26)}
     last_move = [-1e9]
 
     def legs():
@@ -1050,7 +1061,70 @@ def _swinging_legs(node, moving, resting):
             last_move[0] = node.t
         m, r = moving if node.t - last_move[0] < 0.5 else resting
         return ('left_ankle_roll_joint', m, 0.0, -0.26, 0.26), r
-    node._step_legs = legs
+    _script_legs(node, legs)
+
+
+# rad: an ankle whose estop latches 0.04 rad before its end stop
+ANKLE_STOP, ANKLE_ESTOP = 0.30, 0.26
+
+
+def _ankle(node, angle):
+    """Give the stub fresh readings of a left ankle roll at `angle(node)` rad."""
+    class Joints(dict):
+        """Read the ankle anew at every look."""
+
+        def items(self):
+            """Return the ankle's reading, arrived now."""
+            return [('left_ankle_roll_joint', (angle(node), node.t))]
+    node._leg_limits = {'left_ankle_roll_joint': (-ANKLE_STOP, ANKLE_STOP)}
+    node._estop_limits = {'left_ankle_roll_joint': (-ANKLE_ESTOP, ANKLE_ESTOP)}
+    node._joints, node._joints_lock = Joints(), threading.Lock()
+    node._step_lean = LeanTrend()
+
+
+def test_a_step_stops_by_the_distance_to_the_estop():
+    """SAFETY: 0.12 rad from the estop while walking ends the step, 0.16 rad from the end stop."""
+    node = StubNode()
+    _ankle(node, lambda n: 0.0 if n.cmd == (0.0, 0.0, 0.0) else ANKLE_ESTOP - 0.12)
+    result, _ = _run(node, dy=0.2)
+    assert result.outcome == R.UNSTEADY and 'rad from its estop' in result.message
+    assert node.sent[-1] == (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize('stop_margin, walks', [
+    (CFG.recover_below + 0.02, False), (CFG.recover_below - 0.005, True),
+    (CFG.recover_floor + 0.01, True)])
+def test_the_recovery_walk_goes_by_the_distance_to_the_end_stop(stop_margin, walks):
+    """The recovery walk's thresholds are distances to the end stop, not to the estop."""
+    node = StubNode()
+    _ankle(node, lambda n: 0.05 if n.pose[0] <= -0.10 else ANKLE_STOP - stop_margin)
+    result, _ = _run(node, dx=-0.12)
+    assert ('recovered' in result.message) == walks, result.message
+    assert result.outcome == R.REACHED, result.message
+
+
+def test_a_stance_under_the_floor_of_the_end_stop_is_refused():
+    """Just under step_recover_floor from the end stop the recovery walk is refused."""
+    node = StubNode()
+    _ankle(node, lambda n: ANKLE_STOP - CFG.recover_floor + 0.005)
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == R.REFUSED and 'rad from its end stop' in result.message
+
+
+@pytest.mark.parametrize('stop_margin, outcome', [
+    (CFG.recover_abort + 0.01, R.REACHED), (CFG.recover_abort - 0.01, R.UNSTEADY)])
+def test_the_recovery_walk_aborts_by_the_distance_to_the_end_stop(stop_margin, outcome):
+    """SAFETY: a recovery walk ends under step_recover_abort from the end stop, not above it."""
+    node = StubNode()
+
+    def angle(n):
+        """Lean at rest, lean further in the walk's first half, stand upright after it."""
+        if n.pose[0] <= -0.06:
+            return 0.05
+        return ANKLE_STOP - (0.16 if n.pose[0] > -0.02 else stop_margin)
+    _ankle(node, angle)
+    result, _ = _run(node, dx=-0.12)
+    assert result.outcome == outcome, result.message
 
 
 def test_an_ankle_swing_during_a_side_step_does_not_end_it():
@@ -1146,6 +1220,28 @@ def test_a_turn_over_its_cap_is_refused_before_the_arms_move():
     node = StubNode()
     node._step_arms_at_prep = lambda: pytest.fail('the arms were asked for')
     assert _run(node, dx=-0.2, dyaw=1.2)[0].outcome == R.REFUSED
+
+
+@pytest.mark.parametrize('cap', [CFG.max_lin, CFG.lmg_max_lin])
+def test_a_step_of_exactly_the_cap_is_walked_whatever_its_heading(cap):
+    """The rounding of the goal's 32-bit fields does not make a move over its cap; 1 mm does."""
+    def length(lin, heading):
+        """Return the length of the goal as its fields hold it."""
+        return math.hypot(*np.float32([lin * math.cos(heading), lin * math.sin(heading)]).tolist())
+
+    headings = np.linspace(-math.pi, math.pi, 600)
+    assert max(length(cap, h) for h in headings) > cap  # the case is real
+    assert not any(over_cap(length(cap, h), cap) for h in headings)
+    assert all(over_cap(length(cap + 0.001, h), cap) for h in headings)
+
+
+def test_a_goal_of_exactly_a_cap_is_not_refused_for_rounding():
+    """A walk and a turn that a rounding over their caps are driven, longer ones are not."""
+    for name, cap in (('dx', CFG.max_lin), ('dyaw', CFG.max_ang)):
+        back = -1.0 if name == 'dx' else 1.0
+        assert _run(StubNode(), **{name: back * (cap + 1e-7)})[0].outcome == R.REACHED
+        result, _ = _run(StubNode(), **{name: back * (cap + 0.01)})
+        assert result.outcome == R.REFUSED and 'too long' in result.message
 
 
 def test_a_long_step_the_table_cuts_under_the_cap_is_walked():

@@ -1,10 +1,10 @@
 #!/bin/bash
-# Run the H1-2's closed-loop frontier-exploration test on lmg_deploy's policy in the RoboCasa
+# Run the H1-2's closed-loop frontier-exploration test on golem_control's policy in the RoboCasa
 # sim, from the host: golem_skills' frontier explorer walks the H1-2, on the loco-manipulation
 # game's MARL policy, through Nav2 from the spawn until it reports the kitchen explored, or
 # its time runs out.
 #
-#   tests/sim/test_lmg_explore.sh                         # lmg_deploy's policies/h12/
+#   tests/sim/test_lmg_explore.sh                         # golem_control's policies/lmg_h12/
 #   GOLEM_TEST_VIDEO=1 tests/sim/test_lmg_explore.sh      # and the video
 #   tests/sim/test_lmg_explore.sh --video OUT             # re-render OUT/explore.mp4 of a finished run
 #

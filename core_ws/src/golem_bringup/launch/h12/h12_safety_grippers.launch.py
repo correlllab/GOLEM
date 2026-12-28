@@ -4,7 +4,7 @@ Start the real H1-2's actuation only: estop, safety layer and both grippers.
     ros2 launch golem_bringup h12_safety_grippers.launch.py [safety_config:=<config>]
 
 Both includes start at once, on the wall clock: h12_control with the hardware estop and
-no frame_task_server (estop_node, then safety_node after its safety_delay), and
+no upper_control_node (estop_node, then safety_node after its safety_delay), and
 h12_grippers. No lidar, cameras, state publishers or arm IK: the pieces a command needs
 to reach a motor safely, for gripper and low-level actuation work. h12_real_robot is the
 normal bringup. Every node joins the launching shell's ROS_DOMAIN_ID, which must be 0,

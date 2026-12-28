@@ -30,8 +30,11 @@ CONFIG = os.path.join(SHARE, 'config')
 LAUNCH = os.path.join(SHARE, 'launch', 'navigation.launch.py')
 # The pipeline profiles' values (config/<robot>/pipeline.yaml).
 PROFILES = {
-    'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0},
-    'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5},
+    'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0,
+            'finger_pairs': ['lg_left_finger', 'lg_right_finger',
+                             'rg_left_finger', 'rg_right_finger']},
+    'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5,
+           'finger_pairs': []},
 }
 
 
@@ -176,6 +179,7 @@ def test_profiles_drive_the_differences(robot):
         'lidar_link': profile['lidar_link'],
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
+        'self_filter': {'finger_pairs': profile['finger_pairs']},
         'workspace': {'stop_margin': 0.5},
     }
     context, actions = pipeline(robot)
@@ -183,6 +187,7 @@ def test_profiles_drive_the_differences(robot):
     scan = ns['cloud_registered_to_laserscan'][1]
     assert (scan['min_height'], scan['max_height']) == profile['scan']
     assert ns['level_odom'][1]['min_floor_depth'] == profile['min_floor_depth']
+    assert list(ns['self_filter'][1]['finger_pairs']) == (profile['finger_pairs'] or [''])
     assert 'dynamic_base_transform' not in ns['level_odom'][1]
     # The driver and both sims stamp the lidar and IMU livox_frame, the raw frame of
     # the URDF's lidar link.

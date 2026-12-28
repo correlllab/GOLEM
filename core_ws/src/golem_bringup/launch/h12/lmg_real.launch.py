@@ -4,15 +4,15 @@ Start the loco-manipulation game on the real H1-2's onboard PC.
     ros2 launch golem_bringup lmg_real.launch.py [use_hand_cameras:=false]
 
 The policy reads the torso IMU as /lowstate reports it, with the real robot's calibration
-removed (lmg_deploy's README, "IMU calibration").
+removed (golem_control's config/imu_calibration.yaml).
 
 What it starts, all at once (the hand cameras HAND_CAMERAS_DELAY later) and INSTEAD of
 h12_real_robot.launch.py, never beside it: the drivers (h12_real_drivers: the MID-360, the
 head camera and the grippers, each of which its use_* argument can turn off), the hand
 cameras (use_hand_cameras, on by default; h12_real_desktop starts none that are not plugged
 into the desktop), the state
-publishers, the command path with the hardware estop but without frame_task_server, because
-marl_deploy_node owns both safety inputs, the policy (h12_locomanipulationgame) and
+publishers, the command path with the hardware estop but without upper_control_node, because
+whole_body_control_node owns both safety inputs, the policy (h12_locomanipulationgame) and
 navigation (use_slam). Keep the lower-body RL controller off.
 
 SAFETY: nothing commands the robot until both operator gates pass:
@@ -21,7 +21,7 @@ SAFETY: nothing commands the robot until both operator gates pass:
   2. ros2 service call /control/confirm_engage std_srvs/srv/Trigger engages it.
 The robot then walks on the operator's /cmd_vel, and on Nav2's /nav_cmd_vel while that is quiet.
 
-SAFETY: marl_deploy_node has no fall check, and a stale /lowstate only
+SAFETY: whole_body_control_node has no fall check, and a stale /lowstate only
 pauses its publishing; golem_safety then keeps relaying its last targets, which do not
 balance the robot. The hardware estop is the stop: keep it in hand.
 
@@ -76,7 +76,7 @@ def generate_launch_description():
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', wall_time),
         # safety_node with the hardware estop; the policy owns both of its inputs,
-        # so no frame_task_server runs.
+        # so no upper_control_node runs.
         include('golem_bringup', 'h12/h12_control.launch.py', {
             **wall_time,
             'sim': 'false',

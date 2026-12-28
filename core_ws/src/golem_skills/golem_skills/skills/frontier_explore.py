@@ -270,7 +270,6 @@ class FrontierExploreSkill:
             self._cb_group = cb_group
         self._frontier_lock = threading.Lock()
         self._frontier_grids = {'map': None, 'costmap': None}
-        self._frontier_busy = False
         latched = QoSProfile(
             depth=1, history=HistoryPolicy.KEEP_LAST,
             reliability=ReliabilityPolicy.RELIABLE,
@@ -302,7 +301,7 @@ class FrontierExploreSkill:
             self._frontier_grids[key] = grid
 
     def _on_frontier_goal(self, request):
-        """Accept a goal with finite, non-negative fields while no exploration is running."""
+        """Accept a goal with finite, non-negative fields."""
         self._frontier_init()
         values = (
             request.min_frontier_cells, request.blacklist_radius,
@@ -313,11 +312,6 @@ class FrontierExploreSkill:
             self.get_logger().warn(
                 f'refused a goal with negative or non-finite fields: {values}')
             return GoalResponse.REJECT
-        with self._frontier_lock:
-            if self._frontier_busy:
-                self.get_logger().warn('refused a goal: already exploring')
-                return GoalResponse.REJECT
-            self._frontier_busy = True
         return GoalResponse.ACCEPT
 
     def _frontier_robot_xy(self):
@@ -420,11 +414,12 @@ class FrontierExploreSkill:
                 why = outdated(grid, costmap, goal, self.footprint, min_cells)
                 if why is not None:
                     break
+        self._open_results.append(result)
         self._frontier_wait(handle.cancel_goal_async(), 2.0)
         return GoalStatus.STATUS_CANCELED, why
 
     def _exec_frontier_explore(self, gh):
-        """Run one exploration goal; an escaping exception aborts it and the busy flag is reset."""
+        """Run one exploration goal; an escaping exception aborts it."""
         self._frontier_init()
         request = gh.request
         timeout = request.timeout.sec + request.timeout.nanosec * 1e-9
@@ -436,8 +431,6 @@ class FrontierExploreSkill:
             return run.abort(f'internal error: {e}') if gh.is_active else run.result
         finally:
             self._clear_frontier_markers()
-            with self._frontier_lock:
-                self._frontier_busy = False
 
     def _explore_loop(self, gh, run, request):
         """

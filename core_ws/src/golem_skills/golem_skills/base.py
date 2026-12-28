@@ -497,6 +497,9 @@ class SkillsBase(SkillClients, Perception, Node):
             Bool, '/safety/heartbeat', self._on_safety_heartbeat, 10,
             callback_group=self._cb_group)
 
+        # results still to come of goals canceled before they ended (_send_action); the
+        # node waits for them before another skill may run
+        self._open_results = []
         # GraspOutcome (skills/grasp.py) of the last successful grasp, or None: the
         # SkillGrasp result carries only success and message, so the grasp leaves it
         # here for the place

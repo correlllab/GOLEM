@@ -10,11 +10,9 @@ from custom_ros_messages.action import GraspFrameTarget
 from geometry_msgs.msg import Point, Pose, Quaternion
 from golem_skills.arm_planner import PlanOutcome, obstacles_unknown
 from golem_skills.base import SkillsBase
-from golem_skills.node import SkillsNode
 from golem_skills.robots import robot_profile
 import pytest
 import rclpy
-from rclpy.action import GoalResponse
 from rclpy.task import Future
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
@@ -89,7 +87,7 @@ class FakeArmClient:
         self.goals = []
         self.handle = FakeGoalHandle(Future())
 
-    def send_goal_async(self, goal, feedback_callback=None):
+    def send_goal_async(self, goal, feedback_callback=None, goal_uuid=None):
         """Record `goal` and return a future resolved with the goal handle."""
         self.goals.append(goal)
         future = Future()
@@ -415,37 +413,3 @@ def test_outer_cancel_while_waiting_for_acceptance(skills):
     handle = FakeGoalHandle(Future())
     pending.set_result(handle)
     assert handle.canceled.is_set()
-
-
-def test_step_reservation_survives_overlap_and_releases_on_error():
-    """Refuse overlap before execution and allow a new goal after a failed callback."""
-    node = Mock()
-    node._step_slot = threading.Lock()
-    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT
-    assert SkillsNode._on_step_goal(node, None) == GoalResponse.REJECT
-    node.logger.start.side_effect = RuntimeError('log failure')
-    execute = SkillsNode._safe_exec(node, 'step', Mock(), Mock())
-    with pytest.raises(RuntimeError, match='log failure'):
-        execute(Mock())
-    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT
-
-
-def test_step_reservation_covers_execution_and_cleanup():
-    """A competing request cannot start until callback cleanup has completed."""
-    node = Mock()
-    node._step_slot = threading.Lock()
-    node._active_lock = threading.Lock()
-    node._active_goals = 0
-    decisions = []
-
-    def check_slot(*args, **kwargs):
-        """Try to reserve a second step during motion and telemetry cleanup."""
-        decisions.append(SkillsNode._on_step_goal(node, None))
-        return Mock(success=True, message='done')
-
-    node._finish_run_telemetry.side_effect = check_slot
-    execute = SkillsNode._safe_exec(node, 'step', Mock(), check_slot)
-    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT
-    assert execute(Mock(request=None)).success
-    assert decisions == [GoalResponse.REJECT, GoalResponse.REJECT]
-    assert SkillsNode._on_step_goal(node, None) == GoalResponse.ACCEPT

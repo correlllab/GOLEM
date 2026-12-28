@@ -186,6 +186,8 @@ def test_a_refused_goal_leaves_none_running(move, at):
     assert not reached
     assert len(arm.goals) == at + 1 and arm.goals[at - 1].canceled
     assert 'refused' in move.skills._arm_halt_reason
+    # the skill's slot is kept until that goal has ended
+    assert move.skills._open_results == [arm.goals[at - 1].result]
 
 
 def test_a_goal_that_ends_by_itself_near_its_target_is_passed(move):

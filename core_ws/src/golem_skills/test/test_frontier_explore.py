@@ -419,6 +419,7 @@ class Explorer(Node, fe.FrontierExploreSkill):
     def __init__(self):
         """Create the node and serve /skill/frontier_explore on it."""
         super().__init__('frontier_explore')
+        self._open_results = []
         self._frontier_init()
         self.server = ActionServer(
             self, SkillFrontierExplore, '/skill/frontier_explore',
@@ -607,16 +608,14 @@ def test_node_blacklists_a_goal_blocked_on_the_way_and_does_not_count_it(ros):
     assert result.result().result.goals_reached == len(succeeded)
 
 
-def test_node_cancels_nav2_on_a_cancel_and_refuses_a_second_goal(ros):
-    """A cancel cancels the Nav2 goal, and a second goal is refused meanwhile."""
+def test_node_cancels_nav2_on_a_cancel(ros):
+    """A cancel cancels the Nav2 goal."""
     fake = FakeStack(_two_rooms(), (1.0, 1.0), hold=True)
     action, handle, _ = _explore(ros, fake)
     deadline = time.time() + 10.0
     while not fake.goals and time.time() < deadline:
         time.sleep(0.05)
     assert fake.goals, 'no Nav2 goal'
-    second = action.send_goal_async(SkillFrontierExplore.Goal())
-    assert _done(second, 10.0) and not second.result().accepted
     assert _done(handle.cancel_goal_async(), 10.0)
     result = handle.get_result_async()
     assert _done(result, 10.0)

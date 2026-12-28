@@ -79,6 +79,9 @@ def test_a_pose_back_at_the_last_good_one_ends_the_fault():
     assert watch.update(1.2, x + JUMP_M + 0.05, 0.0) is not None
     assert watch.update(1.3, x + JUMP_M - 0.05, 0.0) is None
     assert watch.update(1.4, x, 0.0) is None
+    # the watch is on again: the next jump is noticed like the first
+    assert watch.update(1.5, x + 1.9, 0.0) is not None
+    assert watch.update(1.6, x + 3.8, 0.0) is not None
 
 
 def test_the_fault_says_what_happened_and_what_to_do():

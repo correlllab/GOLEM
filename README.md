@@ -56,10 +56,10 @@ each configured per robot.
 | `golem_ompl` | Unified upper-body (torso/waist + arms) collision-free OMPL path planner (`/plan_arm_trajectory`) |
 | `golem_slam` | FAST-LIO odometry, slam_toolbox mapping and Nav2 navigation |
 | `golem_skills` | The `/skill/*` actions an LLM can call (grasp, pick and place, frontier exploration) |
-| `golem_agent` | Agent node: the robot's data, its skills, hands and Nav2 as Python calls and as MCP tools for `claude`, `agy` and `codex` |
 | `golem_ros2_models` | Both robots' URDFs, meshes and self-collision models for ROS |
 | `model_server` | Gemini, SAM3, GraspGenX and YOLO behind ROS services |
 | `dex_3` | The G1's Dex3-1 hands |
+| `golem_agent` | Agent node: the robot's data, its skills, hands and Nav2 as Python calls and as MCP tools for `claude`, `agy` and `codex` |
 
 See the [developer guide](CLAUDE.md) for package boundaries, test requirements
 and shared interfaces. The RoboCasa simulator lives in `golem_robocasa/` and

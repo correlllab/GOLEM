@@ -75,6 +75,9 @@ The launch arguments; see `ros2 launch golem_agent agent.launch.py --show-args`.
 - One motion goal runs at a time, and the hands' services wait for it too. Hand services need
   no heartbeat, so a hand can let go after an estop.
 - Direct Nav2 goals need a [confirmed workspace](../golem_slam/README.md#workspace-polygon).
+- On the H1-2 a direct Nav2 goal also needs the arm joints at `home` and both grippers fully
+  open or shut, as Nav2's outline covers the arms only there. After arm work use the `navigate`
+  or `frontier_explore` skill.
 - A hand goal goes straight to its target, without a check for obstacles or the leg balance
   guard that the skills keep. It may be 0.10 m and 0.35 rad from the measured pose at most:
   look first, and prefer a skill.

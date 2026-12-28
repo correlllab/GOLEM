@@ -1,8 +1,9 @@
 """Test the tables of what the agent can reach."""
 
 from golem_agent.interfaces import actions, ROBOTS, services, streams
-from golem_agent.node import HAND_STEP_MAX_M, HAND_STEP_MAX_RAD, HEARTBEAT_TIMEOUT_SEC
+from golem_agent import node
 from golem_skills import base
+from golem_skills.skills import grasp
 import pytest
 
 
@@ -45,7 +46,10 @@ def test_g1_has_its_own_hands_and_one_camera():
 
 
 def test_limits_are_the_skills():
-    """The heartbeat timeout and the hand's step are golem_skills' own."""
-    assert HEARTBEAT_TIMEOUT_SEC == base.HEARTBEAT_TIMEOUT_SEC
-    assert (HAND_STEP_MAX_M, HAND_STEP_MAX_RAD) == (
+    """The heartbeat timeout, the hand's step and an empty gripper are golem_skills' own."""
+    assert node.HEARTBEAT_TIMEOUT_SEC == base.HEARTBEAT_TIMEOUT_SEC
+    assert (node.HAND_STEP_MAX_M, node.HAND_STEP_MAX_RAD) == (
         base.DIRECT_GOAL_MAX_M, base.DIRECT_GOAL_MAX_RAD)
+    assert grasp.grip_failure(node.GRIPPER_SHUT_MM) and grasp.grip_failure(node.GRIPPER_OPEN_MM)
+    assert grasp.grip_failure(node.GRIPPER_SHUT_MM + 0.1) is None
+    assert grasp.grip_failure(node.GRIPPER_OPEN_MM - 0.1) is None

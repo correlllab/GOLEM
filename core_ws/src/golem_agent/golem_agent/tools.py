@@ -220,7 +220,11 @@ class Toolbox:
                            dyaw=math.radians(turn_left_deg))
 
     def go_to(self, x: float, y: float, heading_deg: float) -> dict:
-        """Walk to a pose on the map, round obstacles. See pose_map in get_state."""
+        """
+        Walk to a pose on the map, round obstacles. See pose_map in get_state.
+
+        Refused while the arms are out or a hand may hold something: navigate walks then.
+        """
         target = PoseStamped()
         target.header.frame_id = 'map'
         target.pose.position.x, target.pose.position.y = float(x), float(y)

@@ -152,6 +152,7 @@ def test_the_heartbeat_counts_steady_time_under_sim_time(sim):
     """SAFETY: under use_sim_time, with /clock stood still, a silent heartbeat halts the arms."""
     node, clock, steady = sim
     node._on_safety_heartbeat(Bool(data=True))
+    node._last_leg_reading = steady()
     clock.advance(5.0)  # sim time plays no part
     assert node.arm_halt_reason() is None
     steady.advance(0.6)

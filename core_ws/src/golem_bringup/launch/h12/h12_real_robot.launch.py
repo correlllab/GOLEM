@@ -10,7 +10,7 @@ command bus; ROS uses 0 when it is unset. The leg node's check
 (golem_bringup.h12_legs.leg_check) runs first, where the leg node will start, so a refused
 policy starts no node; then the includes start at once: the sensor drivers and grippers
 (h12_real_drivers), navigation, the state publishers (h12_state), the command path
-(h12_control with the hardware estop: estop_node, then safety_node and frame_task_server
+(h12_control with the hardware estop: estop_node, then safety_node and upper_control_node
 after h12_control's default delays) and the leg controller (h12_lowerbody).
 
 SAFETY: a bare launch commands no joint. The legs and the arms are behind
@@ -23,7 +23,7 @@ start_position_verified:=true:
      The leg node refuses it while no arm controller commands, so not with use_arms:=false.
 
 Before the first real run, besides measuring the leg node's worst /lowstate gap
-(golem_lowerbody_rl's README), replay at least 3 recorded real-robot bags
+(golem_control's README), replay at least 3 recorded real-robot bags
 (record_slam_bag recordings) through navigation.launch.py robot:=h12 and check
 FAST-LIO, level_odom and the map. Their points were recorded with the driver's roll
 180 and the IMU upright, so rotate both back to the raw frame (180 degrees about x)
@@ -69,7 +69,7 @@ def generate_launch_description():
                                           'cannot engage. Follows start_position_verified '
                                           'unless set'),
         DeclareLaunchArgument('policy', default_value='almi',
-                              description='The policy golem_lowerbody_rl runs on the legs: '
+                              description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
 
         # SAFETY: first, so a refused policy or run config starts no node: the leg

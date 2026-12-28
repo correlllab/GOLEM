@@ -4,7 +4,7 @@ Start the real H1-2's companion-desktop half: model servers, skills, RViz, hand 
     ros2 launch golem_bringup h12_real_desktop.launch.py
 
 The same command serves h12_real_robot, lmg_real and h12_real_slam, before or after them:
-start_checks names what the robot runs. step_gait:=lmg_deploy chooses the step settings
+start_checks names what the robot runs. step_gait:=whole_body chooses the step settings
 measured in the sim for the whole-body policy (lmg_real).
 After an estop restart this file too: golem_skills keeps its arm halt until then.
 Start no golem_skills by hand beside this file: two nodes would serve the same actions.
@@ -13,7 +13,7 @@ All start at once: the hand RealSense cameras when they are plugged in here
 (use_hand_cameras), the model servers with YOLO and golem_skills (use_skills), RViz
 (use_rviz), and start_checks, whose `start check:` lines say what the robot runs and what
 it is not delivering. The state publishers,
-safety layer, frame_task_server and leg control run on the onboard PC
+safety layer, upper_control_node and leg control run on the onboard PC
 (h12_real_robot.launch.py). Export the robot's ROS_DOMAIN_ID (0) in the launching shell.
 """
 import os

@@ -34,7 +34,10 @@ The same nodes, executables and remaps on every robot:
   lidar-to-IMU extrinsic and the live TF from `pelvis` to `livox_frame`, so the
   pelvis follows the torso joint (H1-2) or the waist (G1);
 - `self_filter`: drops the robot's own body from FAST-LIO's deskewed cloud
-  (`/cloud_body_filtered`). A cloud is dropped while a link lacks a TF.
+  (`/cloud_body_filtered`): every link's padded box, and on the H1-2 the gap
+  between the gripper's fingers with a held object of about 5 cm. Whatever is
+  inside, a person's fingers too, is no obstacle to Nav2 or `/skill/step`; a
+  larger held object still is one. A cloud is dropped while a link lacks a TF.
   A link that has never had a TF (the G1's Dex3 finger links without a hand
   driver) is waited for `unseen_link_grace` (2 s of cloud-stamp time, default)
   after the first cloud with any TF, then skipped and logged once; a link that

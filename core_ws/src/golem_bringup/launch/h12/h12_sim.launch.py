@@ -7,7 +7,7 @@ Start the simulator first: every node runs on its /clock. The leg node's check
 (golem_bringup.h12_legs.leg_check) runs first, so a refused policy starts no node; then
 everything starts at once: the state publishers (h12_state), the command path
 (h12_control as on the real robot: the safety/controller pairing check before any node,
-then estop_node on the sim's estop box, safety_node and frame_task_server with the real
+then estop_node on the sim's estop box, safety_node and upper_control_node with the real
 robot's configs and delays), the leg controller (h12_lowerbody, with the start pose taken
 as verified), the model servers and golem_skills (golem_vision_models; use_vision,
 default true, which h12_mac_sim.launch.py turns off: the Mac has no GPU for them),
@@ -62,7 +62,7 @@ def generate_launch_description():
                               description="true: golem_skills records each grasp and "
                                           "pick_place run under its logs/runs/<skill>/"),
         DeclareLaunchArgument('policy', default_value='almi',
-                              description='The policy golem_lowerbody_rl runs on the legs: '
+                              description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
         DeclareLaunchArgument('model_logging', default_value='true',
                               description="true: the model servers and golem_skills save "

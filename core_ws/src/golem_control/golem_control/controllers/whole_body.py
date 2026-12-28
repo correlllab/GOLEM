@@ -364,6 +364,9 @@ class WholeBodyController:
         self._held_legs: np.ndarray | None = None
         self._last_leg_action = np.zeros(self.num_legs)
         self._last_state: WholeBodyState | None = None
+        # the stance frame of the state it was computed last for
+        self._stance_of: WholeBodyState | None = None
+        self._stance: tuple[np.ndarray, np.ndarray] | None = None
 
     def _held_weights(self, weight: float) -> np.ndarray:
         """Return the upper joints' weights in a least-squares step: the torso's, else 1."""
@@ -390,8 +393,14 @@ class WholeBodyController:
         """Return upright foot-referenced stance frame (pos m, quat wxyz) in pelvis frame."""
         if state is None:
             return np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0])
-        corr = self.corrected_state(state)
-        return compute_stance_frame(self.poses, corr.q, corr.quat, self.stance_height)
+        if state is not self._stance_of:
+            # asked for several times a tick, most often in the one that starts a goal
+            corr = self.corrected_state(state)
+            self._stance = compute_stance_frame(
+                self.poses, corr.q, corr.quat, self.stance_height
+            )
+            self._stance_of = state
+        return self._stance
 
     def standing_tilts(self, state: WholeBodyState) -> tuple[np.ndarray, np.ndarray] | None:
         """

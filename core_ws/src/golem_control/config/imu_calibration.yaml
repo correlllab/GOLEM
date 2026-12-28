@@ -1,5 +1,5 @@
 # Each robot's torso-IMU (/lowstate imu_state) orientation calibration, keyed by the robot's policy folder name
-# (policies/<robot>/), and each robot's simulators' as <robot>_sim. marl_deploy_node reads the entry its `robot`
+# (policies/<robot>/), and each robot's simulators' as <robot>_sim. whole_body_control_node reads the entry its `robot`
 # parameter names (default the policy folder's name; lmg_sim passes h12_sim) and passes it to
 # MarlController(imu_calibration=...). Exports must have imu.orientation: calibrated (raw policies are refused at
 # start), and a calibrated policy on a robot whose entry is null is refused at start.
@@ -10,7 +10,7 @@
 #   rotate_gyro: false (training biased the quaternion only: an estimator offset); true re-expresses the gyro (and
 #     the specific force) in the level frame, for an offset that is a physical mounting tilt.
 #
-# Measure with calibrate_imu (README "IMU calibration"): both feet flat on level ground, still. Write the date, the
+# Measure with calibrate_imu (README "IMU calibration (H1-2)"): both feet flat on level ground, still. Write the date, the
 # method and each bag's numbers beside the value. Yaw is unobservable that way: leave it 0.
 
 # H1-2: roll +1.0, pitch -1.7 (2026-11-24), calibrate_imu averaged over two 180-deg turned pairs. Valid only with

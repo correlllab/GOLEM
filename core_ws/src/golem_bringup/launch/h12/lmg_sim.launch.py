@@ -5,13 +5,13 @@ Start the loco-manipulation game against the sim: golem_control's whole-body MAR
     ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 Start the simulator first. Everything starts at once: the state publishers (h12_state),
-the command path (h12_control without frame_task_server, with the sim's estop box and the
-real robot's delay), the policy (h12_locomanipulationgame: lmg_deploy's policies/h12/),
+the command path (h12_control without upper_control_node, with the sim's estop box and the
+real robot's delay), the policy (h12_locomanipulationgame: golem_control's policies/lmg_h12/),
 navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy walks on only while the
 operator's /cmd_vel is quiet),
 golem_skills (use_skills: /skill/*, among them /skill/frontier_explore, which walks the
 policy through Nav2) and RViz for Nav2 goals (use_rviz). golem_skills does not wait for
-the perception and gripper services or frame_task_server, none of which run here, and
+the perception and gripper services or upper_control_node, none of which run here, and
 plans its frontier
 goals with the H1-2's Nav2 footprint (golem_slam's config/h12/nav2.yaml).
 safety_config defaults to the real robot's preset, relax_safety_split: the policy was
@@ -19,11 +19,11 @@ trained against its estops, and the sim is where to see that it does not trip th
 lmg_real.launch.py is the real-robot counterpart.
 
 The operator gates are lmg_real's: start_position_verified:=true (default false) starts
-marl_deploy_node, which ramps to the policy's default pose and holds it, under the sim's
+whole_body_control_node, which ramps to the policy's default pose and holds it, under the sim's
 elastic band, until /control/confirm_engage; the sim's estop box latches golem_safety as the real
 one does (ENTER in the sim's terminal). The sim-only steps: once engaged the node releases
 the band through /elastic_band/toggle, and it reads the torso IMU with the sim's calibration
-(lmg_deploy's config/imu_calibration.yaml h12_sim: no offset, the sim's IMU being exact)
+(golem_control's config/imu_calibration.yaml h12_sim: no offset, the sim's IMU being exact)
 where lmg_real removes the real robot's (h12).
 
 SAFETY: a sim bringup on the real robot's command bus would drive the robot (and the test
@@ -76,7 +76,7 @@ def generate_launch_description():
             'urdf_file': urdf_path('h12', ros=True),
         }),
         # safety_node alone: the policy owns both of its inputs, so no
-        # frame_task_server runs.
+        # upper_control_node runs.
         include('golem_bringup', 'h12/h12_control.launch.py', {
             **sim_time,
             'sim': 'true',
@@ -110,7 +110,7 @@ def generate_launch_description():
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
         # The /skill/* action servers, without waiting for the H1-2's perception and
-        # gripper services or frame_task_server, which the game does not run. Its arm
+        # gripper services or upper_control_node, which the game does not run. Its arm
         # moves go to /grasp_frame_target's server, the game here.
         Node(
             package='golem_skills',

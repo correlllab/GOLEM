@@ -6,7 +6,7 @@ and the sim's or the real robot's arguments, beside the leg node the sim
 always starts; on the real robot also the MID-360 driver. The real and sim
 launches pass use_nav on. use_skills starts golem_skills on the G1 bringup. The
 H1-2's includers pass robot h12. Needs the workspace built and sourced
-(golem_bringup, golem_ros2_models, golem_slam and golem_upper_ik installed).
+(golem_bringup, golem_ros2_models, golem_slam and golem_control installed).
 """
 
 import importlib.util
@@ -39,7 +39,7 @@ def _includes(**args):
     """
     Return the IncludeLaunchDescription actions g1_core starts with args.
 
-    Not the golem_safety and golem_upper_ik launch files, which start the core's own nodes.
+    Not the golem_safety and golem_control launch files, which start the core's own nodes.
     """
     return _core(**args)[1]
 

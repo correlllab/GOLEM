@@ -13,11 +13,11 @@ from golem_safety.arm_guard import CLOSING_MPS, HEAD, HEAD_EXTRA_M, PROBE_S, Arm
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "..", "..", "..", "..", "CL_Assets", "ros_assets")
-MARGIN_M, REACT_S, BRAKE_MPS2 = -0.005, 0.06, 5.0   # lmg_deploy's marl_deploy_node.ARM_GUARD_DEFAULTS
+MARGIN_M, REACT_S, BRAKE_MPS2 = -0.005, 0.06, 5.0   # as the whole-body node's guard
 with open(os.path.join(HERE, "..", "robots", "h12.yaml")) as profile:
     JOINTS = [joint["name"] for joint in yaml.safe_load(profile)["joints"]]
 UPPER_START = 12   # the first upper slot, the torso
-# rad, slot order: the default pose of the policy lmg_deploy ships
+# rad, slot order: the default pose of the policy golem_control ships
 DEFAULT_Q = [0.0, -0.375, 0.0, 0.697, -0.322, 0.0, 0.0, -0.375, 0.0,
              0.697, -0.322, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

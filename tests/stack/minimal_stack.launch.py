@@ -1,8 +1,8 @@
 """Start the H1-2's real safety, arm and ALMI leg controllers for the isolated stack tests.
 
-Starts, at once and in this order: golem_safety's safety_node, golem_upper_ik's
-frame_task_server and joint_state_publisher, robot_state_publisher on the H1-2 URDF and, for
-the locomotion case only, golem_lowerbody_rl's lowerbody_controller_node pinned to ALMI. Every
+Starts, at once and in this order: golem_safety's safety_node, golem_control's
+upper_control_node and joint_state_publisher, robot_state_publisher on the H1-2 URDF and, for
+the locomotion case only, golem_control's lower_control_node pinned to ALMI. Every
 node runs on sim time with the real H1-2's configs, as h12_sim does (no estop_node:
 safety_node runs without use_estop here). If any node exits, the whole launch shuts
 down.
@@ -49,7 +49,7 @@ def generate_launch_description():
     ]
     if case == 'locomotion':
         # The leg controller under test: ALMI on the H1-2's sim run config, as the sim bringups
-        # run it (check_lowerbody.py gives the operator's confirm; it releases the band). Its start needs frame_task_server's
+        # run it (check_lowerbody.py gives the operator's confirm; it releases the band). Its start needs upper_control_node's
         # fresh commands and first /left_grasp_frame_pose, so the arm controller above runs in this
         # case too.
         nodes.append(Node(

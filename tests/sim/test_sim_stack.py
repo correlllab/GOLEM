@@ -93,7 +93,7 @@ NAV2_NODES = nav_test.NAV2_NODES
 STAND_S = 3.0  # s of sim time standing before the goal, Nav2 up
 SETTLE_S = 2.0  # s of sim time after the goal's result
 GOAL_TIMEOUT_S = 90.0  # s of sim time from the goal to its result
-# robot -> the two golem_upper_ik named configs whose grasp-frame poses the arms go to while
+# robot -> the two golem_control named configs whose grasp-frame poses the arms go to while
 # walking, out and back to the start-up posture (test_sim_bringup.posture_targets)
 ARM_MOVES = {"h12": ("prep", "home"), "g1": ("arms_front_45", "home")}
 # s: each /grasp_frame_target goal's timeout, robot time (the controller's default,
@@ -101,7 +101,7 @@ ARM_MOVES = {"h12": ("prep", "home"), "g1": ("arms_front_45", "home")}
 ARM_GOAL_S = 15
 ARM_TIMEOUT_S = 60.0  # s of wall time for each /grasp_frame_target goal's result
 # m, rad: a move that ends without reaching (its timeout, a hold pinned at a joint limit) still
-# reaches within these of its targets, by its last feedback (golem_upper_ik's own tolerance is
+# reaches within these of its targets, by its last feedback (golem_control's own tolerance is
 # about 1 mm, which a walking robot's arms can hover just outside of)
 ARM_TOL_M = 0.01
 ARM_TOL_RAD = 0.05

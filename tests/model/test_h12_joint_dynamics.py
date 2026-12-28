@@ -23,10 +23,10 @@ def _load_module(name, path):
 
 
 class ImuCalibrationParityTests(unittest.TestCase):
-    """lmg_deploy and golem_lowerbody_rl agree on the real H1-2 torso IMU calibration."""
+    """golem_control's whole-body and leg configs agree on the real H1-2 torso IMU calibration."""
 
-    def test_lmg_deploy_and_lowerbody_real_imu_calibration_agree(self):
-        """h12 imu_calibration.yaml matches golem_lowerbody_rl h12 real.yaml imu_trim_deg."""
+    def test_whole_body_and_leg_real_imu_calibration_agree(self):
+        """h12 imu_calibration.yaml matches the leg node's h12 real.yaml imu_trim_deg."""
         lmg = yaml.safe_load(
             (SRC / 'golem_control' / 'config' / 'imu_calibration.yaml').read_text()
         )['h12']

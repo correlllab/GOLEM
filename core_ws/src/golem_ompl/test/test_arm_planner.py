@@ -1,6 +1,6 @@
 """Check ArmPlanner and parse_request on both robots' real models, without ROS.
 
-A pose goal and a joint goal give exactly the path golem_upper_ik's controller planned in
+A pose goal and a joint goal give exactly the path golem_control's controller planned in
 process: the IK on a model re-locked at the measured pose, the planner on one frozen at 0, the
 planner config of the controller config at the controller's acceleration limit. The seed rule
 takes the first converged seed the planner reaches; the moving arms alone move; a new position
@@ -24,7 +24,7 @@ ROBOTS = ('h12', 'g1')
 CONFIGS = {'h12': 'safety_split', 'g1': 'sim_split'}
 # where the arms start: a working pose with room to move forward
 START = {'h12': 'prep', 'g1': 'home'}
-# rad/s^2: golem_upper_ik's ACCEL_LIMIT, the acceleration bound its controller plans at
+# rad/s^2: golem_control's ACCEL_LIMIT, the acceleration bound its controller plans at
 ACCEL_LIMIT = 5.0
 
 
@@ -53,7 +53,7 @@ def body_q(planner, arms):
 
 
 def timing(planner):
-    """Return the request timing golem_upper_ik's controller sends: its config's."""
+    """Return the request timing golem_control's controller sends: its config's."""
     config = planner_config_of(planner.config)
     return (config.dt, config.moving_speed, ACCEL_LIMIT, config.timeout)
 
@@ -70,7 +70,7 @@ def frame_targets(planner, q, arms=('left', 'right'), shift=(0.0, 0.0, 0.0)):
 
 
 def in_process_pose_plan(planner, measured_q, start, targets):
-    """Return (path, seed) as golem_upper_ik's controller planned a pose goal in process.
+    """Return (path, seed) as golem_control's controller planned a pose goal in process.
 
     Its IK on a model of its own re-locked at the measured pose, from the command seed; its
     planner subprocess's ReducedJointPlanner on a model frozen at 0 holding the measured q,

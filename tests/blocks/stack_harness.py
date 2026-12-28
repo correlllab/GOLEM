@@ -111,6 +111,7 @@ REST_SPEED = 0.01  # m/s: a block slower than this is at rest
 MIN_PELVIS_Z = 0.77  # m, the H1-2 standing (tests/sim/test_sim_stack.py ROBOTS)
 MAX_PELVIS_TILT_DEG = 15.0
 LIFT_Z = 0.02  # m above the rest height: the block left the table
+KEPT_GAP = 0.04  # m: a held block this low over its target was being set down (the descent starts at 0.08 m)
 DROP_Z = 0.03  # m below its carried height: a held block fell
 KNOCK_TOL = 0.01  # m a placed block may move before it counts as knocked
 GRIPPER_OPEN_MM = 80.0  # mm: a gripper this wide counts as open before a reset (full open is 106 mm)
@@ -160,7 +161,8 @@ STEP_DONE_TOL = (0.04, 0.08)  # m, rad: a step this close to its target by groun
 STEP_OUTCOMES = {0: "REACHED", 1: "BLOCKED", 2: "STALLED", 3: "TIMEOUT", 4: "CANCELED", 5: "HALTED", 6: "REFUSED", 7: "UNSTEADY", 8: "OVERSHOT"}
 STEP_REFUSED = 6
 
-FAILURE_CLASSES = ("stance", "stance_marginal", "detect", "out_of_reach", "empty_grip", "lost_in_carry", "off_target_release",
+FAILURE_CLASSES = ("stance", "stance_marginal", "detect", "out_of_reach", "empty_grip", "lost_in_carry", "kept_in_hand",
+                   "off_target_release",
                    "tower_knocked", "toppled_after_release", "robot_fell", "halt", "timeout", "skill_error")
 # Lower-case fragments of a skill's result message that name its failure class.
 # The messages are golem_skills' (skills/grasp.py, grasp_reach.py, place.py, base.py).
@@ -444,6 +446,19 @@ def left_table(z, rest_z):
     return z > rest_z + LIFT_Z
 
 
+def came_down_on(samples, held, target):
+    """Return whether the held block was ever within KEPT_GAP over the target and a block's width beside it.
+
+    samples: [(t, pelvis, {body: 4x4 world})]; ground truth, so a hand that is off target still counts.
+    """
+    for _, _, cubes in samples:
+        if held in cubes and target in cubes:
+            d = cubes[held][:3, 3] - cubes[target][:3, 3]
+            if np.linalg.norm(d[:2]) <= BLOCK_SIDE and d[2] - BLOCK_SIDE <= KEPT_GAP:
+                return True
+    return False
+
+
 def stance_of(T_world_pelvis):
     """Return the pelvis' stance at the table: {"edge_distance": m to the near edge along x, "y": m, "yaw": rad}.
 
@@ -704,7 +719,12 @@ def classify_run(rec):
         elif s["skill"] == "place":
             # A place that aborted on its own message (detection, reach, a halt) failed there,
             # whatever happened to the block it held.
-            if cls in ("halt", "timeout", "detect", "out_of_reach"):
+            if cls in ("halt", "timeout", "detect"):
+                return cls
+            # Ahead of out_of_reach: a place that backed up ends with the message of a reach failure.
+            if s.get("kept_in_hand"):
+                return "tower_knocked" if s.get("knocked") else "kept_in_hand"
+            if cls == "out_of_reach":
                 return cls
             if s.get("dropped_before"):
                 return "lost_in_carry"
@@ -1215,6 +1235,11 @@ class Harness:
                 rec["dropped_before"] = bool(carried and (
                     (t_open is None and t_fall is not None)
                     or (t_open is not None and target and span and self._gap_at(span, t_open, held, target) < -DROP_Z)))
+                # The hand went down to the target, never opened and still holds the block.
+                rec["kept_in_hand"] = bool(
+                    carried and not success and t_open is None and t_fall is None and target
+                    and left_table(span[-1][2][held][2, 3] if held in span[-1][2] else -np.inf, self.rest_z)
+                    and came_down_on(span, held, target))
                 tr, source = (t_open, "gripper") if t_open is not None else (t_fall, "fall")
                 if tr is not None and target and span:
                     # at the open: the last sample at or before the aperture starts to grow

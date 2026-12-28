@@ -290,6 +290,27 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(H.reach_direction(msg), "too far ahead")
         self.assertIsNone(H.reach_direction("released the left hand"))
 
+    def test_backed_up_holding_the_block(self):
+        """A place that went down, did not open and still holds the block is 'kept_in_hand', whatever it says."""
+        place = {"skill": "place", "success": False, "kept_in_hand": True, "release": None,
+                 "message": "no release pose above 'red block' is reachable for the left hand"}
+        rec = {"steps": [{"skill": "grasp", "success": True, "lifted": True}, place]}
+        self.assertEqual(H.classify_run(rec), "kept_in_hand")
+        self.assertIn("kept_in_hand", H.FAILURE_CLASSES)
+        self.assertEqual(H.classify_run({"steps": [{**place, "kept_in_hand": False}]}), "out_of_reach")
+        self.assertEqual(H.classify_run({"steps": [{**place, "knocked": True}]}), "tower_knocked")
+        self.assertEqual(H.classify_run({"steps": [{**place, "message": "halted: estop"}]}), "halt")
+
+    def test_came_down_on(self):
+        """Only a held block low over its target counts as being set down there, a few cm off or not."""
+        def seen(dx, gap):
+            """Return one sample of the held block `dx` m beside and `gap` m above the target."""
+            return [(0.0, None, {"t": cube_at(0.0, 0.0, 1.0), "h": cube_at(dx, 0.0, 1.0 + H.BLOCK_SIDE + gap)})]
+        self.assertTrue(H.came_down_on(seen(0.0, 0.01), "h", "t"))
+        self.assertTrue(H.came_down_on(seen(0.038, 0.01), "h", "t"))
+        self.assertFalse(H.came_down_on(seen(0.0, 0.08), "h", "t"))
+        self.assertFalse(H.came_down_on(seen(0.12, 0.0), "h", "t"))
+
     def test_grasp_staging_failure(self):
         """A grasp that failed on a staging move is skill_error, not empty_grip."""
         rec = {"steps": [{"skill": "grasp", "success": False, "lifted": False,

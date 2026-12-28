@@ -113,8 +113,8 @@ The launch arguments; see `ros2 launch golem_agent agent.launch.py --show-args`.
 - **Whoever can publish on the robot's domain can prompt the agent**, as they could publish
   `/cmd_vel`. The tool server itself answers this computer only.
 - With the split leg controller the H1-2 tips backwards when it places or looks with a block in the
-  other hand, and an arm can hit a table it turns next to (nearer than 0.33 m). The agent is told not
-  to; nothing enforces it.
+  other hand, and it moves forward up to 0.25 m while it turns, so its hip, knee or arm can hit a table
+  nearer than 0.33 m. The agent is told not to do either; nothing enforces it.
 - The chat runs Claude alone; `agy` and `codex` work only in a terminal.
 - Codex has not been tried with the robot's tools. An organization can switch MCP servers off for it;
   the script then says so, and only its admin can allow this one. Codex also keeps some

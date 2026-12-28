@@ -73,6 +73,8 @@ class PlanOutcome:
     message: str = ''
     way_unchecked: bool = False
     goal_blocked: bool = False
+    # s from the path's start, one per pose: when the plan has the hands there
+    times: tuple = ()
 
 
 def sample_trajectory_poses(waypoints, max_lin, max_ang):
@@ -306,10 +308,12 @@ class ArmPlanClient:
                 ok=False, poses=[], message='the planner failed: empty trajectory',
                 way_unchecked=True)
         waypoints = sample_trajectory_poses(dense, max_lin, max_ang)
+        at = {id(pose): k * PLAN_DT_SEC for k, pose in enumerate(dense)}
+        times = tuple(at[id(pose)] for pose in waypoints)
         approximate = response.outcome == Resp.PLANNED_APPROXIMATE
         if not approximate:
             # Keep the exact caller target as the final pose (avoid minor FK rounding drift).
             waypoints[-1] = {arm: targets[arm] for arm in targets}
         return PlanOutcome(
             ok=True, poses=waypoints, approximate=approximate,
-            message=str(response.message))
+            message=str(response.message), times=times)

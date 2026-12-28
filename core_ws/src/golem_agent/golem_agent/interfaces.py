@@ -143,7 +143,7 @@ def services(robot):
         if robot == 'h12':
             hand, kinds = 'gripper', {
                 'open': Trigger, 'close': Trigger, 'set_position': SetGripperPosition,
-                'set_force': SetGripperForce, 'reset_overload': Trigger}
+                'set_force': SetGripperForce}
         else:
             hand, kinds = 'hand', {
                 'open': Trigger, 'close': Trigger, 'set_pose': SetHandPose, 'release': Trigger}

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import PurePosixPath
 import os
 import re
 
@@ -33,6 +34,7 @@ from golem_control.sensors.rotations import (
     quat_conjugate,
     quat_mul,
     quat_unique,
+    wxyz_to_xyzw,
 )
 
 __all__ = [
@@ -41,7 +43,16 @@ __all__ = [
     'WholeBodyController',
     'WholeBodyState',
     'load_whole_body_config',
+    'policy_key',
 ]
+
+
+def policy_key(source: dict | None) -> str:
+    """Return '<run>/<agent>' of an export's source block, or '' when unnamed."""
+    path = PurePosixPath(str((source or {}).get('checkpoint') or ''))
+    run = path.parent.parent.name
+    return f'{run}/{path.stem}' if path.parent.name == 'checkpoints' and run else ''
+
 
 REWARD_SHARE = 0.5
 TORSO_CENTER_COST = 1.0  # Pink PostureTask weight pulling torso toward 0 when arms can reach
@@ -105,7 +116,7 @@ def _pose7_to_se3(pose: np.ndarray) -> pin.SE3:
     return pin.SE3(rot, pos)
 
 
-def load_whole_body_config(policy_dir: str, robot: str = 'h12') -> dict:
+def load_whole_body_config(policy_dir: str, robot: str) -> dict:
     """Merge <policy_dir>/<robot>.yaml and <policy_dir>/export.yaml into one config dict."""
     base_path = os.path.join(policy_dir, f'{robot}.yaml')
     export_path = os.path.join(policy_dir, 'export.yaml')
@@ -115,6 +126,7 @@ def load_whole_body_config(policy_dir: str, robot: str = 'h12') -> dict:
         export = yaml.safe_load(handle)
     cfg.update(export)
     cfg['policy_dir'] = policy_dir
+    cfg['robot'] = robot
     return cfg
 
 
@@ -148,7 +160,7 @@ class WholeBodyController:
     ):
         """Build unified kinematics, single Pink IK, ArmPipeline, and both actor runtimes."""
         self.cfg = cfg
-        self.profile = load_profile('h12') if profile is None else profile
+        self.profile = load_profile(cfg['robot']) if profile is None else profile
         self.imu_calibration, self.imu_note = resolve_calibration(cfg, imu_calibration)
         self.dt = float(cfg['control_dt'])
         self.num_joints = len(self.profile.body_joints)
@@ -267,8 +279,21 @@ class WholeBodyController:
         self.zero_cmd_eps = float(cfg.get('zero_cmd_eps', 0.03))
         self.command_filter_tau = float(cfg.get('command_filter_tau', 0.0))
         self.engage_blend_s = float(cfg.get('engage_blend_s', 0.0))
+        ranges = cfg.get('command_ranges') or {}
+        self.cmd_low = np.array([
+            float(ranges.get('lin_vel_x', (-np.inf, np.inf))[0]),
+            float(ranges.get('lin_vel_y', (-np.inf, np.inf))[0]),
+            float(ranges.get('ang_vel_z', (-np.inf, np.inf))[0]),
+        ], dtype=np.float64)
+        self.cmd_high = np.array([
+            float(ranges.get('lin_vel_x', (-np.inf, np.inf))[1]),
+            float(ranges.get('lin_vel_y', (-np.inf, np.inf))[1]),
+            float(ranges.get('ang_vel_z', (-np.inf, np.inf))[1]),
+        ], dtype=np.float64)
         self.stance_height = float(cfg.get('arm_goal_sampler', {}).get('stance_height', 0.98))
         self.rest_pose = np.asarray(cfg['rest_pose'], dtype=np.float64)
+        for arm in range(self.num_arms):
+            self.rest_pose[arm, 3:] = quat_unique(self.rest_pose[arm, 3:])
 
         leg_lp_hz = cfg.get('leg_action_lowpass_hz')
         self._leg_lowpass = (
@@ -300,7 +325,7 @@ class WholeBodyController:
         self._cmd_filt = np.zeros(3)
         self._phase = 0.0
         self._step_count = 0
-        self._held_legs = self.default[self.leg_slots].copy()
+        self._held_legs: np.ndarray | None = None
         self._last_leg_action = np.zeros(self.num_legs)
         self._dq_filt = np.zeros(self.num_joints)
         self._last_state: WholeBodyState | None = None
@@ -342,8 +367,9 @@ class WholeBodyController:
         )
 
     def set_velocity_command(self, vx: float, vy: float, yaw: float) -> None:
-        """Update desired base velocity command (m/s, m/s, rad/s)."""
-        self._cmd_raw = np.array([vx, vy, yaw], dtype=np.float64)
+        """Update desired base velocity command (m/s, m/s, rad/s), clipped to command_ranges."""
+        raw = np.array([vx, vy, yaw], dtype=np.float64)
+        self._cmd_raw = np.clip(raw, self.cmd_low, self.cmd_high)
 
     def reset(
         self, state: WholeBodyState | None = None, held_legs: np.ndarray | None = None
@@ -360,21 +386,27 @@ class WholeBodyController:
         self._cmd_filt[:] = 0.0
         self._phase = 0.0
         self._step_count = 0
-        self._last_leg_action[:] = 0.0
         self._dq_filt[:] = 0.0
         self._last_state = state
 
         q_init = self.default.copy() if state is None else np.asarray(state.q, dtype=np.float64)
+        q_legs = q_init[self.leg_slots]
+        self._last_leg_action = (
+            (q_legs - self.default[self.leg_slots])
+            / np.where(self.leg_scales != 0.0, self.leg_scales, 1.0)
+        )
         self.seed_q = q_init[self.upper_slots].copy()
         self.seed_error = 0.0
         self.arm_pipeline.reset(self.seed_q)
         self._held_legs = (
-            q_init[self.leg_slots].copy()
-            if held_legs is None
+            None
+            if held_legs is None or self.engage_blend_s <= 0.0
             else np.asarray(held_legs, dtype=np.float64).copy()
         )
         if self._leg_lowpass is not None:
-            self._leg_lowpass.reset(self._held_legs)
+            self._leg_lowpass.reset(
+                q_legs if held_legs is None else np.asarray(held_legs, dtype=np.float64)
+            )
         self.ik_solver.update_configurations(q_init)
 
     def request_grasp_goal(self, grasp_targets: dict[int, tuple[np.ndarray, np.ndarray]]) -> None:
@@ -463,33 +495,31 @@ class WholeBodyController:
     ) -> np.ndarray:
         """Assemble actor observation vector in export.yaml term order."""
         standing = float(np.linalg.norm(self._cmd_filt)) < self.zero_cmd_eps
-        gait_sin = (
+        phase = (
             np.zeros(2)
             if standing
-            else np.array([
-                np.sin(2.0 * np.pi * self._phase),
-                np.sin(2.0 * np.pi * ((self._phase + 0.5) % 1.0)),
-            ])
+            else np.array([self._phase, (self._phase + 0.5) % 1.0])
         )
-        gait_cos = (
-            np.zeros(2)
-            if standing
-            else np.array([
-                np.cos(2.0 * np.pi * self._phase),
-                np.cos(2.0 * np.pi * ((self._phase + 0.5) % 1.0)),
-            ])
-        )
+        angle = 2.0 * np.pi * phase
+        gait_sin = np.sin(angle)
+        gait_cos = np.cos(angle)
+        ee_targets_xyzw = np.concatenate([
+            np.concatenate([p[:3], wxyz_to_xyzw(p[3:])]) for p in self.believed
+        ])
+        wrist_poses_xyzw = np.concatenate([
+            np.concatenate([p[:3], wxyz_to_xyzw(p[3:])]) for p in wrist_poses
+        ])
         table = {
             'base_ang_vel': corr.gyro,
             'projected_gravity': projected_gravity(corr.quat),
             'velocity_commands': self._cmd_filt,
-            'ee_targets': self.believed.reshape(-1),
+            'ee_targets': ee_targets_xyzw,
             'joint_pos': corr.q - self.default,
             'joint_vel': dq_obs,
             'gait_phase': gait_sin,
             'gait_phase_cos': gait_cos,
             'actions': actions,
-            'wrist_poses': wrist_poses.reshape(-1),
+            'wrist_poses': wrist_poses_xyzw,
             'wrist_errors': wrist_errors.reshape(-1),
             'reward_share': np.array([reward_share]),
         }
@@ -500,13 +530,14 @@ class WholeBodyController:
         self._last_state = state
         corr = self.corrected_state(state)
 
-        # 1. Velocity command filter & gait phase
+        # 1. Velocity command filter & gait phase (phase stays 0 on episode step 0)
+        if self._step_count:
+            self._phase = (self._phase + self.dt / self.gait_period) % 1.0
         if self.command_filter_tau > 0.0:
             alpha = float(1.0 - np.exp(-self.dt / self.command_filter_tau))
             self._cmd_filt = self._cmd_filt + alpha * (self._cmd_raw - self._cmd_filt)
         else:
             self._cmd_filt = self._cmd_raw.copy()
-        self._phase = (self._phase + self.dt / self.gait_period) % 1.0
 
         # 2. Joint velocity low-pass
         if self._dq_lp_mask.any():
@@ -568,7 +599,7 @@ class WholeBodyController:
 
         # 6. Leg targets (scale, engage blend, lowpass, bounds, torque headroom)
         leg_target = self.leg_scales * leg_raw + self.default[self.leg_slots]
-        if self.engage_blend_s > 0.0:
+        if self._held_legs is not None and self.engage_blend_s > 0.0:
             blend = min(1.0, (self._step_count + 1) * self.dt / self.engage_blend_s)
             leg_target = (1.0 - blend) * self._held_legs + blend * leg_target
         if self._leg_lowpass is not None:

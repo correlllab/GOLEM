@@ -5,21 +5,22 @@ Launch usage:
     ros2 launch golem_control robot_state.launch.py robot:=h12 use_sim_time:=true
 """
 
-from golem_control.model.profile import known_robots, load_profile
+from golem_control.model.profile import known_robots
+from golem_ros2_models.paths import urdf_path
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import evaluate_condition_expression
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _start(context: LaunchContext) -> list:
-    """Load URDF for robot and return joint_state_publisher + robot_state_publisher."""
+    """Load the ROS URDF for robot (or urdf_file) and return both state publishers."""
     robot = LaunchConfiguration('robot').perform(context)
     use_sim_time = evaluate_condition_expression(context, [LaunchConfiguration('use_sim_time')])
-    low_state_topic = LaunchConfiguration('low_state_topic').perform(context)
-    profile = load_profile(robot)
-    with open(profile.urdf_path, encoding='utf-8') as handle:
+    urdf_file = LaunchConfiguration('urdf_file').perform(context) or urdf_path(robot, ros=True)
+    with open(urdf_file, encoding='utf-8') as handle:
         urdf_xml = handle.read()
     return [
         # Republish /lowstate body joint angles as /joint_states at 100 Hz
@@ -29,19 +30,18 @@ def _start(context: LaunchContext) -> list:
             name='joint_state_publisher',
             output='screen',
             parameters=[{
-                'robot': robot,
-                'low_state_topic': low_state_topic,
+                'robot': ParameterValue(robot, value_type=str),
                 'use_sim_time': use_sim_time,
             }],
         ),
-        # Broadcast robot TF tree from URDF and /joint_states
+        # Broadcast robot TF tree from the ROS URDF and /joint_states
         Node(
             package='robot_state_publisher',
             executable='robot_state_publisher',
             name='robot_state_publisher',
             output='screen',
             parameters=[{
-                'robot_description': urdf_xml,
+                'robot_description': ParameterValue(urdf_xml, value_type=str),
                 'use_sim_time': use_sim_time,
             }],
         ),
@@ -56,9 +56,9 @@ def generate_launch_description() -> LaunchDescription:
             description='required: robot name, one of ' + ', '.join(known_robots()),
         ),
         DeclareLaunchArgument(
-            'low_state_topic',
-            default_value='/lowstate',
-            description='ROS topic publishing unitree_hg/LowState',
+            'urdf_file',
+            default_value='',
+            description='optional path to ROS URDF; empty defaults to golem_ros2_models ROS URDF',
         ),
         DeclareLaunchArgument(
             'use_sim_time',

@@ -28,10 +28,10 @@ class ImuCalibrationParityTests(unittest.TestCase):
     def test_lmg_deploy_and_lowerbody_real_imu_calibration_agree(self):
         """h12 imu_calibration.yaml matches golem_lowerbody_rl h12 real.yaml imu_trim_deg."""
         lmg = yaml.safe_load(
-            (SRC / 'lmg_deploy' / 'config' / 'imu_calibration.yaml').read_text()
+            (SRC / 'golem_control' / 'config' / 'imu_calibration.yaml').read_text()
         )['h12']
         lb = yaml.safe_load(
-            (SRC / 'golem_lowerbody_rl' / 'config' / 'h12' / 'real.yaml').read_text()
+            (SRC / 'golem_control' / 'config' / 'h12' / 'real.yaml').read_text()
         )['imu_trim_deg']
         self.assertAlmostEqual(float(lmg['roll_deg']), float(lb[0]), places=2)
         self.assertAlmostEqual(float(lmg['pitch_deg']), float(lb[1]), places=2)

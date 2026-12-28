@@ -90,8 +90,7 @@ def generate_launch_description() -> LaunchDescription:
     return LaunchDescription([
         DeclareLaunchArgument(
             'robot',
-            default_value='h12',
-            description='robot name, one of ' + ', '.join(known_robots()),
+            description='required: robot name, one of ' + ', '.join(known_robots()),
         ),
         DeclareLaunchArgument(
             'sim',

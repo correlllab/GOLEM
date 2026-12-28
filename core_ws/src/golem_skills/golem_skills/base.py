@@ -682,9 +682,9 @@ class SkillsBase(SkillClients, Perception, Node):
         golem_upper_ik's grasp frames that its profile defines on a parent link,
         then the skills profile's tool frames.
         """
-        # imported here: it reads golem_upper_ik's and golem_safety's installed
+        # imported here: it reads golem_control's and golem_safety's installed
         # data, for the one robot this node drives
-        from golem_upper_ik.profile import load_profile
+        from golem_control.model.profile import load_profile
         frames = [(f.name, f.parent, np.asarray(f.offset))
                   for f in load_profile(self.robot.name).grasp_frames if f.parent]
         frames += [(name, tool.parent, tool.matrix())

@@ -30,6 +30,7 @@ import time  # noqa: E402
 
 from ament_index_python.packages import get_package_share_directory  # noqa: E402
 from geometry_msgs.msg import Twist  # noqa: E402
+from golem_safety.arm_guard import ArmGuard, spheres_path  # noqa: E402
 from golem_safety.console import never_wait_for_terminal  # noqa: E402
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
@@ -42,6 +43,7 @@ from std_msgs.msg import Bool, String  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 from unitree_hg.msg import LowCmd, LowState  # noqa: E402
 
+from golem_control.controllers.arm_guard import ABORT_PREFIX, GuardedArms  # noqa: E402
 from golem_control.controllers.whole_body import (  # noqa: E402
     WholeBodyController,
     WholeBodyState,
@@ -79,9 +81,16 @@ BAND_RELEASE_DELAY_S = 1.0
 PREPOSE_RAMP_S = 2.0
 PREPOSE_MAX_VEL = 0.5
 PREPOSE_SETTLE_TICKS = 10
-GRASP_TOL_M = 0.03
-GRASP_TOL_RAD = 0.15
-GRASP_SETTLE_S = 0.2
+GRASP_TOL_M = 0.015
+GRASP_TOL_RAD = 0.1
+GRASP_SETTLE_S = 0.5
+# The arm guard's room between the spheres (m), reaction time (s), braking (m/s^2) and the time a
+# hold gets to stop the arms (s).
+# SAFETY: a middle value from one stop on the real H1-2 and the sim's, not a bound
+GUARD_MARGIN_M = -0.005
+GUARD_REACT_S = 0.06
+GUARD_BRAKE_MPS2 = 5.0
+GUARD_SETTLE_S = 0.5
 GRASP_TIMEOUT_S = 10.0
 
 NEWEST_ONLY = QoSProfile(
@@ -141,6 +150,18 @@ class WholeBodyControlNode(Node):
             cal = load_calibration(cal_file, cal_key)
             self._ctrl = WholeBodyController(cfg, profile=self._profile, imu_calibration=cal)
         self._policy_name = explicit_policy_name or policy_key(self._ctrl.cfg.get('source'))
+
+        self._guard = GuardedArms(
+            ArmGuard(
+                self._profile.urdf_path,
+                list(self._profile.body_joints),
+                GUARD_MARGIN_M,
+                GUARD_REACT_S,
+                GUARD_BRAKE_MPS2,
+                spheres_path(self._profile.robot),
+            ),
+            GUARD_SETTLE_S,
+        )
 
         self._lock = threading.Lock()
         # SAFETY: guards what the topics brought in, apart from _lock, which a tick holds: a tick
@@ -530,6 +551,7 @@ class WholeBodyControlNode(Node):
                 float(cmd_vel[0]), float(cmd_vel[1]), float(cmd_vel[2])
             )
             gait_now = now if self._sim_time else start
+            self._guard_arms(state, now)
             searching = self._ctrl.searching
             cmd = self._ctrl.step(state, self._gait.advance(gait_now, took))
             self._stepped_state = state
@@ -564,8 +586,17 @@ class WholeBodyControlNode(Node):
                 start_fn=self._ctrl.request_grasp_goal,
                 errors_fn=lambda targets: self._grasp_errors(state.q, targets),
                 hold_fn=lambda arms: self._ctrl.hold_joints(state.q, arms),
+                may_start=self._guard.settled(now),
             )
             self._tick_times.append((time.monotonic() - start, searching))
+
+    def _guard_arms(self, state: WholeBodyState, now: float) -> None:
+        """Hold the arms and end their goals when one is about to touch the robot (lock held)."""
+        breach = self._guard.step(self._ctrl, state.q, state.dq, now)
+        if breach is not None:
+            self.get_logger().error(
+                f'ARM GUARD: {breach}. Holding both arms; the legs go on.')
+            self._grasp.abort_all(f'{ABORT_PREFIX}{breach}; the arms hold where they are')
 
     def _grasp_errors(
         self, q: np.ndarray, targets: dict[int, tuple[np.ndarray, np.ndarray]]

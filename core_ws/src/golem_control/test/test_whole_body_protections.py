@@ -7,7 +7,12 @@ the export, the robot model and the IK are the shipped ones.
 
 import numpy as np
 import pytest
-from whole_body_harness import Actor, make_controller, state_at, term_slice
+from whole_body_harness import Actor, make_controller, state_at, term_slice, UPPER
+
+
+STOPPED_SHORT = 0.015     # m: a hand farther from its arrived arm's target is held off
+# Nm: the most a hand held off its goal may go on pressing with, torso and then each arm
+HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
 
 
 def rest_goal(ctrl, arms=(0, 1)):
@@ -139,3 +144,128 @@ def test_the_legs_lowpass_starts_at_the_held_target():
         y = y + alpha * (policy - y)
         cmd = ctrl.step(state_at(ctrl.default))
         np.testing.assert_allclose(cmd.q[:12], np.clip(y, ctrl.lower[:12], ctrl.upper[:12]))
+
+
+# -- holds and reached goals ----------------------------------------------
+
+def wrists(ctrl, q):
+    """Return both wrists' positions (2, 3; m) at body joints q."""
+    return np.stack([ctrl.robot_model.get_frame_pose_body(frame, q)[0]
+                     for frame in ctrl.ee_frames])
+
+
+def test_a_hold_keeps_the_whole_upper_body_at_the_measured_joints():
+    """SAFETY: with the torso turned and an arm on its way, a hold's targets are the measured."""
+    ctrl = make_controller(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    goal = rest_goal(ctrl, [0])
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.08, 0.0, 0.12], goal[0][1])})
+    q = ctrl.default.copy()
+    q[12] = 0.4
+    q[13:20] += [-0.3, 0.2, 0.1, 0.4, 0.0, -0.1, 0.05]
+    ctrl.hold_joints(q)
+    for _ in range(100):
+        ctrl.step(state_at(q))
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q, q[UPPER], atol=1e-6)
+
+
+def arrived(before, now, off):
+    """
+    Return (controller, measured q) with both arms arrived at a goal at the default joints.
+
+    before, now: the integral (rad) at the goal's start and now. off: how far (m) the left hand
+    is from its goal, by its shoulder's pitch.
+    """
+    ctrl = make_controller()
+    ctrl.reset(state_at(ctrl.default))
+    ctrl.arm_pipeline.integral[:] = before
+    ctrl.request_grasp_goal(rest_goal(ctrl))
+    ctrl.arm_pipeline.integral[:] = now
+    q = ctrl.default.copy()
+    q[UPPER] = ctrl.arm_pipeline.ik_q
+    start = wrists(ctrl, q)[0]
+    while np.linalg.norm(wrists(ctrl, q)[0] - start) < off:
+        q[13] += 0.001
+    return ctrl, q
+
+
+@pytest.mark.parametrize('before, now, held', [
+    (0.0, 0.3, 0.0),         # wound up during the goal
+    (0.02, 0.3, 0.02),       # wound up with a load in the hand since before
+    (0.02, -0.3, 0.0),       # pushed the other way
+    (0.3, 0.3, None),        # wound up already when the goal began: the bound
+])
+def test_a_hand_held_off_its_goal_lets_go(before, now, held):
+    """SAFETY: a blocked hand keeps no more push than it carried when the goal began."""
+    ctrl, q = arrived(before, now, 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    ctrl.step(state_at(q))
+    bound = HOLD_TORQUE[1:8] / ctrl.kp[13:20]
+    want = bound if held is None else np.clip(held, -bound, bound)
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], want, atol=1e-3)
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral[8:], now, atol=1e-3)
+
+
+@pytest.mark.parametrize('off, moving', [(0.0, False), (0.5 * STOPPED_SHORT, False),
+                                         (4 * STOPPED_SHORT, True)])
+def test_a_hand_in_place_or_on_its_way_keeps_its_load(off, moving):
+    """SAFETY: a hold must not drop what a hand carries that nothing holds off."""
+    ctrl, q = arrived(0.0, 0.2, off)
+    ctrl.arm_pipeline.traj_v[1:8] = 0.5 * moving
+    ctrl.hold_joints(q)
+    ctrl.step(state_at(q))
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral, 0.2, atol=1e-3)
+
+
+def test_canceling_one_arm_leaves_the_other_ones_command():
+    """SAFETY: a resting arm keeps its command, or a loaded hand would sink with every cancel."""
+    ctrl, q = arrived(0.0, 0.1, 0.0)
+    commanded, sagged = ctrl.arm_pipeline.ik_q.copy(), q.copy()
+    sagged[UPPER] += 0.02
+    for _ in range(3):
+        ctrl.hold_joints(sagged, [0])
+    ctrl.step(state_at(sagged))
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[8:], commanded[8:], atol=1e-6)
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[:8], sagged[12:20], atol=1e-6)
+
+
+@pytest.mark.parametrize('follow, sag', [(1.0, 0.0), (0.05, 0.0), (0.05, 0.03)])
+def test_a_reached_goal_keeps_the_posture_it_arrived_in(follow, sag):
+    """
+    SAFETY: no later solve moves elbows or torso while the hand holds its goal.
+
+    follow: the share of the way to the command the joints go each tick. sag: how far (rad) they
+    rest off it. The pelvis sways by 0.03 rad, as it does in a standing robot, so the solver has
+    to move the arms all the time.
+    """
+    ctrl = make_controller(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    goal = rest_goal(ctrl, [0])
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.15, 0.10, 0.20], goal[0][1])})
+    pipe, q = ctrl.arm_pipeline, ctrl.default.copy()
+    solved = None
+    for tick in range(1200):
+        half = 0.015 * np.sin(2.0 * np.pi * np.array([0.7, 0.4]) * tick / 100.0)
+        quat = np.array([1.0, *half, 0.0])
+        ctrl.step(state_at(q, quat=quat / np.linalg.norm(quat)))
+        q[UPPER] += follow * (pipe.ik_q + sag - q[UPPER])
+        if solved is None and not ctrl.searching:
+            solved = ctrl.seed_q.copy()
+            assert abs(solved[0]) > 0.2, 'the solution does not turn the torso: test another goal'
+        elif solved is not None:
+            assert np.abs(ctrl.seed_q - solved).max() < 0.15, f'tick {tick}'
+    assert np.linalg.norm(wrists(ctrl, q)[0] - ctrl.believed[0, :3]) < 0.06
+
+
+def test_a_solution_is_one_the_arms_are_let_to_take():
+    """SAFETY: at rest off its goal an arm does not count as arrived: its integral stays 0."""
+    ctrl = make_controller(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    goal = rest_goal(ctrl, [0])
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.12, -0.20, 0.10], goal[0][1])})
+    q = ctrl.default.copy()
+    for _ in range(300):
+        ctrl.step(state_at(q))
+        q[UPPER] = ctrl.arm_pipeline.ik_q
+    off = np.linalg.norm(wrists(ctrl, q)[0] - ctrl.believed[0, :3])
+    assert off < ctrl.seed_error + 0.01, f'{off:.3f} m off, the solve says {ctrl.seed_error:.3f}'

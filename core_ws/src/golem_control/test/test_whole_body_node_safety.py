@@ -16,6 +16,13 @@ from whole_body_harness import Actor, make_controller, Result, UPPER, wait_for
 
 LOWSTATE_TIMEOUT_S = 0.1     # s: no command on an older /lowstate
 MARGIN_S = 0.04              # s for a message under way
+SETTLE_S = 0.5               # s a goal must hold
+# rad and rad/s: the H1-2's upper body 0.2 s before its right wrist met its head, torso, left
+# and right arm
+APPROACH_Q = [-0.761, -0.761, 0.039, 0.612, -0.428, 0.846, -0.014, 0.122,
+              -0.189, -2.318, -0.626, -0.381, 2.022, -0.311, -0.174]
+APPROACH_DQ = [-0.624, -0.909, 0.372, 0.614, -0.692, 0.876, -0.819, 0.164,
+               -0.199, -2.145, -0.723, -0.591, 2.218, -0.178, -0.133]
 
 
 def shifted_goal(rig, arm, shift):
@@ -420,3 +427,57 @@ def test_a_goal_before_the_engage_is_refused(whole_body):
 
 
 # -- points 13 and 14: the torso IMU -------------------------------------------------------
+
+
+# -- the arm guard and the end of a goal ---------------------------------------------------
+
+def test_the_arm_guard_stops_the_arms_and_the_legs_go_on(whole_body):
+    """SAFETY: an arm about to touch the head is held, its goal ends with `arm guard: `."""
+    rig = whole_body()
+    rig.engage()
+    _, result = rig.send_goal(1, *shifted_goal(rig, 1, [0.2, 0.0, 0.2]), timeout=20.0)
+    time.sleep(0.2)
+    rig.q[UPPER], rig.dq[UPPER] = APPROACH_Q, APPROACH_DQ
+    end = outcome(result, 1.0)
+    assert end.outcome == Result.FAILED and end.message.startswith('arm guard: '), end.message
+    rig.dq[UPPER] = 0.0
+    time.sleep(0.5)
+    assert rig.sent_during(0.3)
+    # the measured joints and the gravity offset, at most
+    assert np.abs(rig.upper[-1].q(UPPER) - APPROACH_Q).max() < 0.15
+
+
+def test_a_hand_20_mm_off_has_not_reached_its_goal(whole_body):
+    """Reached means within 15 mm and 0.1 rad, as the skills count on (point 15)."""
+    rig = whole_body()
+    rig.engage()
+    _, result = rig.send_goal(0, *shifted_goal(rig, 0, [0.0, 0.0, 0.02]), timeout=1.5)
+    assert outcome(result, 4.0).outcome == Result.NOT_REACHED
+
+
+def test_a_reached_goal_has_been_held_for_half_a_second(whole_body):
+    """A hand that only swings through its goal has not reached it (point 15)."""
+    rig = whole_body()
+    rig.engage()
+    sent = time.monotonic()
+    _, result = rig.send_goal(0, *shifted_goal(rig, 0, [0.0, 0.0, 0.0]))
+    assert outcome(result, 4.0).outcome == Result.REACHED
+    assert time.monotonic() - sent >= SETTLE_S
+
+
+@pytest.mark.parametrize('how', ['cancel', 'timeout'])
+def test_a_canceled_or_late_goal_stops_the_arm_where_it_is_measured(whole_body, how):
+    """SAFETY: a hand something holds back is no longer pushed on after a cancel or timeout."""
+    rig = whole_body()
+    rig.engage()
+    pose = shifted_goal(rig, 0, [0.15, 0.0, 0.15])
+    handle, result = rig.send_goal(0, *pose, timeout=20.0 if how == 'cancel' else 1.5)
+    time.sleep(1.5)                   # the joints do not follow: the arm is blocked
+    if how == 'cancel':
+        handle.cancel_goal_async()
+    want = Result.CANCELED if how == 'cancel' else Result.NOT_REACHED
+    assert outcome(result, 3.0).outcome == want
+    time.sleep(0.5)
+    # the measured joints and the gravity offset, at most; the right arm keeps its command
+    stopped = slice(12, 20)           # the torso and the left arm
+    assert np.abs(rig.upper[-1].q(stopped) - rig.q[stopped]).max() < 0.1

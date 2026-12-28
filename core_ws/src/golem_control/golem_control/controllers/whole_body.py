@@ -23,6 +23,7 @@ from golem_control.ik.arm_pipeline import ArmPipeline, ArmPipelineConfig
 from golem_control.ik.solver import IKSolver, NoIKSolution
 from golem_control.inference.action_map import ActionLowpass, torque_bounds
 from golem_control.inference.runtime import RecurrentTorchScriptRuntime, TorchScriptRuntime
+from golem_control.model.arm_range import solution_ranges
 from golem_control.model.profile import RobotProfile, load_profile
 from golem_control.model.robot_model import FixedState, RobotModel, compute_stance_frame
 from golem_control.sensors.imu import correct_imu, resolve_calibration
@@ -62,6 +63,12 @@ SEARCH_ITERS = 60
 SEARCH_CHECK = 10
 SEARCH_GAIN = 0.05
 SEARCH_ALPHA = 0.1
+# hold_joints: a hand farther than this (m) from where its arm's trajectory has arrived is held
+# off by something; an arm whose trajectory is slower than this (rad/s) has arrived
+STOPPED_SHORT = 0.015
+AT_REST = 0.01
+# Nm by which such a hand may go on pressing: the torso, then each arm's seven joints
+HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
 
 
 @dataclass
@@ -219,6 +226,7 @@ class WholeBodyController:
         imu_frame = cfg.get('imu', {}).get('frame', self.profile.imu_frame)
         if robot_model is None:
             q_limits = np.stack([self.lower, self.upper], axis=1)
+            q_limits[self.upper_slots] = np.stack(self._solution_ranges()[0], axis=1)
             self.robot_model = RobotModel(
                 self.profile,
                 imu_frame=imu_frame,
@@ -250,15 +258,15 @@ class WholeBodyController:
 
         # Shared ArmPipeline (trajectory limiter + gravity offset + integral + residual RL)
         arm_ik = cfg['arm_ik']
-        lim_margin = float(arm_ik.get('limit_margin', 0.05))
+        ik_lower, ik_upper = self._solution_ranges()[1]
         u_low = self.lower[self.upper_slots]
         u_high = self.upper[self.upper_slots]
         self.arm_pipeline = ArmPipeline(ArmPipelineConfig(
             dt=self.dt,
             lower=u_low,
             upper=u_high,
-            ik_lower=np.minimum(u_low + lim_margin, u_high),
-            ik_upper=np.maximum(u_high - lim_margin, u_low),
+            ik_lower=ik_lower,
+            ik_upper=ik_upper,
             kp=self.kp[self.upper_slots],
             kd=self.kd[self.upper_slots],
             effort_limits=self.effort_limits[self.upper_slots],
@@ -334,6 +342,9 @@ class WholeBodyController:
         self.joint_hold = False
         self.seed_q = self.default[self.upper_slots].copy()
         self.seed_error = 0.0
+        self._goal_q = self.seed_q.copy()   # rad: the posture the goal was solved to
+        self._integral_before = np.zeros(self.num_upper)   # rad: when the last goal began
+        self.holds = 0   # hold_joints() calls so far, by which the arm guard knows its own
         self._search: _GoalSearch | None = None
         self._arm_fault: str | None = None
         self.last_obs: dict[str, np.ndarray] = {}
@@ -344,6 +355,17 @@ class WholeBodyController:
         self._held_legs: np.ndarray | None = None
         self._last_leg_action = np.zeros(self.num_legs)
         self._last_state: WholeBodyState | None = None
+
+    def _solution_ranges(self):
+        """Return solution_ranges() of the upper joints: the solver's and the posture's (rad)."""
+        arm_ik = self.cfg['arm_ik']
+        return solution_ranges(
+            self.upper_joints,
+            (self.lower[self.upper_slots], self.upper[self.upper_slots]),
+            (arm_ik['solve']['low'], arm_ik['solve']['high']),
+            float(arm_ik['limit_margin']),
+            self.cfg.get('arm_range'),
+        )
 
     def corrected_state(self, state: WholeBodyState) -> WholeBodyState:
         """Apply static torso-IMU calibration to state."""
@@ -414,6 +436,8 @@ class WholeBodyController:
         # the arms start measured and go to the default posture, which lifts one that sags
         self.seed_q = self.default[self.upper_slots].copy()
         self.seed_error = 0.0
+        self._goal_q = self.seed_q.copy()
+        self._integral_before[:] = 0.0
         self.arm_pipeline.reset(q_init[self.upper_slots])
         self._held_legs = (
             None
@@ -436,8 +460,13 @@ class WholeBodyController:
         """
         stance = self.stance_frame(self._last_state)
         self.mode = Mode.ARM
+        if self.joint_hold:
+            # the pelvis may have moved since the hold: the other arm goes on from where it is now
+            for arm in range(self.num_arms):
+                self.goal_v[arm] = _relative_frame(stance, self.believed[arm])
         self.joint_hold = False
         self._arm_fault = None
+        self._integral_before = self.arm_pipeline.integral.copy()
         for arm, (pos, quat) in grasp_targets.items():
             wrist_pose = self.grasp_to_wrist_pose(arm, pos, quat)
             self.believed[arm] = wrist_pose
@@ -480,6 +509,7 @@ class WholeBodyController:
         if search.q is None and not search.seeds:
             if search.best_q is not None:
                 self.seed_q = search.best_q.copy()
+                self._goal_q = search.best_q.copy()
             else:
                 self._arm_fault = f'the arm IK has no solution ({search.failure})'
             self._search = None
@@ -495,19 +525,53 @@ class WholeBodyController:
         return fault
 
     def hold_joints(self, q_measured: np.ndarray, arms: list[int] | None = None) -> None:
-        """Hold upper body at current trajectory target (cancel/timeout)."""
-        del arms
-        self.joint_hold = True
+        """
+        Stop the torso and arms (indices; None: both) at the measured joints until the next goal.
+
+        q_measured: body joints (rad). Another arm keeps its commanded joints and its integral if
+        it was at rest, so that a loaded hand does not sink with every cancel of the other one.
+        SAFETY: the integral carries the arm's load but winds up against whatever stops the hand,
+        and would go on pressing. An arm that has arrived with its hand STOPPED_SHORT off keeps
+        the smaller of what each joint carried when the goal began and carries now, at most
+        HOLD_TORQUE. The price: a load picked up a moment ago can sag.
+        """
+        pipe = self.arm_pipeline
+        q_measured = np.asarray(q_measured, dtype=np.float64)
+        q_ordered = q_measured.copy()
+        q_ordered[self.upper_slots] = pipe.ik_q
+        stopped = np.array([joint in self.profile.held_joints for joint in self.upper_joints])
+        for arm, side in enumerate(('left_', 'right_')):
+            joints = np.array([joint.startswith(side) for joint in self.upper_joints])
+            at_rest = np.abs(pipe.traj_v[joints]).max() < AT_REST
+            if arms is not None and arm not in arms and at_rest:
+                continue
+            stopped |= joints
+            frame = self.ee_frames[arm]
+            wanted, _ = self.robot_model.get_frame_pose_body(frame, q_ordered)
+            hand, _ = self.robot_model.get_frame_pose_body(frame, q_measured)
+            if at_rest and np.linalg.norm(hand - wanted) > STOPPED_SHORT:
+                before, now = self._integral_before[joints], pipe.integral[joints]
+                bound = (HOLD_TORQUE / self.kp[self.upper_slots])[joints]
+                carried = np.minimum(np.minimum(np.abs(before), np.abs(now)), bound)
+                pipe.integral[joints] = np.where(before * now > 0.0, np.sign(now) * carried, 0.0)
+        # SAFETY: the target steps back onto the measured angles, which only lowers the torque
+        pipe.ik_q[stopped] = q_measured[self.upper_slots][stopped]
+        pipe.traj_v[:] = 0.0
+        pipe.residual[:] = 0.0
+        pipe.frozen, pipe.settled_steps = False, 0
+        self.seed_q = pipe.ik_q.copy()
+        self._goal_q = self.seed_q.copy()
         self._search = None
-        self.seed_q = self.arm_pipeline.ik_q.copy()
-        q_full = np.asarray(q_measured, dtype=np.float64).copy()
-        q_full[self.upper_slots] = self.seed_q
-        stance = self.stance_frame(self._last_state)
+        self.joint_hold = True
+        self.holds += 1
+        self.mode = Mode.ARM
+        self.goal_arm[:] = True
+        q_held = q_measured.copy()
+        q_held[self.upper_slots] = self.seed_q
         for arm, frame in enumerate(self.ee_frames):
-            pos, quat = self.robot_model.get_frame_pose_body(frame, q_full)
-            pose7 = np.concatenate([pos, quat])
-            self.believed[arm] = pose7
-            self.goal_v[arm] = _relative_frame(stance, pose7)
+            self.believed[arm] = np.concatenate(
+                self.robot_model.get_frame_pose_body(frame, q_held)
+            )
 
     def _compute_seed_error(self) -> float:
         """Return max position error (m) between Pink seed_q wrists and believed targets."""
@@ -565,7 +629,10 @@ class WholeBodyController:
             self._search_step(self._search)
         else:
             try:
-                res = self.ik_solver.solve_steps(self.seed_q, iters=1, alpha=0.05)
+                # the goal's posture stays: no later step may turn elbows or torso to another
+                res = self.ik_solver.solve_steps(
+                    self.seed_q, iters=1, alpha=0.05, posture=self._goal_q
+                )
                 self.seed_q = res.q[self.upper_slots].copy()
             except NoIKSolution as error:
                 # SAFETY: the arms keep their last target and the legs go on

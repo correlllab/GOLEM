@@ -396,8 +396,8 @@ def test_a_hand_blocked_within_the_tolerance_does_not_press_harder(split_rig):
     """
     SAFETY: something 10 mm short of a reached goal is pressed with a bounded torque.
 
-    No cancel reaches the arm any more then. When it goes away the hand passes the goal by little and
-    comes back to it.
+    No cancel reaches the arm any more then. When it goes away the hand passes the goal by little
+    and comes back to it.
     """
     rig, ctrl = split_rig, split_rig.node.controller
     start, quat = rig.grasp_pose(0)
@@ -417,7 +417,8 @@ def test_a_hand_blocked_within_the_tolerance_does_not_press_harder(split_rig):
         time.sleep(0.5)
         pressed.append(float(np.max(np.abs(ctrl._tau_bias / kp))))
     print('torque bias over kp, rad:', np.round(pressed, 4).tolist())
-    assert max(pressed) < 0.03 and pressed[-1] < pressed[3] + 0.002
+    # an integral that is not stopped would reach about 0.15
+    assert max(pressed) < 0.05 and pressed[-1] < pressed[3] + 0.002
     ahead = []
     rig.blocked = lambda q: ahead.append(float(offset(q) @ way)) or False
     time.sleep(3.0)

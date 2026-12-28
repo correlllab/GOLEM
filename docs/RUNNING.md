@@ -25,7 +25,8 @@ docker/scripts/docker_stack.sh stop robocasa
 
 Use `isaac` instead of `robocasa` for Isaac. For RoboCasa, replace `--h12` with `--g1` to run the G1 instead
 of the H1-2 ([The G1](#the-g1)). `--gui` selects desktop mounts;
-RViz follows GUI mode unless `GOLEM_USE_RVIZ` overrides it. The stack wrapper
+The G1's RViz follows GUI mode unless `GOLEM_USE_RVIZ` overrides it; the H1-2's starts
+with `h12_desktop.launch.py` ([Bringup](#bringup)). The stack wrapper
 prepares workspaces, starts both containers, and gates bringup on a fresh DDS
 sample. Caches persist across stop/restart. Do not restart only the simulator
 while ROS is using its clock. See [Docker testing](DOCKER_TESTING.md).
@@ -44,10 +45,12 @@ ros2 launch golem_bringup h12_sim.launch.py  # bringup is a manual step
 # you restart the bringup), and the legs hold their pre-pose until the confirm:
 #   ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
-# Terminal 3 — drive the robot from inside the running ROS container
+# Terminal 3 — the model servers, skills and RViz, in the running ROS container; open
+# another such shell to drive the robot
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash
 source /home/code/core_ws/install/setup.bash
+ros2 launch golem_bringup h12_desktop.launch.py
 ```
 
 ## `docker_run.sh`
@@ -150,13 +153,18 @@ then, and install the version pinned there.
 
 The sim bringup starts the state publishers, `estop_node` on the sim's estop box,
 `safety_node` and `upper_control_node` (Pink IK) with the real robot's configs and
-delays (3 s, 5 s), the Gemini/SAM/GraspGen model servers (`golem_vision_models.launch.py`),
-the RL lower-body controller, the skills node, nav (always), and RViz. Common arguments:
+delays (3 s, 5 s), the RL lower-body controller and nav. `lmg_sim.launch.py` runs the
+whole-body policy instead. `h12_desktop.launch.py` starts the Gemini, SAM, YOLO and GraspGen
+model servers, the skills node and RViz beside either, on the sim's clock on any domain but
+0. Common arguments:
 
 ```bash
-ros2 launch golem_bringup h12_sim.launch.py \
-  use_rviz:=false use_skills:=false policy:=fame
+ros2 launch golem_bringup h12_sim.launch.py policy:=fame
+ros2 launch golem_bringup h12_desktop.launch.py use_rviz:=false use_skills:=false
 ```
+
+The model servers save no pictures unless started with `model_logging:=true` or
+`model_visualization:=true`; YOLO then saves some several times a second.
 
 ## Worked example — grasp a fridge handle
 
@@ -169,6 +177,9 @@ docker/scripts/docker_run.sh ros
 ros2 launch golem_bringup h12_sim.launch.py
 
 # Terminal 3 (inside golem_ros, workspace sourced)
+ros2 launch golem_bringup h12_desktop.launch.py
+
+# Terminal 4 (inside golem_ros, workspace sourced)
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 # Wait for the robot to stand unsupported before sending arm goals.
 # optional: both grasp frames to their poses at golem_control's 'home'
@@ -201,7 +212,7 @@ robot goes limp. Don't press Ctrl-S in its terminal.
 ```bash
 export ROS_DOMAIN_ID=0
 source core_ws/install/setup.bash
-ros2 launch golem_bringup h12_real_robot.launch.py start_position_verified:=true
+ros2 launch golem_bringup h12_real.launch.py start_position_verified:=true
 ```
 
 Build the whole workspace there, as `launch_ros.sh` does in the container: the
@@ -223,10 +234,10 @@ for 1 s and the arm controller commands, holds until
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 ```
 
-The companion desktop runs `h12_real_desktop.launch.py` for the model
-servers, skills and rviz, the same command for every onboard launch. It starts
-the hand cameras when they are plugged into that computer, and its
-`start check:` lines name what the robot runs. After an estop restart it too.
+Both hand cameras start with the onboard launch, 15 s after the head camera
+(`use_hand_cameras:=false` leaves them out). The companion desktop runs
+`h12_desktop.launch.py` for the model servers, skills and RViz, the same command for
+every onboard launch. Its `start check:` lines name what the robot runs. After an estop restart it too.
 
 ## The G1
 

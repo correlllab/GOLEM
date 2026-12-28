@@ -11,7 +11,7 @@
 # headless, with its sensors on, in the layout 9 / style 9 / seed 42 kitchen,
 # the spawn backed 2.0 m into open floor. In its network namespace a ros
 # container then runs the robot's sim bringup with navigation
-# ('ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_skills:=false'
+# ('ros2 launch golem_bringup h12_sim.launch.py'
 # or 'g1_sim.launch.py use_rviz:=false') and the test's steps
 # (test_sim_stack.py drive): wait for the elastic band's release and Nav2, send
 # one NavigateToPose goal, move the arms out and back 'home' while the
@@ -85,13 +85,18 @@ if [ "$ROBOT" = g1 ]; then
     BRINGUP="g1_sim.launch.py use_rviz:=false"
 else
     sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
-    BRINGUP="h12_sim.launch.py use_rviz:=false use_skills:=false"
+    BRINGUP="h12_sim.launch.py"
 fi
 
-# RViz only for the video.
+# RViz only for the video: the G1's bringup starts it, the H1-2's desktop launch does.
 SIM_TEST_VIDEO=${GOLEM_TEST_VIDEO:-0}
+RVIZ=:
 if [ "$SIM_TEST_VIDEO" = 1 ]; then
-    BRINGUP=${BRINGUP/use_rviz:=false/use_rviz:=true}
+    if [ "$ROBOT" = g1 ]; then
+        BRINGUP=${BRINGUP/use_rviz:=false/use_rviz:=true}
+    else
+        RVIZ="ros2 launch golem_bringup h12_desktop.launch.py use_model_servers:=false use_skills:=false"
+    fi
 fi
 
 # Containers, build, then the sim, up before the bringup.
@@ -109,12 +114,15 @@ echo "[test_sim_stack] sim up; starting $BRINGUP"
 
 sim_test_run_ros 900 "ros2 launch golem_bringup $BRINGUP > /out/launch.log 2>&1 &
     LAUNCH=\$!
+    $RVIZ > /out/rviz.log 2>&1 &
+    RVIZ=\$!
     python3 -u /home/code/tests/sim/test_sim_stack.py drive --out /out
     rc=\$?
     # The sim first, with the robot standing: it looks for /out/stop every 500
     # physics steps, then saves sim.npz and, last, contacts.json; then the bringup.
     touch /out/stop
     for _ in \$(seq 1 60); do [ -e /out/contacts.json ] && break; sleep 1; done
+    kill -INT \$RVIZ 2>/dev/null
     kill -INT \$LAUNCH
     wait \$LAUNCH
     exit \$rc"

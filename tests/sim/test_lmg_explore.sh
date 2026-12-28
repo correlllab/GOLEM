@@ -11,8 +11,8 @@
 # Builds core_ws and starts the sim (golem_sim.py --h12) headless, with its sensors on, in the
 # layout 9 / style 9 / seed 42 kitchen, the spawn backed EXPLORE_BACKOFF m into open floor, as
 # test_sim_stack.sh does. In its network namespace a ros container then runs
-# 'ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false
-# use_skills:=true' and the test's steps (test_lmg_explore.py drive): call
+# 'ros2 launch golem_bringup lmg_sim.launch.py', golem_skills alone from
+# 'h12_desktop.launch.py use_model_servers:=false use_rviz:=false' and the test's steps (test_lmg_explore.py drive): call
 # /control/confirm_engage, as the operator does on the robot, wait for the policy
 # node's release of the elastic band, Nav2 and /skill/frontier_explore, send one SkillFrontierExplore goal, record,
 # wait for its result. Then it stops the sim first (OUT/stop), with the robot standing under
@@ -83,7 +83,8 @@ if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     echo 'Unset GOLEM_SIM_ODOM: the test runs on FAST-LIO odometry, never the sim'"'"'s ground truth.' >&2
     exit 2
 fi
-BRINGUP="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=true"
+BRINGUP="lmg_sim.launch.py"
+DESKTOP="h12_desktop.launch.py use_model_servers:=false use_rviz:=false"
 
 # The sim's knobs: odometry off, the spawn backed into open floor, the shell's sensor knobs.
 SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e "GOLEM_SPAWN_BACKOFF=${EXPLORE_BACKOFF:-2.0}")
@@ -101,19 +102,21 @@ echo "[test_lmg_explore] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros
 sim_test_start_sim test_lmg_explore.py "${SIM_ENV[@]}"
 grep "\[test_sim_stack\]" "$OUT/sim.log" || true
-echo "[test_lmg_explore] sim up; starting $BRINGUP"
+echo "[test_lmg_explore] sim up; starting $BRINGUP and $DESKTOP"
 
-# The bringup in the background and the test's steps beside it, at most 1800 s.
+# The bringups in the background and the test's steps beside it, at most 1800 s.
 
 sim_test_run_ros 1800 "ros2 launch golem_bringup $BRINGUP > /out/launch.log 2>&1 &
     LAUNCH=\$!
+    ros2 launch golem_bringup $DESKTOP > /out/desktop.log 2>&1 &
+    DESKTOP=\$!
     python3 -u /home/code/tests/sim/test_lmg_explore.py drive --out /out
     rc=\$?
     # The sim first, with the robot standing: it looks for /out/stop every 500
     # physics steps, then saves sim.npz and, last, contacts.json; then the bringup.
     touch /out/stop
     for _ in \$(seq 1 60); do [ -e /out/contacts.json ] && break; sleep 1; done
-    kill -INT \$LAUNCH
+    kill -INT \$DESKTOP \$LAUNCH
     wait \$LAUNCH
     exit \$rc"
 

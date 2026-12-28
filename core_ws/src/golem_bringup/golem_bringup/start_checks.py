@@ -3,7 +3,7 @@ Say in the desktop's launch terminal what the skills would be missing on the rea
 
 Every CHECK_SEC the node looks at:
 - what drives the robot (the whole-body policy, the leg controller or neither, from their
-  latched topics), and whether step_gait fits it;
+  latched topics);
 - the map's publisher: another one means the robot's SLAM restarted (said once);
 - the robot's clock against this computer's, from the stamps it puts on /joint_states;
 - the arm planner's service;
@@ -94,22 +94,18 @@ def camera_report(camera, rates, driven=True, expected=True):
     return fault, f'camera {camera}: {"; ".join(parts)}'
 
 
-def robot_report(whole_body, legs, step_gait):
+def robot_report(whole_body, legs):
     """
     Return (fault, text) for what drives the robot.
 
     `whole_body`: the policy its node announces ('' when unnamed) or None without that node;
-    `legs`: whether the leg node runs; `step_gait`: golem_skills' choice of step settings.
+    `legs`: whether the leg node runs.
     """
     if whole_body is not None and legs:
         return 'two', ('robot: the whole-body policy and the leg controller both run. Stop one: '
                        'they share the arm action and the command inputs')
     if whole_body is not None:
-        text = f'robot: whole-body policy {whole_body or "without a name"}'
-        if not step_gait:
-            return 'almi steps', (f"{text}, but /skill/step uses the ALMI legs' settings; "
-                                  'step_gait:=whole_body uses those measured in the sim')
-        return '', text
+        return '', f'robot: whole-body policy {whole_body or "without a name"}'
     if legs:
         return '', 'robot: leg controller (golem_control)'
     return OFF, ('robot: no controller heard. Either it is not started yet '
@@ -138,7 +134,6 @@ class StartChecks(Node):
                 CameraInfo, f'/realsense/{camera}/{STREAMS[name]}',
                 lambda _, key=(camera, name): self._count(key), qos_profile_sensor_data)
         self._planner = self.create_client(PlanArmTrajectory, PLAN_SERVICE)
-        self._step_gait = self.declare_parameter('step_gait', '').value
         self._policy = ''
         self._state = ''
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -203,7 +198,7 @@ class StartChecks(Node):
                 whole_body = self._policy if policy_pubs else ''
             else:
                 legs = True
-        found['robot'] = robot_report(whole_body, legs, self._step_gait)
+        found['robot'] = robot_report(whole_body, legs)
         ready = self._planner.service_is_ready()
         # golem_skills calls the arm planner for both the split and whole-body stacks
         missing = 'missing' if (whole_body is not None or legs) else OFF

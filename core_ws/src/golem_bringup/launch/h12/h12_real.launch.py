@@ -1,17 +1,21 @@
 """
-Start the whole real H1-2 on its onboard PC, on the wall clock.
+Start everything that runs on the real H1-2, with the split controllers, on the wall clock.
 
-    ros2 launch golem_bringup h12_real_robot.launch.py [start_position_verified:=true]
+    ros2 launch golem_bringup h12_real.launch.py [start_position_verified:=true]
+
+It runs on the onboard PC. h12_desktop.launch.py starts the rest on the companion computer:
+the model servers, golem_skills and RViz. lmg_real.launch.py is the whole-body counterpart.
 
 Put the robot in Unitree's debug mode first, so that nothing but this software commands it.
 
 Every node joins the launching shell's ROS_DOMAIN_ID, which must be 0, the real robot's
 command bus; ROS uses 0 when it is unset. The leg node's check
 (golem_bringup.h12_legs.leg_check) runs first, where the leg node will start, so a refused
-policy starts no node; then the includes start at once: the sensor drivers and grippers
-(h12_real_drivers), navigation, the state publishers (h12_state), the command path
-(h12_control with the hardware estop: estop_node, then safety_node and upper_control_node
-after h12_control's default delays) and the leg controller (h12_lowerbody).
+policy starts no node; then the includes start at once: the sensor drivers with the hand
+cameras and the grippers (h12_real_drivers, each behind its use_* argument), navigation, the
+state publishers (h12_state), the command path (h12_control with the hardware estop:
+estop_node, then safety_node and upper_control_node after h12_control's default delays) and
+the leg controller (h12_lowerbody).
 
 SAFETY: a bare launch commands no joint. The legs and the arms are behind
 start_position_verified:=true:
@@ -32,6 +36,7 @@ so lidar and joint-state stamps share one clock), or check that level_odom logs 
 "waiting for body->pelvis".
 """
 
+from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
 from golem_safety.running_stack import one_stack_only
@@ -71,6 +76,7 @@ def generate_launch_description():
         DeclareLaunchArgument('policy', default_value='almi',
                               description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
+        *driver_arguments(),
 
         # SAFETY: first, so a refused policy or run config starts no node: the leg
         # block, which checks them too, is included after the others. It checks only
@@ -78,8 +84,8 @@ def generate_launch_description():
         leg_check(legs),
         # SAFETY: before any node, so that a second bringup on a driven robot starts none.
         one_stack_only(),
-        # The MID-360, the head RealSense and the grippers.
-        include('golem_bringup', 'h12/h12_real_drivers.launch.py'),
+        # The MID-360, the head and hand cameras and the grippers.
+        include('golem_bringup', 'h12/h12_real_drivers.launch.py', driver_values()),
         # SLAM and Nav2, driving the legs on /cmd_vel.
         include('golem_slam', 'navigation.launch.py', {**wall_time, 'robot': 'h12'}),
         # TF of the body from /lowstate.

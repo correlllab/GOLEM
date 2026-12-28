@@ -16,7 +16,8 @@
 # (docker-compose.stack.yml): h12_sim.launch.py, or g1_sim.launch.py for the G1;
 # on the Mac (GOLEM_PLATFORM=mac) h12_mac_sim.launch.py or g1_mac_sim.launch.py.
 # Environment: GOLEM_ROBOT=h12|g1, GOLEM_DISPLAY, GOLEM_SIM_TIMEOUT (s, the
-# wait), GOLEM_USE_RVIZ (true|false; default true when DISPLAY is set),
+# wait), GOLEM_USE_RVIZ (true|false; default true when DISPLAY is set;
+# the H1-2's RViz off the Mac starts with h12_desktop.launch.py instead),
 # GOLEM_CPU_PINNING, GOLEM_SIM_CPUSET and GOLEM_ROS_CPUSET (the CPUs the RoboCasa
 # sim and ros are pinned to; on a hybrid CPU, the performance and efficiency
 # cores), ROS_DOMAIN_ID and the rest of docker_common.sh.

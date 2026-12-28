@@ -73,18 +73,16 @@ def test_the_rates_are_those_cl_realsense_asks_for(launch_file):
     assert rates == {name: start_checks.CAMERAS[name] for name in rates}
 
 
-@pytest.mark.parametrize('whole_body, legs, step_gait, fault, words', [
-    ('run/agent_1', False, 'whole_body', '', 'run/agent_1'),
-    ('run/agent_1', False, '', 'almi steps', "ALMI legs' settings"),
-    ('', False, 'whole_body', '', 'without a name'),
-    (None, True, '', '', 'leg controller'),
-    (None, True, 'whole_body', '', 'leg controller'),
-    ('run/agent_1', True, '', 'two', 'both run'),
-    (None, False, '', start_checks.OFF, 'h12_real_slam'),
+@pytest.mark.parametrize('whole_body, legs, fault, words', [
+    ('run/agent_1', False, '', 'run/agent_1'),
+    ('', False, '', 'without a name'),
+    (None, True, '', 'leg controller'),
+    ('run/agent_1', True, 'two', 'both run'),
+    (None, False, start_checks.OFF, 'h12_real_slam'),
 ])
-def test_what_drives_the_robot_is_named(whole_body, legs, step_gait, fault, words):
-    """Each stack is named; ALMI step settings under the whole-body policy are a fault."""
-    got, text = start_checks.robot_report(whole_body, legs, step_gait)
+def test_what_drives_the_robot_is_named(whole_body, legs, fault, words):
+    """Each stack is named; both at once are a fault."""
+    got, text = start_checks.robot_report(whole_body, legs)
     assert got == fault
     assert words in text
 
@@ -170,7 +168,7 @@ def test_the_robot_is_followed_from_one_stack_to_the_other(graph):
     policy.publish(String(data='run/agent_1'))
     assert spin_until(lambda: node._policy == 'run/agent_1')
     found = node.reports()
-    assert found['robot'][0] == 'almi steps' and 'run/agent_1' in found['robot'][1]
+    assert found['robot'] == ('', 'robot: whole-body policy run/agent_1')
     assert found['planner'][0] == 'missing'
     policy.publish(String(data='almi'))
     assert spin_until(lambda: node._policy == 'almi')
@@ -205,7 +203,7 @@ def test_a_robot_that_does_not_name_its_policy_is_heard(graph):
         [SimpleNamespace(node_name=start_checks.WHOLE_BODY_NODE)]
         if topic == start_checks.STATE_TOPIC else []
     )
-    assert node.reports()['robot'][0] == 'almi steps'
+    assert node.reports()['robot'] == ('', 'robot: whole-body policy without a name')
 
 
 @pytest.fixture

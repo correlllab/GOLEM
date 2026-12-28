@@ -201,7 +201,8 @@ before changing node order, flags or defaults.
 
 | Robot | Simulation | Hardware entry points |
 |---|---|---|
-| H1-2 | `h12_sim.launch.py` | `h12_real_robot.launch.py` onboard, `h12_real_desktop.launch.py` on the companion computer |
+| H1-2 robot side | `h12_sim.launch.py` or `lmg_sim.launch.py` | `h12_real.launch.py` or `lmg_real.launch.py` onboard |
+| H1-2 desktop side | `h12_desktop.launch.py` | `h12_desktop.launch.py` on the companion computer |
 | G1 | `g1_sim.launch.py` | `g1_real_robot.launch.py` on the wired laptop. **Blocked pending the [debug-mode procedure](docs/g1/first-session.md).** |
 
 - Coordinate before touching hardware. Verify the starting pose physically

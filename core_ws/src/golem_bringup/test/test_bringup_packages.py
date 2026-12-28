@@ -20,11 +20,10 @@ import importlib.util
 import os
 from pathlib import Path
 import re
-import subprocess
 import xml.etree.ElementTree as ElementTree
 
 from ament_index_python.packages import get_package_share_directory
-from golem_bringup import hand_cameras
+from golem_bringup.drivers import DRIVERS
 from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from golem_control.lifecycle import launch_check
@@ -121,7 +120,7 @@ def _walk(launch_file, **args):
 @pytest.mark.parametrize('launch_file, sim, estop_port', [
     ('h12_sim.launch.py', 'true', 'socket://127.0.0.1:15893'),
     ('lmg_sim.launch.py', 'true', 'socket://127.0.0.1:15893'),
-    ('h12_real_robot.launch.py', 'false', ''),
+    ('h12_real.launch.py', 'false', ''),
     ('lmg_real.launch.py', 'false', ''),
     ('h12_safety_grippers.launch.py', 'false', ''),
 ])
@@ -146,7 +145,7 @@ def test_top_level_files_always_run_the_estop(launch_file, sim, estop_port, monk
 
 
 @pytest.mark.parametrize('launch_file', [
-    'h12_real_robot.launch.py', 'lmg_real.launch.py', 'h12_safety_grippers.launch.py',
+    'h12_real.launch.py', 'lmg_real.launch.py', 'h12_safety_grippers.launch.py',
     'g1_real_robot.launch.py'])
 def test_a_second_bringup_on_a_driven_robot_starts_nothing(launch_file, monkeypatch):
     """SAFETY: the look for a running stack comes before every node, include and timer."""
@@ -191,22 +190,23 @@ def test_lmg_real_starts_the_policy_only_once_verified():
     assert 'whole_body_control_node' in _walk(game, start_position_verified='true')
 
 
-def test_lmg_real_starts_the_head_camera_and_grippers_by_default():
-    """lmg_real starts the drivers golem_skills' grasp needs: the head camera and the grippers."""
-    passed = _passed_to('lmg_real.launch.py', 'h12_real_drivers.launch.py')
-    assert passed == {'use_lidar': 'true', 'use_head_camera': 'true', 'use_grippers': 'true'}
+@pytest.mark.parametrize('launch_file', ['h12_real.launch.py', 'lmg_real.launch.py'])
+def test_the_robot_starts_its_drivers_unless_told_not_to(launch_file):
+    """Both real bringups start every sensor and the grippers, each behind its argument."""
+    drivers = 'h12_real_drivers.launch.py'
+    assert _passed_to(launch_file, drivers) == {name: 'true' for name in DRIVERS}
+    for name in DRIVERS:
+        assert _passed_to(launch_file, drivers, **{name: 'false'})[name] == 'false'
 
 
 @pytest.mark.parametrize('use_hand_cameras', ['false', 'true'])
-def test_lmg_real_starts_the_hand_cameras_only_when_asked(use_hand_cameras):
-    """lmg_real starts the hand cameras, after the head's, only with use_hand_cameras:=true."""
-    lmg_real = _load('lmg_real.launch.py')
-    description = lmg_real.generate_launch_description()
-    context = _context(description)
-    assert context.launch_configurations['use_hand_cameras'] == 'true'
-    context.launch_configurations['use_hand_cameras'] = use_hand_cameras
+def test_the_hand_cameras_start_after_the_heads(use_hand_cameras):
+    """The drivers start the hand cameras after the head's, only with use_hand_cameras."""
+    drivers = _load('h12_real_drivers.launch.py')
+    description = drivers.generate_launch_description()
+    context = _context(description, use_hand_cameras=use_hand_cameras)
     (timer,) = [entity for entity in description.entities if isinstance(entity, TimerAction)]
-    assert timer.period == lmg_real.HAND_CAMERAS_DELAY > 0
+    assert timer.period == drivers.HAND_CAMERAS_DELAY > 0
     (include,) = timer.actions
     assert Path(_location(include)).name == 'h12_hand_cameras.launch.py'
     assert include.condition.evaluate(context) == (use_hand_cameras == 'true')
@@ -246,14 +246,17 @@ def test_the_hand_cameras_publish_the_colour_golem_reads(hand, driver_name):
 
 
 def test_lmg_sim_runs_lmg_reals_operator_gates(monkeypatch):
-    """SAFETY: lmg_sim passes the policy lmg_real's gates: verified start off, confirm on."""
+    """
+    SAFETY: lmg_real waits for the verified start; both wait for the operator's confirm.
+
+    The sim needs no check of the start pose, so lmg_sim takes it as verified.
+    """
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')
     game = 'h12_locomanipulationgame.launch.py'
     sim, real = _passed_to('lmg_sim.launch.py', game), _passed_to('lmg_real.launch.py', game)
-    for name in ('start_position_verified', 'engage_wait_for_confirm', 'prepose_ramp_s',
-                 'prepose_max_vel'):
+    for name in ('engage_wait_for_confirm', 'prepose_ramp_s', 'prepose_max_vel'):
         assert sim[name] == real[name], name
-    assert sim['start_position_verified'] == 'false'
+    assert (sim['start_position_verified'], real['start_position_verified']) == ('true', 'false')
     assert sim['engage_wait_for_confirm'] == 'true'
     # The sim's only own step: release its elastic band once engaged.
     assert (sim['disable_elastic_band'], real['disable_elastic_band']) == ('true', 'false')
@@ -270,7 +273,7 @@ def test_lmg_sends_nav2_to_the_policys_second_input(monkeypatch):
     for launch_file in ('lmg_sim.launch.py', 'lmg_real.launch.py'):
         topic = _passed_to(launch_file, 'navigation.launch.py')['nav_cmd_vel_topic']
         assert topic == NAV_CMD_VEL_TOPIC, launch_file
-    for launch_file in ('h12_sim.launch.py', 'h12_real_robot.launch.py'):
+    for launch_file in ('h12_sim.launch.py', 'h12_real.launch.py'):
         passed = _passed_to(launch_file, 'navigation.launch.py')
         assert 'nav_cmd_vel_topic' not in passed, launch_file
 
@@ -311,125 +314,47 @@ def _declared_names(launch_file):
             if isinstance(entity, DeclareLaunchArgument)}
 
 
-def test_lmg_sim_starts_golem_skills_with_the_h12_footprint(monkeypatch):
-    """With use_skills, lmg_sim starts golem_skills, no service waits, H1-2 footprint."""
-    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
-    assert 'skills' not in _walk('lmg_sim.launch.py')
-    skills = _walk('lmg_sim.launch.py', use_skills='true')['skills']
-    assert skills.package == 'golem_skills'
-    assert skills.parameters['wait_for_services'] is False
-    assert skills.parameters['use_sim_time'] is True
-    assert skills.parameters['step_gait'] == 'whole_body'
-    assert skills.parameters['step_nav_cmd_vel_topic'] == '/nav_cmd_vel'
-    nav2 = os.path.join(get_package_share_directory('golem_slam'), 'config', 'h12', 'nav2.yaml')
-    with open(nav2) as f:
-        config = yaml.safe_load(f)
-    for costmap in ('global_costmap', 'local_costmap'):
-        assert skills.parameters['footprint'] == \
-            config[costmap][costmap]['ros__parameters']['footprint']
-
-
-@pytest.mark.parametrize('args', [
-    {}, {'step_gait': 'whole_body', 'step_nav_cmd_vel_topic': '/other'}])
-def test_the_desktop_steps_with_the_policys_settings_only_when_asked(args):
+def test_the_desktop_starts_the_models_and_skills_for_the_h12():
     """
-    step_gait reaches golem_skills only when set; Nav2's topic is lmg_real's by default.
+    The desktop starts every model server and golem_skills, set up for either stack.
 
-    A step always waits for /cmd_vel to be quiet, and for that topic too.
+    The step settings follow the policy the robot runs, a whole-body step goes out on Nav2's
+    topic, exploring plans with Nav2's outline of the robot, and no picture is saved unasked.
     """
     models = 'golem_vision_models.launch.py'
-    skills = _walk(models, **_passed_to('h12_real_desktop.launch.py', models, **args))['skills']
-    assert skills.parameters['step_gait'] == args.get('step_gait', '')
-    assert skills.parameters['step_nav_cmd_vel_topic'] == \
-        args.get('step_nav_cmd_vel_topic', NAV_CMD_VEL_TOPIC)
-
-
-def test_the_desktop_starts_golem_skills_for_the_h12():
-    """The desktop starts every model server, and skills that plan with the H1-2's footprint."""
-    models = 'golem_vision_models.launch.py'
-    nodes = _walk(models, **_passed_to('h12_real_desktop.launch.py', models))
+    nodes = _walk(models, **_passed_to('h12_desktop.launch.py', models))
     assert set(nodes) == {'gemini_server', 'sam_server', 'yolo_server', 'graspgen_server',
                           'skills'}
-    assert nodes['skills'].parameters['footprint'] == h12_footprint()
+    skills = nodes['skills'].parameters
+    assert skills['footprint'] == h12_footprint()
+    assert skills['step_gait'] == 'whole_body'
+    assert skills['step_nav_cmd_vel_topic'] == NAV_CMD_VEL_TOPIC
+    for name, node in nodes.items():
+        assert node.parameters['enable_logging'] is False, name
+        assert node.parameters['enable_visualization'] is False, name
 
 
-@pytest.mark.parametrize('args, sim_time, step_gait', [
-    ({}, False, ''), ({'use_sim_time': 'true', 'step_gait': 'whole_body'}, True, 'whole_body')])
-def test_the_desktop_says_what_the_robot_does_not_deliver(args, sim_time, step_gait):
-    """h12_real_desktop starts start_checks with golem_skills' step_gait, which it judges."""
-    checks = _walk('h12_real_desktop.launch.py', **args)['start_checks']
-    assert checks.package == 'golem_bringup'
-    assert checks.parameters == {'use_sim_time': sim_time, 'step_gait': step_gait}
-
-
-@pytest.mark.parametrize('choice, here, started', [
-    ('auto', {'323622271892'}, True), ('auto', {'250122072330'}, False), ('auto', set(), False),
-    ('true', set(), True), ('false', {'323622271892'}, False)])
-def test_the_desktop_starts_the_hand_cameras_that_are_plugged_in(choice, here, started,
-                                                                 monkeypatch):
-    """With auto the hands' serial numbers decide; true and false are the operator's word."""
-    module = _load('h12_real_desktop.launch.py')
-    monkeypatch.setattr(module, 'start_here', lambda value: hand_cameras.start_here(
-        value, find=lambda: here))
-    context = _context(module.generate_launch_description(), use_hand_cameras=choice)
-    said, *includes = module._hand_cameras(context)
-    assert [Path(_location(i)).name for i in includes] == (
-        ['h12_hand_cameras.launch.py'] if started else [])
-    assert ('not started' in _text(context, said.msg)) is not started
-
-
-def test_without_librealsense_no_hand_camera_starts():
-    """A failed look is said, with the argument that starts them all the same."""
-    def fail():
-        """Fail as plugged_in does without the library."""
-        raise RuntimeError('OSError: librealsense2.so: cannot open')
-    start, why = hand_cameras.start_here('auto', find=fail)
-    assert start is False
-    assert 'librealsense2.so' in why and 'use_hand_cameras:=true' in why
-    with pytest.raises(ValueError):
-        hand_cameras.start_here('yes')
-
-
-@pytest.mark.parametrize('code, words', [
-    ("raise OSError('librealsense2.so: no such file')", 'no such file'),
-    ('import os; os.abort()', 'ended with'),
-    ("import sys; print('camera busy', file=sys.stderr)", 'camera busy'),
-    ('import time; time.sleep(9)', 'timed out')])
-def test_no_failure_of_the_library_stops_the_launch(code, words, monkeypatch):
-    """An error, a crash or a hang of librealsense is a RuntimeError here, which auto says."""
-    run = subprocess.run
-    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kwargs: run(
-        [cmd[0], '-c', code], **kwargs))
-    with pytest.raises(RuntimeError, match=words):
-        hand_cameras.plugged_in(timeout=1.0)
-
-
-def test_librealsense_answers():
-    """The installed library takes the calls and returns serial numbers, none without a camera."""
-    assert all(serial.isdigit() for serial in hand_cameras.plugged_in())
-
-
-def test_the_hand_cameras_serials_are_cl_realsenses():
-    """The serial numbers looked for are the ones the drivers are started with."""
-    description = _load_from('cl_realsense', 'h12_hand_cameras.launch.py')
-    context = LaunchContext()
-    asked = set()
-    for node in description.entities:
-        if isinstance(node, Node) and node.node_package == 'realsense2_camera':
-            (params,) = evaluate_parameters(context, node._Node__parameters)
-            asked.add(params['serial_no'].strip('_"'))
-    assert asked == hand_cameras.HAND_CAMERA_SERIALS
+@pytest.mark.parametrize('domain, sim', [(None, False), ('', False), ('0', False), ('42', True)])
+def test_the_desktop_takes_its_clock_from_the_domain(domain, sim, monkeypatch):
+    """Domain 0, set or by default, is the real robot, which start_checks also watches."""
+    if domain is None:
+        monkeypatch.delenv('ROS_DOMAIN_ID', raising=False)
+    else:
+        monkeypatch.setenv('ROS_DOMAIN_ID', domain)
+    nodes = _walk('h12_desktop.launch.py')
+    assert nodes['rviz2'].parameters['use_sim_time'] is sim
+    assert ('start_checks' in nodes) is not sim
 
 
 def test_the_desktop_starts_rviz_unless_told_not_to():
     """use_rviz false leaves RViz out."""
-    assert 'rviz2' in _walk('h12_real_desktop.launch.py')
-    assert 'rviz2' not in _walk('h12_real_desktop.launch.py', use_rviz='false')
+    assert 'rviz2' in _walk('h12_desktop.launch.py')
+    assert 'rviz2' not in _walk('h12_desktop.launch.py', use_rviz='false')
 
 
 def test_without_model_servers_only_golem_skills_starts():
     """use_model_servers false leaves golem_skills alone, YOLO included."""
-    nodes = _walk('golem_vision_models.launch.py', use_model_servers='false', use_yolo='true')
+    nodes = _walk('golem_vision_models.launch.py', use_model_servers='false')
     assert set(nodes) == {'skills'}
 
 
@@ -604,7 +529,7 @@ def _legs(**args):
 
 @pytest.mark.parametrize('launch_file, sim, config', [
     ('h12_sim.launch.py', 'true', 'sim'),
-    ('h12_real_robot.launch.py', 'false', 'real'),
+    ('h12_real.launch.py', 'false', 'real'),
 ])
 def test_top_level_files_run_the_leg_node(launch_file, sim, config):
     """The sim and the real robot run ALMI on their run config, via lower_control.launch.py."""
@@ -631,7 +556,7 @@ def test_the_real_robots_arms_wait_for_the_verified_start_pose(args, arms):
     upper_control_node moves both arms to home by itself, so it follows start_position_verified
     unless use_arms says otherwise. The safety layer and the estop start either way.
     """
-    passed = _passed_to('h12_real_robot.launch.py', 'h12_control.launch.py', **args)
+    passed = _passed_to('h12_real.launch.py', 'h12_control.launch.py', **args)
     nodes = _walk('h12_control.launch.py', **passed)
     assert ('upper_control_node' in nodes, 'arm_planner_server' in nodes) == (arms, arms)
     assert {'estop_node', 'safety_node'} <= set(nodes)
@@ -673,7 +598,7 @@ def _after_the_arguments(description):
 # leg block, set so that the leg node starts
 LEG_BRINGUPS = [
     ('h12_sim.launch.py', {}, 'sim', True),
-    ('h12_real_robot.launch.py', {'start_position_verified': 'true'}, 'real', False),
+    ('h12_real.launch.py', {'start_position_verified': 'true'}, 'real', False),
 ]
 
 
@@ -705,8 +630,8 @@ def test_h12_bringups_check_the_legs_before_any_node(launch_file, args, config, 
 @pytest.mark.parametrize('launch_file, args', [
     ('h12_sim.launch.py', {'policy': 'homie'}),
     ('h12_sim.launch.py', {'policy': 'mjpc'}),
-    ('h12_real_robot.launch.py', {'policy': 'homie', 'start_position_verified': 'true'}),
-    ('h12_real_robot.launch.py', {'policy': 'mjpc', 'start_position_verified': 'true'}),
+    ('h12_real.launch.py', {'policy': 'homie', 'start_position_verified': 'true'}),
+    ('h12_real.launch.py', {'policy': 'mjpc', 'start_position_verified': 'true'}),
 ])
 def test_h12_bringups_refuse_an_unlisted_policy_first(launch_file, args):
     """A policy the H1-2 does not list (homie, mjpc) is refused by the bringup's first action."""
@@ -720,7 +645,7 @@ def test_h12_bringups_refuse_an_unlisted_policy_first(launch_file, args):
 def test_h12_bringups_check_no_leg_node_they_do_not_start(monkeypatch):
     """Check no leg node where the leg block starts none: no verified start pose."""
     monkeypatch.setattr(launch_check, 'lower_control_refusal', lambda *a, **k: 'never asked')
-    description = _load('h12_real_robot.launch.py').generate_launch_description()
+    description = _load('h12_real.launch.py').generate_launch_description()
     context = _context(description, policy='homie')
     check = _after_the_arguments(description)[0]
     assert isinstance(check, OpaqueFunction)

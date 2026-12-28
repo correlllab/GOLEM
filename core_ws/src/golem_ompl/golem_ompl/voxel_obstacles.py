@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pinocchio as pin
+from scipy.spatial import cKDTree
 
 __all__ = ['ArmSpheres', 'DEFAULT_OBSTACLES', 'ObstacleChecker', 'ObstacleSettings',
            'VoxelGrid', 'obstacles_text']
@@ -68,7 +69,8 @@ class ObstacleSettings:
 class VoxelGrid:
     """Points on a regular grid, with O(1) box queries (a summed-volume table).
 
-    It keeps the points inside its region (points) for exact distances.
+    It keeps the points inside its region (points), and a tree of them for exact distances:
+    a depth camera gives close to a million points, and a plan asks at hundreds of arm poses.
     """
 
     def __init__(self, points, voxel_size, region):
@@ -91,6 +93,7 @@ class VoxelGrid:
         table = np.zeros(self.shape + 1, dtype=np.int32)
         table[1:, 1:, 1:] = occupied.cumsum(0).cumsum(1).cumsum(2)
         self.table = table
+        self.tree = cKDTree(self.points, balanced_tree=False)
 
     def occupied_in_boxes(self, centers, half_widths):
         """Return, per box, whether a voxel it overlaps is occupied.
@@ -115,10 +118,9 @@ class VoxelGrid:
         centers = np.asarray(centers, dtype=float).reshape(-1, 3)
         reaches = np.asarray(reaches, dtype=float).reshape(-1)
         hit = self.occupied_in_boxes(centers, reaches)
-        for index in np.flatnonzero(hit):
-            offsets = self.points - centers[index]
-            hit[index] = np.any(np.einsum('ij,ij->i', offsets, offsets)
-                                <= reaches[index] ** 2)
+        near = np.flatnonzero(hit)
+        if len(near):
+            hit[near] = self.tree.query(centers[near])[0] <= reaches[near]
         return hit
 
 
@@ -192,6 +194,19 @@ class ObstacleChecker:
             self.summary.append(f'{name}: {grid.count} voxels')
         self.arm_radii = spheres.radii[spheres.arm]
         self.arm_links = [link for link, arm in zip(spheres.links, spheres.arm) if arm]
+
+    def blocked(self, body_qs):
+        """Return, per body q (rad per body joint), whether failure() names an obstacle.
+
+        One grid query per source answers for every sphere of every pose.
+        """
+        centers = np.array([self.spheres.centers(q)[self.spheres.arm] for q in body_qs])
+        blocked = np.zeros(len(centers), dtype=bool)
+        for _, grid, inflation in self.grids:
+            reaches = self.arm_radii + self.settings.padding + inflation
+            hit = grid.within(centers, np.tile(reaches, len(centers)))
+            blocked |= hit.reshape(len(centers), -1).any(axis=1)
+        return blocked
 
     def failure(self, body_q, name):
         """Return why body_q (called name) brings an arm sphere too near an obstacle, or ''."""

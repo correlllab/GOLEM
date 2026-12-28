@@ -2609,11 +2609,11 @@ class StepSkill:
             # its first stage's target
             travel = (travel_direction(self._step_start, dx, dy, dyaw) if approach is None
                       else None)
-            # m the base stood past the target along the travel when it was accepted
-            overshoot = 0.0
+            # the target moves with every overshoot below, so the miss is measured on this one
+            asked = self._step_target
             if pulsed:
                 # SAFETY: as after a settle below, pulses are never undone against the travel
-                self._step_target, overshoot = overshoot_retarget(
+                self._step_target, _ = overshoot_retarget(
                     self._step_target, self._step_last_pose, travel)
             residual = self._step_err(cfg)
             # with the coasts known an approach is one walk: a first stage would leave a short
@@ -2630,7 +2630,6 @@ class StepSkill:
                 self._step_target, past = overshoot_retarget(
                     self._step_target, self._step_last_pose, travel)
                 if past > 0.0:
-                    overshoot = max(overshoot, past)
                     residual = self._step_err(cfg)
                     self.get_logger().info(f'step: {past:.3f} m past the target along the '
                                            f'goal; not walking back: residual {_fmt(residual)}')
@@ -2652,11 +2651,17 @@ class StepSkill:
                     break
                 if action == 'give_up':
                     raise _StepEnd(R.STALLED, 'settled outside tolerance after the corrections: '
-                                              'residual ' + _fmt(residual))
+                                              'residual '
+                                   + _fmt(base_error(self._step_last_pose, asked)))
                 corrections += 1
                 phase = 'correct'
+            # SAFETY: judged on the place asked for: the target has moved with every overshoot,
+            # and several small ones, or one and a sideways miss, add up unseen on it
+            miss = base_error(self._step_last_pose, asked)
+            # m the base came to rest past the goal along the travel, over all its corrections
+            _, overshoot = overshoot_retarget(asked, self._step_last_pose, travel)
             if approach is None:
-                done = 'reached: residual ' + _fmt(residual)
+                done = 'reached: residual ' + _fmt(miss)
             else:
                 walk = (self._step_approach_aimed if aimed_approach
                         else self._step_creep_lmg if cfg.profile == 'lmg' else self._step_creep)
@@ -2670,7 +2675,7 @@ class StepSkill:
                                + ('no leg reading' if worst is None else
                                   f'{worst[0]} {worst[1]:.3f} rad from its estop')
                                + (f', closing at {rate:.3f} rad/s' if rate else '') + ')')
-            if overshoot > cfg.lin_tol:
+            if overshoot > 0.0 and math.hypot(miss[0], miss[1]) > cfg.lin_tol:
                 return self._step_finish(run, R.OVERSHOT, f'overshot: {overshoot:.3f} m past '
                                          'the target along the goal, not walked back; '
                                          + done.replace('reached: ', ''))

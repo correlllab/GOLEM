@@ -18,6 +18,7 @@ import os
 import numpy as np
 import yaml
 
+from golem_control.controllers.whole_body_export import check_export
 from golem_control.ik.arm_pipeline import ArmPipeline, ArmPipelineConfig
 from golem_control.ik.goal_search import InlineGoalSearch, SolverSpec, add_wrist_tasks
 from golem_control.ik.solver import IKSolver
@@ -27,7 +28,13 @@ from golem_control.model.arm_range import solution_ranges
 from golem_control.model.body_poses import BodyPoses
 from golem_control.model.profile import RobotProfile, load_profile
 from golem_control.model.robot_model import RobotModel, compute_stance_frame
-from golem_control.sensors.imu import correct_imu, resolve_calibration
+from golem_control.sensors.imu import (
+    correct_imu,
+    FEET,
+    fk_projected_gravity,
+    IMU_FRAME,
+    resolve_calibration,
+)
 from golem_control.sensors.rotations import (
     compute_pose_error,
     projected_gravity,
@@ -181,6 +188,7 @@ class WholeBodyController:
         self.num_upper = len(self.upper_slots)
         self.ee_frames = tuple(cfg['arms']['ee_frames'])
         self.num_arms = len(self.ee_frames)
+        check_export(cfg, self.num_joints, self.num_legs, self.num_upper)
 
         self.kp = np.asarray(cfg['kp'], dtype=np.float64)
         self.kd = np.asarray(cfg['kd'], dtype=np.float64)
@@ -189,9 +197,7 @@ class WholeBodyController:
         self.clip_actions = float(cfg.get('clip_actions', 10.0))
         self.torque_headroom = cfg.get('torque_headroom')
         self.leg_scales = np.asarray(cfg['leg_action_scales'], dtype=np.float64)
-        self.arm_residual_scales = np.asarray(
-            cfg.get('arm_residual_scales', np.zeros(self.num_upper)), dtype=np.float64
-        )
+        self.arm_residual_scales = np.asarray(cfg['arm_residual_scales'], dtype=np.float64)
 
         # Target bounds from profile limits + target_margin + optional target_limits override
         margin = float(cfg.get('target_margin', 0.0))
@@ -349,6 +355,7 @@ class WholeBodyController:
         # the goals still searched: {arm: wrist pose in the stance frame}
         self._wanted: dict[int, np.ndarray] = {}
         self._searching = False
+        self._replaces = False   # whether the goal searched follows one the arms still move to
         self._arm_fault: str | None = None
         self.last_obs: dict[str, np.ndarray] = {}
         self._cmd_raw = np.zeros(3)
@@ -395,6 +402,23 @@ class WholeBodyController:
             )
             self._stance_of = state
         return self._stance
+
+    def standing_tilts(self, state: WholeBodyState) -> tuple[np.ndarray, np.ndarray] | None:
+        """
+        Return the projected gravity the policy sees and the one the level soles give, or None.
+
+        None unless the controller stands: no velocity command and no arm goal.
+        """
+        if self.mode is not Mode.NAV or self._cmd_raw.any():
+            return None
+        if float(np.linalg.norm(self._cmd_filt)) >= self.zero_cmd_eps:
+            return None
+        imu = self.poses.get_frame_pose_body(IMU_FRAME, state.q)[1]
+        soles = [
+            fk_projected_gravity(self.poses.get_frame_pose_body(foot, state.q)[1], imu)
+            for foot in FEET
+        ]
+        return projected_gravity(self.corrected_state(state).quat), np.mean(soles, axis=0)
 
     def grasp_to_wrist_pose(
         self, arm: int, pos: np.ndarray, quat_wxyz: np.ndarray
@@ -468,18 +492,21 @@ class WholeBodyController:
                 q_legs if held_legs is None else np.asarray(held_legs, dtype=np.float64)
             )
 
-    def request_grasp_goal(self, grasp_targets: dict[int, tuple[np.ndarray, np.ndarray]]) -> None:
+    def request_grasp_goal(
+        self, grasp_targets: dict[int, tuple[np.ndarray, np.ndarray]], replaces: bool = False
+    ) -> None:
         """
         Command targeted arms to pelvis-frame grasp targets using single Pink QP IK.
 
-        grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame.
+        grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame. replaces:
+        whether the arms still move to an earlier goal, which they do until this one is solved.
         SAFETY: the arms and what the policy sees keep the last targets until the joint solution
         has been searched (ik/goal_search.py). The policy walks after a target far out of reach.
         """
         stance = self.stance_frame(self._last_state)
         self.mode = Mode.ARM
         self._arm_fault = None
-        if not self._searching:
+        if replaces or not self._searching:
             self._wanted.clear()
         for arm, (pos, quat) in grasp_targets.items():
             self._wanted[arm] = _relative_frame(stance, self.grasp_to_wrist_pose(arm, pos, quat))
@@ -497,7 +524,7 @@ class WholeBodyController:
             else np.asarray(self._last_state.q, dtype=np.float64)
         )
         self.search.start(targets, q_curr, near)
-        self._searching = True
+        self._searching, self._replaces = True, replaces
 
     def goal_pose(self, arm: int) -> np.ndarray:
         """Return arm's newest wrist goal (7: m, wxyz) in the pelvis frame, searched or not."""
@@ -517,6 +544,7 @@ class WholeBodyController:
         self._searching = False
         if result.q is None:
             self._arm_fault = f'the arm IK has no solution ({result.failure})'
+            self._wanted.clear()
             return False
         stance = self.stance_frame(state)
         if self.joint_hold:
@@ -524,7 +552,9 @@ class WholeBodyController:
             for arm in range(self.num_arms):
                 self.goal_v[arm] = _relative_frame(stance, self.believed[arm])
         self.joint_hold = False
-        self._integral_before = self.arm_pipeline.integral.copy()
+        if not self._replaces:
+            # goals that replace each other are one move: a hold goes back to before the first
+            self._integral_before = self.arm_pipeline.integral.copy()
         for arm, wanted in self._wanted.items():
             self.goal_v[arm] = wanted
             self.goal_arm[arm] = True

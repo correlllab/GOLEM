@@ -328,8 +328,12 @@ class UpperController:
             self.update_robot_model()
             self.clock.sleep(self.dt)
 
-    def stop_reference(self, joint_ids) -> tuple[np.ndarray, np.ndarray]:
-        """Snapshot resting offset and torque bias for stop_joints()."""
+    def stop_reference(self, joint_ids, moving=None) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Snapshot resting offset and torque bias for stop_joints().
+
+        moving: (joints, their reference) of a goal this one replaces; those joints keep theirs.
+        """
         joint_ids = list(joint_ids)
         state = self.robot_model.state
         offset = (
@@ -342,7 +346,12 @@ class UpperController:
             | ~(np.abs(offset) <= COMMAND_SEED_MAX_GAP)
         )
         offset[unknown] = 0.0
-        return offset, self._tau_bias[joint_ids].copy()
+        bias = self._tau_bias[joint_ids].copy()
+        if moving is not None:
+            for joint, offset_then, bias_then in zip(moving[0], *moving[1]):
+                slot = joint_ids.index(joint)
+                offset[slot], bias[slot] = offset_then, bias_then
+        return offset, bias
 
     def stop_joints(self, joint_ids, reference=None) -> None:
         """Stop joint_ids cleanly at measured position plus adjusted resting offset."""

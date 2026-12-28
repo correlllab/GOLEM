@@ -290,6 +290,27 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(H.reach_direction(msg), "too far ahead")
         self.assertIsNone(H.reach_direction("released the left hand"))
 
+    def test_backed_up_holding_the_block(self):
+        """A place that went down, did not open and still holds the block is 'kept_in_hand', whatever it says."""
+        place = {"skill": "place", "success": False, "kept_in_hand": True, "release": None,
+                 "message": "no release pose above 'red block' is reachable for the left hand"}
+        rec = {"steps": [{"skill": "grasp", "success": True, "lifted": True}, place]}
+        self.assertEqual(H.classify_run(rec), "kept_in_hand")
+        self.assertIn("kept_in_hand", H.FAILURE_CLASSES)
+        self.assertEqual(H.classify_run({"steps": [{**place, "kept_in_hand": False}]}), "out_of_reach")
+        self.assertEqual(H.classify_run({"steps": [{**place, "knocked": True}]}), "tower_knocked")
+        self.assertEqual(H.classify_run({"steps": [{**place, "message": "halted: estop"}]}), "halt")
+
+    def test_came_down_on(self):
+        """Only a held block low over its target counts as being set down there, a few cm off or not."""
+        def seen(dx, gap):
+            """Return one sample of the held block `dx` m beside and `gap` m above the target."""
+            return [(0.0, None, {"t": cube_at(0.0, 0.0, 1.0), "h": cube_at(dx, 0.0, 1.0 + H.BLOCK_SIDE + gap)})]
+        self.assertTrue(H.came_down_on(seen(0.0, 0.01), "h", "t"))
+        self.assertTrue(H.came_down_on(seen(0.038, 0.01), "h", "t"))
+        self.assertFalse(H.came_down_on(seen(0.0, 0.08), "h", "t"))
+        self.assertFalse(H.came_down_on(seen(0.12, 0.0), "h", "t"))
+
     def test_grasp_staging_failure(self):
         """A grasp that failed on a staging move is skill_error, not empty_grip."""
         rec = {"steps": [{"skill": "grasp", "success": False, "lifted": False,
@@ -385,6 +406,29 @@ class TestReachStep(unittest.TestCase):
             self.assertEqual(bool(out.get("reach_stopped")), len(sent) == 1)
             self.assertAlmostEqual(out["reach_retries"][0]["turned_gt"], reached)
 
+    def test_a_refusal_after_moving_is_retried(self):
+        """A reach step whose rest is refused is followed by the skill when the robot moved at least half of it, else not."""
+        for moved, skills in ((0.18, ["step", "step", "grasp"]), (0.05, ["step", "step"])):
+            h, calls, at = H.Harness.__new__(H.Harness), [], [0.0]
+            h.latest = lambda at=at: (0.0, pelvis(0.0, at[0], 0.0), {})
+
+            def run_step(step, state, ref, calls=calls, at=at, moved=moved):
+                """Walk sideways on the first step, refuse the second, and let the grasp succeed."""
+                calls.append(step["skill"])
+                if step["skill"] == "grasp":
+                    return {"skill": "grasp", "success": True, "message": "ok"}
+                if len(calls) > 1:
+                    return {"skill": "step", "outcome": "REFUSED", "message": "no room", "done": False}
+                at[0] = moved
+                return {"skill": "step", "outcome": "REACHED", "message": "reached", "done": False}
+
+            h.run_step = run_step
+            first = {"skill": "grasp", "success": False, "message": "after step dx=+0.18 dy=+0.08 an approach"}
+            out = h.step_and_retry({"skill": "grasp"}, first, H.reach_step(first["message"]), {"placed": []}, {}, None)
+            self.assertEqual(calls, skills)
+            self.assertEqual(out["reach_retries"][0]["refused_after_moving"], moved == 0.18)
+            self.assertEqual(bool(out.get("reach_stopped")), moved != 0.18)
+
     def test_unsteady_outcome(self):
         """SkillStep's UNSTEADY outcome (7) has its name."""
         self.assertEqual(H.STEP_OUTCOMES[7], "UNSTEADY")
@@ -447,9 +491,10 @@ class TestGather(unittest.TestCase):
                 with open(os.path.join(d, "left_only-0.json"), "w") as f:
                     json.dump({"sequence": "left_only", "run": 0, "passed": passed, "failure": None if passed else
                                "stance", "steps": []}, f)
-            tick = "[WARN] [1.5] [marl_deploy_node]: control ticks, {}: {} of 100 policy steps lost (1.0 %), a tick takes 4 ms\n"
+            tick = "[INFO] [1.5] [whole_body_control_node]: {}: 3.2 ms median, 4.2 ms 99 %, {} ms longest, {} % over 10 ms ({} ticks)\n"
             with open(os.path.join(out, "left_only-1", "launch.log"), "w") as f:
-                f.write(tick.format("last 1.0 s", 3) + tick.format("first 30 s", 3) + tick.format("last 1.0 s", 19))
+                f.write(tick.format("control ticks", 4.8, "0.0", 3000) + tick.format("control ticks", 31.5, "2.0", 900)
+                        + tick.format("ticks searching an arm goal", 12.0, "6.0", 100))
             args = argparse.Namespace(out=out, task="Blocks", visual_servo=False, no_stance=False)
             with open(os.devnull, "w") as null:
                 import contextlib
@@ -459,18 +504,20 @@ class TestGather(unittest.TestCase):
             with open(os.path.join(out, "blocks", "summary.json")) as f:
                 summary = json.load(f)
             self.assertEqual((summary["runs"], summary["passed"]), (2, 1))
-            self.assertEqual({r["run"]: r["lost_steps"] for r in summary["run_list"]},
-                             {"left_only#left_only-1": {"total": 22, "worst": 19}, "left_only#left_only-2": None})
+            self.assertEqual({r["run"]: r["late_ticks"] for r in summary["run_list"]},
+                             {"left_only#left_only-1": {"ticks": 4000, "late_pct": 0.6, "longest_ms": 31.5},
+                              "left_only#left_only-2": None})
             with open(os.path.join(out, "blocks", "report.md")) as f:
                 report = f.read()
-            self.assertIn("| left_only#left_only-1 | 22 | 19 |", report)
-            self.assertIn("| left_only#left_only-2 | not recorded | |", report)
+            self.assertIn("| left_only#left_only-1 | 4000 | 0.6 % | 31.5 ms |", report)
+            self.assertIn("| left_only#left_only-2 | not recorded | | |", report)
 
-    def test_lost_steps(self):
-        """The summary after an engage counts no step twice; a log without counts says nothing, one without losses 0."""
-        first = "control ticks, first 30 s: 5 of 3000 policy steps lost (0.2 %), a tick takes 4.0 ms (median), 9 ms at worst"
-        self.assertEqual(H.lost_steps(first), {"total": 0, "worst": 0})
-        self.assertIsNone(H.lost_steps("[INFO] [1.0] [safety_node]: engaged"))
+    def test_late_ticks(self):
+        """A log without late ticks reads 0; one without a report, or with one in another form, reads as not measured."""
+        line = "control ticks: 3.2 ms median, 4.2 ms 99 %, 4.8 ms longest, 0.0 % over 10 ms (6000 ticks)"
+        self.assertEqual(H.late_ticks(line), {"ticks": 6000, "late_pct": 0.0, "longest_ms": 4.8})
+        self.assertIsNone(H.late_ticks("[INFO] [1.0] [safety_node]: engaged"))
+        self.assertIsNone(H.late_ticks("control ticks, first 30 s: 5 of 3000 policy steps lost (0.2 %)"))
 
 
 def simulate_arms(seq):
@@ -746,6 +793,71 @@ class LongApproachTest(unittest.TestCase):
         h = self._harness(0.85, 0.7)
         self.assertTrue(h.reach_stance(H.load_sequences(task="Blocks")[0]["stance"], backoff=False)["reached"])
         self.assertEqual(h.sent, [0.57])
+
+
+class StepToleranceTest(unittest.TestCase):
+    """The harness plans with the tolerance the step skill works with."""
+
+    def setUp(self):
+        """Put the default tolerance back after each test."""
+        self.addCleanup(H.set_step_tolerance, H.STEP_LIN_TOL)
+
+    def test_source(self):
+        """An explicit value wins, then the running policy's gait, then golem_skills' default; a gait needs a policy."""
+        defaults = {"step_lin_tol": 0.04, "step_ang_tol": 0.08}
+        gaits = {"run/agent": {"step_lin_tol": 0.08}, "run/other": {"step_ang_tol": 0.15}}
+
+        def load(key, _):
+            """Return the policy's values, as golem_skills' step_gaits.load."""
+            if key not in gaits:
+                raise ValueError(key)
+            return gaits[key]
+
+        self.assertEqual(H.step_tolerance(None, "", None, defaults, load), 0.04)
+        self.assertEqual(H.step_tolerance(None, "whole_body", "run/agent", defaults, load), 0.08)
+        self.assertEqual(H.step_tolerance(None, "whole_body", "run/other", defaults, load), 0.04)
+        self.assertEqual(H.step_tolerance(0.06, "whole_body", "run/agent", defaults, load), 0.06)
+        for policy in (None, "", "idle", "run/unknown"):
+            with self.assertRaises(ValueError):
+                H.step_tolerance(None, "whole_body", policy, defaults, load)
+
+    def test_near_miss_moves_by_what_the_skill_walks(self):
+        """Stances measured 4-10 mm too near step back by more than a 0.08 m tolerance and end inside the band."""
+        band = H.load_sequences(task="Blocks")[0]["stance"]
+        H.set_step_tolerance(0.08)
+        for edge, y, yaw in ((0.2239, -0.0427, -0.0591), (0.2265, 0.0789, -0.0895),
+                             (0.2198, 0.0174, -0.1461), (0.2202, -0.0278, 0.0377), (0.35, 0.0, 0.0)):
+            kind, (dx, dy, _) = H.stance_action({"edge_distance": edge, "y": y, "yaw": yaw}, band, {"edge": 1})
+            self.assertEqual(kind, "edge")
+            self.assertAlmostEqual(math.hypot(dx, dy), H.STEP_MIN_MOVE)
+            after = edge - (math.cos(yaw) * dx - math.sin(yaw) * dy)
+            self.assertTrue(band["edge_min"] < after < band["edge_max"], after)
+
+    def test_reach_step_is_longer_than_the_tolerance(self):
+        """A short reach step is scaled past the tolerance in force, not past the default one."""
+        self.assertAlmostEqual(math.hypot(*H.scale_reach((0.04, 0.0))), 0.06)
+        H.set_step_tolerance(0.08)
+        self.assertAlmostEqual(math.hypot(*H.scale_reach((0.06, 0.0))), 0.10)
+
+
+class StanceMessageTest(unittest.TestCase):
+    """A stance that is not reached says how many steps were sent and why no more were."""
+
+    _harness = LongApproachTest._harness
+
+    def test_names_the_steps_sent_and_the_reason(self):
+        """Two short approaches spend the edge moves: two steps sent, no correction left."""
+        h = self._harness(0.60, 0.7, short=(0.15, 0.10))
+        got = h.reach_stance(H.load_sequences(task="Blocks")[0]["stance"], backoff=False)
+        self.assertFalse(got["reached"])
+        self.assertEqual(got["message"], "stance not reached after 2 of at most 6 steps: no correction left to try")
+
+    def test_names_a_base_that_went_astray(self):
+        """A wandered base ends the phase after the step it wandered on."""
+        h = self._harness(0.60, 0.7, short=(0.15,))
+        h.check_wandered = lambda *a: setattr(h, "base_wandered", True)
+        got = h.reach_stance(H.load_sequences(task="Blocks")[0]["stance"], backoff=False)
+        self.assertIn("after 1 of at most 6 steps: the base went astray", got["message"])
 
 
 class StanceRetryGateTest(unittest.TestCase):

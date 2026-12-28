@@ -31,7 +31,8 @@ import math
 
 import numpy as np
 
-from .common import extent_midpoint, grasp_pose, make_candidates, top_footprint
+from .common import (above_support, extent_midpoint, grasp_pose, make_candidates,
+                     top_footprint)
 
 # deg below horizontal (90 = straight down), steepest first. The first is the
 # default approach. 40 deg is left out: in the sweep it widened no level's
@@ -66,13 +67,14 @@ def grasp_centre(cloud, bottom_z=None):
     """
     Return (the point the contact goes to, how its height was found), pelvis frame.
 
-    Horizontally the midpoint of the cloud's robust extents (common.extent_midpoint),
-    not its mean, which leans toward the camera by the visible side face. In height
-    the middle between the cloud's top (TOP_PERCENTILE) and `bottom_z` (m, the
-    support under the object) when that is known, else the cloud's mean z.
+    Horizontally the midpoint of the robust extents (common.extent_midpoint) of the cloud
+    clear of its support (common.above_support), not its mean, which leans toward the
+    camera by the visible side face. In height the middle between the cloud's top
+    (TOP_PERCENTILE) and `bottom_z` (m, the support under the object) when that is known,
+    else the cloud's mean z.
     """
     pts = np.asarray(cloud, dtype=float)
-    xy = extent_midpoint(pts)
+    xy = extent_midpoint(above_support(pts))
     if bottom_z is None:
         return np.array([xy[0], xy[1], float(pts[:, 2].mean())]), 'the cloud mean (no bottom)'
     top = float(np.percentile(pts[:, 2], TOP_PERCENTILE))

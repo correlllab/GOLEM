@@ -64,6 +64,11 @@ def _start(context: LaunchContext) -> list:
         policy_dir = os.path.join(share, 'policies', f'lmg_{robot}')
     if not cal_key:
         cal_key = f'{robot}_sim' if sim else robot
+    if not sim and cal_key.endswith('_sim'):
+        raise RuntimeError(
+            'golem_control: not starting whole_body_control_node: calibration_key '
+            f"{cal_key} is a simulator's, not real hardware's"
+        )
 
     return [
         # Whole-body MARL + Pink QP IK controller owning all 27 body joints

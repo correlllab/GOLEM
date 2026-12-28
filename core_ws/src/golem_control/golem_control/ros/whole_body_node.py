@@ -60,9 +60,15 @@ from golem_control.lifecycle.timing import (  # noqa: E402
 )
 from golem_control.model.profile import load_profile  # noqa: E402
 from golem_control.ros.grasp_server import ARMS, GraspTargetServer, pose_error  # noqa: E402
-from golem_control.sensors.imu import GyroLowpass, load_calibration  # noqa: E402
+from golem_control.sensors.imu import (  # noqa: E402
+    GyroLowpass,
+    load_calibration,
+    StandingTiltCheck,
+    still_and_loaded,
+    StillThresholds,
+)
 
-__all__ = ['NODE_NAME', 'WholeBodyControlNode', 'main', 'make_executor']
+__all__ = ['NODE_NAME', 'WholeBodyControlNode', 'check_calibration_key', 'main', 'make_executor']
 
 NODE_NAME = 'whole_body_control_node'
 MOTOR_ON = 1
@@ -78,9 +84,11 @@ CMD_VEL_TIMEOUT_S = 0.5
 CMD_VEL_DEADBAND = 0.05
 POSE_PUBLISH_HZ = 25.0
 BAND_RELEASE_DELAY_S = 1.0
-PREPOSE_RAMP_S = 2.0
-PREPOSE_MAX_VEL = 0.5
+PREPOSE_RAMP_S = 6.0        # s, the shortest ramp to the pre-pose
+PREPOSE_MAX_VEL = 0.25      # rad/s, the fastest joint target on that ramp
 PREPOSE_SETTLE_TICKS = 10
+TILT_CHECK_HOLD_S = 5.0     # s standing still before the IMU's tilt is compared, once
+TILT_CHECK_TOL_DEG = 1.0    # deg from the soles' tilt; more is warned about
 GRASP_TOL_M = 0.015
 GRASP_TOL_RAD = 0.1
 GRASP_SETTLE_S = 0.5
@@ -106,6 +114,16 @@ LATCHED = QoSProfile(
     reliability=ReliabilityPolicy.RELIABLE,
     durability=DurabilityPolicy.TRANSIENT_LOCAL,
 )
+
+
+def check_calibration_key(key: str, domain: int) -> None:
+    """
+    Raise ValueError for a simulator's IMU calibration on domain 0, the real robot's.
+
+    SAFETY: it leaves the real IMU's offset in, so the policy would balance on a tilted attitude.
+    """
+    if domain == 0 and key.endswith('_sim'):
+        raise ValueError(f"calibration_key {key} is a simulator's: refused on ROS domain 0")
 
 
 class WholeBodyControlNode(Node):
@@ -136,10 +154,13 @@ class WholeBodyControlNode(Node):
         )
         cal_key = str(self.get_parameter('calibration_key').value).strip() or robot
         cal_file = str(self.get_parameter('imu_calibration_file').value)
+        check_calibration_key(cal_key, self.context.get_domain_id())
         self._wait_for_confirm = bool(self.get_parameter('wait_for_confirm').value)
         self._disable_band = bool(self.get_parameter('disable_elastic_band').value)
         self._prepose_ramp_s = float(self.get_parameter('prepose_ramp_s').value)
         self._prepose_max_vel = float(self.get_parameter('prepose_max_vel').value)
+        if not self._prepose_max_vel > 0.0:
+            raise ValueError(f'prepose_max_vel must be positive, not {self._prepose_max_vel}')
         explicit_policy_name = str(self.get_parameter('policy_name').value).strip()
         self._sim_time = bool(self.get_parameter('use_sim_time').value)
 
@@ -195,6 +216,8 @@ class WholeBodyControlNode(Node):
 
         gyro_hz = float((self._ctrl.cfg.get('imu') or {}).get('gyro_lowpass_hz', 0.0))
         self._gyro_lp = GyroLowpass(gyro_hz) if gyro_hz > 0.0 else None
+        self._tilt_check = StandingTiltCheck(self._ctrl.dt, TILT_CHECK_HOLD_S, TILT_CHECK_TOL_DEG)
+        self._still = StillThresholds()
         self._vel = VelocitySources(CMD_VEL_TIMEOUT_S, CMD_VEL_DEADBAND)
         self._prepose = PreposeGate(
             list(self._profile.body_joints),
@@ -495,8 +518,9 @@ class WholeBodyControlNode(Node):
             self._ramp_start_q = state.q.copy()
             self._ramp_ticks = 0
             max_delta = float(np.max(np.abs(self._ctrl.default - self._ramp_start_q)))
+            # the cosine ramp's middle is pi / 2 times as fast as its mean
             self._ramp_dur = max(
-                self._prepose_ramp_s, max_delta / max(self._prepose_max_vel, 1e-6)
+                self._prepose_ramp_s, 0.5 * np.pi * max_delta / self._prepose_max_vel
             )
             self._state_name = 'prepose'
             self._publish_status()
@@ -547,7 +571,7 @@ class WholeBodyControlNode(Node):
         self._last_cmd_q = cmd.q.copy()
         # SAFETY: a fault of the arms ends their goal, never the legs' policy
         arm_fault = self._ctrl.take_arm_fault()
-        if arm_fault is not None:
+        if arm_fault is not None and not self._grasp.refuse_replacement(arm_fault):
             self._ctrl.hold_joints(state.q)
             self._grasp.fail_active(f'{arm_fault}; arms hold where they are')
 
@@ -569,8 +593,35 @@ class WholeBodyControlNode(Node):
             errors_fn=lambda targets: self._grasp_errors(state.q, targets),
             hold_fn=lambda arms: self._ctrl.hold_joints(state.q, arms),
             may_start=self._guard.settled(now),
+            searching=self._ctrl.searching,
         )
+        self._check_tilt(state)
         self._tick_times.append((time.monotonic() - start, searching))
+
+    def _check_tilt(self, state: WholeBodyState) -> None:
+        """Compare the IMU's tilt with the soles' once, after standing still on both feet."""
+        if self._tilt_check.done:
+            return
+        tau = np.array([m.tau_est for m in self._latest_msg.motor_state[:len(state.q)]])
+        tilts = None
+        if still_and_loaded(state.dq, state.gyro, tau, self._still):
+            tilts = self._ctrl.standing_tilts(state)
+        report = self._tilt_check.update(tilts is not None, *(tilts or (None, None)))
+        if report is None:
+            return
+        imu, soles, diff = report['imu_tilt'], report['fk_tilt'], report['diff']
+        line = (
+            f'IMU tilt after {TILT_CHECK_HOLD_S:.0f} s standing: roll {imu[0]:+.2f}, pitch '
+            f'{imu[1]:+.2f} deg; by the soles roll {soles[0]:+.2f}, pitch {soles[1]:+.2f} deg '
+            f'(difference {diff[0]:+.2f}, {diff[1]:+.2f})'
+        )
+        if report['mismatch']:
+            self.get_logger().warn(
+                f'{line}: more than {TILT_CHECK_TOL_DEG:g} deg. Are both feet flat on level '
+                "ground, and is config/imu_calibration.yaml's entry this robot's?"
+            )
+        else:
+            self.get_logger().info(line)
 
     def _guard_arms(self, state: WholeBodyState, now: float) -> None:
         """Hold the arms and end their goals when one is about to touch the robot."""
@@ -583,14 +634,15 @@ class WholeBodyControlNode(Node):
     def _grasp_errors(
         self, q: np.ndarray, targets: dict[int, tuple[np.ndarray, np.ndarray]]
     ) -> list[tuple[float, float]]:
-        """Return [(left_m, left_rad), (right_m, right_rad)] vs the newest goals."""
+        """Return [(left_m, left_rad), (right_m, right_rad)] vs the active goal."""
         measured = self._ctrl.grasp_poses(q)
         out = []
         for arm in range(len(ARMS)):
             if arm not in targets:
                 out.append((0.0, 0.0))
                 continue
-            goal = self._ctrl.goal_pose(arm)
+            goal = (self._ctrl.believed[arm] if self._grasp.replacing
+                    else self._ctrl.goal_pose(arm))
             b_pos, b_quat = self._ctrl.wrist_to_grasp_pose(arm, goal[:3], goal[3:])
             out.append(pose_error(measured[arm][0], measured[arm][1], b_pos, b_quat))
         return out

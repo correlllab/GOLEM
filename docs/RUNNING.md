@@ -186,9 +186,10 @@ Log in once on the computer that runs the bringup, as the user that starts it:
 claude          # then /login, and /exit
 ```
 
-In the simulator that is inside the running `golem_ros`, where the login lasts as long as the
-container. The image needs Claude and the `mcp` package. `claude --version` says whether it has
-them; an older image is rebuilt with `docker/scripts/docker_build.sh ros`.
+In the simulator that is inside the running `golem_ros`. The login stays in `container_cache/claude`
+(under `GOLEM_CACHE_DIR` if set) for every later container; on a shared computer end it with `/logout`.
+The image needs Claude and the `mcp` package. `claude --version` says whether it has them; an
+older image is rebuilt with `docker/scripts/docker_build.sh ros`.
 
 A robot's onboard PC runs without Docker. Install there, in the versions that
 `docker/RosDockerfile` pins, Claude Code and `mcp`:

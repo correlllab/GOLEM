@@ -97,8 +97,8 @@ DEPTH_IMAGE_TOPIC = f'{CAMERA_NS}/{DEPTH_STREAM}'
 CAMERA_INFO_TOPIC = f'{CAMERA_NS}/{CAMERA_INFO_STREAM}'
 
 # per-arm gripper namespace: the magpie driver and the sims serve <ns>/set_position,
-# <ns>/set_force, <ns>/open and <ns>/close and publish <ns>/state; the driver
-# alone serves <ns>/reset_overload
+# <ns>/set_force, <ns>/open and <ns>/close and publish <ns>/state; all but
+# Isaac's sim also serve <ns>/reset_overload
 GRIPPER_NS = {'left': '/left/gripper', 'right': '/right/gripper'}
 
 # N, the grip-force limit set before every close. The magpie driver gives each finger
@@ -2074,8 +2074,8 @@ class SkillsBase(SkillClients, Perception, Node):
         service future here does not deadlock it. It calls _wait_future
         directly, not _call_service, so failures can be logged throttled
         (GRIP_HOLD_WARN_EVERY). A failed tick is never fatal; the next one
-        tries again. A driver that serves no reset_overload (the sims, which
-        model no overload) gets the close alone.
+        tries again. A driver that serves no reset_overload (Isaac's sim)
+        gets the close alone.
         """
         period = 1.0 / GRIP_HOLD_RATE_HZ
         calls = ((self.gripper_reset_clis[arm], 'reset_overload'),

@@ -223,10 +223,20 @@ services:
       # graspgen_server's gripper assets root, into which the Magpie gripper is
       # mounted below.
       - GRASPGENX_ASSETS_DIR=/opt/graspgenx/assets
+      # Claude Code keeps its login and settings here, all in the mount below.
+      - CLAUDE_CONFIG_DIR=/root/.claude
     volumes:
       - type: bind
         source: ../core_ws
         target: /home/code/core_ws
+        bind:
+          create_host_path: false
+      # Claude Code's login, kept across containers and image builds
+      # (prepare_mounts in docker_common.sh creates the host directory).
+      # SAFETY: it holds the account's credentials; never copy it into an image.
+      - type: bind
+        source: ${GOLEM_CACHE_DIR:-../container_cache}/claude
+        target: /root/.claude
         bind:
           create_host_path: false
       # The CycloneDDS configuration (CYCLONEDDS_URI), read-only at a fixed

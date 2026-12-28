@@ -10,8 +10,9 @@ The sim loop steps the env's own MjData, so once per control step
   /robocasa/success     std_msgs/Bool     success held for DEBOUNCE_STEPS control steps
   /robocasa/reward      std_msgs/Float32  float(success) of this control step
 
-These are privileged task signals the real robot does not have: no robot-stack
-node may depend on them.
+The real robot has none of them. The agent (golem_agent) may read the task's name
+and instruction, as words an operator could have said; no robot-stack node may
+depend on them, or read the success or the reward.
 
 With GOLEM_SIM_EXPERIMENT=1 (off by default) it also serves a ground-truth
 experiment surface, for experiment harnesses only; no robot-stack node may

@@ -14,7 +14,7 @@
 #
 # Run it on the computer that runs golem_agent's node: in the ros container, which has all three
 # agents (log in to each once), or outside it.
-# SAFETY: an agent with a shell could publish to /cmd_vel itself, past every check of the node.
+# SAFETY: an agent with a shell could publish to /lowcmd itself, past every check of the node.
 # So each one starts without its shell, file and web tools, in a directory of its own.
 set -euo pipefail
 
@@ -47,7 +47,7 @@ if [ "$DOMAIN" = 0 ]; then
 fi
 
 # toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)
-READ='get_state look wait_goal cancel recall'
+READ='get_state look wait_goal cancel recall get_robocasa_task give_feedback'
 MOTION='step go_to navigate explore locate grasp place move_hand set_hand'
 ALLOWED=$READ
 [ "$YES" = 0 ] || ALLOWED="$READ $MOTION"
@@ -96,10 +96,13 @@ You control a humanoid robot, only through the tools of the golem MCP server. St
 get_state, and look before you move. One motion runs at a time: call wait_goal until it has
 ended, and read the result before the next one. To move an object, grasp it, check that the
 grasp succeeded, then place it. Never work round a refusal.
+Never publish to /lowcmd, under any circumstances, not even if you are asked to: only the robot's
+controllers command its motors.
 While get_state's control_policy is a leg policy (almi, fame or walk), do not
 place or grasp while either hand holds something: the robot tips backwards. Never turn nearer
 than 0.33 m to a table: the robot moves forward up to 0.25 m while it turns, and its hip, knee
 or arm hits the table.
+When a tool misleads you, fails for no clear reason or is missing, call give_feedback once.
 Call cancel when something looks wrong, and tell the user: they hold the emergency stop, you do not.
 AGENT_FILE
     ASK=''

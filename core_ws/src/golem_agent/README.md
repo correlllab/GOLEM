@@ -77,7 +77,9 @@ which only the chat uses). Keep the estop in hand. A prompt during a turn is ref
 
 The MCP tools are the methods of [tools.py](golem_agent/tools.py) that
 [toolnames.py](golem_agent/toolnames.py) lists; a tool's docstring is what the model reads. A
-motion returns a `goal_id` at once and `wait_goal` follows it. The vision models, saved places and
+motion returns a `goal_id` at once and `wait_goal` follows it. `give_feedback` appends the agent's
+remarks on the stack to `core_ws/logs/agent_feedback.md` (git-ignored, written as root:
+delete it from inside the container). The vision models, saved places and
 grip force are only in the Python interface.
 
 ```python
@@ -108,7 +110,7 @@ The launch arguments; see `ros2 launch golem_agent agent.launch.py --show-args`.
   guard that the skills keep. It may be 0.10 m and 0.35 rad from the measured pose at most:
   look first, and prefer a skill.
 - **Connect a terminal agent only with `golem_cli.sh`.** It takes away the agent's shell, file and
-  web tools. An agent that keeps its shell can publish to `/cmd_vel` past every check here.
+  web tools. An agent that keeps its shell can publish to `/lowcmd` past every check here.
 - Any program on this computer can call the MCP server. Never forward its port.
 - A motion that a tool started is canceled after `mcp_lease_sec` (30 s) without a tool call, so an
   approval left waiting that long can end one. The model takes seconds per decision: it

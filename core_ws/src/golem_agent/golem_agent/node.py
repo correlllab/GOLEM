@@ -19,10 +19,12 @@ ROS parameters (launch/agent.launch.py describes each):
 """
 
 import math
+from pathlib import Path
 import signal
 import threading
 import time
 
+from ament_index_python.packages import get_package_prefix
 from golem_control.model.profile import load_profile
 from golem_slam.workspace import WorkspaceState
 import rclpy
@@ -364,7 +366,9 @@ def start_mcp(node):
     # here, not at the top: the mcp package is needed only with the server
     from .mcp_server import McpServer
     from .tools import Toolbox
-    toolbox = Toolbox(node, lease)
+    # in the workspace, which outlives a container: <workspace>/install/golem_agent is the prefix
+    workspace = Path(get_package_prefix('golem_agent')).parents[1]
+    toolbox = Toolbox(node, lease, workspace / 'logs' / 'agent_feedback.md')
     server = McpServer(toolbox, port, node.context.get_domain_id())
     node.create_timer(0.5, toolbox.watch_lease, clock=Clock(clock_type=ClockType.STEADY_TIME))
     node.get_logger().info(f'MCP server on {server.url}')

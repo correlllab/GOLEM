@@ -9,11 +9,10 @@ from whole_body_harness import make_controller, state_at
 from golem_control.controllers.whole_body import NEAR_M, NEAR_RAD
 from golem_control.ik import goal_search
 from golem_control.ik.goal_search import (
-    _descend,
     GoalSearchProcess,
     NEAR_ITERS,
+    REACHED_M,
     search_goal,
-    SEARCH_ITERS,
 )
 from golem_control.model.robot_model import FixedState
 from golem_control.sensors.rotations import quat_from_rotvec, quat_mul
@@ -91,7 +90,7 @@ def test_asking_for_the_result_never_waits(searched):
     for _ in range(100):
         search.poll()
     assert time.thread_time() - asked < 0.05
-    assert answer(search).q is not None
+    assert answer(search).failure.startswith('out of reach')
 
 
 def test_a_process_that_ended_fails_the_goal(searched):
@@ -173,32 +172,55 @@ def test_a_near_goal_is_searched_from_the_present_posture_only(solver_and_starts
     assert starts.used == [0] and starts.steps == NEAR_ITERS
 
 
-def test_a_far_goal_out_of_reach_keeps_the_present_posture(solver_and_starts, searched):
-    """SAFETY: of a far goal no start reaches, the present posture's result is taken."""
+def test_a_far_goal_out_of_reach_fails(solver_and_starts, searched):
+    """SAFETY: a far goal no start reaches moves neither hand, after every start was tried."""
     q, solver, starts = solver_and_starts
     targets = searched[2].copy()
     targets[0, :3] += [1.5, 0.0, 0.0]
     result = search_goal(solver, targets, q, False)
     assert starts.used == list(range(len(solver.seeds())))
-    present = _descend(solver, solver.seeds()[0][1], SEARCH_ITERS, True, lambda: False)
-    np.testing.assert_allclose(result.q, present[0], atol=1e-9)
+    assert result.q is None and result.failure.startswith('out of reach, at best ')
 
 
 def test_a_far_goal_takes_another_start_only_when_it_reaches(solver_and_starts, searched,
                                                              monkeypatch):
     """Another start is tried when the present posture ends outside, and taken when inside."""
     q, solver, _ = solver_and_starts
-    ends = {0: False, 1: False, 2: True}
+    ends = {0: 0.02, 1: 0.02, 2: 0.01}
     names = [start for _, start in solver.seeds()]
 
     def descend(_solver, start, iters, stalls, given_up):
-        """Return the start itself, reaching as ends says."""
+        """Return the start itself, as far off as ends says."""
         number = [np.array_equal(start, name) for name in names].index(True)
-        return start, ends[number]
+        return start, ends[number], 0.0
 
     monkeypatch.setattr(goal_search, '_descend', descend)
-    result = search_goal(solver, searched[2], q, False)
-    np.testing.assert_array_equal(result.q, names[2])
-    ends[0] = True
-    result = search_goal(solver, searched[2], q, False)
-    np.testing.assert_array_equal(result.q, names[0])
+    np.testing.assert_array_equal(search_goal(solver, searched[2], q, False).q, names[2])
+    ends[0] = 0.01
+    np.testing.assert_array_equal(search_goal(solver, searched[2], q, False).q, names[0])
+
+
+# Joints (rad) in which a hand touches the torso and no step keeps every distance: the torso, then
+# the left and the right arm's seven
+TOUCHING = np.array([-0.64, -0.97, 1.29, -0.71, 0.65, -1.32, -0.35, 0.27,
+                     0.47, 0.0, 0.35, -0.58, -0.09, 0.03, 0.80])
+
+
+@pytest.mark.parametrize('near', [True, False])
+@pytest.mark.parametrize('arms', [(0, 1), (0,)])
+def test_arms_that_touch_the_body_get_away(solver_and_starts, searched, near, arms):
+    """SAFETY: from a posture without any solution a goal of both hands or one is still found."""
+    ctrl = make_controller()
+    q, solver, _ = solver_and_starts
+    q = q.copy()
+    q[ARMS.start - 1:] = TOUCHING
+    targets = np.stack([np.concatenate(ctrl.poses.get_frame_pose_body(frame, q))
+                        for frame in ctrl.ee_frames])
+    stay = search_goal(solver, targets, q, True)
+    targets[list(arms)] = searched[2][list(arms)]
+    result = search_goal(solver, targets, q, near)
+    assert result.q is not None, (stay, result)
+    q[ARMS.start - 1:] = result.q
+    for arm in arms:
+        pos, _ = ctrl.poses.get_frame_pose_body(ctrl.ee_frames[arm], q)
+        assert np.linalg.norm(pos - targets[arm, :3]) < REACHED_M

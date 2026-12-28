@@ -34,10 +34,10 @@ SEARCH_ALPHA = 0.1
 # A near goal, as golem_skills sends them one after another: this many iterations from the present
 # posture, whose result is taken as it is. Another start swings the arm between two waypoints
 NEAR_ITERS = 20
-# Every wrist within this of its goal (m, rad) ends the search of a far goal's present posture, and
-# only such a result of another start is taken
+# A far goal's solution has every wrist within this (m, rad)
 REACHED_M = 0.015
 REACHED_RAD = 0.1
+WAY_OUT_M = 0.05
 NICE = 5   # the search gives way to the control tick on a shared core
 
 
@@ -95,17 +95,17 @@ def add_wrist_tasks(solver: IKSolver, ee_frames) -> None:
         solver.add_frame_task(f'arm_{arm}', frame)
 
 
-def _reaches(solver: IKSolver) -> bool:
-    """Return whether the solver's last step has each wrist within REACHED_M and REACHED_RAD."""
+def _farthest(solver: IKSolver) -> tuple[float, float]:
+    """Return how far (m, rad) the worst wrist is from its target after the solver's last step."""
     errors = [task.compute_error(solver.configuration_reduced)
               for task in solver.frame_tasks.values()]
-    return all(np.linalg.norm(error[:3]) <= REACHED_M and np.linalg.norm(error[3:]) <= REACHED_RAD
-               for error in errors)
+    return (max(float(np.linalg.norm(error[:3])) for error in errors),
+            max(float(np.linalg.norm(error[3:])) for error in errors))
 
 
 def _descend(solver: IKSolver, start: np.ndarray, iters: int, stalls: bool, given_up):
     """
-    Return (upper joints, whether they reach) after up to iters iterations from start.
+    Return (upper joints, worst wrist's m and rad off) after up to iters iterations from start.
 
     stalls: stop as soon as the error no longer falls. Returns None if given_up(); raises
     NoIKSolution.
@@ -123,45 +123,45 @@ def _descend(solver: IKSolver, start: np.ndarray, iters: int, stalls: bool, give
             if error > (1.0 - SEARCH_GAIN) * checked:
                 break
             checked = error
-    return now, _reaches(solver)
+    return now, *_farthest(solver)
 
 
 def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool,
                 given_up=lambda: False) -> SearchResult | None:
     """
-    Return the upper joints that bring the wrists to targets, or towards them; None if given_up().
+    Return the upper joints that bring the wrists to targets, or why not; None if given_up().
 
     targets: (arms, 7) wrist poses in the pelvis frame, m and wxyz. q: measured body joints (rad),
-    the first start posture. near: whether every hand has only a short way to go; then no other
-    start is tried. For a far goal the others are, but only one that reaches is taken.
+    the first start posture. near: whether every hand has only a short way to go; then what the
+    present posture gives is taken as it is. A far goal is searched from the other starts too.
+    SAFETY: a far goal that no start reaches fails: its closest solution can take the other hand
+    along, into the robot's own body. Close to the body the present posture may have no solution
+    at all; then the arms get away with another start's, at most WAY_OUT_M off.
     """
     for arm, pose in enumerate(targets):
         solver.set_frame_target(f'arm_{arm}', _se3(pose))
     solver.robot_model.state_subscriber = FixedState(q)
-    present, *others = (start for _, start in solver.seeds())
-    kept, failure = None, ''
-    try:
-        found = _descend(solver, present, NEAR_ITERS if near else SEARCH_ITERS, not near, given_up)
-        if found is None:
-            return None
-        kept, reached = found
-        if near or reached:
-            return SearchResult(kept)
-    except NoIKSolution as reason:
-        failure = str(reason)
-        if near:
-            return SearchResult(None, failure)
-    for start in others:
+    stuck, best, failure = False, None, ''
+    for number, (_, start) in enumerate(solver.seeds()):
+        first = number == 0
         try:
-            found = _descend(solver, start, SEARCH_ITERS, True, given_up)
+            found = _descend(solver, start, NEAR_ITERS if near and first else SEARCH_ITERS,
+                             not (near and first), given_up)
         except NoIKSolution as reason:
-            failure = str(reason)
+            stuck, failure = stuck or first, str(reason)
             continue
         if found is None:
             return None
-        if found[1]:
-            return SearchResult(found[0])
-    return SearchResult(kept, '' if kept is not None else failure or 'out of reach')
+        now, metres, radians = found
+        if (near and first) or (metres <= REACHED_M and radians <= REACHED_RAD):
+            return SearchResult(now)
+        if best is None or metres < best[1]:
+            best = found
+    if best is None:
+        return SearchResult(None, failure)
+    if stuck and best[1] <= WAY_OUT_M:
+        return SearchResult(best[0])
+    return SearchResult(None, f'out of reach, at best {best[1] * 1e3:.0f} mm off')
 
 
 class InlineGoalSearch:

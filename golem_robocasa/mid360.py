@@ -54,6 +54,7 @@ import math
 import os
 import queue
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import NamedTuple
 
@@ -77,6 +78,7 @@ DEFAULT_THREADS = max(1, min(4, (os.cpu_count() or 1) // 4))
 _MIN_RAYS_PER_THREAD = 250
 _EPS_T = 1e-9                        # s, tolerance on accumulated sim time
 
+FAILED_LOG_S = 5.0                   # wall s between warnings while the lidar's casts fail
 _SLOT_POLL_S = 1.0                   # wall s between checks that the scan thread lives, while waiting
 # Serialises OpenGL rendering across the process's threads: with two threads rendering in
 # their own contexts at once, NVIDIA's driver slows each render several-fold, and the GPU
@@ -635,8 +637,8 @@ class ScanRing:
         """Start the scan thread for scanner, whose caster casts on a copy of model (the live one).
 
         pose(data) returns the sensor's (origin (3,) m, rotation (3, 3) sensor -> world) in data;
-        interval is the s of sim time between casts. A scan that raises is logged with log() once
-        per exception type and the thread goes on.
+        interval is the s of sim time between casts. While scans raise, log() gets a warning at
+        most every FAILED_LOG_S (at once for a new exception type) and the thread goes on.
         """
         self.scanner = scanner
         self.caster = scanner.caster
@@ -664,7 +666,9 @@ class ScanRing:
         self.now = None              # s, the sim time of the last tick()
         self.frames = self.casts = self.waits = 0
         self.max_lag = 0.0           # s of sim time the sim was ahead of a frame at its end
+        self.failed = 0              # casts that raised
         self._errors = set()
+        self._next_warning = 0.0     # s, wall
         self._thread = threading.Thread(target=self._run, name="mid360_scan", daemon=True)
         self._thread.start()
 
@@ -740,10 +744,15 @@ class ScanRing:
                         self.max_lag = max(self.max_lag, now - t)
                     self._publish(frame)
                     self.frames += 1
-            except Exception as e:   # keeps the sim running; logged once per kind
-                if type(e) not in self._errors:
+            except Exception as e:   # keeps the sim running
+                self.failed += 1
+                wall = time.monotonic()
+                if type(e) not in self._errors or wall >= self._next_warning:
                     self._errors.add(type(e))
-                    self._log(f"WARNING: /livox/lidar scan failed at sim t {t:.3f}: {e!r}")
+                    self._next_warning = wall + FAILED_LOG_S
+                    self._log(f"*** WARNING: /livox/lidar scan failed at sim t {t:.3f}: {e!r}; "
+                              f"{self.failed} casts failed so far, {self.frames} frames published. "
+                              "Without the lidar there is no odometry and no map ***")
             finally:
                 self._free.put(slot)
 
@@ -757,4 +766,5 @@ class ScanRing:
     def stats(self):
         """Return the frame count, the casts that waited for a free slot and the largest frame lag."""
         return (f"{self.frames} lidar frames ({self.waits} of {self.casts} casts waited for the lidar, "
-                f"frames at most {self.max_lag * 1e3:.0f} ms behind the sim)")
+                f"frames at most {self.max_lag * 1e3:.0f} ms behind the sim)"
+                + (f", {self.failed} CASTS FAILED" if self.failed else ""))

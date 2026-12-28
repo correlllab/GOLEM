@@ -2,7 +2,7 @@
 
 The stack's platform is x86 Linux with an NVIDIA GPU. An Apple Silicon Mac runs
 a reduced RoboCasa sim of either robot at real time: the command path
-(`golem_safety`, `golem_upper_ik`), the legs (`golem_lowerbody_rl`), and
+(`golem_safety`, `golem_control`), and
 navigation (FAST-LIO, SLAM, Nav2) on a MID-360 cast on the CPU. It has no model
 servers or skills, and no Isaac sim. Use it to develop and check controllers,
 bringup and navigation away from the lab machines; the closed-loop tests
@@ -59,7 +59,7 @@ docker/scripts/docker_stack.sh logs robocasa      # wait for "elastic band relea
 GOLEM_SPAWN_BACKOFF=2.0 docker/scripts/docker_stack.sh up robocasa --h12
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
-ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 ```
 
 Then send `/navigate_to_pose` goals in `map` once Nav2's lifecycle nodes are up,

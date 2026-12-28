@@ -108,7 +108,7 @@ def main():
     parser.add_argument('--telemetry', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--expected-policy', default='almi',
-                        help='The policy /lowerbody/active_policy must name in every scored phase')
+                        help='The policy /control/active_policy must name in every scored phase')
     parser.add_argument('--wall-timeout', type=float, default=600.)
     args = parser.parse_args()
     domain = int(os.environ.get('ROS_DOMAIN_ID', '0'))
@@ -142,10 +142,10 @@ def main():
         """Record when the last /lowstate arrived, wall time."""
         state['lowstate_at'] = time.monotonic()
     node.create_subscription(Clock, '/clock', on_clock, 10)
-    node.create_subscription(String, '/lowerbody/active_policy', on_policy,
+    node.create_subscription(String, '/control/active_policy', on_policy,
                              QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
     node.create_subscription(LowState, '/lowstate', on_state, qos_profile_sensor_data)
-    confirm = node.create_client(Trigger, '/lowerbody/confirm_engage')
+    confirm = node.create_client(Trigger, '/control/confirm_engage')
     future, confirmed, next_confirm = None, False, 0.
     file_position, pending = 0, ''
     deadline = time.monotonic()+args.wall_timeout

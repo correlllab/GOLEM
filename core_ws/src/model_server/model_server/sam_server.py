@@ -129,7 +129,6 @@ class SamServer(Node):
     def __init__(self):
         """Load SAM3 at startup, so weight and GPU errors surface then, and create the service."""
         super().__init__("sam_server")
-        self.get_logger().info("\n\n\nsam_server beginning SAM3 initialization ...\n\n\n")
         self.bridge = CvBridge()
         log, viz, clear = declare_logging_params(self)
         self.logger = ModelLogger(self, 'sam', 'model_server', __file__,
@@ -218,7 +217,7 @@ class SamServer(Node):
                                  (negative_boxes, (0, 0, 255))):
                 for x1, y1, x2, y2 in boxes:
                     cv2.rectangle(bgr, (int(x1), int(y1)), (int(x2), int(y2)), color, 2)
-            cv2.imwrite(rec.path('overlay', 'png'), bgr)
+            rec.save_overlay('overlay', bgr)
         except Exception as e:
             self.get_logger().warn(f'sam overlay failed: {e}')
 

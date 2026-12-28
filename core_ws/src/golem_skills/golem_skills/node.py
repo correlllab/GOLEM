@@ -31,16 +31,14 @@ from .base import SkillsBase, SKILL_ACTIONS  # noqa: E402
 from .run_telemetry import describe_goal  # noqa: E402
 from model_server.model_logging import ModelLogger, declare_logging_params  # noqa: E402
 from .skills import (  # noqa: E402
-    OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
-    GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
+    NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
     FrontierExploreSkill, StepSkill, LocateSkill, FindObject,
 )
 
 
-class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
-                 CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
-                 PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill,
-                 StepSkill, LocateSkill, FindObject):
+class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PickPlaceSkill,
+                 PlaceSkill, FrontierExploreSkill, StepSkill, LocateSkill,
+                 FindObject):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -56,18 +54,10 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
         self._find_init()
 
         executors = {
-            'open_door':  self._exec_open_door,
-            'close_door': self._exec_close_door,
-            'open_lid':   self._exec_open_lid,
-            'close_lid':  self._exec_close_lid,
             'navigate':   self._exec_navigate,
             'grasp':      self._exec_grasp,
             'pick_place': self._exec_pick_place,
             'place':      self._exec_place,
-            'press':      self._exec_press,
-            'slide_rack': self._exec_slide_rack,
-            'turn_lever': self._exec_turn,
-            'twist_knob': self._exec_turn,
             'frontier_explore': self._exec_frontier_explore,
             'step':       self._exec_step,
             'locate':     self._exec_locate,
@@ -109,9 +99,9 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
         """
         Wrap a skill execute callback so an escaping exception aborts the goal.
 
-        The wrapper logs the call (ModelLogger) and the run's telemetry, and an
-        exception (including a stub's NotImplementedError) aborts the goal with
-        'internal error: ...' instead of leaving it stuck in EXECUTING.
+        The wrapper logs the call (ModelLogger) and the run's telemetry, and any
+        escaping exception aborts the goal with 'internal error: ...' instead
+        of leaving it stuck in EXECUTING.
         """
         def _cb(goal_handle):
             """Run `fn` on the goal and record its outcome."""

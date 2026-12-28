@@ -307,6 +307,7 @@ Recorded on the operator desktop with `lmg_real.launch.py` on the onboard PC.
 | `coop150k_walk_ankleoffsets_2026-11-24_{1418,1433}` | walks with the right ankle offsets set, every topic (`ros2 bag record -a`) |
 | `coop150k_standing_{1,2}` | the coop150k policy standing. `_2` ends with Ctrl-C on the launch and 12 s more of `/lowstate`: what the motors do once `/lowcmd` stops |
 | `lmg_legsenergy200k_s43_2026-11-20_{1157,1449}` | the legsenergy200k s43 policy |
+| `policy_bag_walk`, `reach` | real-robot bags of the earlier Explicit500 policy (walk to Nav2 goals, and arm reach; moved from `lmg_deploy/bags/`) |
 
 `imucal_ankle_calibration_2026-11-24_README.txt` describes the 2026-11-24 bags one by one: the
 motor 10 / 11 offsets of each, the facing, `calibrate_imu`'s numbers, and what happened in each walk.

@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / 'CL_Assets' / 'robots' / 'h1_2' / 'joint_limits.yaml'
 SRC = ROOT / 'core_ws' / 'src'
 SAFETY_CONFIGS = SRC / 'golem_safety' / 'config' / 'h12'
-UPPER_IK_CONFIGS = SRC / 'golem_upper_ik' / 'config' / 'h12'
-LEG_POLICIES = SRC / 'golem_lowerbody_rl' / 'config' / 'h12' / 'policies'
+UPPER_IK_CONFIGS = SRC / 'golem_control' / 'config' / 'h12' / 'ik'
+LEG_POLICIES = SRC / 'golem_control' / 'config' / 'h12' / 'policies'
 # rad: the precision the configs write the offsets and bounds to
 TOL = 1e-6
 DEG = 0.017453
@@ -130,7 +130,7 @@ class LmgDeployTests(unittest.TestCase):
         """
         table = load_table()
         export = yaml.safe_load(
-            (SRC / 'lmg_deploy' / 'policies' / 'h12' / 'export.yaml').read_text())
+            (SRC / 'golem_control' / 'policies' / 'lmg_h12' / 'export.yaml').read_text())
         self.assertEqual(list(export['target_limits']), list(table))
         for name, (low, high) in export['target_limits'].items():
             joint = table[name]

@@ -1,48 +1,38 @@
-"""Plan one robot's arm paths for any controller: ArmPlanner, the core of arm_planner_server.
+"""Plan one robot's upper-body (torso/waist + arms) trajectories: ArmPlanner.
 
-ArmPlanner builds the robot's models once and serves one plan at a time (it is not
-thread-safe): a pose goal (each moving arm's grasp-frame target in the pelvis frame) or a joint
-goal (the moving arms' joint angles), from a start at the caller's last command, in the
-caller's position range, timed at the caller's waypoint period, frame speed and acceleration
-bound.
+ArmPlanner builds one unified upper-body planner over upper_joints (torso_joints + arm_joints)
+and serves one plan at a time (it is not thread-safe): a pose goal (each moving arm's
+grasp-frame target in the pelvis frame) or a joint goal, from a start at the caller's last
+command, in the caller's position range, timed at the caller's waypoint period, frame speed
+and acceleration bound.
 
-It holds two RobotModels, as golem_upper_ik's controller and its planner held them:
-- the IK's: the pose goal's IK runs on its reduced model, re-locked for each goal at the
-  measured angles of the joints that do not plan (the torso or waist, the legs), from
-  golem_upper_ik's IK seeds in turn ('current', the measured arm angles, then the named
-  configs, in two passes: IKSolver.solve_ik_reduced). A converged seed's solution is taken
-  only once the planner finds a path to it; otherwise the next seed to converge is tried.
-  When no seed converges (a target out of reach), the goal is planned instead to the closest
-  pose the IK got to: the seeds' last attempts in order of least error, the first the planner
-  finds a path to ('planned_approximate', with each arm's remaining error). SAFETY: those
-  plans keep off the obstacles with no clearance around the requested targets (the
-  approximate pose is not at the object the target is on), so the hand cannot end inside an
-  obstacle the target's clearance excused.
-- the planner's: ReducedJointPlanner checks limits, self-collision, the planner frames'
-  workspace bounds and, when a plan is given an ObstacleChecker, the observed obstacles on it
-  (voxel_obstacles). Its reduced model and self-collision model keep the joints that do
-  not plan locked at 0; the measured angles place them only for the workspace bounds.
+When a caller's start names upper_joints (torso/waist + arms), the torso/waist participates in
+both pose goals (IK + OMPL) and joint goals, and the returned trajectory carries upper_joints.
+When a caller's start names arm_joints only (for example G1 with a stiff waist for HOMIE, or
+an arms-only controller), the same upper-body planner runs with the torso/waist pinned at its
+measured angle via active_mask, and the returned trajectory carries arm_joints only.
 
-A joint goal may also move the torso_joints, the joints both arms hang from (the H1-2's torso,
-the G1's waist): its start and its path are then over the upper_joints (torso_joints, then
-arm_joints), planned on a third model whose self-collision follows them. A pose goal never
-moves them.
+Self-collision spheres (ArmSpheres) and ReducedJointPlanner (direct smoothstep check, then
+OMPL RRTConnect) always run on the upper_joints model, so self-collision follows the actual
+torso/waist angle on every plan.
 
-The planner settings are the controller config's planner section; a request sets the waypoint
-period, the frame speed, the acceleration bound and OMPL's budget for its plan. A request in a
-position range other than the last one's narrows both models to it and rebuilds the planner.
+When no IK seed converges for a pose goal (a target out of reach), the goal is planned instead
+to the closest pose the IK reached: the seeds' last attempts in order of least error, the first
+the planner reaches ('planned_approximate', with each arm's remaining error). SAFETY: those
+plans keep off obstacles with no clearance around the requested targets, so the hand cannot
+end inside an obstacle the target's clearance excused.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 from pink.exceptions import NoSolutionFound
 import pinocchio as pin
 
-from golem_upper_ik.core.ik_solver import IKSolver
 from golem_ompl.reduced_joint_planner import PlannerConfig, ReducedJointPlanner
 from golem_ompl.voxel_obstacles import ArmSpheres, ObstacleChecker
-from golem_upper_ik.core.robot_model import FixedState, RobotModel
-from golem_upper_ik.profile import RobotProfile, robot_config
+from golem_control.ik.solver import IKSolver
+from golem_control.model.profile import RobotProfile, robot_config
+from golem_control.model.robot_model import FixedState, RobotModel
 
 __all__ = ['ARMS', 'ArmPlan', 'ArmPlanner', 'NO_IK_SOLUTION', 'NoSolutionFound', 'PlanRefused',
            'planner_config_of', 'unavailable_reason']
@@ -53,11 +43,13 @@ ARMS = ('left', 'right')
 # {module} its name
 PLANNER_UNAVAILABLE = (
     'Planning is unavailable: the {robot} has no self-collision model (its profile, '
-    'golem_upper_ik/config/{module}/robot.yaml, names no sphere URDF and SRDF); send the '
+    'golem_control/config/{module}/robot.yaml, names no sphere URDF and SRDF); send the '
     'goal with plan=false'
 )
 # a pose goal's reason when no IK seed converged
 NO_IK_SOLUTION = 'IK failed to resolve current targets'
+
+_PLANNER_CONFIG_FIELDS = {field.name for field in fields(PlannerConfig)}
 
 
 class PlanRefused(ValueError):
@@ -69,9 +61,8 @@ class ArmPlan:
     """Hold how a plan ended.
 
     outcome: 'planned', 'planned_approximate', 'no_ik_solution' or 'no_path'. path:
-    (waypoints, IK joints; upper_joints for a goal over them) rad, one waypoint per dt, empty
-    unless planned or planned_approximate. message: the planner's reason ('direct path' or
-    'success' when
+    (waypoints, len(start)) rad, one waypoint per dt, empty unless planned or
+    planned_approximate. message: the planner's reason ('direct path' or 'success' when
     planned; then each arm's remaining error when planned_approximate). seed: a pose goal's IK
     seed whose solution (or closest attempt) was planned to, or ''. errors: planned_approximate
     only, {arm: (m, rad)} each targeted grasp frame's distance and rotation angle from its
@@ -94,25 +85,23 @@ def unavailable_reason(profile: RobotProfile) -> str:
 def planner_config_of(config: dict) -> PlannerConfig:
     """Return the PlannerConfig of a controller config's planner section.
 
-    dt defaults to the control period (frequency.ctrl_hz); requests set dt, the frame speed,
-    the acceleration bound and the timeout for their own plans.
+    Ignores legacy mode switches (enabled, planner, range, try_direct, simplify, shortcut)
+    since ReducedJointPlanner always runs the single direct-then-RRTConnect pipeline.
     """
     settings = {key: value for key, value in config['planner'].items()
-                if key not in ('enabled', 'frame_names')}
+                if key in _PLANNER_CONFIG_FIELDS and key != 'frame_names'}
     settings.setdefault('dt', 1.0 / float(config['frequency']['ctrl_hz']))
     return PlannerConfig(**settings, frame_names=tuple(config['planner']['frame_names']))
 
 
 class ArmPlanner:
-    """Solve and plan one robot's arm goals (module doc)."""
+    """Solve and plan one robot's upper-body (torso/waist + arms) goals (module doc)."""
 
     def __init__(self, profile: RobotProfile, config: dict):
-        """Build the IK's and the planner's models in the config's clip range.
+        """Build the IK model and the unified upper-body planner in the config's clip range.
 
-        config: the robot's controller config (golem_upper_ik.config.load_controller_config):
-        its planner section, controller.d_min, controller.timeout (the default IK budget),
-        controller.imu_frame and the clip range. PlanRefused when the robot has no
-        self-collision model.
+        config: the robot's IK config (golem_control.lifecycle.ik_config.load_ik_config).
+        Raises PlanRefused when the robot has no self-collision model.
         """
         if config['robot'] != profile.robot:
             raise ValueError(f"the controller config is for robot {config['robot']}, not "
@@ -124,8 +113,7 @@ class ArmPlanner:
         controller = config['controller']
         self.default_ik_timeout = float(controller['timeout'])
         self.base_planner_config = planner_config_of(config)
-        # the position range the models are narrowed to, as given: the config's clip range
-        # until a request gives another
+        # the position range both models are narrowed to, until a request gives another
         self.limits = np.asarray(config['limits']['q_clip_limits'], dtype=float)
 
         self.ik_model = RobotModel(profile, imu_frame=controller['imu_frame'])
@@ -134,28 +122,43 @@ class ArmPlanner:
                                             self.ik_model.model_body.upperPositionLimit))
         self.ik_model.set_position_limits(self.limits)
         self.ik_model.state_subscriber = FixedState(self.ik_model.zero_q_body)
-        self.ik_solver = IKSolver(self.ik_model, profile.named_configs,
-                                  dt=1.0 / float(config['frequency']['ctrl_hz']),
-                                  d_min=controller['d_min'])
-        self.plan_model = RobotModel(profile, q_limits=self.limits)
-        self.planner = ReducedJointPlanner(self.plan_model, config=self.base_planner_config)
-        # the collision spheres the obstacle check places, by whether the torso_joints move
-        # with the arms; each built on its first use
-        self.spheres = {}
-        # the planner over the upper_joints, built on its first use in the range of limits
-        self.upper_planner = None
 
         body = list(profile.body_joints)
-        mask = self.ik_model.reduced_mask
-        # the IK joints in reduced (slot) order: a path's columns
-        self.arm_joints = tuple(name for name, kept in zip(body, mask) if kept)
+        self.arm_mask = self.ik_model.reduced_mask.copy()
+        self.arm_joints = tuple(name for name, kept in zip(body, self.arm_mask) if kept)
         self.grasp_frames = {arm: frame.name for arm, frame in zip(ARMS, profile.grasp_frames)}
-        # each arm's IK joints, by name
         self.arm_joint_names = {arm: tuple(name for name in self.arm_joints
                                            if name.startswith(f'{arm}_')) for arm in ARMS}
         self.torso_joints = self._carrying_joints()
         self.upper_joints = self.torso_joints + self.arm_joints
         self.upper_index = np.array([body.index(name) for name in self.upper_joints])
+        self.torso_index = np.array([body.index(name) for name in self.torso_joints])
+        self._n_torso = len(self.torso_joints)
+        self._arm_slice = slice(self._n_torso, len(self.upper_joints))
+
+        # Full-body named seeds so IKSolver automatically adapts when torso joints are
+        # included or pinned on ik_model.
+        body_seeds = {}
+        for name, arm_q in profile.named_configs.items():
+            full = np.zeros(len(body), dtype=float)
+            full[self.arm_mask] = arm_q
+            body_seeds[name] = full
+        self.ik_solver = IKSolver(self.ik_model, body_seeds,
+                                  dt=1.0 / float(config['frequency']['ctrl_hz']),
+                                  d_min=controller['d_min'])
+
+        # Precompute the two reduced layouts of ik_model (arms-only vs torso+arms) so pose IK
+        # reuses one RobotModel and one IKSolver.
+        self._ik_layouts = {
+            False: (list(self.ik_model.frozen_ids_body), self.arm_mask.copy()),
+            True: self._reduced_layout(self.ik_model, self.upper_joints),
+        }
+
+        # Unified upper-body planner model and collision spheres over torso + arms.
+        self.upper_profile = replace(profile, enabled_joints=self.upper_joints)
+        self.plan_model = RobotModel(self.upper_profile, q_limits=self.limits)
+        self.planner = ReducedJointPlanner(self.plan_model, config=self.base_planner_config)
+        self.spheres = ArmSpheres(self.upper_profile)
 
     def _carrying_joints(self):
         """Return the body joints that carry both arms and do not plan by themselves, in order."""
@@ -170,28 +173,94 @@ class ArmPlanner:
             carrying.append(chain)
         return tuple(name for name in carrying[0] if name in carrying[1])
 
-    def _upper_planner(self):
-        """Return the planner over the upper_joints, in the range of the last set_limits."""
-        if self.upper_planner is None:
-            profile = replace(self.profile, enabled_joints=self.upper_joints)
-            self.upper_planner = ReducedJointPlanner(
-                RobotModel(profile, q_limits=self.limits), config=self.base_planner_config)
-        return self.upper_planner
+    @staticmethod
+    def _reduced_layout(robot_model, enabled_joints):
+        """Return (frozen_ids_body, reduced_mask) for keeping enabled_joints unfrozen."""
+        frozen_joints = [j for j in robot_model.body_joints if j not in enabled_joints]
+        frozen_ids = [robot_model.model_body.getJointId(name) for name in frozen_joints]
+        frozen_q_ids = [robot_model.model_body.joints[jid].idx_q for jid in frozen_ids]
+        mask = np.ones(robot_model.num_motor, dtype=bool)
+        mask[frozen_q_ids] = False
+        return frozen_ids, mask
+
+    def _select_ik_layout(self, include_torso: bool):
+        """Configure ik_model's unfrozen joints for either torso+arms or arms-only pose IK."""
+        frozen_ids, mask = self._ik_layouts[include_torso]
+        self.ik_model.frozen_ids_body = list(frozen_ids)
+        self.ik_model.reduced_mask = mask.copy()
+
+    def _drop_non_arm_collision_pairs(self):
+        """Remove pelvis/hip vs torso/head pairs from ik_model's reduced collision model.
+
+        SAFETY: on the G1, g1_sphere_collision.srdf keeps pelvis vs torso_link active (15 mm
+        apart at neutral, below controller.d_min = 25 mm) because it assumed a frozen waist.
+        With torso/waist unfrozen in IK, that pair makes Pink's SelfCollisionBarrier
+        infeasible; arm-vs-body and arm-vs-arm pairs remain active.
+        """
+        model = self.ik_model.model_body_reduced
+        cm = self.ik_model.collision_model_body_reduced
+        arm_ids = {model.getJointId(name) for name in self.arm_joints}
+
+        def on_arm(joint_id):
+            """Return whether joint_id is an arm joint or descended from one."""
+            while joint_id > 0:
+                if joint_id in arm_ids:
+                    return True
+                joint_id = model.parents[joint_id]
+            return False
+
+        # Copy (first, second) indices by value: Pinocchio's collisionPairs yields C++
+        # references into the vector, which shift when removeCollisionPair mutates it.
+        to_remove = [
+            (pair.first, pair.second) for pair in cm.collisionPairs
+            if not on_arm(cm.geometryObjects[pair.first].parentJoint)
+            and not on_arm(cm.geometryObjects[pair.second].parentJoint)
+        ]
+        for first, second in to_remove:
+            cm.removeCollisionPair(pin.CollisionPair(first, second))
+        if to_remove:
+            self.ik_model.collision_data_body_reduced = pin.GeometryData(cm)
+            self.ik_model.collision_data_body_reduced.enable_contact = True
+
+    def _is_upper(self, joints_q) -> bool:
+        """Return whether joints_q spans upper_joints (True) or arm_joints (False)."""
+        length = len(joints_q)
+        if length == len(self.upper_joints):
+            return True
+        if length == len(self.arm_joints):
+            return False
+        raise ValueError(f'expected {len(self.arm_joints)} arm joints or '
+                         f'{len(self.upper_joints)} upper joints, got {length}')
+
+    def _to_upper(self, measured_q, joints_q):
+        """Lift arm_joints to upper_joints using measured torso angles; pass upper_joints as-is."""
+        joints_q = np.asarray(joints_q, dtype=float)
+        if self._is_upper(joints_q):
+            return joints_q.copy()
+        upper = np.empty(len(self.upper_joints), dtype=float)
+        upper[:self._n_torso] = np.asarray(measured_q, dtype=float)[self.torso_index]
+        upper[self._arm_slice] = joints_q
+        return upper
+
+    def _from_upper_path(self, path, include_torso: bool):
+        """Slice a planned upper_joints path to arm_joints when include_torso is False."""
+        path = np.asarray(path, dtype=float)
+        if include_torso or len(path) == 0:
+            return path if include_torso else np.empty((0, len(self.arm_joints)), dtype=float)
+        return path[:, self._arm_slice]
 
     def body_q(self, measured_q, joints_q):
         """Return measured_q with joints_q (rad, per arm_joint or per upper_joint) put in."""
         body_q = np.asarray(measured_q, dtype=float).copy()
-        upper = len(joints_q) == len(self.upper_joints)
-        body_q[self.upper_index if upper else self.ik_model.reduced_mask] = joints_q
+        body_q[self.upper_index if self._is_upper(joints_q) else self.arm_mask] = joints_q
         return body_q
 
     def set_limits(self, limits):
         """Narrow both models to limits ((body joints, 2) rad, within the URDF's limits).
 
-        Nothing is rebuilt when the range is the last one's; otherwise the IK rebinds to the IK
-        model's rebuilt reduced model and the planner is rebuilt on the planner model's.
-        PlanRefused for a range RobotModel refuses (mis-shaped, non-finite, or leaving a joint
-        no range within the URDF's limits).
+        Nothing is rebuilt when the range is the last one's; otherwise the IK rebinds to the
+        IK model's rebuilt reduced model and the unified planner is rebuilt. PlanRefused for a
+        range RobotModel refuses (both models then keep the previous range).
         """
         limits = np.asarray(limits, dtype=float)
         if limits.shape == self.limits.shape and np.array_equal(limits, self.limits):
@@ -200,31 +269,23 @@ class ArmPlanner:
             self.ik_model.set_position_limits(limits)
             self.plan_model.set_position_limits(limits)
         except ValueError as error:
-            # the models keep the last range: put back what either took of the new one
             self.ik_model.set_position_limits(self.limits)
             self.plan_model.set_position_limits(self.limits)
             raise PlanRefused(str(error)) from None
         self.ik_solver.rebuild_reduced()
         self.planner = ReducedJointPlanner(self.plan_model, config=self.planner.config)
-        self.upper_planner = None
         self.limits = limits
 
     def _set_timing(self, dt, frame_speed, max_acceleration, plan_timeout):
-        """Set the planner's waypoint period, speed, acceleration bound and OMPL budget.
-
-        dt in s of robot time (> 0); frame_speed in m/s (None: the config's moving_speed);
-        max_acceleration in rad/s^2 (None: no bound); plan_timeout in s of steady time (None:
-        the config's timeout).
-        """
+        """Set the planner's waypoint period, speed, acceleration bound and OMPL budget."""
         base = self.base_planner_config
         config = replace(
             base, dt=float(dt),
             moving_speed=base.moving_speed if frame_speed is None else float(frame_speed),
             max_acceleration=None if max_acceleration is None else float(max_acceleration),
             timeout=base.timeout if plan_timeout is None else float(plan_timeout))
-        for planner in filter(None, (self.planner, self.upper_planner)):
-            planner.config = config
-            planner._check_planner_config()
+        self.planner.config = config
+        self.planner._check_planner_config()
 
     def _set_measured(self, measured_q):
         """Hold measured_q (rad, per body joint) as both models' state."""
@@ -234,9 +295,9 @@ class ArmPlanner:
         self.ik_model.state_subscriber = FixedState(measured_q)
         self.ik_model.update_kinematics()
 
-    def _arm_mask(self, arms):
-        """Return the reduced-joint mask of the joints that move the arms' grasp frames."""
-        model = self.ik_model.model_body_reduced
+    def _active_mask(self, arms, include_torso: bool):
+        """Return the upper_joints mask for moving arms (and torso/waist if include_torso)."""
+        model = self.plan_model.model_body_reduced
         mask = np.zeros(model.nq, dtype=bool)
         for arm in arms:
             joint_id = model.frames[model.getFrameId(self.grasp_frames[arm])].parentJoint
@@ -244,6 +305,8 @@ class ArmPlanner:
                 idx_q = model.joints[joint_id].idx_q
                 mask[idx_q:idx_q + model.joints[joint_id].nq] = True
                 joint_id = model.parents[joint_id]
+        if not include_torso:
+            mask[:self._n_torso] = False
         return mask
 
     def grasp_positions(self, measured_q, joints_q):
@@ -256,57 +319,51 @@ class ArmPlanner:
         """Return an ObstacleChecker for one plan; None when sources is None (no check).
 
         sources: [(name, (N, 3) points in the pelvis frame, inflation m)]; measured_q: rad per
-        body joint; start: rad per IK joint, or per upper_joint for a goal over them, whose
-        torso spheres are then checked too; goal_points: (P, 3) m, the grasp frames' goal
-        positions. The grasp frames at start and at goal_points are kept clear.
+        body joint; start: rad per arm_joint or upper_joint; goal_points: (P, 3) m, the grasp
+        frames' goal positions. The grasp frames at start and at goal_points are kept clear.
         """
         if sources is None:
             return None
-        upper = len(start) == len(self.upper_joints)
-        if upper not in self.spheres:
-            self.spheres[upper] = ArmSpheres(replace(
-                self.profile, enabled_joints=self.upper_joints if upper else self.arm_joints))
         clear = list(self.grasp_positions(measured_q, start))
         clear.extend(np.asarray(goal_points, dtype=float).reshape(-1, 3))
-        return ObstacleChecker(self.spheres[upper], sources, measured_q, clear, settings)
+        return ObstacleChecker(self.spheres, sources, measured_q, clear, settings)
 
     def plan_pose_goal(self, measured_q, start, targets, timing, ik_timeout=None, log=None,
                        obstacles=None, approximate_obstacles=None):
         """Return an ArmPlan to an IK solution of targets ({arm: 4x4 in the pelvis frame}).
 
-        measured_q: rad per body joint; start: rad per IK joint (the caller's last command);
-        timing: (dt, frame_speed, max_acceleration, plan_timeout) as _set_timing takes them;
-        ik_timeout: each seed's budget, s of steady time (None: controller.timeout). Only the
-        joints that move the targets' grasp frames plan; the others stay at start. log(text),
-        when given, hears each converged seed the planner found no path to and each closest
-        attempt it found none to. obstacles: an ObstacleChecker (obstacle_checker) the path
-        keeps clear of, or None. approximate_obstacles: when no seed converges, a callable
-        returning the ObstacleChecker the closest attempts' paths keep clear of (built with no
-        clearance around targets, module doc), called at most once; None, when obstacles is
-        None, plans them with none. NoSolutionFound when an IK iteration has no QP solution.
+        start: rad per upper_joint (torso/waist participates in IK and OMPL) or per arm_joint
+        (torso/waist stays locked at measured_q). timing: (dt, frame_speed, max_acceleration,
+        plan_timeout). Only the joints moving the targeted grasp frames plan; the other arm
+        stays at start. Raises NoSolutionFound when an IK iteration has no QP solution.
         """
+        include_torso = self._is_upper(start)
+        start_upper = self._to_upper(measured_q, start)
         self._set_timing(*timing)
         self.planner.obstacles = obstacles
         self._set_measured(measured_q)
+
         ik_model, solver = self.ik_model, self.ik_solver
-        # re-lock the frozen joints at their measured angles, so the IK's forward kinematics
-        # agree with the robot's
+        self._select_ik_layout(include_torso)
+        # re-lock the frozen joints at their measured angles so IK FK agrees with the robot
         ik_model.rebuild_reduced_model()
+        if include_torso and ik_model.has_collision:
+            self._drop_non_arm_collision_pairs()
         solver.rebuild_reduced()
-        q_seed = np.asarray(measured_q, dtype=float).copy()
-        q_seed[ik_model.reduced_mask] = start
+        q_seed = self.body_q(measured_q, start)
         solver.update_configurations(q_seed)
         solver.clear_frame_tasks()
         for arm, target in targets.items():
             solver.add_frame_task(f'{self.grasp_frames[arm]}_task', self.grasp_frames[arm],
                                   target=pin.SE3(np.asarray(target, dtype=float)))
-        active_mask = self._arm_mask(targets)
+
+        active_mask = self._active_mask(targets, include_torso)
         planned = {}
 
         def plannable(ik_result):
             """Plan to a converged seed's solution; return whether a path was found."""
-            result = self.planner.plan(start, ik_result.q[ik_model.reduced_mask],
-                                       active_mask=active_mask)
+            goal_upper = self._to_upper(measured_q, ik_result.q[ik_model.reduced_mask])
+            result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask)
             planned['result'], planned['seed'] = result, ik_result.seed_name
             if not result.success and log is not None:
                 log(f"The IK converged from seed '{ik_result.seed_name}', but planning to it "
@@ -316,17 +373,13 @@ class ArmPlanner:
         timeout = self.default_ik_timeout if ik_timeout is None else float(ik_timeout)
         solver.solve_ik_reduced(timeout=timeout, accept=plannable)
         if 'result' in planned:
-            return self._arm_plan(planned['result'], planned['seed'])
-        return self._plan_closest(measured_q, start, targets, active_mask, log,
-                                  obstacles, approximate_obstacles)
+            return self._arm_plan(planned['result'], include_torso, planned['seed'])
+        return self._plan_closest(measured_q, start_upper, targets, active_mask, include_torso,
+                                  log, obstacles, approximate_obstacles)
 
-    def _plan_closest(self, measured_q, start, targets, active_mask, log, obstacles,
-                      approximate_obstacles):
-        """Return an ArmPlan to the closest IK attempt the planner reaches (plan_pose_goal).
-
-        The attempts of the last solve, least error first; 'no_ik_solution' with each
-        attempt's reason when the planner reaches none.
-        """
+    def _plan_closest(self, measured_q, start_upper, targets, active_mask, include_torso,
+                      log, obstacles, approximate_obstacles):
+        """Return an ArmPlan to the closest IK attempt the planner reaches (plan_pose_goal)."""
         mask = self.ik_model.reduced_mask
         self.planner.obstacles = None
         if obstacles is not None and approximate_obstacles is not None:
@@ -336,12 +389,14 @@ class ArmPlanner:
                              "attempts: the goal's clearance must not excuse them")
         reasons = []
         for attempt in self.ik_solver.attempts_by_error():
-            result = self.planner.plan(start, attempt.q[mask], active_mask=active_mask)
+            goal_upper = self._to_upper(measured_q, attempt.q[mask])
+            result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask)
             if result.success:
-                errors = self.frame_errors(measured_q, attempt.q[mask], targets)
+                path = self._from_upper_path(result.path, include_torso)
+                errors = self.frame_errors(measured_q, path[-1], targets)
                 text = ', '.join(f'{arm} {distance:.3f} m {angle:.3f} rad'
                                  for arm, (distance, angle) in errors.items())
-                return ArmPlan('planned_approximate', np.asarray(result.path, dtype=float),
+                return ArmPlan('planned_approximate', path,
                                f'{result.reason}; the target is out of reach, the path ends '
                                f'at the closest pose the IK reached ({text} from the target)',
                                attempt.seed_name, errors)
@@ -352,19 +407,13 @@ class ArmPlanner:
             if log is not None:
                 log(f"No IK seed converged; planning to the closest attempt, from seed "
                     f"'{attempt.seed_name}', failed: {reason}; trying the next")
-        return ArmPlan('no_ik_solution', self._empty_path(),
+        return ArmPlan('no_ik_solution', self._empty_path(include_torso),
                        f'{NO_IK_SOLUTION}; no closest attempt could be planned to ('
                        + '; '.join(reasons) + ')')
 
-    def frame_errors(self, measured_q, arm_q, targets):
-        """Return {arm: (m, rad)}: each target's grasp frame at arm_q from its target.
-
-        measured_q: rad per body joint (the joints that do not plan); arm_q: rad per IK joint;
-        targets: {arm: 4x4 in the pelvis frame}. The distance between the origins and the
-        angle of the rotation between them.
-        """
-        body_q = np.asarray(measured_q, dtype=float).copy()
-        body_q[self.ik_model.reduced_mask] = arm_q
+    def frame_errors(self, measured_q, joints_q, targets):
+        """Return {arm: (m, rad)}: each target's grasp frame at joints_q from its target."""
+        body_q = self.body_q(measured_q, joints_q)
         errors = {}
         for arm, target in targets.items():
             pose = self.ik_model.get_frame_transformation_body(self.grasp_frames[arm], body_q)
@@ -374,36 +423,40 @@ class ArmPlanner:
                            float(np.linalg.norm(pin.log3(rotation))))
         return errors
 
-    def plan_joint_goal(self, measured_q, start, goal, arms, timing, obstacles=None):
-        """Return an ArmPlan from start to goal (rad per IK joint) moving only arms.
+    def plan_joint_goal(self, measured_q, start, goal, timing, arms=None, obstacles=None):
+        """Return an ArmPlan from start to goal (rad per arm_joint or per upper_joint).
 
-        measured_q: rad per body joint; the joints of the other arm stay at start. timing and
-        obstacles as plan_pose_goal's.
+        When start and goal span upper_joints, any joint whose goal differs from its start
+        moves (and the rest stay pinned). When they span arm_joints, only `arms` move (or any
+        joint that differs if arms is None) and the torso/waist stays pinned at measured_q.
         """
+        include_torso = self._is_upper(start)
+        if len(goal) != len(start):
+            raise ValueError(f'goal length {len(goal)} does not match start length {len(start)}')
+        start_upper = self._to_upper(measured_q, start)
+        goal_upper = self._to_upper(measured_q, goal)
+        if include_torso:
+            active_mask = start_upper != goal_upper
+        elif arms is not None:
+            active_mask = self._active_mask(arms, include_torso=False)
+        else:
+            active_mask = start_upper != goal_upper
         self._set_timing(*timing)
         self.planner.obstacles = obstacles
         self._set_measured(measured_q)
-        return self._arm_plan(self.planner.plan(start, goal, active_mask=self._arm_mask(arms)))
+        return self._arm_plan(
+            self.planner.plan(start_upper, goal_upper, active_mask=active_mask),
+            include_torso,
+        )
 
-    def plan_upper_goal(self, measured_q, start, goal, timing, obstacles=None):
-        """Return an ArmPlan from start to goal (rad per upper_joint): the torso_joints and arms.
-
-        measured_q: rad per body joint, for the joints that do not plan. A joint whose goal is
-        its start stays there. timing and obstacles as plan_pose_goal's.
-        """
-        planner = self._upper_planner()
-        self._set_timing(*timing)
-        planner.obstacles = obstacles
-        planner.robot_model.state_subscriber = FixedState(np.asarray(measured_q, dtype=float))
-        planner.robot_model.update_kinematics()
-        return self._arm_plan(planner.plan(start, goal, active_mask=np.asarray(start) != goal))
-
-    def _arm_plan(self, result, seed=''):
+    def _arm_plan(self, result, include_torso: bool, seed=''):
         """Return the ArmPlan of a planner PlanResult."""
         if result.success:
-            return ArmPlan('planned', np.asarray(result.path, dtype=float), result.reason, seed)
-        return ArmPlan('no_path', self._empty_path(), result.reason, seed)
+            return ArmPlan('planned', self._from_upper_path(result.path, include_torso),
+                           result.reason, seed)
+        return ArmPlan('no_path', self._empty_path(include_torso), result.reason, seed)
 
-    def _empty_path(self):
-        """Return a path with no waypoints."""
-        return np.empty((0, len(self.arm_joints)))
+    def _empty_path(self, include_torso: bool):
+        """Return a path with no waypoints matching the requested joint space."""
+        width = len(self.upper_joints if include_torso else self.arm_joints)
+        return np.empty((0, width), dtype=float)

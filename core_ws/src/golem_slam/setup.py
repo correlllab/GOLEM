@@ -53,7 +53,6 @@ setup(
             'workspace = golem_slam.workspace_node:main',
             'places = golem_slam.places_node:main',
             'place = golem_slam.place_command:main',
-            'record_slam_bag = golem_slam.record_slam_bag:main',
         ],
     },
 )

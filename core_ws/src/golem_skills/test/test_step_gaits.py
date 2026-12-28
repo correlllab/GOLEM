@@ -6,7 +6,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from golem_skills.skills.step import STEP_PARAMS
 from golem_skills.step_gaits import gait_values, load
-from lmg_deploy.policy_key import policy_key
+from golem_control.controllers.whole_body import policy_key
 import pytest
 import yaml
 
@@ -56,9 +56,9 @@ def test_an_empty_file_names_the_unmeasured_policy():
         gait_values(None, 'a/1', DEFAULTS)
 
 
-def test_the_policy_lmg_deploy_ships_has_a_measured_gait():
+def test_the_policy_golem_control_ships_has_a_measured_gait():
     """A new H1-2 export without step settings fails here, not when a robot runs it."""
-    path = os.path.join(get_package_share_directory('lmg_deploy'), 'policies', 'h12',
+    path = os.path.join(get_package_share_directory('golem_control'), 'policies', 'lmg_h12',
                         'export.yaml')
     with open(path) as f:
         key = policy_key(yaml.safe_load(f)['source'])

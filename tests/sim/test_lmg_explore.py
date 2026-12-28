@@ -252,7 +252,7 @@ def run_drive(out):
     try:
         d.mark("drive_start")
         if (d.wait_band_released(timeout=300.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True,
-                                 confirm_service="/marl_deploy_node/confirm_engage") and d.wait_nav()
+                                 confirm_service="/control/confirm_engage") and d.wait_nav()
                 and d.wait_explorer()):
             d.spin_for(STAND_S)
             ok = d.explore()

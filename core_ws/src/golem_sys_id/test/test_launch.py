@@ -78,7 +78,7 @@ def test_existing_bag_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize('name', [
-    'h12_zero_motors.launch.py', 'h12_wrist_step.launch.py', 'h12_joint_excite.launch.py'])
+    'h12_zero_motors.launch.py', 'h12_joint_excite.launch.py'])
 def test_nothing_starts_on_a_robot_that_is_being_driven(name, monkeypatch):
     """SAFETY: the look for a running stack comes before every process, the bag recorder's too."""
     monkeypatch.setattr(running_stack, 'other_writers', lambda: {'/lowcmd': 'safety_node'})

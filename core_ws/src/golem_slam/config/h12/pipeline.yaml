@@ -6,6 +6,8 @@ scan:                    # above floor returns and FAST-LIO's z drift, below the
   max_height: 1.7
 level_odom:
   min_floor_depth: 1.0   # the lidar is at least ~1.4 m above the floor in every stance
+self_filter:             # the Magpie grippers' fingers: a held block is between them
+  finger_pairs: [lg_left_finger, lg_right_finger, rg_left_finger, rg_right_finger]
 footprint:               # the local costmap's footprint (golem_slam/dynamic_footprint.py)
   arm_links: [left_elbow_link, left_wrist_roll_link, left_wrist_pitch_link,
               lg_left_finger, lg_right_finger,

@@ -57,8 +57,10 @@ PULL_IN_MAX_M = 0.15
 PULL_IN_MIN_EXTENSION_M = 0.20
 # the profile slots of the 12 leg joints
 LEG_SLOTS = range(12)
-# s of robot time: a leg reading older than this is not judged (its publisher is
-# down; the safety heartbeat covers that)
+# s: a leg reading older than this [robot time] is not judged, and once none has come for this
+# long [steady time] the arms and the steps halt (base.SkillsBase.arm_halt_reason): the safety
+# heartbeat does not stop with /joint_states. They come at 100 Hz, in the RoboCasa sim with
+# pauses of 0.05 s at most. Unmeasured on the real H1-2.
 LEG_STATE_MAX_AGE_SEC = 0.5
 
 

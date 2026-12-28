@@ -70,6 +70,7 @@ def test_g1_grasp_frame_moves_target_the_pinch_frame(g1):
         sent.append(goal)
         return None
 
+    g1._last_leg_reading = g1._monotonic()
     _lookup(g1, 'left_dex3_grasp_frame', 'left_grasp_frame')
     g1._send_action = fake_send
     g1.measured_frame_pose = lambda *_a, **_k: None

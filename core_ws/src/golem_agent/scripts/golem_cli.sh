@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Open a terminal agent, on its own subscription login, that can use the robot and nothing else.
 #
-# Usage: golem_cli.sh claude|agy|codex [--yes] [the agent's own arguments...]
+# Usage: golem_cli.sh claude|agy|codex [--yes|--unattended] [the agent's own arguments...]
 #   golem_cli.sh claude                      chat in the terminal
 #   golem_cli.sh agy --yes -p 'step back'    one instruction, then exit
 #   --yes   do not ask before each motion; refused on domain 0, the real robot. Without it a
 #           one-shot run (-p, codex exec) cannot move the robot, as nobody can answer
+#   --unattended   --yes on the real robot too. For the chat node, whose operator has the
+#           stop and the estop; do not use it in a terminal
 # Environment: GOLEM_MCP_PORT, the node's mcp_port (default 8765).
 # Exit status: 1 when the node does not answer, the agent is not installed or its organization
 # blocks the server; 2 on bad usage; otherwise the agent's.
@@ -22,7 +24,11 @@ fail() { echo "golem_cli.sh: $*" >&2; exit 1; }
 AGENT=${1:-}
 case "$AGENT" in claude|agy|codex) shift ;; *) usage ;; esac
 YES=0
-if [ "${1:-}" = --yes ]; then YES=1; shift; fi
+UNATTENDED=0
+case "${1:-}" in
+    --yes) YES=1; shift ;;
+    --unattended) YES=1; UNATTENDED=1; shift ;;
+esac
 command -v "$AGENT" >/dev/null || fail "$AGENT is not installed"
 
 # The node answers with its DDS domain.
@@ -32,8 +38,12 @@ ANSWER=$(curl -fsS --noproxy '*' --max-time 5 "$BASE/robot") ||
 DOMAIN=$(sed -nE 's/^\{"domain": ?([0-9]+)\}$/\1/p' <<< "$ANSWER")
 [ -n "$DOMAIN" ] || fail "$BASE is not golem_agent"
 if [ "$DOMAIN" = 0 ]; then
-    [ "$YES" = 0 ] || fail '--yes is refused on domain 0: a person confirms every motion of the real robot'
-    echo 'golem_cli.sh: DOMAIN 0, THE REAL ROBOT. Confirm a motion only with the estop in hand.' >&2
+    if [ "$UNATTENDED" = 1 ]; then
+        echo 'golem_cli.sh: DOMAIN 0, THE REAL ROBOT. It moves without asking: keep the estop in hand.' >&2
+    else
+        [ "$YES" = 0 ] || fail '--yes is refused on domain 0: a person confirms every motion of the real robot'
+        echo 'golem_cli.sh: DOMAIN 0, THE REAL ROBOT. Confirm a motion only with the estop in hand.' >&2
+    fi
 fi
 
 # toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)

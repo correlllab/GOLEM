@@ -132,8 +132,9 @@ class Chat(Node):
 
     def command(self):
         """Return the command line of one turn; the prompt goes to its standard input."""
-        # --yes: nobody is there to answer a question
-        command = ['bash', str(self._script), self.agent, '--yes',
+        # --unattended: nobody is there to answer a question, on the real robot either.
+        # SAFETY: the operator's checks are the estop, /agent/stop and the agent node's own
+        command = ['bash', str(self._script), self.agent, '--unattended',
                    '-p', '--output-format', 'stream-json', '--verbose']
         return command + (['--resume', self._session] if self._session else [])
 

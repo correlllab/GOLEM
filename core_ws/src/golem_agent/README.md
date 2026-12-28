@@ -35,7 +35,7 @@ core_ws/src/golem_agent/scripts/golem_cli.sh claude                      # chat
 core_ws/src/golem_agent/scripts/golem_cli.sh agy --yes -p 'Step 0.2 m left'   # once, sim only
 ```
 
-A chat asks before every motion. `--yes` does not, and is refused on domain 0. A one-shot
+A chat asks before every motion. `--yes` does not, and is refused on domain 0 (the chat's own option is not). A one-shot
 run without `--yes` can look but not move.
 
 ### Talk to it over ROS
@@ -49,7 +49,8 @@ ros2 topic echo /agent/log --qos-durability transient_local
 ros2 service call /agent/stop std_srvs/srv/Trigger
 ```
 
-**Nobody is asked before a motion.** A prompt during a turn is refused, not queued.
+**Nobody is asked before a motion, on the real robot either** (`golem_cli.sh --unattended`,
+which only the chat uses). Keep the estop in hand. A prompt during a turn is refused, not queued.
 `/agent/stop` ends the turn, then cancels what the agent moved; it is not an emergency stop.
 
 ## Public interfaces

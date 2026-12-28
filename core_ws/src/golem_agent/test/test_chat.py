@@ -83,7 +83,7 @@ def test_a_prompt_is_a_turn_of_one_conversation(talk):
     operator.say('--help $(id)')
     assert _until(lambda: states[-1] == 'idle' and len(_texts(log, 'text')) == 1)
     first = _texts(log, 'text')[0]
-    assert first.startswith('--help $(id)|claude --yes -p') and '--resume' not in first
+    assert first.startswith('--help $(id)|claude --unattended -p') and '--resume' not in first
     operator.say('again')
     assert _until(lambda: len(_texts(log, 'text')) == 2)
     assert _texts(log, 'text')[1].endswith('--resume s1')

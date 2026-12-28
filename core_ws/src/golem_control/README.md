@@ -67,7 +67,7 @@ Record `/lowstate` in an authorized session, the robot supported and still in th
 both soles flat and loaded. Then estimate the offset offline:
 
 ```bash
-ros2 run golem_control calibrate_imu "${bag:?Set the recording path}"
+ros2 run golem_control calibrate_imu --robot h12 "${bag:?Set the recording path}"
 ```
 
 Discard a recording it warns about: the feet disagree by more than 0.5 deg. A floor slope adds to

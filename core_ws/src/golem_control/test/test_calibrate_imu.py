@@ -21,7 +21,7 @@ RATE = 100.0  # Hz of the made-up recordings
 @pytest.fixture(scope='module')
 def kinematics():
     """Return the installed H1-2's leg kinematics."""
-    return calibrate_imu.LegKinematics()
+    return calibrate_imu.LegKinematics('h12')
 
 
 def _frame_quat(kinematics, q, frame):
@@ -89,7 +89,7 @@ def test_recovers_the_offset_from_a_bag(kinematics, tmp_path, capsys):
     """The command finds the offset in a bag, both feet agree, and it loads as a config."""
     _write_bag(tmp_path / 'stand', _standing(kinematics))
     out = tmp_path / 'result.json'
-    assert calibrate_imu.main([str(tmp_path / 'stand'), '--json', str(out)]) == 0
+    assert calibrate_imu.main(['--robot', 'h12', str(tmp_path / 'stand'), '--json', str(out)]) == 0
     printed = capsys.readouterr().out
     assert 'roll +0.350 pitch -2.400' in printed and 'WARNING' not in printed
     (result,) = json.loads(out.read_text()).values()
@@ -128,5 +128,5 @@ def test_says_why_a_bag_gives_no_estimate(kinematics, tmp_path, capsys):
     _write_bag(tmp_path / 'other', hanging, topic='/other')
     for name, reason in (('hanging', 'both feet loaded'), ('other', 'has no /lowstate'),
                          ('missing', 'is not a bag folder')):
-        assert calibrate_imu.main([str(tmp_path / name)]) == 1
+        assert calibrate_imu.main(['--robot', 'h12', str(tmp_path / name)]) == 1
         assert reason in capsys.readouterr().err

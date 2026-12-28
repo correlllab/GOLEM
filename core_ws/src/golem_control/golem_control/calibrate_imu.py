@@ -1,10 +1,10 @@
 """
-Estimate the H1-2 torso IMU's orientation calibration (roll, pitch) from recorded /lowstate.
+Estimate a robot's torso IMU orientation calibration (roll, pitch) from recorded /lowstate.
 
 Record the robot standing still with both soles flat on level ground and carrying weight, then
 run offline:
 
-    ros2 run golem_control calibrate_imu <bag folder> [<bag folder> ...]
+    ros2 run golem_control calibrate_imu --robot <robot> <bag folder> [<bag folder> ...]
 
 In each run of still samples with both knees loaded, the leg kinematics from each sole, taken as
 level, give imu_link's tilt; the reported quaternion's tilt against it is the calibration. Each
@@ -39,22 +39,22 @@ TOPIC = '/lowstate'
 
 
 class LegKinematics:
-    """Give imu_link's tilt from the leg and torso joint angles of the H1-2."""
+    """Give imu_link's tilt from the leg and torso joint angles."""
 
-    def __init__(self, urdf: str | None = None) -> None:
-        """Load the H1-2's body model from urdf, by default the installed one."""
+    def __init__(self, robot: str, urdf: str | None = None) -> None:
+        """Load robot's body model from urdf, by default the installed one."""
         from dataclasses import replace
 
         from golem_control.model.profile import load_profile
         from golem_control.model.robot_model import RobotModel
         import pinocchio as pin
 
-        profile = replace(load_profile('h12'), collision=None)
+        profile = replace(load_profile(robot), collision=None)
         if urdf is not None:
             profile = replace(profile, urdf_path=urdf)
-        robot = RobotModel(profile)
-        self._pin, self._model, self._data = pin, robot.model_body, robot.data_body
-        self.num_motor = robot.num_motor
+        body = RobotModel(profile)
+        self._pin, self._model, self._data = pin, body.model_body, body.data_body
+        self.num_motor = body.num_motor
         for frame in (IMU_FRAME, *FEET):
             if not self._model.existFrame(frame):
                 raise ValueError(f'{profile.urdf_path} has no frame {frame}')
@@ -157,12 +157,15 @@ def _report(name: str, result: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     """Print each bag's estimate and their spread; return 1 if a bag gives none."""
+    from golem_control.model.profile import known_robots
+
     th = StillThresholds()
     parser = argparse.ArgumentParser(
-        description="Estimate the H1-2 torso IMU's roll and pitch offset from recorded /lowstate."
+        description="Estimate a torso IMU's roll and pitch offset from recorded /lowstate."
     )
+    parser.add_argument('--robot', required=True, choices=known_robots())
     parser.add_argument('bags', nargs='+', help='rosbag2 folders with /lowstate')
-    parser.add_argument('--urdf', help='H1-2 URDF (default: the installed one)')
+    parser.add_argument('--urdf', help='URDF (default: the installed one)')
     parser.add_argument('--stride', type=int, default=5, help='use every n-th sample, n >= 1')
     parser.add_argument('--min-still-s', type=float, default=1.0,
                         help='shortest still run to use, s')
@@ -180,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     th = StillThresholds(args.max_leg_dq, args.max_gyro, args.knee_load_tau)
     results = {}
     try:
-        kinematics = LegKinematics(args.urdf)
+        kinematics = LegKinematics(args.robot, args.urdf)
         for bag in args.bags:
             data = read_lowstate(bag, kinematics.num_motor)
             result = estimate(data, kinematics, th, args.min_still_s, args.stride)

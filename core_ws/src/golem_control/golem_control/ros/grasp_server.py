@@ -454,6 +454,10 @@ class GraspTargetServer:
         goal.outcome = (outcome, message)
         goal.done.set()
 
+    def fail_active(self, message: str) -> None:
+        """End the running goal, if any, as FAILED with message; a queued goal starts next."""
+        self._end_active(Result.FAILED, message)
+
     def abort_all(self, message: str) -> None:
         """Abort running and queued goals as FAILED with message."""
         with self._lock:

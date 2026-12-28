@@ -64,9 +64,14 @@ Edit per-robot configs in `config/<robot>/`:
 ## 5. Safety and limitations
 
 - **Only `golem_safety` writes `rt/lowcmd`.** `golem_control` publishes only to `/safety/lowcmd_*`.
-- **Single IK solver:** Both `upper_control_node` and `whole_body_control_node` use Pink QP IK (`golem_control.ik.solver.IKSolver`) with `SelfCollisionBarrier` (32 closest sphere pairs).
+- **Single IK solver:** Both `upper_control_node` and `whole_body_control_node` solve goals with Pink QP IK (`golem_control.ik.solver.IKSolver`) and `SelfCollisionBarrier` (32 closest sphere pairs).
 - **Mutually exclusive stacks:** Never run `split_control` (`upper_control_node` + `lower_control_node`) alongside `whole_body_control_node`.
 - **Real-robot startup:** Requires `sim:=false` and `start_position_verified:=true` after physically supporting the robot and verifying its start pose.
+- **Whole-body faults:** a `/lowstate` older than 0.1 s pauses the commands until a new one comes; after 1 s it also ends the arm goals. A fault of the arms (no IK solution) ends the goal as `FAILED` and holds the arms while the legs go on. A non-finite state, observation or command, or a false or silent heartbeat, silences the node until it is restarted.
+- **Whole-body arm goals:** the joint solution is searched in a process of its own, never in the control tick, so the arms start a moment after a goal is accepted. A goal farther than 15 cm or 0.5 rad from the hand that no start posture reaches ends `FAILED`, and the arms hold; a nearer one is approached as closely as possible and can turn the elbows by up to 1 rad where a wrist is at its limit. Between goals one least-squares step a tick follows the stance; the torso and elbows stay within 0.35 rad of the solved posture. If the search process ends, every arm goal fails and the legs go on; restart the bringup. A goal is `REACHED` after 0.5 s within 15 mm and 0.1 rad.
+- **Whole-body tick:** the node runs its tick, `/lowstate` and the heartbeat in one thread and logs its tick times once a minute. The policy was trained at 100 Hz: with more than 1 % of the ticks over 10 ms, don't walk or move the arms.
+- **Whole-body arm guard:** when `golem_safety`'s arm guard sees an arm about to touch the body or the other arm on the measured joints, both arms and the torso hold there, the goals end as `FAILED` with a message starting `arm guard: `, and a new goal starts after 0.5 s. The legs go on. It is a last stop, not a planner: plan arm paths with `golem_ompl`.
+- **Whole-body holds:** a canceled or timed-out goal holds the measured joints. A hand that something keeps more than 15 mm off its goal stops pressing, so a load picked up a moment before can sag.
 - **Lazy ML imports:** Importing `golem_control`, `golem_control.model.profile`, or `golem_control.lifecycle.*` never imports `torch`, `onnxruntime`, `pinocchio`, or `pink`.
 
 ## 6. Testing and troubleshooting

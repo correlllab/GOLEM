@@ -5,17 +5,12 @@ The model's own meshes and finger hinges stand in for the gripper at every openi
 faces for a held or a foreign object. Everything is in the left or right gripper's mount frame:
 x and y across the palm, y the way the fingers close, z out of it (m).
 """
-import os
-
+from golem_ros2_models.paths import model_dir, urdf_path
 from golem_slam import robot_geometry
 import numpy as np
 import pytest
 from urdf_chain import link_transform
 
-# the checkout's ros_assets, as in test_mid360_frames.py
-URDFS = os.path.dirname(os.environ.get('H12_URDF', os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..', 'CL_Assets',
-    'ros_assets', 'h1_2_magpie_ros.urdf')))
 # rad of the finger hinges: open as in the ROS copy, at both ends of a 5 cm block's grasp, closed
 OPENINGS = (0.0, 1.0, 1.4, 2.05)
 PADDING = 0.05
@@ -23,32 +18,16 @@ PADDING = 0.05
 BLOCK = 0.05
 
 
-def _read(name):
-    """Return a URDF of the checkout's CL_Assets, skipping when it has none."""
-    path = os.path.join(URDFS, name)
-    if not os.path.isfile(path):
-        pytest.skip(f'no URDF at {path}')
-    with open(path) as source:
-        return source.read()
-
-
-def _mesh_path(name):
-    """Return the file in CL_Assets/meshes of a mesh either URDF names."""
-    part = 'magpie' if '/magpie/' in name else 'h1_2'
-    return os.path.join(URDFS, '..', 'meshes', part, os.path.basename(name))
-
-
 @pytest.fixture(scope='module')
 def gripper():
     """Return (URDF with moving hinges, link boxes before and after the gap is closed)."""
-    ros, moving = _read('h1_2_magpie_ros.urdf'), _read('h1_2_magpie.urdf')
-    patch = pytest.MonkeyPatch()
-    patch.setattr(robot_geometry, 'resolve_mesh_path', _mesh_path)
-    try:
-        before = robot_geometry.link_boxes(ros, PADDING)
-        points = robot_geometry.link_collision_points(moving)
-    finally:
-        patch.undo()
+    with open(urdf_path('h12', ros=True)) as source:
+        ros = source.read()
+    with open(urdf_path('h12')) as source:
+        # its mesh paths are relative to the model's directory
+        moving = source.read().replace('"meshes/', f'"{model_dir("h12")}/meshes/')
+    before = robot_geometry.link_boxes(ros, PADDING)
+    points = robot_geometry.link_collision_points(moving)
     after = dict(before)
     for side in 'lr':
         robot_geometry.close_gap(after, ros, f'{side}g_left_finger', f'{side}g_right_finger')

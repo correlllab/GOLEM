@@ -46,7 +46,6 @@ BARRIER_PAIRS = 32  # closest self-collision sphere pairs constrained per QP ste
 LIMIT_APPROACH_TIME = 0.2  # s braking time constant into position limits
 JOINT_SPEED_CAP = 0.83  # rad/s startup per-joint cap
 LIMITED_STEP_SLACK_WEIGHT = 1e6
-KEEP_COST = 0.1  # weight of a held goal's posture, beside the frame tasks' 50 and 30
 
 
 @dataclass
@@ -95,7 +94,6 @@ class IKSolver:
         self.last_attempts: list[IKResult] = []
         self.posture_task = pink.tasks.PostureTask(cost=1e-3)
         self.config_task = pink.tasks.PostureTask(cost=30.0)
-        self.keep_task = pink.tasks.PostureTask(cost=KEEP_COST)
         self.torso_task: pink.tasks.PostureTask | None = None
 
         self.configuration = pink.Configuration(
@@ -361,27 +359,21 @@ class IKSolver:
         )
 
     def solve_steps(
-        self, q_seed: np.ndarray, iters: int = 3, alpha: float = 0.05, posture=None
+        self, q_seed: np.ndarray, iters: int = 3, alpha: float = 0.05
     ) -> IKResult:
         """
         Run a fixed number of warm-started Pink QP iterations from q_seed.
 
         Used by whole-body control for fast bounded-latency tracking per tick while
         enforcing SelfCollisionBarrier, position limits, and optional torso centering.
-        posture: reduced q (rad) the free motion stays at, without torso centering; None: q_seed's
-        own, which each iteration moves on.
         Raises NoIKSolution when the QP has no finite solution.
         """
         q_red = self._clamp_reduced(self._normalize_reduced_seed(q_seed, 'warm'))
         self.configuration_reduced.update(q_red)
-        tasks = self._active_tasks()
-        if posture is not None:
-            self.keep_task.set_target(self._clamp_reduced(posture))
-            tasks = [*self.frame_tasks.values(), self.keep_task]
         for _ in range(max(1, int(iters))):
             self.posture_task.set_target_from_configuration(self.configuration_reduced)
             try:
-                vel = self._ik_reduced(tasks, alpha)
+                vel = self._ik_reduced(self._active_tasks(), alpha)
             except (
                 pink.exceptions.PinkError,
                 qpsolvers.exceptions.QPError,

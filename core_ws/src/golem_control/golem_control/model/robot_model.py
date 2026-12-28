@@ -504,24 +504,11 @@ class RobotModel:
         tf = self.get_frame_transformation_body(frame_name, q)
         return tf[:3, 3].copy(), quat_unique(quat_from_matrix(tf[:3, :3]))
 
-    def get_link_com_jacobian_body(self, link: str, q: np.ndarray) -> np.ndarray:
-        """
-        Return the 6 x body-joint Jacobian of link at body q, in the pelvis frame.
-
-        The linear rows are those of the link's own centre of mass (without links fixed to it),
-        the point PhysX takes them at in training.
-        """
+    def link_com(self, link: str) -> np.ndarray:
+        """Return link's own centre of mass (m, link frame), without links fixed to it."""
         if link not in self._link_coms:
             self._link_coms[link] = _link_com(self.profile.urdf_path, link)
-        jac = pin.computeFrameJacobian(
-            self.model_body,
-            self.data_body,
-            np.asarray(q, dtype=float),
-            self.model_body.getFrameId(link),
-            pin.ReferenceFrame.LOCAL_WORLD_ALIGNED,
-        )
-        offset = self.get_frame_transformation_body(link, q)[:3, :3] @ self._link_coms[link]
-        return np.vstack([jac[:3] - pin.skew(offset) @ jac[3:], jac[3:]])
+        return self._link_coms[link]
 
     def get_frame_transformation_reduced(self, frame_name: str,
                                          q_reduced: np.ndarray) -> np.ndarray:

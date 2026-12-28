@@ -23,29 +23,22 @@ def rest_goal(ctrl, arms=(0, 1)):
 
 # -- point 11: an arm solve that fails -----------------------------------------------------
 
-@pytest.mark.parametrize('when', ['at_the_goal', 'on_the_way'])
-def test_a_qp_without_a_solution_keeps_the_last_arm_target(monkeypatch, when):
+def test_a_qp_without_a_solution_keeps_the_last_arm_target(monkeypatch):
     """SAFETY: legs and arms go on with finite targets when the arms' QP has no solution."""
     from golem_control.ik import solver
     ctrl = make_controller()
     state = state_at(ctrl.default)
     ctrl.reset(state)
     goal = rest_goal(ctrl, [0])
-    goal = {0: (goal[0][0] + [0.05, 0.0, 0.05], goal[0][1])}
 
     def fail(*args, **kwargs):
         """Fail as Pink does when the solver finds nothing."""
         raise solver.pink.exceptions.NoSolutionFound(None, None)
 
-    if when == 'on_the_way':
-        ctrl.request_grasp_goal(goal)
-        ctrl.step(state)
     kept = ctrl.seed_q.copy()
     monkeypatch.setattr(solver.pink, 'solve_ik', fail)
-    if when == 'at_the_goal':
-        ctrl.request_grasp_goal(goal)
-    for _ in range(4):   # one for each start posture
-        assert np.isfinite(ctrl.step(state).q).all()
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.05, 0.0, 0.05], goal[0][1])})
+    assert np.isfinite(ctrl.step(state).q).all()
     np.testing.assert_allclose(ctrl.seed_q, kept, atol=1e-9)
     assert 'NoSolutionFound' in ctrl.take_arm_fault()
 

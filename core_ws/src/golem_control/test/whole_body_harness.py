@@ -6,8 +6,9 @@ topics, the service and the action only, so that its tests hold for any way the 
 inside. Everything runs on the test domain of conftest.py, never 0.
 """
 
-import gc
+import atexit
 import functools
+import gc
 import os
 import threading
 import time
@@ -20,6 +21,7 @@ from golem_control.controllers.whole_body import (
     WholeBodyController,
     WholeBodyState,
 )
+from golem_control.ik.goal_search import GoalSearchProcess
 import numpy as np
 from rcl_interfaces.msg import Log
 import rclpy
@@ -93,12 +95,42 @@ def _built(owner):
                                arms_runtime=Actor(np.zeros(15)))
 
 
-def make_controller(legs=None, arms=None, **overrides):
-    """Return a controller on the shipped export with stand-in actors (default: zeros)."""
+@functools.lru_cache(maxsize=1)
+def _search_process(spec_key):
+    """Return the process that searches the arm goals of every node under test."""
+    process = GoalSearchProcess(_SPECS[spec_key])
+    process.wait_ready(60.0)
+    atexit.register(process.close)
+    return process
+
+
+_SPECS = {}
+
+
+class SharedSearch:
+    """Lend the search process to one node, which must not end it."""
+
+    def __init__(self, spec):
+        """Start the process for the first node."""
+        _SPECS[spec.robot] = spec
+        process = _search_process(spec.robot)
+        self.start, self.poll, self.cancel = process.start, process.poll, process.cancel
+
+    def close(self):
+        """Give the last search up; the process serves the next node."""
+        self.cancel()
+
+
+def make_controller(legs=None, arms=None, make_search=None, **overrides):
+    """
+    Return a controller on the shipped export with stand-in actors (default: zeros).
+
+    make_search: as WholeBodyController's; without it the arm goals are solved at once.
+    """
     return WholeBodyController(
         shipped_cfg(**overrides), imu_calibration=ZERO_CALIBRATION,
         legs_runtime=legs or Actor(np.zeros(12)), arms_runtime=arms or Actor(np.zeros(15)),
-        robot_model=_built('node').robot_model)
+        robot_model=_built('node').robot_model, make_search=make_search)
 
 
 def state_at(q, dq=None, quat=LEVEL):
@@ -153,7 +185,7 @@ class Rig:
         node's parameters.
         """
         from golem_control.ros.whole_body_node import make_executor, WholeBodyControlNode
-        self.ctrl = controller or make_controller()
+        self.ctrl = controller or make_controller(make_search=SharedSearch)
         values = {'robot': 'h12', 'calibration_key': 'h12_sim', **parameters}
         if prepose_ramp_s is not None:
             values['prepose_ramp_s'] = prepose_ramp_s

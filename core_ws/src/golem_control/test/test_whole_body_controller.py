@@ -26,7 +26,7 @@ def test_whole_body_controller_steps_nav_and_pink_arm_goal(torch_threads):
 
     ctrl = WholeBodyController(cfg, profile=profile, imu_calibration=cal)
     assert ctrl.robot_model.model_body_reduced.nq == 15
-    assert ctrl.ik_solver.torso_task is not None
+    assert ctrl.search.solver.torso_task is not None
 
     state = WholeBodyState(
         q=ctrl.default.copy(),
@@ -63,7 +63,6 @@ def test_whole_body_controller_steps_nav_and_pink_arm_goal(torch_threads):
     ctrl.request_grasp_goal({0: (target_pos, left_quat)})
     assert ctrl.mode is Mode.ARM
 
-    # the joint solution is searched one IK iteration a step
     for _ in range(100):
         cmd = ctrl.step(state)
         assert np.all(np.isfinite(cmd.q))

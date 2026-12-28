@@ -12,7 +12,9 @@ import weakref
 
 import numpy as np
 import pytest
-from whole_body_harness import Actor, make_controller, Result, UPPER, wait_for
+from whole_body_harness import Actor, make_controller, Result, SharedSearch, UPPER, wait_for
+
+from golem_control.ik.goal_search import SearchResult
 
 LOWSTATE_TIMEOUT_S = 0.1     # s: no command on an older /lowstate
 MARGIN_S = 0.04              # s for a message under way
@@ -112,7 +114,7 @@ def test_a_lost_heartbeat_silences_the_node_for_good(whole_body, how, phase):
 def test_a_non_finite_number_silences_the_node(whole_body, what):
     """SAFETY: a NaN measured, observed or asked for is never sent; the node lives, silent."""
     legs, arms = Actor(np.zeros(12)), Actor(np.zeros(15))
-    rig = whole_body(make_controller(legs=legs, arms=arms))
+    rig = whole_body(make_controller(legs=legs, arms=arms, make_search=SharedSearch))
     rig.engage()
     if what in ('legs', 'arms'):
         {'legs': legs, 'arms': arms}[what].out = np.full(12 if what == 'legs' else 15, np.nan)
@@ -222,29 +224,19 @@ def test_a_goal_out_of_reach_while_walking_ends_and_the_next_one_works(whole_bod
 
 # -- point 11: an arm solve that fails -----------------------------------------------------
 
-@pytest.mark.parametrize('when', ['at_the_goal', 'on_the_way'])
-def test_a_goal_without_an_ik_solution_fails_and_the_legs_go_on(whole_body, monkeypatch, when):
+def test_a_goal_without_an_ik_solution_fails_and_the_legs_go_on(whole_body):
     """SAFETY: a QP without a solution ends the arm goal alone; the next goal works."""
-    from golem_control.ik import solver
-
-    def fail(*args, **kwargs):
-        """Fail as Pink does when the solver finds nothing."""
-        raise solver.pink.exceptions.NoSolutionFound(None, None)
-
     rig = whole_body()
     rig.engage()
     rig.follow = True
     time.sleep(0.3)
     first = len(rig.lower)
     sent = time.monotonic()
-    with monkeypatch.context() as patch:
-        if when == 'at_the_goal':
-            patch.setattr(solver.pink, 'solve_ik', fail)
-        _, failed = rig.send_goal(0, *shifted_goal(rig, 0, [0.1, 0.0, 0.1]), timeout=10.0)
-        if when == 'on_the_way':
-            time.sleep(0.5)
-            patch.setattr(solver.pink, 'solve_ik', fail)
-        result = outcome(failed, 5.0)
+    poll = rig.ctrl.search.poll
+    rig.ctrl.search.poll = lambda: poll() and SearchResult(None, 'NoSolutionFound')
+    _, failed = rig.send_goal(0, *shifted_goal(rig, 0, [0.1, 0.0, 0.1]), timeout=10.0)
+    result = outcome(failed, 5.0)
+    rig.ctrl.search.poll = poll
     assert result.outcome == Result.FAILED and 'NoSolutionFound' in result.message, result.message
     ended = rig.upper[-1].q(UPPER)
     time.sleep(1.0)      # to brake
@@ -272,7 +264,7 @@ def test_the_gait_follows_real_time_and_each_step_uses_a_new_state(whole_body):
         time.sleep(0.014)
         return np.zeros(12)
 
-    rig = whole_body(make_controller(legs=Actor(slow)))
+    rig = whole_body(make_controller(legs=Actor(slow), make_search=SharedSearch))
     rig.engage()
     rig.mark = 26
     time.sleep(0.6)
@@ -297,7 +289,7 @@ def test_ticks_that_all_come_late_leave_the_inputs_heard(whole_body):
         time.sleep(0.014)
         return np.zeros(12)
 
-    rig = whole_body(make_controller(legs=Actor(slow)))
+    rig = whole_body(make_controller(legs=Actor(slow), make_search=SharedSearch))
     rig.engage()
     time.sleep(0.6)
     rig.walk[rig.cmd_vel] = 0.3

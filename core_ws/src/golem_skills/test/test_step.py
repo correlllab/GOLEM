@@ -924,8 +924,10 @@ def _stops_at(node, *poses):
     left = iter(poses)
 
     def settle(run, cfg):
-        """Put the base at the next pose and return its error from the target."""
-        node.pose = list(next(left))
+        """Walk the base to the next pose at 0.3 m/s and return its error from the target."""
+        there = list(next(left))
+        node.t += math.dist(node.pose[:2], there[:2]) / 0.3
+        node.pose = there
         return base_error(node._step_odom(cfg), node._step_target)
     node._step_drive = lambda run, cfg, phase: None
     node._step_settle = settle

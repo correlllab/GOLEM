@@ -37,6 +37,9 @@ While the skill drives, an obstacle in the map nearer ahead than `step_stop_dist
 it step back, unless something is behind, and end BLOCKED; so does anything that comes into the
 rest of the way. A map that no longer comes ends it HALTED (_step_guard).
 
+Odometry that moved farther than the robot can walk ends a step HALTED and refuses the next
+ones until it is back where it was (odom_watch), whether it jumped during a step or between two.
+
 The command law, the error, the stop and settle decisions and the forward bound are pure
 functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
 sim's /clock under use_sim_time); the odometry's age is the node's clock minus the TF stamp.
@@ -82,6 +85,7 @@ from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TR
                              LeanTrend, lean_warning, worst_margin)
 from ..actions.execution import MotionRun
 from ..base import POSTURE_ANG_TOL, POSTURE_LIN_TOL
+from ..odom_watch import OdomWatch
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
@@ -110,6 +114,8 @@ ONBOARD_WAIT_SEC = 2.0
 ONBOARD_POLL_SEC = 0.05
 # Hz of the command loop; the leg node zeroes a /cmd_vel older than 0.5 s
 STEP_RATE_HZ = 20.0
+# s between two looks at the odometry while no step is driven
+ODOM_LOOK_SEC = 0.1
 # own /cmd_vel messages remembered, to tell them from another publisher's
 OWN_CMD_MEMORY = 40
 # s of robot time in which the skill's own message on Nav2's topic comes back to it
@@ -1334,6 +1340,9 @@ class StepSkill:
             self._step_nav_pub = self.create_publisher(Twist, nav_topic, 10)
             self.create_subscription(Twist, nav_topic, self._step_on_nav_cmd_vel, 10,
                                      callback_group=self._cb_group)
+        # SAFETY: watched between steps too: a jump during a grasp moves the next step's map
+        self._step_jump = OdomWatch()
+        self.create_timer(ODOM_LOOK_SEC, self._step_look_at_odom, callback_group=self._cb_group)
         # the least leg margin over the last seconds, for the step's own leg checks
         self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
@@ -1508,6 +1517,9 @@ class StepSkill:
         moment after start-up.
         """
         end = time.monotonic() + wait
+        jumped = self._step_look_at_odom()
+        if jumped is not None:
+            return jumped
         while True:
             stack = self._step_onboard.stack()
             why = refusal(stack) or self._step_choice()[1]
@@ -1636,6 +1648,29 @@ class StepSkill:
         age = (self.get_clock().now() - Time.from_msg(tf.header.stamp)).nanoseconds * 1e-9
         return ((t.x, t.y, _yaw(tf.transform.rotation)), age), None
 
+    def _step_look_at_odom(self):
+        """Show the watch the latest odometry; return why the position is not known, or None."""
+        got, _ = self._step_base_pose()
+        if got is None:
+            return self._step_jump.fault()
+        (x, y, _yaw_now), age = got
+        stamp = self.robot_now() - age
+        # after a stall several poses come at once; only from one to the next is a jump plain
+        for t in self._step_jump.unseen(stamp):
+            at = self._step_place_at(t)
+            if at is not None:
+                self._step_jump.update(t, *at)
+        return self._step_jump.update(stamp, x, y)
+
+    def _step_place_at(self, stamp):
+        """Return base_footprint's (x, y) in odom at `stamp` (s of the node's clock), or None."""
+        try:
+            t = self.tf_buffer.lookup_transform(
+                ODOM_FRAME, BASE_FRAME, Time(nanoseconds=int(stamp * 1e9))).transform.translation
+        except TransformException:
+            return None
+        return t.x, t.y
+
     def _step_in_workspace(self, dx, dy, dyaw):
         """
         Raise REFUSED when the move from here leaves the operator's workspace polygon.
@@ -1656,7 +1691,7 @@ class StepSkill:
             raise _StepEnd(R.REFUSED, f'outside the workspace: {why}')
 
     def _step_odom(self, cfg):
-        """Return the live (x, y, yaw) in odom; raise _StepEnd HALTED when stale or missing."""
+        """Return the live (x, y, yaw) in odom; raise _StepEnd HALTED when it cannot be used."""
         got, why = self._step_base_pose()
         if got is None:
             raise _StepEnd(R.HALTED, f'odometry lost: {why}')
@@ -1665,6 +1700,10 @@ class StepSkill:
         if age > cfg.odom_timeout:
             raise _StepEnd(R.HALTED, f'odometry stale: {ODOM_FRAME} -> {BASE_FRAME} is '
                                      f'{age:.2f} s old (limit {cfg.odom_timeout:.2f} s)')
+        # SAFETY: a fresh pose may be metres off: a move steered on it walks there
+        jumped = self._step_look_at_odom()
+        if jumped is not None:
+            raise _StepEnd(R.HALTED, jumped)
         self._step_last_pose = pose
         return pose
 
@@ -1711,6 +1750,9 @@ class StepSkill:
         halt = self.arm_halt_reason()
         if halt is not None:
             raise _StepEnd(R.HALTED, f'halted: {halt}')
+        jumped = self._step_look_at_odom()
+        if jumped is not None:
+            raise _StepEnd(R.HALTED, jumped)
         # SAFETY: only a controller that walks may be commanded: a fault ends the move, and a
         # command must not wait for the next engage
         why = refusal(self._step_onboard.stack())

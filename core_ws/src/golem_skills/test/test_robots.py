@@ -48,7 +48,8 @@ def test_every_profile_covers_both_arms(name):
 def test_every_posture_is_a_pelvis_position_and_a_unit_quaternion(name):
     """Every posture pose is (x, y, z) in reach of the pelvis and a unit (qx, qy, qz, qw)."""
     p = ROBOTS[name]
-    for posture in (p.prep_posture, *p.staging_postures.values()):
+    for posture in (p.prep_posture, *p.staging_postures.values(),
+                    *filter(None, (p.walk_posture, p.walk_unwind))):
         for pose in posture.values():
             assert len(pose) == 7
             assert np.linalg.norm(pose[:3]) < 1.0

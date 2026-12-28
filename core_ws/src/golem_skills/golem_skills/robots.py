@@ -67,6 +67,9 @@ class RobotProfile:
     # the one Nav2's outline (golem_slam's config/<robot>/nav2.yaml) covers the hands in;
     # None: they stay where they are
     walk_posture: Optional[dict] = None
+    # arm -> pinch-frame pose (as prep_posture) the hands go by when they reach walk_posture
+    # with an elbow out: one that leaves the elbows a single place, from where they end right
+    walk_unwind: Optional[dict] = None
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
@@ -114,6 +117,16 @@ H12_HOME = {
     'right': (0.4660, -0.2095, 0.0956, 0.0, 0.0, 0.0, 1.0),
 }
 
+# The hands beside the chest, raised and turned outward: the body and the wrists' pitch limits
+# leave the elbows one place there, and from it the hands' way to 'home' ends with home's
+# joints. Found and checked by kinematics on golem_control's two arm controllers, from the
+# staging and look postures; golem_control may stop up to 14 mm and 0.10 rad short of it.
+# Unmeasured on the real H1-2.
+H12_UNWIND = {
+    'left': (0.3460, 0.3444, 0.3440, -0.4654, -0.4899, -0.0315, 0.7365),
+    'right': (0.3460, -0.3444, 0.3440, 0.4654, -0.4899, 0.0315, 0.7365),
+}
+
 # The H1-2's hand-camera looks (look_aim.py), designed offline on golem_upper_ik's IK
 # model from 'prep' (reach_model.ReachModel) and the RoboCasa hand camera's model
 # (the 5 cm Blocks cubes in two rows 0.10 m apart, columns at 0 and +/-0.20 m, the
@@ -155,6 +168,7 @@ H12 = RobotProfile(
     pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'},
     prep_posture=H12_PREP,
     walk_posture=H12_HOME,
+    walk_unwind=H12_UNWIND,
     # 'staging_left' and 'staging_right': the grasping arm above the workspace
     # for a steep top-down approach, the other arm at 'prep'. Their wrist yaw
     # sits 6.8 mrad inside golem_upper_ik's clip, and each side's own measured

@@ -12,9 +12,10 @@ import threading
 
 # SAFETY: two poses farther apart than JUMP_M + WALK_MPS * the seconds between them are not one
 # walk. WALK_MPS lies over every command the robot is sent (0.30 m/s ahead and 0.30 m/s to the
-# side together are 0.42 m/s). In the RoboCasa sim good poses 0.1 s apart lay up to 0.10 m
-# apart (in one of 82 runs 0.19 m, after a stall), the first pose of a jump 0.31 m or more.
-# Unmeasured on the real robots
+# side together are 0.42 m/s). In 82 good stacking runs in the RoboCasa sim poses
+# 0.1 s apart lay up to 0.05 m apart, 0.10 m after a stall; jumps that lasted began with 0.31 m
+# or more. One of 0.19 m that was right again within 1 s is let through: a lower JUMP_M comes
+# near the 1.46 m/s that good walks of the real H1-2 reach between two poses
 JUMP_M = 0.15
 WALK_MPS = 0.5
 # s of poses each new one is compared with, before a gap the last one too

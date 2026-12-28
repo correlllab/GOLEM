@@ -1,0 +1,10 @@
+# Constraints for RosDockerfile: the MCP Python SDK, golem_agent's tool server.
+-c ros-amd64.txt
+httpx-sse==0.4.3
+mcp==1.19.0
+pydantic-settings==2.15.0
+python-dotenv==1.2.5
+python-multipart==0.0.32
+sse-starlette==3.5.1
+starlette==1.7.0
+uvicorn==0.54.0

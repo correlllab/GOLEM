@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Open a terminal agent, on its own subscription login, that can use the robot and nothing else.
+#
+# Usage: golem_cli.sh claude|agy|codex [--yes] [the agent's own arguments...]
+#   golem_cli.sh claude                      chat in the terminal
+#   golem_cli.sh agy --yes -p 'step back'    one instruction, then exit
+#   --yes   do not ask before each motion; refused on domain 0, the real robot. Without it a
+#           one-shot run (-p, codex exec) cannot move the robot, as nobody can answer
+# Environment: GOLEM_MCP_PORT, the node's mcp_port (default 8765).
+# Exit status: 1 when the node does not answer, the agent is not installed or its organization
+# blocks the server; 2 on bad usage; otherwise the agent's.
+#
+# Run it on the computer that runs golem_agent's node: in the ros container, which has all three
+# agents (log in to each once), or outside it.
+# SAFETY: an agent with a shell could publish to /cmd_vel itself, past every check of the node.
+# So each one starts without its shell, file and web tools, in a directory of its own.
+set -euo pipefail
+
+usage() { sed -n '2,/^#$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+fail() { echo "golem_cli.sh: $*" >&2; exit 1; }
+
+AGENT=${1:-}
+case "$AGENT" in claude|agy|codex) shift ;; *) usage ;; esac
+YES=0
+if [ "${1:-}" = --yes ]; then YES=1; shift; fi
+command -v "$AGENT" >/dev/null || fail "$AGENT is not installed"
+
+# The node answers with its DDS domain.
+BASE=http://127.0.0.1:${GOLEM_MCP_PORT:-8765}
+ANSWER=$(curl -fsS --noproxy '*' --max-time 5 "$BASE/robot") ||
+    fail "no golem_agent on $BASE: start it with 'ros2 launch golem_agent agent.launch.py'"
+DOMAIN=$(sed -nE 's/^\{"domain": ?([0-9]+)\}$/\1/p' <<< "$ANSWER")
+[ -n "$DOMAIN" ] || fail "$BASE is not golem_agent"
+if [ "$DOMAIN" = 0 ]; then
+    [ "$YES" = 0 ] || fail '--yes is refused on domain 0: a person confirms every motion of the real robot'
+    echo 'golem_cli.sh: DOMAIN 0, THE REAL ROBOT. Confirm a motion only with the estop in hand.' >&2
+fi
+
+# toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)
+READ='get_state look wait_goal cancel recall'
+MOTION='step go_to navigate explore locate grasp place move_hand set_hand'
+ALLOWED=$READ
+[ "$YES" = 0 ] || ALLOWED="$READ $MOTION"
+
+# list PREFIX SUFFIX NAME...: print the names as the inside of a JSON array.
+list() {
+    local prefix=$1 suffix=$2 out='' name
+    shift 2
+    for name in "$@"; do out+="${out:+,}\"$prefix$name$suffix\""; done
+    printf '%s' "$out"
+}
+
+# A directory of its own: no project's instructions or files come along.
+WORK=${XDG_STATE_HOME:-$HOME/.local/state}/golem_agent
+mkdir -p "$WORK/.agents/agents"
+cd "$WORK"
+
+case "$AGENT" in
+claude)
+    # --tools "": no built-in tool; --setting-sources "": no hooks, plugins or permission rules
+    # of the user's coding setup
+    printf '{"mcpServers":{"golem":{"type":"http","url":"%s/mcp"}}}\n' "$BASE" > mcp.json
+    exec claude --tools "" --setting-sources "" --strict-mcp-config --mcp-config "$WORK/mcp.json" \
+        --allowedTools "$(printf 'mcp__golem__%s,' $ALLOWED)" "$@"
+    ;;
+agy)
+    # The agent file leaves out the built-in tools; the rules deny them again. An ask rule goes
+    # before the allow rule of the whole server.
+    # eager: agy otherwise leaves each tool's arguments in a file, which the rules deny it.
+    EAGER=$(list '' '":{"eager":true}' $READ $MOTION)
+    printf '{"mcpServers":{"golem":{"serverUrl":"%s/mcp","tools":{%s}}}}\n' "$BASE" "${EAGER//\}\"/\}}" \
+        > .agents/mcp_config.json
+    cat > .agents/agents/golem.md <<'AGENT_FILE'
+---
+name: golem
+description: Controls the GOLEM robot through its MCP tools
+mainAgent: true
+excludeDefaultComponents: true
+tools: []
+---
+You control a humanoid robot, only through the tools of the golem MCP server. Start with
+get_state, and look before you move. One motion runs at a time: call wait_goal until it has
+ended, and read the result before the next one. To move an object, grasp it, check that the
+grasp succeeded, then place it. Never work round a refusal. Call cancel when
+something looks wrong, and tell the user: they hold the emergency stop, you do not.
+AGENT_FILE
+    ASK=''
+    [ "$YES" = 1 ] || ASK=$(list 'mcp(golem/' ')' $MOTION)
+    exec agy --agent golem --settings "$(printf \
+        '{"permissions":{"allow":["mcp(golem/*)"],"ask":[%s],"deny":["command(*)","write_file(*)","read_file(*)","read_url(*)","execute_url(*)"]}}' \
+        "$ASK")" "$@"
+    ;;
+codex)
+    SERVER=(-c "mcp_servers.golem.url=\"$BASE/mcp\""
+            -c 'mcp_servers.golem.default_tools_approval_mode="prompt"')
+    for tool in $ALLOWED; do
+        SERVER+=(-c "mcp_servers.golem.tools.$tool.approval_mode=\"approve\"")
+    done
+    # An organization's managed policy can switch MCP servers off; only its admin can allow one.
+    STATUS=$(codex "${SERVER[@]}" mcp list 2>&1 | grep -E '^golem ' || true)
+    case "$STATUS" in
+        '') fail 'codex does not list the golem server: its organization may not allow it' ;;
+        *disabled*) fail "codex may not use the golem server: $(grep -oE 'disabled.*' <<< "$STATUS" | sed 's/  .*//')" ;;
+    esac
+    OFF=()
+    for feature in shell_tool unified_exec apps plugins browser_use computer_use image_generation \
+                   multi_agent hooks; do
+        OFF+=(--disable "$feature")
+    done
+    exec codex "${SERVER[@]}" -c 'web_search="disabled"' "${OFF[@]}" --sandbox read-only "$@"
+    ;;
+esac

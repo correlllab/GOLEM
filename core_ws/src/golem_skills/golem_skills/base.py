@@ -229,6 +229,8 @@ DIRECT_GOAL_MAX_RAD = 0.35
 # (the straight-line approach's tolerances); only the last uses the caller's
 SPLIT_LIN_TOL = 0.025
 SPLIT_ANG_TOL = 0.10
+# s of the node clock: older odometry does not say where the pelvis is now
+PELVIS_MAX_AGE_SEC = 0.5
 # s of robot time each goal of a retraction after a balance trip may take
 RETRACT_GOAL_SEC = 6.0
 # the tag of the contact guard's back-off move, which the guard itself does not judge
@@ -426,6 +428,12 @@ class SkillsBase(SkillClients, Perception, Node):
                 10, callback_group=self._cb_group)
             for arm in ARMS
         }
+        self.declare_parameter('pelvis_shift_limit', 0.0, ParameterDescriptor(
+            description=('m: an arm move stops, and its arms retract, once odometry has the '
+                         'pelvis this far (horizontally) from where the move began; 0: off; '
+                         'read per move')))
+        # m: the limit of the move in flight, and the pelvis' (x, y) in world_frame as it began
+        self._pelvis_limit, self._pelvis_start = 0.0, None
         # frame -> its 4x4 transform to its arm's pinch frame (fixed), read
         # from TF once (_pinch_offset)
         self._pinch_offsets = {}
@@ -940,6 +948,44 @@ class SkillsBase(SkillClients, Perception, Node):
         self._lean_trend.add(self.robot_now(), worst[1])
         return lean_warning(worst, self._lean_trend.shrink_rate())
 
+    def _pelvis_xy(self):
+        """Return the pelvis' (x, y) [m] in world_frame, or None without recent odometry."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', Time())
+        except TransformException:
+            return None
+        # the stamp is the node clock's time, which robot_now() is not on the real robot
+        age_ns = self.get_clock().now().nanoseconds - Time.from_msg(tf.header.stamp).nanoseconds
+        if age_ns * 1e-9 > PELVIS_MAX_AGE_SEC:
+            return None
+        return tf.transform.translation.x, tf.transform.translation.y
+
+    def _watch_pelvis(self, tag):
+        """Note where the pelvis is as the arm move `tag` begins, if pelvis_shift_limit is on."""
+        self._pelvis_limit = float(self.get_parameter('pelvis_shift_limit').value)
+        self._pelvis_start = self._pelvis_xy() if self._pelvis_limit > 0.0 else None
+        if self._pelvis_limit > 0.0 and self._pelvis_start is None:
+            self.get_logger().warn(f'arm move [{tag}]: no recent odometry, so only the leg '
+                                   'margins are watched, not how far the pelvis moves')
+
+    def _pelvis_halt_reason(self):
+        """
+        Return why the pelvis has moved too far for the arm move in flight, or None.
+
+        SAFETY: a robot that loses its balance slowly drifts off before a leg joint nears its
+        estop. Without recent odometry this judges nothing; the leg margins still do.
+        """
+        if self._pelvis_start is None:
+            return None
+        now = self._pelvis_xy()
+        if now is None:
+            return None
+        moved = math.dist(now, self._pelvis_start)
+        if moved <= self._pelvis_limit:
+            return None
+        return (f'the pelvis moved {moved * 100:.1f} cm since the arm move began '
+                f'(limit {self._pelvis_limit * 100:.1f} cm)')
+
     def _arm_move_halt_reason(self, targets=None, do_plan=True, starts=None):
         """
         Return why the arm goal in flight must stop: an arm halt, or the balance guard.
@@ -957,7 +1003,7 @@ class SkillsBase(SkillClients, Perception, Node):
         halt = self.arm_halt_reason()
         if halt is not None:
             return halt
-        balance = self.balance_halt_reason()
+        balance = self.balance_halt_reason() or self._pelvis_halt_reason()
         if balance is None:
             return None
         worst = self._worst_leg_margin()
@@ -1083,7 +1129,8 @@ class SkillsBase(SkillClients, Perception, Node):
         not measured within GRASP_POSE_WAIT_SEC, no unplanned goal is sent: how long
         the move is, is not known.
 
-        SAFETY: when the balance guard stops the move (balance_halt_reason), the
+        SAFETY: when the balance guard stops the move (balance_halt_reason,
+        _pelvis_halt_reason, which counts over the whole move and not per goal), the
         arms go back to the poses the move started from (_retract_after_trip) and
         the move returns False.
         """
@@ -1094,6 +1141,7 @@ class SkillsBase(SkillClients, Perception, Node):
                   for arm in targets}
         self._balance_trip = None
         self._contact_trip = None
+        self._watch_pelvis(tag)
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
                                          stable_stop_msgs, lin_tol, ang_tol)
         if self._balance_trip is not None:

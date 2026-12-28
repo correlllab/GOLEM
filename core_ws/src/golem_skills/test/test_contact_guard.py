@@ -127,6 +127,7 @@ class FakeSkills:
         self._grasp_poses = {'left': (pose_at(hand), 0.0)}
         self.contact_guard_backoff_m = 0.02
         self.sent = []
+        self._watch_pelvis = lambda _tag: None
         for name in ('_send_grasp_move', '_contact_back_off', '_latest_pinch_pose'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
 

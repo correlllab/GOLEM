@@ -46,6 +46,13 @@ class FakeSkills:
                      '_send_relieving', '_latest_pinch_pose', '_arm_move_halt_reason'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
 
+    def _watch_pelvis(self, _tag):
+        """Watch no pelvis."""
+
+    def _pelvis_halt_reason(self):
+        """Return that the pelvis stayed where it was."""
+        return None
+
     def latest_joint_state(self):
         """Return no joint state for the stub arm planner."""
         return None

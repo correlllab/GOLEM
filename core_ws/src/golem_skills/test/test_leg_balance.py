@@ -28,6 +28,7 @@ class FakeNode:
         self._lean_trend = LeanTrend()
         self._balance_trip = self._stance_halt = None
         self.arm_halt_reason = lambda: None
+        self._pelvis_halt_reason = lambda: None
         self.get_logger = lambda: types.SimpleNamespace(error=lambda _text: None)
         for name in ('leg_balance', '_worst_leg_margin', 'balance_halt_reason',
                      '_arm_move_halt_reason'):

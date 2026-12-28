@@ -317,8 +317,8 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 # the whole-body controller's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
 # started by this script for both
 case "$ARM_STACK" in
-    upper_ik) LAUNCH_ARGS="h12_sim.launch.py" CONFIRM=/control/confirm_engage ;;
-    lmg) LAUNCH_ARGS="lmg_sim.launch.py" CONFIRM=/control/confirm_engage ;;
+    upper_ik) LAUNCH_ARGS="h12_sim.launch.py agent:=none" CONFIRM=/control/confirm_engage ;;
+    lmg) LAUNCH_ARGS="lmg_sim.launch.py agent:=none" CONFIRM=/control/confirm_engage ;;
     *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
 esac
 HARNESS_CMD=true

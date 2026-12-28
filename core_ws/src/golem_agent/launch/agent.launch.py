@@ -88,6 +88,7 @@ def generate_launch_description():
         output='screen',
         prefix=prefix,
         parameters=[{
+            'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
             'agent': LaunchConfiguration('agent'),
             'mcp_port': ParameterValue(LaunchConfiguration('mcp_port'), value_type=int),
         }],

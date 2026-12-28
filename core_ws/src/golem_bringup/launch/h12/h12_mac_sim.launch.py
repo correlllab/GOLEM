@@ -40,6 +40,8 @@ def generate_launch_description():
         # Everything that runs on the robot, against the sim.
         include('golem_bringup', 'h12/h12_sim.launch.py', {
             'policy': LaunchConfiguration('policy'),
+            # no skills and no camera images on the Mac sim for the agent to use
+            'agent': 'none',
             # no head camera cloud on the Mac sim, so the planner does not wait for one
             'planner_obstacles': obstacles_text([OCTOMAP_CLOUD]),
         }),

@@ -18,6 +18,7 @@
   <exec_depend>golem_safety</exec_depend>
   <exec_depend>golem_control</exec_depend>
   <exec_depend>golem_ompl</exec_depend>
+  <exec_depend>golem_agent</exec_depend>
   <exec_depend>golem_ros2_models</exec_depend>
   <exec_depend>dex_3</exec_depend>
   <exec_depend>cl_realsense</exec_depend>

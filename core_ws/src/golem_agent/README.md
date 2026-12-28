@@ -24,7 +24,8 @@ With `agent:=claude` it also runs Claude for the prompts on `/agent/prompt`
 ([Talk to it over ROS](#talk-to-it-over-ros)).
 
 It is ready when it logs `receiving every stream`, or names only streams you do not run.
-No bringup starts it. The node starts its MCP server on `http://127.0.0.1:8765/mcp`; without the
+The H1-2's robot-side bringups start it with `agent:=claude`; pass them `agent:=none` before
+starting it by hand. The node starts its MCP server on `http://127.0.0.1:8765/mcp`; without the
 `mcp` Python package, an `ros` image built before it was added, rebuild the image or pass
 `mcp:=false`.
 

@@ -14,8 +14,8 @@ command bus; ROS uses 0 when it is unset. The leg node's check
 policy starts no node; then the includes start at once: the sensor drivers with the hand
 cameras and the grippers (h12_real_drivers, each behind its use_* argument), navigation, the
 state publishers (h12_state), the command path (h12_control with the hardware estop:
-estop_node, then safety_node and upper_control_node after h12_control's default delays) and
-the leg controller (h12_lowerbody).
+estop_node, then safety_node and upper_control_node after h12_control's default delays), the
+leg controller (h12_lowerbody) and the agent with its tool server (agent).
 
 SAFETY: a bare launch commands no joint. The legs and the arms are behind
 start_position_verified:=true:
@@ -36,6 +36,7 @@ so lidar and joint-state stamps share one clock), or check that level_odom logs 
 "waiting for body->pelvis".
 """
 
+from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
@@ -77,6 +78,7 @@ def generate_launch_description():
                               description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
         *driver_arguments(),
+        *agent_arguments(),
 
         # SAFETY: first, so a refused policy or run config starts no node: the leg
         # block, which checks them too, is included after the others. It checks only
@@ -98,4 +100,7 @@ def generate_launch_description():
         }),
         # The legs.
         include('golem_bringup', 'h12/h12_lowerbody.launch.py', legs),
+        # The agent and its tool server, unless agent is none; it moves nothing before the
+        # operator's first prompt.
+        agent_block(wall_time),
     ])

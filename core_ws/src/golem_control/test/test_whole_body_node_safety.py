@@ -87,6 +87,56 @@ def test_a_joint_out_of_place_is_never_taken_over(whole_body):
     assert not rig.confirm()[0] and not rig.engaged
 
 
+def test_the_pre_pose_is_slow_unless_told_otherwise(whole_body):
+    """SAFETY: started without its launch file the node ramps for 6 s, at most .25 rad/s."""
+    rig = whole_body(prepose_ramp_s=None)
+    assert rig.node.get_parameter('prepose_ramp_s').value == 6.0
+    assert rig.node.get_parameter('prepose_max_vel').value == 0.25
+
+
+def test_no_joint_target_is_faster_than_the_limit_on_the_ramp(whole_body):
+    """SAFETY: the ramp grows with the way, so that its fastest moment keeps prepose_max_vel."""
+    rig = whole_body(prepose_ramp_s=0.05, prepose_max_vel=0.25)
+    rig.q[3] += 0.4
+    rig.beating = True
+    assert wait_for(lambda: rig.lower and abs(
+        rig.lower[-1].msg.motor_cmd[3].q - rig.ctrl.default[3]) < 1e-6, 6.0)
+    targets = np.array([c.msg.motor_cmd[3].q for c in rig.lower])
+    fastest = np.abs(np.diff(targets)).max() / rig.ctrl.dt
+    assert 0.2 < fastest < 0.26
+
+
+# -- the torso IMU -------------------------------------------------------------------------
+
+def test_a_simulators_calibration_is_refused_on_the_robots_domain():
+    """SAFETY: h12_sim removes no offset, so it is refused on domain 0 and only there."""
+    from golem_control.ros.whole_body_node import check_calibration_key
+    check_calibration_key('h12', 0)
+    check_calibration_key('h12_sim', 1)
+    with pytest.raises(ValueError, match='h12_sim'):
+        check_calibration_key('h12_sim', 0)
+
+
+@pytest.mark.parametrize('pitch_deg, warned', [(0.0, False), (2.0, True)])
+def test_a_tilt_unlike_the_soles_is_warned_about_once(whole_body, monkeypatch, pitch_deg, warned):
+    """SAFETY: standing still on both feet, an IMU more than 1 deg off the soles is reported."""
+    from golem_control.ros import whole_body_node as module
+    monkeypatch.setattr(module, 'TILT_CHECK_HOLD_S', 0.3)
+    rig = whole_body()
+    ankle = rig.ctrl.default[[1, 3, 4]].sum()     # rad: the soles' pitch in the pelvis
+    half = 0.5 * (math.radians(pitch_deg) - ankle)
+    rig.quat = [math.cos(half), 0.0, math.sin(half), 0.0]
+    rig.engage()
+    time.sleep(0.6)
+    lines = [line for line in rig.log if line.startswith('IMU tilt')]
+    assert not lines, 'the knees carry nothing yet'
+    rig.tau[[3, 9]] = -20.0
+    assert wait_for(lambda: any(line.startswith('IMU tilt') for line in rig.log), 3.0)
+    time.sleep(0.6)
+    lines = [line for line in rig.log if line.startswith('IMU tilt')]
+    assert len(lines) == 1 and ('more than 1 deg' in lines[0]) is warned, lines
+
+
 # -- the heartbeat ------------------------------------------------------------------------
 
 @pytest.mark.parametrize('how', ['false', 'silent'])

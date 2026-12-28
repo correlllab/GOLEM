@@ -18,6 +18,7 @@ import os
 import numpy as np
 import yaml
 
+from golem_control.controllers.whole_body_export import check_export
 from golem_control.ik.arm_pipeline import ArmPipeline, ArmPipelineConfig
 from golem_control.ik.goal_search import InlineGoalSearch, SolverSpec, add_wrist_tasks
 from golem_control.ik.solver import IKSolver
@@ -27,7 +28,13 @@ from golem_control.model.arm_range import solution_ranges
 from golem_control.model.body_poses import BodyPoses
 from golem_control.model.profile import RobotProfile, load_profile
 from golem_control.model.robot_model import RobotModel, compute_stance_frame
-from golem_control.sensors.imu import correct_imu, resolve_calibration
+from golem_control.sensors.imu import (
+    correct_imu,
+    FEET,
+    fk_projected_gravity,
+    IMU_FRAME,
+    resolve_calibration,
+)
 from golem_control.sensors.rotations import (
     compute_pose_error,
     projected_gravity,
@@ -181,6 +188,7 @@ class WholeBodyController:
         self.num_upper = len(self.upper_slots)
         self.ee_frames = tuple(cfg['arms']['ee_frames'])
         self.num_arms = len(self.ee_frames)
+        check_export(cfg, self.num_joints, self.num_legs, self.num_upper)
 
         self.kp = np.asarray(cfg['kp'], dtype=np.float64)
         self.kd = np.asarray(cfg['kd'], dtype=np.float64)
@@ -189,9 +197,7 @@ class WholeBodyController:
         self.clip_actions = float(cfg.get('clip_actions', 10.0))
         self.torque_headroom = cfg.get('torque_headroom')
         self.leg_scales = np.asarray(cfg['leg_action_scales'], dtype=np.float64)
-        self.arm_residual_scales = np.asarray(
-            cfg.get('arm_residual_scales', np.zeros(self.num_upper)), dtype=np.float64
-        )
+        self.arm_residual_scales = np.asarray(cfg['arm_residual_scales'], dtype=np.float64)
 
         # Target bounds from profile limits + target_margin + optional target_limits override
         margin = float(cfg.get('target_margin', 0.0))
@@ -396,6 +402,23 @@ class WholeBodyController:
             )
             self._stance_of = state
         return self._stance
+
+    def standing_tilts(self, state: WholeBodyState) -> tuple[np.ndarray, np.ndarray] | None:
+        """
+        Return the projected gravity the policy sees and the one the level soles give, or None.
+
+        None unless the controller stands: no velocity command and no arm goal.
+        """
+        if self.mode is not Mode.NAV or self._cmd_raw.any():
+            return None
+        if float(np.linalg.norm(self._cmd_filt)) >= self.zero_cmd_eps:
+            return None
+        imu = self.poses.get_frame_pose_body(IMU_FRAME, state.q)[1]
+        soles = [
+            fk_projected_gravity(self.poses.get_frame_pose_body(foot, state.q)[1], imu)
+            for foot in FEET
+        ]
+        return projected_gravity(self.corrected_state(state).quat), np.mean(soles, axis=0)
 
     def grasp_to_wrist_pose(
         self, arm: int, pos: np.ndarray, quat_wxyz: np.ndarray

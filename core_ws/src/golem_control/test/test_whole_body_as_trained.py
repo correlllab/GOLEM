@@ -5,7 +5,7 @@ Ported from lmg_deploy's test_controller.py. The actors are stand-ins; the expor
 model and the IK are the shipped ones.
 """
 
-from golem_control.sensors.rotations import compute_pose_error, quat_apply
+from golem_control.sensors.rotations import compute_pose_error, quat_apply, quat_mul
 import numpy as np
 from whole_body_harness import make_controller, state_at, term_slice, UPPER
 
@@ -78,3 +78,22 @@ def test_the_arms_go_to_the_default_posture_after_a_reset():
     want = np.clip(ctrl.default[UPPER], ctrl.arm_pipeline.cfg.ik_lower,
                    ctrl.arm_pipeline.cfg.ik_upper)
     np.testing.assert_allclose(ctrl.arm_pipeline.ik_q, want, atol=1e-3)
+
+
+def test_a_torso_that_lags_does_not_turn_the_gravity_the_arms_are_held_against():
+    """The arms' gravity offset takes the pelvis from the measured torso angle, not the target."""
+    ctrl = make_controller(torque_headroom=None)
+    tilt = np.array([np.cos(0.1), 0.0, np.sin(0.1), 0.0])   # the pelvis pitched by 0.2 rad
+    offsets = []
+    for torso in (0.0, 0.4):
+        q = ctrl.default.copy()
+        q[12] = torso
+        _, imu = ctrl.robot_model.get_frame_pose_body(ctrl.robot_model.imu_frame, q)
+        state = state_at(q)
+        state.quat = quat_mul(tilt, imu)
+        ctrl.reset(state)
+        ctrl.arm_pipeline.reset(ctrl.default[UPPER])
+        ctrl.arm_pipeline.integral[:] = 0.0
+        command = ctrl.step(state).q[UPPER]
+        offsets.append(command - ctrl.arm_pipeline.ik_q - ctrl.arm_pipeline.integral)
+    np.testing.assert_allclose(offsets[1], offsets[0], atol=1e-6)

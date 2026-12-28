@@ -460,6 +460,13 @@ class WholeBodyController:
             )
         )
 
+    def _imu_quat_at(self, q: np.ndarray, corr: WholeBodyState) -> np.ndarray:
+        """Return the IMU's attitude (wxyz) at body q (rad) with the pelvis as corr measures it."""
+        frame = self.robot_model.imu_frame
+        _, measured = self.robot_model.get_frame_pose_body(frame, corr.q)
+        _, there = self.robot_model.get_frame_pose_body(frame, q)
+        return quat_mul(quat_mul(corr.quat, quat_conjugate(measured)), there)
+
     def _integral_step(self, q: np.ndarray, wrist_errors: np.ndarray) -> np.ndarray:
         """
         Return the upper joints' damped least-squares step (rad) on both wrists' pose errors.
@@ -621,7 +628,7 @@ class WholeBodyController:
         q_grav = corr.q.copy()
         q_grav[self.upper_slots] = self.arm_pipeline.ik_q
         gravity_tau = self.robot_model.dynamics.get_gravity_compensation(
-            q_grav, imu_quat=corr.quat
+            q_grav, imu_quat=self._imu_quat_at(q_grav, corr)
         )[self.upper_slots]
         upper_target = self.arm_pipeline.step(
             self.seed_q,

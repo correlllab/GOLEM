@@ -181,12 +181,23 @@ class UpperControlNode(Node):
         ctrl = self.controller
         frames = dict(zip(ARMS, (gf.name for gf in self.profile.grasp_frames)))
         joint_ids = ctrl.arm_joint_ids(targets)
-        stop_ref = ctrl.stop_reference(joint_ids)
         ctrl.bias_joints = joint_ids
-        ctrl.update_ik_solver()
+        try:
+            return self._move_grasp_frames(goal_handle, targets, frames, joint_ids)
+        finally:
+            ctrl.clear_frame_tasks()
+            ctrl.bias_joints = None
+
+    def _move_grasp_frames(self, goal_handle, targets, frames, joint_ids):
+        """Run _execute_grasp's goal on the targeted arms' joints and end it."""
+        ctrl = self.controller
         ctrl.clear_frame_tasks()
         for arm, mat in targets.items():
             ctrl.add_frame_task(f'{arm}_grasp', frames[arm], mat)
+        ctrl.update_ik_solver()
+        # SAFETY: only after update_ik_solver(), which may change the torque bias a cancel's stop
+        # measures from: with the bias before it the stopped arms would step
+        stop_ref = ctrl.stop_reference(joint_ids)
 
         timeout = self._goal_timeout(goal_handle.request.timeout)
         judge = GoalJudge(self.threshold_linear, self.threshold_angular, GRASP_SETTLE_S)
@@ -197,52 +208,48 @@ class UpperControlNode(Node):
         blocked = None
         steps_owed = 1
         errors = {arm: (0.0, 0.0) for arm in ARMS}
-        try:
-            while clock.now() - start_time < timeout:
-                step_start = clock.now()
-                if not ik_converged:
-                    for _ in range(steps_owed):
-                        vel_err = float(np.max(np.abs(ctrl.control_step_reduced())))
-                        if vel_err < self.threshold_ik:
-                            break
-                else:
-                    ctrl.steady_state_step()
-
-                if goal_handle.is_cancel_requested:
-                    ctrl.stop_joints(joint_ids, stop_ref)
-                    return self._end_grasp(goal_handle, Result.CANCELED, 'canceled')
-
-                for arm in ARMS:
-                    if arm in targets:
-                        errors[arm] = ctrl.frame_pose_error(frames[arm], targets[arm])
-                fb = GraspFrameTarget.Feedback()
-                fb.left_error_m, fb.left_error_rad = errors['left']
-                fb.right_error_m, fb.right_error_rad = errors['right']
-                goal_handle.publish_feedback(fb)
-
-                if not ik_converged:
+        while clock.now() - start_time < timeout:
+            step_start = clock.now()
+            if not ik_converged:
+                for _ in range(steps_owed):
+                    vel_err = float(np.max(np.abs(ctrl.control_step_reduced())))
                     if vel_err < self.threshold_ik:
-                        ik_converged = True
-                        ctrl.init_steady_state()
-                else:
-                    limited = ctrl.steady_state_limited_joints
-                    if limited:
-                        blocked = ', '.join(
-                            f'{n} q={q:+.3f} (limit {lim:+.3f})' for n, q, lim in limited
-                        )
                         break
-                    if judge.reached(clock.now(), [errors[arm] for arm in targets]):
-                        reached = True
-                        break
+            else:
+                ctrl.steady_state_step()
 
-                dt = ctrl.dt
-                clock.sleep(max(0.0, dt - (clock.now() - step_start)))
-                steps_owed = min(
-                    CATCH_UP_STEPS, max(1, round((clock.now() - step_start) / dt))
-                )
-        finally:
-            ctrl.clear_frame_tasks()
-            ctrl.bias_joints = None
+            if goal_handle.is_cancel_requested:
+                ctrl.stop_joints(joint_ids, stop_ref)
+                return self._end_grasp(goal_handle, Result.CANCELED, 'canceled')
+
+            for arm in ARMS:
+                if arm in targets:
+                    errors[arm] = ctrl.frame_pose_error(frames[arm], targets[arm])
+            fb = GraspFrameTarget.Feedback()
+            fb.left_error_m, fb.left_error_rad = errors['left']
+            fb.right_error_m, fb.right_error_rad = errors['right']
+            goal_handle.publish_feedback(fb)
+
+            if not ik_converged:
+                if vel_err < self.threshold_ik:
+                    ik_converged = True
+                    ctrl.init_steady_state()
+            else:
+                limited = ctrl.steady_state_limited_joints
+                if limited:
+                    blocked = ', '.join(
+                        f'{n} q={q:+.3f} (limit {lim:+.3f})' for n, q, lim in limited
+                    )
+                    break
+                if judge.reached(clock.now(), [errors[arm] for arm in targets]):
+                    reached = True
+                    break
+
+            dt = ctrl.dt
+            clock.sleep(max(0.0, dt - (clock.now() - step_start)))
+            steps_owed = min(
+                CATCH_UP_STEPS, max(1, round((clock.now() - step_start) / dt))
+            )
 
         summary = ', '.join(
             f'{arm} {errors[arm][0] * 1000.0:.1f} mm {errors[arm][1]:.3f} rad'

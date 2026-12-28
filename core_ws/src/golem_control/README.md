@@ -38,7 +38,8 @@ Readiness check: wait for `/control/state` to report `holding` / `waiting_confir
 |---|---|---|---|
 | `/lowstate` | `unitree_hg/LowState` | Sub | Measured body joints and IMU (`mode_machine` 6 for H1-2, 5 for G1) |
 | `/safety/heartbeat` | `std_msgs/Bool` | Sub | `golem_safety` liveness (`false` or timeout latches fault) |
-| `/cmd_vel`, `/nav_cmd_vel` | `geometry_msgs/Twist` | Sub | Velocity commands (`vx`, `vy` m/s, `wz` rad/s); `/cmd_vel` preempts `/nav_cmd_vel` |
+| `/cmd_vel` | `geometry_msgs/Twist` | Sub | Velocity command (`vx`, `vy` m/s, `wz` rad/s). The split stack walks on nothing else: with `/cmd_vel` quiet it stands |
+| `/nav_cmd_vel` | `geometry_msgs/Twist` | Sub | Whole-body stack only: Nav2's velocity command, taken while `/cmd_vel` is quiet |
 | `/control/height` | `std_msgs/Float32` | Sub | Height command in policy units (e.g., m for FAME/HOMIE) |
 | `/safety/lowcmd_lower_in`, `/safety/lowcmd_upper_in` | `unitree_hg/LowCmd` | Pub | Body motor commands to `golem_safety` (never `rt/lowcmd`) |
 | `/control/state` | `std_msgs/String` (latched) | Pub | Lifecycle state |

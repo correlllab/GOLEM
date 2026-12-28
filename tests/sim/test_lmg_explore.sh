@@ -13,7 +13,7 @@
 # test_sim_stack.sh does. In its network namespace a ros container then runs
 # 'ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false
 # use_skills:=true' and the test's steps (test_lmg_explore.py drive): call
-# /marl_deploy_node/confirm_engage, as the operator does on the robot, wait for the policy
+# /control/confirm_engage, as the operator does on the robot, wait for the policy
 # node's release of the elastic band, Nav2 and /skill/frontier_explore, send one SkillFrontierExplore goal, record,
 # wait for its result. Then it stops the sim first (OUT/stop), with the robot standing under
 # the policy, and the bringup once the sim has saved its recording: stopping the bringup first

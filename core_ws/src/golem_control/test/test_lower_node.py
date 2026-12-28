@@ -1,4 +1,4 @@
-"""Check LowerControlNode ROS interfaces (/control/*, /cmd_vel, /nav_cmd_vel, IMU trim)."""
+"""Check LowerControlNode ROS interfaces (/control/*, /cmd_vel, IMU trim)."""
 
 import os
 import threading
@@ -37,7 +37,7 @@ def _wait(condition, timeout: float) -> bool:
     return bool(condition())
 
 
-def test_lower_node_engages_publishes_state_and_handles_nav_and_height(torch_threads):
+def test_lower_node_engages_publishes_state_and_takes_velocity_and_height(torch_threads):
     """Verify LowerControlNode publishes latched state/active_policy and engages on confirm."""
     pytest.importorskip('torch', reason='H1-2 ALMI runs on torch')
     prefix = '/test_lower_node_run'
@@ -83,7 +83,7 @@ def test_lower_node_engages_publishes_state_and_handles_nav_and_height(torch_thr
     beat_pub = helper.create_publisher(Bool, '/safety/heartbeat', 10)
     upper_pub = helper.create_publisher(LowCmd, '/safety/lowcmd_upper_in', 1)
     pose_pub = helper.create_publisher(PoseStamped, '/left_grasp_frame_pose', 10)
-    nav_pub = helper.create_publisher(Twist, '/nav_cmd_vel', 10)
+    cmd_pub = helper.create_publisher(Twist, '/cmd_vel', 10)
     height_pub = helper.create_publisher(Float32, '/control/height', 10)
     helper.create_subscription(LowCmd, '/safety/lowcmd_lower_in', lower_cmds.append, 10)
     helper.create_subscription(String, '/control/state', lambda m: states.append(m.data), LATCHED)
@@ -144,11 +144,13 @@ def test_lower_node_engages_publishes_state_and_handles_nav_and_height(torch_thr
         # Live IMU trim parameter update succeeds within range
         res = node.set_parameters([Parameter('imu_trim_pitch_deg', value=-1.0)])
         assert res[0].successful is True
-        # Height and nav_cmd_vel topics are accepted cleanly
+        # SAFETY: with /cmd_vel quiet nobody else moves the legs
+        assert node.count_subscribers('/nav_cmd_vel') == 0
+        # Height and cmd_vel topics are accepted cleanly
         height_pub.publish(Float32(data=0.9))
         twist = Twist()
         twist.linear.x = 0.2
-        nav_pub.publish(twist)
+        cmd_pub.publish(twist)
         time.sleep(0.1)
         assert len(lower_cmds) > 10
         assert node.supervisor.fault is None

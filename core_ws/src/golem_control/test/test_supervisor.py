@@ -1,4 +1,4 @@
-"""Verify LegSupervisor phases, readiness, /control/confirm_engage, /nav_cmd_vel and faults."""
+"""Verify LegSupervisor phases, readiness, /control/confirm_engage, /cmd_vel and faults."""
 
 from dataclasses import replace
 from types import SimpleNamespace
@@ -82,8 +82,8 @@ def _engage_supervisor(wait_for_confirm: bool = True):
     return sup, runner, logs, t
 
 
-def test_supervisor_lifecycle_confirm_and_nav_preemption():
-    """Supervisor engages on confirm, accepts /nav_cmd_vel, and preempts it with /cmd_vel."""
+def test_supervisor_stands_when_cmd_vel_goes_quiet():
+    """SAFETY: /cmd_vel moves the legs only until it is older than commands.timeout."""
     sup, runner, _, t = _engage_supervisor(wait_for_confirm=True)
     # Step continuously past commands.timeout (0.5 s) so post-engage ignore clears cleanly
     for _ in range(30):
@@ -92,19 +92,20 @@ def test_supervisor_lifecycle_confirm_and_nav_preemption():
         sup.on_state(_sample(int(round(t * 1000))), t, t, t)
     t += 0.02
     sup.on_heartbeat(True, t)
-    sup.on_nav_cmd(0.4, 0.0, 0.0, t)
-    out = sup.on_state(_sample(int(round(t * 1000))), t, t, t)
-    assert out is not None
+    sup.on_cmd(0.4, 0.0, 0.0, t)
+    assert sup.on_state(_sample(int(round(t * 1000))), t, t, t) is not None
     np.testing.assert_allclose(runner.inputs[-1].cmd, [0.4, 0.0, 0.0])
 
-    # Operator /cmd_vel zero preempts live /nav_cmd_vel
-    t += 0.02
-    sup.on_heartbeat(True, t)
-    sup.on_nav_cmd(0.4, 0.0, 0.0, t)
-    sup.on_cmd(0.0, 0.0, 0.0, t)
-    out = sup.on_state(_sample(int(round(t * 1000))), t, t, t)
-    assert out is not None
-    np.testing.assert_array_equal(runner.inputs[-1].cmd, np.zeros(3))
+    sent = t
+    while t < sent + 0.7:
+        t += 0.02
+        sup.on_heartbeat(True, t)
+        assert sup.on_state(_sample(int(round(t * 1000))), t, t, t) is not None
+        # one step either side of the 0.5 s is left out: robot time is rounded to 1 ms
+        if t - sent < 0.48:
+            np.testing.assert_allclose(runner.inputs[-1].cmd, [0.4, 0.0, 0.0])
+        elif t - sent > 0.52:
+            np.testing.assert_array_equal(runner.inputs[-1].cmd, np.zeros(3))
 
 
 def test_supervisor_faults_on_false_heartbeat_or_fall():

@@ -16,7 +16,7 @@ navigation, the static camera_link -> camera_color_optical_frame TF and RViz (us
 SAFETY: the sim runs the real robot's operator gates: the estop box the sim serves (ENTER
 on the sim's terminal or viewer presses it; golem_safety then latches until restart), and
 the leg policy holds its pre-pose until
-    ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+    ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 Every node joins the launching shell's ROS_DOMAIN_ID; safety_node refuses sim:=true on
 domain 0, the real robot's command bus, so export a sim domain first.
@@ -43,7 +43,7 @@ def generate_launch_description():
     # stamps agree with the simulation.
     sim_time = {'use_sim_time': 'true'}
     # The legs; the sim needs no operator check of the start pose, but its run config
-    # waits for /lowerbody/confirm_engage as the real one does.
+    # waits for /control/confirm_engage as the real one does.
     legs = {
         **sim_time,
         'start_position_verified': 'true',

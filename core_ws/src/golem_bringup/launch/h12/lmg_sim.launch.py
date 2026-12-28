@@ -20,7 +20,7 @@ lmg_real.launch.py is the real-robot counterpart.
 
 The operator gates are lmg_real's: start_position_verified:=true (default false) starts
 marl_deploy_node, which ramps to the policy's default pose and holds it, under the sim's
-elastic band, until ~/confirm_engage; the sim's estop box latches golem_safety as the real
+elastic band, until /control/confirm_engage; the sim's estop box latches golem_safety as the real
 one does (ENTER in the sim's terminal). The sim-only steps: once engaged the node releases
 the band through /elastic_band/toggle, and it reads the torso IMU with the sim's calibration
 (lmg_deploy's config/imu_calibration.yaml h12_sim: no offset, the sim's IMU being exact)

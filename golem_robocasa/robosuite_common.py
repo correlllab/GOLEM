@@ -258,7 +258,7 @@ def startup_arm_poses(motor_qpos, spawn, stages, first_arm_slot, steps=STARTUP_S
     """Return the poses of the controller's start-up arm moves from the spawn pose, for place_robot_collision_free.
 
     spawn is the body motors' spawn pose (rad) and motor_qpos their qpos indices. stages is
-    ((name, 14 arm angles rad), ...), golem_upper_ik's startup_sequence in order; the 14 arm
+    ((name, 14 arm angles rad), ...), golem_control's startup_sequence in order; the 14 arm
     motors start at slot first_arm_slot. Each move is sampled at steps points, its end
     included. Returns (qpos indices, values) pairs.
     """

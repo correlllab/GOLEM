@@ -2,9 +2,9 @@
 
 CL_Assets/robots/h1_2/joint_limits.yaml holds the measured stops and each joint's estop and
 target-clip offsets. Every package that bounds an H1-2 joint position must agree with it: the
-models (URDFs, MJCFs), golem_safety's joint table and presets, golem_upper_ik's clips,
-lmg_deploy's target bounds and golem_lowerbody_rl's leg target clips. golem_ompl and
-golem_skills' reach model take their limits from the URDF and golem_upper_ik, and the RoboCasa
+models (URDFs, MJCFs), golem_safety's joint table and presets, golem_control's IK
+clips, its whole-body policy's target bounds and its leg policies' target clips. golem_ompl and
+golem_skills' reach model take their limits from the URDF and golem_control, and the RoboCasa
 sim from robosuite_assets' MJCF. Needs PyYAML only (no ROS):
 
   python -m unittest discover -s tests/model -v
@@ -104,7 +104,7 @@ class SafetyTests(unittest.TestCase):
 
 
 class UpperIkTests(unittest.TestCase):
-    """golem_upper_ik's H1-2 configs clip at the table's target clip."""
+    """golem_control's H1-2 configs clip at the table's target clip."""
 
     def test_controller_clips_are_the_target_clip(self):
         """safety_split (torso and arms) and safety_full (every slot) clip at the table's."""
@@ -120,7 +120,7 @@ class UpperIkTests(unittest.TestCase):
 
 
 class LmgDeployTests(unittest.TestCase):
-    """lmg_deploy's H1-2 policy bounds its targets at the table's target clip."""
+    """golem_control's H1-2 policy bounds its targets at the table's target clip."""
 
     def test_target_limits_lie_inside_the_target_clip(self):
         """export.yaml's target_limits lie at or inside each stop less its target_clip_offset.
@@ -142,7 +142,7 @@ class LmgDeployTests(unittest.TestCase):
 
 
 class LegPolicyTests(unittest.TestCase):
-    """golem_lowerbody_rl's H1-2 leg policies keep their targets inside the target clip."""
+    """golem_control's H1-2 leg policies keep their targets inside the target clip."""
 
     def test_leg_clip_targets_lie_inside_the_target_clip(self):
         """Every H1-2 policy's clip_targets lie within each leg joint's target clip."""

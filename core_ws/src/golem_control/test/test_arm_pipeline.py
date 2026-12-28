@@ -41,6 +41,17 @@ def test_arm_pipeline_trajectory_and_gravity_offset():
     assert target[0] == pytest.approx(0.1 + 5e-4, abs=1e-5)
 
 
+def test_arm_pipeline_integral_adds_the_given_step_once_arrived():
+    """Verify the caller's step is integrated within its clamp, and only at the posture."""
+    pipe = _pipeline(torque_headroom=None)
+    still = {'q_measured': np.zeros(3), 'dq_measured': np.zeros(3), 'gravity_tau': np.zeros(3)}
+    pipe.step(seed_q=np.array([0.5, 0.0, 0.0]), integral_step=np.ones(3), **still)
+    np.testing.assert_array_equal(pipe.integral, 0.0)
+    pipe.reset(np.zeros(3))
+    pipe.step(seed_q=np.zeros(3), integral_step=np.array([0.1, -0.2, 100.0]), **still)
+    np.testing.assert_allclose(pipe.integral, [0.001, -0.002, pipe.cfg.integral_clamp])
+
+
 def test_arm_pipeline_residual_rl_hook_and_freeze_latch():
     """Verify residual RL action integrates into target and freezes after settle_s on goal."""
     pipe = _pipeline(residual_scales=np.array([0.2, 0.2, 0.2]), torque_headroom=0.85)

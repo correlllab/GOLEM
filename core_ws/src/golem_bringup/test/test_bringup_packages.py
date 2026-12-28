@@ -1,16 +1,16 @@
 """
 Test that both robots' bringups start the shared packages' nodes through their launch files.
 
-golem_bringup depends on golem_safety, golem_upper_ik and golem_lowerbody_rl. For the
-H1-2, h12_state.launch.py includes golem_upper_ik's robot_state.launch.py, and
+golem_bringup depends on golem_safety and golem_control. For the
+H1-2, h12_state.launch.py includes golem_control's robot_state.launch.py, and
 h12_control.launch.py, which needs sim from every top-level file, includes
-golem_upper_ik's upper_ik.launch.py first, whose pairing check refuses a
+golem_control's upper_control.launch.py first, whose pairing check refuses a
 frame_task_config that does not run with its safety_config, then golem_safety's
 safety_sim.launch.py or safety_real.launch.py, which always run estop_node (the sims on
 their own box). For the G1, g1_core.launch.py includes the same files: safety_node with
 robot g1, the safety config, sim as the top-level file says and no hardware estop, and
-frame_task_server and joint_state_publisher with robot g1. The H1-2's
-h12_lowerbody.launch.py includes golem_lowerbody_rl's lowerbody.launch.py with robot h12
+upper_control_node and joint_state_publisher with robot g1. The H1-2's
+h12_lowerbody.launch.py includes golem_control's lower_control.launch.py with robot h12
 and every argument it takes, behind start_position_verified (g1_core's include, robot g1,
 is in test_g1_launch.py). The nodes are read by walking those includes, as ros2 launch runs
 them. The launch tests need the workspace built and sourced.
@@ -19,6 +19,7 @@ them. The launch tests need the workspace built and sourced.
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import xml.etree.ElementTree as ElementTree
 
@@ -27,6 +28,7 @@ from golem_bringup import hand_cameras
 from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
 from golem_control.lifecycle import launch_check
+from golem_control.lifecycle.supervisor import CONFIRM_CALL
 from golem_ros2_models.paths import urdf_path
 from golem_safety import running_stack
 from launch import LaunchContext
@@ -723,3 +725,13 @@ def test_h12_bringups_check_no_leg_node_they_do_not_start(monkeypatch):
     check = _after_the_arguments(description)[0]
     assert isinstance(check, OpaqueFunction)
     assert not check.condition.evaluate(context)
+
+
+def test_the_operator_text_names_the_service_that_engages():
+    """Each confirm service named in a launch file is the one the nodes offer."""
+    offered = re.search(r'/\S*confirm_engage', CONFIRM_CALL).group()
+    named = {}
+    for path in sorted((PACKAGE / 'launch').rglob('*.py')):
+        for service in re.findall(r'/[\w/]*confirm_engage', path.read_text(encoding='utf-8')):
+            named.setdefault(service, []).append(path.name)
+    assert set(named) == {offered}, named

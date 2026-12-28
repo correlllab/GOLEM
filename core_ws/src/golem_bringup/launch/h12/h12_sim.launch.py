@@ -7,7 +7,7 @@ Start the simulator first: every node runs on its /clock. The leg node's check
 (golem_bringup.h12_legs.leg_check) runs first, so a refused policy starts no node; then
 everything starts at once: the state publishers (h12_state), the command path
 (h12_control as on the real robot: the safety/controller pairing check before any node,
-then estop_node on the sim's estop box, safety_node and frame_task_server with the real
+then estop_node on the sim's estop box, safety_node and upper_control_node with the real
 robot's configs and delays), the leg controller (h12_lowerbody, with the start pose taken
 as verified), the model servers and golem_skills (golem_vision_models; use_vision,
 default true, which h12_mac_sim.launch.py turns off: the Mac has no GPU for them),
@@ -16,7 +16,7 @@ navigation, the static camera_link -> camera_color_optical_frame TF and RViz (us
 SAFETY: the sim runs the real robot's operator gates: the estop box the sim serves (ENTER
 on the sim's terminal or viewer presses it; golem_safety then latches until restart), and
 the leg policy holds its pre-pose until
-    ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+    ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 Every node joins the launching shell's ROS_DOMAIN_ID; safety_node refuses sim:=true on
 domain 0, the real robot's command bus, so export a sim domain first.
@@ -43,7 +43,7 @@ def generate_launch_description():
     # stamps agree with the simulation.
     sim_time = {'use_sim_time': 'true'}
     # The legs; the sim needs no operator check of the start pose, but its run config
-    # waits for /lowerbody/confirm_engage as the real one does.
+    # waits for /control/confirm_engage as the real one does.
     legs = {
         **sim_time,
         'start_position_verified': 'true',
@@ -62,7 +62,7 @@ def generate_launch_description():
                               description="true: golem_skills records each grasp and "
                                           "pick_place run under its logs/runs/<skill>/"),
         DeclareLaunchArgument('policy', default_value='almi',
-                              description='The policy golem_lowerbody_rl runs on the legs: '
+                              description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
         DeclareLaunchArgument('model_logging', default_value='true',
                               description="true: the model servers and golem_skills save "

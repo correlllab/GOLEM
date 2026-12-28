@@ -54,7 +54,7 @@ def model_paths(robot):
     """
     Return {'urdf_path', 'collision'}: the Pinocchio URDF and (sphere URDF, SRDF).
 
-    The keys are the names golem_upper_ik's robot profiles use.
+    The keys are the names golem_control's robot profiles use.
     """
     return {
         'urdf_path': urdf_path(robot),

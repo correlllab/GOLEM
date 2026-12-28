@@ -5,8 +5,7 @@ Run the split lower-body locomotion node: lower_control_node.
 
 Interfaces:
 - sub /lowstate (unitree_hg/LowState, best effort, newest only)
-- sub /cmd_vel (geometry_msgs/Twist): operator velocity command (preempts /nav_cmd_vel)
-- sub /nav_cmd_vel (geometry_msgs/Twist): autonomous navigation velocity command
+- sub /cmd_vel (geometry_msgs/Twist): the only velocity command, the operator's or Nav2's
 - sub /control/height (std_msgs/Float32): height command in policy units
 - sub /safety/heartbeat (std_msgs/Bool): golem_safety liveness
 - sub /safety/lowcmd_upper_in (unitree_hg/LowCmd): arm controller liveness
@@ -146,9 +145,6 @@ class LowerControlNode(Node):
         )
         self.create_subscription(
             Twist, '/cmd_vel', self._on_cmd_vel, 10, callback_group=group
-        )
-        self.create_subscription(
-            Twist, '/nav_cmd_vel', self._on_nav_cmd_vel, 10, callback_group=group
         )
         self.create_subscription(
             Float32, '/control/height', self._on_height, 10, callback_group=group
@@ -292,16 +288,9 @@ class LowerControlNode(Node):
         self._command_pub.publish(msg)
 
     def _on_cmd_vel(self, msg: Twist) -> None:
-        """Take an operator /cmd_vel."""
+        """Take a /cmd_vel."""
         with self._lock:
             self._supervisor.on_cmd(msg.linear.x, msg.linear.y, msg.angular.z, self._times()[0])
-
-    def _on_nav_cmd_vel(self, msg: Twist) -> None:
-        """Take a Nav2 /nav_cmd_vel."""
-        with self._lock:
-            self._supervisor.on_nav_cmd(
-                msg.linear.x, msg.linear.y, msg.angular.z, self._times()[0]
-            )
 
     def _on_height(self, msg: Float32) -> None:
         """Take a /control/height."""

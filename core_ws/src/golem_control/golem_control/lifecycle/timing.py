@@ -1,6 +1,8 @@
 """
 Read /lowstate millisecond ticks (TickGrid, TickLag) and manage robot-time clocks (RobotClock).
 
+GaitTime and is_catch_up keep a control loop whose ticks come late on real time.
+
 Pure-Python tick helpers import no ROS packages; RobotClock and robot_timer import rclpy
 lazily when constructed with a ROS node under use_sim_time.
 """
@@ -9,6 +11,7 @@ import threading
 import time
 
 __all__ = [
+    'GaitTime',
     'LAG_DRIFT_MS_PER_S',
     'RobotClock',
     'TICK_MODULO',
@@ -17,7 +20,9 @@ __all__ = [
     'TickGrid',
     'TickLag',
     'WAIT_SLICE_S',
+    'is_catch_up',
     'robot_timer',
+    'tick_summary',
     'tick_delta',
     'uses_sim_time',
 ]
@@ -26,6 +31,7 @@ TICK_SECONDS = 0.001  # s per tick
 TICK_MODULO = 2 ** 32
 TICK_MS = TICK_SECONDS * 1000.0
 LAG_DRIFT_MS_PER_S = 0.5
+MAX_ADVANCE = 3.0  # periods: the most GaitTime moves on at one step
 WAIT_SLICE_S = 0.01  # max steady-time sleep slice while checking stop event
 
 
@@ -33,6 +39,77 @@ def tick_delta(prev: int, now: int) -> int:
     """Return now - prev in ticks across uint32 wrap; negative if tick went back."""
     delta = (int(now) - int(prev)) % TICK_MODULO
     return delta - TICK_MODULO if delta >= TICK_MODULO // 2 else delta
+
+
+def is_catch_up(now: float, last_start: float | None, last_sent: float | None,
+                overrun: float, min_gap: float) -> bool:
+    """
+    Return whether the tick at now only makes up for one the last tick ran over.
+
+    rclpy runs a timer's missed tick at once. now, last_start and last_sent (the last tick's
+    start and the time its command went out) are s of one steady clock. A tick is such a
+    catch-up when the last one took overrun s or more and sent less than min_gap s ago.
+    """
+    if last_start is None or last_sent is None:
+        return False
+    return now - last_sent < min_gap and last_sent - last_start >= overrun
+
+
+def tick_summary(times: list[float], period: float) -> str:
+    """Return the median, 99 % and longest of times (s, not empty) and the share over period."""
+    ordered = sorted(times)
+    last = len(ordered) - 1
+    median, high, longest = (1e3 * ordered[round(share * last)] for share in (0.5, 0.99, 1.0))
+    late = 100.0 * sum(t > period for t in ordered) / len(ordered)
+    return (
+        f'{median:.1f} ms median, {high:.1f} ms 99 %, {longest:.1f} ms longest, '
+        f'{late:.1f} % over {1e3 * period:.0f} ms ({len(ordered)} ticks)'
+    )
+
+
+class GaitTime:
+    """
+    Say how many periods the gait clock moves on at each policy step.
+
+    On time that is exactly 1 a step, whatever the timer's jitter.
+    SAFETY: a clock that counts steps runs the gait slower than trained when steps come late,
+    which made the robot fall in simulation.
+    """
+
+    def __init__(self, period: float) -> None:
+        """Set the control period (s)."""
+        self._period = float(period)
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the last step: the next one starts an episode."""
+        self._last: float | None = None
+        self._behind = 0.0
+        self._off_grid = False
+
+    @property
+    def running(self) -> bool:
+        """Return whether a step was made since the reset."""
+        return self._last is not None
+
+    def advance(self, start: float, took: float) -> float:
+        """
+        Return the periods to move on by at the step that starts at start (s).
+
+        took: s the last step ran until its command went out. After a gap over MAX_ADVANCE
+        periods it moves on by that much only: the legs held their last targets meanwhile. A
+        time that went back counts as one period.
+        """
+        if self._last is None:
+            self._last = start
+            return 1.0
+        self._behind += (start - self._last) / self._period - 1.0
+        self._last = start
+        late, self._off_grid = self._off_grid, took >= self._period
+        if not (late or self._off_grid or abs(self._behind) >= 0.5):
+            return 1.0
+        periods, self._behind = 1.0 + self._behind, 0.0
+        return 1.0 if periods < 0.0 else min(periods, MAX_ADVANCE)
 
 
 class TickGrid:

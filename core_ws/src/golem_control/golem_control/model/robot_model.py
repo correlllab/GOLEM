@@ -16,6 +16,7 @@ from collections.abc import Mapping
 import os
 from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
+from xml.etree import ElementTree
 
 import numpy as np
 import pinocchio as pin
@@ -170,6 +171,7 @@ class RobotModel:
                 f'robot {profile.robot}: IMU frame {imu_frame} is not in {filename}'
             )
         self.imu_frame = imu_frame
+        self._link_coms: dict[str, np.ndarray] = {}   # m, link frame, by link
 
         self.model_body = self._load_urdf_kinematics(filename, free_flyer=False)
         self._add_grasp_frames(self.model_body, filename)
@@ -502,6 +504,12 @@ class RobotModel:
         tf = self.get_frame_transformation_body(frame_name, q)
         return tf[:3, 3].copy(), quat_unique(quat_from_matrix(tf[:3, :3]))
 
+    def link_com(self, link: str) -> np.ndarray:
+        """Return link's own centre of mass (m, link frame), without links fixed to it."""
+        if link not in self._link_coms:
+            self._link_coms[link] = _link_com(self.profile.urdf_path, link)
+        return self._link_coms[link]
+
     def get_frame_transformation_reduced(self, frame_name: str,
                                          q_reduced: np.ndarray) -> np.ndarray:
         """Return a frame's 4x4 placement in the pelvis frame at q_reduced."""
@@ -586,6 +594,17 @@ class RobotModel:
             q_reduced,
             stop_at_first_collision=True,
         )
+
+
+def _link_com(urdf_path: str, link: str) -> np.ndarray:
+    """Return link's centre of mass (m, link frame) as the URDF's <inertial> gives it."""
+    for element in ElementTree.parse(urdf_path).getroot().iter('link'):
+        if element.get('name') == link:
+            origin = element.find('inertial/origin')
+            return np.array([
+                float(v) for v in ('0 0 0' if origin is None else origin.get('xyz')).split()
+            ])
+    raise ValueError(f'link {link!r} is not in {urdf_path}')
 
 
 def compute_stance_frame(

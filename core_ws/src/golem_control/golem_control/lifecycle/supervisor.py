@@ -6,8 +6,8 @@ Phases (Phase):
 - RAMPING: cosine blend to pre-pose over startup.ramp_seconds, then wait to settle.
 - HOLDING: hold pre-pose until steady timing, arm controller liveness, optional arm pose,
   and /control/confirm_engage (or elastic band release with release_before_policy).
-- RUNNING: step the leg policy on TickGrid; /cmd_vel preempts /nav_cmd_vel; stale or
-  pre-existing velocity commands are zeroed until zero/silent once.
+- RUNNING: step the leg policy on TickGrid; a stale /cmd_vel is zero
+  velocity, and one sent since before the start is ignored until zero/silent once.
 - FAULTED: silent for good on any heartbeat loss, stale/reversed/non-finite /lowstate,
   fall, late sample (when max_latency set), or policy failure.
 """
@@ -160,13 +160,9 @@ class LegSupervisor:
         self._ee_wait_over = False
 
         self._running_since: float | None = None
-        # Operator (/cmd_vel) preempts Nav2 (/nav_cmd_vel) while fresh
         self._cmd = np.zeros(3)
         self._cmd_t: float | None = None
         self._cmd_ignored: float | None = None
-        self._nav_cmd = np.zeros(3)
-        self._nav_cmd_t: float | None = None
-        self._nav_ignored: float | None = None
         self._height = self._default_height
         self._band_missing_logged = False
 
@@ -214,7 +210,7 @@ class LegSupervisor:
         self._beat_steady = steady
 
     def on_cmd(self, vx: float, vy: float, yaw: float, now: float) -> None:
-        """Take an operator /cmd_vel (m/s, m/s, rad/s) at robot time now (s)."""
+        """Take a /cmd_vel (m/s, m/s, rad/s) at robot time now (s)."""
         cmd = np.array([vx, vy, yaw], dtype=np.float64)
         # SAFETY: a non-finite command always becomes zero velocity
         if not np.all(np.isfinite(cmd)):
@@ -235,30 +231,6 @@ class LegSupervisor:
                 )
                 cmd = np.zeros(3)
         self._cmd, self._cmd_t = cmd, now
-
-    def on_nav_cmd(self, vx: float, vy: float, yaw: float, now: float) -> None:
-        """Take a Nav2 /nav_cmd_vel (m/s, m/s, rad/s) at robot time now (s)."""
-        cmd = np.array([vx, vy, yaw], dtype=np.float64)
-        if not np.all(np.isfinite(cmd)):
-            self._log_every(
-                'warn', f'/nav_cmd_vel is not finite ({cmd.tolist()}): zero velocity', now
-            )
-            cmd = np.zeros(3)
-        if self._nav_ignored is not None:
-            if (now - self._nav_ignored > self._run.commands.timeout
-                    or np.linalg.norm(cmd) < REST_CMD):
-                self._nav_ignored = None
-            else:
-                self._nav_ignored = now
-                self._log_every(
-                    'warn',
-                    'IGNORING /nav_cmd_vel: it was being sent already when the policy engaged. '
-                    'The robot stands until it sends zero, or nothing for '
-                    f'{self._run.commands.timeout:.1f} s, once',
-                    now,
-                )
-                cmd = np.zeros(3)
-        self._nav_cmd, self._nav_cmd_t = cmd, now
 
     def on_height(self, h: float, now: float) -> None:
         """Take a /control/height value in policy units; ignore non-finite values."""
@@ -718,9 +690,8 @@ class LegSupervisor:
         )
 
     def _ignore_sent_cmd(self, now: float | None) -> None:
-        """Zero both velocity sources and ignore pre-existing publishers until zero/silent."""
+        """Zero the velocity command and ignore /cmd_vel from now until zero/silent once."""
         self._cmd, self._cmd_t, self._cmd_ignored = np.zeros(3), None, now
-        self._nav_cmd, self._nav_cmd_t, self._nav_ignored = np.zeros(3), None, now
 
     def _reset(self, seed_cmd) -> bool:
         """Reset policy runner; latch fault on exception."""
@@ -732,13 +703,14 @@ class LegSupervisor:
         return True
 
     def _command(self, now: float) -> np.ndarray:
-        """Return active velocity command: fresh /cmd_vel > fresh /nav_cmd_vel > zero."""
-        timeout = self._run.commands.timeout
-        if self._cmd_t is not None and now - self._cmd_t <= timeout:
-            return self._cmd.copy()
-        if self._nav_cmd_t is not None and now - self._nav_cmd_t <= timeout:
-            return self._nav_cmd.copy()
-        return np.zeros(3)
+        """
+        Return the velocity command: /cmd_vel, or zero once older than commands.timeout.
+
+        SAFETY: no other input takes over when the operator's goes quiet; the robot stands.
+        """
+        if self._cmd_t is None or now - self._cmd_t > self._run.commands.timeout:
+            return np.zeros(3)
+        return self._cmd.copy()
 
     def _run_step(
         self, sample: StateSample, now: float, node_t: float

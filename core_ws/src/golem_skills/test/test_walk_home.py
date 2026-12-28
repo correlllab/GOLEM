@@ -110,19 +110,22 @@ def test_an_arm_within_the_tolerance_stays_in_nav2s_outline(arms):
         """Return the left hand's 4x4 pose at body q."""
         return np.asarray(model.get_frame_transformation_body('left_grasp_frame', q))
 
-    rng, zero, left = np.random.default_rng(0), np.zeros(len(model.body_joints)), joints[:7]
-    home, tried = hand(zero), []
-    assert outside(zero) < -0.03
+    at_home = np.zeros(len(model.body_joints))
+    at_home[joints] = load_profile('h12').named_configs['home']
+    rng, left = np.random.default_rng(0), joints[:7]
+    home, tried = hand(at_home), []
+    assert outside(at_home) < -0.03
     while len(tried) < 300:
-        q = zero.copy()
-        q[left] = rng.uniform(-HOME_JOINT_TOL, HOME_JOINT_TOL, 7)
-        q[rng.choice(left)] = rng.choice((-1, 1)) * HOME_JOINT_TOL
+        q = at_home.copy()
+        q[left] += rng.uniform(-HOME_JOINT_TOL, HOME_JOINT_TOL, 7)
+        k = rng.choice(left)
+        q[k] = at_home[k] + rng.choice((-1, 1)) * HOME_JOINT_TOL
         T = hand(q)
         # the hands' own check, with its tolerances (base.POSTURE_LIN_TOL, POSTURE_ANG_TOL)
         if (np.linalg.norm(T[:3, 3] - home[:3, 3]) <= 0.035
                 and np.linalg.norm(pin.log3(home[:3, :3].T @ T[:3, :3])) <= 0.15):
             tried.append(outside(q))
     assert max(tried) < 0.005
-    q = zero.copy()
-    q[joints[1]] = 0.5  # the check of this test itself: an elbow out is outside
+    q = at_home.copy()
+    q[joints[1]] += 0.5  # the check of this test itself: an elbow out is outside
     assert outside(q) > 0.05

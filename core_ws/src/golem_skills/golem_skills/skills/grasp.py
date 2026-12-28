@@ -279,7 +279,7 @@ def point_in_hand(point, hand_pose):
 
 
 # ---- reach budgets ----------------------------------------------------------
-# servo_frame_to_world budgets, shared with pick_place: a long first IK move and
+# servo_frame_to_world budgets, shared with place: a long first IK move and
 # many world-frame refinement passes; the iteration-0 unreachable check still
 # drops dead candidates quickly
 SERVO_DURATION_SEC = 15   # s, first (iteration-0) contact move
@@ -288,7 +288,7 @@ SERVO_DURATION_SEC = 15   # s, first (iteration-0) contact move
 APPROACH_DURATION_SEC = 180.0
 SERVO_MAX_ITER = 12       # world-frame refinement passes per pose
 # m, rad: servo_frame_to_world tolerances of the CONTACT move, shared with
-# pick_place; real-robot IK plus pelvis drift rarely settles a 6-DOF grasp pose
+# place; real-robot IK plus pelvis drift rarely settles a 6-DOF grasp pose
 # tighter than this
 SERVO_LIN_TOL = 0.0125
 SERVO_ANG_TOL = 0.05
@@ -554,7 +554,7 @@ def approach_choice_text(pitch, yaw, margin, joint):
 @dataclass
 class GraspOutcome:
     """
-    Carry what pick_place needs from an executed grasp.
+    Carry what the place skill needs from an executed grasp.
 
     Handed back on the node's `_last_grasp_outcome` attribute, because the
     SkillGrasp result carries only success and message.
@@ -641,7 +641,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
 
         `self._last_grasp_outcome` is cleared at the start and set only by a
         successful grasp, so a failed grasp never leaks a stale outcome to
-        pick_place; one grasp goal runs at a time. TARGET_FRAME is broadcast
+        a place; one grasp goal runs at a time. TARGET_FRAME is broadcast
         while the goal runs and dropped when it ends, however it ends.
         """
         try:
@@ -891,7 +891,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
     def _grasp_may_walk(self, obj, run, gh):
         """Return whether a grasp that did not find `obj` may walk to search for it."""
         entry = self.object_memory.recall(obj)
-        return (self.memory_navigate_on() and not getattr(self, '_grasp_in_place', False)
+        return (self.memory_navigate_on()
                 and (entry is None or entry.held_by is None)
                 and self.arm_halt_reason() is None
                 and not gh.is_cancel_requested and run.remaining() > 0.0)
@@ -1830,7 +1830,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         """
         Lift `arm`'s hand FAILURE_RETRACT_M straight up (pelvis +Z), before a failure or a reset.
 
-        Shared with pick_place. Keeps the current orientation (measured):
+        Keeps the current orientation (measured):
         re-orienting a stuck arm makes a bad situation worse. Best-effort: the
         skill is already failing and the retreat never replaces its reason.
         Skipped while arm motion is halted.

@@ -69,8 +69,8 @@ def generate_launch_description():
                               description="true: each model's log directory is wiped at "
                                           'start-up (clear_logs)'),
         DeclareLaunchArgument('record_runs', default_value='true',
-                              description='true: golem_skills records each grasp and '
-                                          'pick_place run under its logs/runs/<skill>/'),
+                              description='true: golem_skills records each grasp run '
+                                          'under its logs/runs/<skill>/'),
         DeclareLaunchArgument('step_gait', default_value='',
                               description="'whole_body': golem_skills steps with the settings "
                                           'measured in the sim for the whole-body policy the '

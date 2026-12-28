@@ -23,7 +23,7 @@ def test_a_fix_that_approaches_does_not_stall():
 
 
 def test_the_default_servo_never_stalls():
-    """Without progress_min, or before a best exists, nothing stalls (pick_place's servo)."""
+    """Without progress_min, or before a best exists, nothing stalls."""
     assert not servo_stalled(0.05, 0.01, None)
     assert not servo_stalled(0.05, None, CONTACT_PROGRESS_M)
 

@@ -458,14 +458,6 @@ def test_a_held_object_or_a_running_step_does_not_walk():
     assert s.find(explore_timeout=30.0)[0] is None and not s.walked
 
 
-def test_bring_into_view_does_nothing_when_off():
-    """pick_place neither looks nor walks with memory_navigate off, and searches with it on."""
-    s = Skill(place=(7.0, 1.0), enabled=False)
-    assert s.bring_into_view('mug', s.run, s.gh) is None and not s.looks and not s.walked
-    s.params['memory_navigate'] = True
-    assert s.bring_into_view('mug', s.run, s.gh) is None and s.walked
-
-
 def test_the_goals_explore_timeout_wins_over_the_default():
     """0 means the node's default."""
     s = Skill()

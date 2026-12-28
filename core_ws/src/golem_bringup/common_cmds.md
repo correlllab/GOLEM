@@ -83,8 +83,8 @@ the last two. A failed search says what ended it:
 - the goal's own `timeout` ran out, which bounds the whole skill
 - a cancel, a lost safety heartbeat or a workspace no longer in force
 
-`memory_navigate` (default false) lets `/skill/grasp` and `/skill/pick_place`
-search the same way when their object is not in view. `memory_min_score` drops
+`memory_navigate` (default false) lets `/skill/grasp`
+search the same way when its object is not in view. `memory_min_score` drops
 weak matches and `memory_max_views` bounds the remembered places visited.
 
 ### Grasp
@@ -103,20 +103,12 @@ ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
 The skill checks the grip and attempts a lift. Read the result for a short
 lift or lost object. Verify the measured pose before commanding more motion.
 
-### Pick and place
-
-Use this for a new pick followed by release above the destination. The skill
-detects the destination first. Budget time for detection, grasp and release.
-The inner grasp budget reserves 60 s for placement with a 10 s minimum for
-the grasp. The outer timeout still applies.
-
-```bash
-ros2 action send_goal /skill/pick_place custom_ros_messages/action/SkillPickPlace \
-  "{target_object: 'mug', place_target: 'sink', arm: 'right', timeout: {sec: 300, nanosec: 0}}" \
-  --feedback
-```
-
 ### Place an object already held
+
+To pick and place, send `/skill/grasp`, read its result, then send
+`/skill/place`. The hand keeps its grip between the two, and `/skill/step` may
+move the robot in between. `/skill/place` refuses while the last grasp's object
+was not lifted.
 
 ```bash
 # set what a hand holds down on the purple block; the skill finds the holding hand
@@ -174,8 +166,8 @@ corresponding type from `ros2 action list -t` for fields and units.
 Inspect `ros2 param describe /golem_skills grasp_method` before changing
 the method. The next goal uses the new value.
 
-**Timeouts depend on the skill.** A zero or omitted deadline lets `grasp`,
-`pick_place` and `place` run until completion, cancellation or failure.
+**Timeouts depend on the skill.** A zero or omitted deadline lets `grasp`
+and `place` run until completion, cancellation or failure.
 `step` calculates a deadline from the motion. `frontier_explore` uses the
 node’s `default_timeout`. Supply a positive duration for an explicit deadline.
 Check the action result after cancellation. If acceptance times out, the

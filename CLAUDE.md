@@ -227,7 +227,7 @@ before changing node order, flags or defaults.
 See [commands and timeouts](core_ws/src/golem_bringup/common_cmds.md).
 `SKILL_ACTIONS` in `golem_skills/golem_skills/base.py` lists only implemented
 skills (`locate`, `navigate`, `frontier_explore`, `step`, `grasp`, `place`,
-`pick_place`, plus `/golem_skills/reset_memory`); never register unimplemented
+plus `/golem_skills/reset_memory`); never register unimplemented
 stubs. Inspect each goal's result before sending the next. The separate memory
 action (`/skill/retrieve_memory`) belongs to `golem_object_memory`. Enable G1
 sim skills with `use_skills:=true`.

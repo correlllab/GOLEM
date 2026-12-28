@@ -69,7 +69,7 @@ leg node releases it once its policy runs and the controller's start-up moves
 are done (or band.max_wait after the policy started).
 use_skills:=true starts golem_skills on its G1 profile (robot: g1; serving
 /skill/*, including /skill/frontier_explore and, with the Dex3-1 driver and the
-perception services, /skill/grasp and /skill/pick_place) without waiting for
+perception services, /skill/grasp and /skill/place) without waiting for
 those services. use_hands starts dex3_hands, the Dex3-1 driver, which writes
 rt/dex3/<side>/cmd directly, outside golem_safety. use_rviz starts RViz on
 rviz/g1/g1.rviz.

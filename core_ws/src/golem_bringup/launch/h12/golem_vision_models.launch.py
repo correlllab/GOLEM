@@ -65,8 +65,8 @@ def generate_launch_description():
                               description="true: each node wipes its log directory at "
                                           'start-up (clear_logs)'),
         DeclareLaunchArgument('record_runs', default_value='true',
-                              description='true: golem_skills records each grasp and '
-                                          'pick_place run (base-sway telemetry) under its '
+                              description='true: golem_skills records each grasp run '
+                                          '(base-sway telemetry) under its '
                                           'logs/runs/<skill>/<stamp>/'),
         DeclareLaunchArgument('step_gait', default_value='',
                               description="'whole_body': golem_skills steps with the settings "

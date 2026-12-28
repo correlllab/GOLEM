@@ -919,6 +919,58 @@ def test_a_lateral_residual_after_an_overshoot_is_still_corrected():
     assert all(c[0] <= 0.0 for c in node.sent)
 
 
+def _stops_at(node, *poses):
+    """Make the stub's successive drives come to rest at `poses` (x, y, yaw) in odom."""
+    left = iter(poses)
+
+    def settle(run, cfg):
+        """Walk the base to the next pose at 0.3 m/s and return its error from the target."""
+        there = list(next(left))
+        node.t += math.dist(node.pose[:2], there[:2]) / 0.3
+        node.pose = there
+        return base_error(node._step_odom(cfg), node._step_target)
+    node._step_drive = lambda run, cfg, phase: None
+    node._step_settle = settle
+
+
+def test_the_reported_overshoot_is_the_whole_distance_past_the_goal():
+    """Three stops that each carry the base past the last one are reported as one distance."""
+    node = StubNode()
+    _stops_at(node, (0.0, -0.28, -0.30), (0.0, -0.36, -0.25), (0.0, -0.44, 0.0))
+    result, _ = _run(node, dy=-0.2)
+    assert result.outcome == R.OVERSHOT, result.message
+    assert 'overshot: 0.240 m past' in result.message and 'dy +0.240 m' in result.message
+    assert result.moved_dy == pytest.approx(-0.44, abs=1e-6)
+
+
+def test_small_overshoots_that_add_up_past_the_tolerance_are_not_reached():
+    """Three stops, each past the last by less than the tolerance, end OVERSHOT."""
+    past = 0.75 * CFG.lin_tol
+    node = StubNode()
+    _stops_at(node, (0.0, -0.2 - past, -0.30), (0.0, -0.2 - 2 * past, -0.25),
+              (0.0, -0.2 - 3 * past, 0.0))
+    result, _ = _run(node, dy=-0.2)
+    assert result.outcome == R.OVERSHOT and not result.success, result.message
+
+
+def test_past_the_goal_and_sideways_together_out_of_tolerance_is_not_reached():
+    """Past the goal and off to the side, each inside the tolerance, both together not."""
+    off = 0.8 * CFG.lin_tol
+    node = StubNode()
+    _stops_at(node, (off, -0.2 - off, 0.0))
+    result, _ = _run(node, dy=-0.2)
+    assert result.outcome == R.OVERSHOT and not result.success, result.message
+
+
+def test_an_overshoot_a_correction_brought_back_is_reached():
+    """Past the goal at the first stop and inside the tolerance at the last one is REACHED."""
+    node = StubNode()
+    _stops_at(node, (0.0, -0.2 - 1.3 * CFG.lin_tol, -0.30),
+              (0.0, -0.2 - 0.7 * CFG.lin_tol, 0.0))
+    result, _ = _run(node, dy=-0.2)
+    assert result.outcome == R.REACHED, result.message
+
+
 def test_an_approach_past_its_first_stage_is_judged_by_its_distance_not_overshot():
     """An approach carried past its first stage's target ends REACHED by its distance."""
     node = StubNode()

@@ -141,13 +141,9 @@ class SkillClients:
         if result_timeout <= 0.05:
             self.get_logger().error('no time left to send action goal')
             return None
-        handle = await_acceptance(
-            client.send_goal_async(goal, feedback_callback=feedback_cb),
-            lambda pending: self._wait_future(
-                pending, accept_timeout, outer_gh, stop_event=stop_event, halt_check=halt_check),
-            self.get_logger())
-        if handle is None or not handle.accepted:
-            self.get_logger().error('action goal rejected or send timed out')
+        handle = self._start_action(client, goal, feedback_cb, accept_timeout, outer_gh,
+                                    stop_event, halt_check)
+        if handle is None:
             return None
         # the result comes when the robot has moved: robot time
         response = self._wait_future(handle.get_result_async(), result_timeout,
@@ -156,6 +152,27 @@ class SkillClients:
         if response is None:
             # SAFETY: cancel on the server; dropping the local future would
             # leave the robot executing an orphaned goal
-            self.get_logger().warn('canceling in-flight inner action goal')
-            self._wait_future(handle.cancel_goal_async(), 2.0)
+            self._cancel_action(handle)
         return response
+
+    def _start_action(self, client, goal, feedback_cb=None, accept_timeout=10.0, outer_gh=None,
+                      stop_event=None, halt_check=None):
+        """
+        Send an action goal and return its handle once accepted, or None (see _send_action).
+
+        SAFETY: the goal runs on after this returns; the caller must see it end or cancel it.
+        """
+        handle = await_acceptance(
+            client.send_goal_async(goal, feedback_callback=feedback_cb),
+            lambda pending: self._wait_future(
+                pending, accept_timeout, outer_gh, stop_event=stop_event, halt_check=halt_check),
+            self.get_logger())
+        if handle is None or not handle.accepted:
+            self.get_logger().error('action goal rejected or send timed out')
+            return None
+        return handle
+
+    def _cancel_action(self, handle):
+        """Cancel the goal of `handle` on the server and wait up to 2 s for the answer."""
+        self.get_logger().warn('canceling in-flight inner action goal')
+        self._wait_future(handle.cancel_goal_async(), 2.0)

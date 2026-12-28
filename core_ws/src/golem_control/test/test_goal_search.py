@@ -289,7 +289,9 @@ def test_the_policy_sees_a_goal_only_once_it_is_solved():
         np.testing.assert_allclose(ctrl.seed_q, still, atol=1e-9)
         assert not ctrl.goal_arm.any()
         # the node measures the hand against the goal it was sent, not the one still held
-        np.testing.assert_allclose(ctrl.goal_pose(0)[0] - before[0, 0], 1.5, atol=1e-6)
+        # until that is refused
+        ahead = 1.5 if fault is None else 0.0
+        np.testing.assert_allclose(ctrl.goal_pose(0)[0] - before[0, 0], ahead, atol=1e-6)
         assert fault is None or fault in ctrl.take_arm_fault()
     ctrl.request_grasp_goal({0: (near, quat)})
     ctrl.step(state)

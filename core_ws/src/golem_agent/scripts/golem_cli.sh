@@ -65,6 +65,10 @@ WORK=${XDG_STATE_HOME:-$HOME/.local/state}/golem_agent
 mkdir -p "$WORK/.agents/agents"
 cd "$WORK"
 
+# Always use each CLI's logged-in subscription account, never an API key exported for another
+# tool (e.g. GEMINI_API_KEY forwarded into the ros container for model_server).
+unset ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
 case "$AGENT" in
 claude)
     # --tools "": no built-in tool; --setting-sources "": no hooks, plugins or permission rules

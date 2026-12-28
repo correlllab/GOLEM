@@ -37,17 +37,24 @@ def cli(tmp_path):
     programs.mkdir()
     for name in ('claude', 'agy', 'codex'):
         program = programs / name
-        program.write_text('#!/bin/bash\n[ "${@: -1}" != list ] || { echo "$MCP_LIST"; exit; }\n'
-                           'printf "%s\\n" "$@"\n')
+        program.write_text(
+            '#!/bin/bash\n'
+            '[ "${@: -1}" != list ] || { echo "$MCP_LIST"; exit; }\n'
+            '[ -z "${CHECK_KEYS:-}" ] || '
+            '{ env | grep -E "^(ANTHROPIC|OPENAI|GEMINI|GOOGLE)_API_KEY=" || true; exit; }\n'
+            'printf "%s\\n" "$@"\n')
         program.chmod(0o755)
 
-    def run(*args, on='95', listed='golem http://x - enabled', port=server.server_port):
+    def run(*args, on='95', listed='golem http://x - enabled', port=server.server_port,
+            extra_env=None):
         """Return the finished script."""
         domain[0] = on
+        env = {'PATH': f'{programs}:{os.environ["PATH"]}', 'HOME': str(tmp_path),
+               'GOLEM_MCP_PORT': str(port), 'MCP_LIST': listed}
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
-            ['bash', str(SCRIPT), *args], capture_output=True, text=True, timeout=20.0,
-            env={'PATH': f'{programs}:{os.environ["PATH"]}', 'HOME': str(tmp_path),
-                 'GOLEM_MCP_PORT': str(port), 'MCP_LIST': listed})
+            ['bash', str(SCRIPT), *args], capture_output=True, text=True, timeout=20.0, env=env)
 
     yield run
     server.shutdown()
@@ -105,3 +112,18 @@ def test_real_robot_needs_a_person(cli):
     assert 'REAL ROBOT' in unattended.stderr and 'mcp__golem__step' in unattended.stdout
     assert cli('claude', port=1).returncode == 1
     assert cli('gpt').returncode == 2
+
+
+@pytest.mark.parametrize('agent', ['claude', 'agy', 'codex'])
+def test_unsets_api_keys(cli, agent):
+    """API-key environment variables never reach the agent, so subscription logins are used."""
+    keys = {
+        'ANTHROPIC_API_KEY': 'sk-ant-test',
+        'OPENAI_API_KEY': 'sk-openai-test',
+        'GEMINI_API_KEY': 'gemini-test',
+        'GOOGLE_API_KEY': 'google-test',
+        'CHECK_KEYS': '1',
+    }
+    res = cli(agent, extra_env=keys)
+    assert res.returncode == 0
+    assert res.stdout == ''

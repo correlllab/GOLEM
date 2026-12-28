@@ -24,6 +24,7 @@ from golem_ompl.arm_planner import ArmPlanner, PlanRefused
 from golem_ompl.planner_server import PLAN_SERVICE, PlannerServer, parse_request
 from golem_control.lifecycle.ik_config import load_ik_config
 from golem_control.model.profile import load_profile
+from golem_control.ros.pose_stream import STREAM_FRAME
 from golem_control.ros.utility import matrix_to_pose
 from rclpy.clock import ClockType
 from rclpy.duration import Duration
@@ -116,6 +117,20 @@ def test_a_request_is_read_in_the_robots_joint_order(planners, robot):
     # no range: the URDF's limits
     parsed = parse_request(make_request(planner, q, targets=targets_of(planner, q)), planner)
     np.testing.assert_array_equal(parsed['limits'], planner.urdf_limits)
+
+
+def test_poses_in_the_stream_frame_are_planned_for_a_stream(planners):
+    """Only a request whose poses are all in STREAM_FRAME streams; half of one is refused."""
+    planner = planners('h12')
+    q = body_q(planner, 'prep')
+    request = make_request(planner, q, targets=targets_of(planner, q, arms=('left', 'right')))
+    assert parse_request(request, planner)['stream'] is False
+    request.left_pose.header.frame_id = STREAM_FRAME
+    with pytest.raises(PlanRefused):
+        parse_request(request, planner)
+    request.right_pose.header.frame_id = STREAM_FRAME
+    parsed = parse_request(request, planner)
+    assert parsed['stream'] is True and set(parsed['targets']) == {'left', 'right'}
 
 
 def test_a_joint_goal_moves_the_arms_it_names(planners):

@@ -59,13 +59,14 @@ from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, ObstacleSettings  # no
 from golem_safety.console import never_wait_for_terminal  # noqa: E402
 from golem_control.lifecycle.ik_config import load_ik_config  # noqa: E402
 from golem_control.model.profile import load_profile  # noqa: E402
+from golem_control.ros.pose_stream import STREAM_FRAME  # noqa: E402
 from golem_control.ros.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
 
 __all__ = ['PLAN_SERVICE', 'PlannerServer', 'main', 'parse_request']
 
 # the service: a global name, which any arm controller calls
 PLAN_SERVICE = '/plan_arm_trajectory'
-# the frame every pose goal is in
+# the frame every pose goal is in; one in STREAM_FRAME (pelvis too) is planned for a stream
 POSE_FRAME = 'pelvis'
 # SAFETY: s a cloud's stamp may be ahead of this node's clock. One further ahead, after a clock
 # reset or from another clock, would look fresh long after its publisher stopped. The
@@ -123,7 +124,7 @@ def parse_request(request, planner: ArmPlanner) -> dict:
     the torso/waist pinned at measured. Returns measured_q (rad per body joint), start (rad
     per arm_joint or upper_joint), limits ((body joints, 2) rad), timing (dt, frame_speed,
     max_acceleration, plan_timeout), ik_timeout, and either targets ({arm: 4x4} for a pose
-    goal) or goal and arms (a joint goal).
+    goal) and stream (whether its poses are in STREAM_FRAME) or goal and arms (a joint goal).
     """
     profile = planner.profile
     body = list(profile.body_joints)
@@ -165,8 +166,9 @@ def parse_request(request, planner: ArmPlanner) -> dict:
                           'goal_joints')
     if targeted:
         targets = {}
+        stream = all(pose.header.frame_id == STREAM_FRAME for pose in targeted.values())
         for arm, pose in targeted.items():
-            if pose.header.frame_id != POSE_FRAME:
+            if not stream and pose.header.frame_id != POSE_FRAME:
                 raise PlanRefused(f"the {arm} pose is in '{pose.header.frame_id}', not in "
                                   f"'{POSE_FRAME}'")
             position, orientation = pose.pose.position, pose.pose.orientation
@@ -177,7 +179,7 @@ def parse_request(request, planner: ArmPlanner) -> dict:
             if np.linalg.norm(values[3:]) < 1e-6:
                 raise PlanRefused(f'the {arm} pose has no orientation (a zero quaternion)')
             targets[arm] = pose_to_matrix(pose.pose)
-        parsed['targets'] = targets
+        parsed['targets'], parsed['stream'] = targets, stream
         return parsed
 
     arms = [arm for arm in ARMS
@@ -336,7 +338,8 @@ class PlannerServer(Node):
             self.planner.set_limits(parsed['limits'])
             sources = self.obstacle_sources()
             if 'targets' in parsed:
-                kind = 'pose goal (' + ', '.join(parsed['targets']) + ')'
+                kind = 'streamed ' if parsed['stream'] else ''
+                kind += 'pose goal (' + ', '.join(parsed['targets']) + ')'
                 goal_points = [target[:3, 3] for target in parsed['targets'].values()]
             else:
                 kind = 'joint goal (' + ', '.join(parsed['arms']) + ')'
@@ -355,7 +358,7 @@ class PlannerServer(Node):
                     obstacles=obstacles,
                     approximate_obstacles=lambda: self.planner.obstacle_checker(
                         sources, parsed['measured_q'], parsed['start'], [],
-                        self.obstacle_settings))
+                        self.obstacle_settings), stream=parsed['stream'])
             else:
                 plan = self.planner.plan_joint_goal(
                     parsed['measured_q'], parsed['start'], parsed['goal'], parsed['timing'],

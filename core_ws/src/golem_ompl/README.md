@@ -73,6 +73,17 @@ torso/waist + both arms), built at start in the config's clip range:
   shortcut path if B-spline smoothing overshoots), and stretch waypoint count until no joint
   changes its velocity faster than `max_acceleration`.
 
+**For a streamed goal.** Give the pose goal `frame_id: pelvis_stream`, the frame of a streamed
+`/grasp_frame_target` goal, to plan a path whose hand poses will be streamed. The arm
+controller then follows the hands alone and its solver picks the elbows, so the planned joints
+are not where the arms go. `StreamPredictor` (`golem_ompl/stream_path.py`) steps the split arm
+controller's own solver and limits along the path; that way passes every check above or the
+goal is planned again, up to 3 times a seed; when a hand gets stuck the next seed is tried. The trajectory returned is the arms' way: send its
+hand poses. It assumes that the joints follow their commands exactly and that the sender repeats
+a pose while a hand is more than 10 mm or 0.05 rad behind, and it needs `dt` at the controller's
+period and a start without the torso/waist. Its distance from the arms' real way is unmeasured
+on the real robots.
+
 Only the joints that move the targeted grasp frames (or the named goal joints) plan; untargeted
 arms and, for arms-only requests, the torso/waist stay pinned via `active_mask`. A request in
 another position range narrows both models and rebuilds the planner; the next request in the

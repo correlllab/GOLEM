@@ -477,3 +477,114 @@ def test_a_pose_goal_with_torso_plans_over_upper_joints(planners, robot):
     # End pose hits the requested left grasp frame within IK tolerance.
     dist, ang = planner.frame_errors(measured_q, plan.path[-1], targets)['left']
     assert dist < 2e-3 and ang < 2e-2
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+@pytest.mark.parametrize('arms', [('left',), ('left', 'right')])
+def test_a_streamed_goal_returns_the_way_the_arms_take(planners, robot, arms):
+    """The path starts at the start, ends at the target and keeps the controller's limits.
+
+    Its hands keep to the planned path's, and following its own hand poses again gives it
+    back: that is what makes it safe to send the poses of the path returned.
+    """
+    planner = planners(robot)
+    q = body_q(planner, START[robot])
+    start = q[planner.arm_mask]
+    targets = frame_targets(planner, q, arms, shift=(0.05, 0.0, 0.05))
+    planned = planner.plan_pose_goal(q, start, targets, timing(planner))
+    streamed = planner.plan_pose_goal(q, start, targets, timing(planner), stream=True)
+    assert streamed.outcome == 'planned' and 'followed in' in streamed.message
+    np.testing.assert_allclose(streamed.path[0], start, atol=1e-9)
+    for distance, angle in planner.frame_errors(q, streamed.path[-1], targets).values():
+        assert distance < 0.003 and angle < 0.015
+    steps = np.diff(streamed.path, axis=0)
+    controller, dt = planner.config['controller'], timing(planner)[0]
+    assert np.max(np.abs(steps)) <= controller['dq_lim'] * dt * (1.0 + 1e-6)
+
+    def hands(path):
+        """Return the grasp frames' positions along path, (N, 2, 3) m."""
+        return np.array([planner.grasp_positions(q, row) for row in path])
+
+    way, plan = hands(streamed.path), hands(planned.path)
+    apart = np.linalg.norm(way[:, None] - plan[None], axis=3).max(axis=2).min(axis=1)
+    assert apart.max() < 0.02
+    again, reason = planner._predictor.follow(
+        np.array([planner.body_q(q, row) for row in streamed.path]), arms)
+    assert reason == ''
+    gap = np.abs(again[:, None, planner.arm_mask] - streamed.path[None]).max(axis=2).min(axis=1)
+    assert gap.max() < 0.05
+
+
+def test_a_streamed_goal_whose_way_is_refused_is_planned_again(planners, monkeypatch):
+    """A way that fails a check is never returned; OMPL looks for others, then other seeds."""
+    planner = planners('h12')
+    q = body_q(planner, START['h12'])
+    start = q[planner.arm_mask]
+    targets = frame_targets(planner, q, ('left',), shift=(0.05, 0.0, 0.05))
+
+    def streamed():
+        """Plan the goal; return (the ArmPlan, whether each plan could be a direct path)."""
+        asked = []
+        plan = planner.planner.plan
+        with monkeypatch.context() as patch:
+            patch.setattr(planner.planner, 'plan', lambda *args, direct=True, **kwargs: (
+                asked.append(direct), plan(*args, direct=direct, **kwargs))[1])
+            return planner.plan_pose_goal(q, start, targets, timing(planner), stream=True), asked
+
+    assert streamed()[1] == [True]
+    follow, ways = planner._predictor.follow, []
+
+    def outside_first(body_path, arms):
+        """Leave the joint limits on the first way."""
+        path, reason = follow(body_path, arms)
+        if not ways:
+            path = path.copy()
+            path[1, planner.arm_mask] = 9.0
+        ways.append(path)
+        return path, reason
+    monkeypatch.setattr(planner._predictor, 'follow', outside_first)
+    result, asked = streamed()
+    assert result.outcome == 'planned' and asked == [True, False]
+    np.testing.assert_array_equal(result.path, ways[1][:, planner.arm_mask])
+    monkeypatch.setattr(planner._predictor, 'follow', lambda path, arms: (path, 'a hand is stuck'))
+    result, asked = streamed()
+    assert result.outcome == 'no_path' and len(result.path) == 0 and all(asked)
+    assert result.message == 'the arms following the path: a hand is stuck'
+
+
+def test_a_streamed_way_is_checked_against_the_obstacles(planners):
+    """An obstacle the plan clears but the arms would touch while following it is kept off."""
+    planner = planners('h12')
+    q = body_q(planner, START['h12'])
+    start = q[planner.arm_mask]
+    targets = frame_targets(planner, body_q(planner, 'home'), ('left',))
+    planned = planner.plan_pose_goal(q, start, targets, timing(planner))
+    free = planner.plan_pose_goal(q, start, targets, timing(planner), stream=True)
+    touching = free.path[len(free.path) // 2]
+    assert np.abs(planned.path - touching).max(axis=1).min() > 1e-3
+
+    class Obstacle:
+        """Stand where the arms are half way along the free way."""
+
+        def failure(self, body, name):
+            """Return a reason at that pose."""
+            near = np.abs(body[planner.arm_mask] - touching).max() < 1e-6
+            return f'{name} touches' if near else ''
+    clear = planner.plan_pose_goal(q, start, targets, timing(planner), obstacles=Obstacle())
+    np.testing.assert_array_equal(clear.path, planned.path)
+    result = planner.plan_pose_goal(q, start, targets, timing(planner), obstacles=Obstacle(),
+                                    approximate_obstacles=Obstacle, stream=True)
+    assert result.outcome == 'planned' and 'followed in' in result.message
+    assert not any(Obstacle().failure(planner.body_q(q, row), 'way') for row in result.path)
+
+
+def test_a_stream_the_controller_cannot_follow_is_refused(planners):
+    """The torso does not stream, nor does a path at another period than the controller's."""
+    planner = planners('h12')
+    q = body_q(planner, START['h12'])
+    targets = frame_targets(planner, q, ('left',))
+    dt, *rest = timing(planner)
+    with pytest.raises(PlanRefused, match='torso'):
+        planner.plan_pose_goal(q, q[planner.upper_index], targets, (dt, *rest), stream=True)
+    with pytest.raises(PlanRefused, match='needs dt'):
+        planner.plan_pose_goal(q, q[planner.arm_mask], targets, (2 * dt, *rest), stream=True)

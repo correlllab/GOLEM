@@ -21,6 +21,12 @@ to the closest pose the IK reached: the seeds' last attempts in order of least e
 the planner reaches ('planned_approximate', with each arm's remaining error). SAFETY: those
 plans keep off obstacles with no clearance around the requested targets, so the hand cannot
 end inside an obstacle the target's clearance excused.
+
+A pose goal can be planned for a stream (stream=True): the arms will follow the path's hand
+poses, not its joints. SAFETY: the joint path returned is then the one the arms will take
+(StreamPredictor), and that path has passed every check a planned one has; a plan whose
+prediction fails a check is planned up to STREAM_TRIES times, then the next seed is tried; one
+in which a hand gets stuck goes to the next seed at once.
 """
 from dataclasses import dataclass, fields, replace
 
@@ -29,6 +35,7 @@ from pink.exceptions import NoSolutionFound
 import pinocchio as pin
 
 from golem_ompl.reduced_joint_planner import PlannerConfig, ReducedJointPlanner
+from golem_ompl.stream_path import StreamPredictor
 from golem_ompl.voxel_obstacles import ArmSpheres, ObstacleChecker
 from golem_control.ik.solver import IKSolver
 from golem_control.model.profile import RobotProfile, robot_config
@@ -46,6 +53,8 @@ PLANNER_UNAVAILABLE = (
     'golem_control/config/{module}/robot.yaml, names no sphere URDF and SRDF); send the '
     'goal with plan=false'
 )
+# plans to one goal for a stream: the first as ever, later ones by OMPL's random search
+STREAM_TRIES = 3
 # a pose goal's reason when no IK seed converged
 NO_IK_SOLUTION = 'IK failed to resolve current targets'
 
@@ -159,6 +168,7 @@ class ArmPlanner:
         self.plan_model = RobotModel(self.upper_profile, q_limits=self.limits)
         self.planner = ReducedJointPlanner(self.plan_model, config=self.base_planner_config)
         self.spheres = ArmSpheres(self.upper_profile)
+        self._predictor = None  # built by the first plan for a stream
 
     def _carrying_joints(self):
         """Return the body joints that carry both arms and do not plan by themselves, in order."""
@@ -329,15 +339,18 @@ class ArmPlanner:
         return ObstacleChecker(self.spheres, sources, measured_q, clear, settings)
 
     def plan_pose_goal(self, measured_q, start, targets, timing, ik_timeout=None, log=None,
-                       obstacles=None, approximate_obstacles=None):
+                       obstacles=None, approximate_obstacles=None, stream=False):
         """Return an ArmPlan to an IK solution of targets ({arm: 4x4 in the pelvis frame}).
 
         start: rad per upper_joint (torso/waist participates in IK and OMPL) or per arm_joint
         (torso/waist stays locked at measured_q). timing: (dt, frame_speed, max_acceleration,
         plan_timeout). Only the joints moving the targeted grasp frames plan; the other arm
-        stays at start. Raises NoSolutionFound when an IK iteration has no QP solution.
+        stays at start. stream: plan for a streamed goal (module doc); PlanRefused with the
+        torso/waist or at a dt other than the controller's. Raises NoSolutionFound when an IK iteration has no QP solution.
         """
         include_torso = self._is_upper(start)
+        if stream:
+            self._check_stream(include_torso, timing[0])
         start_upper = self._to_upper(measured_q, start)
         self._set_timing(*timing)
         self.planner.obstacles = obstacles
@@ -363,7 +376,8 @@ class ArmPlanner:
         def plannable(ik_result):
             """Plan to a converged seed's solution; return whether a path was found."""
             goal_upper = self._to_upper(measured_q, ik_result.q[ik_model.reduced_mask])
-            result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask)
+            result = self._plan(measured_q, start_upper, goal_upper, active_mask,
+                                targets if stream else None)
             planned['result'], planned['seed'] = result, ik_result.seed_name
             if not result.success and log is not None:
                 log(f"The IK converged from seed '{ik_result.seed_name}', but planning to it "
@@ -375,10 +389,46 @@ class ArmPlanner:
         if 'result' in planned:
             return self._arm_plan(planned['result'], include_torso, planned['seed'])
         return self._plan_closest(measured_q, start_upper, targets, active_mask, include_torso,
-                                  log, obstacles, approximate_obstacles)
+                                  log, obstacles, approximate_obstacles, stream)
+
+    def _check_stream(self, include_torso: bool, dt):
+        """Raise PlanRefused for a stream the arm controller could not be sent."""
+        if self._predictor is None:
+            self._predictor = StreamPredictor(self.profile, self.config)
+        if include_torso:
+            raise PlanRefused('a path to stream moves the arms alone: leave the torso/waist '
+                              'out of start')
+        if abs(float(dt) - self._predictor.dt) > 1e-6:
+            raise PlanRefused(f'a path to stream needs dt = {self._predictor.dt:.4f} s, the '
+                              f"arm controller's period, not {float(dt):.4f}")
+
+    def _plan(self, measured_q, start_upper, goal_upper, active_mask, streamed_arms=None):
+        """Return the planner's PlanResult; with streamed_arms, of the path the arms take."""
+        result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask)
+        if streamed_arms is None or not result.success:
+            return result
+        for attempt in range(STREAM_TRIES):
+            if attempt:
+                result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask,
+                                           direct=False)
+                if not result.success:
+                    continue
+            body_path = np.array([self.body_q(measured_q, q) for q in result.path])
+            way, failure = self._predictor.follow(body_path, streamed_arms)
+            path = way[:, self.upper_index]
+            stuck = bool(failure)
+            failure = failure or self.planner._path_validity_failure(path)
+            if not failure:
+                return replace(result, path=path, reason=(
+                    f'{result.reason}, followed in {(len(path) - 1) * self._predictor.dt:.1f} s'))
+            result = replace(result, success=False, path=path[:0],
+                             reason=f'the arms following the path: {failure}')
+            if stuck:  # another way to the same posture seldom frees the hand
+                break
+        return result
 
     def _plan_closest(self, measured_q, start_upper, targets, active_mask, include_torso,
-                      log, obstacles, approximate_obstacles):
+                      log, obstacles, approximate_obstacles, stream=False):
         """Return an ArmPlan to the closest IK attempt the planner reaches (plan_pose_goal)."""
         mask = self.ik_model.reduced_mask
         self.planner.obstacles = None
@@ -390,7 +440,8 @@ class ArmPlanner:
         reasons = []
         for attempt in self.ik_solver.attempts_by_error():
             goal_upper = self._to_upper(measured_q, attempt.q[mask])
-            result = self.planner.plan(start_upper, goal_upper, active_mask=active_mask)
+            result = self._plan(measured_q, start_upper, goal_upper, active_mask,
+                                targets if stream else None)
             if result.success:
                 path = self._from_upper_path(result.path, include_torso)
                 errors = self.frame_errors(measured_q, path[-1], targets)

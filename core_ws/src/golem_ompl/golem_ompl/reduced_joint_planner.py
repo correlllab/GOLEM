@@ -542,12 +542,13 @@ class ReducedJointPlanner:
             return self._smooth_path_timing(self._path_to_array(path))
         return self._within_max_acceleration(timed, steps, label)
 
-    def plan(self, start, goal, active_mask=None):
+    def plan(self, start, goal, active_mask=None, direct=True):
         """Return a PlanResult: a valid path from start to goal (reduced q), or why not.
 
         active_mask (one bool per reduced joint) says which joints may move; the others stay
         at start. Without one, a 14-joint model moves only the arms whose start and goal
-        differ. Always tries the direct smoothstep path first, then RRTConnect.
+        differ. Tries the direct smoothstep path first (not with direct=False, for another path
+        than an earlier plan's), then RRTConnect.
         """
         start = self._as_reduced_array(start, 'start')
         goal = self._as_reduced_array(goal, 'goal')
@@ -569,14 +570,16 @@ class ReducedJointPlanner:
                     reason=reason,
                 )
 
-        direct = self._direct_path(start, goal)
-        direct_failure = self._path_validity_failure(direct)
-        if not direct_failure:
-            return PlanResult(
-                success=True,
-                path=direct,
-                reason='direct path',
-            )
+        direct_failure = ''
+        if direct:
+            straight = self._direct_path(start, goal)
+            direct_failure = self._path_validity_failure(straight)
+            if not direct_failure:
+                return PlanResult(
+                    success=True,
+                    path=straight,
+                    reason='direct path',
+                )
 
         self.si.setStateValidityCheckingResolution(
             float(self.config.validity_resolution)

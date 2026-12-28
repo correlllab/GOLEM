@@ -72,7 +72,7 @@ regenerate them. Check H1-2 stop margins against
 
 Select `robot` and `config` together. Check [the schema](config/example.yaml)
 for units, defaults and allowed fields. Match the controller using the
-[upper IK pairing tables](../golem_upper_ik/README.md#configuration).
+[golem_control pairing tables](../golem_control/README.md#configuration).
 
 | Bringup | Default safety config | External estop |
 |---|---|---|
@@ -88,7 +88,7 @@ files, its `use_estop` default is false.
 ### Arm guard model
 
 `golem_safety.arm_guard.ArmGuard` tells when an arm is about to touch the
-robot's own body. `lmg_deploy` uses it to stop its arms and to check goals. It
+robot's own body (standalone library; `golem_control` enforces self-collision in Pink QP IK). It
 takes the plain URDF and `arm_guard/<robot>_spheres.yaml` (`spheres_path()`),
 which holds spheres over each link; only the H1-2 has one. After a mesh or
 finger change renew it with `tools/cover_links.py`. It sees no held objects,

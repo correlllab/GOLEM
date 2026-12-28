@@ -62,7 +62,7 @@ The same nodes, executables and remaps on every robot:
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
-  pass `/nav_cmd_vel`, which `lmg_deploy` arbitrates with the operator's `/cmd_vel`).
+  pass `/nav_cmd_vel`, which `golem_control` arbitrates with the operator's `/cmd_vel`).
 
 ## Workspace polygon
 

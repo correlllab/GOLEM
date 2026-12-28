@@ -29,7 +29,7 @@ Locomotion and Motion Imitation for Humanoid Policy Learning",
 
 Upper body: during ALMI-X collection the torso+arms were PD-driven externally
 (replayed AMASS motions) — the lower policy only *observes* them. In GOLEM
-golem_upper_ik's IK plays that role through the safety layer.
+`golem_control`'s `upper_control_node` plays that role through the safety layer.
 
 ## Usage
 
@@ -46,7 +46,7 @@ back and then forward to home without a confirmation:
 ros2 launch golem_bringup h12_real_robot.launch.py start_position_verified:=true
 ```
 
-What happens, in order (`lowerbody_controller_node`):
+What happens, in order (`lower_control_node`):
 
 1. ALMI loads (`loaded run config ... and policy ...`). The node stays silent
    until `golem_safety`'s first true `/safety/heartbeat` and an upright,
@@ -61,7 +61,7 @@ What happens, in order (`lowerbody_controller_node`):
    the operator confirms (a confirm before then is refused, with the reason):
 
    ```bash
-   ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+   ros2 service call /control/confirm_engage std_srvs/srv/Trigger
    ```
 
    If the log says `NOT SETTLED`, do **not** confirm — the legs never reached

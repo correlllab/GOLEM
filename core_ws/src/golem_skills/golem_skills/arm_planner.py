@@ -4,7 +4,8 @@ Plan collision-free upper-body paths via golem_ompl and turn them into pose wayp
 ArmPlanClient calls /plan_arm_trajectory (custom_ros_messages/srv/PlanArmTrajectory) from
 golem_skills, computes grasp-frame poses along the planned joint trajectory via forward
 kinematics, and subsamples them into spaced pelvis-frame waypoints that any arm controller
-(golem_upper_ik or lmg_deploy) tracks identically through /grasp_frame_target.
+(golem_control's upper_control_node or whole_body_control_node) tracks identically through
+/grasp_frame_target.
 """
 
 from dataclasses import dataclass
@@ -105,7 +106,7 @@ def trajectory_to_poses(model, measured_q, joint_names, points, arms, grasp_fram
     """
     Convert planned joint waypoints to pelvis-frame grasp-frame poses via forward kinematics.
 
-    `model`: a golem_upper_ik RobotModel. `measured_q`: full body joint vector (rad) in
+    `model`: a golem_control RobotModel. `measured_q`: full body joint vector (rad) in
     `model.body_joints` order. `joint_names` / `points`: from JointTrajectory. Returns a list
     of {arm: Pose} dicts in the pelvis frame, one per trajectory point.
     """
@@ -159,10 +160,10 @@ class ArmPlanClient:
             return self._profile, self._model
         with self._model_lock:
             if self._profile is None:
-                from golem_upper_ik.profile import load_profile
+                from golem_control.model.profile import load_profile
                 self._profile = load_profile(self._robot_name)
             if self._model is None:
-                from golem_upper_ik.core.robot_model import RobotModel
+                from golem_control.model.robot_model import RobotModel
                 self._model = RobotModel(self._profile)
             return self._profile, self._model
 

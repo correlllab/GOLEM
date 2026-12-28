@@ -100,7 +100,7 @@
 #      (use_rviz:=true with GOLEM_TEST_VIDEO=1)
 #      (use_vision:=false: no gemini, sam or graspgen server and no golem_skills of the
 #      bringup's; this suite starts its own), the band release with the leg policy's
-#      /lowerbody/confirm_engage (stack_harness.py engage), standin_perception.py
+#      /control/confirm_engage (stack_harness.py engage), standin_perception.py
 #      (gemini_query and sam_segment from ground truth), golem_skills on sim time
 #      (robot h12, wait_for_services false, the H1-2's Nav2 footprint, grasp_method
 #      heuristic: the sequences ask for top_down) and stack_harness.py run.

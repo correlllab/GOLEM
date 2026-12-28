@@ -7,7 +7,7 @@
     python3 stack_harness.py engage --out DIR
 
   engage  wait for the sim to log the elastic band's release (DIR/sim.log), calling
-          /lowerbody/confirm_engage once a second until the leg node accepts it
+          /control/confirm_engage once a second until the leg node accepts it
           (tests/g1/test_sim_nav.SimDriver.wait_band_released); exit 1 on a timeout or
           a refused launch (DIR/launch.log).
   list    print the sequences in sequences.json.
@@ -1940,7 +1940,7 @@ def summarise(records):
             "pass_rate": sum(r["passed"] for r in records) / n if n else 0.0,
             "sequences": seqs, "failures": failures, "medians": m, "stance": stance_stats(records),
             "run_list": [{"run": f"{r['sequence']}#{r['run']}", "passed": r["passed"], "failure": r.get("failure"),
-                          "lost_steps": r.get("lost_steps"),
+                          "late_ticks": r.get("late_ticks"),
                           "head_sees": (r.get("head_view") or {}).get("sees"),
                           "head_misses": (r.get("head_view") or {}).get("misses"),
                           "stances": [stance_line(st) for st in r.get("stances", [])],
@@ -1968,10 +1968,11 @@ def report_text(summary):
     lines += ["", "| run | result | head camera sees |", "|---|---|---|"]
     lines += [f"| {r['run']} | {'PASS' if r['passed'] else 'FAIL ' + str(r['failure'])} | "
               f"{(', '.join(r['head_sees']) or 'none') if r['head_sees'] is not None else 'unknown'} |" for r in summary["run_list"]]
-    if any(r.get("lost_steps") for r in summary["run_list"]):
-        lines += ["", "| run | control steps the leg policy lost | in the worst second |", "|---|---|---|"]
-        lines += [f"| {r['run']} | {r['lost_steps']['total']} | {r['lost_steps']['worst']} |"
-                  if r.get("lost_steps") else f"| {r['run']} | not recorded | |" for r in summary["run_list"]]
+    if any(r.get("late_ticks") for r in summary["run_list"]):
+        lines += ["", "| run | control ticks | over one control step | longest |", "|---|---|---|---|"]
+        lines += [f"| {r['run']} | {r['late_ticks']['ticks']} | {r['late_ticks']['late_pct']:.1f} % | "
+                  f"{r['late_ticks']['longest_ms']:.1f} ms |"
+                  if r.get("late_ticks") else f"| {r['run']} | not recorded | | |" for r in summary["run_list"]]
     lines += ["", "Runs by the reach steps they needed (a skill's 'step dx= dy=' request, then a retry): "
               + "; ".join(f"{k}: {v['runs']} runs, {v['passed']} passed"
                           for k, v in sorted(summary.get("reach_steps", {}).items())) + "."]
@@ -2153,18 +2154,23 @@ def write_summary(records, args, out):
     return summary
 
 
-LOST_STEPS = re.compile(r"control ticks, last [0-9.]+ s: ([0-9]+) of [0-9]+ policy steps lost")
+# golem_control's tick reports (lifecycle/timing.py, tick_summary), of the plain ticks and of
+# those that also search an arm goal: every tick of the policy is in one of the two
+TICKS = re.compile(r"(?:control ticks|ticks searching an arm goal): .*?([0-9.]+) ms longest, "
+                   r"([0-9.]+) % over [0-9.]+ ms \(([0-9]+) ticks\)")
 
 
-def lost_steps(log):
-    """Return {"total", "worst"}: the control steps lmg_deploy's log says it lost, in all and in the worst second.
+def late_ticks(log):
+    """Return {"ticks", "late_pct", "longest_ms"}: the policy's ticks in `log` and the share longer than a control step.
 
-    None when the log has no count, as with a leg policy that keeps none.
+    None when the log has no report, as with a leg policy that writes none: not measured is not 0.
     """
-    if "control ticks" not in log:
+    reports = [(float(ms), float(pct), int(n)) for ms, pct, n in TICKS.findall(log)]
+    ticks = sum(n for _, _, n in reports)
+    if not ticks:
         return None
-    lost = [int(n) for n in LOST_STEPS.findall(log)]
-    return {"total": sum(lost), "worst": max(lost, default=0)}
+    return {"ticks": ticks, "late_pct": sum(pct * n for _, pct, n in reports) / ticks,
+            "longest_ms": max(ms for ms, _, _ in reports)}
 
 
 def gather(args):
@@ -2184,7 +2190,7 @@ def gather(args):
         rec["run"] = os.path.basename(bringup)
         if os.path.exists(log := os.path.join(bringup, "launch.log")):
             with open(log, errors="replace") as f:
-                rec["lost_steps"] = lost_steps(f.read())
+                rec["late_ticks"] = late_ticks(f.read())
         records.append(rec)
     summary = write_summary(records, args, os.path.join(args.out, "blocks"))
     return 0 if records and summary["pass_rate"] >= PASS_RATE else 1

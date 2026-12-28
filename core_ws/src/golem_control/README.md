@@ -61,6 +61,20 @@ Edit per-robot configs in `config/<robot>/`:
 - `config/<robot>/pairing.yaml` — safety-to-controller pairing table (schema: `config/example.pairing.yaml`).
 - `config/imu_calibration.yaml` — static torso-IMU calibrations (`h12`, `h12_sim`, `g1`).
 
+### IMU calibration (H1-2)
+
+Record `/lowstate` in an authorized session, the robot supported and still in the pre-pose with
+both soles flat and loaded. Then estimate the offset offline:
+
+```bash
+ros2 run golem_control calibrate_imu --robot h12 "${bag:?Set the recording path}"
+```
+
+Discard a recording it warns about: the feet disagree by more than 0.5 deg. A floor slope adds to
+the estimate, so record pairs on one spot, turned 180 deg, and average each pair. Require two pairs
+within 0.3 deg in roll and pitch, and write the method and the bags beside the value in
+`config/imu_calibration.yaml`. Measure again after changing an ankle's zero offset.
+
 ## 5. Safety and limitations
 
 - **Only `golem_safety` writes `rt/lowcmd`.** `golem_control` publishes only to `/safety/lowcmd_*`.

@@ -75,6 +75,7 @@ setup(
             'upper_control_node = golem_control.ros.upper_node:main',
             'whole_body_control_node = golem_control.ros.whole_body_node:main',
             'joint_state_publisher = golem_control.ros.joint_state_publisher:main',
+            'calibrate_imu = golem_control.calibrate_imu:main',
         ],
     },
 )

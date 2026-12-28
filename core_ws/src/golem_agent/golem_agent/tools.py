@@ -207,6 +207,19 @@ class Toolbox:
         """Search the pictures the robot has taken for `query`; return where it stood (goal)."""
         return self._start('retrieve_memory', moves=False, query=query, top_k=count)
 
+    def get_robocasa_task(self) -> dict:
+        """
+        Return the simulated kitchen's task: its name, and its instruction in words.
+
+        Carry it out only when the user asks for it. It does not say where things are or whether
+        the task is done: look. The real robot has no such task.
+        """
+        latest = self._agent.latest
+        name, goal = latest['robocasa_task_name'], latest['robocasa_task_goal']
+        if name is None or goal is None:
+            raise Refused('no RoboCasa task: this is the real robot, or the simulator is not up')
+        return {'name': name.data, 'instruction': goal.data}
+
     # --- moving -----------------------------------------------------------------------------
 
     def step(self, forward_m: float = 0.0, left_m: float = 0.0,

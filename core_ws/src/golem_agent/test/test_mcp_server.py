@@ -15,6 +15,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 import pytest
 from sensor_msgs.msg import CompressedImage
+from std_msgs.msg import String
 
 
 class _Call:
@@ -50,6 +51,7 @@ class _Agent:
         hand = PoseStamped()
         hand.pose.position.x, hand.pose.orientation.w = 0.3, 1.0
         self.latest = {'left_hand_pose': hand, 'right_hand_pose': None, 'workspace': None,
+                       'robocasa_task_name': None, 'robocasa_task_goal': None,
                        'head_color': CompressedImage(data=b'jpeg')}
         self.ages = {}
         self.sent = []
@@ -161,6 +163,18 @@ def test_moves_a_hand_from_where_it_is(served):
     assert name == 'grasp_frame_target' and goal.right.header.frame_id == ''
     assert (goal.left.pose.position.x, goal.left.pose.position.z) == (0.3, 0.05)
     assert goal.timeout.sec > 0
+
+
+def test_tells_the_robocasa_task(served):
+    """The tool gives the sim's task name and instruction, and refuses where no sim says any."""
+    latest = served[0].latest
+    missing, = _talk(served[2], ('get_robocasa_task', {}))[2]
+    assert missing.isError and 'no RoboCasa task' in missing.content[0].text
+    latest['robocasa_task_name'] = String(data='OpenFridge')
+    latest['robocasa_task_goal'] = String(data='Open the fridge.')
+    told, = _talk(served[2], ('get_robocasa_task', {}))[2]
+    assert json.loads(told.content[0].text) == {'name': 'OpenFridge',
+                                                'instruction': 'Open the fridge.'}
 
 
 def test_answers_a_refusal_as_an_error(served):

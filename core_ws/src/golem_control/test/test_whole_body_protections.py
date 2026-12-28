@@ -21,6 +21,42 @@ def rest_goal(ctrl, arms=(0, 1)):
     return {arm: poses[arm] for arm in arms}
 
 
+# -- an export the controller would misread ------------------------------------------------
+
+@pytest.mark.parametrize('actor', ['legs', 'arms'])
+@pytest.mark.parametrize('change', ['unknown', 'missing'])
+def test_an_export_with_other_observation_terms_is_refused_at_start(actor, change):
+    """SAFETY: a term it cannot build, or a sum unlike num_obs, is refused before it engages."""
+    terms = make_controller().cfg[f'{actor}_obs_terms']
+    terms = [*terms[:-1], 'height_scan'] if change == 'unknown' else terms[:-1]
+    with pytest.raises(ValueError, match=f'{actor}_obs_terms'):
+        make_controller(**{f'{actor}_obs_terms': terms})
+
+
+@pytest.mark.parametrize('key', ['arm_residual_scales', 'prepose_ranges', 'arm_range'])
+def test_an_export_that_lost_a_value_set_by_hand_is_refused(key):
+    """SAFETY: a fresh export without a hand-set value is refused by name, not run without it."""
+    with pytest.raises(ValueError, match=key):
+        make_controller(**{key: None})
+
+
+def test_action_scales_for_another_number_of_joints_are_refused():
+    """SAFETY: scales that do not fit the actor's joints are refused at the start."""
+    with pytest.raises(ValueError, match='leg_action_scales'):
+        make_controller(leg_action_scales=[0.25] * 11)
+
+
+@pytest.mark.parametrize('imu', [
+    {'source': 'livox', 'frame': 'livox_imu_link', 'gyro_lowpass_hz': 8.0},
+    {'frame': 'imu_link', 'gyro_lowpass_hz': 8.0},
+    {'source': 'livox', 'orientation': 'calibrated'},
+])
+def test_an_export_off_the_torso_imu_is_refused(imu):
+    """SAFETY: an export trained on another IMU than /lowstate's torso IMU is refused."""
+    with pytest.raises(ValueError):
+        make_controller(imu=imu)
+
+
 # -- point 11: an arm solve that fails -----------------------------------------------------
 
 def test_a_qp_without_a_solution_keeps_the_last_arm_target(monkeypatch):

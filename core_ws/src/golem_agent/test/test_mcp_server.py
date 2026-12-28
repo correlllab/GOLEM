@@ -111,6 +111,7 @@ def test_lists_every_tool(served):
     """A client sees each tool with its description, its motions marked, and the instructions."""
     hello, tools, _ = _talk(served[2])
     assert 'wait_goal' in hello.instructions
+    assert 'Never publish to /cmd_vel' in hello.instructions
     assert [tool.name for tool in tools] == list(TOOLS)
     assert all(tool.description for tool in tools)
     assert {t.name for t in tools if not t.annotations.readOnlyHint} == set(MOTION_TOOLS)

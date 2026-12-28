@@ -89,7 +89,8 @@ def test_agy_has_only_the_robot(cli, tmp_path):
     work = tmp_path / '.local/state/golem_agent/.agents'
     tools = json.loads((work / 'mcp_config.json').read_text())['mcpServers']['golem']['tools']
     assert tools == {name: {'eager': True} for name in READ_TOOLS + MOTION_TOOLS}
-    assert 'excludeDefaultComponents: true' in (work / 'agents/golem.md').read_text()
+    agent = (work / 'agents/golem.md').read_text()
+    assert 'excludeDefaultComponents: true' in agent and 'Never publish to /cmd_vel' in agent
 
 
 def test_codex_has_no_shell_and_heeds_its_organization(cli):

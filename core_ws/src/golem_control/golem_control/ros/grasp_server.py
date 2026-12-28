@@ -418,6 +418,8 @@ class GraspTargetServer:
                 goal.deadline = now + goal.timeout_s
                 goal.judge = GoalJudge(*self._tolerance)
                 self._active = goal
+                # judged from the next tick on: starting a goal costs this one enough
+                return
             goal = self._active
         if goal is None:
             return

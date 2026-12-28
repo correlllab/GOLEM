@@ -396,8 +396,8 @@ def test_a_hand_blocked_within_the_tolerance_does_not_press_harder(split_rig):
     """
     SAFETY: something 10 mm short of a reached goal is pressed with a bounded torque.
 
-    No cancel reaches the arm any more then. When it goes away the hand passes the goal by little
-    and comes back to it.
+    No cancel reaches the arm any more then. When it goes away the hand does not spring past the
+    goal; it may stay short of it, as the hold goes on limiting joints it saw blocked.
     """
     rig, ctrl = split_rig, split_rig.node.controller
     start, quat = rig.grasp_pose(0)
@@ -423,7 +423,7 @@ def test_a_hand_blocked_within_the_tolerance_does_not_press_harder(split_rig):
     rig.blocked = lambda q: ahead.append(float(offset(q) @ way)) or False
     time.sleep(3.0)
     print(f'past the goal when let go: {max(ahead) * 1e3:.1f} mm, then {ahead[-1] * 1e3:.1f} mm')
-    assert max(ahead) < 0.015 and abs(ahead[-1]) < 0.003
+    assert max(ahead) < 0.003 and abs(ahead[-1]) < 0.010
 
 
 def test_a_goal_at_the_measured_pose_stops_a_reached_arm(split_rig):

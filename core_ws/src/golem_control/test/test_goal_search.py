@@ -4,9 +4,21 @@ import time
 
 import numpy as np
 import pytest
-from whole_body_harness import make_controller
+from whole_body_harness import make_controller, state_at
 
-from golem_control.ik.goal_search import GoalSearchProcess, search_goal
+from golem_control.controllers.whole_body import NEAR_M, NEAR_RAD
+from golem_control.ik import goal_search
+from golem_control.ik.goal_search import (
+    _descend,
+    GoalSearchProcess,
+    NEAR_ITERS,
+    search_goal,
+    SEARCH_ITERS,
+)
+from golem_control.model.robot_model import FixedState
+from golem_control.sensors.rotations import quat_from_rotvec, quat_mul
+
+ARMS = slice(13, 27)   # the arms' body joints
 
 
 def answer(search, timeout=20.0):
@@ -45,8 +57,8 @@ def test_the_process_finds_what_the_solver_finds(searched):
     ctrl, search, poses = searched
     poses = poses.copy()
     poses[0, :3] += [0.05, 0.02, 0.05]
-    search.start(poses, ctrl.default)
-    here = search_goal(make_controller().search.solver, poses, ctrl.default)
+    search.start(poses, ctrl.default, False)
+    here = search_goal(make_controller().search.solver, poses, ctrl.default, False)
     np.testing.assert_allclose(answer(search).q, here.q, atol=1e-6)
     assert search.poll() is None
 
@@ -57,13 +69,13 @@ def test_a_new_goal_gives_the_last_one_up(searched):
     far, near = poses.copy(), poses.copy()
     far[0, :3] += [1.5, 0.0, 0.0]
     near[0, :3] += [0.0, 0.0, 0.03]
-    search.start(near, ctrl.default)
+    search.start(near, ctrl.default, False)
     want = answer(search).q
-    search.start(far, ctrl.default)
+    search.start(far, ctrl.default, False)
     time.sleep(0.05)
-    search.start(near, ctrl.default)
+    search.start(near, ctrl.default, False)
     np.testing.assert_allclose(answer(search).q, want, atol=1e-9)
-    search.start(near, ctrl.default)
+    search.start(near, ctrl.default, False)
     search.cancel()
     time.sleep(0.5)
     assert search.poll() is None
@@ -74,7 +86,7 @@ def test_asking_for_the_result_never_waits(searched):
     ctrl, search, poses = searched
     far = poses.copy()
     far[:, :3] += [1.5, 0.0, 0.0]
-    search.start(far, ctrl.default)
+    search.start(far, ctrl.default, False)
     asked = time.thread_time()
     for _ in range(100):
         search.poll()
@@ -88,6 +100,105 @@ def test_a_process_that_ended_fails_the_goal(searched):
     search._process.kill()
     search._process.join(5.0)
     for _ in range(2):
-        search.start(poses, ctrl.default)
+        search.start(poses, ctrl.default, False)
         result = answer(search, 2.0)
         assert result.q is None and 'ended' in result.failure
+
+
+class Starts:
+    """Count the start postures a solver is asked for, on the real solver."""
+
+    def __init__(self, solver, monkeypatch):
+        """Watch solver's first iteration from each start."""
+        self.used, solve, known = [], solver.solve_steps, [q for _, q in solver.seeds()]
+
+        def watch(q, iters, alpha):
+            """Note q when it is a start posture, and solve."""
+            self.used += [n for n, start in enumerate(known) if np.array_equal(q, start)]
+            self.steps += 1
+            return solve(q, iters=iters, alpha=alpha)
+
+        self.steps = 0
+        monkeypatch.setattr(solver, 'solve_steps', watch)
+
+
+@pytest.fixture
+def solver_and_starts(monkeypatch):
+    """Return (measured joints, a solver, the starts it uses); no two starts are equal."""
+    ctrl = make_controller()
+    solver, q = ctrl.search.solver, ctrl.default.copy()
+    q[ARMS] += 0.05
+    solver.robot_model.state_subscriber = FixedState(q)
+    return q, solver, Starts(solver, monkeypatch)
+
+
+@pytest.mark.parametrize('shift, near', [
+    (NEAR_M - 0.001, True), (NEAR_M + 0.001, False),
+])
+def test_the_distance_decides_whether_a_goal_is_near(shift, near):
+    """A hand's goal up to NEAR_M from its commanded place is near, one beyond it far."""
+    ctrl = make_controller()
+    state = state_at(ctrl.default)
+    ctrl.reset(state)
+    asked = []
+    ctrl.search.start = lambda targets, q, is_near: asked.append(is_near)
+    pos, quat = ctrl.grasp_poses(state.q)[0]
+    ctrl.request_grasp_goal({0: (pos + [shift, 0.0, 0.0], quat)})
+    assert asked == [near]
+
+
+@pytest.mark.parametrize('turn, near', [
+    (NEAR_RAD - 0.01, True), (NEAR_RAD + 0.01, False),
+])
+def test_the_turn_decides_whether_a_goal_is_near(turn, near):
+    """A hand's goal turned up to NEAR_RAD is near, one beyond it far, also as the second hand."""
+    ctrl = make_controller()
+    state = state_at(ctrl.default)
+    ctrl.reset(state)
+    asked = []
+    ctrl.search.start = lambda targets, q, is_near: asked.append(is_near)
+    (left, left_quat), (right, right_quat) = ctrl.grasp_poses(state.q)
+    turned = quat_mul(right_quat, quat_from_rotvec(np.array([0.0, 0.0, turn])))
+    ctrl.request_grasp_goal({0: (left, left_quat), 1: (right, turned)})
+    assert asked == [near]
+
+
+def test_a_near_goal_is_searched_from_the_present_posture_only(solver_and_starts, searched):
+    """SAFETY: a near goal out of reach never swings the arms through another start posture."""
+    q, solver, starts = solver_and_starts
+    targets = searched[2].copy()
+    targets[0, :3] += [0.0, 0.0, -1.5]
+    result = search_goal(solver, targets, q, True)
+    assert result.q is not None
+    assert starts.used == [0] and starts.steps == NEAR_ITERS
+
+
+def test_a_far_goal_out_of_reach_keeps_the_present_posture(solver_and_starts, searched):
+    """SAFETY: of a far goal no start reaches, the present posture's result is taken."""
+    q, solver, starts = solver_and_starts
+    targets = searched[2].copy()
+    targets[0, :3] += [1.5, 0.0, 0.0]
+    result = search_goal(solver, targets, q, False)
+    assert starts.used == list(range(len(solver.seeds())))
+    present = _descend(solver, solver.seeds()[0][1], SEARCH_ITERS, True, lambda: False)
+    np.testing.assert_allclose(result.q, present[0], atol=1e-9)
+
+
+def test_a_far_goal_takes_another_start_only_when_it_reaches(solver_and_starts, searched,
+                                                             monkeypatch):
+    """Another start is tried when the present posture ends outside, and taken when inside."""
+    q, solver, _ = solver_and_starts
+    ends = {0: False, 1: False, 2: True}
+    names = [start for _, start in solver.seeds()]
+
+    def descend(_solver, start, iters, stalls, given_up):
+        """Return the start itself, reaching as ends says."""
+        number = [np.array_equal(start, name) for name in names].index(True)
+        return start, ends[number]
+
+    monkeypatch.setattr(goal_search, '_descend', descend)
+    result = search_goal(solver, searched[2], q, False)
+    np.testing.assert_array_equal(result.q, names[2])
+    ends[0] = True
+    result = search_goal(solver, searched[2], q, False)
+    np.testing.assert_array_equal(result.q, names[0])

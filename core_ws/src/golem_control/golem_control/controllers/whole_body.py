@@ -56,6 +56,10 @@ def policy_key(source: dict | None) -> str:
 
 
 REWARD_SHARE = 0.5
+# A goal is near when every hand it moves is at most this far (m, rad) from where it is commanded:
+# more than the 0.10 m and 0.35 rad golem_skills puts between two waypoints
+NEAR_M = 0.15
+NEAR_RAD = 0.5
 TORSO_CENTER_COST = 1.0  # Pink PostureTask weight pulling torso toward 0 when arms can reach
 # Following the stance between searches: the share of the way back to the goal's posture that the
 # motion the wrists leave free makes each step, and how far (rad) a joint may go from that posture
@@ -457,8 +461,8 @@ class WholeBodyController:
         Command targeted arms to pelvis-frame grasp targets using single Pink QP IK.
 
         grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame.
-        The next steps search the joint solution, one IK iteration each; the arms keep their
-        last joint target until it is found, or the best one of an unreachable goal.
+        The arms keep their last joint target until the joint solution has been searched
+        (ik/goal_search.py).
         """
         stance = self.stance_frame(self._last_state)
         self.mode = Mode.ARM
@@ -469,7 +473,11 @@ class WholeBodyController:
         self.joint_hold = False
         self._arm_fault = None
         self._integral_before = self.arm_pipeline.integral.copy()
+        near = True
         for arm, (pos, quat) in grasp_targets.items():
+            now = self.wrist_to_grasp_pose(arm, self.believed[arm, :3], self.believed[arm, 3:])
+            far_m, far_rad = map(np.linalg.norm, compute_pose_error(*now, pos, quat))
+            near = near and far_m <= NEAR_M and far_rad <= NEAR_RAD
             wrist_pose = self.grasp_to_wrist_pose(arm, pos, quat)
             self.believed[arm] = wrist_pose
             self.goal_v[arm] = _relative_frame(stance, wrist_pose)
@@ -480,7 +488,7 @@ class WholeBodyController:
             if self._last_state is None
             else np.asarray(self._last_state.q, dtype=np.float64)
         )
-        self.search.start(self.believed, q_curr)
+        self.search.start(self.believed, q_curr, near)
         self._searching = True
         self.seed_error = self._compute_seed_error()
 

@@ -31,6 +31,13 @@ SEARCH_ITERS = 60
 SEARCH_CHECK = 10
 SEARCH_GAIN = 0.05
 SEARCH_ALPHA = 0.1
+# A near goal, as golem_skills sends them one after another: this many iterations from the present
+# posture, whose result is taken as it is. Another start swings the arm between two waypoints
+NEAR_ITERS = 20
+# Every wrist within this of its goal (m, rad) ends the search of a far goal's present posture, and
+# only such a result of another start is taken
+REACHED_M = 0.015
+REACHED_RAD = 0.1
 NICE = 5   # the search gives way to the control tick on a shared core
 
 
@@ -88,39 +95,73 @@ def add_wrist_tasks(solver: IKSolver, ee_frames) -> None:
         solver.add_frame_task(f'arm_{arm}', frame)
 
 
-def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray,
+def _reaches(solver: IKSolver) -> bool:
+    """Return whether the solver's last step has each wrist within REACHED_M and REACHED_RAD."""
+    errors = [task.compute_error(solver.configuration_reduced)
+              for task in solver.frame_tasks.values()]
+    return all(np.linalg.norm(error[:3]) <= REACHED_M and np.linalg.norm(error[3:]) <= REACHED_RAD
+               for error in errors)
+
+
+def _descend(solver: IKSolver, start: np.ndarray, iters: int, stalls: bool, given_up):
+    """
+    Return (upper joints, whether they reach) after up to iters iterations from start.
+
+    stalls: stop as soon as the error no longer falls. Returns None if given_up(); raises
+    NoIKSolution.
+    """
+    now, checked = start, np.inf
+    for iteration in range(1, iters + 1):
+        if given_up():
+            return None
+        result = solver.solve_steps(now, iters=1, alpha=SEARCH_ALPHA)
+        now = result.q[solver.robot_model.reduced_mask].copy()
+        if result.success:
+            break
+        if stalls and iteration % SEARCH_CHECK == 0:
+            error = solver.error_score(result)
+            if error > (1.0 - SEARCH_GAIN) * checked:
+                break
+            checked = error
+    return now, _reaches(solver)
+
+
+def search_goal(solver: IKSolver, targets: np.ndarray, q: np.ndarray, near: bool,
                 given_up=lambda: False) -> SearchResult | None:
     """
-    Return the upper joints that bring the wrists to targets, or closest; None if given_up().
+    Return the upper joints that bring the wrists to targets, or towards them; None if given_up().
 
     targets: (arms, 7) wrist poses in the pelvis frame, m and wxyz. q: measured body joints (rad),
-    the first start posture. The other starts are tried only when it does not converge.
+    the first start posture. near: whether every hand has only a short way to go; then no other
+    start is tried. For a far goal the others are, but only one that reaches is taken.
     """
     for arm, pose in enumerate(targets):
         solver.set_frame_target(f'arm_{arm}', _se3(pose))
     solver.robot_model.state_subscriber = FixedState(q)
-    best_q, best_error, failure = None, np.inf, ''
-    for _, start in solver.seeds():
-        now, checked = start, np.inf
+    present, *others = (start for _, start in solver.seeds())
+    kept, failure = None, ''
+    try:
+        found = _descend(solver, present, NEAR_ITERS if near else SEARCH_ITERS, not near, given_up)
+        if found is None:
+            return None
+        kept, reached = found
+        if near or reached:
+            return SearchResult(kept)
+    except NoIKSolution as reason:
+        failure = str(reason)
+        if near:
+            return SearchResult(None, failure)
+    for start in others:
         try:
-            for iteration in range(1, SEARCH_ITERS + 1):
-                if given_up():
-                    return None
-                result = solver.solve_steps(now, iters=1, alpha=SEARCH_ALPHA)
-                now = result.q[solver.robot_model.reduced_mask].copy()
-                error = solver.error_score(result)
-                if result.success:
-                    return SearchResult(now)
-                if iteration % SEARCH_CHECK == 0:
-                    if error > (1.0 - SEARCH_GAIN) * checked:
-                        break
-                    checked = error
+            found = _descend(solver, start, SEARCH_ITERS, True, given_up)
         except NoIKSolution as reason:
             failure = str(reason)
             continue
-        if error < best_error:
-            best_q, best_error = now, error
-    return SearchResult(best_q, '' if best_q is not None else failure)
+        if found is None:
+            return None
+        if found[1]:
+            return SearchResult(found[0])
+    return SearchResult(kept, '' if kept is not None else failure or 'out of reach')
 
 
 class InlineGoalSearch:
@@ -131,9 +172,9 @@ class InlineGoalSearch:
         self.solver = solver
         self._result: SearchResult | None = None
 
-    def start(self, targets: np.ndarray, q: np.ndarray) -> None:
+    def start(self, targets: np.ndarray, q: np.ndarray, near: bool) -> None:
         """Search the solution for targets from body q (search_goal)."""
-        self._result = search_goal(self.solver, targets, q)
+        self._result = search_goal(self.solver, targets, q, near)
 
     def poll(self) -> SearchResult | None:
         """Return the result of the search started last, once; None without one."""
@@ -157,11 +198,11 @@ def _serve(spec: SolverSpec, pipe) -> None:
         solver = spec.build()
         pipe.send('ready')
         while True:
-            number, targets, q = pipe.recv()
+            number, *goal = pipe.recv()
             result = None
-            if targets is not None:
+            if goal:
                 try:
-                    result = search_goal(solver, targets, q, given_up=pipe.poll)
+                    result = search_goal(solver, *goal, given_up=pipe.poll)
                 except Exception as error:
                     result = SearchResult(None, f'{type(error).__name__}: {error}')
             if result is not None:
@@ -196,18 +237,17 @@ class GoalSearchProcess:
         except EOFError as error:
             raise RuntimeError('the process that searches arm goals ended') from error
 
-    def _send(self, targets, q) -> bool:
-        """Send a search, or None to give the last one up; return whether the process lives."""
+    def _send(self, *goal) -> None:
+        """Send a search, or nothing to give the last one up; poll() notes a process that ended."""
         self._number += 1
         try:
-            self._pipe.send((self._number, targets, q))
+            self._pipe.send((self._number, *goal))
         except OSError:
-            return False
-        return True
+            pass
 
-    def start(self, targets: np.ndarray, q: np.ndarray) -> None:
+    def start(self, targets: np.ndarray, q: np.ndarray, near: bool) -> None:
         """Start the search for targets from body q (search_goal), giving up the last one."""
-        self._send(np.array(targets), np.array(q))
+        self._send(np.array(targets), np.array(q), near)
         self._waiting = True
 
     def poll(self) -> SearchResult | None:
@@ -233,7 +273,7 @@ class GoalSearchProcess:
         """Give the search up."""
         if self._waiting:
             self._waiting = False
-            self._send(None, None)
+            self._send()
 
     def close(self) -> None:
         """End the process."""

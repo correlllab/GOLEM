@@ -62,6 +62,7 @@ from std_srvs.srv import Trigger
 
 from .actions.clients import ROBOT_WAIT_POLL_SEC, SkillClients
 from .arm_planner import ArmPlanClient
+from .pelvis_watch import PelvisWatch
 from .perception import Perception
 from .perception_utils import (line_waypoints, matrix_to_pose, pose_quat, pose_to_matrix,
                                pose_xyz, quat_geodesic, transform_to_matrix)
@@ -375,7 +376,7 @@ SKILL_ACTIONS = {
 }
 
 
-class SkillsBase(SkillClients, Perception, Node):
+class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
     """Hold the clients, camera caches, call plumbing, perception and motion every skill uses."""
 
     def __init__(self, node_name='golem_skills'):
@@ -951,6 +952,7 @@ class SkillsBase(SkillClients, Perception, Node):
         node's life: golem_safety's estop latches until restart), before the
         first beat, while the last beat is older than `heartbeat_timeout`, before the
         first leg reading and while the leg readings are silent (_legs_silent_reason),
+        for the rest of the goal after the base slid while it was watched (slide_reason),
         and for the rest of the goal after a move the controller aborted for a fault
         (_note_arm_move_status) or a halt that canceled a move in flight.
         """
@@ -962,7 +964,7 @@ class SkillsBase(SkillClients, Perception, Node):
         silent = self._monotonic() - self._last_beat
         if silent > self.get_parameter('heartbeat_timeout').value:
             return f'safety heartbeat silent for {silent:.1f} s'
-        return self._arm_halt_reason or self._legs_silent_reason()
+        return self._arm_halt_reason or self._legs_silent_reason() or self.slide_reason()
 
     def _legs_silent_reason(self):
         """
@@ -1155,7 +1157,7 @@ class SkillsBase(SkillClients, Perception, Node):
 
         Latched when the controller aborted the move for anything but not
         reaching its target (NOT_REACHED), or when the move has no result
-        because a halt canceled it.
+        because a halt canceled it. A slide latches by itself (slide_reason).
         """
         if (response is not None and response.status == GoalStatus.STATUS_ABORTED
                 and response.result.outcome != NOT_REACHED):
@@ -1165,7 +1167,8 @@ class SkillsBase(SkillClients, Perception, Node):
         elif response is None:
             halt = self.arm_halt_reason()
             if halt is not None:
-                self._arm_halt_reason = halt
+                if halt != self._slid:
+                    self._arm_halt_reason = halt
                 self.get_logger().error(f'{what} canceled: {halt}')
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,

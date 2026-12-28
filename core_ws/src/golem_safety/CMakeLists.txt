@@ -47,7 +47,7 @@ ament_target_dependencies(safety_node rclcpp std_msgs unitree_hg)
 target_link_libraries(safety_node golem_safety_core Threads::Threads)
 install(TARGETS safety_node DESTINATION lib/${PROJECT_NAME})
 
-# robots/<robot>.yaml are the robot profiles, which golem_upper_ik reads too; config/<robot>/
+# robots/<robot>.yaml are the robot profiles, which golem_control reads too; config/<robot>/
 # holds the safety configs a bare config name resolves against, and config/example.yaml
 # documents their keys; layers/<robot>.yaml says what runs beside safety_node
 # (config/example.layer.yaml documents its keys); launch/ starts the safety layer.

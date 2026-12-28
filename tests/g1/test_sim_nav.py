@@ -521,7 +521,7 @@ class SimDriver:
                            confirm_service="/control/confirm_engage"):
         """Wait for the sim to log the band's release; return False on a timeout or at once on a refusal.
 
-        The robot's leg node asks for the release once its policy runs and frame_task_server is
+        The robot's leg node asks for the release once its policy runs and upper_control_node is
         up; `refusals` are the launch's refusal lines in launch.log. With `confirm`, for a run
         config that waits for the operator (the H1-2's), it calls `confirm_service` once a second
         until the node accepts it (the leg node and the whole-body node refuse one before the

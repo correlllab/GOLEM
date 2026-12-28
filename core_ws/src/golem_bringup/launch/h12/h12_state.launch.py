@@ -1,8 +1,8 @@
 """
 Start the H1-2's state for TF: robot_state_publisher and joint_state_publisher.
 
-Both come from golem_upper_ik's robot_state.launch.py, at once: robot_state_publisher
-on urdf_file, and golem_upper_ik's joint_state_publisher, which publishes the 27 body
+Both come from golem_control's robot_state.launch.py, at once: robot_state_publisher
+on urdf_file, and golem_control's joint_state_publisher, which publishes the 27 body
 joints from /lowstate.
 """
 from golem_bringup.include import include
@@ -13,7 +13,7 @@ from launch.substitutions import LaunchConfiguration
 
 
 def generate_launch_description():
-    """Declare the state block's arguments and include golem_upper_ik's robot_state."""
+    """Declare the state block's arguments and include golem_control's robot_state."""
     return LaunchDescription([
         DeclareLaunchArgument(
             'use_sim_time', default_value='false',

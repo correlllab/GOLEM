@@ -1,14 +1,14 @@
 """
 Test the G1's bringups: the leg node running HOMIE, and the configs they refuse.
 
-g1_core always starts golem_lowerbody_rl's leg node (lowerbody_controller_node, robot g1,
+g1_core always starts golem_control's leg node (lower_control_node, robot g1,
 policy homie) in the sim, and on the real robot only with start_position_verified:=true,
 as the H1-2's leg node is started. It runs the split-mode configs and refuses sim/real
 mixes, and the real and sim launches pass their settings on. g1_core starts golem_safety,
-golem_upper_ik, golem_ompl and golem_lowerbody_rl through their launch files, so the nodes are
+golem_control and golem_ompl through their launch files, so the nodes are
 read by walking those includes, as ros2 launch runs them. Needs the workspace built and
-sourced (golem_bringup, golem_ros2_models, golem_safety, golem_upper_ik, golem_ompl and
-golem_lowerbody_rl installed).
+sourced (golem_bringup, golem_ros2_models, golem_safety, golem_control and golem_ompl
+installed).
 """
 
 import importlib.util
@@ -177,8 +177,8 @@ def _refused(message, **args):
     """
     Assert that g1_core refuses to start with args, with message.
 
-    The pairing refusals are golem_upper_ik's (upper_ik: not starting: ...), the leg
-    node's golem_lowerbody_rl's (lowerbody: not starting: ...).
+    Both refusals are golem_control's: the pairing's (golem_control: not starting
+    upper_control_node: ...) and the leg node's (golem_control: not starting: ...).
     """
     with pytest.raises(RuntimeError, match='^' + re.escape(message)):
         _core_nodes(**args)

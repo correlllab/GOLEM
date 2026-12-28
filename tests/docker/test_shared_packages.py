@@ -1,6 +1,6 @@
 """Check that the packages both robots run name no robot in their code.
 
-golem_safety, golem_upper_ik, golem_slam and golem_lowerbody_rl serve both robots: what
+golem_safety, golem_control and golem_slam serve both robots: what
 differs per robot is data (golem_safety's `robots/<robot>.yaml` profiles and `layers/<robot>.yaml`, each
 package's `config/<robot>/`), never a branch or a literal in code. The robot names are the profiles golem_safety ships.
 """

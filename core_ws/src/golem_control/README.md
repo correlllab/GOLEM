@@ -50,7 +50,7 @@ Readiness check: wait for `/control/state` to report `holding` / `waiting_confir
 | `/joint_states` | `sensor_msgs/JointState` (100 Hz) | Pub | Body joint angles from `joint_state_publisher` |
 | `/elastic_band/toggle` | `std_srvs/Trigger` | Cli | Sim-only elastic band release (called at most once) |
 
-**When a goal is reached.** Both arm nodes end a goal `REACHED` by the same `grasp_tolerance` in `config/<robot>/robot.yaml`, read with `golem_control.model.profile.load_profile(robot).grasp_tolerance`. The arms then go on to the goal pose and hold there, corrected for sag, until the next goal.
+**When a goal is reached.** Both arm nodes end a goal `REACHED` by the same `grasp_tolerance` in `config/<robot>/robot.yaml`, read with `golem_control.model.profile.load_profile(robot).grasp_tolerance`. The arms then go on to the goal pose and hold there, corrected for sag, until the next goal. SAFETY: a cancel does not reach them any more. To stop them, send a goal at the measured pose of each arm, from `/left_grasp_frame_pose` and `/right_grasp_frame_pose`.
 
 **Goals that follow each other.** A newer `/grasp_frame_target` goal for at least the running one's arms replaces it, and the arms go on without a stop. The old goal ends `REPLACED`. The whole-body node replaces it once the new goal's joint solution is found. A goal that cannot run ends `FAILED`, one without a joint solution (whole-body node only) `REFUSED`, and the running one goes on. A goal for the other arm alone, or for one of the two arms that move, waits its turn. Canceling the newest goal stops the arms.
 

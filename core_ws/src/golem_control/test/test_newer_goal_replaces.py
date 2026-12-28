@@ -17,7 +17,7 @@ from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
 from unitree_hg.msg import LowCmd, LowState
-from whole_body_harness import BEST_EFFORT, Rig, wait_for
+from whole_body_harness import _built, BEST_EFFORT, Rig, wait_for
 
 from golem_control.model.profile import GraspTolerance, load_profile
 from golem_control.ros.grasp_server import _QueuedGoal, GoalTurns, GraspTargetServer, REPLACED
@@ -269,6 +269,8 @@ class SplitRig:
         rclpy.init(context=self.context, domain_id=97)
         self.slots = list(load_profile('h12').upper_slots)
         self.q, self.start = np.zeros(27), time.monotonic()
+        self.blocked = lambda q: False   # whether something stops the joints short of q
+        self.torque_moves = False   # whether the hold's torque bias moves the joints, as motors do
         self.node = UpperControlNode(init=False, context=self.context, parameter_overrides=[
             Parameter('robot', value='h12'), Parameter('config', value='safety_split')])
         self.plant = rclpy.create_node('split_plant', context=self.context)
@@ -285,10 +287,21 @@ class SplitRig:
         self.node.start()
 
     def _on_command(self, msg):
-        """Follow the command and relay it as golem_safety does."""
+        """Follow the command unless blocked, and relay it as golem_safety does."""
+        q = self.q.copy()
         for slot in self.slots:
             if msg.motor_cmd[slot].mode == 1:
-                self.q[slot] = msg.motor_cmd[slot].q
+                q[slot] = msg.motor_cmd[slot].q
+        if self.torque_moves:
+            ctrl = self.node.controller
+            q[self.slots] += (ctrl._tau_bias / np.where(ctrl._kp > 0.0, ctrl._kp, np.inf)
+                              )[self.slots]
+        # the joints go as far of the way as nothing blocks them
+        for share in (1.0, 0.5, 0.2, 0.05):
+            there = self.q + share * (q - self.q)
+            if not self.blocked(there):
+                self.q = there
+                break
         self.relay.publish(msg)
 
     def _send_state(self):
@@ -369,6 +382,58 @@ def test_a_reached_goal_is_still_approached(rig):
     rest = np.linalg.norm(rig.grasp_pose(0)[0] - goal)
     print(f'{then * 1e3:.1f} mm off when reached, {rest * 1e3:.1f} mm at rest')
     assert then < 0.015 and rest < 0.005
+
+
+@pytest.fixture
+def split_rig(torch_threads):
+    """Yield a running split arm node."""
+    rig = SplitRig()
+    yield rig
+    rig.close()
+
+
+def test_a_hand_blocked_within_the_tolerance_does_not_press_harder(split_rig):
+    """
+    SAFETY: something 10 mm short of a reached goal is pressed with a bounded torque.
+
+    No cancel reaches the arm any more then. When it goes away the hand passes the goal by little and
+    comes back to it.
+    """
+    rig, ctrl = split_rig, split_rig.node.controller
+    start, quat = rig.grasp_pose(0)
+    goal, way = start + 10 * STEP, STEP / np.linalg.norm(STEP)
+    rig.torque_moves = True
+
+    def offset(q):
+        """Return the left grasp frame of joints q from the goal, m."""
+        return _built('test').grasp_poses(q)[0][0] - goal
+
+    rig.blocked = lambda q: np.linalg.norm(offset(q)) < 0.010
+    outcome, message = ended(rig.send_goal(0, goal, quat, timeout=8.0)[1])
+    assert outcome == Result.REACHED, message
+    kp = np.where(ctrl._kp > 0.0, ctrl._kp, np.inf)
+    pressed = []
+    for _ in range(12):
+        time.sleep(0.5)
+        pressed.append(float(np.max(np.abs(ctrl._tau_bias / kp))))
+    print('torque bias over kp, rad:', np.round(pressed, 4).tolist())
+    assert max(pressed) < 0.03 and pressed[-1] < pressed[3] + 0.002
+    ahead = []
+    rig.blocked = lambda q: ahead.append(float(offset(q) @ way)) or False
+    time.sleep(3.0)
+    print(f'past the goal when let go: {max(ahead) * 1e3:.1f} mm, then {ahead[-1] * 1e3:.1f} mm')
+    assert max(ahead) < 0.015 and abs(ahead[-1]) < 0.003
+
+
+def test_a_goal_at_the_measured_pose_stops_a_reached_arm(split_rig):
+    """SAFETY: with no goal left to cancel, a skill stops the arm this way."""
+    rig = split_rig
+    start, quat = rig.grasp_pose(0)
+    assert ended(rig.send_goal(0, start + 12 * STEP, quat, timeout=8.0)[1])[0] == Result.REACHED
+    here, turned = rig.grasp_pose(0)
+    assert ended(rig.send_goal(0, here, turned, timeout=8.0)[1])[0] == Result.REACHED
+    time.sleep(1.0)
+    assert np.linalg.norm(rig.grasp_pose(0)[0] - here) < 0.003
 
 
 def test_a_refused_goal_leaves_the_running_one(rig):

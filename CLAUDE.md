@@ -97,7 +97,8 @@ Keep the manipulation stack strictly layered with one interface per boundary:
    on one shared Pink QP IK solver (`golem_control.ik.solver.IKSolver`), one
    `ArmPipeline`, and one unified `/control/*` + `/grasp_frame_target` contract
    (`left`, `right`, `timeout`; outcomes `FAILED`, `REACHED`, `NOT_REACHED`,
-   `CANCELED`). Neither arm-capable node calls `/plan_arm_trajectory` or embeds
+   `CANCELED`). A goal in `pelvis_stream` follows hand poses streamed while it
+   runs; today only `upper_control_node` follows them. Neither arm-capable node calls `/plan_arm_trajectory` or embeds
    grasp/path planning, so skills and tools drive split and whole-body stacks
    identically.
 
@@ -314,6 +315,8 @@ python3 -c 'from livox_ros_driver2.msg import CustomMsg'
   `whole_body_control_node`. Do not reintroduce a `plan` flag or embedded
   path/grasp planners into arm controllers; keep collision-free upper-body
   planning in `golem_ompl` (`/plan_arm_trajectory`), called from `golem_skills`.
+  A streamed goal carries hand poses only, never joints, and must never fall
+  back to a direct move: a controller that cannot follow it refuses it.
 - Require matching `mode_machine` (H1-2 6, G1 5) before engagement. Preserve
   zero gains until each input’s first valid command. Check joint limits from
   the first state. By default the relay reports quiet inputs and state and

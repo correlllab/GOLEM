@@ -29,7 +29,11 @@ class OdomWatch:
 
     Known to be good again is only a pose back within JUMP_M of the last good one: the map and
     every remembered place were made with the old poses. Else the fault lasts until the node or
-    the clock starts again. Safe to call from several threads.
+    the clock starts again.
+
+    SAFETY: a watch that has just started takes the first pose for good, wherever it is: a
+    restart of this node alone, without the mapping's, hides the fault. Safe to call from
+    several threads.
     """
 
     def __init__(self):
@@ -37,8 +41,10 @@ class OdomWatch:
         self._lock = threading.Lock()
         # (stamp s, x, y), oldest first
         self._track = deque()
-        # (x, y) of the last pose before the jump, and what the jump was; None while good
+        # (x, y) of the last pose before the jump, and why no pose is used; None while good
         self._good, self._fault = None, None
+        # what the jump was
+        self._jump = ''
 
     def update(self, stamp, x, y):
         """Take the pose (x, y) [m] stamped `stamp` [s]; return fault()."""
@@ -51,6 +57,7 @@ class OdomWatch:
                 self._good, self._fault = None, None
             if self._fault is not None:
                 self._track.clear()  # poses since the jump say nothing about a good one
+                self._fault = self._why(x, y)
                 if math.dist(self._good, (x, y)) <= JUMP_M:
                     self._good, self._fault = None, None
             else:
@@ -58,15 +65,22 @@ class OdomWatch:
                     moved = math.dist((px, py), (x, y))
                     if not moved <= JUMP_M + WALK_MPS * (stamp - t):
                         self._good = self._track[-1][1:]
-                        self._fault = (f'the odometry moved {moved:.2f} m in {stamp - t:.2f} s, '
-                                       'farther than the robot can walk: its position is not '
-                                       'known')
+                        self._jump = f'the odometry jumped {moved:.2f} m in {stamp - t:.2f} s'
+                        self._fault = self._why(x, y)
                         self._track.clear()
                         break
             self._track.append((stamp, x, y))
             while len(self._track) > 1 and self._track[1][0] <= stamp - KEEP_SEC:
                 self._track.popleft()
             return self._fault
+
+    def _why(self, x, y):
+        """Return the fault with the pose at (x, y): what happened and what to do."""
+        return (f'{self._jump}, farther than the robot can walk, and is now '
+                f'{math.dist(self._good, (x, y)):.2f} m from the last good place: the position '
+                'is not known and the map may be wrong too. Restart the mapping, FAST-LIO '
+                'included, and the skills node together; the skills node alone would take this '
+                'wrong place for good')
 
     def unseen(self, stamp):
         """Return the stamps [s] of the poses between the last one taken and `stamp`."""

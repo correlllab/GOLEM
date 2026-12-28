@@ -1679,7 +1679,8 @@ def test_a_step_whose_odometry_jumps_ends_and_the_next_is_refused(goal):
     assert not any(any(cmd) for cmd in node.sent[jumped['sent']:])
     sent = len(node.sent)
     result, _ = _run(node, dy=0.2)
-    assert result.outcome == R.REFUSED and 'position is not known' in result.message
+    assert result.outcome == R.REFUSED, result.message
+    assert 'the position is not known' in result.message
     assert not any(any(cmd) for cmd in node.sent[sent:])
 
 

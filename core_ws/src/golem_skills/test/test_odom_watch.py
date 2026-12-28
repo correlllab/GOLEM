@@ -81,6 +81,22 @@ def test_a_pose_back_at_the_last_good_one_ends_the_fault():
     assert watch.update(1.4, x, 0.0) is None
 
 
+def test_the_fault_says_what_happened_and_what_to_do():
+    """How far it jumped, how far off it is now, and what to restart together."""
+    watch = OdomWatch()
+    watch.update(1.0, 0.0, 0.0)
+    assert 'jumped 0.40 m in 0.10 s' in watch.update(1.1, 0.4, 0.0)
+    why = watch.update(1.2, 1.07, 0.0)
+    assert 'jumped 0.40 m in 0.10 s' in why and 'now 1.07 m from the last good place' in why
+    assert 'map may be wrong' in why and 'the skills node together' in why
+
+
+def test_a_watch_that_starts_after_the_jump_takes_the_wrong_place_for_good():
+    """SAFETY: so the fault's text asks for the mapping's restart too."""
+    watch = OdomWatch()
+    assert all(watch.update(5.0 + 0.1 * k, 1.07, 0.0) is None for k in range(20))
+
+
 def test_a_clock_set_back_starts_again_and_a_late_reader_does_not():
     """A new run of the simulator is no jump; an older pose from another thread changes nothing."""
     watch = OdomWatch()

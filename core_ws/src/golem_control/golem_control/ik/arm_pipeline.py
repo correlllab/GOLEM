@@ -72,10 +72,12 @@ class ArmPipeline:
         self.settled_steps = 0
 
     def reset(self, q_measured: np.ndarray) -> None:
-        """Reset trajectory state at measured upper-body angles and zero integral/residual."""
-        self.ik_q = np.clip(
-            np.asarray(q_measured, dtype=np.float64).copy(), self.cfg.lower, self.cfg.upper
-        )
+        """
+        Reset trajectory state at measured upper-body angles and zero integral/residual.
+
+        A joint outside its bounds starts there and is brought back by step().
+        """
+        self.ik_q = np.array(q_measured, dtype=np.float64)
         self.posture = self.ik_q.copy()
         self.traj_v[:] = 0.0
         self.integral[:] = 0.0
@@ -131,7 +133,13 @@ class ArmPipeline:
             )
 
         self.posture = np.clip(np.asarray(seed_q, dtype=np.float64), c.ik_lower, c.ik_upper)
-        self.ik_q = np.clip(self._synchronized_step(), c.lower, c.upper)
+        # SAFETY: a joint pushed out of its bounds is held where it is and comes back at the joint
+        # speed limit; cut to the bounds at once, its target would jump
+        self.ik_q = np.clip(
+            self._synchronized_step(),
+            np.minimum(c.lower, self.ik_q),
+            np.maximum(c.upper, self.ik_q),
+        )
 
         arrived = bool(
             np.abs(self.ik_q - self.posture).max() < c.arrived_tol
@@ -151,7 +159,9 @@ class ArmPipeline:
             + self.integral
             + self.residual_scales * self.residual
         )
-        target = np.clip(target, c.lower, c.upper)
+        target = np.clip(
+            target, np.minimum(c.lower, self.ik_q), np.maximum(c.upper, self.ik_q)
+        )
         if c.torque_headroom is not None:
             target = torque_bounds(
                 target, q_meas, dq_meas, c.kp, c.kd, c.effort_limits, c.torque_headroom

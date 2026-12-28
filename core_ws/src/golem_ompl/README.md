@@ -147,4 +147,5 @@ refusals, the node's responses, and the installed console script and launch file
 `test_reduced_joint_planner.py` the planner on a two- or three-joint stand-in for the robot
 model: its endpoint checks, the acceleration bound, the pinned arm and the workspace bounds;
 `test_voxel_obstacles.py` the voxel grid, the arm spheres, the self and endpoint filters, and
-plans on both robots' models around an obstacle on the direct path and into one at the goal.
+plans on both robots' models around an obstacle on the direct path and into one at the goal; and
+`test_pose_checks.py` that the cheap pose and path checks give the plain ones' answers.

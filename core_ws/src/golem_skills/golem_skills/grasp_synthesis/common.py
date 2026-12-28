@@ -27,6 +27,9 @@ PLANNING_FRAME = 'pelvis'
 # percentile cut at each end of an object cloud's extents, against depth speckle and
 # the mask's bleed (robust_extents)
 EXTENT_PERCENTILE = 2.0
+# the lowest share of an object cloud's height that above_support leaves out, and m: the least
+# height of a cloud it cuts, below which the object is flat
+SUPPORT_CUT_SHARE, SUPPORT_CUT_MIN_HEIGHT_M = 0.3, 0.02
 
 
 def robust_extents(points):
@@ -40,6 +43,27 @@ def robust_extents(points):
     pts = np.asarray(points, dtype=float)
     return (np.percentile(pts, EXTENT_PERCENTILE, axis=0),
             np.percentile(pts, 100.0 - EXTENT_PERCENTILE, axis=0))
+
+
+def above_support(cloud):
+    """
+    Return the points of an object's `cloud` ((N, 3) [m], z up) clear of what it stands on.
+
+    A mask one pixel too large takes in the support around the object, and past its far top
+    edge that lies centimeters behind it: few points, but they stretch the horizontal extents.
+    The lowest SUPPORT_CUT_SHARE of the cloud's height is left out; what stays of a box, its
+    top and the upper part of its sides, still spans its footprint. A flat cloud
+    (SUPPORT_CUT_MIN_HEIGHT_M) stays whole. For extents seen from above only: the heights of
+    the result are not the object's. Unmeasured with a real camera, whose depth also puts
+    points between an edge and what lies behind it.
+    """
+    pts = np.asarray(cloud)
+    if len(pts) == 0:
+        return pts
+    low, high = np.percentile(pts[:, 2], (EXTENT_PERCENTILE, 100.0 - EXTENT_PERCENTILE))
+    if high - low < SUPPORT_CUT_MIN_HEIGHT_M:
+        return pts
+    return pts[pts[:, 2] > low + SUPPORT_CUT_SHARE * (high - low)]
 
 
 def extent_midpoint(points):

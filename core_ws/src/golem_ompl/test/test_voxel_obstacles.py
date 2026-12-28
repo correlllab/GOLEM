@@ -63,6 +63,19 @@ def test_only_points_within_reach_count():
                        [0.10, 0.10]).tolist() == [False, True]
 
 
+def test_the_nearest_point_decides_as_every_point_would():
+    """SAFETY: over a cloud, each sphere's answer is the one of its distances to all points."""
+    rng = np.random.default_rng(0)
+    points = rng.uniform(-0.5, 0.5, (2000, 3))
+    grid = VoxelGrid(points, 0.04, (-1.0, 1.0, -1.0, 1.0, -1.0, 1.0))
+    centers = rng.uniform(-0.8, 0.8, (500, 3))
+    reaches = rng.uniform(0.01, 0.15, 500)
+    distances = np.linalg.norm(points[None] - centers[:, None], axis=2)
+    expected = (distances <= reaches[:, None]).any(axis=1)
+    assert 0 < expected.sum() < len(expected)
+    np.testing.assert_array_equal(grid.within(centers, reaches), expected)
+
+
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_the_measured_pose_is_never_in_collision(planners, robot):
     """Points packed around the arms at the measured pose do not block that pose."""

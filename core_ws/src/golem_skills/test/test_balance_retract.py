@@ -46,6 +46,10 @@ class FakeSkills:
                      '_send_relieving', '_latest_pinch_pose', '_arm_move_halt_reason'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
 
+    def get_parameter(self, _name):
+        """Return blend_planned_moves as it is by default."""
+        return types.SimpleNamespace(value=False)
+
     def latest_joint_state(self):
         """Return no joint state for the stub arm planner."""
         return None

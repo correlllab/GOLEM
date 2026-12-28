@@ -230,8 +230,12 @@ class ReducedJointPlanner:
         q = self._state_to_array(state)
         return self._validity_failure(q, 'state') == ''
 
-    def _validity_failure(self, q, name):
-        """Return why q (called name) is invalid: limits, self-collision, obstacles, workspace; or ''."""
+    def _validity_failure(self, q, name, blocked=True):
+        """Return why q (called name) is invalid, or ''.
+
+        In order: limits, self-collision, obstacles, workspace.
+        blocked=False says q is known to be clear of the obstacles (_obstacle_blocked).
+        """
         if not self.robot_model.check_within_limits_reduced(q):
             return (
                 f'{name} is outside reduced joint limits: '
@@ -239,10 +243,18 @@ class ReducedJointPlanner:
             )
         if not self.robot_model.check_collision_free_reduced(q):
             return f'{name} is in self-collision'
-        reason = self._obstacle_failure(q, name)
+        reason = self._obstacle_failure(q, name) if blocked else ''
         if reason:
             return reason
         return self._workspace_constraint_failure(q, name)
+
+    def _obstacle_blocked(self, path):
+        """Return, per pose of path, whether _obstacle_failure gives a reason, in one query."""
+        if self.obstacles is None or len(path) == 0:
+            return np.zeros(len(path), dtype=bool)
+        motor_path = np.tile(self.robot_model.state['q'], (len(path), 1))
+        motor_path[:, self.robot_model.reduced_mask] = path
+        return self.obstacles.blocked(motor_path)
 
     def _obstacle_failure(self, q_reduced, name):
         """Return why q_reduced brings an arm too near an obstacle, or '' (or no obstacles)."""
@@ -498,23 +510,25 @@ class ReducedJointPlanner:
 
     def _path_validity_failure(self, path):
         """Return why path is invalid at a waypoint or between two, or ''."""
+        blocked = self._obstacle_blocked(path)
         for idx, q in enumerate(path):
-            reason = self._validity_failure(q, f'path waypoint {idx}')
+            reason = self._validity_failure(q, f'path waypoint {idx}', blocked[idx])
             if reason:
                 return reason
 
         # between waypoints only the obstacles and the workspace bounds are sampled,
         # constraint_check_steps per segment
         steps = max(1, int(self.config.constraint_check_steps))
-        for idx in range(len(path) - 1):
-            for sub_idx in range(1, steps):
-                segment_alpha = sub_idx / steps
-                q = (1.0 - segment_alpha) * path[idx]
-                q += segment_alpha * path[idx + 1]
-                reason = (self._obstacle_failure(q, f'path segment {idx}') or
-                          self._workspace_constraint_failure(q, f'path segment {idx}'))
-                if reason:
-                    return reason
+        alphas = np.arange(1, steps) / steps
+        between = ((1.0 - alphas)[:, None] * path[:-1, None]
+                   + alphas[:, None] * path[1:, None]).reshape(-1, path.shape[1])
+        blocked = self._obstacle_blocked(between)
+        for idx, q in enumerate(between):
+            name = f'path segment {idx // (steps - 1)}'
+            reason = self._obstacle_failure(q, name) if blocked[idx] else ''
+            reason = reason or self._workspace_constraint_failure(q, name)
+            if reason:
+                return reason
         return ''
 
     def _infer_active_mask(self, start, goal):

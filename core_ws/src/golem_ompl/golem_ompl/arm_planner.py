@@ -94,6 +94,32 @@ def planner_config_of(config: dict) -> PlannerConfig:
     return PlannerConfig(**settings, frame_names=tuple(config['planner']['frame_names']))
 
 
+class PlanModel(RobotModel):
+    """Give the planner's frame poses from kept Pinocchio data, updating the asked frame alone.
+
+    Not thread-safe: every call writes the same data.
+    """
+
+    def __init__(self, profile, q_limits=None):
+        """Build RobotModel's models and the kept data."""
+        super().__init__(profile, q_limits=q_limits)
+        self._frame_data = self.model.createData()
+
+    def _frame_placement(self, frame_name, q):
+        """Return a frame's SE3 at body q, valid until the next call."""
+        pin.forwardKinematics(self.model, self._frame_data, self.full_q(q))
+        return pin.updateFramePlacement(self.model, self._frame_data,
+                                        self.model.getFrameId(frame_name))
+
+    def get_frame_position(self, frame_name, q):
+        """Return a frame's position at body q in the free-flyer world frame (m)."""
+        return self._frame_placement(frame_name, q).translation.copy()
+
+    def get_frame_rotation(self, frame_name, q):
+        """Return a frame's 3x3 rotation at body q in the free-flyer world frame."""
+        return self._frame_placement(frame_name, q).rotation.copy()
+
+
 class ArmPlanner:
     """Solve and plan one robot's upper-body (torso/waist + arms) goals (module doc)."""
 
@@ -156,7 +182,7 @@ class ArmPlanner:
 
         # Unified upper-body planner model and collision spheres over torso + arms.
         self.upper_profile = replace(profile, enabled_joints=self.upper_joints)
-        self.plan_model = RobotModel(self.upper_profile, q_limits=self.limits)
+        self.plan_model = PlanModel(self.upper_profile, q_limits=self.limits)
         self.planner = ReducedJointPlanner(self.plan_model, config=self.base_planner_config)
         self.spheres = ArmSpheres(self.upper_profile)
 

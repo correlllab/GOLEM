@@ -63,11 +63,12 @@ def test_whole_body_controller_steps_nav_and_pink_arm_goal(torch_threads):
     target_pos = left_pos + np.array([0.03, 0.0, 0.02])
     ctrl.request_grasp_goal({0: (target_pos, left_quat)})
     assert ctrl.mode is Mode.ARM
-    assert ctrl.seed_error < 0.02
 
-    for _ in range(5):
+    # the joint solution is searched one IK iteration a step
+    for _ in range(100):
         cmd = ctrl.step(state)
         assert np.all(np.isfinite(cmd.q))
+    assert ctrl.seed_error < 0.02
 
     # hold_joints freezes upper-body trajectory cleanly
     ctrl.hold_joints(state.q, [0])

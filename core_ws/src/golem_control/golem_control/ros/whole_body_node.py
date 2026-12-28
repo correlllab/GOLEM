@@ -23,6 +23,7 @@ import os
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
+import gc  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
@@ -49,7 +50,13 @@ from golem_control.controllers.whole_body import (  # noqa: E402
 )
 from golem_control.inputs.velocity import VelocitySources  # noqa: E402
 from golem_control.lifecycle.prepose import PreposeGate  # noqa: E402
-from golem_control.lifecycle.timing import TICK_SECONDS, tick_delta  # noqa: E402
+from golem_control.lifecycle.timing import (  # noqa: E402
+    GaitTime,
+    is_catch_up,
+    TICK_SECONDS,
+    tick_delta,
+    tick_summary,
+)
 from golem_control.model.profile import load_profile  # noqa: E402
 from golem_control.ros.grasp_server import ARMS, GraspTargetServer, pose_error  # noqa: E402
 from golem_control.sensors.imu import GyroLowpass, load_calibration  # noqa: E402
@@ -59,7 +66,12 @@ __all__ = ['NODE_NAME', 'WholeBodyControlNode', 'main', 'make_executor']
 NODE_NAME = 'whole_body_control_node'
 MOTOR_ON = 1
 HEARTBEAT_TIMEOUT_S = 0.5
-STATE_STALE_S = 0.25
+STATE_STALE_S = 0.1         # s of wall clock: no command on an older /lowstate
+STATE_LOST_S = 1.0          # s of wall clock: a /lowstate this old ends the arm goals too
+TICK_REPORT_S = 60.0        # s of wall clock between two log lines of the tick times
+MIN_COMMAND_GAP = 0.5       # periods: a tick this soon after a late command is a catch-up
+STEP_AT_ONCE = 2.0          # periods: a policy tick up to this long is followed by one at once
+MIN_QUAT_NORM = 0.5         # an IMU quaternion shorter than this is no attitude
 CMD_VEL_TIMEOUT_S = 0.5
 CMD_VEL_DEADBAND = 0.05
 POSE_PUBLISH_HZ = 25.0
@@ -131,21 +143,33 @@ class WholeBodyControlNode(Node):
         self._policy_name = explicit_policy_name or policy_key(self._ctrl.cfg.get('source'))
 
         self._lock = threading.Lock()
+        # SAFETY: guards what the topics brought in, apart from _lock, which a tick holds: a tick
+        # that takes too long still finds the newest state, heartbeat and velocity command
+        self._inputs = threading.Condition()
         self._state_name = 'waiting_heartbeat'
         self._published_state: str | None = None
         self._published_policy: str | None = None
         self._beat_steady: float | None = None
+        self._beat_false = False
         self._latest_state: WholeBodyState | None = None
         self._latest_state_t: float | None = None
         self._last_tick: int | None = None
         self._ramp_start_q: np.ndarray | None = None
-        self._ramp_start_t: float | None = None
+        self._ramp_ticks = 0
         self._ramp_dur = PREPOSE_RAMP_S
         self._last_cmd_q = self._ctrl.default.copy()
         self._engaged_at: float | None = None
         self._band_called = False
         self._band_released = not self._disable_band
         self._last_pose_pub = -1.0
+        self._state_fault: str | None = None
+        self._stepped_state: WholeBodyState | None = None
+        self._gait = GaitTime(self._ctrl.dt)
+        self._tick_start: float | None = None    # monotonic s, the last sending tick's start
+        self._sent_at: float | None = None       # monotonic s, its command's publish
+        self._skipped = False
+        self._tick_times: list[tuple[float, bool]] = []   # s, whether a goal was searched
+        self._tick_report_at = time.monotonic() + TICK_REPORT_S
 
         gyro_hz = float((self._ctrl.cfg.get('imu') or {}).get('gyro_lowpass_hz', 0.0))
         self._gyro_lp = GyroLowpass(gyro_hz) if gyro_hz > 0.0 else None
@@ -157,8 +181,10 @@ class WholeBodyControlNode(Node):
             PREPOSE_SETTLE_TICKS,
         )
 
-        state_group = MutuallyExclusiveCallbackGroup()
-        group = MutuallyExclusiveCallbackGroup()
+        # SAFETY: the control timer has its group to itself. When ticks run late it is always due
+        # and starves whatever shares its group, the heartbeat first
+        inputs = MutuallyExclusiveCallbackGroup()
+        services = MutuallyExclusiveCallbackGroup()
         self._lower_pub = self.create_publisher(LowCmd, '/safety/lowcmd_lower_in', COMMAND)
         self._upper_pub = self.create_publisher(LowCmd, '/safety/lowcmd_upper_in', COMMAND)
         self._state_pub = self.create_publisher(String, '/control/state', LATCHED)
@@ -175,32 +201,37 @@ class WholeBodyControlNode(Node):
         )
 
         self.create_subscription(
-            LowState, '/lowstate', self._on_lowstate, NEWEST_ONLY, callback_group=state_group
+            LowState, '/lowstate', self._on_lowstate, NEWEST_ONLY, callback_group=inputs
         )
         self.create_subscription(
-            Bool, '/safety/heartbeat', self._on_heartbeat, 10, callback_group=group
+            Bool, '/safety/heartbeat', self._on_heartbeat, 10, callback_group=inputs
         )
         self.create_subscription(
-            Twist, '/cmd_vel', self._on_cmd_vel, 10, callback_group=group
+            Twist, '/cmd_vel', self._on_cmd_vel, 10, callback_group=inputs
         )
         self.create_subscription(
-            Twist, '/nav_cmd_vel', self._on_nav_cmd_vel, 10, callback_group=group
+            Twist, '/nav_cmd_vel', self._on_nav_cmd_vel, 10, callback_group=inputs
         )
         self.create_service(
-            Trigger, '/control/confirm_engage', self._on_confirm, callback_group=group
+            Trigger, '/control/confirm_engage', self._on_confirm, callback_group=services
         )
         self._band_client = self.create_client(
-            Trigger, '/elastic_band/toggle', callback_group=group
+            Trigger, '/elastic_band/toggle', callback_group=services
         )
 
         ctrl_clock = (
             self.get_clock() if self._sim_time else Clock(clock_type=ClockType.STEADY_TIME)
         )
-        self.create_timer(self._ctrl.dt, self._on_tick, callback_group=group, clock=ctrl_clock)
+        self.create_timer(
+            self._ctrl.dt,
+            self._on_tick,
+            callback_group=MutuallyExclusiveCallbackGroup(),
+            clock=ctrl_clock,
+        )
         self.create_timer(
             0.05,
             self._on_watchdog,
-            callback_group=group,
+            callback_group=services,
             clock=Clock(clock_type=ClockType.STEADY_TIME),
         )
         self._publish_status()
@@ -237,7 +268,6 @@ class WholeBodyControlNode(Node):
 
     def _on_lowstate(self, msg: LowState) -> None:
         """Store latest /lowstate and filter torso gyro."""
-        now = self._now()
         n = len(self._profile.body_joints)
         motors = msg.motor_state[:n]
         q = np.array([m.q for m in motors], dtype=np.float64)
@@ -245,7 +275,18 @@ class WholeBodyControlNode(Node):
         quat = np.asarray(msg.imu_state.quaternion, dtype=np.float64)
         gyro = np.asarray(msg.imu_state.gyroscope, dtype=np.float64)
         tick = int(msg.tick)
-        with self._lock:
+        with self._inputs:
+            if not all(np.isfinite(v).all() for v in (q, dq, quat, gyro)):
+                self._state_fault = 'non-finite /lowstate'
+                return
+            if np.linalg.norm(quat) < MIN_QUAT_NORM:
+                # SAFETY: no attitude to balance on; the state grows old, which stops the commands
+                self.get_logger().warn(
+                    f'/lowstate has no IMU attitude (quaternion {quat.tolist()}): not used',
+                    throttle_duration_sec=1.0,
+                )
+                return
+            self._state_fault = None
             if self._gyro_lp is not None:
                 dt = (
                     0.0
@@ -255,19 +296,53 @@ class WholeBodyControlNode(Node):
                 gyro = self._gyro_lp(gyro, dt)
             self._last_tick = tick
             self._latest_state = WholeBodyState(q=q, dq=dq, quat=quat, gyro=gyro)
-            self._latest_state_t = now
+            self._latest_state_t = time.monotonic()
+            self._inputs.notify_all()
+
+    def _newest_state(self) -> tuple[WholeBodyState | None, float]:
+        """Return the newest usable /lowstate and its arrival (monotonic s; -inf: none yet)."""
+        with self._inputs:
+            if self._latest_state is None:
+                return None, -np.inf
+            return self._latest_state, self._latest_state_t
+
+    def _wait_for_new_state(self) -> None:
+        """Wait up to one period for a /lowstate the last policy step has not used."""
+        with self._inputs:
+            self._inputs.wait_for(
+                lambda: self._latest_state is not self._stepped_state, timeout=self._ctrl.dt
+            )
+
+    def _skips_tick(self, start: float) -> bool:
+        """Return whether the tick at start (monotonic s) only makes up for a missed one."""
+        overrun = (STEP_AT_ONCE if self._gait.running else 1.0) * self._ctrl.dt
+        catch_up = is_catch_up(
+            start, self._tick_start, self._sent_at, overrun, MIN_COMMAND_GAP * self._ctrl.dt
+        )
+        self._skipped = catch_up and not (self._gait.running and self._skipped)
+        return self._skipped
 
     def _on_heartbeat(self, msg: Bool) -> None:
         """Track golem_safety heartbeat on steady clock."""
-        with self._lock:
-            if not msg.data:
-                self._latch('golem_safety heartbeat is false')
-                return
-            self._beat_steady = time.monotonic()
+        with self._inputs:
+            if msg.data:
+                self._beat_steady = time.monotonic()
+            else:
+                self._beat_false = True
+
+    def _heartbeat_fault(self) -> str | None:
+        """Return why golem_safety's heartbeat stops this node, else None."""
+        with self._inputs:
+            if self._beat_false:
+                return 'golem_safety heartbeat is false'
+            if self._beat_steady is None:
+                return None
+            late = time.monotonic() - self._beat_steady > HEARTBEAT_TIMEOUT_S
+        return 'golem_safety heartbeat timeout' if late else None
 
     def _on_cmd_vel(self, msg: Twist) -> None:
         """Accept operator /cmd_vel."""
-        with self._lock:
+        with self._inputs:
             self._vel.receive(
                 VelocitySources.OPERATOR,
                 np.array([msg.linear.x, msg.linear.y, msg.angular.z]),
@@ -276,7 +351,7 @@ class WholeBodyControlNode(Node):
 
     def _on_nav_cmd_vel(self, msg: Twist) -> None:
         """Accept Nav2 /nav_cmd_vel."""
-        with self._lock:
+        with self._inputs:
             self._vel.receive(
                 VelocitySources.NAV,
                 np.array([msg.linear.x, msg.linear.y, msg.angular.z]),
@@ -293,6 +368,12 @@ class WholeBodyControlNode(Node):
                     f'refused: state is {self._state_name}, must be waiting_confirm'
                 )
                 return response
+            state, state_t = self._newest_state()
+            age = time.monotonic() - state_t
+            if age > STATE_STALE_S:
+                response.success = False
+                response.message = f'refused: /lowstate is {age:.2f} s old'
+                return response
             self._engage_locked(now)
             response.success = True
             response.message = 'engaged whole-body policy'
@@ -300,8 +381,10 @@ class WholeBodyControlNode(Node):
 
     def _engage_locked(self, now: float, *, blend: bool = True) -> None:
         """Transition into engaged whole-body control (lock held)."""
-        state = self._latest_state
-        self._vel.restart(now)
+        state, _ = self._newest_state()
+        with self._inputs:
+            self._vel.restart(now)
+        self._gait.reset()
         held = self._last_cmd_q[self._ctrl.leg_slots] if blend else None
         self._ctrl.reset(state, held_legs=held)
         self._state_name = 'engaged'
@@ -318,18 +401,32 @@ class WholeBodyControlNode(Node):
         self._grasp.abort_all(f'fault: {reason}')
 
     def _on_watchdog(self) -> None:
-        """Check steady-clock heartbeat timeout."""
-        steady = time.monotonic()
+        """Latch on a false or silent heartbeat, on a clock that a paused sim does not stop."""
         with self._lock:
-            if (
-                self._state_name != 'faulted'
-                and self._beat_steady is not None
-                and steady - self._beat_steady > HEARTBEAT_TIMEOUT_S
-            ):
-                self._latch('golem_safety heartbeat timeout')
+            fault = self._heartbeat_fault()
+            if fault is not None:
+                self._latch(fault)
+        if time.monotonic() >= self._tick_report_at:
+            self._report_ticks()
+
+    def _report_ticks(self) -> None:
+        """Log how long the policy's ticks took since the last report, outside the tick."""
+        self._tick_report_at = time.monotonic() + TICK_REPORT_S
+        ticks, self._tick_times = self._tick_times, []
+        for searching, name in ((False, 'control ticks'), (True, 'ticks searching an arm goal')):
+            times = [took for took, searched in ticks if searched == searching]
+            if times:
+                self.get_logger().info(f'{name}: {tick_summary(times, self._ctrl.dt)}')
 
     def _publish_body_cmd(self, q: np.ndarray, kp: np.ndarray, kd: np.ndarray) -> None:
-        """Publish split lower and upper LowCmd messages to /safety/*."""
+        """
+        Publish split lower and upper LowCmd messages to /safety/*.
+
+        SAFETY: a non-finite command latches the node silent instead of being sent.
+        """
+        if not all(np.isfinite(v).all() for v in (q, kp, kd)):
+            self._latch(f'non-finite joint command {np.round(q, 3).tolist()}')
+            return
         for slots, pub in (
             (self._ctrl.leg_slots, self._lower_pub),
             (self._ctrl.upper_slots, self._upper_pub),
@@ -346,18 +443,41 @@ class WholeBodyControlNode(Node):
                 m.kp = float(kp[int(slot)])
                 m.kd = float(kd[int(slot)])
             pub.publish(msg)
+        self._sent_at = time.monotonic()
 
     def _on_tick(self) -> None:
         """Run one whole-body control tick: pre-pose, confirm, band release, policy & grasp."""
         now = self._now()
         with self._lock:
-            state = self._latest_state
-            state_t = self._latest_state_t
             if self._state_name == 'faulted':
                 return
-            if state is not None and (
-                self._last_pose_pub < 0.0 or now - self._last_pose_pub >= 1.0 / POSE_PUBLISH_HZ
-            ):
+            start = time.monotonic()
+            took = 0.0
+            if self._gait.running and self._sent_at is not None:
+                took = self._sent_at - self._tick_start
+                if took >= self._ctrl.dt:
+                    self._wait_for_new_state()
+            fault = self._heartbeat_fault()
+            if fault is not None:
+                self._latch(fault)
+                return
+            state, state_t = self._newest_state()
+            if self._state_fault is not None and self._state_name != 'waiting_heartbeat':
+                self._latch(self._state_fault)
+                return
+            # SAFETY: a policy step on a frozen state integrates garbage. A gap only pauses: the
+            # node goes on with the next state
+            age = time.monotonic() - state_t
+            if age > STATE_STALE_S:
+                if state is not None and self._state_name != 'waiting_heartbeat':
+                    self.get_logger().warn(
+                        f'/lowstate is {age:.2f} s old; sending nothing',
+                        throttle_duration_sec=1.0,
+                    )
+                    if age > STATE_LOST_S:
+                        self._grasp.abort_all(f'/lowstate is {age:.2f} s old')
+                return
+            if self._last_pose_pub < 0.0 or now - self._last_pose_pub >= 1.0 / POSE_PUBLISH_HZ:
                 stamp = self.get_clock().now().to_msg()
                 self._grasp.poses.publish_poses(self._ctrl.grasp_poses(state.q), stamp)
                 s_pos, s_quat = self._ctrl.stance_frame(state)
@@ -365,10 +485,10 @@ class WholeBodyControlNode(Node):
                 self._last_pose_pub = now
 
             if self._state_name == 'waiting_heartbeat':
-                if self._beat_steady is None or state is None:
+                if self._beat_steady is None:
                     return
                 self._ramp_start_q = state.q.copy()
-                self._ramp_start_t = now
+                self._ramp_ticks = 0
                 max_delta = float(np.max(np.abs(self._ctrl.default - self._ramp_start_q)))
                 self._ramp_dur = max(
                     self._prepose_ramp_s, max_delta / max(self._prepose_max_vel, 1e-6)
@@ -376,12 +496,14 @@ class WholeBodyControlNode(Node):
                 self._state_name = 'prepose'
                 self._publish_status()
 
-            if state is None or state_t is None or now - state_t > STATE_STALE_S:
-                self._latch('/lowstate stale')
+            if self._skips_tick(start):
                 return
+            self._tick_start = start
 
             if self._state_name in ('prepose', 'not_settled', 'waiting_confirm'):
-                elapsed = max(0.0, now - self._ramp_start_t)
+                # counted in ticks that send: a gap does not move the target on
+                elapsed = self._ramp_ticks * self._ctrl.dt
+                self._ramp_ticks += 1
                 if elapsed < self._ramp_dur:
                     alpha = 0.5 * (1.0 - np.cos(np.pi * elapsed / self._ramp_dur))
                     q_cmd = (1.0 - alpha) * self._ramp_start_q + alpha * self._ctrl.default
@@ -402,13 +524,28 @@ class WholeBodyControlNode(Node):
                 return
 
             # Engaged
-            cmd_vel, _ = self._vel.update(now)
+            with self._inputs:
+                cmd_vel, _ = self._vel.update(now)
             self._ctrl.set_velocity_command(
                 float(cmd_vel[0]), float(cmd_vel[1]), float(cmd_vel[2])
             )
-            cmd = self._ctrl.step(state)
-            self._last_cmd_q = cmd.q.copy()
+            gait_now = now if self._sim_time else start
+            searching = self._ctrl.searching
+            cmd = self._ctrl.step(state, self._gait.advance(gait_now, took))
+            self._stepped_state = state
+            for actor, obs in self._ctrl.last_obs.items():
+                if not np.isfinite(obs).all():
+                    self._latch(f'non-finite {actor} observation')
+                    return
             self._publish_body_cmd(cmd.q, cmd.kp, cmd.kd)
+            if self._state_name == 'faulted':
+                return
+            self._last_cmd_q = cmd.q.copy()
+            # SAFETY: a fault of the arms ends their goal, never the legs' policy
+            arm_fault = self._ctrl.take_arm_fault()
+            if arm_fault is not None:
+                self._ctrl.hold_joints(state.q)
+                self._grasp.fail_active(f'{arm_fault}; arms hold where they are')
 
             # Sim-only elastic band release once after delay
             if (
@@ -428,6 +565,7 @@ class WholeBodyControlNode(Node):
                 errors_fn=lambda targets: self._grasp_errors(state.q, targets),
                 hold_fn=lambda arms: self._ctrl.hold_joints(state.q, arms),
             )
+            self._tick_times.append((time.monotonic() - start, searching))
 
     def _grasp_errors(
         self, q: np.ndarray, targets: dict[int, tuple[np.ndarray, np.ndarray]]
@@ -465,8 +603,8 @@ class WholeBodyControlNode(Node):
 
 
 def make_executor(node: Node, context=None) -> MultiThreadedExecutor:
-    """Return a two-thread executor with node added."""
-    executor = MultiThreadedExecutor(num_threads=2, context=context)
+    """Return an executor with a thread each for the tick, the inputs and the services."""
+    executor = MultiThreadedExecutor(num_threads=3, context=context)
     executor.add_node(node)
     return executor
 
@@ -482,6 +620,10 @@ def main(args=None) -> int:
         rclpy.try_shutdown()
         return 1
     executor = make_executor(node)
+    # SAFETY: a full garbage collection over everything loaded so far stops the control loop for
+    # tens of ms. Frozen, those objects are left out of every later one
+    gc.collect()
+    gc.freeze()
     try:
         executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):

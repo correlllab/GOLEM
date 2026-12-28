@@ -66,6 +66,8 @@ Edit per-robot configs in `config/<robot>/`:
 - **Single IK solver:** Both `upper_control_node` and `whole_body_control_node` use Pink QP IK (`golem_control.ik.solver.IKSolver`) with `SelfCollisionBarrier` (32 closest sphere pairs).
 - **Mutually exclusive stacks:** Never run `split_control` (`upper_control_node` + `lower_control_node`) alongside `whole_body_control_node`.
 - **Real-robot startup:** Requires `sim:=false` and `start_position_verified:=true` after physically supporting the robot and verifying its start pose.
+- **Whole-body faults:** a `/lowstate` older than 0.1 s pauses the commands until a new one comes; after 1 s it also ends the arm goals. A fault of the arms (no IK solution) ends the goal as `FAILED` and holds the arms while the legs go on. A non-finite state, observation or command, or a false or silent heartbeat, silences the node until it is restarted.
+- **Whole-body arm goals:** the joint solution is searched one IK iteration a control tick, so the arms start up to about 2 s after an unreachable goal is accepted.
 - **Lazy ML imports:** Importing `golem_control`, `golem_control.model.profile`, or `golem_control.lifecycle.*` never imports `torch`, `onnxruntime`, `pinocchio`, or `pink`.
 
 ## 6. Testing and troubleshooting

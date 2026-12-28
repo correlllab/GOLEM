@@ -59,6 +59,10 @@ class IKResult:
     seed_name: str
 
 
+class NoIKSolution(RuntimeError):
+    """Signal an IK step whose QP has no finite solution."""
+
+
 class IKSolver:
     """Step and solve Pink QP IK on a RobotModel's reduced model."""
 
@@ -303,6 +307,14 @@ class IKSolver:
             raise ValueError(f'{seed_name} seed must contain only finite values')
         return normalized
 
+    def seeds(self) -> list[tuple[str, np.ndarray]]:
+        """Return (name, reduced q) of every start posture, the measured one first."""
+        return self._seed_list()
+
+    def error_score(self, attempt: IKResult) -> float:
+        """Return attempt's pose errors in units of the convergence thresholds."""
+        return self._task_error_score(attempt)
+
     def _seed_list(self) -> list[tuple[str, np.ndarray]]:
         """Return seeds clamped into reduced position limits."""
         return [
@@ -354,12 +366,23 @@ class IKSolver:
 
         Used by whole-body control for fast bounded-latency tracking per tick while
         enforcing SelfCollisionBarrier, position limits, and optional torso centering.
+        Raises NoIKSolution when the QP has no finite solution.
         """
         q_red = self._clamp_reduced(self._normalize_reduced_seed(q_seed, 'warm'))
         self.configuration_reduced.update(q_red)
         for _ in range(max(1, int(iters))):
             self.posture_task.set_target_from_configuration(self.configuration_reduced)
-            vel = self._ik_reduced(self._active_tasks(), alpha)
+            try:
+                vel = self._ik_reduced(self._active_tasks(), alpha)
+            except (
+                pink.exceptions.PinkError,
+                qpsolvers.exceptions.QPError,
+                np.linalg.LinAlgError,
+                ValueError,
+            ) as error:
+                raise NoIKSolution(f'{type(error).__name__}: {error}') from error
+            if not np.isfinite(vel).all():
+                raise NoIKSolution('the QP returned a non-finite velocity')
             self.configuration_reduced.update(
                 self._clamp_reduced(self.configuration_reduced.integrate(vel, alpha))
             )

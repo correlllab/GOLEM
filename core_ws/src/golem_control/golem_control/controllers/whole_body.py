@@ -21,7 +21,7 @@ import pinocchio as pin
 import yaml
 
 from golem_control.ik.arm_pipeline import ArmPipeline, ArmPipelineConfig
-from golem_control.ik.solver import IKSolver
+from golem_control.ik.solver import IKSolver, NoIKSolution
 from golem_control.inference.action_map import ActionLowpass, torque_bounds
 from golem_control.inference.runtime import RecurrentTorchScriptRuntime, TorchScriptRuntime
 from golem_control.model.profile import RobotProfile, load_profile
@@ -56,6 +56,13 @@ def policy_key(source: dict | None) -> str:
 
 REWARD_SHARE = 0.5
 TORSO_CENTER_COST = 1.0  # Pink PostureTask weight pulling torso toward 0 when arms can reach
+# The search for a goal's joint solution runs one IK iteration a control tick (3 to 4 ms on an
+# efficiency core): the most iterations from one start posture, and the share by which its error
+# has to fall every SEARCH_CHECK iterations for it to go on
+SEARCH_ITERS = 60
+SEARCH_CHECK = 10
+SEARCH_GAIN = 0.05
+SEARCH_ALPHA = 0.1
 
 
 @dataclass
@@ -75,6 +82,19 @@ class JointCommand:
     q: np.ndarray
     kp: np.ndarray
     kd: np.ndarray
+
+
+@dataclass
+class _GoalSearch:
+    """Hold the search for a goal's joint solution between control ticks."""
+
+    seeds: list[np.ndarray]          # start postures left, the present one first (rad)
+    q: np.ndarray | None = None      # the running attempt's joints (rad); None: start the next
+    iterations: int = 0
+    checked: float = np.inf          # the running attempt's error at the last check
+    best_q: np.ndarray | None = None   # of the attempts that ran to their end
+    best_error: float = np.inf
+    failure: str = ''
 
 
 class Mode(Enum):
@@ -321,6 +341,9 @@ class WholeBodyController:
         self.joint_hold = False
         self.seed_q = self.default[self.upper_slots].copy()
         self.seed_error = 0.0
+        self._search: _GoalSearch | None = None
+        self._arm_fault: str | None = None
+        self.last_obs: dict[str, np.ndarray] = {}
         self._cmd_raw = np.zeros(3)
         self._cmd_filt = np.zeros(3)
         self._phase = 0.0
@@ -382,6 +405,8 @@ class WholeBodyController:
         self.goal_v = self.rest_pose.copy()
         self.goal_arm[:] = False
         self.joint_hold = False
+        self._search = None
+        self._arm_fault = None
         self._cmd_raw[:] = 0.0
         self._cmd_filt[:] = 0.0
         self._phase = 0.0
@@ -414,18 +439,18 @@ class WholeBodyController:
         Command targeted arms to pelvis-frame grasp targets using single Pink QP IK.
 
         grasp_targets: {arm_index (0 or 1): (pos m, quat wxyz)} in pelvis frame.
+        The next steps search the joint solution, one IK iteration each; the arms keep their
+        last joint target until it is found, or the best one of an unreachable goal.
         """
         stance = self.stance_frame(self._last_state)
         self.mode = Mode.ARM
         self.joint_hold = False
+        self._arm_fault = None
         for arm, (pos, quat) in grasp_targets.items():
             wrist_pose = self.grasp_to_wrist_pose(arm, pos, quat)
             self.believed[arm] = wrist_pose
             self.goal_v[arm] = _relative_frame(stance, wrist_pose)
             self.goal_arm[arm] = True
-
-        for arm in range(self.num_arms):
-            self.ik_solver.set_frame_target(f'arm_{arm}', _pose7_to_se3(self.believed[arm]))
 
         q_curr = (
             self.default.copy()
@@ -433,14 +458,55 @@ class WholeBodyController:
             else np.asarray(self._last_state.q, dtype=np.float64)
         )
         self.robot_model.state_subscriber = FixedState(q_curr)
-        res = self.ik_solver.solve_ik_reduced(alpha=0.1, timeout=0.15)
-        self.seed_q = res.q[self.upper_slots].copy()
+        self._search = _GoalSearch([q.copy() for _, q in self.ik_solver.seeds()])
         self.seed_error = self._compute_seed_error()
+
+    def _search_step(self, search: _GoalSearch) -> None:
+        """Run one IK iteration of search; take its solution, or the best, once it ends."""
+        if search.q is None:
+            search.q, search.iterations = search.seeds.pop(0), 0
+            search.checked = np.inf
+        try:
+            res = self.ik_solver.solve_steps(search.q, iters=1, alpha=SEARCH_ALPHA)
+        except NoIKSolution as error:
+            search.failure = str(error)
+            search.q = None
+        else:
+            search.q = res.q[self.upper_slots].copy()
+            search.iterations += 1
+            error = self.ik_solver.error_score(res)
+            ended = res.success or search.iterations >= SEARCH_ITERS
+            if search.iterations % SEARCH_CHECK == 0:
+                ended = ended or error > (1.0 - SEARCH_GAIN) * search.checked
+                search.checked = error
+            if ended:
+                if error < search.best_error:
+                    search.best_q, search.best_error = search.q, error
+                search.q = None
+                if res.success:
+                    search.seeds.clear()
+        if search.q is None and not search.seeds:
+            if search.best_q is not None:
+                self.seed_q = search.best_q.copy()
+            else:
+                self._arm_fault = f'the arm IK has no solution ({search.failure})'
+            self._search = None
+
+    @property
+    def searching(self) -> bool:
+        """Return whether a goal's joint solution is still searched."""
+        return self._search is not None
+
+    def take_arm_fault(self) -> str | None:
+        """Return why the arms cannot follow their goal, once; None if they can."""
+        fault, self._arm_fault = self._arm_fault, None
+        return fault
 
     def hold_joints(self, q_measured: np.ndarray, arms: list[int] | None = None) -> None:
         """Hold upper body at current trajectory target (cancel/timeout)."""
         del arms
         self.joint_hold = True
+        self._search = None
         self.seed_q = self.arm_pipeline.ik_q.copy()
         q_full = np.asarray(q_measured, dtype=np.float64).copy()
         q_full[self.upper_slots] = self.seed_q
@@ -469,7 +535,7 @@ class WholeBodyController:
         )
 
     def _update_arm_command(self, state: WholeBodyState) -> None:
-        """Re-express active goals in pelvis frame and step Pink IK once for stance tracking."""
+        """Re-express active goals in the pelvis frame and run one Pink IK iteration."""
         arms = np.flatnonzero(self.goal_arm).tolist()
         if not arms or self.joint_hold:
             self.seed_error = 0.0
@@ -479,8 +545,15 @@ class WholeBodyController:
             self.believed[arm] = _apply_frame(stance, self.goal_v[arm])
         for arm in range(self.num_arms):
             self.ik_solver.set_frame_target(f'arm_{arm}', _pose7_to_se3(self.believed[arm]))
-        res = self.ik_solver.solve_steps(self.seed_q, iters=1, alpha=0.05)
-        self.seed_q = res.q[self.upper_slots].copy()
+        if self._search is not None:
+            self._search_step(self._search)
+        else:
+            try:
+                res = self.ik_solver.solve_steps(self.seed_q, iters=1, alpha=0.05)
+                self.seed_q = res.q[self.upper_slots].copy()
+            except NoIKSolution as error:
+                # SAFETY: the arms keep their last target and the legs go on
+                self._arm_fault = f'the arm IK has no solution ({error})'
         self.seed_error = self._compute_seed_error()
 
     def _build_obs(
@@ -525,14 +598,18 @@ class WholeBodyController:
         }
         return np.concatenate([np.asarray(table[t], dtype=np.float64) for t in terms])
 
-    def step(self, state: WholeBodyState) -> JointCommand:
-        """Run one whole-body control tick: legs RL + Pink IK + ArmPipeline."""
+    def step(self, state: WholeBodyState, periods: float = 1.0) -> JointCommand:
+        """
+        Run one whole-body control tick: legs RL + Pink IK + ArmPipeline.
+
+        periods: control periods since the last step, which the gait clock moves on by.
+        """
         self._last_state = state
         corr = self.corrected_state(state)
 
         # 1. Velocity command filter & gait phase (phase stays 0 on episode step 0)
         if self._step_count:
-            self._phase = (self._phase + self.dt / self.gait_period) % 1.0
+            self._phase = (self._phase + periods * self.dt / self.gait_period) % 1.0
         if self.command_filter_tau > 0.0:
             alpha = float(1.0 - np.exp(-self.dt / self.command_filter_tau))
             self._cmd_filt = self._cmd_filt + alpha * (self._cmd_raw - self._cmd_filt)
@@ -586,6 +663,7 @@ class WholeBodyController:
             self.arm_pipeline.residual,
             self.reward_share['arms'],
         )
+        self.last_obs = {'legs': legs_obs, 'arms': arms_obs}
         leg_raw = np.clip(
             np.asarray(self.legs_net(legs_obs), dtype=np.float64),
             -self.clip_actions,

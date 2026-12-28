@@ -152,10 +152,10 @@ def test_targets_are_anchored_in_fast_lios_odometry_frame():
     assert SLAM_FRAME == 'camera_init'
 
 
-def test_the_h12_walks_in_golem_upper_iks_home():
+def test_the_h12_walks_in_golem_controls_home():
     """The posture Nav2's outline is drawn for is the arms' named config 'home', every joint 0."""
-    from golem_upper_ik.core.robot_model import RobotModel
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
+    from golem_control.model.robot_model import RobotModel
     profile = load_profile('h12')
     assert not any(profile.named_configs['home'])
     model = RobotModel(profile)

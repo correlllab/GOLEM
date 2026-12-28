@@ -108,7 +108,7 @@ H12_PREP = {
     'right': (0.2498, -0.2810, 0.1802, -0.1638, 0.0037, 0.0282, 0.9861),
 }
 
-# H1-2 'home': every arm joint 0, the forearms level and ahead (golem_upper_ik's named config).
+# H1-2 'home': every arm joint 0, the forearms level and ahead (golem_control's named config).
 H12_HOME = {
     'left': (0.4660, 0.2095, 0.0956, 0.0, 0.0, 0.0, 1.0),
     'right': (0.4660, -0.2095, 0.0956, 0.0, 0.0, 0.0, 1.0),

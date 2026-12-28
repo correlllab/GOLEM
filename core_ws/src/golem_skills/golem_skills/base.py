@@ -78,7 +78,8 @@ from .contact_guard import ContactGuard, guarded, load_arm_joints
 from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                             LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, PULL_IN_MAX_M,
                             PULL_IN_STEP_M, RELIEVE_SLACK_M, LeanTrend, arm_extension,
-                            lean_warning, load_leg_limits, pull_in, relieves, worst_margin)
+                            lean_warning, load_estop_limits, load_leg_limits, pull_in,
+                            relieves, worst_margin)
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -458,7 +459,10 @@ class SkillsBase(SkillClients, Perception, Node):
         self._last_goal_blocked = False
         # whether nobody checked its way against the obstacles (OBSTACLES_UNKNOWN, NO_PLANNER)
         self._last_way_unchecked = False
-        # {leg joint: (lower, upper)} [rad] the balance guard checks (balance_guard.py)
+        # {leg joint: (lower, upper)} [rad] where golem_safety latches its estop, which the
+        # balance guard measures to (balance_guard.py)
+        self._estop_limits = self._load_estop_limits()
+        # {leg joint: (lower, upper)} [rad], the end stops
         self._leg_limits = load_leg_limits(self.robot.name)
         # self._monotonic() when a leg joint last came on /joint_states, None before the first
         self._last_leg_reading = None
@@ -878,31 +882,45 @@ class SkillsBase(SkillClients, Perception, Node):
         return (f'no leg reading on /joint_states for {silent:.1f} s, so the balance guard '
                 'cannot judge the stance')
 
-    def _worst_leg_margin(self):
-        """Return balance_guard.worst_margin of the fresh leg readings, or None without any."""
-        if not self._leg_limits:
+    def _load_estop_limits(self):
+        """Return balance_guard.load_estop_limits of the robot; log when it had to fall back."""
+        limits, problem = load_estop_limits(self.robot.name)
+        if problem is not None:
+            self.get_logger().error('balance guard: the angles of the estop are unknown, so it '
+                                    f'measures to the end stops and stops late: {problem}')
+        return limits
+
+    def _worst_leg_margin(self, limits=None):
+        """
+        Return balance_guard.worst_margin of the fresh leg readings, or None without any.
+
+        `limits`: what it measures to; None: the estop (_estop_limits).
+        """
+        limits = self._estop_limits if limits is None else limits
+        if not limits:
             return None
         now = self.robot_now()
         with self._joints_lock:
             positions = {name: v[0] for name, v in self._joints.items()
-                         if name in self._leg_limits
+                         if name in limits
                          and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
-        return worst_margin(positions, self._leg_limits)
+        return worst_margin(positions, limits)
 
     def leg_balance(self):
         """
         Return (least leg margin [rad] or None, joint name or None, marginal) now.
 
         For a skill deciding whether to make a move that may lean the robot (e.g.
-        place's verification look): `marginal` is True when the least margin is inside
-        LEG_TREND_MARGIN_RAD, where the guard watches the trend and a far reach may
-        trip it, or when no fresh leg reading is there to judge (None margin).
+        place's verification look). The margin and the joint are the leg nearest its end
+        stop. `marginal` is True when a leg is inside LEG_TREND_MARGIN_RAD of its estop,
+        where the guard watches the trend and a far reach may trip it, or when no fresh
+        leg reading is there to judge (None margin).
         Cheap: reads the latest /joint_states, sends nothing.
         """
-        worst = self._worst_leg_margin()
-        if worst is None:
+        worst, stop = self._worst_leg_margin(), self._worst_leg_margin(self._leg_limits)
+        if worst is None or stop is None:
             return None, None, True
-        return worst[1], worst[0], worst[1] < LEG_TREND_MARGIN_RAD
+        return stop[1], stop[0], worst[1] < LEG_TREND_MARGIN_RAD
 
     def balance_halt_reason(self):
         """

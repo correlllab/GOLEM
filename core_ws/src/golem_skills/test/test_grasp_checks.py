@@ -80,3 +80,21 @@ def test_the_width_across_the_jaws_follows_the_closing_axis():
     assert closing_width(cloud, along_y) == pytest.approx(19.2, abs=1.0)
     assert closing_width(cloud, along_x) == pytest.approx(48.0, abs=1.5)
     assert closing_width(cloud[:2], along_x) is None
+
+
+@pytest.mark.parametrize('yaw_deg', [-45.0, 0.0, 45.0])
+def test_the_table_behind_a_held_block_does_not_make_the_grip_an_empty_one(yaw_deg):
+    """The mask's strip of table beside and behind a 5 cm block does not count as its width."""
+    import numpy as np
+    from golem_skills.grasp_synthesis.top_down import top_down_pose
+    from golem_skills.skills.grasp import closing_width
+    rng = np.random.default_rng(0)
+    top = rng.uniform((-0.025, -0.025, 0.05), (0.025, 0.025, 0.05), (2000, 3))
+    front = rng.uniform((-0.025, -0.025, 0.0), (-0.025, 0.025, 0.05), (1500, 3))
+    table = rng.uniform((0.05, -0.06, 0.0), (0.09, 0.06, 0.0), (300, 3))
+    pose = top_down_pose((0.0, 0.0, 0.025), 60.0, yaw_deg)
+    cloud = np.concatenate([top, front, table])
+    width = closing_width(cloud, pose)
+    assert width == pytest.approx(closing_width(np.concatenate([top, front]), pose), abs=2.0)
+    assert grip_failure(49.1, width) is None
+    assert 'closed on nothing' in grip_failure(8.4, width)

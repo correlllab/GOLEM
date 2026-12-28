@@ -47,7 +47,8 @@ from custom_ros_messages.action import SkillGrasp
 from ..actions.execution import MotionRun
 from ..base import ARM_MOVE_STABLE_STOP_MSGS, OPEN_GRIP_MIN_MM
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
-from ..grasp_synthesis.common import EXTENT_PERCENTILE, pose_at, robust_extents
+from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at,
+                                      robust_extents)
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
 from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
@@ -327,9 +328,11 @@ def closing_width(obj_cloud, grasp_pose):
 
     `obj_cloud`: (N, 3) points and `grasp_pose` a Pose in one frame (pelvis). The
     width is between the cloud's EXTENT_PERCENTILE and 100 - EXTENT_PERCENTILE
-    projections, so a few stray points do not widen it.
+    projections, so a few stray points do not widen it, of the cloud clear of its
+    support (above_support): the table a too large mask takes in behind a 5 cm block
+    makes it up to 15 cm wide, and a full grip would read as an empty one.
     """
-    pts = np.asarray(obj_cloud, dtype=float)
+    pts = above_support(np.asarray(obj_cloud, dtype=float))
     if len(pts) < 3:
         return None
     d = pts @ pose_to_matrix(grasp_pose)[:3, 0]

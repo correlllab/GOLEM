@@ -46,9 +46,16 @@ Readiness check: wait for `/control/state` to report `holding` / `waiting_confir
 | `/control/active_policy` | `std_msgs/String` (latched) | Pub | Active policy name while engaged/running, else `idle` |
 | `/control/confirm_engage` | `std_srvs/Trigger` | Srv | Operator confirmation to engage policy once settled |
 | `/grasp_frame_target` | `custom_ros_messages/action/GraspFrameTarget` | Action | Direct pose tracking (`left`, `right`, `timeout`; `REACHED`, `NOT_REACHED`, `CANCELED`, `FAILED`) |
+| `/left_grasp_frame_stream`, `/right_grasp_frame_stream` | `geometry_msgs/PoseStamped` (about 30 Hz) | Sub | Split stack only: the trajectory a streamed goal follows, in `pelvis` frame (below) |
 | `/left_grasp_frame_pose`, `/right_grasp_frame_pose` | `geometry_msgs/PoseStamped` (25 Hz) | Pub | Measured grasp-frame poses in `pelvis` frame |
 | `/joint_states` | `sensor_msgs/JointState` (100 Hz) | Pub | Body joint angles from `joint_state_publisher` |
 | `/elastic_band/toggle` | `std_srvs/Trigger` | Cli | Sim-only elastic band release (called at most once) |
+
+**Following a trajectory.** A goal whose targets have `frame_id: pelvis_stream` holds the trajectory's end pose, in the pelvis frame. While it runs, the arms aim at the newest pose of each targeted arm's stream; once the stream rests at the end pose, the goal settles and ends like a direct one. Send the goal first, then the poses: from the hand's present pose on, each stamped when sent, repeating a pose while the hand is behind. Without such a goal the streams move nothing.
+
+- `FAILED`, arms stopped where they are: no usable pose within 1 s of the start or for 0.2 s later, a pose more than 0.10 m or 0.35 rad from the last one or from the hand, or a second publisher on the topic. Poses that are not finite, not in `pelvis` or stamped more than 0.2 s from now are not usable.
+- `NOT_REACHED`, arms stopped where they are: the hand stays more than 10 mm or 0.05 rad behind a repeated pose for 3 s, or the goal's timeout runs out.
+- `whole_body_control_node` does not follow streams: it refuses such a goal.
 
 ## 4. Configuration
 
@@ -65,6 +72,7 @@ Edit per-robot configs in `config/<robot>/`:
 
 - **Only `golem_safety` writes `rt/lowcmd`.** `golem_control` publishes only to `/safety/lowcmd_*`.
 - **Single IK solver:** Both `upper_control_node` and `whole_body_control_node` use Pink QP IK (`golem_control.ik.solver.IKSolver`) with `SelfCollisionBarrier` (32 closest sphere pairs).
+- **Streamed goals follow only the hands:** the solver picks the elbows, so check the arms' path for clearance before streaming. The sender's clock must agree with this computer's to well under 0.2 s.
 - **Mutually exclusive stacks:** Never run `split_control` (`upper_control_node` + `lower_control_node`) alongside `whole_body_control_node`.
 - **Real-robot startup:** Requires `sim:=false` and `start_position_verified:=true` after physically supporting the robot and verifying its start pose.
 - **Lazy ML imports:** Importing `golem_control`, `golem_control.model.profile`, or `golem_control.lifecycle.*` never imports `torch`, `onnxruntime`, `pinocchio`, or `pink`.

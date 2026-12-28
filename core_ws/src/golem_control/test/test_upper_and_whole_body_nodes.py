@@ -1,5 +1,6 @@
 """Verify JointStatePublisher, UpperControlNode, WholeBodyControlNode, and Phase 2 launches."""
 
+import copy
 import importlib.util
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from custom_ros_messages.action import GraspFrameTarget
 from geometry_msgs.msg import PoseStamped
 from golem_control.model.profile import load_profile
 from golem_control.ros.joint_state_publisher import JointStatePublisher
+from golem_control.ros.pose_stream import STREAM_FRAME
 from golem_control.ros.upper_node import UpperControlNode
 from golem_control.ros.whole_body_node import WholeBodyControlNode, make_executor
 from launch import LaunchContext
@@ -97,6 +99,8 @@ def test_upper_control_node_grasp_goal_and_zero_gain_shutdown():
         '/safety/lowcmd_upper_in',
         '/left_grasp_frame_pose',
         '/right_grasp_frame_pose',
+        '/left_grasp_frame_stream',
+        '/right_grasp_frame_stream',
         '/grasp_frame_target',
     )
     remaps = [arg for n in names for arg in ('-r', f'{n}:={prefix}{n}')]
@@ -167,6 +171,42 @@ def test_upper_control_node_grasp_goal_and_zero_gain_shutdown():
         res_fut = gh.get_result_async()
         assert _wait(res_fut.done, 5.0)
         assert res_fut.result().result.outcome == GraspFrameTarget.Result.REACHED
+
+        # A streamed goal follows the poses that arrive while it runs, 3 cm up in 1 s
+        start = copy.deepcopy(left_poses[-1])
+        ticks = []
+
+        def _stream():
+            pose = copy.deepcopy(start)
+            pose.header.stamp = helper.get_clock().now().to_msg()
+            pose.pose.position.z += 0.03 * min(1.0, len(ticks) / 30.0)
+            ticks.append(pose.pose.position.z)
+            stream_pub.publish(pose)
+
+        stream_pub = helper.create_publisher(PoseStamped, '/left_grasp_frame_stream', 1)
+        goal.left = copy.deepcopy(start)
+        goal.left.header.frame_id = STREAM_FRAME
+        goal.left.pose.position.z += 0.03
+        goal.timeout.sec = 10
+        send_fut = client.send_goal_async(goal)
+        assert _wait(send_fut.done, 3.0)
+        timer = helper.create_timer(1.0 / 30.0, _stream)
+        res_fut = send_fut.result().get_result_async()
+        assert _wait(res_fut.done, 12.0)
+        result = res_fut.result().result
+        assert result.outcome == GraspFrameTarget.Result.REACHED, result.message
+        assert len(ticks) >= 30, 'the goal ended before its stream did'
+        assert _wait(lambda: abs(left_poses[-1].pose.position.z - ticks[-1]) < 0.003, 2.0)
+
+        # The same goal without a stream fails and leaves the hand where it is
+        helper.destroy_timer(timer)
+        goal.left.pose.position.z += 0.03
+        send_fut = client.send_goal_async(goal)
+        assert _wait(send_fut.done, 3.0)
+        res_fut = send_fut.result().get_result_async()
+        assert _wait(res_fut.done, 5.0)
+        assert res_fut.result().result.outcome == GraspFrameTarget.Result.FAILED
+        assert abs(left_poses[-1].pose.position.z - ticks[-1]) < 0.003
 
         # Empty goal fails cleanly
         bad_fut = client.send_goal_async(GraspFrameTarget.Goal())

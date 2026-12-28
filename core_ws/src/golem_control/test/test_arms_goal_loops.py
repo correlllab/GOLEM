@@ -114,6 +114,10 @@ class FakeController:
         self.error_reads += 1
         return _scripted(self._errors, self.error_reads - 1)
 
+    def get_frame_transformation(self, frame_name):
+        """Return a grasp frame's measured pose: level at the pelvis frame's origin."""
+        return np.eye(4)
+
     def frame_pose_error(self, frame_name, target):
         """Return a grasp frame's error: the scripted value, m and rad."""
         error = self._error()
@@ -498,3 +502,73 @@ def test_catch_up_ends_at_the_step_that_converges():
     assert steps(trace)[:3] == ['ik_step'] * 2 + ['hold_step']
     assert ik_steps_per_iteration(trace)[:2] == [1, 1]
     assert handle.status == 'succeeded' and result.success
+
+
+class ScriptedStream:
+    """Play one entry of script a tick: the left arm's x (m), None for no pose, or an error."""
+
+    def __init__(self, script):
+        """Keep the script; it rests at its last pose."""
+        self._script = list(script)
+        self._now = None
+
+    @property
+    def delivered(self):
+        """Return whether the newest pose is the goal's, 0.3 m."""
+        return self._now == 0.3
+
+    def follow(self, now, hands):
+        """Play the next entry."""
+        entry = self._now = self._script.pop(0) if self._script else self._now
+        if isinstance(entry, Exception):
+            raise entry
+        if entry is None:
+            return {}
+        return {0: (np.array([entry, 0.0, 0.0]), np.array([1.0, 0.0, 0.0, 0.0]))}
+
+
+def run_stream(script, cancel_at=None, **answers):
+    """Run a left-arm goal along a scripted stream; return (trace, result)."""
+    trace = []
+    controller = FakeController(trace, **answers)
+    server = server_of(controller, trace)
+    handle = FakeGoalHandle(trace, grasp_request(timeout=4.0), cancel_at)
+    target = np.eye(4)
+    target[0, 3] = 0.3
+    return trace, server._execute_grasp(handle, {'left': target}, ScriptedStream(script))
+
+
+def test_streamed_goal_steps_along_the_stream_and_holds_only_its_end():
+    """No step before the first pose, no hold while the sender waits, no re-seeding between."""
+    trace, result = run_stream([None, None, 0.1, 0.2, 0.2, 0.3], ik=(NEAR,), errors=(NEAR,))
+    assert result.outcome == outcome('REACHED')
+    first_step = trace.index(('ik_step', 1))
+    assert len(entries(trace[:first_step], 'sleep')) == 2
+    assert steps(trace) == ['ik_step'] * 4 + ['hold_step'] * SETTLE_READS
+    assert len(entries(trace, 'update_ik_solver')) == 1
+    assert not entries(trace, 'stop_joints')
+
+
+@pytest.mark.parametrize('error, name', [('StreamFault', 'FAILED'),
+                                         ('StreamStalled', 'NOT_REACHED')])
+def test_streamed_goal_stops_its_arm_when_the_stream_ends_early(error, name):
+    """A broken stream is a fault and a stalled hand is not; both stop like a cancel."""
+    from golem_control.ros import pose_stream
+    trace, result = run_stream([0.1, 0.2, getattr(pose_stream, error)('why')])
+    assert result.outcome == outcome(name) and 'why' in result.message
+    assert len(steps(trace)) == 2
+    assert entries(trace, 'stop_joints') == [('stop_joints', [0, 1], ('reference', (0, 1)))]
+
+
+def test_streamed_goal_can_be_canceled_before_its_first_pose():
+    """A cancel is honored while the goal waits for the stream."""
+    trace, result = run_stream([None] * 9, cancel_at=2)
+    assert result.outcome == outcome('CANCELED') and not steps(trace)
+
+
+def test_streamed_goal_leaves_its_hold_when_the_stream_moves_on():
+    """A hold begun at a path's crossing of the goal's pose ends with the next pose."""
+    trace, result = run_stream([0.1, 0.3, 0.3, 0.2, 0.3], ik=(NEAR,), errors=(NEAR,))
+    assert result.outcome == outcome('REACHED')
+    assert steps(trace) == (['ik_step'] * 2 + ['hold_step', 'ik_step', 'ik_step']
+                            + ['hold_step'] * SETTLE_READS)

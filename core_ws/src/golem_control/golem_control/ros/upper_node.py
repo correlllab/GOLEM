@@ -4,7 +4,9 @@ Serve the split upper-body Pink IK controller as upper_control_node.
     ros2 run golem_control upper_control_node --ros-args -p robot:=h12 -p config:=safety_split
 
 Interfaces:
-- act /grasp_frame_target (custom_ros_messages/GraspFrameTarget): pure direct pose tracking
+- act /grasp_frame_target (custom_ros_messages/GraspFrameTarget): pure pose tracking, of the
+  goal's pose or, for a goal in STREAM_FRAME, of the poses streamed while it runs
+- sub /{left,right}_grasp_frame_stream (geometry_msgs/PoseStamped, about 30 Hz, pelvis frame)
 - pub /{left,right}_grasp_frame_pose (geometry_msgs/PoseStamped, 25 Hz, pelvis frame)
 - pub /safety/lowcmd_upper_in (unitree_hg/LowCmd, 500 Hz via LowCmdHandler)
 - sub /lowstate (unitree_hg/LowState) and /lowcmd (FollowGate verification)
@@ -36,6 +38,13 @@ from golem_control.ros.grasp_server import (  # noqa: E402
     GoalJudge,
     GraspPosePublisher,
     resolve_grasp_targets,
+)
+from golem_control.ros.pose_stream import (  # noqa: E402
+    PoseStreams,
+    streamed_goal,
+    StreamFault,
+    StreamFollower,
+    StreamStalled,
 )
 from golem_control.ros.ros_io import StaleStateError  # noqa: E402
 from golem_control.ros.utility import robot_parameter, run  # noqa: E402
@@ -99,6 +108,7 @@ class UpperControlNode(Node):
         self._init = init
         self._controller_lock = threading.Lock()
         self._pose_pub: GraspPosePublisher | None = None
+        self._streams: PoseStreams | None = None
 
     def start(self) -> None:
         """Build UpperController (including startup moves), pose publisher and action server."""
@@ -111,6 +121,7 @@ class UpperControlNode(Node):
             tau_limit=self.tau_limit,
         )
         self._pose_pub = GraspPosePublisher(self, broadcast_stance=False)
+        self._streams = PoseStreams(self, self.controller.clock)
         self.publisher_timer = robot_timer(self, 1.0 / PUBLISH_HZ, self.publisher_callback)
         self.grasp_frame_target_server = ActionServer(
             self,
@@ -146,6 +157,10 @@ class UpperControlNode(Node):
         seconds = duration.sec + duration.nanosec * 1e-9
         return seconds if seconds > 0.0 else self.timeout
 
+    def _judge(self) -> GoalJudge:
+        """Return a judge of a goal's settling that has seen nothing yet."""
+        return GoalJudge(self.threshold_linear, self.threshold_angular, GRASP_SETTLE_S)
+
     def _end_grasp(self, goal_handle, outcome: int, message: str):
         """Finish goal_handle with GraspFrameTarget.Result outcome constant."""
         if outcome == Result.REACHED:
@@ -164,31 +179,53 @@ class UpperControlNode(Node):
         return result
 
     def grasp_frame_target_callback(self, goal_handle):
-        """Execute one direct /grasp_frame_target goal via Pink QP IK."""
+        """Execute one direct or streamed /grasp_frame_target goal via Pink QP IK."""
         try:
-            targets_pq = resolve_grasp_targets(self, goal_handle.request)
+            streamed = streamed_goal(goal_handle.request)
+            targets_pq = resolve_grasp_targets(self, streamed or goal_handle.request)
             targets = {
                 ARMS[arm]: _pose_to_se3_matrix(pos, quat)
                 for arm, (pos, quat) in targets_pq.items()
             }
             with self._controller_lock:
-                return self._execute_grasp(goal_handle, targets)
+                stream = None if streamed is None else StreamFollower(
+                    self._streams, targets_pq, self.controller.clock.now()
+                )
+                return self._execute_grasp(goal_handle, targets, stream)
         except (GoalError, StaleStateError) as error:
             return self._end_grasp(goal_handle, Result.FAILED, str(error))
 
-    def _execute_grasp(self, goal_handle, targets: dict[str, np.ndarray]):
-        """Drive targeted grasp frames via Pink IK then settle in steady-state hold."""
+    def _execute_grasp(self, goal_handle, targets: dict[str, np.ndarray], stream=None):
+        """
+        Drive targeted grasp frames via Pink IK then settle in steady-state hold.
+
+        With a StreamFollower as stream, follow its poses and settle once it rests at targets.
+        """
         ctrl = self.controller
         frames = dict(zip(ARMS, (gf.name for gf in self.profile.grasp_frames)))
         joint_ids = ctrl.arm_joint_ids(targets)
         ctrl.bias_joints = joint_ids
         try:
-            return self._move_grasp_frames(goal_handle, targets, frames, joint_ids)
+            return self._move_grasp_frames(goal_handle, targets, frames, joint_ids, stream)
         finally:
             ctrl.clear_frame_tasks()
             ctrl.bias_joints = None
 
-    def _move_grasp_frames(self, goal_handle, targets, frames, joint_ids):
+    def _aim_at_stream(self, stream, frames) -> bool:
+        """Aim the IK at stream's newest poses; return False while it has not begun."""
+        ctrl = self.controller
+        hands = {}
+        for arm, name in enumerate(ARMS):
+            tf = ctrl.get_frame_transformation(frames[name])
+            hands[arm] = (tf[:3, 3], quat_from_matrix(tf[:3, :3]))
+        aims = stream.follow(ctrl.clock.now(), hands)
+        for arm, (pos, quat) in aims.items():
+            ctrl.add_frame_task(
+                f'{ARMS[arm]}_grasp', frames[ARMS[arm]], _pose_to_se3_matrix(pos, quat)
+            )
+        return bool(aims)
+
+    def _move_grasp_frames(self, goal_handle, targets, frames, joint_ids, stream=None):
         """Run _execute_grasp's goal on the targeted arms' joints and end it."""
         ctrl = self.controller
         ctrl.clear_frame_tasks()
@@ -200,7 +237,7 @@ class UpperControlNode(Node):
         stop_ref = ctrl.stop_reference(joint_ids)
 
         timeout = self._goal_timeout(goal_handle.request.timeout)
-        judge = GoalJudge(self.threshold_linear, self.threshold_angular, GRASP_SETTLE_S)
+        judge = self._judge()
         clock = ctrl.clock
         start_time = clock.now()
         ik_converged = False
@@ -210,7 +247,27 @@ class UpperControlNode(Node):
         errors = {arm: (0.0, 0.0) for arm in ARMS}
         while clock.now() - start_time < timeout:
             step_start = clock.now()
-            if not ik_converged:
+            following = False
+            # SAFETY: until a streamed goal's first pose the arms take no step at all
+            may_step = True
+            if stream is not None:
+                try:
+                    may_step = self._aim_at_stream(stream, frames)
+                except (StreamFault, StreamStalled) as error:
+                    ctrl.stop_joints(joint_ids, stop_ref)
+                    stalled = isinstance(error, StreamStalled)
+                    return self._end_grasp(
+                        goal_handle,
+                        Result.NOT_REACHED if stalled else Result.FAILED,
+                        f'stream ended early: {error}',
+                    )
+                following = not stream.delivered
+                if following and ik_converged:
+                    ik_converged = False
+                    judge = self._judge()
+            if not may_step:
+                vel_err = np.inf
+            elif not ik_converged:
                 for _ in range(steps_owed):
                     vel_err = float(np.max(np.abs(ctrl.control_step_reduced())))
                     if vel_err < self.threshold_ik:
@@ -231,7 +288,8 @@ class UpperControlNode(Node):
             goal_handle.publish_feedback(fb)
 
             if not ik_converged:
-                if vel_err < self.threshold_ik:
+                # a waiting sender's pose is not the end: only the goal's own pose is held
+                if vel_err < self.threshold_ik and not following:
                     ik_converged = True
                     ctrl.init_steady_state()
             else:

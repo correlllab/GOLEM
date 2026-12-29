@@ -532,6 +532,7 @@ class SkillsBase(SkillClients, Perception, Node):
         # whether the last arm goal ended in a planning failure (goto_posture's fallback),
         # and whether that failure was an obstacle at the goal itself
         self._last_planning_failed = False
+        self._last_plan_message = ''
         self._last_goal_blocked = False
         # whether nobody checked its way against the obstacles (OBSTACLES_UNKNOWN, NO_PLANNER)
         self._last_way_unchecked = False
@@ -1174,9 +1175,13 @@ class SkillsBase(SkillClients, Perception, Node):
                 self.get_logger().error(f'{what} canceled: {halt}')
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,
-                         stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05, row=None):
+                         stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05, row=None,
+                         travel_max=None):
         """
         Move the pinch frames to `targets` (pelvis frame); return reached.
+
+        `travel_max`: arm -> the most (rad) a plan may move any joint of it; a plan that moves
+        one further is not sent and counts as a planning failure.
 
         SAFETY: every arm goal of the skills passes here, and an unplanned one
         that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
@@ -1204,7 +1209,7 @@ class SkillsBase(SkillClients, Perception, Node):
         self._balance_trip = None
         self._contact_trip = None
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
-                                         stable_stop_msgs, lin_tol, ang_tol, row)
+                                         stable_stop_msgs, lin_tol, ang_tol, row, travel_max)
         if self._balance_trip is not None:
             self._last_move_tripped = True
             self._retract_after_trip(starts, outer_gh, tag)
@@ -1223,9 +1228,10 @@ class SkillsBase(SkillClients, Perception, Node):
         return None if got is None else got[0]
 
     def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
-                               stable_stop_msgs, lin_tol, ang_tol, row=None):
+                               stable_stop_msgs, lin_tol, ang_tol, row=None, travel_max=None):
         """Plan via golem_ompl (when `do_plan`) or lay a straight line, then send identically."""
         self._last_planning_failed = self._last_goal_blocked = self._last_way_unchecked = False
+        self._last_plan_message = ''
         halt = self.arm_halt_reason()
         if halt is not None:
             self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
@@ -1242,8 +1248,18 @@ class SkillsBase(SkillClients, Perception, Node):
                 self._last_planning_failed = True
                 self._last_way_unchecked = plan.way_unchecked
                 self._last_goal_blocked = plan.goal_blocked
+                self._last_plan_message = plan.message
                 self.get_logger().warn(
                     f'arm move [{tag}]: planning failed: {plan.message}; the arms did not move')
+                return False
+            swung = [f'{arm} arm by {plan.travel.get(arm, math.inf):.2f} rad (at most {most:.2f})'
+                     for arm, most in (travel_max or {}).items()
+                     if plan.travel.get(arm, math.inf) > most]
+            if swung:
+                self._last_planning_failed = True
+                self._last_plan_message = f'the way swings the {" and the ".join(swung)}'
+                self.get_logger().warn(
+                    f'arm move [{tag}] not sent: {self._last_plan_message}')
                 return False
             goals, times = plan.poses, plan.times
             approximate = plan.approximate
@@ -1560,14 +1576,14 @@ class SkillsBase(SkillClients, Perception, Node):
         return (bool(self.get_parameter('visual_servoing').value)
                 and bool(self.robot.hand_cameras))
 
-    def goto_posture(self, name, posture, outer_gh=None, plan=True,
-                     timeout_sec=POSTURE_TIMEOUT_SEC):
+    def goto_posture(self, name, posture, outer_gh=None, timeout_sec=POSTURE_TIMEOUT_SEC,
+                     climb=True, travel_max=None):
         """
         Move both pinch frames to `posture`; return reached.
 
         `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
         pelvis frame (the profile's prep_posture or staging_postures); `name`
-        names it in the log. Planned by default, since the arms start wherever
+        names it in the log. Planned, since the arms start wherever
         the last move left them. Reached within POSTURE_LIN_TOL /
         POSTURE_ANG_TOL. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
@@ -1575,7 +1591,9 @@ class SkillsBase(SkillClients, Perception, Node):
         When the planned move ends in a planning failure (the arms have not
         moved), each hand climbs POSTURE_RETRY_CLIMB_M straight up and the plan
         is tried once more, unless an obstacle at the posture itself refused it,
-        which a climb does not change. All within `timeout_sec`.
+        which a climb does not change. All within `timeout_sec`. Without `climb` the hands
+        stay where they are then, and _last_plan_message says why. `travel_max`: as
+        _send_grasp_move's.
 
         SAFETY: without a plan no hand goes to the posture: what stands there or on the way
         may be a person. The climb is unplanned, so it is made only when a planner looked at
@@ -1589,8 +1607,9 @@ class SkillsBase(SkillClients, Perception, Node):
         if self.balance_halt_reason() is not None:
             return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
         deadline = self.robot_now() + float(timeout_sec)
-        ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
-        if not ok and plan and self._last_planning_failed and not (
+        ok = self._posture_move(targets, timeout_sec, outer_gh, True, f'posture {name!r}',
+                                travel_max)
+        if not ok and climb and self._last_planning_failed and not (
                 self._last_goal_blocked or self._last_way_unchecked):
             ok = self._posture_fallback(name, targets, deadline, outer_gh)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
@@ -1634,11 +1653,12 @@ class SkillsBase(SkillClients, Perception, Node):
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 
-    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag):
+    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag, travel_max=None):
         """Send one posture move (planned or not) at the posture tolerances; return reached."""
         return self._send_grasp_move(targets, timeout_sec, outer_gh, plan, tag=tag,
                                      stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                                     lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL)
+                                     lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL,
+                                     travel_max=travel_max)
 
     def _posture_fallback(self, name, targets, deadline, outer_gh):
         """

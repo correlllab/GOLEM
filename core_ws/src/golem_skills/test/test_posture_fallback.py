@@ -132,3 +132,10 @@ def test_a_hand_already_at_its_posture_holds():
     s.hand['left'].orientation.z, s.hand['left'].orientation.w = qz, qw
     assert s.goto_posture('prep', PREP)
     assert list(s.sent[1][2]) == ['right']
+
+
+def test_without_a_climb_a_planning_failure_moves_nothing():
+    """A look that has no way leaves the hands where they are and the failure known."""
+    s = FakeSkills([(False, True)])
+    assert not s.goto_posture('look', PREP, climb=False)
+    assert len(s.sent) == 1 and s._last_planning_failed

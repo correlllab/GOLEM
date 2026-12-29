@@ -26,6 +26,7 @@ domain 0, the real robot's command bus, so export a sim domain first.
 from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -53,6 +54,7 @@ def generate_launch_description():
                               description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
         *agent_arguments(),
+        load_map_argument(),
 
         # SAFETY: first, so a refused policy or run config starts no node: the leg
         # block, which checks them too, is included after the others.
@@ -73,7 +75,8 @@ def generate_launch_description():
         # The legs.
         include('golem_bringup', 'h12/h12_lowerbody.launch.py', legs),
         # SLAM and Nav2, driving the legs on /cmd_vel.
-        include('golem_slam', 'navigation.launch.py', {**sim_time, 'robot': 'h12'}),
+        include('golem_slam', 'navigation.launch.py',
+                {**sim_time, 'robot': 'h12', **load_map_value()}),
 
         # For Isaac: its head camera's images are stamped
         # camera_color_optical_frame (CL_isaaclab_sim's ros_sensor_bridge.py,

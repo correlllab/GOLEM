@@ -1,5 +1,6 @@
 """Test level_odom's floor search, stillness check and odom -> base_footprint."""
 import numpy as np
+import rclpy.time
 
 from golem_slam.level_odom import find_floor_height, motion_spread
 from golem_slam.robot_geometry import rpy_to_matrix
@@ -137,3 +138,43 @@ def test_level_odom_follows_base():
 def test_motion_spread_accepts_sample_lists():
     """motion_spread takes a plain list of samples."""
     assert motion_spread([[0, 0, 9.81]] * 8, 4) == 0.0
+
+
+def test_a_loaded_octree_gives_odom_its_origin_or_no_odom(monkeypatch):
+    """
+    With an octree odom -> camera_init carries the pose found in it.
+
+    SAFETY: a robot that is not found gets no odom, so nothing drives on a wrong place.
+    """
+    from types import SimpleNamespace
+    from golem_slam import relocate
+    from golem_slam.level_odom import LevelOdom
+
+    sent, clouds = [], []
+
+    def find(_octree, cloud):
+        """Refuse the first cloud and find the second."""
+        clouds.append(cloud)
+        if len(clouds) == 1:
+            raise ValueError('two spots look alike')
+        return relocate.Found(1.0, 2.0, np.pi / 2, 0.98, 0.3)
+    monkeypatch.setattr(relocate, 'find_pose', find)
+    log = SimpleNamespace(info=lambda *a, **kw: None, error=lambda *a, **kw: None)
+    stamp = rclpy.time.Time().to_msg()
+    node = SimpleNamespace(
+        up=np.array([0.0, 0.0, 1.0]), octree=object(), odom_from_world=None, cloud_sub=None,
+        odom_frame='odom', world_frame='camera_init', get_logger=lambda: log,
+        broadcaster=SimpleNamespace(sendTransform=sent.append),
+        destroy_subscription=lambda _sub: None,
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: stamp)))
+    points = np.array([[1.0, 0.0, 0.5]])
+    LevelOdom._publish(node, points, -1.2, 0.0)
+    assert not sent and node.odom_from_world is None
+    LevelOdom._publish(node, points, -1.2, 0.0)
+    assert np.allclose(clouds[1], [[1.0, 0.0, 1.7]])  # level, on the floor
+    rot, trans = node.odom_from_world
+    assert np.allclose(rot @ points[0] + trans, [1.0, 3.0, 1.7])
+    moved = sent[0].transform
+    assert np.allclose([moved.translation.x, moved.translation.y, moved.translation.z],
+                       [1.0, 2.0, 1.2])
+    assert np.isclose(moved.rotation.z, np.sqrt(0.5))

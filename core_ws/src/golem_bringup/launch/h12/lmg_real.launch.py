@@ -33,6 +33,7 @@ from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.conditions import IfCondition
@@ -50,6 +51,7 @@ def generate_launch_description():
         *game_arguments(),
         *driver_arguments(),
         *agent_arguments(),
+        load_map_argument(),
 
         # The MID-360, the head and hand cameras and the grippers, each unless turned off.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', driver_values()),
@@ -83,6 +85,7 @@ def generate_launch_description():
         # run: the arms widening it is off until someone turns it on for the game.
         include('golem_slam', 'navigation.launch.py',
                 {**wall_time, 'robot': 'h12', 'arm_footprint': 'false',
+                 **load_map_value(),
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
         # The agent and its tool server, unless agent is none; it moves nothing before the

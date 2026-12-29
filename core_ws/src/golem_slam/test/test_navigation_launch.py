@@ -21,6 +21,7 @@ from launch_ros.actions import Node, SetRemap
 from launch_ros.utilities import evaluate_parameters
 
 from golem_slam.body_to_pelvis import fastlio_extrinsic
+from golem_slam import places
 from golem_slam.navigation_launch import local_footprint
 from urdf_chain import link_transform
 
@@ -117,8 +118,7 @@ def test_robot_is_required_and_the_files_default_per_robot():
                 if isinstance(a, DeclareLaunchArgument)}
     assert set(declared) == {'robot', 'use_sim_time', 'fast_lio_config', 'nav2_params_file',
                              'octomap_params_file', 'slam_params_file', 'arm_footprint',
-                             'nav_cmd_vel_topic', 'workspace_file', 'workspace_confirmed',
-                             'places_dir'}
+                             'nav_cmd_vel_topic', 'places_dir', 'load_map'}
     assert declared['robot'].default_value is None
 
 
@@ -153,6 +153,48 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
         costmap = params[f'{name}_costmap'][f'{name}_costmap']['ros__parameters']
         assert costmap['filters'] == ['keepout_filter']
         assert costmap['keepout_filter']['filter_info_topic'] == f'/workspace/{name}_keepout_info'
+
+
+def _place(root, robot='h12', polygon=True):
+    """Save an empty place 'kitchen' of `robot` in root, with a square polygon or none."""
+    with places.new_place(str(root), 'kitchen') as (folder, map_id):
+        with open(os.path.join(folder, places.OCTREE), 'w') as target:
+            target.write('x')
+        if polygon:
+            places.write_polygon(folder, map_id, [(-3, -3), (3, -3), (3, 3), (-3, 3)])
+        places.finish_place(folder, map_id, 'kitchen', robot)
+    return str(root / 'kitchen')
+
+
+def test_the_map_starts_empty_by_default():
+    """Without load_map nothing is loaded, whatever places there are, and no polygon waits."""
+    ns = nodes(*pipeline('h12'))
+    assert ns['octomap_server'][1]['octomap_path'] == '' == ns['level_odom'][1]['octree']
+    assert ns['workspace'][1]['polygon_file'] == '' and ns['workspace'][1]['confirmed'] is False
+
+
+@pytest.mark.parametrize('sim, polygon', [('true', True), ('false', True), ('true', False)])
+def test_load_map_starts_from_the_places_octree_and_polygon(tmp_path, sim, polygon):
+    """
+    One octree reaches OctoMap and level_odom; only a simulator confirms the polygon.
+
+    SAFETY: on the real robot nobody has yet seen whether the map fits the room.
+    """
+    path = _place(tmp_path, polygon=polygon)
+    ns = nodes(*pipeline('h12', load_map='kitchen', places_dir=str(tmp_path), use_sim_time=sim))
+    assert ns['octomap_server'][1]['octomap_path'] == f'{path}/octree.ot'
+    assert ns['level_odom'][1]['octree'] == f'{path}/octree.ot'
+    assert ns['workspace'][1]['polygon_file'] == (f'{path}/polygon.yaml' if polygon else '')
+    assert ns['workspace'][1]['confirmed'] is (sim == 'true' and polygon)
+
+
+@pytest.mark.parametrize('robot, name, said', [
+    ('h12', 'hall', 'no place'), ('h12', '../x', 'not a place name'), ('g1', 'kitchen', "h12's")])
+def test_a_map_that_cannot_be_loaded_starts_nothing(tmp_path, robot, name, said):
+    """A missing place and another robot's map stop the launch before any node."""
+    _place(tmp_path)
+    with pytest.raises(RuntimeError, match=said):
+        pipeline(robot, places_dir=str(tmp_path), load_map=name)
 
 
 def test_the_scan_reads_the_level_cloud():

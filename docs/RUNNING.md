@@ -164,7 +164,13 @@ and embedding model servers, the skills node, the object memory and RViz beside 
 ```bash
 ros2 launch golem_bringup h12_sim.launch.py policy:=fame
 ros2 launch golem_bringup h12_desktop.launch.py use_rviz:=false use_skills:=false
+ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen
 ```
+
+Every bringup starts a new map unless `load_map` names a
+[saved place](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_slam/README.md#saved-places):
+then it starts with that place's obstacles and boundary polygon, and the robot finds itself
+in them.
 
 The model servers save no pictures unless started with `model_logging:=true` or
 `model_visualization:=true`; YOLO then saves some several times a second. The object memory

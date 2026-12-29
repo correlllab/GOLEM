@@ -40,6 +40,7 @@ from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -79,6 +80,7 @@ def generate_launch_description():
                                           'almi, fame or walk; any other is refused'),
         *driver_arguments(),
         *agent_arguments(),
+        load_map_argument(),
 
         # SAFETY: first, so a refused policy or run config starts no node: the leg
         # block, which checks them too, is included after the others. It checks only
@@ -89,7 +91,8 @@ def generate_launch_description():
         # The MID-360, the head and hand cameras and the grippers.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', driver_values()),
         # SLAM and Nav2, driving the legs on /cmd_vel.
-        include('golem_slam', 'navigation.launch.py', {**wall_time, 'robot': 'h12'}),
+        include('golem_slam', 'navigation.launch.py',
+                {**wall_time, 'robot': 'h12', **load_map_value()}),
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', wall_time),
         # The command path, with the hardware estop; the arm controller only with use_arms.

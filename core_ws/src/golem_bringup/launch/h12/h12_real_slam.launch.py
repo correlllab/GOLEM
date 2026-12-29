@@ -10,6 +10,7 @@ shell. Record runs with ros2 run golem_slam record_slam_bag --name <name>.
 """
 
 from golem_bringup.include import include
+from golem_bringup.maps import load_map_argument, load_map_value
 from launch import LaunchDescription
 
 
@@ -19,10 +20,13 @@ def generate_launch_description():
     wall_time = {'use_sim_time': 'false'}
 
     return LaunchDescription([
+        load_map_argument(),
+
         # The MID-360, the head RealSense and the grippers.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py'),
         # TF of the body from /lowstate, which golem_slam's body_to_pelvis needs.
         include('golem_bringup', 'h12/h12_state.launch.py', wall_time),
         # FAST-LIO, OctoMap, slam_toolbox and Nav2.
-        include('golem_slam', 'navigation.launch.py', {**wall_time, 'robot': 'h12'}),
+        include('golem_slam', 'navigation.launch.py',
+                {**wall_time, 'robot': 'h12', **load_map_value()}),
     ])

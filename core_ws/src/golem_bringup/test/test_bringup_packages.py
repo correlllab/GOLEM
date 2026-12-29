@@ -293,6 +293,19 @@ def test_lmg_sends_nav2_to_the_policys_second_input(monkeypatch):
         assert 'nav_cmd_vel_topic' not in passed, launch_file
 
 
+@pytest.mark.parametrize('launch_file, included', [
+    ('h12_sim.launch.py', 'navigation.launch.py'), ('lmg_sim.launch.py', 'navigation.launch.py'),
+    ('h12_real.launch.py', 'navigation.launch.py'), ('lmg_real.launch.py', 'navigation.launch.py'),
+    ('h12_real_slam.launch.py', 'navigation.launch.py'),
+    ('h12_mac_sim.launch.py', 'h12_sim.launch.py'), ('g1_sim.launch.py', 'g1_core.launch.py'),
+    ('g1_real_robot.launch.py', 'g1_core.launch.py')])
+def test_every_bringup_loads_a_map_only_when_told(monkeypatch, launch_file, included):
+    """load_map reaches the navigation from every bringup, and defaults to a new map."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    assert _passed_to(launch_file, included)['load_map'] == ''
+    assert _passed_to(launch_file, included, load_map='kitchen')['load_map'] == 'kitchen'
+
+
 def test_lmg_reads_the_torso_imu_with_its_platforms_calibration(monkeypatch):
     """lmg_real removes the real H1-2's torso-IMU offset (h12); lmg_sim none (h12_sim)."""
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')

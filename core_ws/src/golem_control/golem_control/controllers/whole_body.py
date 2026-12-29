@@ -82,6 +82,9 @@ STOPPED_SHORT = 0.015
 AT_REST = 0.01
 # Nm by which such a hand may go on pressing: the torso, then each arm's seven joints
 HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
+# Nm over the gravity torque with which a hold brings a wrist joint back that something bent out
+# of the arm solution's range
+WRIST_RETURN_TORQUE = 1.0
 
 
 @dataclass
@@ -300,6 +303,9 @@ class WholeBodyController:
             torque_headroom=(
                 None if self.torque_headroom is None else float(self.torque_headroom)
             ),
+            hold_return_torque=np.array([
+                WRIST_RETURN_TORQUE if 'wrist' in joint else np.inf for joint in self.upper_joints
+            ]),
         ))
 
         integral = arm_ik['integral']
@@ -632,7 +638,8 @@ class WholeBodyController:
         SAFETY: the integral carries the arm's load but winds up against whatever stops the hand,
         and would go on pressing. An arm that has arrived with its hand STOPPED_SHORT off keeps
         the smaller of what each joint carried when the goal began and carries now, at most
-        HOLD_TORQUE. The price: a load picked up a moment ago can sag.
+        HOLD_TORQUE. The price: a load picked up a moment ago can sag. A wrist bent out of the
+        solution's range comes back with at most WRIST_RETURN_TORQUE over its gravity torque.
         """
         pipe = self.arm_pipeline
         q_measured = np.asarray(q_measured, dtype=np.float64)

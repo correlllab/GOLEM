@@ -344,3 +344,58 @@ def test_a_commanded_target_leaves_the_bounds_no_further_than_the_joint():
         low = np.minimum(ctrl.lower[UPPER], np.minimum(before, ctrl.arm_pipeline.ik_q))
         assert (command[UPPER] <= high + 1e-9).all() and (command[UPPER] >= low - 1e-9).all()
         q[UPPER] = ctrl.arm_pipeline.ik_q
+
+
+@pytest.mark.parametrize('name, side', [
+    ('right_wrist_pitch_joint', -1), ('left_wrist_pitch_joint', 1), ('right_wrist_roll_joint', 1),
+])
+def test_a_bent_wrist_is_held_gently_and_the_next_goal_starts_there(name, side):
+    """
+    SAFETY: a wrist bent past its range pushes back with 1 Nm over gravity; a goal has no jump.
+
+    side: -1 bends below the range, 1 above. The wrist cannot move, as against a table.
+    """
+    ctrl = make_controller()
+    pipe, slot = ctrl.arm_pipeline, ctrl.profile.body_joints.index(name)
+    i = slot - UPPER.start
+    ctrl.reset(state_at(ctrl.default))
+    ctrl.step(state_at(ctrl.default))
+    pipe.integral[i] = -side * 0.12
+    q = ctrl.default.copy()
+    edge = (pipe.cfg.ik_lower if side < 0 else pipe.cfg.ik_upper)[i]
+    q[slot] = edge + side * 0.15
+    ctrl.hold_joints(q)
+    for _ in range(300):
+        target = ctrl.step(state_at(q)).q[slot]
+    held = q.copy()
+    held[UPPER] = pipe.ik_q
+    gravity = ctrl.robot_model.dynamics.get_gravity_compensation(
+        held, imu_quat=ctrl._imu_quat_at(held, ctrl.corrected_state(state_at(q)))
+    )[slot]
+    push = -side * (ctrl.kp[slot] * (target - q[slot]) - gravity)
+    assert push == pytest.approx(1.0, abs=0.05)
+    waiting = pipe.ik_q[i]
+    assert abs(waiting - q[slot]) == pytest.approx(1.0 / ctrl.kp[slot], abs=1e-6)
+    ctrl.request_grasp_goal(rest_goal(ctrl))
+    ordered = [waiting]
+    for _ in range(100):
+        ctrl.step(state_at(q))
+        ordered.append(pipe.ik_q[i])
+    steps = np.abs(np.diff(ordered))
+    assert steps[0] < 0.005 and steps.max() <= pipe.cfg.trajectory_max_vel * ctrl.dt + 1e-9
+    assert abs(ordered[-1] - ctrl.default[slot]) < abs(edge - ctrl.default[slot]) + 1e-6
+
+
+def test_a_freed_wrist_comes_back_into_its_range_during_a_hold():
+    """SAFETY: a gentle hold still brings the wrist back once nothing blocks it."""
+    ctrl = make_controller()
+    slot = ctrl.profile.body_joints.index('right_wrist_pitch_joint')
+    pipe, i = ctrl.arm_pipeline, slot - UPPER.start
+    ctrl.reset(state_at(ctrl.default))
+    q = ctrl.default.copy()
+    q[slot] = pipe.cfg.ik_lower[i] - 0.15
+    ctrl.hold_joints(q)
+    for _ in range(300):
+        ctrl.step(state_at(q))
+        q[slot] += 0.2 * (pipe.ik_q[i] - q[slot])
+    assert q[slot] == pytest.approx(pipe.cfg.ik_lower[i], abs=0.005)

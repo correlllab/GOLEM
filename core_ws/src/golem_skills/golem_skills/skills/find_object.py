@@ -15,7 +15,8 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
 
 It ends with the object in the head camera's view, or with why not: everything reachable was
 observed, or what stopped it. Only the head camera looks after a walk; the caller's own look
-uses the hands. The arms go to 'prep' before the first walk and stay where the search ends.
+uses the hands. The arms go to 'prep' for the first look and to the robot's walk_posture
+before each walk (the H1-2's 'home'; the G1's stay), and stay where the search ends.
 
 SAFETY: it drives only inside a workspace polygon the operator has confirmed (golem_slam's
 workspace node), checked before each walk; without one it does not walk. Each walk is one Nav2

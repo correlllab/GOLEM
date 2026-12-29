@@ -1,14 +1,10 @@
 <!--
   Nav2's navigate_to_pose_w_replanning_and_recovery.xml (Humble) for a walking humanoid,
-  used by the H1-2 (bt_navigator's default_nav_to_pose_bt_xml):
+  used by both robots (bt_navigator's default_nav_to_pose_bt_xml):
   - no Spin recovery: the stock 1.57 rad spin has a 10 s allowance, and ALMI's in-place
     yaw (about 0.2x of the command) cannot finish it; MPPI turns in place itself;
   - BackUp at 0.15 m/s: the stock 0.05 m/s is below ALMI's stand threshold
-    (||cmd * cmd_gain|| < 0.1), so the robot would not move;
-  - FollowPath retried 10 times, not once: MPPI gives up as soon as the footprint touches an
-    obstacle where the robot stands, which the body's sway causes again and again close to a
-    counter. Each retry starts from a costmap cleared under the footprint and gets it farther
-    away. The price: 11 progress checks fail before a robot that is really stuck backs up.
+    (||cmd * cmd_gain|| < 0.1), so the robot would not move.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -20,7 +16,7 @@
             <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
           </RecoveryNode>
         </RateController>
-        <RecoveryNode number_of_retries="10" name="FollowPath">
+        <RecoveryNode number_of_retries="1" name="FollowPath">
           <FollowPath path="{path}" controller_id="FollowPath"/>
           <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>

@@ -287,19 +287,21 @@ def test_a_long_unplanned_move_is_passed_through_at_a_bounded_speed(row):
         1.5 * base.BLEND_ROW_SPEED)
 
 
-@pytest.mark.parametrize('ends, kept', [
+@pytest.mark.parametrize('ends, alone', [
     # both hands must be near their ends; one that waits at its end is
-    ({'left': 0.51, 'right': 0.30}, [0.45, 0.51]), ({'left': 0.51, 'right': 0.51}, [0.45, 0.51]),
-    ({'left': 0.34, 'right': 0.30}, [0.34])])
-def test_the_last_short_stretch_is_one_goal(ends, kept):
+    ({'left': 0.51, 'right': 0.30}, False), ({'left': 0.51, 'right': 0.51}, False),
+    ({'left': 0.34, 'right': 0.30}, True)])
+def test_the_last_short_stretch_is_one_goal(ends, alone):
     """The hands stand clear of an end pose the arm controller refuses, not beside it."""
-    starts = {arm: _pose(0.30) for arm in ends}
-    goals = base.split_direct_goal(starts, {a: _pose(x) for a, x in ends.items()}, 0.03, 0.07)
-    times = tuple(range(1, len(goals) + 1))
-    left, due = base.with_one_last_goal(goals, times)
+    starts, step = {arm: _pose(0.30) for arm in ends}, 0.03
+    goals = base.split_direct_goal(starts, {a: _pose(x) for a, x in ends.items()}, step, 0.07)
+    left, due = base.with_one_last_goal(goals, tuple(range(1, len(goals) + 1)))
     ahead = [goal['left'].position.x for goal in left]
-    assert ahead[-len(kept):] == pytest.approx(kept) and len(due) == len(left)
     assert left[:-1] == goals[:len(left) - 1] and left[-1] == goals[-1]
+    assert len(due) == len(left) and (len(left) == 1) == alone
+    if not alone:
+        # the goal before is the nearest one farther than LAST_GOAL_M from the end
+        assert base.LAST_GOAL_M < ahead[-1] - ahead[-2] <= base.LAST_GOAL_M + step
 
 
 def test_a_turn_at_the_end_keeps_its_goals():

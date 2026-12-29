@@ -77,7 +77,9 @@ which only the chat uses). Keep the estop in hand. A prompt during a turn is ref
 
 The MCP tools are the methods of [tools.py](golem_agent/tools.py) that
 [toolnames.py](golem_agent/toolnames.py) lists; a tool's docstring is what the model reads. `look` can draw
-TF frames into its picture (`annotated`), as they stood when it was taken. A
+TF frames into its picture (`annotated`), as they stood when it was taken, and objects that `locate`
+gave a direction. `get_object_pose` converts such an object's pose into a hand's or the robot's
+frame; no object becomes a TF frame. A
 motion returns a `goal_id` at once and `wait_goal` follows it. `give_feedback` appends the agent's
 remarks on the stack to `core_ws/logs/agent_feedback.md` (git-ignored, written as root:
 delete it from inside the container). The vision models, saved places and

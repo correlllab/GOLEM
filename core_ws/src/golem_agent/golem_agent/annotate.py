@@ -9,6 +9,7 @@ from collections import namedtuple
 
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 # m: how long each axis is drawn
 AXIS_M = 0.10
@@ -26,6 +27,15 @@ FAR_OUTSIDE = 0.5
 # a frame that is in the picture: its origin and the ends of its x, y and z axis (px; None for
 # an end that cannot be drawn), and how far ahead of the camera it lies (m)
 Mark = namedtuple('Mark', 'name origin ends ahead_m')
+
+
+def pose_matrix(position, rotation):
+    """Return the 4x4 pose of a position (its x, y, z, m) and a Quaternion."""
+    pose = np.eye(4)
+    pose[:3, :3] = Rotation.from_quat(
+        [rotation.x, rotation.y, rotation.z, rotation.w]).as_matrix()
+    pose[:3, 3] = position.x, position.y, position.z
+    return pose
 
 
 def project(points, info, margin=0.0):

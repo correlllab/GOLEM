@@ -21,6 +21,7 @@
   <depend>tf2_ros</depend>
   <depend>unitree_hg</depend>
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
   <!-- the arms' home posture -->
   <exec_depend>golem_control</exec_depend>
   <!-- the workspace state's format -->

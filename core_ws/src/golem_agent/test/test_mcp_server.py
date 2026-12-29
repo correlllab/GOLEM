@@ -291,5 +291,54 @@ def test_draws_frames_only_when_asked(served):
     blue, green, red = drawn[120, 190].astype(int)   # halfway along x: 0.1 m is 20 px
     assert red > 150 > max(blue, green)
     text = many.content[0].text
-    assert 'map: behind the camera' in text and 'cup: TF knows no cup here' in text
+    assert 'map: behind the camera' in text and \
+        'cup: locate has not found' in text
     assert 'Usable names: left_grasp_frame' in text
+
+
+def _located(agent, toolbox, facing=True):
+    """End a locate of a drawer 1 m ahead of the world frame's origin, facing back at it."""
+    agent.frame_pose = lambda frame, reference, stamp: {
+        'pelvis': np.eye(4), 'head_optical': np.eye(4),
+        # the hand is 0.4 m along x and turned by 90 deg about z
+        'left_grasp_frame': np.array([[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.4],
+                                      [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]])}[reference]
+    call = toolbox._goals[toolbox.locate('Red  drawer')['goal_id']]
+    result = call.result = agent.action_table['locate'].kind.Result()
+    result.success, result.message = True, 'found it; no direction: too narrow'
+    result.anchored.header.frame_id, result.anchored.point.x = 'camera_init', 1.0
+    result.anchored.header.stamp.sec = 4
+    if facing:
+        result.pose.header = result.anchored.header
+        result.pose.pose.position.x, result.pose.pose.orientation.z = 1.0, 1.0
+        result.surface_error = 0.1
+    call.ended = call.succeeded = True
+
+
+def test_tells_where_an_object_is_from_a_hand(served):
+    """The remembered place and axes are turned into the asked frame, with their age."""
+    agent, toolbox, server = served
+    _located(agent, toolbox)
+    pelvis, hand = (json.loads(got.content[0].text) for got in _talk(
+        server, ('get_object_pose', {'target_object': 'red drawer', 'frame': 'pelvis'}),
+        ('get_object_pose', {'target_object': 'red drawer', 'frame': 'left_grasp_frame'}))[2])
+    assert pelvis['position'] == [1.0, 0.0, 0.0] and pelvis['x_axis'] == [-1.0, 0.0, 0.0]
+    assert hand['position'] == pytest.approx([0.0, -0.6, 0.0])
+    assert hand['x_axis'] == [0.0, 1.0, 0.0] and hand['z_axis'] == [0.0, 0.0, 1.0]
+    assert hand['seen_ago_sec'] == pytest.approx(6.3)
+    assert hand['x_axis_unsure_deg'] == pytest.approx(5.7)
+
+
+def test_gives_no_pose_it_does_not_know(served):
+    """An unknown object and silent odometry are refused; without a direction only a place."""
+    agent, toolbox, server = served
+    ask = ('get_object_pose', {'target_object': 'red drawer', 'frame': 'pelvis'})
+    unknown, = _talk(server, ask)[2]
+    assert unknown.isError and 'locate has not found' in unknown.content[0].text
+    _located(agent, toolbox, facing=False)
+    place = json.loads(_talk(server, ask)[2][0].content[0].text)
+    assert place['position'] == [1.0, 0.0, 0.0] and 'x_axis' not in place
+    assert 'too narrow' in place['direction']
+    agent.ages['odometry'] = 5.0
+    lost, = _talk(server, ask)[2]
+    assert lost.isError and 'no odometry for 5 s' in lost.content[0].text

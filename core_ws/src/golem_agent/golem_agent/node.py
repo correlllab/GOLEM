@@ -27,7 +27,6 @@ import time
 from ament_index_python.packages import get_package_prefix
 from golem_control.model.profile import load_profile
 from golem_slam.workspace import WorkspaceState
-import numpy as np
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
@@ -37,11 +36,11 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
-from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, LookupException, TransformException, TransformListener
 
+from .annotate import pose_matrix
 from .goals import GoalCall, Refused
 from .interfaces import actions, ARMS, ROBOTS, services, streams
 
@@ -200,7 +199,7 @@ class AgentNode(Node):
 
     def frame_pose(self, frame, reference, stamp):
         """
-        Return `frame`'s 4x4 pose in `reference` at `stamp` (builtin_interfaces Time).
+        Return `frame`'s 4x4 pose in `reference` at `stamp` (builtin_interfaces Time, 0: newest).
 
         Waits up to TF_WAIT_SEC of ROS time for the transform; raises Refused without one.
         """
@@ -211,11 +210,7 @@ class AgentNode(Node):
             raise Refused(f'TF knows no {frame} here') from error
         except TransformException as error:
             raise Refused(f'no pose at that time ({error})') from error
-        t, q = found.transform.translation, found.transform.rotation
-        pose = np.eye(4)
-        pose[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
-        pose[:3, 3] = t.x, t.y, t.z
-        return pose
+        return pose_matrix(found.transform.translation, found.transform.rotation)
 
     def available(self):
         """Return {action or service name: whether its server is up}."""

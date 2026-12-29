@@ -96,13 +96,15 @@ ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded 
 
 `confirm` is refused while `/projected_map` has been quiet for `map_timeout` (5 s). A
 confirmed polygon counts as ready in `/workspace/state` only once the planner's costmap
-shows it, and not while the map is quiet. Neither stops a goal that is already running.
+shows it, and not once no new map has come for 2 s.
 
 **The node also stands between Nav2 and the legs**, with or without a polygon: every velocity
 of Nav2 passes through it (`cmd_vel_unchecked` to `cmd_vel_nav`, then the velocity smoother).
 Nav2 does not look at how old the robot's pose is. Once `map` -> `base_footprint` is older
 than 0.5 s, because the lidar, the odometry or SLAM stopped, the node sends zero and cancels
 Nav2's goals. The same drive never goes on by itself: send a new goal once the pose is back.
+It does the same when no new `/projected_map` has come for 2 s, because the node that makes it
+died or hangs: Nav2 would drive on with the last map.
 It stops Nav2 in the same way once the odometry has left the robot with fresh stamps
 ([odometry_watch.py](golem_slam/odometry_watch.py)): the base jumped or moved faster than the
 robot walks, the pelvis changed its height by over 0.2 m in a second, or, while Nav2 drives, the

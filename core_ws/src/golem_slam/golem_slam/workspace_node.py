@@ -27,6 +27,9 @@ POSE_MAX_AGE, or a workspace stops the drive, zero goes on instead and Nav2's go
 canceled; Nav2 is let through again only after its drive is over (DRIVE_OVER), so that the
 robot does not walk off by itself when the lidar comes back.
 
+SAFETY: the drive is stopped in the same way when no new /projected_map has come for map_max_age:
+Nav2 itself plans on with the last one, however old.
+
 SAFETY: FAST-LIO can leave the robot with fresh stamps (golem_slam.odometry_watch). Once it has,
 the pose and the map made with it are not trusted: the drive is stopped in the same way, and none
 is let through until the operator calls ~/confirm, with or without a workspace.
@@ -46,7 +49,8 @@ treats a state it has not heard for a second as not ready.
 ROS parameters: polygon_file (path, '' for none), confirmed (true confirms the file at
 the start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin
 (m), resolution (m, the masks' cells), rate (Hz), jump_distance (m), jump_angle (rad),
-map_timeout (s without /projected_map after which nothing is confirmed or ready),
+map_timeout (s without /projected_map after which nothing is confirmed or ready), map_max_age
+(s without a new one after which Nav2's drive is stopped),
 base_frame.
 """
 from array import array
@@ -205,6 +209,9 @@ class WorkspaceNode(Node):
         self.jump_distance = float(self.declare_parameter('jump_distance', 0.3).value)
         self.jump_angle = float(self.declare_parameter('jump_angle', 0.17).value)
         self.map_timeout = float(self.declare_parameter('map_timeout', 5.0).value)
+        # SAFETY: at 0.3 m/s the robot walks 0.6 m in it. The map comes some times a second, and
+        # on a busy processor up to 1 s late
+        self.map_max_age = float(self.declare_parameter('map_max_age', 2.0).value)
         self.base_frame = self.declare_parameter('base_frame', 'base_footprint').value
         if confirmed and not self.get_parameter('use_sim_time').value:
             # SAFETY: on the real robot only an operator who sees the map confirms
@@ -215,7 +222,7 @@ class WorkspaceNode(Node):
         self.workspace = None
         self.doubt = ''
         self.confirmed_at = None  # until the planner's costmap shows the workspace
-        self.map_heard = None
+        self.map_heard, self.map_came = None, 0.0   # by the node's clock, and monotonic s
         self.costmap, self.costmap_sub = None, None
         self.map_to_odom = None
         self.last_cancel = None
@@ -303,7 +310,20 @@ class WorkspaceNode(Node):
 
     def _on_map(self, _):
         """Note that the map came."""
-        self.map_heard = self.get_clock().now()
+        self.map_heard, self.map_came = self.get_clock().now(), time.monotonic()
+
+    def map_stopped(self):
+        """Return why Nav2 must not drive on the map it has, or ''."""
+        if self.map_heard is None:
+            return f'no {MAP_TOPIC} has come'
+        # sim time stands in a paused simulation, where no map is due; a wall clock can be set
+        if self.get_parameter('use_sim_time').value:
+            age = (self.get_clock().now() - self.map_heard).nanoseconds * 1e-9
+        else:
+            age = time.monotonic() - self.map_came
+        if age > self.map_max_age:
+            return f'no new {MAP_TOPIC} for {age:.1f} s: what stands in the way now is not known'
+        return ''
 
     def map_quiet(self):
         """Return why the map the costmaps are made from is not live, or ''."""
@@ -407,7 +427,7 @@ class WorkspaceNode(Node):
         if self.workspace is None:
             return WorkspaceState(False, 'no workspace polygon is confirmed'
                                   + (' (a draft waits for ~/confirm)' if self.draft else ''))
-        why = self.doubt or self.map_quiet() or (
+        why = self.doubt or self.map_quiet() or self.map_stopped() or (
             "the planner's costmap does not show the workspace yet" if self.confirmed_at else '')
         return WorkspaceState(not why, why, self.workspace)
 
@@ -435,9 +455,9 @@ class WorkspaceNode(Node):
         except ValueError as error:
             return self.lost or self.doubt or str(error), None
         if self.workspace is None:
-            return self.lost, pose
+            return self.lost or self.map_stopped(), pose
         ok, outside = self.workspace.fits(*pose)
-        return self.lost or self.doubt or ('' if ok else outside), pose
+        return self.lost or self.doubt or self.map_stopped() or ('' if ok else outside), pose
 
     def _on_command(self, msg):
         """Pass a velocity of Nav2 on, or zero in its place while the drive is held."""

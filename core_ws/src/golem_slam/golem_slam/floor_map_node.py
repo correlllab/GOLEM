@@ -19,13 +19,15 @@ where OctoMap had it blocked. Unknown cells stay unknown. Farther than 2 m from 
 OctoMap's own judgement by z stays, and so it does while no floor is known.
 
 ROS parameters: floor_file (path of a place's floor.npz to start with, '' for none), map_frame,
-base_frame, cell and size (m), rate (Hz, clouds looked at; the others are skipped), and drop_max,
-slope_max_deg, obstacle_min and obstacle_max, which config/example.pipeline.yaml describes.
+base_frame, cell and size (m), rate (Hz, clouds looked at; the others are skipped), map_rate (Hz,
+the most projected_map comes), and drop_max, slope_max_deg, obstacle_min and obstacle_max, which
+config/example.pipeline.yaml describes.
 """
 
 from array import array
 from collections import deque
 import os
+import time
 
 # A map gives way to the controllers, which run at 0. Linux keeps this number per thread, so it
 # is set before the imports below start theirs; one thread is enough for numpy's small systems.
@@ -35,7 +37,8 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
-from rclpy.executors import ExternalShutdownException  # noqa: E402
+from rclpy.executors import (  # noqa: E402
+    ExternalShutdownException, ShutdownException, SingleThreadedExecutor, TimeoutException)
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data  # noqa: E402
 from nav_msgs.msg import OccupancyGrid  # noqa: E402
@@ -51,6 +54,8 @@ from golem_slam.self_filter import cloud_points  # noqa: E402
 
 FIELDS = [PointField(name=name, offset=4 * i, datatype=PointField.FLOAT32, count=1)
           for i, name in enumerate(('x', 'y', 'z', 'kind'))]
+# s between two looks at the messages that have come
+PAUSE = 0.05
 
 
 class FloorMapNode(Node):
@@ -88,13 +93,9 @@ class FloorMapNode(Node):
                                  lambda msg: self.pair(voxels=msg), latched)
         self.create_subscription(PointCloud2, 'cloud', self.waiting.append,
                                  qos_profile_sensor_data)
-        self.create_timer(1.0 / value('rate', 5.0), self.step)
+        self.create_timer(1.0 / value('rate', 2.0), self.take)
+        self.create_timer(1.0 / value('map_rate', 5.0), self.project)
         self.create_timer(1.0, self.publish)
-
-    def step(self):
-        """Learn from the newest cloud, then judge OctoMap's newest map."""
-        self.take()
-        self.project()
 
     def take(self):
         """Take the newest cloud whose pose is known, and drop those before it."""
@@ -157,13 +158,38 @@ class FloorMapNode(Node):
             np.column_stack([places, height, kind]).astype(np.float32)))
 
 
+def spin(node):
+    """
+    Run node's callbacks until the shutdown, in batches PAUSE apart.
+
+    rclpy.spin wakes for each message: /tf's 140 and, in the simulator, /clock's 500 a second cost
+    more than the maps.
+    """
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    while rclpy.ok():
+        time.sleep(PAUSE)
+        ran = True
+        while ran:   # one message of each topic a round
+            ran = False
+            try:
+                while True:
+                    callback, _, _ = executor.wait_for_ready_callbacks(timeout_sec=0)
+                    callback()
+                    if callback.exception() is not None:
+                        raise callback.exception()
+                    ran = True
+            except TimeoutException:
+                pass
+
+
 def main(args=None):
     """Run the floor_map node."""
     rclpy.init(args=args)
     node = FloorMapNode()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
+        spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException, ShutdownException):
         pass
     finally:
         node.destroy_node()

@@ -296,7 +296,7 @@ def test_before_any_floor_is_known_the_map_is_octomaps():
     try:
         sent = []
         node.projection.publish = sent.append
-        node.step()
+        node.project()
         voxels = _voxels(1.5, 1.8, -1.5, -1.2, 0.1, 0.6)
         grid = OccupancyGrid()
         grid.info.resolution, grid.info.width, grid.info.height = 0.1, 40, 40
@@ -304,13 +304,43 @@ def test_before_any_floor_is_known_the_map_is_octomaps():
         old = np.random.default_rng(0).choice([-1, 0, 100], (40, 40)).astype(np.int8)
         grid.data = array('b', old.tobytes())
         node.pair(grid=grid)
-        node.step()
+        node.project()
         assert not sent
         node.pair(voxels=point_cloud2.create_cloud_xyz32(Header(frame_id='map'), voxels))
-        node.step()
+        node.project()
         assert len(sent) == 1 and (np.array(sent[0].data, np.int8).reshape(40, 40) == old).all()
     finally:
         node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_batches_lose_no_message_and_hide_no_error():
+    """All of a burst on one topic is handled, and what a callback raises ends the node."""
+    from golem_slam.floor_map_node import spin
+    rclpy.init()
+    node, other = rclpy.create_node('batches'), rclpy.create_node('other')
+    try:
+        heard = []
+
+        def on_message(msg):
+            """Keep it, and fail at the last one."""
+            heard.append(msg.frame_id)
+            if msg.frame_id == '29':
+                raise ValueError('the last one')
+
+        node.create_subscription(Header, 'burst', on_message, 100)
+        burst = other.create_publisher(Header, 'burst', 100)
+        end = time.monotonic() + 10.0
+        while not burst.get_subscription_count() and time.monotonic() < end:
+            time.sleep(0.05)
+        for k in range(30):
+            burst.publish(Header(frame_id=str(k)))
+        with pytest.raises(ValueError, match='the last one'):
+            spin(node)
+        assert heard == [str(k) for k in range(30)]
+    finally:
+        node.destroy_node()
+        other.destroy_node()
         rclpy.try_shutdown()
 
 

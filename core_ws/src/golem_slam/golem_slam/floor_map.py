@@ -9,6 +9,8 @@ also clears what was moved away. No ROS here: golem_slam.floor_map_node feeds it
 
 import numpy as np
 from scipy import ndimage
+from scipy.sparse import coo_array
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 # what a cell of the map is; the numbers go out in /floor_map
@@ -174,17 +176,12 @@ class FloorMap:
         counts, edges = np.histogram(low[near], np.arange(base - JUMP, base + JUMP + 0.03, 0.03))
         start = edges[counts.argmax()] + 0.015
         floor = near & (np.abs(low - start) < NOISE)
-        front, tree = np.flatnonzero(floor), cKDTree(xy)
-        while len(front):
-            fresh = []
-            for cell, others in zip(front, tree.query_ball_point(xy[front], GAP)):
-                others = np.array(others)
-                others = others[~floor[others]]
-                way = np.hypot(*(xy[others] - xy[cell]).T)
-                others = others[np.abs(low[others] - low[cell]) < 0.6 * NOISE + self.slope * way]
-                floor[others] = True
-                fresh.append(others)
-            front = np.concatenate(fresh)
+        a, b = cKDTree(xy).query_pairs(GAP, output_type='ndarray').T
+        way = np.hypot(*(xy[a] - xy[b]).T)
+        joins = np.abs(low[a] - low[b]) < 0.6 * NOISE + self.slope * way
+        links = coo_array((joins[joins], (a[joins], b[joins])), shape=2 * (len(cells),))
+        _, patch = connected_components(links, directed=False)
+        floor = np.isin(patch, patch[floor])
         # cell by cell the floor could climb onto a foot or a plate: it must fit its neighbours too
         cells, xy, low = cells[floor], xy[floor], low[floor]
         way, beside = cKDTree(xy).query(xy, k=min(12, len(xy)), distance_upper_bound=GAP)

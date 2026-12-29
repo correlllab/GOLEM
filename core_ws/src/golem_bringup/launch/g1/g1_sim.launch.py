@@ -33,6 +33,7 @@ sim:=true on domain 0).
 """
 
 from golem_bringup.include import include
+from golem_bringup.maps import load_map_argument, load_map_value
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -57,6 +58,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_skills', default_value='false',
             description='true: start the golem_skills action servers (/skill/*)'),
+        load_map_argument(),
         # The whole stack.
         include(
             'golem_bringup', 'g1/g1_core.launch.py',
@@ -70,6 +72,7 @@ def generate_launch_description():
                 # safety_config.
                 'controller_config': '',
                 'use_nav': LaunchConfiguration('use_nav'),
+                **load_map_value(),
                 'use_skills': LaunchConfiguration('use_skills'),
             },
         ),

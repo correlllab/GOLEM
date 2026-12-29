@@ -104,6 +104,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from golem_bringup.include import include, include_safety
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_ompl.voxel_obstacles import OCTOMAP_CLOUD, obstacles_text
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -252,7 +253,7 @@ def _setup(context):
         # arguments golem_slam also declares are passed explicitly, as above.
         # FAST-LIO's config defaults to the real robot's, golem_slam's
         # config/g1/fastlio.yaml; the sim has its own.
-        navigation = {'robot': ROBOT, 'use_sim_time': sim_time_arg}
+        navigation = {'robot': ROBOT, 'use_sim_time': sim_time_arg, **load_map_value()}
         if sim:
             navigation['fast_lio_config'] = os.path.join(
                 get_package_share_directory('golem_slam'), 'config', ROBOT, 'fastlio_sim.yaml')
@@ -306,5 +307,6 @@ def generate_launch_description():
             'start_position_verified', default_value='false',
             description="true only after checking the robot is in a safe start pose: "
                         "starts the real robot's leg node"),
+        load_map_argument(),
         OpaqueFunction(function=_setup),
     ])

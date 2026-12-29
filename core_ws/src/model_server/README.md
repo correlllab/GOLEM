@@ -71,5 +71,7 @@ a request's image, prompt, captions and further images, its refusals, pointing p
 and the config of a request that names another model; it calls no API.
 `test/test_graspgen_server.py` checks `graspgen_server`'s model lock timeout and gripper
 width lookup without loading weights. `test/test_lifecycle.py` checks startup log
-retention, `clear_logs`, and ordered server teardown on spin errors. The other servers
-have no tests.
+retention, `clear_logs`, and ordered server teardown on spin errors.
+`test/test_mask_choice.py` and `test/test_sam_server.py` check which mask `sam_server`
+answers with and how many objects it counts, on a stubbed model. `yolo_server` has no
+tests.

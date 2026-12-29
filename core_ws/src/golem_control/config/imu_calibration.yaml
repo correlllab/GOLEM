@@ -9,6 +9,9 @@
 #     quat_from_euler_xyz, as training's lowstate_imu.py). The deploy applies corrected = reported * R_bias^-1.
 #   rotate_gyro: false (training biased the quaternion only: an estimator offset); true re-expresses the gyro (and
 #     the specific force) in the level frame, for an offset that is a physical mounting tilt.
+#   gravity_lead_s: s in [0, 0.05], default 0.0 (off). The policy's projected gravity is turned on by the unfiltered gyro
+#     for this long, against an attitude that lags behind the gyro. Only for trying it with a policy trained without; an
+#     export with imu.orientation calibrated_lead brings its own. Untested on the real robot.
 #
 # Measure with calibrate_imu (README "IMU calibration (H1-2)"): both feet flat on level ground, still. Write the date, the
 # method and each bag's numbers beside the value. Yaw is unobservable that way: leave it 0.

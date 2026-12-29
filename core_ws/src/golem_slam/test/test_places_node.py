@@ -8,16 +8,21 @@ import time
 os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
 from custom_ros_messages.srv import SavePlace  # noqa: E402
+import numpy as np  # noqa: E402
 from octomap_msgs.srv import GetOctomap  # noqa: E402
 import pytest  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.callback_groups import ReentrantCallbackGroup  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
-from std_msgs.msg import String  # noqa: E402
+from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
+from sensor_msgs.msg import PointCloud2, PointField  # noqa: E402
+from sensor_msgs_py import point_cloud2  # noqa: E402
+from std_msgs.msg import Header, String  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
 from golem_slam import place_command, places, relocate  # noqa: E402
+from golem_slam.floor_map import ASSUMED, DROP, FLOOR, LOADED  # noqa: E402
 from golem_slam.places_node import PlacesNode  # noqa: E402
 from golem_slam.workspace import Workspace, WorkspaceState  # noqa: E402
 
@@ -116,6 +121,27 @@ def test_a_save_holds_the_octree_and_the_polygon(world):
     block = relocate.read_octree(os.path.join(place['path'], places.OCTREE))
     assert block.res == 0.1 and block.cells.tolist() == [[[relocate.OCCUPIED]]]
     assert 'kitchen: h12' in world.call(world.list_client, Trigger.Request()).message
+
+
+def test_a_save_holds_the_floor_that_was_seen_or_loaded(world):
+    """What was only assumed, and drops, are not saved; without a floor map the save says so."""
+    assert 'NO floor heights' in world.save('before').message
+    fields = [PointField(name=name, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+              for i, name in enumerate(('x', 'y', 'z', 'kind'))]
+    cells = [(0.05, 0.05, 0.01, FLOOR), (0.15, 0.05, 0.02, ASSUMED), (0.25, 0.05, 0.03, DROP),
+             (0.35, 0.05, 0.04, LOADED)]
+    latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    world.helper.create_publisher(PointCloud2, '/floor_map', latched).publish(
+        point_cloud2.create_cloud(Header(frame_id='map'), fields, cells))
+    end = time.monotonic() + 5.0
+    while world.node.floor is None:
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    result = world.save()
+    assert result.success and 'floor of 2 cells' in result.message, result.message
+    place = places.read_place(world.root, 'kitchen')
+    floor = places.read_floor(os.path.join(place['path'], places.FLOOR))
+    assert floor == pytest.approx(np.array([[0.05, 0.05, 0.01], [0.35, 0.05, 0.04]]), abs=1e-4)
 
 
 def test_an_existing_name_needs_overwrite(world):

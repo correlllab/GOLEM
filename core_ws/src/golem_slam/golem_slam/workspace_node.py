@@ -440,14 +440,26 @@ class WorkspaceNode(Node):
         return self.lost or self.doubt or ('' if ok else outside), pose
 
     def _on_command(self, msg):
-        """Pass a velocity of Nav2 on, or zero in its place while the drive is held."""
+        """
+        Pass a velocity of Nav2 on, or zero in its place while the drive is held.
+
+        SAFETY: a velocity that is no number becomes zero too. Nav2 computes NaN when it reads an
+        outline that is just being replaced, and its smoother would drop that and repeat the last
+        velocity.
+        """
+        # NaN counts as moving: a drive that is held stays held through it
+        moving = bool(msg.linear.x or msg.linear.y or msg.angular.z)
+        if not all(map(math.isfinite, (msg.linear.x, msg.linear.y, msg.angular.z))):
+            self.get_logger().warn('Nav2 sent a velocity that is no number; sent on as zero',
+                                   throttle_duration_sec=2.0)
+            msg = Twist()
         why, _ = self.must_stop()
         now = time.monotonic()
         if why:
             self._hold(why)
         elif self.held and now - self.moved_at > DRIVE_OVER:
             self.held = False
-        if msg.linear.x or msg.linear.y or msg.angular.z:
+        if moving:
             self.moved_at = now
             self._watch_hands()
         sent = Twist() if self.held else msg

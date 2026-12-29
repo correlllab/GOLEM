@@ -336,11 +336,29 @@ class TestClassify(unittest.TestCase):
                          "left hand camera")
         self.assertEqual(H.found_by("released the right hand on 'blue block' (found by the fresh memory; set down)"),
                          "fresh memory")
+        self.assertEqual(H.found_by("grasped 'red block' (found by the head camera by its name only) with top_down"),
+                         "head camera by its name only")
         self.assertIsNone(H.found_by("no mask"))
+
+    def test_failed_pointing_is_reported(self):
+        """A goal whose block was not pointed at says so in its line, the summary and the report."""
+        steps = [{"skill": "grasp", "step": {"target_object": "red block"}, "success": True, "sim_s": 1.0,
+                  "pelvis_disp": 0.0, "pelvis_yaw_deg": 0.0, "pointed": p}
+                 for p in ((True, "block_red: remembered"), (False, "no visible block"))]
+        self.assertNotIn("pointed", H.step_line(steps[0]))
+        self.assertIn("not pointed at: no visible block", H.step_line(steps[1]))
+        rec = {"passed": True, "run": 0, "sequence": "s", "steps": steps, "head_sees": None, "head_misses": None}
+        summary = H.summarise([rec])
+        self.assertEqual(summary["pointed"], {"asked": 2, "done": 1})
+        self.assertIn("Pointed at before the goal: 1 of 2", H.report_text(summary))
 
     def test_messages(self):
         """golem_skills' messages map to their classes."""
-        self.assertEqual(H.message_class("no mask for 'red block'"), "detect")
+        for text in ("no mask for 'red block'", "SAM found no 'red block' where it was last seen",
+                     "3 objects in the picture are called 'block'; point at the one that is meant",
+                     "2 objects fit 'block' and the box alike", "its place is not in the picture",
+                     "expected 'red block' at pelvis (0.40, 0.10, 0.02), and did not find it there"):
+            self.assertEqual(H.message_class(text), "detect", text)
         self.assertEqual(H.message_class("the gripper closed on nothing (2.0 mm)"), "empty_grip")
         self.assertEqual(H.message_class("arm halted during the place: x"), "halt")
 

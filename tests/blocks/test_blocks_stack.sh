@@ -100,7 +100,7 @@
 #      h12_desktop.launch.py for its RViz alone; no model server and no golem_skills of
 #      the bringup's: this suite starts its own), the band release with the leg policy's
 #      /control/confirm_engage (stack_harness.py engage), standin_perception.py
-#      (gemini_query and sam_segment from ground truth), golem_skills on sim time
+#      (sam_segment, and the pointing at blocks, from ground truth), golem_skills on sim time
 #      (robot h12, wait_for_services false, the H1-2's Nav2 footprint, grasp_method
 #      heuristic: the sequences ask for top_down) and stack_harness.py run.
 # The harness writes OUT/blocks/{runs/*.json,summary.json,report.md}; the node logs are

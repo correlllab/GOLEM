@@ -120,6 +120,7 @@ FALL_SPEED = 0.2  # m/s down: a held block falling (the release fallback)
 GT_SAMPLE_S = 0.02  # s of sim time between kept ground-truth samples
 WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives up
 WALL_SLACK = 60.0
+POINT_WAIT_S = 60.0  # s of wall time for the stand-in to point at a block
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
@@ -173,7 +174,8 @@ MESSAGE_CLASSES = (
     ("halt", ("halted", "estop", "heartbeat")),
     ("timeout", ("timed out", "skill timeout", "canceled")),
     ("detect", ("did not find", "no box", "place target:", "no mask", "detection", "no hand camera",
-                "no hand-camera frame", "not visible")),
+                "no hand-camera frame", "not visible", "found no ", "objects in the picture are called",
+                "objects fit ", "not in the picture")),
     ("out_of_reach", ("no reachable", "is reachable", "unreachable", "likely too", "across the body")),
     ("empty_grip", ("closed on nothing", "did not close")),
     ("lost_in_carry", ("lost in the lift",)),
@@ -851,6 +853,9 @@ class Harness:
         self.tf_listener = TransformListener(self.tf, self.tf_node, spin_thread=True)
         self.reset_cli = self.node.create_client(Trigger, "/sim/reset_objects")
         self.memory_cli = self.node.create_client(Trigger, "/golem_skills/reset_memory")
+        # the stand-in points golem_skills at a goal's block (standin_perception.POINT_SERVICE)
+        from custom_ros_messages.srv import PointObject
+        self.point_cli = self.node.create_client(PointObject, "/blocks_standin/point")
         self.open_clis = {a: self.node.create_client(Trigger, f"/{a}/gripper/open") for a in ("left", "right")}
         # The step dispatch: skill -> (action client, goal builder). A new skill is one entry.
         self.skills = {
@@ -1087,6 +1092,22 @@ class Harness:
         g.timeout.sec = int(self.step_timeout)
         return g
 
+    def point(self, step):
+        """Have the stand-in point at the block a step names; return (success, message), or None for no block."""
+        name = step.get("target_object") or step.get("place_target")
+        if not name:
+            return None
+        if not self.point_cli.wait_for_service(timeout_sec=10.0):
+            return False, "no /blocks_standin/point"
+        from custom_ros_messages.srv import PointObject
+        future = self.point_cli.call_async(PointObject.Request(name=name))
+        end = time.time() + POINT_WAIT_S
+        while not future.done() and time.time() < end:
+            self.spin()
+        if not future.done():
+            return False, f"no answer within {POINT_WAIT_S:.0f} s"
+        return bool(future.result().success), future.result().message
+
     def send(self, step):
         """Send a step's goal and wait for its result; return (success, message, wall_timeout, result or None)."""
         if step["skill"] not in self.skills:
@@ -1166,6 +1187,8 @@ class Harness:
                 rec = self.run_step({**step, "dx": c * dx - s * dy, "dy": s * dx + c * dy, "dyaw": 0.0}, state, ref)
                 rec["split_turn"] = {k: turn.get(k) for k in ("outcome", "message", "moved", "residual_gt")}
                 return rec
+        # as an agent does before each goal; a block it cannot see is left to the skill's own search
+        pointed = self.point(step)
         t0, pelvis0, cubes0 = self.latest()
         w0 = time.time()
         success, message, wall_timeout, result = self.send(step)
@@ -1174,7 +1197,7 @@ class Harness:
                "wall_timeout": wall_timeout, "wall0": w0, "wall_s": time.time() - w0, "sim_s": t1 - t0,
                "pelvis_disp": float(np.linalg.norm(pelvis1[:2, 3] - pelvis0[:2, 3])),
                "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
-               "loc_error": self.loc_error(ref)}
+               "loc_error": self.loc_error(ref), "pointed": pointed}
         span = self.samples_between(t0, t1)
         if step["skill"] in ("grasp", "place"):
             rec["found_by"] = found_by(message)
@@ -1887,6 +1910,8 @@ def step_line(x):
     what = st.get("target_object") or st.get("place_target") or ""
     ok = x.get("done") if x["skill"] == "step" else x.get("success")
     out = f"{x['skill']} {what}: {'ok' if ok else 'FAILED'}"
+    if x.get("pointed") and not x["pointed"][0]:
+        out += f" (not pointed at: {x['pointed'][1]})"
     if x["skill"] == "locate":
         e = x.get("error")
         out += f" ({x.get('camera')}" + (f", error xy {e['xy'] * 100:.1f} cm z {e['z'] * 100:+.1f} cm)" if e else ")")
@@ -1976,6 +2001,7 @@ def summarise(records):
     for x in grasps + places:
         key = f"{x['skill']}: {x.get('found_by') or 'not found'}"
         found[key] = found.get(key, 0) + 1
+    pointed = [bool(x["pointed"][0]) for x in steps if x.get("pointed")]
     locs = [x for x in steps if x["skill"] == "locate"]
     errs = [x["error"] for x in locs if x.get("error")]
     cams = {}
@@ -1995,6 +2021,7 @@ def summarise(records):
         k["passed"] += int(bool(r["passed"]))
     extra = {"reach_steps": by_steps,
              "skills": kinds, "found_by": found,
+             "pointed": {"asked": len(pointed), "done": sum(pointed)},
              "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs]),
                         "by_camera": {c: {"found": sum(1 for x in locs if x.get("camera") == c and x.get("error")),
                                           "xy": stats([x["error"]["xy"] for x in locs
@@ -2046,6 +2073,9 @@ def report_text(summary):
     lines += ["", "## Skill calls", "", "| skill | sent | succeeded |", "|---|---|---|"]
     lines += [f"| {k} | {v['sent']} | {v['success']} |" for k, v in summary.get("skills", {}).items()]
     lines += ["", f"Targets found by: {summary.get('found_by')}."]
+    if summary.get("pointed"):
+        lines.append(f"Pointed at before the goal: {summary['pointed']['done']} of {summary['pointed']['asked']}; "
+                     "the others were left to the skill's own search.")
     loc = summary.get("locate") or {}
     if loc.get("xy"):
         lines.append(f"Locate: cameras {loc['cameras']}; error xy mean {loc['xy']['mean'] * 100:.1f} cm, worst "

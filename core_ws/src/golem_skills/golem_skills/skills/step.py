@@ -129,6 +129,9 @@ MARGINAL_LOOK_SEC = 1.0
 # s of robot time the safety back-off may last, and m past the stop distance it ends at
 BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
+# m a step straight back may come nearer to what is ahead than it began before it is stopped: a
+# turn of the base as it sets off reads as that much on the map's 0.10 m cells
+LEAVE_DRIFT_M = 0.05
 # m that must be free behind for the guard's step back to go on: what the legs walk on after it
 # (0.06-0.15 m)
 BACKOFF_ROOM_M = 0.15
@@ -1384,6 +1387,8 @@ class StepSkill:
         self._step_balls = None
         # whether the goal is a step straight back
         self._step_leaves = False
+        # m to the obstacle ahead where the goal began, inf without one
+        self._step_near = math.inf
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
@@ -1852,12 +1857,16 @@ class StepSkill:
         end the goal; the exit's zero commands follow. It stops, and walks no step back, where
         the body has not BACKOFF_ROOM_M behind it. Anything that comes into the rest of the way
         to the target ends the goal too, but not a recovery walk: standing still in a marginal
-        stance is the greater danger there.
+        stance is the greater danger there. A step straight back that begins this near is what
+        takes the base away, so it walks on unless the base comes LEAVE_DRIFT_M nearer first.
         Once the map no longer tells what is near it raises HALTED, and walks no step back.
         """
         self._step_guard_map(cfg)
         ahead = self._step_map_room(cfg)['+x']
-        if ahead is None or ahead >= cfg.stop_distance:
+        nearest = cfg.stop_distance
+        if self._step_leaves and self._step_err(cfg)[0] < 0.0:
+            nearest = min(nearest, self._step_near - LEAVE_DRIFT_M)
+        if ahead is None or ahead >= nearest:
             if not self._step_recovery:
                 blocked = self._step_way(cfg, 0.0)(*way_poses(*self._step_err(cfg), cfg))
                 if blocked is not None:
@@ -2585,6 +2594,7 @@ class StepSkill:
         self._step_choose_topic()
         cfg = self._step_config()
         self._step_recovery = False
+        self._step_near = math.inf
         self._step_leaves = dx < 0.0 and abs(dy) <= cfg.lin_tol and abs(dyaw) <= cfg.ang_tol
         # robot time since the skill commanded zero; standing before the goal counts as rest
         self._step_zero_since = -math.inf
@@ -2619,6 +2629,7 @@ class StepSkill:
             edge = self._step_edge_ahead(dy, cfg) if dx > 0.0 else None
             if edge is not None:
                 edge += cfg.camera_edge_offset
+            self._step_near = math.inf if room['+x'] is None else room['+x']
             rooms = ', '.join(f'{k} {"-" if v is None else f"{v:.2f}"}'
                               for k, v in room.items())
             self.get_logger().info(

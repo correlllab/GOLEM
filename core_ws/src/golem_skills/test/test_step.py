@@ -754,6 +754,29 @@ def test_a_lurch_toward_the_table_steps_back_and_blocks():
     assert node.table_x - node.pose[0] >= CFG.stop_distance
 
 
+def test_a_step_back_from_too_near_is_walked():
+    """A step straight back that begins 0.05 m from the table takes the base away from it."""
+    node = StubNode()
+    node.table_x = 0.05
+    result, _ = _run(node, dx=-0.3)
+    assert result.outcome == R.REACHED, result.message
+    assert node.table_x - node.pose[0] >= 0.3
+
+
+def test_a_step_back_that_lurches_forward_still_stops():
+    """One that is carried nearer to the table than it began ends BLOCKED."""
+    node = StubNode()
+    node.table_x = 0.07
+
+    def lurch(n):
+        """Carry the base toward the table once it walks."""
+        if n.sent and n.sent[-1][0] < 0.0 and n.pose[0] > -0.1:
+            n.pose[0] += 0.02
+    node.hooks.append(lurch)
+    result, _ = _run(node, dx=-0.3)
+    assert result.outcome == R.BLOCKED and 'nearer ahead' in result.message, result.message
+
+
 def test_a_fading_gait_is_rearmed_and_the_step_reached():
     """A base that moves only for 0.8 s after each rise from zero still reaches the target."""
     node = StubNode()

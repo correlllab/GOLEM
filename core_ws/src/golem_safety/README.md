@@ -54,6 +54,8 @@ These are the default ROS names. DDS maps `/lowcmd` to `rt/lowcmd`.
 | pub | `/lowcmd` | `LowCmd` | reliable, keep-last 1 | always |
 | pub | `/safety/heartbeat` | `std_msgs/Bool` | reliable, depth 10 | 10 Hz on the steady clock once relaying can begin: true, then false once the estop latches |
 
+| pub | `/safety/left_hand_wrench`, `/safety/right_hand_wrench` | `custom_ros_messages/HandWrench` | reliable, depth 10 | H1-2, 50 Hz of robot time, from `hand_wrench_node.py` |
+
 Use either the full-body input or the two split inputs. The relay takes the
 newest command per input. Slots remain at zero gain until their input engages.
 Joint positions use radians, velocities rad/s and torque N·m.
@@ -93,6 +95,35 @@ takes the plain URDF and `arm_guard/<robot>_spheres.yaml` (`spheres_path()`),
 which holds spheres over each link; only the H1-2 has one. After a mesh or
 finger change renew it with `tools/cover_links.py`. It sees no held objects,
 no hand cameras and nothing below the thighs.
+
+### Hand wrench
+
+`hand_wrench_node.py` estimates the force and torque that the outside applies to
+each hand: the arm's `tau_est` less gravity, motion and the drives' measured
+friction. **It is a report. It stops nothing, and nothing may rely on it to
+stop the robot.** The estop still judges each joint's torque alone.
+
+- **Frame.** At the origin of `left_grasp_frame` or `right_grasp_frame`, in its
+  axes; `header.frame_id` names it. A hand that presses with 20 N along +x reads
+  about -20 N in x.
+- **Not valid.** Every number is NaN and `reason` says why: a wrist or arm joint
+  near its mechanical stop, a hand faster than `hand_speed`, no fresh
+  `/lowstate`, or a pose in which some direction cannot be told.
+- **The whole wrench is uncertain.** At rest, joint friction hides up to
+  1.5 N·m at the elbow, and seven joints barely determine six numbers. Over
+  poses in front of the body the calculated error in the worst direction is 13 N
+  and 2.2 N·m (median). `covariance` holds it for the present pose.
+- **One known direction is far more certain:** 1 to 3 N or 0.3 N·m.
+  `golem_safety.hand_wrench.along(wrench, covariance, commanded)` returns the
+  fraction of the commanded wrench that is there and its error. It assumes
+  that nothing else acts on the hand: a sideways contact can read as part of it.
+- **What it counts as load.** A held object's weight and a touch on the forearm.
+  Subtract the value from before a push, while the hand keeps its orientation.
+- **Delay.** A slow change shows about 26 ms late (`cutoff_hz` in
+  [hand_wrench/h12.yaml](hand_wrench/h12.yaml)).
+
+The error is unmeasured on the real H1-2. A mounting error of the torso IMU of
+1.5 degrees, as measured there, is not corrected and reads as a small load.
 
 ## Safety and limitations
 

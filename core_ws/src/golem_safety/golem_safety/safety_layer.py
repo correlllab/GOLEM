@@ -5,7 +5,8 @@ In order, on the wall clock:
 
 1. at once, on a robot with an estop box (layers/<robot>.yaml), estop_node, which publishes
    the box for safety_node;
-2. after start_delay, safety_node, the only writer of /lowcmd.
+2. at once too, where layers/<robot>.yaml says so, hand_wrench_node.py, which only reports;
+3. after start_delay, safety_node, the only writer of /lowcmd.
 
 The two files differ in what they fix, so neither takes sim or use_sim_time as an argument:
 safety_sim runs both nodes on the simulator's /clock, safety_node with sim true, on the estop
@@ -29,7 +30,9 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
-LAYER_KEYS = {'estop_box'}
+LAYER_KEYS = {'estop_box', 'hand_wrench'}
+# nice(1)'s number for the node that only reports; safety_node runs at 0
+REPORT_NICE = 10
 
 
 def load_layer(robot: str) -> dict:
@@ -90,7 +93,8 @@ def _start(context: LaunchContext, sim: bool) -> list:
         return LaunchConfiguration(name).perform(context)
 
     robot = text('robot')
-    estop_box = load_layer(robot)['estop_box']
+    layer = load_layer(robot)
+    estop_box = layer['estop_box']
     _refuse_contradictions(context, sim, estop_box)
     if not sim:
         refuse_a_second_stack(context)
@@ -111,6 +115,17 @@ def _start(context: LaunchContext, sim: bool) -> list:
                 # whatever ROS_DOMAIN_ID says. A sim's estop state must never reach that bus.
                 'raw_dds_enabled': not sim,
             }],
+        ))
+    if layer['hand_wrench']:
+        # The wrench on each hand, for the skills and the log. Nothing waits for it or obeys it.
+        nodes.append(Node(
+            package='golem_safety',
+            executable='hand_wrench_node.py',
+            name='hand_wrench_node',
+            output='screen',
+            emulate_tty=True,
+            prefix=f'nice -n {REPORT_NICE}',
+            parameters=[{'robot': ParameterValue(robot, value_type=str), 'use_sim_time': sim}],
         ))
     # The only writer of /lowcmd. It streams zero gains from the moment it starts.
     nodes.append(TimerAction(period=float(text('start_delay')), actions=[

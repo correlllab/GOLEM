@@ -198,58 +198,140 @@ def test_a_hold_keeps_the_whole_upper_body_at_the_measured_joints():
     np.testing.assert_allclose(ctrl.arm_pipeline.ik_q, q[UPPER], atol=1e-6)
 
 
+def carrying(ctrl, q, *force):
+    """Return the upper joints' integral (rad) with which the left hand pushes force (N) at q."""
+    jac = ctrl.poses.jacobian(ctrl.ee_frames[0], q, ctrl._wrist_to_grasp[0][0])
+    integral = jac[:3, UPPER].T @ np.array(force, dtype=float) / ctrl.kp[UPPER]
+    integral[0] = 0.0    # the torso
+    return integral
+
+
 def arrived(before, now, off):
     """
-    Return (controller, measured q) with both arms arrived at a goal at the default joints.
+    Return (controller, measured q, integral before, integral now), both arms at their goal.
 
-    before, now: the integral (rad) at the goal's start and now. off: how far (m) the left hand
-    is from its goal, by its shoulder's pitch.
+    before, now: the force (N, pelvis axes) the left hand pushes with at the goal's start and now.
+    off: how far (m) the left hand is from its goal, by its shoulder's pitch.
     """
     ctrl = make_controller()
     ctrl.reset(state_at(ctrl.default))
-    ctrl.arm_pipeline.integral[:] = before
+    was, grown = (carrying(ctrl, ctrl.default, *force) for force in (before, now))
+    ctrl.arm_pipeline.integral[:] = was
     ctrl.request_grasp_goal(rest_goal(ctrl))
     ctrl.step(state_at(ctrl.default))
-    ctrl.arm_pipeline.integral[:] = now
+    ctrl.arm_pipeline.integral[:] = grown
     q = ctrl.default.copy()
     q[UPPER] = ctrl.arm_pipeline.ik_q
     start = wrists(ctrl, q)[0]
     while np.linalg.norm(wrists(ctrl, q)[0] - start) < off:
         q[13] += 0.001
-    return ctrl, q
+    return ctrl, q, was, grown
 
 
-@pytest.mark.parametrize('before, now, held', [
-    (0.0, 0.3, 0.0),         # wound up during the goal
-    (0.02, 0.3, 0.02),       # wound up with a load in the hand since before
-    (0.02, -0.3, 0.0),       # pushed the other way
-    (0.3, 0.3, None),        # wound up already when the goal began: the bound
+def hand_force(ctrl, q):
+    """Return the force (3,; N, pelvis axes) the left arm's integral pushes the hand with at q."""
+    jac = ctrl.poses.jacobian(ctrl.ee_frames[0], q, ctrl._wrist_to_grasp[0][0])
+    torque = (ctrl.arm_pipeline.integral * ctrl.kp[UPPER])[1:8]
+    return np.linalg.lstsq(jac[:3, 13:20].T, torque, rcond=None)[0]
+
+
+@pytest.mark.parametrize('off, speed', [(0.0, 0.0), (0.5 * STOPPED_SHORT, 0.0), (0.0, 0.011),
+                                        (2 * STOPPED_SHORT, 0.0), (2 * STOPPED_SHORT, 0.011)])
+@pytest.mark.parametrize('push', [(0, 0, -40), (40, 0, 0), (0, -40, 0), (30, 0, -30)])
+def test_a_hold_drops_the_push_that_grew_during_the_goal(push, off, speed):
+    """SAFETY: however near its goal and however slow, a blocked hand does not go on pressing."""
+    ctrl, q, _, _ = arrived((0, 0, 0), push, off)
+    ctrl.arm_pipeline.traj_v[1:8] = speed
+    ctrl.hold_joints(q)
+    assert np.linalg.norm(hand_force(ctrl, q)) < 2.0
+
+
+@pytest.mark.parametrize('before', [0, 10])
+@pytest.mark.parametrize('off, speed', [(0.0, 0.0), (4 * STOPPED_SHORT, 0.5)])
+def test_a_hold_keeps_what_carries_a_load(before, off, speed):
+    """
+    SAFETY: a hold must not drop a load, held since before the goal or picked up during it.
+
+    before: how much (N) of the load the hand carried when the goal began.
+    """
+    ctrl, q, _, now = arrived((0, 0, before), (0, 0, 10), off)
+    ctrl.arm_pipeline.traj_v[1:8] = speed
+    ctrl.hold_joints(q)
+    assert hand_force(ctrl, q)[2] > 9.0
+    if before:
+        np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], now[1:8], atol=1e-6)
+
+
+def test_a_loaded_hand_that_presses_keeps_no_push():
+    """SAFETY: a hand that pressed with a load in it neither presses on nor springs up."""
+    ctrl, q, was, now = arrived((0, 0, 10), (0, 0, -40), 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], 0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize('before, now', [
+    ((0, 0, 10), (0, 0, 2)), ((0, 0, 10), (20, 5, -30)), ((5, 0, 5), (10, 0, 30)),
+    ((0, 0, -20), (0, 0, 20)),
 ])
-def test_a_hand_held_off_its_goal_lets_go(before, now, held):
-    """SAFETY: a blocked hand keeps no more push than it carried when the goal began."""
-    ctrl, q = arrived(before, now, 2 * STOPPED_SHORT)
+def test_a_hold_never_adds_to_the_integral(before, now):
+    """SAFETY: no joint carries more after a hold than before it, or the other way round."""
+    ctrl, q, _, grown = arrived(before, now, 0.0)
     ctrl.hold_joints(q)
-    ctrl.step(state_at(q))
-    bound = HOLD_TORQUE[1:8] / ctrl.kp[13:20]
-    want = bound if held is None else np.clip(held, -bound, bound)
-    np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], want, atol=1e-3)
-    np.testing.assert_allclose(ctrl.arm_pipeline.integral[8:], now, atol=1e-3)
+    after = ctrl.arm_pipeline.integral
+    assert np.all(np.abs(after) <= np.abs(grown) + 1e-9) and np.all(after * grown >= -1e-12)
 
 
-@pytest.mark.parametrize('off, moving', [(0.0, False), (0.5 * STOPPED_SHORT, False),
-                                         (4 * STOPPED_SHORT, True)])
-def test_a_hand_in_place_or_on_its_way_keeps_its_load(off, moving):
-    """SAFETY: a hold must not drop what a hand carries that nothing holds off."""
-    ctrl, q = arrived(0.0, 0.2, off)
-    ctrl.arm_pipeline.traj_v[1:8] = 0.5 * moving
+def test_a_hand_held_off_its_goal_keeps_at_most_the_bound():
+    """SAFETY: a push that was there before the goal, too, stays under the bound when blocked."""
+    ctrl, q, _, _ = arrived((0, 0, 200), (0, 0, 200), 2 * STOPPED_SHORT)
     ctrl.hold_joints(q)
+    torque = np.abs(ctrl.arm_pipeline.integral * ctrl.kp[UPPER])[1:8]
+    assert np.all(torque <= HOLD_TORQUE[1:8] + 1e-9) and torque.max() > 4.9
+
+
+def test_a_second_goal_after_a_blocked_one_does_not_take_the_push_for_a_load():
+    """SAFETY: a move sent in two halves lets go after the second one as after the first."""
+    ctrl, q, _, push = arrived((0, 0, 0), (0, 0, -40), 0.5 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    ctrl.request_grasp_goal(rest_goal(ctrl))
     ctrl.step(state_at(q))
-    np.testing.assert_allclose(ctrl.arm_pipeline.integral, 0.2, atol=1e-3)
+    ctrl.arm_pipeline.integral[:] = 2.0 * push
+    ctrl.hold_joints(q)
+    assert np.linalg.norm(hand_force(ctrl, q)) < 2.0
+
+
+def test_replaced_goals_let_go_as_one_move():
+    """SAFETY: in a stream of goals the push counts from before the first one."""
+    ctrl, q, _, push = arrived((0, 0, 0), (0, 0, -40), 0.0)
+    ctrl.request_grasp_goal(rest_goal(ctrl), replaces=True)
+    ctrl.step(state_at(q))
+    ctrl.arm_pipeline.integral[:] = 2.0 * push
+    ctrl.hold_joints(q)
+    assert np.linalg.norm(hand_force(ctrl, q)) < 2.0
+
+
+def test_a_leaning_robot_judges_a_load_by_gravity():
+    """SAFETY: what lifts is judged along gravity, not along the pelvis' own axis."""
+    ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, 0), 0.0)
+    lean = 0.3
+    quat = np.array([np.cos(lean / 2), 0.0, np.sin(lean / 2), 0.0])   # nose down
+    ctrl.step(state_at(q, quat=quat))
+    up = np.array([-np.sin(lean), 0.0, np.cos(lean)])
+    ctrl.arm_pipeline.integral[:] = carrying(ctrl, q, *(10.0 * up))
+    ctrl.hold_joints(q)
+    np.testing.assert_allclose(hand_force(ctrl, q), 10.0 * up, atol=0.5)
+
+
+def test_a_goal_reached_in_free_air_keeps_its_integral():
+    """SAFETY: a move that ends normally has no hold, and nothing of its integral is cut."""
+    ctrl, q, _, now = arrived((0, 0, 0), (3, 2, -4), 0.0)
+    ctrl.step(state_at(q))
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], now[1:8], atol=2e-3)
 
 
 def test_canceling_one_arm_leaves_the_other_ones_command():
     """SAFETY: a resting arm keeps its command, or a loaded hand would sink with every cancel."""
-    ctrl, q = arrived(0.0, 0.1, 0.0)
+    ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, 10), 0.0)
     commanded, sagged = ctrl.arm_pipeline.ik_q.copy(), q.copy()
     sagged[UPPER] += 0.02
     for _ in range(3):
@@ -360,7 +442,7 @@ def test_a_bent_wrist_is_held_gently_and_the_next_goal_starts_there(name, side):
     i = slot - UPPER.start
     ctrl.reset(state_at(ctrl.default))
     ctrl.step(state_at(ctrl.default))
-    pipe.integral[i] = -side * 0.12
+    pipe.integral[i] = ctrl._integral_before[i] = -side * 0.12
     q = ctrl.default.copy()
     edge = (pipe.cfg.ik_lower if side < 0 else pipe.cfg.ik_upper)[i]
     q[slot] = edge + side * 0.15

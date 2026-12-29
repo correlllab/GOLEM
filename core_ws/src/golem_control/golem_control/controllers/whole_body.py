@@ -82,6 +82,9 @@ STOPPED_SHORT = 0.015
 AT_REST = 0.01
 # Nm by which such a hand may go on pressing: the torso, then each arm's seven joints
 HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
+# singular values of the hand's Jacobian under this share of the largest count as none: a stretched
+# arm's joint torques say little about the force along it
+LIFT_RCOND = 0.05
 # Nm over the gravity torque with which a hold brings a wrist joint back that something bent out
 # of the arm solution's range
 WRIST_RETURN_TORQUE = 1.0
@@ -629,6 +632,42 @@ class WholeBodyController:
         fault, self._arm_fault = self._arm_fault, None
         return fault
 
+    def _let_go(self, arm: int, joints: np.ndarray, q_measured: np.ndarray) -> None:
+        """
+        Cut from the integral what arm's hand (joints: its mask) pushes with since its goal began.
+
+        Each joint keeps the smaller of what it carried when the goal began and carries now, and
+        of the rest what lifts the hand: a load only ever pulls down. q_measured: rad.
+        SAFETY: no joint keeps more than it carries now, or the other way round: a load set down
+        during the goal must not make the hand jump up. A hand that pushes up from below looks
+        loaded and goes on pushing.
+        """
+        pipe, kp = self.arm_pipeline, self.kp[self.upper_slots][joints]
+        turned = ~np.array([joint.startswith(('left_', 'right_')) for joint in self.upper_joints])
+        before, now = self._integral_before, pipe.integral.copy()
+        kept = np.where(
+            before * now > 0.0, np.sign(now) * np.minimum(np.abs(before), np.abs(now)), 0.0
+        )
+        pipe.integral[turned] = kept[turned]   # the torso's yaw lifts nothing
+
+        up = self._pelvis_up(q_measured)
+        jac = self.poses.jacobian(
+            self.ee_frames[arm], q_measured, self._wrist_to_grasp[arm][0]
+        )[:3, self.upper_slots[joints]]
+        force = np.linalg.lstsq(jac.T, kp * (now - kept)[joints], rcond=LIFT_RCOND)[0]
+        lift = jac.T @ up * max(float(force @ up), 0.0) / kp
+        ends = np.stack([np.zeros(len(lift)), now[joints]])
+        pipe.integral[joints] = np.clip(kept[joints] + lift, ends.min(axis=0), ends.max(axis=0))
+
+    def _pelvis_up(self, q: np.ndarray) -> np.ndarray:
+        """Return the upward unit vector in the pelvis frame at body q (rad), by the last state."""
+        up = np.array([0.0, 0.0, 1.0])
+        if self._last_state is None:
+            return up
+        _, imu = self.poses.get_frame_pose_body(self.robot_model.imu_frame, q)
+        quat = self.corrected_state(self._last_state).quat
+        return quat_apply(imu, quat_apply(quat_conjugate(quat), up))
+
     def hold_joints(self, q_measured: np.ndarray, arms: list[int] | None = None) -> None:
         """
         Stop the torso and arms (indices; None: both) at the measured joints until the next goal.
@@ -636,10 +675,9 @@ class WholeBodyController:
         q_measured: body joints (rad). Another arm keeps its commanded joints and its integral if
         it was at rest, so that a loaded hand does not sink with every cancel of the other one.
         SAFETY: the integral carries the arm's load but winds up against whatever stops the hand,
-        and would go on pressing. An arm that has arrived with its hand STOPPED_SHORT off keeps
-        the smaller of what each joint carried when the goal began and carries now, at most
-        HOLD_TORQUE. The price: a load picked up a moment ago can sag. A wrist bent out of the
-        solution's range comes back with at most WRIST_RETURN_TORQUE over its gravity torque.
+        and would go on pressing: _let_go() cuts it. An arm that has arrived with its hand
+        STOPPED_SHORT off keeps at most HOLD_TORQUE. A wrist bent out of the solution's range
+        comes back with at most WRIST_RETURN_TORQUE over its gravity torque.
         """
         pipe = self.arm_pipeline
         q_measured = np.asarray(q_measured, dtype=np.float64)
@@ -652,14 +690,13 @@ class WholeBodyController:
             if arms is not None and arm not in arms and at_rest:
                 continue
             stopped |= joints
+            self._let_go(arm, joints, q_measured)
             frame = self.ee_frames[arm]
             wanted, _ = self.poses.get_frame_pose_body(frame, q_ordered)
             hand, _ = self.poses.get_frame_pose_body(frame, q_measured)
             if at_rest and np.linalg.norm(hand - wanted) > STOPPED_SHORT:
-                before, now = self._integral_before[joints], pipe.integral[joints]
                 bound = (HOLD_TORQUE / self.kp[self.upper_slots])[joints]
-                carried = np.minimum(np.minimum(np.abs(before), np.abs(now)), bound)
-                pipe.integral[joints] = np.where(before * now > 0.0, np.sign(now) * carried, 0.0)
+                pipe.integral[joints] = np.clip(pipe.integral[joints], -bound, bound)
         # SAFETY: the target steps back onto the measured angles, which only lowers the torque
         pipe.ik_q[stopped] = q_measured[self.upper_slots][stopped]
         pipe.traj_v[:] = 0.0

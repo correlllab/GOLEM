@@ -10,6 +10,7 @@ stops nothing, and safety_node runs in a process of its own, which this one cann
 Exits 1 on a robot without hand_wrench/<robot>.yaml.
 """
 
+import os
 from pathlib import Path
 import sys
 import time
@@ -28,6 +29,8 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from unitree_hg.msg import LowState
 import yaml
 
+# nice(1)'s number: a report gives way to safety_node and the controllers, which run at 0
+NICE = 10
 PERIOD_S = 0.02
 TICK_S = 0.001     # LowState.tick's unit
 STALE_S = 0.1      # wall s without /lowstate before the hands are published as not valid
@@ -119,6 +122,7 @@ class HandWrenchNode(Node):
 def main() -> int:
     """Run the node until it is stopped; return the exit code."""
     never_wait_for_terminal()
+    os.nice(NICE)
     rclpy.init()
     try:
         node = HandWrenchNode()

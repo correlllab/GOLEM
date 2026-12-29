@@ -165,7 +165,8 @@ def test_the_example_layer_names_every_key():
 def test_the_default_delay_covers_the_estop_boxs_start():
     """SAFETY: by default safety_node starts after estop_node, which it would latch on."""
     for launch_file in (SIM, REAL):
-        assert _started(launch_file, robot='h12', config='x')[1][3] == 3.0
+        delays = {node[1]: node[3] for node in _started(launch_file, robot='h12', config='x')}
+        assert delays['estop_node'] == 0.0 and delays['safety_node'] == 3.0
 
 
 @pytest.mark.parametrize('robot', ROBOTS)

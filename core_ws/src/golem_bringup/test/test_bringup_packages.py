@@ -502,7 +502,7 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
     sim = _passed_to('h12_sim.launch.py', 'h12_control.launch.py')
     nodes = _walk('h12_control.launch.py', **sim)
-    assert set(nodes) == {'estop_node', 'hand_wrench_node', 'safety_node', 'upper_control_node',
+    assert set(nodes) == {'estop_node', 'hand_wrench_node.py', 'safety_node', 'upper_control_node',
                           'arm_planner_server'}
     assert nodes['estop_node'] == Started('estop', [], 0.0, {
         'use_sim_time': True, 'serial_port': 'socket://127.0.0.1:15707',

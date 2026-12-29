@@ -31,8 +31,6 @@ from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
 LAYER_KEYS = {'estop_box', 'hand_wrench'}
-# nice(1)'s number for the node that only reports; safety_node runs at 0
-REPORT_NICE = 10
 
 
 def load_layer(robot: str) -> dict:
@@ -124,7 +122,6 @@ def _start(context: LaunchContext, sim: bool) -> list:
             name='hand_wrench_node',
             output='screen',
             emulate_tty=True,
-            prefix=f'nice -n {REPORT_NICE}',
             parameters=[{'robot': ParameterValue(robot, value_type=str), 'use_sim_time': sim}],
         ))
     # The only writer of /lowcmd. It streams zero gains from the moment it starts.

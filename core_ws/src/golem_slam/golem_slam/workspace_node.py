@@ -223,6 +223,8 @@ class WorkspaceNode(Node):
         self.located, self.pose_stamp, self.pose_came = False, None, 0.0
         # Nav2's commands are held at zero; when it last sent one that moves (monotonic s)
         self.held, self.moved_at = False, -math.inf
+        # the velocity last sent on, (ahead, left) m/s
+        self.order = (0.0, 0.0)
         self.odometry = OdometryWatch()
         self.lost = ''  # how the odometry left the robot, until the operator confirms
         # the robot's (x, y) the planner's mask is open round, or None; when it was opened
@@ -448,7 +450,9 @@ class WorkspaceNode(Node):
         if msg.linear.x or msg.linear.y or msg.angular.z:
             self.moved_at = now
             self._watch_hands()
-        self.commands.publish(Twist() if self.held else msg)
+        sent = Twist() if self.held else msg
+        self.order = (sent.linear.x, sent.linear.y)
+        self.commands.publish(sent)
 
     def _watch_hands(self):
         """Warn when Nav2 drives with a hand outside its outline: nothing keeps it off a wall."""
@@ -541,7 +545,9 @@ class WorkspaceNode(Node):
             return
         except TransformException:
             height = None
-        why = self.odometry.update(stamp.nanoseconds * 1e-9, base, height)
+        driving = not self.held and time.monotonic() - self.moved_at <= DRIVE_OVER
+        why = self.odometry.update(stamp.nanoseconds * 1e-9, base, height,
+                                   self.order if driving else None)
         if why and not self.lost:
             self.lost = (f'{why}: the position is not known and the map may be wrong. Restart '
                          'the bringup, or check in RViz that the scan fits the map and call '

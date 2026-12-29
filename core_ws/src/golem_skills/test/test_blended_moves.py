@@ -106,7 +106,8 @@ def move(skills, monkeypatch):  # noqa: F811
     """Yield a function that plays an Arm and returns (reached, the arm) of one planned move."""
     monkeypatch.setattr(base, 'BLEND_STALL_SEC', 0.3)
     skills._latest_pinch_pose = lambda arm: _pose(0.30)
-    path = [{'left': _pose(0.30 + 0.02 * k)} for k in range(1, 4)]
+    # the last stretch is one goal
+    path = [{'left': _pose(x)} for x in (0.32, 0.34, 0.45)]
     skills.arm_planner = Mock()
     skills.arm_planner.plan.return_value = PlanOutcome(ok=True, poses=path, times=TIMES)
     _beat(skills, True)
@@ -219,7 +220,8 @@ def test_a_gap_in_the_feedback_only_makes_the_arms_later(move):
     With their old times they would all be overdue and go out as fast as the hand allows.
     """
     move.skills.arm_planner.plan.return_value = PlanOutcome(
-        ok=True, poses=[{'left': _pose(0.30 + 0.02 * k)} for k in range(1, 9)],
+        ok=True, poses=[{'left': _pose(0.30 + 0.02 * k)} for k in range(1, 8)]
+        + [{'left': _pose(0.55)}],
         times=tuple(0.05 * k for k in range(1, 9)))
     reached, arm = move({1: 'gap'})
     assert reached and len(arm.goals) == 8
@@ -274,13 +276,38 @@ def test_a_straight_row_is_passed_through_to_its_end(row):
 
 
 def test_a_long_unplanned_move_is_passed_through_at_a_bounded_speed(row):
-    """SAFETY: 14 cm go out as goals 2 cm apart, on average no faster than BLEND_ROW_SPEED."""
-    reached, arm, took = _direct(row.skills, 0.44)
-    assert reached and len(arm.goals) in (7, 8)
-    assert max(np.diff([0.30] + _ahead(arm))) <= base.BLEND_STEP_M + 1e-6
+    """SAFETY: goals 2 cm apart lead up to the last short one, no faster than BLEND_ROW_SPEED."""
+    reached, arm, _ = _direct(row.skills, 0.59)
+    assert reached
+    *way, end = _ahead(arm)
+    assert end == 0.59 and max(np.diff([0.30] + way)) <= base.BLEND_STEP_M + 1e-6
+    assert base.LAST_GOAL_M <= end - way[-1] <= base.LAST_GOAL_M + base.BLEND_STEP_M
     assert not any(goal.canceled for goal in arm.goals)
-    assert arm.goals[-1].sent - arm.goals[0].sent > 0.5 * 0.14 / base.BLEND_ROW_SPEED
-    assert took >= 0.14 / base.BLEND_ROW_SPEED
+    assert arm.goals[-1].sent - arm.goals[0].sent > 0.8 * (way[-1] - way[0]) / (
+        1.5 * base.BLEND_ROW_SPEED)
+
+
+@pytest.mark.parametrize('ends, kept', [
+    # both hands must be near their ends; one that waits at its end is
+    ({'left': 0.51, 'right': 0.30}, [0.45, 0.51]), ({'left': 0.51, 'right': 0.51}, [0.45, 0.51]),
+    ({'left': 0.34, 'right': 0.30}, [0.34])])
+def test_the_last_short_stretch_is_one_goal(ends, kept):
+    """The hands stand clear of an end pose the arm controller refuses, not beside it."""
+    starts = {arm: _pose(0.30) for arm in ends}
+    goals = base.split_direct_goal(starts, {a: _pose(x) for a, x in ends.items()}, 0.03, 0.07)
+    times = tuple(range(1, len(goals) + 1))
+    left, due = base.with_one_last_goal(goals, times)
+    ahead = [goal['left'].position.x for goal in left]
+    assert ahead[-len(kept):] == pytest.approx(kept) and len(due) == len(left)
+    assert left[:-1] == goals[:len(left) - 1] and left[-1] == goals[-1]
+
+
+def test_a_turn_at_the_end_keeps_its_goals():
+    """A stretch short in m but long in rad is not one goal."""
+    turned = Pose(position=_pose(0.32).position, orientation=Quaternion(z=0.6, w=0.8))
+    goals = base.split_direct_goal({'left': _pose(0.30)}, {'left': turned}, 0.02, 0.07)
+    left, _ = base.with_one_last_goal(goals, tuple(range(len(goals))))
+    assert len(goals) - 3 <= len(left) < len(goals)
 
 
 def test_a_short_unplanned_move_is_one_goal(row):

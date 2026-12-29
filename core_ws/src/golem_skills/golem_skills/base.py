@@ -236,6 +236,12 @@ BLEND_STEP_M = 0.02
 BLEND_STEP_RAD = 0.07
 BLEND_NEAR_M = 0.02
 BLEND_NEAR_RAD = 0.10
+# m, rad: the last stretch of a way that is one goal. The arm controller refuses an end pose
+# in which the arm would touch the body; the hand then stands this far from it and not beside
+# it, where the next move could not start. SAFETY: no longer: a hand goes to a goal 0.10 m
+# off at 0.5 m/s in the sim, too fast for the arm guard near the hips.
+LAST_GOAL_M = 0.05
+LAST_GOAL_RAD = 0.175
 # s of robot time a hand may go without coming nearer to a goal that is due, and how much
 # nearer (m, rad) counts: a slow arm is waited for, one that stands is not
 BLEND_STALL_SEC = 3.0
@@ -272,6 +278,22 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     goals = [{arm: w[min(k, len(w) - 1)] for arm, w in lines.items()} for k in range(n)]
     goals[-1] = dict(targets)
     return goals
+
+
+def with_one_last_goal(goals, times):
+    """
+    Return a path's (goals, times) with one goal in place of its last short stretch.
+
+    `goals`: arm -> Pose dicts. Dropped are those before the last from which every hand has
+    at most LAST_GOAL_M / LAST_GOAL_RAD left to go.
+    """
+    first = len(goals) - 1
+    while first > 0 and all(pose_within(pose, goals[-1][arm], LAST_GOAL_M,
+                                        LAST_GOAL_RAD)
+                            for arm, pose in goals[first - 1].items()):
+        first -= 1
+    # a goal is due where its own time says, but nothing waits for the last one's
+    return [*goals[:first], goals[-1]], times[:first + 1]
 
 
 def row_times(count, start, target, speed=BLEND_ROW_SPEED):
@@ -1140,6 +1162,7 @@ class SkillsBase(SkillClients, Perception, Node):
         goals BLEND_STEP_M apart at BLEND_ROW_SPEED, so the arm controller never
         runs a long direct move at full speed. A planned move goes as the waypoints
         of its path (arm_planner.sample_trajectory_poses), at the plan's pace. The
+        last of either's way is one goal (with_one_last_goal). The
         hands pass through all goals but the last without stopping (_send_blended);
         the last is `_send_one_grasp_goal` with the caller's arguments, sharing
         the `duration_sec` budget. When the pose of an arm in `targets` is
@@ -1222,6 +1245,8 @@ class SkillsBase(SkillClients, Perception, Node):
                              for arm in targets), key=lambda due: due[-1])
                 self.get_logger().info(
                     f'arm move [{tag}]: unplanned, sent as {len(goals)} pose goals')
+        if row is None:
+            goals, times = with_one_last_goal(goals, times)
         ok = self._send_blended(goals, times, deadline, outer_gh, tag, do_plan, way_tol,
                                 stable_stop_msgs, lin_tol, ang_tol)
         # An approximate plan stops short of `targets` by design; judge against `targets`.

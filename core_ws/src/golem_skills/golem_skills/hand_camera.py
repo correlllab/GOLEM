@@ -257,6 +257,14 @@ def mask_array(mask_msg):
             .reshape(mask_msg.height, mask_msg.width) > 127)
 
 
+def mask_box(mask):
+    """Return the pixel [x1, y1, x2, y2] around an HxW bool mask, or None for an empty one."""
+    rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    if len(rows) == 0:
+        return None
+    return [float(cols[0]), float(rows[0]), float(cols[-1] + 1), float(rows[-1] + 1)]
+
+
 def _deproject(frame, mask, min_depth, max_depth):
     """Return the (N, 3) optical-frame points [m] of `mask`'s pixels with depth in range."""
     k = frame.info.k

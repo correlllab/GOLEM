@@ -173,7 +173,7 @@ class ServoStub(PlaceServo):
         """Return a frame."""
         return object()
 
-    def _sight(self, obj, arm, frame, after, gh, ref=None):
+    def _sight(self, obj, arm, frame, after, gh, ref=None, or_by_name=False):
         """Detect the target in the frame."""
         s = self._see()
         return (s, None) if s is not None else (None, 'no box')

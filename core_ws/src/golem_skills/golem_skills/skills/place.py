@@ -1,8 +1,8 @@
 """
 Execute /skill/place: set the object a hand holds down on a named place target or pointed spot.
 
-prep -> detect the place target (Gemini box, SAM mask; or with `use_pointing=true`
-/gemini_point's spots for a bare tabletop or surface, tried in order) -> the carry to
+prep -> detect the place target (box, SAM mask; or with `use_pointing=true` the free spot
+a caller pointed at, point_object.py) -> the carry to
 a pre-release pose PRE_RELEASE_CLEARANCE_M above the release pose -> a straight,
 unplanned, world-anchored descent to the release pose -> unplanned world-frame
 drift fixes onto it within RELEASE_LIN_TOL, as the grasp's contact move does,
@@ -86,7 +86,6 @@ from custom_ros_messages.action import SkillPlace
 
 from ..actions.execution import MotionRun
 from ..base import ARM_MOVE_STABLE_STOP_MSGS
-from ..perception import GEMINI_GRASP_PROMPT, GEMINI_TIMEOUT_SEC
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
 from ..hand_camera import mask_array, stamp_tuple
@@ -94,7 +93,6 @@ from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_
                                 quat_geodesic, quat_to_rot)
 from ..pair_measure import (PAIR_MIN_TARGET_X_M, pair_correction, side_centre,
                             top_centre)
-from ..perception_utils import gemini_boxes
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
@@ -106,7 +104,7 @@ from ..step_search import search_step, STEP_CANDIDATES_M
 from ..look_aim import aimed_poses
 from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M,
                         LOOK_SETTLE_SEC,
-                        posture_pose)
+                        posture_pose, picked_by)
 from .place_servo import PlaceServo
 
 
@@ -844,13 +842,14 @@ class PlaceSkill(PlaceServo):
             return run.abort("move to 'prep' before detection failed")
         use_pointing = bool(getattr(goal, 'use_pointing', False))
         if use_pointing:
-            # /gemini_point's spots on the head image, back-projected, tried in order
-            points, labels, err = self.detect_place_points(place, run, gh)
-            if err:
-                return run.abort(f'place target: {err}')
-            seen_by = 'head camera, pointed'
-            targets = [(pt, self._transform_pose(pose_at(pt), 'pelvis', self.world_frame), lbl)
-                       for pt, lbl in zip(points, labels)]
+            entry, err = self.object_memory.fresh(place, self.robot_now(), self.pelvis_in_world())
+            if entry is None or entry.source != 'pointed':
+                return run.abort(f'place target: no free spot called {place!r} was pointed at '
+                                 f'({err or "it is an object"}); point at it (~/point_object)')
+            top_p = self.memory_point_in_pelvis(entry)
+            if top_p is None:
+                return run.abort(f'place target: TF {entry.frame} -> pelvis unavailable')
+            top_w, seen_by = pose_at(entry.point), 'caller, who pointed at it'
         else:
             # the head camera, then the FREE hand's camera (aimed where the memory last
             # saw the target, else from its fixed look posture): the holding hand is not
@@ -861,7 +860,7 @@ class PlaceSkill(PlaceServo):
             if err:
                 return run.abort(f'place target: {err}')
             seen_by = {'head': 'head camera', 'memory': 'fresh memory'}.get(
-                found.camera, f'{found.arm} hand camera')
+                found.camera, f'{found.arm} hand camera') + picked_by(found.entry)
             # (x, y, z_top), pelvis frame: from the cloud, or the fresh entry's top
             if found.obj_cloud is not None:
                 top_p = top_face_centre(found.obj_cloud)
@@ -870,8 +869,6 @@ class PlaceSkill(PlaceServo):
                 if top_p is None:
                     return run.abort(f'place target: TF {found.entry.frame} -> pelvis unavailable')
             top_w = self.pelvis_point_in_world(top_p, found.seen_from)
-            targets = [(top_p, top_w, '')]
-        top_p, top_w, _ = targets[0]
         self.publish_tf(approach_target_tf(
             self.world_frame if top_w is not None else 'pelvis',
             top_w if top_w is not None else pose_at(top_p),
@@ -881,7 +878,7 @@ class PlaceSkill(PlaceServo):
             requested, {a: self.gripper_aperture(a) for a in ARMS}
             if self.robot.hand == 'magpie' else {},
             outcome.arm if outcome is not None else None, self._closest_arm(top_p))
-        mode = f'pointed ({len(targets)} spot(s))' if use_pointing else 'top face'
+        mode = 'free spot' if use_pointing else 'top face'
         self.get_logger().info(
             f'place: {place!r} (found by the {seen_by}) {mode} at pelvis '
             f'({top_p[0]:.3f}, {top_p[1]:.3f}, '
@@ -892,30 +889,12 @@ class PlaceSkill(PlaceServo):
         if not run.phase('place', 0.4):
             return run.result
         mine = outcome if outcome is not None and outcome.arm == arm else None
-        frame = label = err = None
-        for k, (top_p, top_w, spot) in enumerate(targets):
-            if k > 0:
-                self.get_logger().info(
-                    f'place: trying pointed spot {k + 1}/{len(targets)}'
-                    + (f' ({spot})' if spot else '')
-                    + f' at pelvis ({top_p[0]:.3f}, {top_p[1]:.3f}, {top_p[2]:.3f})')
-                self.publish_tf(approach_target_tf(
-                    self.world_frame if top_w is not None else 'pelvis',
-                    top_w if top_w is not None else pose_at(top_p),
-                    self.get_clock().now().to_msg(), child=PLACE_TARGET_FRAME))
-            # the target's own top, which the visual servo measures against (the aim may
-            # be biased onto a support under it)
-            self._servo_top_w = top_w
-            aim_p, aim_w = self._tower_aim(place, top_p, top_w)
-            frame, label, err = self._carry_to_release(
-                run, gh, arm, place, aim_p, aim_w, height, mine)
-            if err is None:
-                if spot:
-                    label = f'{spot}: {label}'
-                break
-            if (gh.is_cancel_requested or run.remaining() <= 0.0
-                    or self.arm_halt_reason() is not None):
-                break
+        # the target's own top, which the visual servo measures against (the aim may
+        # be biased onto a support under it)
+        self._servo_top_w = top_w
+        aim_p, aim_w = self._tower_aim(place, top_p, top_w)
+        frame, label, err = self._carry_to_release(
+            run, gh, arm, place, aim_p, aim_w, height, mine)
         if err:
             return run.abort(err)
 
@@ -1237,7 +1216,8 @@ class PlaceSkill(PlaceServo):
                 if stopped:
                     break
                 continue
-            sight, seen = self._sight(name, arm, hand_frame, after, gh, ref=expected)
+            sight, seen = self._sight(name, arm, hand_frame, after, gh, ref=expected,
+                                      or_by_name=True)
             if sight is not None:
                 break
             why = f'{label}: {seen}'
@@ -1966,23 +1946,23 @@ class PlaceSkill(PlaceServo):
             self.get_logger().info('place: pair: not measured, no head frame after the rest')
             return None
         clouds = {}
-        for name in (place, held):
+        pinch = self.measured_frame_pose(self.robot.pinch_frames[arm])
+        if pinch is None:
+            self.get_logger().info('place: pair: not measured, no hand pose')
+            return None
+        for name, at in ((place, None), (held, pose_xyz(pinch))):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None
-            txt = self.query_gemini(GEMINI_GRASP_PROMPT.format(obj=name), image=frame.color,
-                                    timeout_sec=min(GEMINI_TIMEOUT_SEC, run.remaining()),
-                                    outer_gh=gh)
-            boxes = gemini_boxes(txt, frame.info.width, frame.info.height) if txt else []
-            if not boxes:
-                self.get_logger().info(f'place: pair: not measured, no box for {name!r}')
+            boxed, why = self.find_box(name, frame, gh, held_at=at)
+            if boxed is None:
+                self.get_logger().info(f'place: pair: not measured, no box for {name!r}: {why}')
                 return None
-            if box_at_edge(boxes[0], frame.info.width, frame.info.height):
+            if box_at_edge(boxed.box, frame.info.width, frame.info.height):
                 self.get_logger().info(f'place: pair: not measured, {name!r} cut by the edge')
                 return None
-            mask = self.segment(text=name, positive_boxes=boxes[0], image=frame.color,
-                                outer_gh=gh)
+            mask, why = self.segment_one(name, boxed.box, frame.color, gh)
             if mask is None:
-                self.get_logger().info(f'place: pair: not measured, no mask for {name!r}')
+                self.get_logger().info(f'place: pair: not measured, no mask for {name!r}: {why}')
                 return None
             clouds[name] = self.frame_to_cloud(frame, mask_array(mask), 'pelvis',
                                                latest_ok=False)

@@ -440,13 +440,25 @@ class FindObject:
         return None, True
 
     def _head_look(self, obj, run, gh):
-        """Look for `obj` with the head camera; remember and return it as Found, or None."""
-        cloud, scene, err, seen_from = self.detect_object_cloud(obj, run, gh)
-        if err is not None:
-            self.get_logger().info(f'find: {obj!r} not in view: {err}')
+        """
+        Look for `obj` with the head camera; remember and return it as Found, or None.
+
+        Any object of that name counts. When there are several, the memory keeps the best only
+        as a hint: a grasp then asks which one is meant.
+        """
+        frame, why = self.head_frame(), 'no head-camera frame'
+        boxed, cloud = None, None
+        if frame is not None:
+            boxed, why = self.find_box(obj, frame, gh, any_one=True)
+        if boxed is not None:
+            cloud, scene, why, seen_from = self.head_sighting(obj, frame, boxed, gh)
+        if cloud is None:
+            self.get_logger().info(f'find: {obj!r} not in view: {why}')
             return None
-        return Found(cloud, scene, 'head', None,
-                     self.remember_seen(obj, cloud, 'head', scene, seen_from), seen_from)
+        entry = self.remember_seen(obj, cloud, 'head', scene, seen_from,
+                                   by_name=True if boxed.by_name else None,
+                                   doubted=boxed.several)
+        return Found(cloud, scene, 'head', None, entry, seen_from)
 
     def _sighting(self, entry, how, found):
         """Return the ObjectSighting of a target_memory Entry, seen from where the robot is."""

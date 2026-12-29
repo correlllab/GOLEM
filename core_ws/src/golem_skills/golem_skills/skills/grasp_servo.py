@@ -5,7 +5,7 @@ GraspServo is a mixin of GraspSkill. At the pre-grasp, servo() drives the
 gripper in pure translation until the target sits at a setpoint in the hand
 camera's optical frame, then the caller closes there. Each measurement is a
 box of the target on a hand-camera frame from the node's box source
-(box_sources.py: Gemini by default, or any detector's boxes), segmented by SAM
+(box_sources.py: the object memory by default, or any detector's boxes), segmented by SAM
 and lifted with that frame's aligned depth (or, with `servo_box_only`, the
 box's central quarter lifted alone). The frame, its depth and intrinsics come
 straight from the hand camera's own topics (SkillsBase.hand_frame), paired by
@@ -24,7 +24,6 @@ from sensor_msgs.msg import Image
 
 from ..base import ARM_MOVE_STABLE_STOP_MSGS
 from ..perception import DEPTH_MAX_M
-from ..box_sources import SERVO_GEMINI_TIMEOUT_SEC
 from ..hand_camera import box_point, mask_array, mask_point, stamp_tuple
 from ..perception_utils import deproject_mask
 from .grasp_markers import approach_target_tf
@@ -48,7 +47,7 @@ from .grasp_markers import approach_target_tf
 # 105 mm.
 VISUAL_SERVO_DEPTH_M = 0.10
 # Per-axis convergence tolerances [m]. Each sits above what one measurement
-# resolves: a Gemini box segmented by SAM moves the object's X by about
+# resolves: a box segmented by SAM moves the object's X by about
 # +/-3 mm between frames of a still hand, and the arm settles to ~1.2 mm,
 # so a tighter band is met only by chance.
 #   X (across the jaws), what the grasp depends on: the pads are 16 mm wide,
@@ -102,9 +101,9 @@ BLOCKED_STRIKES = 2
 BLOCKED_BACKOFF_M = 0.005
 # s of robot time for the whole loop; the goal's own timeout still wins
 VISUAL_SERVO_TIMEOUT_SEC = 90.0
-# s: sight counts as lost after 1.5 hand-camera Gemini queries
-# (box_sources.SERVO_GEMINI_TIMEOUT_SEC) without a usable box
-VISUAL_SERVO_DETECT_WAIT_SEC = 1.5 * SERVO_GEMINI_TIMEOUT_SEC
+# s: sight counts as lost after this long without a usable box, 1.5 times the longest wait for
+# one SAM answer (_call_service's default)
+VISUAL_SERVO_DETECT_WAIT_SEC = 45.0
 # m: lost sight is usually geometry (out of frame, occluded by the fingers,
 # inside the hand camera's minimum range), so the hand backs straight up
 # (pelvis +Z) by this much and keeps servoing
@@ -436,11 +435,12 @@ class GraspServo:
         hand-camera frame, or names another frame of the camera by stamp,
         which is then taken from the camera's recent frames. By default SAM
         segments the box and mask_point lifts the mask to an on-object point
-        with the frame's aligned depth; when SAM gives no point, the box's
-        central quarter is used (box_point). `floor` is _servo_floor's reading
+        with the frame's aligned depth; when SAM gives no point, the central
+        quarter of a measured box is used (box_point). A box predicted from the
+        memory measures nothing, so it only counts with a mask. `floor` is _servo_floor's reading
         of the SAM mask, None without one.
 
-        With `servo_box_only`, SAM is not called: the point is box_point's
+        With `servo_box_only` and a measured box, SAM is not called: the point is box_point's
         median of the box's central quarter, and the floor box_floor's.
         That loses what the mask gives: the part's own width across the jaws
         (part_width), so the floor assumes the narrowest part, whose close
@@ -459,7 +459,7 @@ class GraspServo:
         frame = self.hand_frame(arm, after=after)
         if frame is None:
             return nothing
-        reading = self.servo_box_source.box(arm, obj, frame.color, frame.info, after, gh)
+        reading = self.servo_box_source.box(arm, obj, frame, after, gh)
         if reading is None:
             return nothing
         if reading.stamp != frame.stamp:
@@ -467,17 +467,17 @@ class GraspServo:
             if frame is None:
                 return nothing
         box = reading.box
-        if bool(self.get_parameter('servo_box_only').value):
+        if reading.measured and bool(self.get_parameter('servo_box_only').value):
             p = box_point(frame, box, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
             if p is None:
                 return nothing
             return p, frame.frame_id, frame.stamp, frame, box_floor(frame, box, p)
-        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
+        mask, _ = self.segment_one(obj, box, frame.color, gh)
         p = mask_point(frame, mask, VISUAL_SERVO_MIN_DEPTH_M, DEPTH_MAX_M)
         floor = None if p is None else self._servo_floor(frame, mask, p)
         if p is not None and self.visual_servoing_on():
             self._servo_yaw_err = self._servo_yaw(frame, mask)
-        if p is None:
+        if p is None and reading.measured:
             self.get_logger().warn(
                 f'grasp: visual servo SAM mask for {obj!r} gave no point; '
                 'using the box centre')

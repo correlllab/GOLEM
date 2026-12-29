@@ -85,15 +85,24 @@ def test_a_held_look_keeps_the_cloud_with_the_hand():
     """What the hand holds sways with the base, so its cloud is asked for as held."""
     asked = []
 
-    def segment_object(*_a, **kwargs):
+    def head_sighting(*_a, **kwargs):
         """Record how the cloud is asked for; see nothing."""
         asked.append(kwargs)
         return None, None, 'nothing seen', None
 
+    def find_box(*_a, **kwargs):
+        """Record where the object is looked for."""
+        asked.append(kwargs)
+        return 'box', None
+
     node = SimpleNamespace(
-        goto_posture=lambda *_a, **_k: True, detect_object=lambda *_a: None,
-        segment_object=segment_object, _frame_pose_in_pelvis=lambda _f: None,
-        robot=SimpleNamespace(prep_posture={}, grasp_frames={'left': 'hand'}),
+        goto_posture=lambda *_a, **_k: True, head_frame=lambda: 'frame', find_box=find_box,
+        head_sighting=head_sighting,
+        _frame_pose_in_pelvis=lambda f: (
+            matrix_to_pose(_pelvis(0.3, 0.1)) if f == 'pinch' else None),
+        robot=SimpleNamespace(prep_posture={}, grasp_frames={'left': 'hand'},
+                              pinch_frames={'left': 'pinch'}),
         get_logger=lambda: SimpleNamespace(info=lambda _m: None, warn=lambda _m: None))
     GraspSkill._held_look(node, None, None, 'left', 'cube', None)
-    assert asked == [{'held': True}]
+    p = matrix_to_pose(_pelvis(0.3, 0.1)).position
+    assert asked == [{'held_at': (p.x, p.y, p.z)}, {'held': True}]

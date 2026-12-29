@@ -4,6 +4,8 @@ Test the servo's box sources and the box-only depth floor, with stand-in nodes.
 The node parameter that picks a source is tested in test_servo_box_param.py.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -14,8 +16,9 @@ from sensor_msgs.msg import CameraInfo, CompressedImage
 from custom_ros_messages.msg import Detection, DetectionBundle
 
 from golem_skills.box_sources import (
-    BoxSource, DetectionsBoxSource, GeminiBoxSource, make_box_source, same_object)
+    BoxSource, DetectionsBoxSource, make_box_source, MemoryBoxSource, same_object)
 from golem_skills.hand_camera import HandFrame
+from golem_skills.perception import Boxed
 from golem_skills.skills.grasp_servo import (
     BOX_ONLY_FLOOR_M, FINGERTIP_REACH_M, box_floor, servo_depth_floor)
 
@@ -23,17 +26,21 @@ W, H = 640, 360
 
 
 class FakeNode:
-    """Stand in for SkillsBase: a canned Gemini reply and no-op subscriptions."""
+    """Stand in for SkillsBase: a canned find_box and no-op subscriptions."""
 
-    def __init__(self, reply=None):
-        """Answer every query_gemini with `reply`."""
-        self.reply = reply
+    def __init__(self, found=None):
+        """Answer every find_box with `found`."""
+        self.found = found
         self.subscriptions = []
 
-    def query_gemini(self, prompt, image=None, timeout_sec=None, outer_gh=None):
-        """Return the canned reply, recording the prompt."""
-        self.prompt = prompt
-        return self.reply
+    def find_box(self, obj, frame, gh, or_by_name=False):
+        """Return the canned answer, recording how it was asked."""
+        self.asked = (obj, frame, or_by_name)
+        return self.found, None if self.found else 'not there'
+
+    def get_logger(self):
+        """Return a logger that drops everything."""
+        return SimpleNamespace(info=lambda _text: None)
 
     def create_subscription(self, typ, topic, cb, qos, callback_group=None):
         """Record the subscription's type and topic."""
@@ -54,6 +61,11 @@ def image(sec):
     return msg
 
 
+def frame(sec):
+    """Return a HandFrame of the image stamped `sec`."""
+    return HandFrame(image(sec), np.ones((H, W), np.float32), info())
+
+
 def bundle(sec, dets):
     """Return a DetectionBundle for the frame stamped `sec` with (cls, box) detections."""
     msg = DetectionBundle()
@@ -66,20 +78,23 @@ def bundle(sec, dets):
     return msg
 
 
-def test_the_gemini_source_scales_the_reply_onto_the_frame():
-    """A box_2d reply (0-1000, y first) becomes a pixel box on the frame it was asked about."""
-    node = FakeNode('{"box_2d": [100, 250, 500, 750]}')
-    reading = GeminiBoxSource(node).box('right', 'screw', image(7), info(), (6, 0), None)
-    assert reading.box == pytest.approx([160.0, 36.0, 480.0, 180.0])
-    assert reading.stamp == (7, 0)
-    assert 'screw' in node.prompt
+def test_the_memory_source_tells_a_predicted_box_from_a_measured_one():
+    """Where the memory places the object is no measurement; SAM's mask by its name is."""
+    seen = frame(7)
+    for by_name in (False, True):
+        node = FakeNode(Boxed([1.0, 2.0, 3.0, 4.0], by_name))
+        reading = MemoryBoxSource(node).box('right', 'screw', seen, (6, 0), None)
+        assert reading.box == [1.0, 2.0, 3.0, 4.0] and reading.stamp == (7, 0)
+        assert reading.measured is by_name and reading.by_name is by_name
+        assert node.asked == ('screw', seen, False)
 
 
-def test_the_gemini_source_without_a_box_reads_nothing():
-    """An empty or missing reply is no box."""
-    for reply in ('{}', None):
-        assert GeminiBoxSource(FakeNode(reply)).box('right', 'x', image(1), info(), None,
-                                                    None) is None
+def test_the_memory_source_without_a_box_reads_nothing():
+    """No answer is no box, and no list of boxes."""
+    src = MemoryBoxSource(FakeNode())
+    assert src.box('right', 'x', frame(1), None, None) is None
+    assert src.boxes('right', 'x', frame(1), None, None, or_by_name=True) == []
+    assert src._node.asked[2] is True
 
 
 def test_the_detections_source_matches_classes_through_the_perception_names():
@@ -103,39 +118,39 @@ def test_of_several_matches_the_centre_one_then_the_followed_one_wins():
     left = (10, 160, 50, 200)
     src.on_bundle('right', bundle(2, [('screw', left), ('nut', (0, 0, 5, 5)),
                                       ('screw', centre)]))
-    reading = src.box('right', 'screw', image(2), info(), (1, 0), None)
+    reading = src.box('right', 'screw', frame(2), (1, 0), None)
     assert reading.box == list(map(float, centre)) and reading.stamp == (2, 0)
     near_last = (330, 170, 370, 210)
     src.on_bundle('right', bundle(3, [('screw', left), ('screw', near_last)]))
-    assert src.box('right', 'screw', image(3), info(), (2, 0), None).box == \
+    assert src.box('right', 'screw', frame(3), (2, 0), None).box == \
         list(map(float, near_last))
     src.reset('right')
     src.on_bundle('right', bundle(4, [('screw', (100, 160, 140, 200)), ('screw', left)]))
-    assert src.box('right', 'screw', image(4), info(), (3, 0), None).box == \
+    assert src.box('right', 'screw', frame(4), (3, 0), None).box == \
         [100.0, 160.0, 140.0, 200.0]
 
 
 def test_the_detections_source_ignores_stale_unstamped_and_unmatched_bundles():
     """A bundle from before the arm settled, without a stamp or without the target is no box."""
     src = DetectionsBoxSource(FakeNode(), {'right': '/r/det'})
-    assert src.box('right', 'screw', image(5), info(), (4, 0), None) is None
+    assert src.box('right', 'screw', frame(5), (4, 0), None) is None
     src.on_bundle('right', bundle(4, [('screw', (0, 0, 10, 10))]))
-    assert src.box('right', 'screw', image(5), info(), (4, 0), None) is None
+    assert src.box('right', 'screw', frame(5), (4, 0), None) is None
     src.on_bundle('right', bundle(0, [('screw', (0, 0, 10, 10))]))
-    assert src.box('right', 'screw', image(5), info(), None, None) is None
+    assert src.box('right', 'screw', frame(5), None, None) is None
     src.on_bundle('right', bundle(5, [('nut', (0, 0, 10, 10))]))
-    assert src.box('right', 'screw', image(5), info(), (4, 0), None) is None
+    assert src.box('right', 'screw', frame(5), (4, 0), None) is None
 
 
 def test_the_name_selects_the_source_and_an_unknown_one_is_refused():
     """make_box_source builds each named source; any other name raises."""
-    assert isinstance(make_box_source('gemini', FakeNode(), {}), GeminiBoxSource)
+    assert isinstance(make_box_source('memory', FakeNode(), {}), MemoryBoxSource)
     assert isinstance(make_box_source('detections', FakeNode(), {'left': '/d'}),
                       DetectionsBoxSource)
     with pytest.raises(ValueError):
         make_box_source('yolo', FakeNode(), {})
     with pytest.raises(NotImplementedError):
-        BoxSource().box('left', 'x', image(1), info(), None, None)
+        BoxSource().box('left', 'x', frame(1), None, None)
 
 
 def _frame(depth):

@@ -3,7 +3,7 @@ Execute /skill/grasp: perception, a pluggable synthesis method, one executor.
 
 The flow (_exec_grasp):
 
-    prep -> detect_object (Gemini box) -> segment_object (SAM mask -> cloud)
+    prep -> find_target (box, SAM mask -> cloud)
          -> get_grasp_candidates (the selected grasp_synthesis method)
          -> for a margin-ranked method (top_down), check the candidates on the
             reach model before the arm moves, approach and lift, and keep the
@@ -55,12 +55,12 @@ from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
                                 pose_quat, pose_to_matrix, pose_xyz, quat_geodesic,
                                 transform_to_matrix)
 from ..robots import ARMS
-from .grasp_detection import GraspDetection, perception_name
+from .grasp_detection import perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
 from .grasp_reach import (MARGIN_ENOUGH_RAD, MARGIN_FLOOR_RAD, GraspReach, closest_miss,
                           pick_by_margin, scene_obstacles)
 from .grasp_servo import GraspServo
-from .hand_look import HandLook, look_arms
+from .hand_look import HandLook, look_arms, picked_by
 
 
 # ---- failure retreat (_retreat_after_failure) -------------------------------
@@ -618,14 +618,14 @@ class _Contact:
     pose_w: object
 
 
-class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach):
+class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
     """Provide /skill/grasp's execute callback and its pipeline to SkillsNode."""
 
     def _exec_grasp(self, gh):
         """
         Grasp goal.target_object and leave it held, lifted LIFT_HEIGHT; return the result.
 
-        prep -> detect_object -> segment_object -> get_grasp_candidates ->
+        prep -> find_target -> get_grasp_candidates ->
         _reach_candidate -> close -> grip check (grip_failure) -> lift
         (_lift_grasped) -> grip check. A lift that stops short leaves the
         grasp a success, its message saying why; an object lost in the lift
@@ -689,13 +689,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self._retreat_after_failure(arm, gh)
             return run.abort(message)
 
-        def head():
-            """Box, segment and lift the target in the head camera."""
-            box = self.detect_object(obj, run, gh, arm)
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, None, 'detection canceled or timed out', None
-            return self.segment_object(obj, box, gh)
-
         # A grasp the caller asks of a hand opens that hand (the pre-open below), so
         # what the memory says it holds is let go where it was last seen.
         held = self.object_memory.held_by(arm) if arm is not None else None
@@ -712,7 +705,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             """Look for the target from where the robot stands."""
             return self.find_target(
                 obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
-                               if self.object_memory.held_by(a) is None], head, fresh_last=True)
+                               if self.object_memory.held_by(a) is None],
+                lambda: self.detect_object_cloud(obj, run, gh), fresh_last=True)
 
         found, err = find()
         if err and self._grasp_may_walk(obj, run, gh):
@@ -885,7 +879,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
                   else f'NOT lifted: {outcome.lift_error}')
         return run.succeed(
-            f'grasped {obj!r} (found by the {seen_by}) with {method.name} candidate '
+            f'grasped {obj!r} (found by the {seen_by}{picked_by(found.entry)}) '
+            f'with {method.name} candidate '
             f'{cands.labels[contact.idx]} (score {cands.scores[contact.idx]:.2f}, '
             f'{held}; {lifted}{self._executed_text(method, cands, contact.idx)})')
 
@@ -928,8 +923,13 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             self.get_logger().warn('grasp: held look: prep not reached; not measured')
             return
-        box = self.detect_object(obj, run, gh, arm)
-        cloud, _, err, _ = self.segment_object(obj, box, gh, held=True)
+        cloud, err, frame = None, 'no head frame or hand pose', self.head_frame()
+        pinch = self._frame_pose_in_pelvis(self.robot.pinch_frames[arm])
+        if frame is not None and pinch is not None:
+            p = pinch.position
+            boxed, err = self.find_box(obj, frame, gh, held_at=(p.x, p.y, p.z))
+            if boxed is not None:
+                cloud, _, err, _ = self.head_sighting(obj, frame, boxed, gh, held=True)
         hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
         took = time.monotonic() - t0
         if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:

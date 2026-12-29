@@ -9,6 +9,7 @@ from golem_slam.workspace import Workspace
 import numpy as np
 import pytest
 
+from golem_skills.perception import Boxed
 from golem_skills.skills.find_object import (_Search, FindObject, first_obstacle,
                                              look_from_inside)
 from golem_skills.skills.frontier_explore import Grid
@@ -474,12 +475,30 @@ def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
     assert sent == [timeout]
 
 
-def test_a_head_look_remembers_the_object_with_the_pose_its_cloud_is_in():
-    """The memory and the caller get the pelvis pose detect_object_cloud names."""
+@pytest.mark.parametrize('boxed, by_name', [
+    (Boxed([0, 0, 9, 9]), None), (Boxed([0, 0, 9, 9], True), True),
+    (Boxed([0, 0, 9, 9], True, True), True)])
+def test_a_head_look_remembers_the_object_and_how_it_was_picked(boxed, by_name):
+    """Any object of the name ends the search; the best of several does not say which is meant."""
     cloud, scene, seen_from, written = object(), object(), object(), []
+    asked = []
     node = SimpleNamespace(
-        detect_object_cloud=lambda *_a: (cloud, scene, None, seen_from),
-        remember_seen=lambda *a: written.append(a) or 'entry')
+        head_frame=lambda: 'frame',
+        find_box=lambda *a, **k: asked.append((a, k)) or (boxed, None),
+        head_sighting=lambda *_a: (cloud, scene, None, seen_from),
+        remember_seen=lambda *a, **k: written.append((a, k)) or 'entry')
     found = FindObject._head_look(node, 'cube', None, None)
-    assert written == [('cube', cloud, 'head', scene, seen_from)]
+    assert asked == [(('cube', 'frame', None), {'any_one': True})]
+    assert written == [(('cube', cloud, 'head', scene, seen_from),
+                        {'by_name': by_name, 'doubted': boxed.several})]
     assert found.obj_cloud is cloud and found.seen_from is seen_from and found.entry == 'entry'
+
+
+def test_a_head_look_without_a_frame_or_a_box_sees_nothing():
+    """Nothing is remembered then."""
+    node = SimpleNamespace(
+        head_frame=lambda: None, find_box=lambda *_a, **_k: (None, 'no cube'),
+        get_logger=lambda: SimpleNamespace(info=lambda _m: None))
+    assert FindObject._head_look(node, 'cube', None, None) is None
+    node.head_frame = lambda: 'frame'
+    assert FindObject._head_look(node, 'cube', None, None) is None

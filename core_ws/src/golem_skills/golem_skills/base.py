@@ -7,12 +7,12 @@ inherits from it and from every mixin under skills/). It owns:
 
   * the clients: /grasp_frame_target (the arm controller) and the measured
     grasp-frame poses it publishes, the per-arm gripper services,
-    gemini_query, sam_segment and graspgen;
+    sam_segment and graspgen;
   * the head-camera caches (color, aligned depth, intrinsics), the hand
     cameras' recent frames (hand_camera.HandCameraCache: color, aligned depth
     and intrinsics, paired by stamp in hand_frame) and TF;
   * action and service calls via actions.clients (goal state lives in actions.execution);
-  * the perception pipeline (query_gemini, segment, detect_object_cloud,
+  * the perception pipeline (find_box, segment_one, detect_object_cloud,
     mask_to_cloud, plan_grasp) and the motion primitives (move_frame_to,
     servo_frame_to_world, goto_posture, the gripper calls);
   * the arm halt on /safety/heartbeat (arm_halt_reason).
@@ -51,7 +51,7 @@ from std_msgs.msg import Bool
 from tf2_ros import (Buffer, StaticTransformBroadcaster, TransformBroadcaster,
                      TransformListener, TransformException)
 
-from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment, GraspGen
+from custom_ros_messages.srv import SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillNavigate, SkillGrasp, SkillPlace,
@@ -414,13 +414,8 @@ class SkillsBase(SkillClients, Perception, Node):
             JointState, '/joint_states', self._on_joint_state, 10,
             callback_group=self._cb_group)
 
-        # gemini_query: image (+ text) -> text; gemini_point: image + prompt ->
-        # pixel points; sam_segment: image + text/boxes -> mono8 mask;
+        # sam_segment: image + text/boxes -> mono8 mask;
         # graspgen: object cloud -> ranked 6-DOF grasps
-        self.gemini_cli = self.create_client(
-            GeminiQuery, 'gemini_query', callback_group=self._cb_group)
-        self.gemini_point_cli = self.create_client(
-            GeminiPoint, 'gemini_point', callback_group=self._cb_group)
         self.sam_cli = self.create_client(
             SamSegment, 'sam_segment', callback_group=self._cb_group)
         self.graspgen_cli = self.create_client(
@@ -543,7 +538,7 @@ class SkillsBase(SkillClients, Perception, Node):
         self.servo_image_pub = self.create_publisher(
             Image, '/skill/grasp/servo_image', 1)
 
-        # color CompressedImage, the gemini/sam input, and when it came (s of robot time)
+        # color CompressedImage, the sam input, and when it came (s of robot time)
         self._latest_image, self._latest_image_at = None, -math.inf
         self.declare_parameter('head_frame_max_age', 1.0, ParameterDescriptor(
             description=('s of robot time since the last head-camera picture came after which '
@@ -576,10 +571,10 @@ class SkillsBase(SkillClients, Perception, Node):
         # What locates the servo's target in a hand-camera frame
         # (box_sources.py); read once, since a source subscribes at start-up
         box_source = self.declare_parameter(
-            'servo_box_source', 'gemini', ParameterDescriptor(
+            'servo_box_source', 'memory', ParameterDescriptor(
                 description=('what boxes the visual servo\'s target in the hand-camera '
-                             f'frame, one of {sorted(BOX_SOURCES)}: gemini asks the '
-                             'gemini_query service, detections reads a detector\'s '
+                             f'frame, one of {sorted(BOX_SOURCES)}: memory looks where '
+                             'the object was pointed at or seen, detections reads a detector\'s '
                              'DetectionBundle topic per hand camera '
                              '(servo_detection_topic_<arm>)'),
                 read_only=True)).value
@@ -628,9 +623,9 @@ class SkillsBase(SkillClients, Perception, Node):
             self.declare_parameter('wait_for_services', True).value)
         if wait_for_services:
             self.get_logger().info(
-                'Waiting for gemini/sam/graspgen, grippers, grasp_frame_target...')
+                'Waiting for sam/graspgen, grippers, grasp_frame_target...')
             deadline = time.monotonic() + 10.0
-            for cli in (self.gemini_cli, self.gemini_point_cli, self.sam_cli,
+            for cli in (self.sam_cli,
                         self.graspgen_cli,
                         *self.gripper_clis.values(), *self.gripper_open_clis.values(),
                         *self.gripper_close_clis.values(),

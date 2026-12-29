@@ -472,8 +472,8 @@ class HandLook:
                     pick = near[0] if near else (far[0] if far and far_ok else None)
                     if pick is None:
                         why.append(f'{arm}: no near look for sweep step {i} '
-                                   f'({len(far)} far, far looks '
-                                   f'{"allowed" if far_ok else "refused: a hand holds"})')
+                                   + (f'({len(far)} far, refused: a hand holds something)'
+                                      if far else '(none is in reach)'))
                         continue
                     chosen[arm] = pick[1]
                     self._log_choice(f'sweep {i}/{len(targets)} {arm}', pick, bool(near))
@@ -697,7 +697,8 @@ class HandLook:
         far_ok = self.far_looks_allowed()
         order = [(c, True) for c in near] + ([(c, False) for c in far] if far_ok else [])
         if not order:
-            why.append(f'no near aimed look ({len(far)} far, refused: a hand holds)')
+            why.append(f'no near aimed look, and {len(far)} far one(s) refused: a hand holds '
+                       'something' if far else 'no aimed look is in the arms\' reach')
             return None, '; '.join(why)
         for (arm, pose, rung, r), is_near in order[:AIM_MAX_MOVES]:
             if gh.is_cancel_requested or run.remaining() <= 0.0:

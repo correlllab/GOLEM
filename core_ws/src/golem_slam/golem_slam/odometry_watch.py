@@ -23,7 +23,7 @@ RISE_M = 0.2
 # s of poses each new one is compared with
 KEEP_SEC = 1.0
 # m, and m/s times the seconds between them, that two poses of a drive may lie off every way the
-# robot can have walked on its orders. Good drives in the RoboCasa sim used up to 0.85 of it.
+# robot can have walked on its orders. Good drives in the RoboCasa sim used up to 0.89 of it.
 # Unmeasured on the real robots
 STRAY_M = 0.15
 STRAY_MPS = 0.1

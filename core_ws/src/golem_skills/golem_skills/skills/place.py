@@ -89,7 +89,7 @@ from ..base import ARM_MOVE_STABLE_STOP_MSGS
 from ..perception import GEMINI_GRASP_PROMPT, GEMINI_TIMEOUT_SEC
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
-from ..hand_camera import mask_array, stamp_tuple
+from ..hand_camera import cut_sides, mask_array, stamp_tuple
 from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz,
                                 quat_geodesic, quat_to_rot)
 from ..pair_measure import (PAIR_MIN_TARGET_X_M, pair_correction, side_centre,
@@ -144,11 +144,6 @@ SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
 # lands flat, another face down), each then turned about the vertical by FLIP_YAWS_DEG
 FLIP_ANGLES_DEG = (90.0, -90.0, 180.0)
 FLIP_YAWS_DEG = (0.0, 45.0, -45.0)
-# px: a place target's box this near its hand image's edge may be cut there,
-# its top face out of view; the top-face estimate from such a cloud read 6 cm
-# low in the Blocks sim (a 67 px sliver of the orange block at the image's
-# bottom row), which would press the held block into the target
-EDGE_MARGIN_PX = 2
 # how the carry's transit turns the hand from its orientation at the start to the
 # release orientation (carry_via), in the order the reach check tries them: with the
 # grasp's 50-60 deg approach the slerped turn passes through wrist-pitch limits on
@@ -604,13 +599,6 @@ def retreat_climb(height, hang, approach_z):
         return RETREAT_UNKNOWN_CLIMB_M
     tip_drop = OPEN_TIP_BEYOND_PINCH_M * max(0.0, -float(approach_z))
     return max(RETREAT_MIN_CLIMB_M, height - hang + tip_drop + RETREAT_TIP_CLEARANCE_M)
-
-
-def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
-    """Return whether pixel box [x1, y1, x2, y2] reaches within `margin` px of the image's edge."""
-    x1, y1, x2, y2 = (float(v) for v in box)
-    return (min(x1, y1) <= margin or x2 >= width - 1 - margin
-            or y2 >= height - 1 - margin)
 
 
 def reach_hint(top, arm, what='target top'):
@@ -1976,7 +1964,7 @@ class PlaceSkill(PlaceServo):
             if not boxes:
                 self.get_logger().info(f'place: pair: not measured, no box for {name!r}')
                 return None
-            if box_at_edge(boxes[0], frame.info.width, frame.info.height):
+            if cut_sides(boxes[0], frame.info.width, frame.info.height):
                 self.get_logger().info(f'place: pair: not measured, {name!r} cut by the edge')
                 return None
             mask = self.segment(text=name, positive_boxes=boxes[0], image=frame.color,

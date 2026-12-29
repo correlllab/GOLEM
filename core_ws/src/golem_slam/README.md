@@ -96,11 +96,25 @@ of Nav2 passes through it (`cmd_vel_unchecked` to `cmd_vel_nav`, then the veloci
 Nav2 does not look at how old the robot's pose is. Once `map` -> `base_footprint` is older
 than 0.5 s, because the lidar, the odometry or SLAM stopped, the node sends zero and cancels
 Nav2's goals. The same drive never goes on by itself: send a new goal once the pose is back.
+It stops Nav2 in the same way once the odometry has left the robot with fresh stamps
+([odometry_watch.py](golem_slam/odometry_watch.py)): the base jumped or moved faster than the
+robot walks, the pelvis changed its height by over 0.2 m in a second, or, while Nav2 drives, the
+base went off the way it was ordered by more than 0.25 m and 0.1 m/s over at most 3 s. The
+position and the map are then not trusted and **no drive is let through until
+`/workspace/confirm`**, with or without a polygon. The reason is in the log and in
+`/workspace/state`. Support the robot and restart the bringup, unless the scan still fits the
+map in RViz. A slower drift, and a turn that is wrong alone, are not noticed.
+
+Walking the robot faster than 0.5 m/s by any means, Unitree's remote included, looks the same: the
+state says that the position is not known. Mapping goes on, but a place saved then has no
+polygon, or is refused if it would replace one that has. If the scan still fits the map, call
+`/workspace/confirm` and save. Walking slower avoids it.
+
 With the node dead nothing reaches the smoother and the legs stand. Velocities that do not
 come from Nav2 are not covered.
 
 The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
-footprint's radius inside the edge (1.13 m on the H1-2 with a 0.5 m margin). When the
+footprint's radius inside the edge (1.16 m on the H1-2 with a 0.5 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node stops the drive. Nav2 cannot then drive the robot back from the edge:
 walk it in by hand, or `/workspace/clear`. Between the planner's limit and that stop Nav2

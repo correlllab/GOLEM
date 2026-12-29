@@ -11,7 +11,7 @@ from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import TransformException
 
-from .hand_camera import lift
+from .hand_camera import cut_sides, lift, mask_array, mask_box
 from .perception_utils import gemini_boxes, transform_to_matrix
 
 
@@ -229,11 +229,11 @@ class Perception:
 
     def detect_object_cloud(self, obj, run, gh):
         """
-        Locate `obj` in the head camera; return (obj_cloud, scene_cloud, None, seen_from).
+        Locate `obj` in the head camera; return (obj_cloud, scene_cloud, None, seen_from, cut).
 
         Gemini box -> SAM mask -> pelvis-frame object cloud, plus the
         whole-frame scene cloud as obstacle context and the pelvis pose they
-        belong to (head_sighting); (None, None, reason, None) on failure.
+        belong to (head_sighting); (None, None, reason, None, []) on failure.
         The place skill uses it for the place target (the grasp skill has its own
         detect_object / segment_object). SAM always gets the object name, and
         Gemini's box too when there is one, so text and box together pick the
@@ -243,31 +243,35 @@ class Perception:
         # None from Gemini is also a legitimate "no box", so tell a cancel or
         # timeout apart here before spending the SAM call
         if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, None, 'detection canceled or timed out', None
+            return None, None, 'detection canceled or timed out', None, []
         frame = self.head_frame()
         if frame is None:
-            return None, None, 'no head-camera frame', None
+            return None, None, 'no head-camera frame', None, []
         return self.head_sighting(obj, frame, box, gh)
 
     def head_sighting(self, obj, frame, box, gh, held=False):
         """
-        Segment `obj` on a head_frame; return (obj_cloud, scene_cloud, reason or None, seen_from).
+        Segment `obj` on a head_frame; return (obj_cloud, scene_cloud, why not, seen_from, cut).
 
         `box`: the pixel box SAM gets beside the name, or None. Both clouds are in the pelvis
         frame of one moment, `seen_from`: the pelvis's world pose then (_pelvis_in_world, None
         without the world TF). Anchor or move the points with it, not with a later lookup: a
         standing robot sways 1 to 2 cm in between. With `held` the object moves with the robot,
         so both stay in the pelvis frame at the frame's stamp and `seen_from` is None.
+        `cut`: the picture's sides that cut the object (hand_camera.cut_sides); its cloud is
+        then only the part in view, with another middle, size and perhaps top.
         """
         mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
         if mask is None:
-            return None, None, f'no mask for {obj!r}', None
+            return None, None, f'no mask for {obj!r}', None, []
         now = None if held else self._pelvis_in_world()
         obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame, now=now)
         if obj_cloud is None:
-            return None, None, f'{obj!r} mask produced no usable cloud', None
+            return None, None, f'{obj!r} mask produced no usable cloud', None, []
         scene = self.scene_to_cloud(target_frame='pelvis', frame=frame, now=now)
-        return obj_cloud, scene, None, now
+        around = mask_box(mask_array(mask))
+        cut = cut_sides(around, mask.width, mask.height) if around else []
+        return obj_cloud, scene, None, now, cut
 
     def head_frame(self):
         """

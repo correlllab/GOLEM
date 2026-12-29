@@ -15,7 +15,8 @@ from builtin_interfaces.msg import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from golem_skills.hand_camera import (
-    box_point, HAND_PAIR_MAX_SKEW_SEC, HandCameraCache, make_hand_frame, mask_point)
+    box_point, cut_sides, HAND_PAIR_MAX_SKEW_SEC, HandCameraCache, make_hand_frame, mask_box,
+    mask_point)
 
 W, H = 64, 48
 # px, the synthetic camera's focal length and principal point
@@ -182,3 +183,26 @@ def test_a_camera_info_without_a_focal_length_gives_no_frame(zero):
     info.k[zero] = 0.0
     frame, why = make_hand_frame(color_msg(1.0), depth_msg(1.0, flat(0.3)), info)
     assert frame is None and 'without intrinsics' in why
+
+
+@pytest.mark.parametrize('box, sides', [
+    ([178, 253, 204, 256], ['bottom']),     # the orange block's sliver on the bottom row
+    ([163, 120, 200, 150], []),
+    ([230, 100, 255, 140], ['right']),
+    ([0, 100, 30, 140], ['left']),
+    ([100, 0, 130, 40], ['top']),
+    ([0, 100, 256, 140], ['left', 'right']),
+    ([3, 3, 252, 252], []),
+    ([2, 3, 253, 252], ['left', 'right']),
+])
+def test_a_box_at_the_image_edge_is_cut(box, sides):
+    """A box within EDGE_MARGIN_PX of a 256x256 image's edge is cut there, on the side named."""
+    assert cut_sides(box, 256, 256) == sides
+
+
+def test_the_box_around_a_mask_ends_after_its_last_pixel():
+    """The box spans the masked pixels; an empty mask has none."""
+    mask = np.zeros((H, W), bool)
+    assert mask_box(mask) is None
+    mask[10:20, 5:9] = True
+    assert mask_box(mask) == [5.0, 10.0, 9.0, 20.0]

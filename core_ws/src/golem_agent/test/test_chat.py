@@ -16,6 +16,7 @@ from std_srvs.srv import Trigger
 # answers with its prompt and arguments; the prompt 'long' runs until it is ended
 STAND_IN = """#!/bin/bash
 text=$(cat)
+echo '{"type":"system","subtype":"init","model":"claude-x"}'
 say() { printf '{"type":"assistant","session_id":"s1","message":{"content":[%s]}}\\n' "$1"; }
 say "{\\"type\\":\\"text\\",\\"text\\":\\"$text|$*\\"}"
 [ "$text" != long ] || sleep 60
@@ -89,6 +90,21 @@ def test_a_prompt_is_a_turn_of_one_conversation(talk):
     assert _texts(log, 'text')[1].endswith('--resume s1')
 
 
+def test_says_the_model_and_the_effort_it_runs(talk):
+    """The effort shown is the one passed to the agent; the model is the one the agent reports."""
+    _, operator, log, _, _ = talk
+    models = []
+    latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    operator.create_subscription(
+        String, '/agent/model', lambda m: models.append(m.data), latched)
+    assert _until(lambda: models == [f'model known after a prompt, {chat.EFFORT} effort'])
+    operator.say('hello')
+    assert _until(lambda: _texts(log, 'text') and len(models) == 2)
+    assert models[1] == f'claude-x, {chat.EFFORT} effort'
+    assert f'--effort {chat.EFFORT}' in _texts(log, 'text')[0]
+    assert not _texts(log, 'model')
+
+
 def test_a_failed_turn_says_why(talk):
     """What the agent prints without JSON and its exit status reach the operator."""
     _, operator, log, states, _ = talk
@@ -149,6 +165,11 @@ def test_parses_claudes_events():
                                     'content': 'no'})) == (None, [('error', 'no')])
     assert chat.parse('{"type":"result","is_error":true,"session_id":"x","errors":["gone"]}') == \
         (None, [('error', 'gone')])
+    assert chat.parse('{"type":"system","subtype":"init","model":"claude-x"}') == \
+        (None, [('model', 'claude-x')])
+    for model, entries in (('claude-y', [('model', 'claude-y')]), ('<synthetic>', [])):
+        assert chat.parse(json.dumps({'type': 'assistant', 'session_id': 's', 'message': {
+            'model': model, 'content': []}})) == ('s', entries)
     assert chat.parse('{"type":"system"}\n') == (None, []) == chat.parse('\n')
 
 

@@ -160,6 +160,27 @@ TEST_F(Panel, KeepsEachStartChecksWarning)
   EXPECT_TRUE(checks->text().contains("clock"));
 }
 
+// The agent's model and effort stand beside its state, and go with the agent.
+TEST_F(Panel, ShowsTheAgentsModel)
+{
+  using std_msgs::msg::String;
+  const auto latched = rclcpp::QoS(1).transient_local();
+  auto agent = robot->create_publisher<String>("/agent/state", latched);
+  auto model = robot->create_publisher<String>("/agent/model", latched);
+  auto * shown = panel.findChild<QLabel *>("state");
+  String text;
+  text.data = "idle";
+  agent->publish(text);
+  text.data = "claude-x, medium effort";
+  model->publish(text);
+  EXPECT_TRUE(until([&] {
+      return shown->text().endsWith("Agent: idle (claude-x, medium effort)");
+    })) << shown->text().toStdString();
+  agent.reset();
+  model.reset();
+  EXPECT_TRUE(until([&] {return shown->text().endsWith("Agent: not running");}));
+}
+
 // A typed line goes to the agent once; without one it stays in the box.
 TEST_F(Panel, SendsWhatTheOperatorTypes)
 {

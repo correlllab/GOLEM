@@ -367,6 +367,7 @@ class _Finder(_Node):
         self.object_memory = ObjectMemory()
         self.world_frame = 'camera_init'
         self.head_sees, self.aimed_sees, self.fixed_sees = head_sees, aimed_sees, fixed_sees
+        self.head_cut = []
         self.aperture = None
         # the pelvis's world pose the head's clouds are expressed in
         self.head_from = None
@@ -384,8 +385,8 @@ class _Finder(_Node):
         """Return the head camera's result."""
         self.calls.append('head')
         cloud = np.full((40, 3), 0.3)
-        return ((cloud, cloud, None, self.head_from) if self.head_sees
-                else (None, None, 'no mask', None))
+        return ((cloud, cloud, None, self.head_from, self.head_cut) if self.head_sees
+                else (None, None, 'no mask', None, []))
 
     def aimed_look(self, obj, point_p, arms, run, gh):
         """Record the aim and return its sighting."""
@@ -406,6 +407,28 @@ def test_the_head_finds_it_first_and_the_memory_learns_it():
     found, why = f.find_target('cube', RUN, GH, ['left', 'right'], f.head)
     assert why is None and found.camera == 'head' and f.calls == ['head']
     assert f.object_memory.recall('cube').source == 'head'
+
+
+def test_a_cut_head_sighting_leaves_a_whole_one_in_the_memory():
+    """The part in view is the caller's answer, but the memory keeps the older, whole object."""
+    f = _Finder(True, True, True)
+    whole = f.find_target('cube', RUN, GH, ['left'], f.head)[0].entry
+    f.head_cut = ['bottom']
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert why is None and found.camera == 'head' and found.entry is whole
+    assert f.object_memory.recall('cube') is whole
+
+
+def test_a_cut_head_sighting_is_remembered_until_a_whole_one_comes():
+    """Without a whole sighting the part in view still says where to look."""
+    f = _Finder(True, True, True)
+    f.head_cut = ['bottom']
+    first = f.find_target('cube', RUN, GH, ['left'], f.head)[0].entry
+    assert first.cut and f.object_memory.recall('cube') is first
+    assert f.find_target('cube', RUN, GH, ['left'], f.head)[0].entry is not first
+    f.head_cut = []
+    f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert not f.object_memory.recall('cube').cut
 
 
 def test_a_head_sighting_is_anchored_with_the_pose_its_clouds_are_in():
@@ -674,7 +697,7 @@ def test_a_holding_hand_looks_last_and_never_opens():
     node.reach = lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.4, travel_joint='y')
     node.object_memory.hold('purple block', 'right', 0.0)
     found, why = node.find_target('blue block', RUN, GH, ['left'],
-                                  lambda: (None, None, 'no mask', None))
+                                  lambda: (None, None, 'no mask', None, []))
     assert why is None and found.camera == 'right_hand'
     assert 'right' not in node.opened and 'left' in node.opened
     looks = [m for m in node.moves if m[1]['right'] != node.moves[0][1]['right']]

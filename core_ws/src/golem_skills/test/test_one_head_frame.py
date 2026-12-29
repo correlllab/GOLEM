@@ -19,10 +19,12 @@ class SwayingHead(GraspDetection, Perception):
         self.now, self.segmented, self.lifted = 0, [], []
         self.poses, self.carried = 0, []
         self.rows = slice(5, 15)
+        self.depth, self.masks = np.full((20, 20), 0.8, np.float32), []
 
     def head_frame(self):
         """Return the latest frame."""
-        return SimpleNamespace(color=self.now, number=self.now)
+        info = SimpleNamespace(k=[40.0, 0.0, 10.0, 0.0, 40.0, 10.0, 0.0, 0.0, 1.0])
+        return SimpleNamespace(color=self.now, number=self.now, depth=self.depth, info=info)
 
     def latest_image(self):
         """Return the latest colour image."""
@@ -40,6 +42,7 @@ class SwayingHead(GraspDetection, Perception):
     def frame_to_cloud(self, frame, mask, target_frame='pelvis', *_args, now=None, **_kwargs):
         """Note the frame a cloud is lifted from and the pelvis pose it is carried to."""
         self.lifted.append(frame.number)
+        self.masks.append(mask)
         self.carried.append(now)
         return np.zeros((MIN_GRASP_POINTS, 3))
 
@@ -183,3 +186,19 @@ def test_a_colour_image_is_never_paired_with_the_depth_before_it():
     frame = head.head_frame()
     assert frame.stamp == (1, 68000000) and frame.depth[0, 0] == pytest.approx(0.6)
     assert head.latest_image().header.stamp.nanosec == 68000000
+
+
+def test_a_head_sighting_leaves_what_is_behind_the_object_out():
+    """The mask's last column shows the table: it is not lifted."""
+    head = SwayingHead()
+    head.depth[:, 14] = 1.0
+    assert head.head_sighting('block', head.head_frame(), None, GOAL)[2] is None
+    assert head.masks[0][5:15, 5:14].all() and not head.masks[0][:, 14].any()
+
+
+def test_a_head_sighting_of_two_things_in_one_mask_says_so():
+    """A finger over part of the object's mask gives no cloud, and the reason."""
+    head = SwayingHead()
+    head.depth[:, 7:12] = 0.2
+    cloud, _, why, _, _ = head.head_sighting('block', head.head_frame(), None, GOAL)
+    assert cloud is None and "'block'" in why and 'at another depth' in why

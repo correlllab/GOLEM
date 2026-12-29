@@ -174,3 +174,30 @@ def test_a_free_spot_may_lie_on_something_wider_than_the_picture():
     whole = [0.0, 0.0, float(W), float(H)]
     r = node._on_point_object(request(node, box=whole, surface=True), Srv.Response())
     assert r.success, r.message
+
+
+def test_a_finger_in_front_of_the_object_does_not_replace_a_good_sighting():
+    """Points on the finger would give the object the size and middle of both."""
+    node = _Node()
+    node.mask = np.zeros((H, W), np.uint8)
+    node.mask[H // 2 - 7:H // 2 + 7, W // 2 - 7:W // 2 + 7] = 255
+    assert node._on_point_object(request(node), Srv.Response()).success
+    before = node.object_memory.recall('blue block')
+    depth = np.full((H, W), 1.0, np.float32)
+    depth[node.mask > 0] = 0.9
+    depth[:, W // 2:W // 2 + 14] = 0.3
+    r = node._on_point_object(request(node, depth=depth_msg(TAKEN, depth)), Srv.Response())
+    assert not r.success and 'in front of the rest' in r.message and 'another side' in r.message
+    assert node.object_memory.recall('blue block') is before
+
+
+def test_a_finger_at_the_rim_does_not_change_the_size():
+    """The mask's last column on a finger half way to the camera is left out."""
+    node = _Node()
+    want = node._on_point_object(request(node), Srv.Response()).size
+    depth = np.full((H, W), 1.0, np.float32)
+    depth[node.mask > 0] = 0.9
+    depth[:, W // 2 + 19:] = 0.3
+    r = node._on_point_object(request(node, depth=depth_msg(TAKEN, depth)), Srv.Response())
+    assert r.success and r.size.z < 0.01
+    assert r.size.x == pytest.approx(want.x, abs=0.03)

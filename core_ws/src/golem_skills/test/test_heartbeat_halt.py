@@ -11,6 +11,7 @@ from geometry_msgs.msg import Point, Pose, Quaternion
 from golem_skills.arm_planner import PlanOutcome, obstacles_unknown
 from golem_skills.base import SkillsBase
 from golem_skills.robots import robot_profile
+from golem_skills.skills.hand_look import posture_pose
 import pytest
 import rclpy
 from rclpy.task import Future
@@ -224,6 +225,12 @@ def test_without_leg_limits_the_guard_is_off(skills):
     assert skills.arm_halt_reason() is None
 
 
+def _straight_to_prep(skills):
+    """Send the hands to POSTURE as one direct move; return reached."""
+    return skills._send_grasp_move(
+        {arm: posture_pose(pose) for arm, pose in POSTURE.items()}, 60.0, None, False, 'prep')
+
+
 def test_silent_leg_readings_cancel_the_arm_goal_in_flight(skills):
     """SAFETY: a move on its way when the leg readings stop is canceled, and nothing retracts."""
     client = FakeArmClient()
@@ -233,7 +240,7 @@ def test_silent_leg_readings_cancel_the_arm_goal_in_flight(skills):
     skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
+        target=lambda: outcome.append(_straight_to_prep(skills)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:
@@ -263,7 +270,7 @@ def test_a_silent_heartbeat_cancels_the_arm_goal_in_flight(skills):
     skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
+        target=lambda: outcome.append(_straight_to_prep(skills)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:
@@ -289,7 +296,7 @@ def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
+        target=lambda: outcome.append(_straight_to_prep(skills)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:

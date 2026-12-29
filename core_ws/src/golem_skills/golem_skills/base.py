@@ -1485,14 +1485,13 @@ class SkillsBase(SkillClients, Perception, Node):
         return (bool(self.get_parameter('visual_servoing').value)
                 and bool(self.robot.hand_cameras))
 
-    def goto_posture(self, name, posture, outer_gh=None, plan=True,
-                     timeout_sec=POSTURE_TIMEOUT_SEC):
+    def goto_posture(self, name, posture, outer_gh=None, timeout_sec=POSTURE_TIMEOUT_SEC):
         """
         Move both pinch frames to `posture`; return reached.
 
         `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
         pelvis frame (the profile's prep_posture or staging_postures); `name`
-        names it in the log. Planned by default, since the arms start wherever
+        names it in the log. Planned, since the arms start wherever
         the last move left them. Reached within POSTURE_LIN_TOL /
         POSTURE_ANG_TOL. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
@@ -1514,8 +1513,8 @@ class SkillsBase(SkillClients, Perception, Node):
         if self.balance_halt_reason() is not None:
             return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
         deadline = self.robot_now() + float(timeout_sec)
-        ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
-        if not ok and plan and self._last_planning_failed and not (
+        ok = self._posture_move(targets, timeout_sec, outer_gh, True, f'posture {name!r}')
+        if not ok and self._last_planning_failed and not (
                 self._last_goal_blocked or self._last_way_unchecked):
             ok = self._posture_fallback(name, targets, deadline, outer_gh)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')

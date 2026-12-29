@@ -469,6 +469,7 @@ def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
     s = Skill()
     s.goal_end, sent = left, []
     s.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+    s.arms_ready_to_walk = lambda _gh: None
     s._navigate_cli = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
     s._send_action = lambda *_a, result_timeout, **_k: sent.append(result_timeout)
     assert NavigateSkill._walk_to(s, 1.0, 2.0, 0.0, s.run, s.gh, limit=limit) is not None
@@ -485,12 +486,12 @@ def test_a_head_look_remembers_the_object_and_how_it_was_picked(boxed, by_name):
     node = SimpleNamespace(
         head_frame=lambda: 'frame',
         find_box=lambda *a, **k: asked.append((a, k)) or (boxed, None),
-        head_sighting=lambda *_a: (cloud, scene, None, seen_from),
+        head_sighting=lambda *_a: (cloud, scene, None, seen_from, ['left']),
         remember_seen=lambda *a, **k: written.append((a, k)) or 'entry')
     found = FindObject._head_look(node, 'cube', None, None)
     assert asked == [(('cube', 'frame', None), {'any_one': True})]
     assert written == [(('cube', cloud, 'head', scene, seen_from),
-                        {'by_name': by_name, 'doubted': boxed.several})]
+                        {'by_name': by_name, 'doubted': boxed.several, 'cut': True})]
     assert found.obj_cloud is cloud and found.seen_from is seen_from and found.entry == 'entry'
 
 

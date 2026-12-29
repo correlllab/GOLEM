@@ -29,6 +29,9 @@
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>pinocchio</exec_depend>
+  <!-- hand_wrench_node.py -->
+  <exec_depend>custom_ros_messages</exec_depend>
+  <exec_depend>golem_ros2_models</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>

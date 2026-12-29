@@ -32,6 +32,7 @@ def test_nothing_confirmed_bounds_no_step_and_allows_no_search():
     assert b.ready()[0] is None and 'no workspace state' in b.ready()[1]
     b.hear(False, 'no polygon is confirmed')
     assert b.inside_workspace(100.0, 0.0, 0.0) == (True, '')
+    assert b.in_doubt() is None
     assert b.ready() == (None, 'no polygon is confirmed')
     b.now = 5.0
     assert b.inside_workspace(100.0, 0.0, 0.0) == (True, '')
@@ -54,7 +55,7 @@ def test_doubt_and_silence_stop_both():
     """After a map jump, or when the node dies with a polygon in force, nothing moves."""
     b = Bounds()
     b.hear(False, 'the map moved', SQUARE)
-    assert b.ready() == (None, 'the map moved')
+    assert b.ready() == (None, 'the map moved') and b.in_doubt() == 'the map moved'
     assert b.inside_workspace(3.0, 3.0, 0.0) == (False, 'the map moved')
     b.hear(True, '', SQUARE)
     b.now = 1.5

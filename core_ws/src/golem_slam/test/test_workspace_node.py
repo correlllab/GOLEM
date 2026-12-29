@@ -3,6 +3,7 @@ import math
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
@@ -40,7 +41,7 @@ class _World:
         self.robot, self.map_to_odom = (3.0, 3.0, 0.0), (0.0, 0.0, 0.0)
         self.cancels, self.mapping, self.planning, self.mask = 0, True, True, None
         # TF goes on; Nav2 sends 0.3 m/s ahead; the speeds that came through the node
-        self.tracking, self.driving, self.passed = True, False, []
+        self.tracking, self.driving, self.passed, self.velocity = True, False, [], 0.3
         self.helper = rclpy.create_node('workspace_test_world')
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
@@ -60,6 +61,8 @@ class _World:
         self.node = WorkspaceNode(parameter_overrides=[
             Parameter(name, value=value)
             for name, value in parameters.items()])
+        # the tests put the robot elsewhere at once, which the odometry's watch takes for a fault
+        self.node.odometry.update = lambda *_: ''
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.helper)
         self.executor.add_node(self.node)
@@ -104,7 +107,7 @@ class _World:
         """Send Nav2's velocity while driving."""
         if self.driving:
             msg = Twist()
-            msg.linear.x = 0.3
+            msg.linear.x = self.velocity
             self.nav2.publish(msg)
 
     def speed(self):
@@ -303,6 +306,51 @@ def test_a_stopped_drive_does_not_go_on_when_the_pose_returns(world):
     assert world.wait(lambda: world.speed() == 0.3)
 
 
+@pytest.mark.parametrize('bounded', [True, False])
+def test_a_jump_of_the_odometry_stops_nav2_until_the_operator_confirms(world, bounded):
+    """
+    The pose is young and wrong after a jump: no later goal drives either, polygon or not.
+
+    The reason is in the state, which the skills and RViz read.
+    """
+    del world.node.odometry.update
+    if bounded:
+        world.node.draft = list(SQUARE)
+        world.node.confirm()
+    world.driving = True
+    assert world.wait(lambda: world.ready() == bounded and world.speed() == 0.3)
+    time.sleep(0.5)  # the watch needs a pose from before the jump
+    world.robot = (3.0, 3.8, 0.0)
+    assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
+    assert world.wait(lambda: world.cancels > 0)
+    assert not world.ready() and 'the odometry moved 0.80 m' in world.node.state().reason
+    world.driving = False
+    time.sleep(1.5)
+    world.driving, world.passed[:] = True, []
+    assert world.wait(lambda: len(world.passed) > 10)
+    assert not any(world.passed), 'a new goal drove on the wrong position'
+    world.driving = False
+    world.node.confirm()
+    assert world.wait(lambda: world.ready() == bounded)
+    time.sleep(1.5)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+
+
+def test_clear_does_not_trust_the_position_again(world):
+    """Taking the polygon away after a jump leaves the drive stopped."""
+    del world.node.odometry.update
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    time.sleep(0.5)  # the watch needs a pose from before the jump
+    world.robot = (3.0, 3.8, 0.0)
+    assert world.wait(lambda: world.node.lost)
+    world.node.clear()
+    world.driving = True
+    assert world.wait(lambda: len(world.passed) > 10)
+    assert not any(world.passed)
+
+
 def test_the_stop_margin_holds_the_commands_too(world):
     """Past the stop margin Nav2's commands are zero at once, not only its goals canceled."""
     world.node.draft = list(SQUARE)
@@ -311,6 +359,35 @@ def test_the_stop_margin_holds_the_commands_too(world):
     assert world.wait(lambda: world.speed() == 0.3)
     world.robot = (5.3, 3.0, 0.0)
     assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
+
+
+def test_a_drive_with_the_arms_away_from_home_is_logged(world, monkeypatch):
+    """Nav2's outline covers the hands only at home: elsewhere each drive says so, and goes on."""
+    logged, hand = [], [0.466, 0.21]
+    lookup = world.node._lookup
+    monkeypatch.setattr(world.node, 'hands', [['left_grasp_frame', 0.466, 0.2095]])
+    monkeypatch.setattr(world.node, '_lookup', lambda parent, child: (
+        ((*hand, 0.0), None) if child == 'left_grasp_frame' else lookup(parent, child)))
+    monkeypatch.setattr(world.node, 'get_logger', lambda: SimpleNamespace(
+        warn=lambda text, **_: logged.append(text), info=lambda *_: None))
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    assert not logged
+    hand[:] = 0.25, 0.28  # golem_skills' prep
+    assert world.wait(lambda: logged)
+    assert 'left_grasp_frame' in logged[0] and world.speed() == 0.3
+
+
+def test_a_velocity_that_is_no_number_is_zero(world):
+    """SAFETY: Nav2's smoother drops NaN and repeats its last velocity, so zero goes on instead."""
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    for velocity in (math.nan, math.inf):
+        world.velocity = velocity
+        assert world.wait(lambda: world.speed() == 0.0)
+    world.velocity = 0.3
+    assert world.wait(lambda: world.speed() == 0.3)
+    assert set(world.passed) == {0.0, 0.3} and not world.cancels
 
 
 def test_a_clock_set_back_does_not_make_an_old_pose_fresh(world, monkeypatch):

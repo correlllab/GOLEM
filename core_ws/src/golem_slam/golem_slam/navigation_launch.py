@@ -44,19 +44,20 @@ DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
                  ('level_odom', 'min_floor_depth'), ('self_filter', 'finger_pairs'),
+                 ('floor_map', 'drop_max'), ('floor_map', 'slope_max_deg'),
                  ('footprint', 'arm_links'), ('footprint', 'padding'),
-                 ('workspace', 'stop_margin'))
+                 ('workspace', 'stop_margin'), ('workspace', 'hands'))
 
 
 def loaded_place(places_dir, name, robot):
     """
-    Return the paths of a place's octree and polygon, '' for each it has not.
+    Return the paths of a place's octree, polygon and floor, '' for each it has not.
 
     name: the place, '' for none. RuntimeError, before any node starts: the place cannot be
     used or was saved with another robot.
     """
     if not name:
-        return '', ''
+        return '', '', ''
     try:
         place = places.read_place(os.path.expanduser(places_dir), name)
     except ValueError as error:
@@ -65,7 +66,8 @@ def loaded_place(places_dir, name, robot):
         raise RuntimeError(f"golem_slam: load_map: {name!r} is the {place['robot']}'s map, not "
                            f"the {robot}'s: their lidars see other heights")
     return (os.path.join(place['path'], places.OCTREE),
-            os.path.join(place['path'], places.POLYGON) if place['polygon'] else '')
+            os.path.join(place['path'], places.POLYGON) if place['polygon'] else '',
+            os.path.join(place['path'], places.FLOOR) if place['floor'] else '')
 
 
 def _config_dir():
@@ -111,8 +113,8 @@ def _pipeline(context):
     body_footprint = local_footprint(LaunchConfiguration('nav2_params_file').perform(context))
     arm_footprint = LaunchConfiguration('arm_footprint').perform(context).lower() == 'true'
 
-    octree, polygon = loaded_place(LaunchConfiguration('places_dir').perform(context),
-                                   LaunchConfiguration('load_map').perform(context), robot)
+    octree, polygon, floor = loaded_place(LaunchConfiguration('places_dir').perform(context),
+                                          LaunchConfiguration('load_map').perform(context), robot)
     # SAFETY: only a simulated robot drives inside a loaded polygon without the operator's look
     # at whether the map fits the room
     confirmed = bool(polygon) and use_sim_time.perform(context).lower() == 'true'
@@ -205,6 +207,17 @@ def _pipeline(context):
         remappings=[('cloud_in', '/cloud_body_filtered')],
     )
 
+    # The floor's height per cell and the drops below it (/floor_map, golem_slam/floor_map.py).
+    # For RViz: nothing else reads it.
+    floor_map_node = Node(
+        package='golem_slam',
+        executable='floor_map',
+        name='floor_map',
+        output='screen',
+        parameters=[profile['floor_map'], {'floor_file': floor, 'use_sim_time': use_sim_time}],
+        remappings=[('cloud', '/cloud_body_filtered'), ('floor_map', '/floor_map')],
+    )
+
     # 2D scan for slam_toolbox and the local costmap obstacle layer.
     pointcloud_to_laserscan_node = Node(
         package='pointcloud_to_laserscan',
@@ -268,6 +281,8 @@ def _pipeline(context):
                      'confirmed': confirmed,
                      'footprint': ParameterValue(body_footprint, value_type=str),
                      'stop_margin': float(profile['workspace']['stop_margin']),
+                     'hands': ParameterValue(yaml.safe_dump(profile['workspace']['hands']),
+                                             value_type=str),
                      'use_sim_time': use_sim_time}],
     )
 
@@ -308,12 +323,12 @@ def _pipeline(context):
     # lifecycle_manager_navigation with autostart.
     nav2_bringup_dir = get_package_share_directory('nav2_bringup')
     # navigation_launch.py takes no BT argument; bt_navigator reads its tree
-    # from the params file, so point that key at the robot's installed tree.
+    # from the params file, so point that key at the installed humanoid tree.
     nav2_params = RewrittenYaml(
         source_file=LaunchConfiguration('nav2_params_file'),
         param_rewrites={'default_nav_to_pose_bt_xml': os.path.join(
             get_package_share_directory('golem_slam'), 'behavior_trees',
-            f'navigate_to_pose_{robot}.xml')},
+            'navigate_to_pose_humanoid.xml')},
         convert_types=True,
     )
     # The topic Nav2's smoothed commands go out on. Humble's navigation_launch
@@ -343,7 +358,8 @@ def _pipeline(context):
     ])
 
     return [livox_frame_tf, fast_lio_node, body_to_pelvis_node, level_odom_node,
-            self_filter_node, level_cloud_node, octomap_node, pointcloud_to_laserscan_node,
+            self_filter_node, level_cloud_node, octomap_node, floor_map_node,
+            pointcloud_to_laserscan_node,
             slam_toolbox_node, *([dynamic_footprint_node] if arm_footprint else []),
             workspace_node, places_node, nav2_launch]
 

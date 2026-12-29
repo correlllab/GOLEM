@@ -10,7 +10,7 @@ other workspace perception packages; the servers share only this package's
 
 | Executable | Service | Interface | Notes |
 |---|---|---|---|
-| `sam_server` | `/sam_segment` | `custom_ros_messages/srv/SamSegment` | SAM3 promptable segmentation. Loads `weights/sam3.pt`. |
+| `sam_server` | `/sam_segment` | `custom_ros_messages/srv/SamSegment` | SAM3 segmentation from a name and boxes. With a positive box it answers with the mask that fits the box, or fails if none does; by name alone, with the best score. `alike` counts the objects that fit about as well: more than one means the prompt does not say which is meant. Loads `weights/sam3.pt`. |
 | `graspgen_server` | `/graspgen` | `custom_ros_messages/srv/GraspGen` | GraspGenX 6-DOF grasp planning. Loads `weights/graspgen/release/{gen,dis}`. |
 | `yolo_server` | pub/sub: `<image_topic>/detections` | `custom_ros_messages/msg/DetectionBundle` | YOLO-World open-vocabulary detection. Subscribes to N `image_topics` (CompressedImage), publishes a DetectionBundle per input topic at `publish_rate_hz` (default 5 Hz). Classes come from the live `queries` param. Loads `weights/yolo_world_battery_best.pt`. |
 | `embedding_server` | `/embed` | `custom_ros_messages/srv/Embed` | Images or texts → unit vectors in one space (SigLIP base, `google/siglip-base-patch16-256`, 768-d), so a text vector ranks images by inner product. Loads `weights/siglip-base-patch16-256/` when present, else downloads from HuggingFace. At most 64 inputs per request. |
@@ -68,5 +68,7 @@ the maximum length (SigLIP's training convention), on a stubbed model; it needs 
 or weights.
 `test/test_graspgen_server.py` checks `graspgen_server`'s model lock timeout and gripper
 width lookup without loading weights. `test/test_lifecycle.py` checks startup log
-retention, `clear_logs`, and ordered server teardown on spin errors. The other servers
-have no tests.
+retention, `clear_logs`, and ordered server teardown on spin errors.
+`test/test_mask_choice.py` and `test/test_sam_server.py` check which mask `sam_server`
+answers with and how many objects it counts, on a stubbed model. `yolo_server` has no
+tests.

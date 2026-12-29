@@ -141,3 +141,63 @@ def test_no_pointing_while_a_skill_runs():
     r = node._on_point_object(request(node), Srv.Response())
     assert not r.success and 'grasp is running' in r.message
     assert node._skill_slot.enter('place') is not None
+
+
+@pytest.mark.parametrize('rows, cols, edge', [
+    ((H - 3, H), (20, 40), 'the bottom edge'),             # a sliver
+    ((H - 21, H - 1), (20, 40), 'the bottom edge'),        # nearly whole: it cannot be told
+    ((10, 20), (0, W), 'the left and right edge'),         # wider than the picture
+])
+def test_an_object_cut_by_the_picture_does_not_replace_a_good_sighting(rows, cols, edge):
+    """The part in view has another middle and size, so the older whole sighting stays."""
+    node = _Node()
+    assert node._on_point_object(request(node), Srv.Response()).success
+    before = node.object_memory.recall('blue block')
+    node.mask = np.zeros((H, W), np.uint8)
+    node.mask[slice(*rows), slice(*cols)] = 255
+    r = node._on_point_object(request(node), Srv.Response())
+    assert not r.success and f'cut off at {edge}' in r.message and 'step back' in r.message
+    assert node.object_memory.recall('blue block') is before
+
+
+def test_an_object_near_the_edge_but_whole_is_remembered():
+    """A few free pixels between the object and the picture's edge are enough."""
+    node = _Node()
+    node.mask = np.zeros((H, W), np.uint8)
+    node.mask[H - 24:H - 4, 4:44] = 255
+    assert node._on_point_object(request(node), Srv.Response()).success
+
+
+def test_a_free_spot_may_lie_on_something_wider_than_the_picture():
+    """A spot has no outline to be cut, so a box over the whole picture is fine."""
+    node = _Node()
+    whole = [0.0, 0.0, float(W), float(H)]
+    r = node._on_point_object(request(node, box=whole, surface=True), Srv.Response())
+    assert r.success, r.message
+
+
+def test_a_finger_in_front_of_the_object_does_not_replace_a_good_sighting():
+    """Points on the finger would give the object the size and middle of both."""
+    node = _Node()
+    node.mask = np.zeros((H, W), np.uint8)
+    node.mask[H // 2 - 7:H // 2 + 7, W // 2 - 7:W // 2 + 7] = 255
+    assert node._on_point_object(request(node), Srv.Response()).success
+    before = node.object_memory.recall('blue block')
+    depth = np.full((H, W), 1.0, np.float32)
+    depth[node.mask > 0] = 0.9
+    depth[:, W // 2:W // 2 + 14] = 0.3
+    r = node._on_point_object(request(node, depth=depth_msg(TAKEN, depth)), Srv.Response())
+    assert not r.success and 'in front of the rest' in r.message and 'another side' in r.message
+    assert node.object_memory.recall('blue block') is before
+
+
+def test_a_finger_at_the_rim_does_not_change_the_size():
+    """The mask's last column on a finger half way to the camera is left out."""
+    node = _Node()
+    want = node._on_point_object(request(node), Srv.Response()).size
+    depth = np.full((H, W), 1.0, np.float32)
+    depth[node.mask > 0] = 0.9
+    depth[:, W // 2 + 19:] = 0.3
+    r = node._on_point_object(request(node, depth=depth_msg(TAKEN, depth)), Srv.Response())
+    assert r.success and r.size.z < 0.01
+    assert r.size.x == pytest.approx(want.x, abs=0.03)

@@ -439,7 +439,9 @@ class FrontierExploreSkill:
         Each round waits up to MAP_WAIT for a /map newer than the last goal's
         end and a costmap COSTMAP_LAG newer than that map, then uses the latest
         it has. A failed or blocked goal is blacklisted; a goal reached or
-        seen on the way counts in goals_reached.
+        seen on the way counts in goals_reached. Aborts when a goal failed because the
+        workspace allows no driving now, and when goals were sent but none was reached:
+        the map is not explored then.
         """
         min_cells = request.min_frontier_cells or DEFAULT_MIN_CELLS
         blacklist_radius = request.blacklist_radius or DEFAULT_BLACKLIST_RADIUS
@@ -454,6 +456,7 @@ class FrontierExploreSkill:
             f'goal_timeout {goal_timeout:.0f} s, timeout {run.remaining():.0f} s'
         )
         blacklist, reached, sent, succeeded, failed, seen = [], [], 0, 0, 0, 0
+        reason = ''
         last_end = None
         round_start, grid = self.now(), None
         while True:
@@ -497,6 +500,10 @@ class FrontierExploreSkill:
                 f'candidates; robot at ({robot[0]:.2f}, {robot[1]:.2f}), /map and costmap '
                 f'{self.now() - grid.stamp:.1f} and {self.now() - costmap.stamp:.1f} s old'
             )
+            if goal is None and failed and not run.result.goals_reached:
+                return run.abort(
+                    f'not explored: none of {sent} frontier goal(s) reached, the last failed '
+                    f'({reason})')
             if goal is None:
                 return run.succeed(
                     f'map explored: {run.result.goals_reached} of {sent} frontier '
@@ -505,6 +512,10 @@ class FrontierExploreSkill:
                 )
             if not run.phase('navigating', 0.5):
                 return run.result
+            # before each goal: another skill may have moved the arms since the last
+            why = self.arms_ready_to_walk(gh)
+            if why is not None:
+                return run.abort(f'not walking: {why}')
             sent += 1
             log.info(
                 f'goal {sent}: ({goal.x:.2f}, {goal.y:.2f}) yaw {math.degrees(goal.yaw):.0f} '
@@ -543,3 +554,8 @@ class FrontierExploreSkill:
                     f'goal {sent}: failed ({reason}) after {last_end - start:.1f} s; '
                     'blacklisted'
                 )
+                doubt = self.workspace_bounds.in_doubt()
+                if doubt is not None:
+                    return run.abort(
+                        f'not explored: the robot may not drive now: {doubt}; '
+                        f'{run.result.goals_reached} of {sent} frontier goal(s) reached')

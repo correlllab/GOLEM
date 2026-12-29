@@ -15,7 +15,8 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
 
 It ends with the object in the head camera's view, or with why not: everything reachable was
 observed, or what stopped it. Only the head camera looks after a walk; the caller's own look
-uses the hands. The arms go to 'prep' before the first walk and stay where the search ends.
+uses the hands. The arms go to 'prep' for the first look and to the robot's walk_posture
+before each walk (the H1-2's 'home'; the G1's stay), and stay where the search ends.
 
 SAFETY: it drives only inside a workspace polygon the operator has confirmed (golem_slam's
 workspace node), checked before each walk; without one it does not walk. Each walk is one Nav2
@@ -451,13 +452,13 @@ class FindObject:
         if frame is not None:
             boxed, why = self.find_box(obj, frame, gh, any_one=True)
         if boxed is not None:
-            cloud, scene, why, seen_from = self.head_sighting(obj, frame, boxed, gh)
+            cloud, scene, why, seen_from, cut = self.head_sighting(obj, frame, boxed, gh)
         if cloud is None:
             self.get_logger().info(f'find: {obj!r} not in view: {why}')
             return None
         entry = self.remember_seen(obj, cloud, 'head', scene, seen_from,
                                    by_name=True if boxed.by_name else None,
-                                   doubted=boxed.several)
+                                   doubted=boxed.several, cut=bool(cut))
         return Found(cloud, scene, 'head', None, entry, seen_from)
 
     def _sighting(self, entry, how, found):

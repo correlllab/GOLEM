@@ -19,7 +19,7 @@ from typing import NamedTuple  # noqa: E402
 
 from custom_ros_messages.action import GraspFrameTarget  # noqa: E402
 import numpy as np  # noqa: E402
-from rclpy.action import ActionServer, CancelResponse  # noqa: E402
+from rclpy.action import CancelResponse  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 
 from golem_control.controllers.upper_ik import UpperController  # noqa: E402
@@ -27,6 +27,7 @@ from golem_control.lifecycle.ik_config import load_ik_config  # noqa: E402
 from golem_control.lifecycle.pairing import safety_torque_limits  # noqa: E402
 from golem_control.lifecycle.timing import robot_timer  # noqa: E402
 from golem_control.model.profile import load_profile  # noqa: E402
+from golem_control.ros.goal_server import GoalServer  # noqa: E402
 from golem_control.ros.grasp_server import (  # noqa: E402
     ARMS,
     GRASP_ACTION,
@@ -36,7 +37,6 @@ from golem_control.ros.grasp_server import (  # noqa: E402
     GoalTurns,
     GraspPosePublisher,
     REPLACED,
-    RESULT_KEPT_S,
     resolve_grasp_targets,
 )
 from golem_control.ros.ros_io import StaleStateError  # noqa: E402
@@ -116,13 +116,12 @@ class UpperControlNode(Node):
         )
         self._pose_pub = GraspPosePublisher(self, broadcast_stance=False)
         self.publisher_timer = robot_timer(self, 1.0 / PUBLISH_HZ, self.publisher_callback)
-        self.grasp_frame_target_server = ActionServer(
+        self.grasp_frame_target_server = GoalServer(
             self,
             GraspFrameTarget,
             GRASP_ACTION,
             execute_callback=self.grasp_frame_target_callback,
             cancel_callback=lambda _: CancelResponse.ACCEPT,
-            result_timeout=RESULT_KEPT_S,
         )
         self.get_logger().info(f'upper_control_node ready ({self.summary})')
 

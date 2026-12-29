@@ -22,7 +22,7 @@ from unitree_hg.msg import LowCmd, LowState
 from whole_body_harness import BEST_EFFORT, Rig, wait_for
 
 from golem_control.model.profile import load_profile
-from golem_control.ros import grasp_server, upper_node
+from golem_control.ros import goal_server
 from golem_control.ros.grasp_server import _QueuedGoal, GoalTurns, GraspTargetServer, REPLACED
 from golem_control.ros.upper_node import UpperControlNode
 
@@ -309,9 +309,8 @@ def ended(future, timeout=10.0):
 
 @pytest.fixture
 def kept_one_second(monkeypatch):
-    """Let the nodes keep an ended goal's result for 1 s."""
-    for module in (grasp_server, upper_node):
-        monkeypatch.setattr(module, 'RESULT_KEPT_S', 1)
+    """Let the nodes forget an ended goal after 1 s."""
+    monkeypatch.setattr(goal_server, 'RESULT_KEPT_S', 1)
 
 
 def test_ended_goals_leave_the_status_messages(kept_one_second, rig):

@@ -165,7 +165,7 @@ PRE_RELEASE_CLEARANCE_M = 0.08
 # and s of robot time each may take
 DESCENT_STEP_M = 0.02
 DESCENT_STEP_SEC = 6.0
-# m/s: the mean speed of the descent passed through (blend_straight_moves), up to the stop
+# m/s: the mean speed of the descent, up to the stop
 # DESCENT_STEP_M above the release pose, of the climbs beside the target, and of the way to
 # 'prep' at a marginal leg balance. Unmeasured on the real H1-2
 DESCENT_SPEED = 0.08
@@ -1021,7 +1021,8 @@ class PlaceSkill(PlaceServo):
         return self._straight_line_move(
             self.robot.pinch_frames[arm], pose, run, gh, DESCENT_STEP_M,
             LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-            label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame))
+            label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame),
+            speed=DESCENT_SPEED)
 
     def _log_balance(self, when):
         """

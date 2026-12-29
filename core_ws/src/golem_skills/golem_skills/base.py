@@ -216,19 +216,19 @@ ARM_RESULT_MARGIN_SEC = 10.0
 # included (the controllers' default is 5 s)
 POSTURE_TIMEOUT_SEC = 60.0
 # m, rad: the largest step one UNPLANNED /grasp_frame_target goal may ask of a
-# pinch frame; a longer one is sent as a straight line of goals this size
+# pinch frame at once; a longer one is passed through at BLEND_ROW_SPEED
 # (_send_grasp_move). golem_upper_ik runs a direct goal as fast as its joint
 # limits allow: 0.5-1.15 m/s for a 0.3-0.4 m move, and two such returns from a
 # stretched reach made the ALMI-standing H1-2 walk 0.72 m and fall (RoboCasa
-# Blocks sim); 0.10 m goals keep the hand near 0.2 m/s and the lean as at 0.08
-# m/s. Planned goals are timed by the planner (0.30 m/s) and never split.
+# Blocks sim); a hand near 0.2 m/s keeps the lean as at 0.08 m/s. Planned
+# goals are timed by the planner (0.30 m/s).
 DIRECT_GOAL_MAX_M = 0.10
 DIRECT_GOAL_MAX_RAD = 0.35
-# m, rad: an intermediate goal of a split move counts as reached within these
-# (the straight-line approach's tolerances); only the last uses the caller's
+# m, rad: a hand that stops on the way of a move within these of its goal goes on to the
+# next one; only the last goal uses the caller's tolerance
 SPLIT_LIN_TOL = 0.025
 SPLIT_ANG_TOL = 0.10
-# m, rad: how far apart the goals of a planned path are with blend_planned_moves; each is
+# m, rad: how far apart the goals of an arm move are; each is
 # replaced by the next once every hand is within BLEND_NEAR_M / BLEND_NEAR_RAD of it.
 # The whole-body controller solves each goal from the arms' present posture: with goals 5 cm
 # apart it can stop at a joint limit up to 5 cm short, with 2 cm it follows the planned path
@@ -274,9 +274,9 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     return goals
 
 
-def row_times(count, start, target, speed):
+def row_times(count, start, target, speed=BLEND_ROW_SPEED):
     """
-    Return when a hand is due at each of the `count` poses of line_waypoints(start, target).
+    Return when a hand is due at each of `count` poses evenly spaced from `start` to `target`.
 
     s from the start, for a smoothstep in time of mean speed `speed` [m/s] along the line,
     its turn counted as an arc of BLEND_ROT_RADIUS_M.
@@ -458,16 +458,6 @@ class SkillsBase(SkillClients, Perception, Node):
                 10, callback_group=self._cb_group)
             for arm in ARMS
         }
-        self.declare_parameter('blend_planned_moves', False, ParameterDescriptor(
-            description=('true: the pose goals of a planned arm move lie closer together and '
-                         'each replaces the one before it as the hand comes near, so the arms '
-                         'pass through them without stopping, no faster than the plan; needs '
-                         'an arm controller in which a newer goal replaces the running one; '
-                         'read per move')))
-        self.declare_parameter('blend_straight_moves', False, ParameterDescriptor(
-            description=('true: the same for the straight unplanned rows of the grasp and the '
-                         'place (take-off, transit, climb, and the descent up to its last '
-                         'step), at BLEND_ROW_SPEED; read per move')))
         # frame -> its 4x4 transform to its arm's pinch frame (fixed), read
         # from TF once (_pinch_offset)
         self._pinch_offsets = {}
@@ -1147,15 +1137,15 @@ class SkillsBase(SkillClients, Perception, Node):
         SAFETY: every arm goal of the skills passes here, and an unplanned one
         that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
         DIRECT_GOAL_MAX_RAD from its measured pose is sent as a straight line of
-        goals that size (split_direct_goal), each reached before the next, so
-        the arm controller never runs a long direct move at full speed. The
-        intermediate goals count as reached within SPLIT_LIN_TOL / SPLIT_ANG_TOL;
+        goals BLEND_STEP_M apart at BLEND_ROW_SPEED, so the arm controller never
+        runs a long direct move at full speed. A planned move goes as the waypoints
+        of its path (arm_planner.sample_trajectory_poses), at the plan's pace. The
+        hands pass through all goals but the last without stopping (_send_blended);
         the last is `_send_one_grasp_goal` with the caller's arguments, sharing
-        the `duration_sec` budget. A planned move goes as the waypoints of its path
-        (arm_planner.sample_trajectory_poses). When the pose of an arm in `targets` is
+        the `duration_sec` budget. When the pose of an arm in `targets` is
         not measured within GRASP_POSE_WAIT_SEC, no unplanned goal is sent: how long
-        the move is, is not known. `row`: (goals, times) of move_frame_along, sent through
-        _send_blended instead of the split; its goals are BLEND_STEP_M apart.
+        the move is, is not known. `row`: (goals, times) of move_frame_along, sent in
+        place of that straight line; `lin_tol` / `ang_tol` then hold on the way too.
 
         SAFETY: when the balance guard stops the move (balance_halt_reason), the
         arms go back to the poses the move started from (_retract_after_trip) and
@@ -1189,7 +1179,7 @@ class SkillsBase(SkillClients, Perception, Node):
 
     def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
                                stable_stop_msgs, lin_tol, ang_tol, row=None):
-        """Plan via golem_ompl (when `do_plan`) or split direct, then send poses identically."""
+        """Plan via golem_ompl (when `do_plan`) or lay a straight line, then send identically."""
         self._last_planning_failed = self._last_goal_blocked = self._last_way_unchecked = False
         halt = self.arm_halt_reason()
         if halt is not None:
@@ -1197,12 +1187,11 @@ class SkillsBase(SkillClients, Perception, Node):
             return False
         deadline = self.robot_now() + float(duration_sec)
         approximate = False
-        blend = do_plan and bool(self.get_parameter('blend_planned_moves').value)
+        way_tol = (max(lin_tol, SPLIT_LIN_TOL), max(ang_tol, SPLIT_ANG_TOL))
         if do_plan:
             plan = self.arm_planner.plan(
                 targets, self.latest_joint_state(), deadline,
-                BLEND_STEP_M if blend else DIRECT_GOAL_MAX_M,
-                BLEND_STEP_RAD if blend else DIRECT_GOAL_MAX_RAD,
+                BLEND_STEP_M, BLEND_STEP_RAD,
                 outer_gh=outer_gh, halt_check=self.arm_halt_reason)
             if not plan.ok:
                 self._last_planning_failed = True
@@ -1211,12 +1200,10 @@ class SkillsBase(SkillClients, Perception, Node):
                 self.get_logger().warn(
                     f'arm move [{tag}]: planning failed: {plan.message}; the arms did not move')
                 return False
-            goals = plan.poses
+            goals, times = plan.poses, plan.times
             approximate = plan.approximate
-            if len(goals) > 1:
-                self.get_logger().info(
-                    f'arm move [{tag}]: planned via golem_ompl, sent as {len(goals)} pose goals'
-                    + (', passed through' if blend else ''))
+            self.get_logger().info(
+                f'arm move [{tag}]: planned via golem_ompl, sent as {len(goals)} pose goal(s)')
         else:
             unmeasured = [arm for arm in targets if starts.get(arm) is None]
             if unmeasured:
@@ -1225,29 +1212,18 @@ class SkillsBase(SkillClients, Perception, Node):
                     'is not measured, so the move cannot be split into short goals')
                 return False
             if row is not None:
-                return self._send_blended(row[0], row[1], deadline, outer_gh, tag,
-                                          stable_stop_msgs, lin_tol, ang_tol, starts=starts)
-            goals = split_direct_goal(starts, targets)
-            if len(goals) > 1:
+                (goals, times), way_tol = row, (lin_tol, ang_tol)
+            elif len(split_direct_goal(starts, targets)) == 1:
+                goals, times = [targets], (0.0,)
+            else:
+                goals = split_direct_goal(starts, targets, BLEND_STEP_M, BLEND_STEP_RAD)
+                # as slow as the hand with the longest way needs
+                times = max((row_times(len(goals), starts[arm], targets[arm])
+                             for arm in targets), key=lambda due: due[-1])
                 self.get_logger().info(
-                    f'arm move [{tag}]: unplanned, sent as {len(goals)} goals of at most '
-                    f'{DIRECT_GOAL_MAX_M * 100:.0f}cm / {DIRECT_GOAL_MAX_RAD:.2f}rad')
-        if blend and len(goals) > 1:
-            ok = self._send_blended(goals, plan.times, deadline, outer_gh, tag, stable_stop_msgs,
-                                    lin_tol, ang_tol)
-        else:
-            for k, goal in enumerate(goals[:-1], 1):
-                left = deadline - self.robot_now()
-                if left <= 0.0 or not self._send_one_grasp_goal(
-                        goal, left, outer_gh, do_plan, f'{tag} {k}/{len(goals)}',
-                        ARM_MOVE_STABLE_STOP_MSGS, max(lin_tol, SPLIT_LIN_TOL),
-                        max(ang_tol, SPLIT_ANG_TOL)):
-                    return False
-            left = deadline - self.robot_now()
-            if left <= 0.0:
-                return False
-            ok = self._send_one_grasp_goal(goals[-1], left, outer_gh, do_plan, tag,
-                                           stable_stop_msgs, lin_tol, ang_tol)
+                    f'arm move [{tag}]: unplanned, sent as {len(goals)} pose goals')
+        ok = self._send_blended(goals, times, deadline, outer_gh, tag, do_plan, way_tol,
+                                stable_stop_msgs, lin_tol, ang_tol)
         # An approximate plan stops short of `targets` by design; judge against `targets`.
         if ok and approximate:
             return all(
@@ -1255,13 +1231,14 @@ class SkillsBase(SkillClients, Perception, Node):
                 for arm in targets)
         return ok
 
-    def _send_blended(self, goals, times, deadline, outer_gh, tag, stable_stop_msgs, lin_tol,
-                      ang_tol, starts=None):
+    def _send_blended(self, goals, times, deadline, outer_gh, tag, planned, way_tol,
+                      stable_stop_msgs, lin_tol, ang_tol):
         """
         Pass the arms through all but the last of a path's `goals`; return reached.
 
-        A planned path's, or with `starts` (arm -> the hand's pose) an unplanned row's, whose
-        goals are callables that return the goal as it is when its turn comes, or None.
+        A goal is arm -> Pose, or a callable that returns it as it is when its turn comes, or
+        None. `planned`: whether the path is golem_ompl's. `way_tol` (m, rad): how far off a
+        goal on the way a hand may stand and still go on to the next.
 
         Each goal goes out while the one before still runs, which the arm controller then ends
         as replaced: once every hand is within BLEND_NEAR_M / BLEND_NEAR_RAD of the running one
@@ -1273,19 +1250,13 @@ class SkillsBase(SkillClients, Perception, Node):
 
         SAFETY: whatever ends the move early, a goal that still runs then is canceled. One halt
         check judges the whole path, so that the contact guard's count goes on from goal to goal.
-        A row's goal is judged like any unplanned one: from where the hands are as it goes out
-        to its target, so the balance guard lets it go on only while it relieves.
+        Each unplanned goal is judged from where the hands are as it goes out to its target,
+        so the balance guard lets the move go on only while it relieves.
         """
-        planned = starts is None
-        # the halt check reads both dicts: a row changes them goal by goal
-        aim = dict(goals[-1]) if planned else goals[0]()
-        if aim is None:
-            return False
-        starts = {arm: self._latest_pinch_pose(arm) for arm in aim}
-        check = self._move_halt_check(aim, planned, starts, tag)
-        near = (BLEND_NEAR_M, BLEND_NEAR_RAD) if planned else (
-            min(BLEND_NEAR_M, lin_tol), min(BLEND_NEAR_RAD, ang_tol))
-        stood = (SPLIT_LIN_TOL, SPLIT_ANG_TOL) if planned else (lin_tol, ang_tol)
+        # the halt check reads both dicts, which change goal by goal
+        aim, starts = {}, {}
+        check = self._move_halt_check(aim, planned, starts, tag) if len(goals) > 1 else None
+        near = (min(BLEND_NEAR_M, way_tol[0]), min(BLEND_NEAR_RAD, way_tol[1]))
         began, running, ok = self.robot_now(), None, False
         late_at = began + BLEND_LATE_MAX_SEC
         try:
@@ -1294,22 +1265,21 @@ class SkillsBase(SkillClients, Perception, Node):
                 if left <= 0.0:
                     self.get_logger().warn(f'arm move [{tag}] ended on the way: out of time')
                     return False
-                if not planned:
-                    goal = goal()
-                    if goal is None:
-                        return False
-                    aim.update(goal)
-                    starts.update({arm: self._latest_pinch_pose(arm) for arm in goal})
+                goal = goal() if callable(goal) else goal
+                if goal is None:
+                    return False
+                aim.update(goal)
+                starts.update({arm: self._latest_pinch_pose(arm) for arm in goal})
                 handle, passed = self._pass_goal(
                     goal, began + times[k], left, outer_gh, f'{tag} {k + 1}/{len(goals)}', check,
-                    near, stood)
+                    near, way_tol)
                 running = handle or running
                 if not passed:
                     return False
                 late = self.robot_now() - (began + times[k])
                 began += max(0.0, late - BLEND_CATCH_UP_SEC)
             left = deadline - self.robot_now()
-            last = goals[-1] if planned else goals[-1]()
+            last = goals[-1]() if callable(goals[-1]) else goals[-1]
             if left > 0.0 and last is not None:
                 ok = self._send_one_grasp_goal(last, left, outer_gh, planned, tag,
                                                stable_stop_msgs, lin_tol, ang_tol)

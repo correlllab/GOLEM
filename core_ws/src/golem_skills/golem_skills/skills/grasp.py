@@ -1534,16 +1534,15 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         """
         Move `frame` to `target` (pelvis frame) along a straight line; return reached.
 
-        Direct (unplanned) arm goals of at most `step_m` and
-        `step_rad` each, orientation slerped. With `target_w` (the same target
+        The hand passes through the line without a stop (move_frame_along), at the
+        mean `speed` [m/s] and with `seg_sec` s of time per `step_m` / `step_rad` of
+        the way. It stops only before the last `last_m` m, which it goes in
+        steps of `step_m`, each reached before the next. The goals are unplanned, the
+        orientation slerped. With `target_w` (the same target
         in self.world_frame) the line is laid out in the world frame and each
-        waypoint is re-resolved into the live pelvis frame just before it is
+        goal is re-resolved into the live pelvis frame just before it is
         sent; without a world TF at the start the pelvis-frame line is driven.
-        Returns False on the first missed segment, cancel, timeout or halt.
-
-        With the parameter blend_straight_moves the hand passes through the line without a
-        stop (move_frame_along), at the mean `speed` [m/s], except its last `last_m` m: it
-        stops before them and goes on in the steps above.
+        Returns False on the first missed goal, cancel, timeout or halt.
         """
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
@@ -1558,25 +1557,20 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         angle = quat_geodesic(pose_quat(cur), pose_quat(target))
         waypoints = line_waypoints(cur, target, step_m, step_rad)
         tracking = f', tracking {self.world_frame}' if target_w is not None else ''
-        if self.get_parameter('blend_straight_moves').value:
-            through = passed_through(waypoints, target, last_m)
-            if through and (len(through) > 1 or not last_m):
-                self.get_logger().info(
-                    f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
-                    f'passed through{tracking}, {len(waypoints) - len(through)} step(s) after it')
-                if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.move_frame_along(
-                        frame, cur, through[-1], speed=speed,
-                        duration_sec=min(seg_sec * len(through), run.remaining()), outer_gh=gh,
-                        label=label, lin_tol=lin_tol, ang_tol=ang_tol,
-                        live=None if target_w is None else self._live_pelvis_pose):
-                    return False
-                waypoints = waypoints[len(through):]
-        n = len(waypoints)
-        if n:
-            self.get_logger().info(
-                f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
-                f'in {n} unplanned step(s){tracking}')
-        for k, wp in enumerate(waypoints, 1):
+        through = passed_through(waypoints, target, last_m)
+        steps = waypoints[len(through):]
+        self.get_logger().info(
+            f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
+            f'unplanned{tracking}, {len(steps)} step(s) at its end')
+        if gh.is_cancel_requested or run.remaining() <= 0.0:
+            return False
+        if through and not self.move_frame_along(
+                frame, cur, through[-1], speed=speed,
+                duration_sec=min(seg_sec * len(through), run.remaining()), outer_gh=gh,
+                label=label, lin_tol=lin_tol, ang_tol=ang_tol,
+                live=None if target_w is None else self._live_pelvis_pose):
+            return False
+        for k, wp in enumerate(steps, 1):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return False
             if target_w is not None:
@@ -1587,7 +1581,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                     frame, wp, outer_gh=gh, duration_sec=seg_sec,
                     do_plan=False, lin_tol=lin_tol, ang_tol=ang_tol,
                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                    label=f'{label} {k}/{n}'):
+                    label=f'{label} step {k}/{len(steps)}'):
                 return False
         return True
 

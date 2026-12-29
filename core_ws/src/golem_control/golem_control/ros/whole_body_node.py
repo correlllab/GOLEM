@@ -313,6 +313,7 @@ class WholeBodyControlNode(Node):
                 dq=np.array([m.dq for m in motors], dtype=np.float64),
                 quat=np.asarray(msg.imu_state.quaternion, dtype=np.float64),
                 gyro=self._latest_gyro,
+                gyro_raw=np.asarray(msg.imu_state.gyroscope, dtype=np.float64),
             )
         return self._latest_state, self._latest_state_t
 

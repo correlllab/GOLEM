@@ -77,6 +77,11 @@ the estimate, so record pairs on one spot, turned 180 deg, and average each pair
 within 0.3 deg in roll and pitch, and write the method and the bags beside the value in
 `config/imu_calibration.yaml`. Measure again after changing an ankle's zero offset.
 
+`gravity_lead_s` there (default 0, off) turns the whole-body policy's projected gravity ahead by the
+unfiltered gyro, against an attitude that lags behind the gyro. Only the two actors read it. A policy trained
+with it says so in its export (`imu.orientation: calibrated_lead` with its own `gravity_lead_s`), and
+setting both is refused. **Untested on the real robot: leave it at 0 there.**
+
 ## 5. Safety and limitations
 
 - **Only `golem_safety` writes `rt/lowcmd`.** `golem_control` publishes only to `/safety/lowcmd_*`.

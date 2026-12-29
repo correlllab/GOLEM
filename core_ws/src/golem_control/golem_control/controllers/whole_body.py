@@ -632,15 +632,18 @@ class WholeBodyController:
         fault, self._arm_fault = self._arm_fault, None
         return fault
 
-    def _let_go(self, arm: int, joints: np.ndarray, q_measured: np.ndarray) -> None:
+    def _let_go(
+        self, arm: int, joints: np.ndarray, q_measured: np.ndarray, blocked: bool
+    ) -> None:
         """
         Cut from the integral what arm's hand (joints: its mask) pushes with since its goal began.
 
         Each joint keeps the smaller of what it carried when the goal began and carries now, and
-        of the rest what lifts the hand: a load only ever pulls down. q_measured: rad.
+        of the rest what lifts the hand: a load only ever pulls down. blocked: nothing of the
+        rest, because something holds the hand off. q_measured: rad.
         SAFETY: no joint keeps more than it carries now, or the other way round: a load set down
-        during the goal must not make the hand jump up. A hand that pushes up from below looks
-        loaded and goes on pushing.
+        during the goal must not make the hand jump up. A hand that pushes up from below without
+        counting as blocked looks loaded and goes on pushing.
         """
         pipe, kp = self.arm_pipeline, self.kp[self.upper_slots][joints]
         turned = ~np.array([joint.startswith(('left_', 'right_')) for joint in self.upper_joints])
@@ -649,6 +652,9 @@ class WholeBodyController:
             before * now > 0.0, np.sign(now) * np.minimum(np.abs(before), np.abs(now)), 0.0
         )
         pipe.integral[turned] = kept[turned]   # the torso's yaw lifts nothing
+        if blocked:
+            pipe.integral[joints] = kept[joints]
+            return
 
         up = self._pelvis_up(q_measured)
         jac = self.poses.jacobian(
@@ -690,11 +696,12 @@ class WholeBodyController:
             if arms is not None and arm not in arms and at_rest:
                 continue
             stopped |= joints
-            self._let_go(arm, joints, q_measured)
             frame = self.ee_frames[arm]
             wanted, _ = self.poses.get_frame_pose_body(frame, q_ordered)
             hand, _ = self.poses.get_frame_pose_body(frame, q_measured)
-            if at_rest and np.linalg.norm(hand - wanted) > STOPPED_SHORT:
+            blocked = at_rest and np.linalg.norm(hand - wanted) > STOPPED_SHORT
+            self._let_go(arm, joints, q_measured, blocked)
+            if blocked:
                 bound = (HOLD_TORQUE / self.kp[self.upper_slots])[joints]
                 pipe.integral[joints] = np.clip(pipe.integral[joints], -bound, bound)
         # SAFETY: the target steps back onto the measured angles, which only lowers the torque

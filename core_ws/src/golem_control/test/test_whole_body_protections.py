@@ -262,6 +262,13 @@ def test_a_hold_keeps_what_carries_a_load(before, off, speed):
         np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], now[1:8], atol=1e-6)
 
 
+def test_a_hand_blocked_from_above_does_not_push_up():
+    """SAFETY: a hand held well off its goal lets go upwards too, though a load looks the same."""
+    ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, 40), 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], 0.0, atol=1e-6)
+
+
 def test_a_loaded_hand_that_presses_keeps_no_push():
     """SAFETY: a hand that pressed with a load in it neither presses on nor springs up."""
     ctrl, q, was, now = arrived((0, 0, 10), (0, 0, -40), 2 * STOPPED_SHORT)

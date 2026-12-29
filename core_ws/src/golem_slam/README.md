@@ -55,9 +55,9 @@ The same nodes, executables and remaps on every robot:
   floor (`kind` 1): look yourself that nothing lies there.
   It also makes `/projected_map`, the static layer of both costmaps, from OctoMap's voxels: a
   cell is blocked by a voxel over the floor beside it (`floor_map.obstacle_min`), not over z = 0,
-  and by a drop. OctoMap decides as before what is there and when it is gone. Beyond 2 m from
-  known floor, and before any is known, its own judgement by z stays. Where the map tilts down, a
-  thing whose voxel lies under OctoMap's `occupancy_min_z` stays unseen;
+  and by a drop of two cells or more that three clouds have shown, 1 s after the first. OctoMap
+  decides as before what is there and when it is gone. Beyond 2 m from known floor, and before any
+  is known, its own judgement by z stays. Where the map tilts down, a thing whose voxel lies under OctoMap's `occupancy_min_z` stays unseen;
 - `level_cloud`: the filtered cloud in `base_footprint` (`/cloud_base_filtered`),
   with stamp-exact lookups and a bounded queue instead of a TF message filter,
   which can stall while the robot walks;

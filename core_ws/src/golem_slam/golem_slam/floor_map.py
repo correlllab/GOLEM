@@ -35,6 +35,9 @@ DROP_POINTS, DROP_RANGE = 3, 3.0
 # log-odds from which a drop counts: one look below the edge is enough, but not after two looks at
 # floor there, as when FAST-LIO's height moves
 DROP_SURE = 0.5
+# log-odds from which a drop also blocks: three looks below the edge. Single looks were wrong for a
+# second or two in simulated runs, and one blocked cell before the robot ends a drive
+DROP_BLOCKS = 2.0
 # m from known floor beyond which nothing is said of the floor's height
 REACH = 2.0
 # m: a robot stands on floor the lidar cannot see; it is taken for floor this far out
@@ -59,6 +62,7 @@ class FloorMap:
         self.loaded = np.zeros(shape, bool)   # from a saved place and not seen since
         self.beside = np.full(shape, np.nan)  # m in map: the floor a drop was judged by
         self.drop = np.zeros(shape)           # log-odds
+        self.edge = np.zeros(shape, bool)     # drops seen often, until floor is seen there again
         self._started = False
         self._plane_at = np.zeros(3), np.zeros(2)   # the last _plane, and the robot's place
 
@@ -157,6 +161,16 @@ class FloorMap:
         up = (over > low) & (over < high)
         stands[i[up], j[up]] = True
         return stands, np.isfinite(floor)
+
+    def edges(self):
+        """
+        Return the mask of the drops that block: three looks saw them, and one beside them.
+
+        A single cell is the lidar's noise at a piece of furniture's foot: a real edge is longer.
+        """
+        beside = ndimage.convolve(self.edge.astype(np.uint8), np.ones((3, 3), np.uint8),
+                                  mode='constant')
+        return self.edge & (beside > 1)
 
     def _grow(self, points, ij, robot):
         """Return (cells, places, heights) of the floor joined to where the robot stands."""
@@ -258,6 +272,7 @@ class FloorMap:
         flat = (self._count(ij, np.abs(over) <= self.drop_max) >= 1) & ~deep
         self.drop[deep] = np.minimum(self.drop[deep] + HIT, MOST)
         self.drop[flat] = np.maximum(self.drop[flat] + MISS, LEAST)
+        self.edge = (self.edge | (self.drop > DROP_BLOCKS)) & (self.drop > DROP_SURE)
         self.beside[ij[:, 0], ij[:, 1]] = floor
 
     def _count(self, ij, which):

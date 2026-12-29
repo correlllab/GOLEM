@@ -14,9 +14,10 @@ the robot, and often nothing at all below an edge: this is no protection from a 
 Publishes projected_map (nav_msgs/OccupancyGrid, latched), which Nav2 plans on: OctoMap's own
 projection (octomap_projected_map), whose cells are judged anew by the floor beside them. A cell is
 blocked (100) when one of OctoMap's occupied voxels (voxels, their centres) lies more than
-obstacle_min and less than obstacle_max over that floor, or when it is a drop; else it is free (0)
-where OctoMap had it blocked. Unknown cells stay unknown. Farther than 2 m from known floor
-OctoMap's own judgement by z stays, and so it does while no floor is known.
+obstacle_min and less than obstacle_max over that floor, or when three clouds have shown a drop
+there and beside it (1 s at 2 Hz: 0.3 m of a walk at 0.3 m/s); else it is free (0) where OctoMap
+had it blocked. Unknown cells stay unknown. Farther than 2 m from known floor OctoMap's own
+judgement by z stays, and so it does while no floor is known.
 
 ROS parameters: floor_file (path of a place's floor.npz to start with, '' for none), map_frame,
 base_frame, cell and size (m), rate (Hz, clouds looked at; the others are skipped), map_rate (Hz,
@@ -48,7 +49,7 @@ from std_msgs.msg import Header  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
 from golem_slam import places  # noqa: E402
-from golem_slam.floor_map import DROP_SURE, FloorMap  # noqa: E402
+from golem_slam.floor_map import FloorMap  # noqa: E402
 from golem_slam.robot_geometry import transform_to_rt  # noqa: E402
 from golem_slam.self_filter import cloud_points  # noqa: E402
 
@@ -143,7 +144,7 @@ class FloorMapNode(Node):
             here, there = np.ix_(on_j, on_i), np.ix_(i[on_i], j[on_j])
             old = data[here]
             new = np.where(known[there].T & (old > 0), 0, old)
-            new[stands[there].T | (self.map.drop[there].T > DROP_SURE)] = 100
+            new[stands[there].T | self.map.edges()[there].T] = 100
             data[here] = new
         grid.data = array('b', data.tobytes())
         self.projection.publish(grid)

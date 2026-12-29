@@ -314,6 +314,26 @@ def test_before_any_floor_is_known_the_map_is_octomaps():
         rclpy.try_shutdown()
 
 
+def test_one_look_below_the_floor_blocks_nothing_and_three_do():
+    """SAFETY: a real edge blocks from the third cloud on, and until its floor is seen again."""
+    floor = _map()
+    pit = _box(1.5, 2.0, -0.5, 0.5, -0.3)
+    floor.add(_scan(lambda x, y: 0.0 * x), ROBOT)
+    here = tuple(floor.index(np.array([[1.75, 0.05]]))[0][0])
+    looks = []
+    for seed in range(4):
+        floor.add(_scan(pit, seed=seed), ROBOT)
+        looks.append(bool(floor.edges()[here]))
+    assert not looks[0] and not looks[1] and looks[3]
+    floor.add(_scan(lambda x, y: 0.0 * x, seed=9), ROBOT)
+    assert floor.edges()[here], 'one look at floor does not clear an edge'
+    for seed in range(8):
+        floor.add(_scan(lambda x, y: 0.0 * x, seed=20 + seed), ROBOT)
+    assert not floor.edges().any()
+    floor.edge[here] = True
+    assert not floor.edges().any(), 'one cell alone'
+
+
 def test_batches_lose_no_message_and_hide_no_error():
     """All of a burst on one topic is handled, and what a callback raises ends the node."""
     from golem_slam.floor_map_node import spin

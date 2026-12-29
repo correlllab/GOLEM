@@ -1163,7 +1163,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         width_mm = cands.gripper_width * 1000.0
         status = {}
         attempts = cands.attempts or len(cands.grasps)
-        tried = skipped = 0
+        tried, skipped, failed = 0, 0, ''
 
         def mark(i, state):
             """Set candidate `i`'s marker state and republish the markers."""
@@ -1188,6 +1188,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         f'grasp {i} ({cands.labels[i]}) skipped by the reach check: {why}')
                     continue
             tried += 1
+            run.say(f'approach_grasp: candidate {tried} of at most '
+                    f'{min(attempts, len(cands.grasps))}{failed}')
             mark(i, 'trying')
             self._publish_target_tf(targets, targets.approaches_w[i],
                                     targets.approaches_p[i])
@@ -1231,6 +1233,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             halt = self.arm_halt_reason()
             if halt is not None:
                 return None, f'arm halted during the approach: {halt}'
+            failed = f'; the one before failed: {why}'
             self.get_logger().warn(f'grasp {i}: {why}; resetting to {reset[0]!r}')
             # a hand stopped low near the object first rises clear of it: the planned
             # reset from there failed in the Blocks sim (a far block, 2 cm short)

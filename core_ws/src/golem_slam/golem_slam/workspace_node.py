@@ -2,11 +2,11 @@
 Pass Nav2's commands on while the robot knows where it is, inside the operator's polygon.
 
 Every start has no workspace. The operator makes a draft, in the map frame, from RViz's
-"Publish Point" tool (/clicked_point), by standing the robot on each corner
-(~/save_corner) or from a file (~/load, or workspace_file at the start), looks at it in
-RViz (/workspace/markers: the draft orange, the workspace in force green, or red when it is
-in doubt) and confirms it (~/confirm). The map starts anew with each bringup, so a saved
-polygon is never in force until it is confirmed in this one.
+"Publish Point" tool (/clicked_point) or by standing the robot on each corner
+(~/save_corner), looks at it in RViz (/workspace/markers: the draft orange, the workspace in
+force green, or red when it is in doubt) and confirms it (~/confirm). A loaded place's polygon
+(polygon_file) is the first draft: the operator confirms it once the robot's scan fits the
+loaded map.
 
 A confirmed workspace bounds all of Nav2's driving, its operator goals included, through
 two keepout masks (golem_slam.workspace), and the node cancels Nav2's goals when the
@@ -34,18 +34,17 @@ move the robot's estimate and not the polygon, which is fixed to the map as the 
 
 Services (std_srvs/Trigger): ~/save_corner, ~/undo (the draft's last point), ~/clear_draft,
 ~/confirm (the draft, or again the workspace in force), ~/clear (no workspace: Nav2 is
-unbounded), ~/save and ~/load (workspace_file).
+unbounded). golem_slam.places_node saves the workspace in force with its map.
 Publishes /workspace/state (std_msgs/String, WorkspaceState's JSON) at `rate`: a reader
 treats a state it has not heard for a second as not ready.
 
-ROS parameters: workspace_file (path, '' for none), confirmed (true confirms the file at
+ROS parameters: polygon_file (path, '' for none), confirmed (true confirms the file at
 the start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin
 (m), resolution (m, the masks' cells), rate (Hz), jump_distance (m), jump_angle (rad),
 map_timeout (s without /projected_map after which nothing is confirmed or ready),
 base_frame.
 """
 from array import array
-from datetime import datetime, timezone
 import math
 import os
 import time
@@ -109,7 +108,7 @@ def yaw_of(q):
 
 
 def read_file(path):
-    """Return a workspace file's points; ValueError says what is wrong with it."""
+    """Return a polygon file's points; ValueError says what is wrong with it."""
     try:
         with open(os.path.expanduser(path)) as source:
             content = yaml.safe_load(source)
@@ -184,9 +183,9 @@ class WorkspaceNode(Node):
     """Hold the draft and the workspace in force, publish the masks, guard the drive."""
 
     def __init__(self, **node_kwargs):
-        """Read the parameters, load the file as a draft and start with no workspace."""
+        """Read the parameters and start with no workspace; ValueError for a bad polygon_file."""
         super().__init__('workspace', **node_kwargs)
-        self.file = self.declare_parameter('workspace_file', '').value
+        polygon_file = self.declare_parameter('polygon_file', '').value
         confirmed = self.declare_parameter('confirmed', False).value
         self.footprint = parse_polygon(self.declare_parameter(
             'footprint', '[[0.45, 0.275], [0.45, -0.275], [-0.2, -0.275], [-0.2, 0.275]]').value)
@@ -202,7 +201,7 @@ class WorkspaceNode(Node):
             raise ValueError('confirmed:=true is for simulation; call ~/confirm instead')
         self.confirm_file = bool(confirmed)
 
-        self.draft = []
+        self.draft = read_file(polygon_file) if polygon_file else []
         self.workspace = None
         self.doubt = ''
         self.confirmed_at = None  # until the planner's costmap shows the workspace
@@ -243,12 +242,9 @@ class WorkspaceNode(Node):
             for name, action in (
                 ('save_corner', self.save_corner), ('undo', self.undo),
                 ('clear_draft', self.clear_draft), ('confirm', self.confirm),
-                ('clear', self.clear), ('save', self.save), ('load', self.load))]
-        if self.file and (confirmed or os.path.exists(os.path.expanduser(self.file))):
-            try:
-                self.get_logger().info(self.load())
-            except ValueError as error:
-                self.get_logger().error(f'no draft: {error}')
+                ('clear', self.clear))]
+        if self.draft:
+            self.get_logger().info(f'{polygon_file}: {self._draft_text()}')
         self._publish_masks()
         self._publish_markers()
         # SAFETY: steady, or the guard pauses for as long as the wall clock is set back
@@ -355,31 +351,6 @@ class WorkspaceNode(Node):
         """Drop the draft; the workspace in force stays."""
         self.draft = []
         return 'the draft is empty'
-
-    def load(self):
-        """Take the file's polygon as the draft."""
-        if not self.file:
-            raise ValueError('workspace_file is not set')
-        self.draft = read_file(self.file)
-        return f'{self.file}: {self._draft_text()}'
-
-    def save(self):
-        """Write the workspace in force to the file, for a later bringup's draft."""
-        if not self.file:
-            raise ValueError('workspace_file is not set')
-        if self.workspace is None:
-            raise ValueError('no workspace is confirmed')
-        path = os.path.expanduser(self.file)
-        try:
-            os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-            with open(path, 'w') as target:
-                yaml.safe_dump({'frame': MAP_FRAME,
-                                'saved': datetime.now(timezone.utc).isoformat(),
-                                'polygon': self.workspace.polygon.tolist()}, target)
-        except OSError as error:
-            raise ValueError(f'cannot write {path}: {error}') from None
-        return (f'saved to {path}. It holds in this map only: a later bringup loads it as a '
-                'draft to check and confirm')
 
     def confirm(self):
         """Put the draft in force, or with no draft clear the doubt about the one in force."""

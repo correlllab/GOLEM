@@ -97,6 +97,7 @@ Hazards not handled in code:
 """
 
 from golem_bringup.include import include
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -124,6 +125,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_nav', default_value='true',
                               description='true: start the MID-360 driver and golem_slam '
                                           '(FAST-LIO, slam_toolbox, Nav2)'),
+        load_map_argument(),
         # The whole stack.
         include(
             'golem_bringup', 'g1/g1_core.launch.py',
@@ -138,6 +140,7 @@ def generate_launch_description():
                 'controller_config': '',
                 'start_position_verified': LaunchConfiguration('start_position_verified'),
                 'use_nav': LaunchConfiguration('use_nav'),
+                **load_map_value(),
             },
         ),
     ])

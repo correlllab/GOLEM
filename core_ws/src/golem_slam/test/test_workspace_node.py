@@ -18,6 +18,7 @@ from rclpy.parameter import Parameter  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
 
+from golem_slam import places  # noqa: E402
 from golem_slam.workspace import FORBIDDEN, NO_SAY, WorkspaceState  # noqa: E402
 from golem_slam.workspace_node import (  # noqa: E402
     map_jump, MASK_CELLS, pad_mask, read_file, shows_keepout, WorkspaceNode)
@@ -34,9 +35,8 @@ class _World:
     until switched off (mapping, planning).
     """
 
-    def __init__(self, tmp_path, **parameters):
-        """Start the node with a file in tmp_path and the robot at (3, 3)."""
-        self.path = str(tmp_path / 'workspace.yaml')
+    def __init__(self, **parameters):
+        """Start the node with the robot at (3, 3)."""
         self.robot, self.map_to_odom = (3.0, 3.0, 0.0), (0.0, 0.0, 0.0)
         self.cancels, self.mapping, self.planning, self.mask = 0, True, True, None
         # TF goes on; Nav2 sends 0.3 m/s ahead; the speeds that came through the node
@@ -59,7 +59,7 @@ class _World:
         self.clicks = self.helper.create_publisher(PointStamped, '/clicked_point', 10)
         self.node = WorkspaceNode(parameter_overrides=[
             Parameter(name, value=value)
-            for name, value in {'workspace_file': self.path, **parameters}.items()])
+            for name, value in parameters.items()])
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.helper)
         self.executor.add_node(self.node)
@@ -150,9 +150,9 @@ def ros():
 
 
 @pytest.fixture
-def world(tmp_path):
+def world():
     """Return a _World, closed after the test."""
-    w = _World(tmp_path)
+    w = _World()
     yield w
     w.close()
 
@@ -195,17 +195,18 @@ def test_a_draft_that_cannot_bound_the_robot_is_not_confirmed(world, draft, why)
     assert world.node.workspace is None
 
 
-def test_a_saved_workspace_is_only_a_draft_at_the_next_start(world, tmp_path):
-    """What save writes loads as a draft that still has to be confirmed."""
-    world.node.draft = list(SQUARE)
-    world.node.confirm()
-    world.node.save()
-    assert read_file(world.path) == SQUARE
-    again = WorkspaceNode(parameter_overrides=[Parameter('workspace_file', value=world.path)])
+@pytest.mark.parametrize('confirmed', [False, True])
+def test_a_places_polygon_is_a_draft_that_only_the_simulator_confirms(tmp_path, confirmed):
+    """A loaded polygon bounds nothing until confirmed; `confirmed` does it once in the map."""
+    places.write_polygon(str(tmp_path), 'id', SQUARE)
+    w = _World(polygon_file=str(tmp_path / places.POLYGON))
     try:
-        assert again.draft == SQUARE and again.workspace is None and not again.state().ready
+        # as the parameter `confirmed` does, which needs the simulator's clock
+        w.node.confirm_file = confirmed
+        assert w.wait(w.ready, timeout=3.0 if confirmed else 1.0) == confirmed
+        assert w.node.draft == ([] if confirmed else SQUARE)
     finally:
-        again.destroy_node()
+        w.close()
 
 
 @pytest.mark.parametrize('text', [

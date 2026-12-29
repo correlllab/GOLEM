@@ -1,6 +1,7 @@
 // Decide what the operator panel shows and allows.
 #include "golem_rviz/status.hpp"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
@@ -63,6 +64,20 @@ QString log_html(const QString & entry)
   const QString text = known ? json["text"].toString() : entry;
   return QString("<span style=\"color:%1; white-space:pre-wrap\"><b>%2</b>%3</span>")
          .arg(style.second, style.first, text.toHtmlEscaped().replace("\n", "<br>"));
+}
+
+// Return the ids of the pictures that belong to an entry of /agent/log.
+QStringList picture_ids(const QString & entry)
+{
+  QStringList ids;
+  const QJsonArray pictures =
+    QJsonDocument::fromJson(entry.toUtf8()).object()["pictures"].toArray();
+  for (const auto & id : pictures) {
+    if (!id.toString().isEmpty()) {
+      ids << id.toString();
+    }
+  }
+  return ids;
 }
 
 }  // namespace golem_rviz

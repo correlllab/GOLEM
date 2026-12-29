@@ -426,6 +426,8 @@ class Explorer(Node, fe.FrontierExploreSkill):
         self._open_results = []
         self._frontier_init()
         self.arms_ready_to_walk = lambda _gh: None  # SkillsNode's, from NavigateSkill
+        self.doubt = None  # why the workspace allows no driving
+        self.workspace_bounds = SimpleNamespace(in_doubt=lambda: self.doubt)  # FindObject's
         self.server = ActionServer(
             self, SkillFrontierExplore, '/skill/frontier_explore',
             execute_callback=self._exec_frontier_explore,
@@ -579,6 +581,31 @@ def test_node_blacklists_a_goal_that_fails(ros):
     ), message
     assert result.result().result.goals_reached == len(succeeded)
     assert fake.robot[0] < 2.7
+
+
+def test_node_does_not_call_a_map_explored_that_it_could_not_drive_in(ros):
+    """When Nav2 fails every goal the map is not explored, so the goal is aborted."""
+    fake = FakeStack(_two_rooms(), (1.0, 1.0), trap=lambda _x, _y: True)
+    _, handle, _ = _explore(ros, fake)
+    result = handle.get_result_async()
+    assert _done(result, 60.0), 'no result in 60 s'
+    message = result.result().result.message
+    assert result.result().status == GoalStatus.STATUS_ABORTED, message
+    assert f'none of {len(fake.goals)} frontier goal(s) reached' in message
+    assert f'Nav2 status {GoalStatus.STATUS_ABORTED}' in message
+
+
+def test_node_stops_at_the_first_goal_the_workspace_does_not_allow(ros):
+    """A drive ended by the workspace ends the exploration with its reason, tries no other goal."""
+    explorer = Explorer()
+    explorer.doubt = 'the map jumped 0.40 m'
+    fake = FakeStack(_two_rooms(), (1.0, 1.0), trap=lambda _x, _y: True)
+    _, handle, _ = _explore(ros, fake, explorer=explorer)
+    result = handle.get_result_async()
+    assert _done(result, 60.0), 'no result in 60 s'
+    message = result.result().result.message
+    assert result.result().status == GoalStatus.STATUS_ABORTED, message
+    assert 'may not drive now: the map jumped 0.40 m' in message and len(fake.goals) == 1
 
 
 def test_node_cancels_a_goal_seen_on_the_way(ros):

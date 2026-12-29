@@ -5,7 +5,7 @@ Publish the wrench the outside applies to each hand (golem_safety/hand_wrench.py
     ros2 run golem_safety hand_wrench_node.py --ros-args -p robot:=h12
 
 It reads /lowstate and publishes /safety/<side>_hand_wrench, custom_ros_messages/HandWrench, at
-50 Hz. It logs when a hand starts and stops being loaded. It commands nothing and
+40 to 50 Hz. It logs when a hand starts and stops being loaded. It commands nothing and
 stops nothing, and safety_node runs in a process of its own, which this one cannot hold up.
 It decodes only the newest state each time, not all 500 a second: one costs more in Python than
 everything else here.

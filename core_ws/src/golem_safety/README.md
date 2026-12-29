@@ -54,7 +54,7 @@ These are the default ROS names. DDS maps `/lowcmd` to `rt/lowcmd`.
 | pub | `/lowcmd` | `LowCmd` | reliable, keep-last 1 | always |
 | pub | `/safety/heartbeat` | `std_msgs/Bool` | reliable, depth 10 | 10 Hz on the steady clock once relaying can begin: true, then false once the estop latches |
 
-| pub | `/safety/left_hand_wrench`, `/safety/right_hand_wrench` | `custom_ros_messages/HandWrench` | reliable, depth 10 | H1-2, 50 Hz, from `hand_wrench_node.py` |
+| pub | `/safety/left_hand_wrench`, `/safety/right_hand_wrench` | `custom_ros_messages/HandWrench` | reliable, depth 10 | H1-2, 40 to 50 Hz, from `hand_wrench_node.py` |
 
 Use either the full-body input or the two split inputs. The relay takes the
 newest command per input. Slots remain at zero gain until their input engages.
@@ -112,14 +112,21 @@ stop the robot.** The estop still judges each joint's torque alone.
 - **The whole wrench is uncertain.** At rest, joint friction hides up to
   1.5 N·m at the elbow, and seven joints barely determine six numbers. Over
   poses in front of the body the calculated error in the worst direction is 13 N
-  and 2.2 N·m (median). `covariance` holds it for the present pose.
+  and 2.2 N·m (median). `covariance` holds it for the present pose. In the
+  simulator, whose drives have exactly the friction that is subtracted, loads of
+  up to 20 N and 2 N·m came back within 6 N and 1.1 N·m; expect worse on the robot.
+- **Noise.** While the robot stands, up to 1.4 N and 0.33 N·m (one sigma, per axis);
+  with the hand moving at about 0.1 m/s, 1.8 N and 0.43 N·m, at most 6.5 N and 1.4 N·m.
 - **One known direction is far more certain:** 1 to 3 N or 0.3 N·m.
   `golem_safety.hand_wrench.along(wrench, covariance, commanded)` returns the
   fraction of the commanded wrench that is there and its error. It assumes
   that nothing else acts on the hand: a sideways contact can read as part of it.
 - **What it counts as load.** A held object's weight and a touch on the forearm.
   Subtract the value from before a push, while the hand keeps its orientation.
-- **Delay.** A slow change shows about 26 ms late (`cutoff_hz` in
+- **A load can end the estimate.** 20 N down or 2 N·m on an outstretched hand can
+  turn a wrist onto its stop; the hand is then not valid while the load lasts.
+- **Rate, delay and cost.** 40 to 50 values a second, about 10 % of a desktop's core, in
+  a process of its own at nice 10. A slow change shows about 26 ms late (`cutoff_hz` in
   [hand_wrench/h12.yaml](hand_wrench/h12.yaml)).
 
 The error is unmeasured on the real H1-2. A mounting error of the torso IMU of

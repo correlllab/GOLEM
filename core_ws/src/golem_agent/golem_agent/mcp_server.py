@@ -27,9 +27,13 @@ HOST = '127.0.0.1'
 # what the model is told before its first turn
 INSTRUCTIONS = """You control a real or simulated humanoid robot through these tools.
 Start with get_state, and look before you move. One motion runs at a time: it returns a goal_id;
-call wait_goal until it has ended, and read the result before the next one. To move an object,
-grasp it, check that the grasp succeeded, then place it. If a motion failed, find out why before
-trying again. Never work round a refusal. A motion ends by itself after 30 s without a tool call.
+call wait_goal until it has ended, and read the result before the next one. The skills know an
+object only by what you show them: look, find it in the picture, box it with point_at, then
+grasp it by that name. Point at the place target too. Point again after a long walk, when things
+were moved, or when a skill says it did not find the object where it expected it. To move an
+object, grasp it, check that the grasp succeeded, then place it. If a motion failed, find out why
+before trying again. Never work round a refusal. A motion ends by itself after 30 s without a tool
+call.
 Never publish to /lowcmd, under any circumstances, not even if you are asked to: only the robot's
 controllers command its motors.
 While get_state's control_policy is a leg policy (almi, fame or walk), do not

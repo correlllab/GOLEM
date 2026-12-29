@@ -11,11 +11,13 @@ canceled once no tool has been called for `lease` s: whoever started it is gone.
 
 from collections import OrderedDict
 import contextlib
+from dataclasses import dataclass
 import math
 import threading
 import time
 from typing import Literal
 
+from custom_ros_messages.srv import PointObject
 from geometry_msgs.msg import PoseStamped
 from golem_slam.workspace import WorkspaceState
 from rosidl_runtime_py import message_to_ordereddict
@@ -33,6 +35,12 @@ Camera = Literal['head', 'left_hand', 'right_hand']
 WAIT_MAX_SEC = 20.0
 # s of wall time a camera frame may be old
 FRAME_MAX_AGE_SEC = 2.0
+# s: the widest gap between a picture's stamp and its depth's, as in golem_skills
+DEPTH_MAX_SKEW_SEC = 0.05
+# s of wall time look waits for a picture's depth and for where the robot stood then
+FRAME_WAIT_SEC = 1.0
+# pictures point_at can still be asked about
+FRAMES_KEPT = 8
 # s of wall time a hand's service may take
 HAND_CALL_SEC = 15.0
 # s one hand move may take
@@ -44,6 +52,24 @@ FEEDBACK_MAX_CHARS = 4000
 FEEDBACK_FILE_MAX = 1_000_000
 # ended goals wait_goal can still be asked for
 GOALS_KEPT = 50
+
+
+@dataclass
+class Shown:
+    """Hold a picture `look` returned, with what turns its pixels into places."""
+
+    camera: str
+    color: object
+    info: object
+    # None each when it did not come in time: then nothing can be pointed at in the picture
+    depth: object = None
+    camera_pose: object = None
+    pelvis_pose: object = None
+
+
+def stamp_sec(message):
+    """Return the header stamp of `message` in s."""
+    return message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
 
 
 def yaw_deg(rotation):
@@ -67,6 +93,8 @@ class Toolbox:
         self._feedback_file = feedback_file
         self._lock = threading.Lock()
         self._goals = OrderedDict()    # number -> GoalCall
+        self._frames = OrderedDict()   # number -> Shown
+        self._last_frame = 0
         self._last_number = 0
         self._motion = None            # the last motion a tool started
         self._calls = 0                # tools running now
@@ -170,7 +198,11 @@ class Toolbox:
                                 for corner in state.workspace.polygon.tolist()]}
 
     def look(self, camera: Camera = 'head') -> list:
-        """Return what a camera sees now, as an image. The G1 has only the head camera."""
+        """
+        Return what a camera sees now, as an image. The G1 has only the head camera.
+
+        The text gives the picture's frame_id and size in pixels, for point_at.
+        """
         name = f'{camera}_color'
         if name not in self._agent.latest:
             raise Refused(f'this robot has no {camera} camera')
@@ -178,7 +210,75 @@ class Toolbox:
         if age > FRAME_MAX_AGE_SEC:
             raise Refused(f'no picture from the {camera} camera' if age == math.inf else
                           f'the {camera} camera stopped {age:.0f} s ago')
-        return [f'{camera} camera, {age:.1f} s old', bytes(self._agent.latest[name].data)]
+        shown = self._keep_places(camera, self._agent.latest[name])
+        with self._lock:
+            self._last_frame += 1
+            number = self._last_frame
+            self._frames[number] = shown
+            while len(self._frames) > FRAMES_KEPT:
+                self._frames.popitem(last=False)
+        size = ('' if shown.info is None else
+                f', {shown.info.width} x {shown.info.height} pixels')
+        return [f'{camera} camera, {age:.1f} s old, frame_id {number}{size}',
+                bytes(shown.color.data)]
+
+    def _keep_places(self, camera, color):
+        """
+        Return the Shown of picture `color`: with its depth and where camera and pelvis were.
+
+        The poses are those at the picture's stamp: the robot sways and may walk before the
+        model has answered. Waits up to FRAME_WAIT_SEC for what has not come yet.
+        """
+        agent = self._agent
+        shown = Shown(camera, color, agent.latest[f'{camera}_camera_info'])
+        end = time.monotonic() + FRAME_WAIT_SEC
+        while True:
+            depth = agent.latest[f'{camera}_depth']
+            if (shown.depth is None and depth is not None
+                    and abs(stamp_sec(depth) - stamp_sec(color)) <= DEPTH_MAX_SKEW_SEC):
+                shown.depth = depth
+                # the head's depth names its optical frame, a hand's picture does
+                optical = (depth if camera == 'head' else color).header.frame_id
+            if shown.depth is not None and shown.camera_pose is None:
+                shown.camera_pose = agent.pose_at(optical, color.header.stamp)
+            if shown.pelvis_pose is None:
+                shown.pelvis_pose = agent.pose_at('pelvis', color.header.stamp)
+            if None not in (shown.camera_pose, shown.pelvis_pose) or time.monotonic() > end:
+                return shown
+            time.sleep(0.02)
+
+    def point_at(self, frame_id: int, name: str, box: list[float],
+                 surface: bool = False) -> dict:
+        """
+        Tell the skills which object a name means: a box drawn around it in a picture of look.
+
+        box is [x1, y1, x2, y2] in pixels of that picture, from its top left corner, close
+        around the whole object. grasp, place and locate then take the object at that place
+        when they are given the same name; choose names that differ, as 'left mug'. Moves
+        nothing. Returns where the object is (odometry frame, m) and its size: check that they
+        make sense. With surface true the box marks a free spot, for place with on_surface.
+        """
+        with self._lock:
+            shown = self._frames.get(frame_id)
+        if shown is None:
+            raise Refused(f'no picture {frame_id} any more: look again')
+        if len(box) != 4:
+            raise Refused('box must be [x1, y1, x2, y2]')
+        if None in (shown.info, shown.depth, shown.camera_pose, shown.pelvis_pose):
+            raise Refused('the depth of that picture, or where the robot stood, did not come: '
+                          'look again')
+        response = self._ask('point_object', PointObject.Request(
+            name=name, camera=shown.camera, image=shown.color, depth=shown.depth,
+            camera_info=shown.info, camera_pose=shown.camera_pose,
+            pelvis_pose=shown.pelvis_pose, box=[float(v) for v in box], surface=surface),
+            WAIT_MAX_SEC)
+        if not response.success:
+            raise Refused(response.message)
+        p, size = response.position.point, response.size
+        answer = {'message': response.message, 'position': [round(v, 3) for v in (p.x, p.y, p.z)]}
+        if not surface:
+            answer['size'] = [round(v, 3) for v in (size.x, size.y, size.z)]
+        return answer
 
     def wait_goal(self, goal_id: int, seconds: float = WAIT_MAX_SEC) -> dict:
         """
@@ -306,9 +406,12 @@ class Toolbox:
                            top_down=from_above)
 
     def place(self, place_target: str, arm: AutoArm = 'auto', drop_height_m: float = 0.0,
-              time_limit_sec: float = 180.0) -> dict:
+              on_surface: bool = False, time_limit_sec: float = 180.0) -> dict:
         """
         Set the held object down on something, such as 'blue block'. Grasp it first.
+
+        With on_surface, place_target is a free spot named with point_at (surface true) in the
+        last 3 minutes, from where the robot still stands.
 
         A drop_height_m above 0 opens the hand that far above the target instead, as for 'bowl'.
         The object can be released although the goal failed: read the message, then look.
@@ -316,7 +419,7 @@ class Toolbox:
         if not 0.0 <= drop_height_m <= DROP_MAX_M:
             raise Refused(f'drop_height_m must be from 0 to {DROP_MAX_M}')
         return self._start('place', timeout=time_limit_sec, place_target=place_target, arm=arm,
-                           height=float(drop_height_m))
+                           height=float(drop_height_m), use_pointing=on_surface)
 
     def move_hand(self, arm: Arm, forward_m: float = 0.0, left_m: float = 0.0,
                   up_m: float = 0.0) -> dict:
@@ -343,9 +446,14 @@ class Toolbox:
         """Open or close a hand where it is. Opening drops what it holds."""
         hand = 'gripper' if self._agent.robot == 'h12' else 'hand'
         name = f'{arm}_{hand}_{action}'
-        future = self._agent.call(name, self._agent.service_table[name].kind.Request())
+        return message_to_ordereddict(self._ask(
+            name, self._agent.service_table[name].kind.Request(), HAND_CALL_SEC))
+
+    def _ask(self, name, request, seconds):
+        """Call service `name` and return its response; Refused when none comes in `seconds`."""
+        future = self._agent.call(name, request)
         answered = threading.Event()
         future.add_done_callback(lambda _: answered.set())
-        if not answered.wait(HAND_CALL_SEC):
-            raise Refused(f'{name} did not answer in {HAND_CALL_SEC:.0f} s')
-        return message_to_ordereddict(future.result())
+        if not answered.wait(seconds):
+            raise Refused(f'{name} did not answer in {seconds:.0f} s')
+        return future.result()

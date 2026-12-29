@@ -25,6 +25,7 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_prefix
+from geometry_msgs.msg import PoseStamped
 from golem_control.model.profile import load_profile
 from golem_slam.workspace import WorkspaceState
 import rclpy
@@ -68,6 +69,8 @@ HOME_JOINT_TOL = 0.12
 # mm: a Magpie gripper between these openings may hold something, as golem_skills judges it
 GRIPPER_SHUT_MM = 2.0
 GRIPPER_OPEN_MM = 90.0
+# the frame golem_skills remembers objects in: FAST-LIO's odometry
+ODOM_FRAME = 'camera_init'
 # the goals that drive Nav2 directly; the skills check the workspace themselves
 NAV2_GOALS = ('navigate_to_pose', 'navigate_through_poses')
 
@@ -182,6 +185,18 @@ class AgentNode(Node):
             return self._tf_buffer.lookup_transform(frame, 'base_footprint', Time())
         except TransformException:
             return None
+
+    def pose_at(self, frame, stamp):
+        """Return the PoseStamped of TF `frame` in ODOM_FRAME at `stamp`, or None without it."""
+        try:
+            found = self._tf_buffer.lookup_transform(ODOM_FRAME, frame, Time.from_msg(stamp))
+        except TransformException:
+            return None
+        pose = PoseStamped(header=found.header)
+        at = found.transform.translation
+        pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = at.x, at.y, at.z
+        pose.pose.orientation = found.transform.rotation
+        return pose
 
     def available(self):
         """Return {action or service name: whether its server is up}."""

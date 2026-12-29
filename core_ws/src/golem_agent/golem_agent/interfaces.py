@@ -15,7 +15,7 @@ from custom_ros_messages.action import (
     SkillPlace, SkillRetrieveMemory, SkillStep)
 from custom_ros_messages.msg import DetectionBundle
 from custom_ros_messages.srv import (
-    GeminiPoint, GeminiQuery, MarkMemoryStale, SamSegment, SavePlace, SetHandPose)
+    MarkMemoryStale, PointObject, SamSegment, SavePlace, SetHandPose)
 from geometry_msgs.msg import PoseStamped
 from magpie_msgs.action import DeliGrasp
 from magpie_msgs.msg import GripperState
@@ -135,11 +135,11 @@ def actions(robot):
 def services(robot):
     """Return {name: Endpoint} of the robot's services."""
     found = {
-        'gemini_query': Endpoint(GeminiQuery, '/gemini_query', False),
-        'gemini_point': Endpoint(GeminiPoint, '/gemini_point', False),
         'sam_segment': Endpoint(SamSegment, '/sam_segment', False),
         'mark_memory_stale': Endpoint(MarkMemoryStale, '/object_memory/mark_stale', False),
         'reset_memory': Endpoint(Trigger, '/golem_skills/reset_memory', False),
+        # tells the skills which object a name means, by a box in a camera picture
+        'point_object': Endpoint(PointObject, '/golem_skills/point_object', False),
         'save_place': Endpoint(SavePlace, '/places/save', False),
         'list_places': Endpoint(Trigger, '/places/list', False),
     }

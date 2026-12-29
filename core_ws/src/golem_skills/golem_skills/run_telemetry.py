@@ -11,6 +11,7 @@ A RunRecorder's background thread samples, at RATE_HZ wall clock:
 and appends one CSV row per tick. Each skill run gets its own directory,
 `<package>/logs/runs/<skill>/<stamp>_<slug>/` (host-persistent through the
 core_ws bind mount, like the model logs), holding `telemetry.csv` (COLUMNS)
+`joints.csv` (the arm joints' measured and ordered angles at 100 Hz, joint_log.py)
 and `result.json` (the run's outcome, arm, target and request).
 
 The columns, rate and yaw formula match the fridge sway study's recorder, so
@@ -35,6 +36,7 @@ from datetime import datetime
 from rclpy.duration import Duration as RclpyDuration
 from rclpy.time import Time
 
+from .joint_log import JointLog
 
 # Hz; the fridge recorder's rate, which sway_analysis.py assumes
 RATE_HZ = 10.0
@@ -94,8 +96,12 @@ class RunRecorder:
     """
 
     def __init__(self, node, skill, out_dir, world_frame, grip_frames,
-                 arm=None, request=None):
-        """Prepare a recorder writing into `out_dir`; nothing is sampled before start()."""
+                 arm=None, request=None, joints=None):
+        """
+        Prepare a recorder writing into `out_dir`; nothing is sampled before start().
+
+        `joints`: JointLog's arguments after its path, or None for no joints.csv.
+        """
         self._node = node
         self._skill = skill
         self._dir = out_dir
@@ -115,6 +121,8 @@ class RunRecorder:
         self._csv = None
         self._rows = 0
         self._t0 = None
+        self._joint_log = (None if joints is None else
+                           JointLog(os.path.join(out_dir, 'joints.csv'), *joints))
 
     def start(self):
         """Create the run directory, open telemetry.csv and start the sampler; return self."""
@@ -133,6 +141,8 @@ class RunRecorder:
         self._thread = threading.Thread(
             target=self._loop, name=f'run_telemetry_{self._skill}', daemon=True)
         self._thread.start()
+        if self._joint_log is not None:
+            self._joint_log.start()
         self._node.get_logger().info(
             f'run telemetry: recording {self._skill} at {RATE_HZ:.0f} Hz -> '
             f'{self._dir}')
@@ -163,6 +173,11 @@ class RunRecorder:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+            if self._joint_log is not None:
+                self._joint_log.stop()
+                if self._joint_log.error:
+                    self._node.get_logger().warn(
+                        f'run telemetry: joints.csv ended early: {self._joint_log.error}')
         if self._csv_file is not None:
             try:
                 self._csv_file.close()
@@ -185,6 +200,7 @@ class RunRecorder:
             'grip_final_mm': aperture,
             'n_rows': self._rows,
             'rate_hz': RATE_HZ,
+            'n_joint_rows': 0 if self._joint_log is None else self._joint_log.rows,
             'duration_s': (round(time.time() - self._t0, 3)
                            if self._t0 is not None else None),
             't_start_wall': self._t0,

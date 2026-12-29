@@ -1,11 +1,17 @@
 // The operator's RViz panel.
 #include "golem_rviz/operator_panel.hpp"
 
+#include <QBuffer>
+#include <QEvent>
 #include <QHBoxLayout>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScrollBar>
 #include <QStringList>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 #include <pluginlib/class_list_macros.hpp>
 #include <rviz_common/display_context.hpp>
@@ -30,6 +36,36 @@ constexpr int ZERO_MS = 50;
 constexpr int ZEROS = 20;
 // lines the chat keeps
 constexpr int LOG_LINES = 1000;
+// pictures the chat keeps, and that may wait for their entry or their picture
+constexpr size_t PICTURES = 24;
+// px: a picture is kept at most this wide, and one larger than PIXELS_MAX is not decoded
+constexpr int PICTURE_WIDTH = 960;
+constexpr qint64 PIXELS_MAX = 40'000'000;
+
+// Return the name of a picture in the chat's document.
+QUrl picture_url(const QString & id)
+{
+  return QUrl("picture:" + id);
+}
+
+// Return the picture in `bytes` at most PICTURE_WIDTH wide, or a null image if it is broken.
+QImage decode(const std::vector<uint8_t> & bytes)
+{
+  QByteArray data = QByteArray::fromRawData(
+    reinterpret_cast<const char *>(bytes.data()), static_cast<int>(bytes.size()));
+  QBuffer buffer(&data);
+  buffer.open(QIODevice::ReadOnly);
+  QImageReader reader(&buffer);
+  reader.setDecideFormatFromContent(true);
+  const QSize size = reader.size();
+  if (size.isEmpty() || qint64(size.width()) * size.height() > PIXELS_MAX) {
+    return QImage();
+  }
+  if (size.width() > PICTURE_WIDTH) {
+    reader.setScaledSize(size.scaled(PICTURE_WIDTH, size.height(), Qt::KeepAspectRatio));
+  }
+  return reader.read();
+}
 
 }  // namespace
 
@@ -64,6 +100,8 @@ OperatorPanel::OperatorPanel(QWidget * parent)
   check_label_->setObjectName("checks");
   log_->setReadOnly(true);
   log_->document()->setMaximumBlockCount(LOG_LINES);
+  log_->installEventFilter(this);
+  decoder_.setMaxThreadCount(1);
   input_->setPlaceholderText("Tell the agent what to do. It may move the robot without asking.");
 
   auto * buttons = new QHBoxLayout;
@@ -179,10 +217,12 @@ void OperatorPanel::connect_to(rclcpp::Node::SharedPtr node)
       }),
     node->create_subscription<String>("/agent/state", latched,
       [this](String::ConstSharedPtr m) {agent_text_ = QString::fromStdString(m->data);}),
+    node->create_subscription<String>("/agent/model", latched,
+      [this](String::ConstSharedPtr m) {agent_model_ = QString::fromStdString(m->data);}),
     node->create_subscription<String>("/agent/log", rclcpp::QoS(200).transient_local(),
-      [this](String::ConstSharedPtr m) {
-        log_->append(log_html(QString::fromStdString(m->data)));
-      })};
+      [this](String::ConstSharedPtr m) {add_entry(QString::fromStdString(m->data));}),
+    node->create_subscription<Picture>("/agent/picture", rclcpp::QoS(10).transient_local(),
+      [this](Picture::ConstSharedPtr m) {take_picture(m);})};
   setEnabled(true);
   refresh();
   refresh_timer_->start(REFRESH_MS);
@@ -201,6 +241,7 @@ void OperatorPanel::refresh()
   }
   if (node_->count_publishers("/agent/state") == 0) {
     agent_text_ = "not running";
+    agent_model_.clear();
   }
   if (node_->count_publishers("/workspace/state") == 0) {
     workspace_text_ = "not heard";
@@ -209,7 +250,7 @@ void OperatorPanel::refresh()
     QString("Controller: %1   |   Policy: %2   |   Estop: %3   |   Workspace: %4   |   Agent: %5")
     .arg(status_.controller.isEmpty() ? "not running" : status_.controller,
       status_.policy.isEmpty() ? "none" : status_.policy, estop_text(status_), workspace_text_,
-      agent_text_));
+      agent_model_.isEmpty() ? agent_text_ : agent_text_ + " (" + agent_model_ + ")"));
   check_label_->setText(QStringList(checks_.values()).join("\n"));
   check_label_->setVisible(!checks_.isEmpty());
   const bool off_pose = !status_.pose.isEmpty() && !status_.pose.startsWith("settled");
@@ -289,6 +330,159 @@ void OperatorPanel::tell(const QString & text, bool good)
 {
   answer_label_->setStyleSheet(good ? "" : "color: #c62828;");
   answer_label_->setText(text);
+}
+
+// Add an entry of /agent/log to the chat, and its pictures as soon as they are there.
+void OperatorPanel::add_entry(const QString & entry)
+{
+  log_->append(log_html(entry));
+  const QStringList ids = picture_ids(entry);
+  if (ids.isEmpty()) {
+    return;
+  }
+  // the mark finds the line again however many came or went since
+  log_->document()->lastBlock().setUserState(++last_mark_);
+  for (const QString & id : ids) {
+    wanted_[id] = last_mark_;
+    wanted_order_.push_back(id);
+  }
+  while (wanted_order_.size() > PICTURES) {
+    wanted_.remove(wanted_order_.front());
+    wanted_order_.pop_front();
+  }
+  // the picture's topic can be faster than the log's
+  const auto early = std::exchange(early_, {});
+  for (const auto & picture : early) {
+    take_picture(picture);
+  }
+}
+
+// Decode a picture that an entry named, on the worker thread; one no entry named yet waits.
+void OperatorPanel::take_picture(Picture::ConstSharedPtr picture)
+{
+  const QString id = QString::fromStdString(picture->header.frame_id);
+  if (!wanted_.contains(id)) {
+    early_.push_back(picture);
+    if (early_.size() > PICTURES) {
+      early_.pop_front();
+    }
+    return;
+  }
+  // SAFETY: off the GUI thread, which the stop button needs
+  decoder_.start([this, id, picture] {
+      const QImage image = decode(picture->data);
+      QMetaObject::invokeMethod(this, [this, id, image] {show_picture(id, image);},
+        Qt::QueuedConnection);
+    });
+}
+
+// Put a decoded picture under its entry's text, and the oldest away when there are too many.
+void OperatorPanel::show_picture(const QString & id, const QImage & image)
+{
+  if (!wanted_.contains(id)) {
+    return;
+  }
+  const int mark = wanted_.take(id);
+  wanted_order_.erase(
+    std::remove(wanted_order_.begin(), wanted_order_.end(), id), wanted_order_.end());
+  const QTextBlock line = line_of(mark);
+  // a broken picture leaves its text line
+  if (image.isNull() || !line.isValid()) {
+    return;
+  }
+  QScrollBar * bar = log_->verticalScrollBar();
+  const bool at_end = bar->value() == bar->maximum();
+  QTextDocument * document = log_->document();
+  document->addResource(QTextDocument::ImageResource, picture_url(id), image);
+  QTextImageFormat format;
+  format.setName(picture_url(id).toString());
+  const QSize size = shown_size(image.size());
+  format.setWidth(size.width());
+  format.setHeight(size.height());
+  QTextCursor cursor(line);
+  cursor.movePosition(QTextCursor::EndOfBlock);
+  cursor.insertText(QString(QChar::LineSeparator));
+  cursor.insertImage(format);
+  shown_.push_back({id, mark, image.size()});
+  while (shown_.size() > PICTURES) {
+    remove_oldest_picture();
+  }
+  if (at_end) {
+    bar->setValue(bar->maximum());
+  }
+}
+
+// Take the oldest picture out of the chat; its text line stays.
+void OperatorPanel::remove_oldest_picture()
+{
+  const Shown oldest = shown_.front();
+  shown_.pop_front();
+  QTextCursor cursor = select_picture(oldest.id, oldest.mark);
+  if (cursor.hasSelection()) {
+    cursor.removeSelectedText();
+    // the line break before it
+    cursor.deletePreviousChar();
+  }
+  // the document keeps a resource for good; an empty one in its place frees the picture
+  log_->document()->addResource(
+    QTextDocument::ImageResource, picture_url(oldest.id), QVariant());
+}
+
+// Return the chat's line with this mark, or an invalid block once the chat has dropped it.
+QTextBlock OperatorPanel::line_of(int mark) const
+{
+  // from the end, where the new lines are
+  QTextBlock line = log_->document()->lastBlock();
+  while (line.isValid() && line.userState() != mark) {
+    line = line.previous();
+  }
+  return line;
+}
+
+// Return a cursor that selects a picture, or one without a selection when the chat dropped it.
+QTextCursor OperatorPanel::select_picture(const QString & id, int mark) const
+{
+  const QTextBlock line = line_of(mark);
+  if (line.isValid()) {
+    for (auto part = line.begin(); !part.atEnd(); ++part) {
+      const QTextFragment fragment = part.fragment();
+      if (fragment.charFormat().toImageFormat().name() == picture_url(id).toString()) {
+        QTextCursor cursor(line);
+        cursor.setPosition(fragment.position());
+        cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
+        return cursor;
+      }
+    }
+  }
+  return QTextCursor(log_->document());
+}
+
+// Return the size at which a picture is shown in the chat as wide as it is now.
+QSize OperatorPanel::shown_size(const QSize & size) const
+{
+  // the scroll bar's room is kept free also without one: it would come and go with the size
+  const int room = log_->width() - log_->verticalScrollBar()->sizeHint().width() -
+    2 * (log_->frameWidth() + static_cast<int>(log_->document()->documentMargin()));
+  return size.width() <= room ? size :
+         size.scaled(std::max(room, 1), size.height(), Qt::KeepAspectRatio);
+}
+
+// Fit the chat's pictures to a new width of the chat.
+bool OperatorPanel::eventFilter(QObject * watched, QEvent * event)
+{
+  if (watched == log_ && event->type() == QEvent::Resize) {
+    for (const Shown & picture : shown_) {
+      QTextCursor cursor = select_picture(picture.id, picture.mark);
+      if (cursor.hasSelection()) {
+        QTextImageFormat format = cursor.charFormat().toImageFormat();
+        const QSize size = shown_size(picture.size);
+        format.setWidth(size.width());
+        format.setHeight(size.height());
+        cursor.setCharFormat(format);
+      }
+    }
+  }
+  return Panel::eventFilter(watched, event);
 }
 
 }  // namespace golem_rviz

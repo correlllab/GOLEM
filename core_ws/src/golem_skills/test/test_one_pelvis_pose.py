@@ -88,7 +88,7 @@ def test_a_held_look_keeps_the_cloud_with_the_hand():
     def segment_object(*_a, **kwargs):
         """Record how the cloud is asked for; see nothing."""
         asked.append(kwargs)
-        return None, None, 'nothing seen', None
+        return None, None, 'nothing seen', None, []
 
     node = SimpleNamespace(
         goto_posture=lambda *_a, **_k: True, detect_object=lambda *_a: None,

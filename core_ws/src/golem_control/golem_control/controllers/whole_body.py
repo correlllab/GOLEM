@@ -34,6 +34,7 @@ from golem_control.sensors.imu import (
     FEET,
     fk_projected_gravity,
     IMU_FRAME,
+    lead_gravity,
     resolve_calibration,
 )
 from golem_control.sensors.rotations import (
@@ -90,7 +91,8 @@ class WholeBodyState:
     q: np.ndarray  # (num_joints,) rad
     dq: np.ndarray  # (num_joints,) rad/s
     quat: np.ndarray  # (4,) IMU quaternion wxyz
-    gyro: np.ndarray  # (3,) rad/s, IMU frame
+    gyro: np.ndarray  # (3,) rad/s, IMU frame, low-passed as the policy was trained
+    gyro_raw: np.ndarray | None = None  # the same sample unfiltered; a gravity lead needs it
 
 
 @dataclass
@@ -390,6 +392,21 @@ class WholeBodyController:
         """Apply static torso-IMU calibration to state."""
         quat, gyro = correct_imu(state.quat, state.gyro, self.imu_calibration)
         return replace(state, quat=quat, gyro=gyro)
+
+    def _policy_gravity(self, corr: WholeBodyState) -> np.ndarray:
+        """
+        Return the actors' projected gravity, ahead by gravity_lead_s, of a corrected state.
+
+        Raises ValueError with a lead and no unfiltered gyro.
+        """
+        lead = self.imu_calibration['gravity_lead_s']
+        gravity = projected_gravity(corr.quat)
+        if lead == 0.0:
+            return gravity
+        if corr.gyro_raw is None:
+            raise ValueError('gravity_lead_s needs the unfiltered gyro in the state')
+        _, gyro = correct_imu(corr.quat, corr.gyro_raw, self.imu_calibration)
+        return lead_gravity(gravity, gyro, lead)
 
     def stance_frame(self, state: WholeBodyState | None) -> tuple[np.ndarray, np.ndarray]:
         """Return upright foot-referenced stance frame (pos m, quat wxyz) in pelvis frame."""
@@ -739,7 +756,7 @@ class WholeBodyController:
         ])
         table = {
             'base_ang_vel': corr.gyro,
-            'projected_gravity': projected_gravity(corr.quat),
+            'projected_gravity': self._policy_gravity(corr),
             'velocity_commands': self._cmd_filt,
             'ee_targets': ee_targets_xyzw,
             'joint_pos': corr.q - self.default,

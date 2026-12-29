@@ -73,7 +73,7 @@ which only the chat uses). Keep the estop in hand. A prompt during a turn is ref
 | Topic or service | What it is |
 |---|---|
 | `/agent/cancel_motion` (Trigger) | cancel the agent's motion; succeeds once none runs, so call it until then |
-| `/agent/prompt`, `/agent/log`, `/agent/state`, `/agent/stop` | the chat; [chat.py](golem_agent/chat.py) has types and formats |
+| `/agent/prompt`, `/agent/log`, `/agent/picture`, `/agent/state`, `/agent/model`, `/agent/stop` | the chat; [chat.py](golem_agent/chat.py) has types and formats |
 
 The MCP tools are the methods of [tools.py](golem_agent/tools.py) that
 [toolnames.py](golem_agent/toolnames.py) lists; a tool's docstring is what the model reads. A
@@ -92,7 +92,8 @@ if grasp.succeeded:                           # the hand holds the mug until pla
 
 ## Configuration
 
-The launch arguments; see `ros2 launch golem_agent agent.launch.py --show-args`.
+The launch arguments; see `ros2 launch golem_agent agent.launch.py --show-args`. The chat runs the
+login's default model at the effort set in [chat.py](golem_agent/chat.py) (`EFFORT`).
 
 ## Safety and limitations
 

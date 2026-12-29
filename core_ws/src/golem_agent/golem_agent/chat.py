@@ -11,14 +11,20 @@ agent node (node.py) alone, on this computer.
 - sub /agent/prompt (std_msgs/String): what the operator says. SAFETY: one that comes during a
   turn is refused and logged, not kept, so that a repeated message is not carried out later.
 - pub /agent/log (std_msgs/String, the last LOG_KEPT latched): JSON {"kind", "text"}; kind is
-  prompt, text (the agent's words), tool, result, error or note
+  prompt, text (the agent's words), tool, result, error or note. An entry with pictures has also
+  "pictures", their ids
+- pub /agent/picture (sensor_msgs/CompressedImage, the last PICTURES_KEPT latched): every picture
+  a tool returned to the agent, unchanged; header.frame_id is its id, not a frame
 - pub /agent/state (std_msgs/String, latched): idle, working or stopping
+- pub /agent/model (std_msgs/String, latched): the model that runs, as the agent names it, and
+  its effort; the model is not known before the first prompt
 - srv /agent/stop (std_srvs/Trigger): end the turn, then cancel the motion the agent started and
   wait until it has ended. SAFETY: not an emergency stop: a skill takes seconds to end.
 
 ROS parameters: agent (claude), mcp_port (the agent node's).
 """
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -26,6 +32,7 @@ import signal
 import subprocess
 import threading
 import time
+import uuid
 
 from ament_index_python.packages import get_package_prefix
 import rclpy
@@ -34,15 +41,25 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.signals import SignalHandlerOptions
+from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 # the agents whose output parse() reads
 AGENTS = ('claude',)
+# how hard the agent thinks before it acts (claude's --effort). Set here, as the agent does not
+# report the one it would choose itself
+EFFORT = 'medium'
 # lines a late subscriber still gets
 LOG_KEPT = 200
 # characters of a tool's result that are logged; the agent gets all of them
 RESULT_SHOWN = 600
+# the same for a result with a picture, which says the rest
+CAPTION_SHOWN = 160
+# pictures a late subscriber still gets; few, as each can have some 100 kB
+PICTURES_KEPT = 10
+# bytes of a picture that is still sent on; a larger one is only named
+PICTURE_MAX = 2_000_000
 # s the agent may take to end after SIGTERM before it is killed
 KILL_AFTER_SEC = 3.0
 # s of wall time /agent/stop waits for the motion to end; a skill can need 10 s
@@ -53,23 +70,53 @@ STOP_LOOK_SEC = 0.3
 STOP_LOOKS = 3
 
 
-def _shown(content):
-    """Return a tool result's content as short text; a picture is only named."""
+def _picture(part):
+    """Return (format, bytes) of a tool result's image part, or None if it cannot be sent on."""
+    source = part.get('source')
+    if part.get('type') != 'image' or not isinstance(source, dict):
+        return None
+    kind, _, form = str(source.get('media_type')).partition('/')
+    try:
+        data = base64.b64decode(source.get('data') or '', validate=True)
+    except (TypeError, ValueError):
+        return None
+    return (form, data) if kind == 'image' and form and 0 < len(data) <= PICTURE_MAX else None
+
+
+def _shown(content, tool=''):
+    """
+    Return (short text, [(format, bytes)]) of a tool result's content.
+
+    With a picture the text is one line that begins with the tool's name.
+    """
     if isinstance(content, str):
-        text = content
-    else:
-        text = '\n'.join(part.get('text', '') if part.get('type') == 'text'
-                         else f"[{part.get('type', 'unknown')}]" for part in content or [])
-    return text if len(text) <= RESULT_SHOWN else text[:RESULT_SHOWN] + ' ...'
+        content = [{'type': 'text', 'text': content}]
+    texts, pictures = [], []
+    for part in content or []:
+        picture = _picture(part)
+        if picture:
+            pictures.append(picture)
+        else:
+            texts.append(part.get('text', '') if part.get('type') == 'text'
+                         else f"[{part.get('type', 'unknown')}]")
+    text, limit = '\n'.join(texts), RESULT_SHOWN
+    if pictures:
+        text, limit = ' '.join(f'{tool or "picture"}: {text}'.split()), CAPTION_SHOWN
+    return (text if len(text) <= limit else text[:limit] + ' ...'), pictures
 
 
-def parse(line):
+def parse(line, calls=None):
     """
     Return (conversation id or None, [(kind, text)]) of one line of claude's stream-json.
 
+    A result with pictures is (kind, text, [(format, bytes)]). calls: the turn's tool calls, id ->
+    name, which this keeps so that a later line's result can name its tool.
+
     A line that is not JSON is an error message of the agent or the script. The id comes with
-    the agent's own events, so a turn that never reached the model does not change it.
+    the agent's own events, so a turn that never reached the model does not change it. The kind
+    model names the model that runs or answered; it is no entry of the log.
     """
+    calls = {} if calls is None else calls
     try:
         event = json.loads(line)
     except ValueError:
@@ -77,18 +124,24 @@ def parse(line):
     if not isinstance(event, dict):
         return None, [('error', line.strip())] if line.strip() else []
     kind, out = event.get('type'), []
+    message = event.get('message') if kind == 'assistant' else event
+    model = message.get('model') if isinstance(message, dict) else None
+    # an error that the agent words itself comes from the model '<synthetic>'
+    if kind in ('system', 'assistant') and model and not model.startswith('<'):
+        out.append(('model', model))
     if kind in ('assistant', 'user'):
         content = event.get('message', {}).get('content')
         for part in content if isinstance(content, list) else []:
             if part.get('type') == 'text' and kind == 'assistant':
                 out.append(('text', part['text']))
             elif part.get('type') == 'tool_use':
-                name = part['name'].rpartition('__')[2]
+                name = calls[part.get('id')] = part['name'].rpartition('__')[2]
                 arguments = ', '.join(f'{k}={v}' for k, v in part.get('input', {}).items())
                 out.append(('tool', f'{name}({arguments})'))
             elif part.get('type') == 'tool_result':
-                out.append(('error' if part.get('is_error') else 'result',
-                            _shown(part.get('content'))))
+                text, pictures = _shown(part.get('content'), calls.get(part.get('tool_use_id')))
+                entry = ('error' if part.get('is_error') else 'result', text)
+                out.append((*entry, pictures) if pictures else entry)
     elif kind == 'result' and event.get('is_error'):
         errors = event.get('errors') or [event.get('result') or event.get('subtype', 'failed')]
         out.append(('error', '; '.join(str(error) for error in errors)))
@@ -115,7 +168,11 @@ class Chat(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         kept = QoSProfile(depth=LOG_KEPT, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._log = self.create_publisher(String, '/agent/log', kept)
+        self._pictures = self.create_publisher(
+            CompressedImage, '/agent/picture',
+            QoSProfile(depth=PICTURES_KEPT, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self._state = self.create_publisher(String, '/agent/state', latched)
+        self._model = self.create_publisher(String, '/agent/model', latched)
         self.create_subscription(String, '/agent/prompt', self._on_prompt, 10)
         # groups of their own: the stop waits, and the answers it waits for must come through
         self._cancel = self.create_client(Trigger, '/agent/cancel_motion',
@@ -123,11 +180,20 @@ class Chat(Node):
         self.create_service(Trigger, '/agent/stop', self._on_stop,
                             callback_group=MutuallyExclusiveCallbackGroup())
         self._state.publish(String(data='idle'))
+        self._model.publish(String(data=f'model known after a prompt, {EFFORT} effort'))
         self.say('note', f'{self.agent} is ready')
 
-    def say(self, kind, text):
-        """Publish one entry of the log, and print it."""
-        self._log.publish(String(data=json.dumps({'kind': kind, 'text': text})))
+    def say(self, kind, text, pictures=()):
+        """Publish one entry of the log with its pictures, (format, bytes), and print its text."""
+        entry = {'kind': kind, 'text': text}
+        for form, data in pictures:
+            message = CompressedImage(format=form, data=data)
+            message.header.stamp = self.get_clock().now().to_msg()
+            # unique, as RViz outlives this node
+            message.header.frame_id = uuid.uuid4().hex
+            entry.setdefault('pictures', []).append(message.header.frame_id)
+            self._pictures.publish(message)
+        self._log.publish(String(data=json.dumps(entry)))
         self.get_logger().info(f'{kind}: {text}')
 
     def command(self):
@@ -135,7 +201,7 @@ class Chat(Node):
         # --unattended: nobody is there to answer a question, on the real robot either.
         # SAFETY: the operator's checks are the estop, /agent/stop and the agent node's own
         command = ['bash', str(self._script), self.agent, '--unattended',
-                   '-p', '--output-format', 'stream-json', '--verbose']
+                   '-p', '--output-format', 'stream-json', '--verbose', '--effort', EFFORT]
         return command + (['--resume', self._session] if self._session else [])
 
     def _on_prompt(self, message):
@@ -173,11 +239,15 @@ class Chat(Node):
                 process.stdin.close()
             except BrokenPipeError:
                 pass    # it ended at once; its output says why
+            calls = {}
             for line in process.stdout:
-                session, entries = parse(line)
+                session, entries = parse(line, calls)
                 self._session = session or self._session
                 for entry in entries:
-                    self.say(*entry)
+                    if entry[0] == 'model':
+                        self._model.publish(String(data=f'{entry[1]}, {EFFORT} effort'))
+                    else:
+                        self.say(*entry)
             code = process.wait()
             if code and not self._stopping:
                 self.say('error', f'{self.agent} ended with status {code}')

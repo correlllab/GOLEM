@@ -22,6 +22,7 @@ from golem_control.sensors.rotations import (
 __all__ = [
     'CALIBRATION_LIMIT_DEG',
     'FEET',
+    'GRAVITY_LEAD_LIMIT_S',
     'GyroLowpass',
     'IDENTITY',
     'IMU_FRAME',
@@ -37,6 +38,7 @@ __all__ = [
     'estimate_bias',
     'fk_projected_gravity',
     'gravity_z',
+    'lead_gravity',
     'load_calibration',
     'projected_gravity',
     'resolve_calibration',
@@ -50,6 +52,7 @@ __all__ = [
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
 CALIBRATION_LIMIT_DEG = 15.0
 FEET = ('left_ankle_roll_link', 'right_ankle_roll_link')
+GRAVITY_LEAD_LIMIT_S = 0.05
 IMU_FRAME = 'imu_link'
 KNEES = (3, 9)
 NUM_LEG_JOINTS = 12
@@ -149,14 +152,28 @@ class GyroLowpass:
         return self._x[0].copy()
 
 
+def lead_gravity(g: np.ndarray, gyro: np.ndarray, lead_s: float) -> np.ndarray:
+    """
+    Return the projected gravity lead_s seconds on, turned by the gyro (rad/s, g's frame).
+
+    The torso IMU's attitude lags behind its gyro; to first order dg/dt = -gyro x g. gyro must be
+    unfiltered: the filter's own delay is about as long as the lag. lead_s 0 returns g itself.
+    """
+    if lead_s == 0.0:
+        return g
+    ahead = g - lead_s * np.cross(gyro, g)
+    return ahead / np.linalg.norm(ahead)
+
+
 def validate_calibration(calibration: dict | None) -> dict | None:
-    """Validate an IMU calibration mapping (roll_deg, pitch_deg, yaw_deg, rotate_gyro)."""
+    """Validate an IMU calibration (roll_deg, pitch_deg, yaw_deg, rotate_gyro, gravity_lead_s)."""
     if calibration is None:
         return None
-    unknown = set(calibration) - {'roll_deg', 'pitch_deg', 'yaw_deg', 'rotate_gyro'}
+    unknown = set(calibration) - {
+        'roll_deg', 'pitch_deg', 'yaw_deg', 'rotate_gyro', 'gravity_lead_s'}
     if unknown:
         raise ValueError(f'IMU calibration has unknown keys {sorted(unknown)}')
-    out = {'yaw_deg': 0.0, 'rotate_gyro': False}
+    out = {'yaw_deg': 0.0, 'rotate_gyro': False, 'gravity_lead_s': 0.0}
     out.update(calibration)
     for key in ('roll_deg', 'pitch_deg', 'yaw_deg'):
         if key not in calibration and key != 'yaw_deg':
@@ -173,7 +190,17 @@ def validate_calibration(calibration: dict | None) -> dict | None:
         raise ValueError(
             f"IMU calibration rotate_gyro must be true or false, not {out['rotate_gyro']!r}"
         )
+    out['gravity_lead_s'] = _check_lead('IMU calibration', out['gravity_lead_s'])
     return out
+
+
+def _check_lead(where: str, value) -> float:
+    """Return a gravity_lead_s in s; raise ValueError outside [0, GRAVITY_LEAD_LIMIT_S]."""
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not 0.0 <= value <= GRAVITY_LEAD_LIMIT_S):
+        raise ValueError(
+            f'{where} gravity_lead_s must be within 0 and {GRAVITY_LEAD_LIMIT_S} s, not {value!r}')
+    return float(value)
 
 
 def bias_quat(calibration: dict) -> np.ndarray:
@@ -208,10 +235,16 @@ def load_calibration(path: str, robot: str) -> dict | None:
 
 
 def resolve_calibration(cfg: dict, calibration: dict | None) -> tuple[dict, str]:
-    """Resolve and validate calibration against an export.yaml imu block."""
+    """
+    Resolve and validate calibration against an export.yaml imu block.
+
+    A policy trained with the gravity lead says orientation calibrated_lead and gravity_lead_s,
+    which the returned calibration then holds. The robot's own gravity_lead_s is for trying the
+    lead with a policy trained without; SAFETY: both at once are refused, not added.
+    """
     imu = cfg.get('imu') or {}
     orientation = imu.get('orientation', 'raw')
-    if orientation != 'calibrated':
+    if orientation not in ('calibrated', 'calibrated_lead'):
         raise ValueError(
             f'export.yaml imu.orientation {orientation!r}: calibrated torso IMU is required'
         )
@@ -226,11 +259,24 @@ def resolve_calibration(cfg: dict, calibration: dict | None) -> tuple[dict, str]
             'export.yaml imu.orientation is calibrated, but this robot has no IMU calibration '
             'in config/imu_calibration.yaml'
         )
+    if orientation == 'calibrated_lead':
+        lead = _check_lead('export.yaml imu', imu.get('gravity_lead_s', 0.0))
+        if lead == 0.0:
+            raise ValueError('export.yaml imu.orientation calibrated_lead needs a gravity_lead_s')
+        if calibration['gravity_lead_s'] != 0.0:
+            raise ValueError('gravity_lead_s is set in export.yaml and in this robot\'s '
+                             'config/imu_calibration.yaml: take it out of the second')
+        calibration['gravity_lead_s'] = lead
+    elif 'gravity_lead_s' in imu:
+        raise ValueError(
+            'export.yaml imu.gravity_lead_s needs imu.orientation calibrated_lead')
+    lead = calibration['gravity_lead_s']
     residual = imu.get('residual_deg')
     return calibration, (
         f"IMU orientation calibrated: applying roll {calibration['roll_deg']:+.2f}, pitch "
         f"{calibration['pitch_deg']:+.2f}, yaw {calibration['yaw_deg']:+.2f} deg, gyro "
-        f"{'rotated' if calibration['rotate_gyro'] else 'as reported'}"
+        f"{'rotated' if calibration['rotate_gyro'] else 'as reported'}, gravity "
+        + (f'{lead * 1000:.0f} ms ahead by the gyro' if lead else 'as measured')
         + (f' (the policy tolerates a residual of {residual})' if residual else '')
     )
 

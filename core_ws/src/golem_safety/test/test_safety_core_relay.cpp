@@ -555,6 +555,46 @@ TEST(Limits, MeasuredPastEstopLatches)
   }
 }
 
+// SAFETY: contact may push a wrist onto its mechanical stop without a latch. The samples are
+// the /lowstate angles and speeds at which 1 deg inside the stop latched in the simulator, and
+// each stop itself. Every wrist still latches on a reading beyond any it can reach, on NaN, on
+// torque and on speed, and its neighbour the elbow still latches inside its stop.
+TEST(Limits, AWristRestsOnItsStopWithoutALatch)
+{
+  const SafetyConfig cfg = config(h12(), "relax_safety_split");
+  const auto latches = [&cfg](int slot, double q, double dq, double tau) {
+      SafetyCore core(h12(), cfg, false, kDomain);
+      LowState state = state_of(h12());
+      state.motor_state[slot].q = static_cast<float>(q);
+      state.motor_state[slot].dq = static_cast<float>(dq);
+      state.motor_state[slot].tau_est = static_cast<float>(tau);
+      core.on_state(state, 0.0);
+      return core.estopped();
+    };
+  EXPECT_FALSE(latches(25, 0.4801, 0.25, -4.9));
+  EXPECT_FALSE(latches(25, -0.443627, -0.19, 2.6));
+  EXPECT_FALSE(latches(25, -0.443157, -0.04, 0.0));
+  EXPECT_FALSE(latches(19, 1.20165, 0.20, 0.0));
+
+  for (const int slot : {17, 18, 19, 24, 25, 26}) {
+    const auto & joint = h12().joints[slot];
+    SCOPED_TRACE(joint.name);
+    for (const double stop : {joint.q_low, joint.q_high}) {
+      const double out = stop > 0.0 ? 1.0 : -1.0;
+      // 0.1 rad covers the stop's own give and the 0.03 rad its measurement may be off.
+      EXPECT_FALSE(latches(slot, stop + 0.1 * out, 0.0, 0.0));
+      EXPECT_TRUE(latches(slot, stop + 0.31 * out, 0.0, 0.0));
+      EXPECT_FALSE(latches(slot, stop, 0.0, 0.99 * cfg.limits.tau_estop[slot]));
+      EXPECT_TRUE(latches(slot, stop, 0.0, 1.01 * cfg.limits.tau_estop[slot]));
+      EXPECT_TRUE(latches(slot, stop, 1.01 * cfg.limits.dq_estop[slot], 0.0));
+    }
+    EXPECT_TRUE(latches(slot, std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0));
+  }
+  for (const int slot : {16, 23}) {
+    EXPECT_TRUE(latches(slot, h12().joints[slot].q_high, 0.0, 0.0));
+  }
+}
+
 // SAFETY: once engaged, a /lowstate with another robot's mode_machine latches.
 TEST(Identity, ForeignSampleAfterEngageLatches)
 {

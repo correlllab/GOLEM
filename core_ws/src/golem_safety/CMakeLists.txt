@@ -49,15 +49,19 @@ install(TARGETS safety_node DESTINATION lib/${PROJECT_NAME})
 
 # robots/<robot>.yaml are the robot profiles, which golem_control reads too; config/<robot>/
 # holds the safety configs a bare config name resolves against, and config/example.yaml
-# documents their keys; layers/<robot>.yaml says what runs beside safety_node
+# documents their keys; hand_wrench/<robot>.yaml configures hand_wrench_node.py;
+# layers/<robot>.yaml says what runs beside safety_node
 # (config/example.layer.yaml documents its keys); launch/ starts the safety layer.
-install(DIRECTORY robots arm_guard config layers launch DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY robots arm_guard hand_wrench config layers launch DESTINATION share/${PROJECT_NAME})
 
 # golem_safety (Python): builds the two launch files.
 ament_python_install_package(${PROJECT_NAME})
 
 # combine_chunks.py: concatenates a run's .npz chunks into one file.
 install(PROGRAMS scripts/combine_chunks.py DESTINATION lib/${PROJECT_NAME})
+
+# hand_wrench_node.py: publishes the wrench on each hand, from the joint torques.
+install(PROGRAMS scripts/hand_wrench_node.py DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
@@ -129,6 +133,9 @@ if(BUILD_TESTING)
 
   # The arm guard's model on the H1-2: what it sees, how fast it is, bad settings; no ROS.
   ament_add_pytest_test(test_arm_guard test/test_arm_guard.py TIMEOUT 120)
+
+  # The hand wrench estimate on the H1-2's model: known loads, poses it refuses; no ROS.
+  ament_add_pytest_test(test_hand_wrench test/test_hand_wrench.py TIMEOUT 120)
 
   # The check that a real robot runs no other stack, against real publishers.
   ament_add_pytest_test(test_running_stack test/test_running_stack.py TIMEOUT 60)

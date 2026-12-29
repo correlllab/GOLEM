@@ -46,6 +46,8 @@ class _Planner:
                                         lambda msg: setattr(self, 'costmap', msg), LATCHED)
         self.paths = ActionClient(self.helper, ComputePathToPose, 'compute_path_to_pose')
         self.node = workspace_node.WorkspaceNode()
+        # the test puts the robot elsewhere at once, which the odometry's watch takes for a fault
+        self.node.odometry.update = lambda *_: ''
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.helper)
         self.executor.add_node(self.node)

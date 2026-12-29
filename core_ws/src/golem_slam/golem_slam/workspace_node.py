@@ -27,13 +27,18 @@ POSE_MAX_AGE, or a workspace stops the drive, zero goes on instead and Nav2's go
 canceled; Nav2 is let through again only after its drive is over (DRIVE_OVER), so that the
 robot does not walk off by itself when the lidar comes back.
 
+SAFETY: FAST-LIO can leave the robot with fresh stamps (golem_slam.odometry_watch). Once it has,
+the pose and the map made with it are not trusted: the drive is stopped in the same way, and none
+is let through until the operator calls ~/confirm, with or without a workspace.
+
 SAFETY: a jump of map -> odom (SLAM correcting the map under the robot) can leave the
 polygon wrong against the room. The node then cancels Nav2's goals and is no longer ready
 until the operator confirms again; the masks stay in force meanwhile. Smaller corrections
 move the robot's estimate and not the polygon, which is fixed to the map as the walls are.
 
 Services (std_srvs/Trigger): ~/save_corner, ~/undo (the draft's last point), ~/clear_draft,
-~/confirm (the draft, or again the workspace in force), ~/clear (no workspace: Nav2 is
+~/confirm (the draft, or again the workspace in force; with neither, only that the robot is
+where the map shows it after the odometry had left it), ~/clear (no workspace: Nav2 is
 unbounded). golem_slam.places_node saves the workspace in force with its map.
 Publishes /workspace/state (std_msgs/String, WorkspaceState's JSON) at `rate`: a reader
 treats a state it has not heard for a second as not ready.
@@ -68,6 +73,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 import yaml
 
 from golem_slam.dynamic_footprint import parse_polygon
+from golem_slam.odometry_watch import OdometryWatch
 from golem_slam.workspace import (
     BUFFER, contains, edge_distance, FORBIDDEN, MASK_BORDER, NO_SAY, polygon_error,
     START_RADIUS, Workspace, WorkspaceState)
@@ -217,6 +223,10 @@ class WorkspaceNode(Node):
         self.located, self.pose_stamp, self.pose_came = False, None, 0.0
         # Nav2's commands are held at zero; when it last sent one that moves (monotonic s)
         self.held, self.moved_at = False, -math.inf
+        # the velocity last sent on, (ahead, left) m/s
+        self.order = (0.0, 0.0)
+        self.odometry = OdometryWatch()
+        self.lost = ''  # how the odometry left the robot, until the operator confirms
         # the robot's (x, y) the planner's mask is open round, or None; when it was opened
         self.way_in, self.way_in_at = None, None
         self.tf_buffer = Buffer()
@@ -359,6 +369,10 @@ class WorkspaceNode(Node):
     def confirm(self):
         """Put the draft in force, or with no draft clear the doubt about the one in force."""
         polygon = self.draft or (None if self.workspace is None else self.workspace.polygon)
+        if polygon is None and self.lost:
+            self.robot_pose()
+            self.lost = ''
+            return 'the position is trusted again; no workspace: Nav2 is NOT bounded'
         if polygon is None:
             raise ValueError('there is no draft to confirm')
         if self.map_quiet():
@@ -372,7 +386,7 @@ class WorkspaceNode(Node):
         ok, why = workspace.fits(x, y, yaw)
         if not ok:
             raise ValueError(f'the robot does not stand inside: {why}')
-        self.workspace, self.draft, self.doubt = workspace, [], ''
+        self.workspace, self.draft, self.doubt, self.lost = workspace, [], '', ''
         self.confirmed_at = self.get_clock().now()
         self.way_in = (x, y) if self._centre_room(x, y) < 0.0 else None
         self._publish_masks()
@@ -388,6 +402,8 @@ class WorkspaceNode(Node):
 
     def state(self):
         """Return the WorkspaceState now."""
+        if self.lost:
+            return WorkspaceState(False, self.lost, self.workspace)
         if self.workspace is None:
             return WorkspaceState(False, 'no workspace polygon is confirmed'
                                   + (' (a draft waits for ~/confirm)' if self.draft else ''))
@@ -400,6 +416,7 @@ class WorkspaceNode(Node):
         if self.confirm_file:
             self._confirm_from_launch()
         self._watch_map()
+        self._watch_odometry()
         self._watch_costmap()
         why, pose = self.must_stop()
         if not why:
@@ -416,24 +433,38 @@ class WorkspaceNode(Node):
         try:
             pose = self.robot_pose()
         except ValueError as error:
-            return self.doubt or str(error), None
+            return self.lost or self.doubt or str(error), None
         if self.workspace is None:
-            return '', pose
+            return self.lost, pose
         ok, outside = self.workspace.fits(*pose)
-        return self.doubt or ('' if ok else outside), pose
+        return self.lost or self.doubt or ('' if ok else outside), pose
 
     def _on_command(self, msg):
-        """Pass a velocity of Nav2 on, or zero in its place while the drive is held."""
+        """
+        Pass a velocity of Nav2 on, or zero in its place while the drive is held.
+
+        SAFETY: a velocity that is no number becomes zero too. Nav2 computes NaN when it reads an
+        outline that is just being replaced, and its smoother would drop that and repeat the last
+        velocity.
+        """
+        # NaN counts as moving: a drive that is held stays held through it
+        moving = bool(msg.linear.x or msg.linear.y or msg.angular.z)
+        if not all(map(math.isfinite, (msg.linear.x, msg.linear.y, msg.angular.z))):
+            self.get_logger().warn('Nav2 sent a velocity that is no number; sent on as zero',
+                                   throttle_duration_sec=2.0)
+            msg = Twist()
         why, _ = self.must_stop()
         now = time.monotonic()
         if why:
             self._hold(why)
         elif self.held and now - self.moved_at > DRIVE_OVER:
             self.held = False
-        if msg.linear.x or msg.linear.y or msg.angular.z:
+        if moving:
             self.moved_at = now
             self._watch_hands()
-        self.commands.publish(Twist() if self.held else msg)
+        sent = Twist() if self.held else msg
+        self.order = (sent.linear.x, sent.linear.y)
+        self.commands.publish(sent)
 
     def _watch_hands(self):
         """Warn when Nav2 drives with a hand outside its outline: nothing keeps it off a wall."""
@@ -516,6 +547,26 @@ class WorkspaceNode(Node):
             self.get_logger().error(self.doubt)
             self._publish_markers()
 
+    def _watch_odometry(self):
+        """Trust the position no longer once the odometry has left the robot."""
+        try:
+            base, stamp = self._lookup('odom', self.base_frame)
+            height = self.tf_buffer.lookup_transform(
+                'odom', 'pelvis', Time()).transform.translation.z
+        except ValueError:
+            return
+        except TransformException:
+            height = None
+        driving = not self.held and time.monotonic() - self.moved_at <= DRIVE_OVER
+        why = self.odometry.update(stamp.nanoseconds * 1e-9, base, height,
+                                   self.order if driving else None)
+        if why and not self.lost:
+            self.lost = (f'{why}: the position is not known and the map may be wrong. Restart '
+                         'the bringup, or check in RViz that the scan fits the map and call '
+                         '~/confirm')
+            self.get_logger().error(self.lost)
+            self._publish_markers()
+
     def _stop_nav2(self, why):
         """Cancel every Nav2 goal that drives the base, at most once per CANCEL_PERIOD."""
         now = self.get_clock().now()
@@ -559,7 +610,7 @@ class WorkspaceNode(Node):
         markers = [Marker(action=Marker.DELETEALL)]
         markers[0].header.frame_id = MAP_FRAME
         force = [] if self.workspace is None else self.workspace.polygon.tolist()
-        force_colour = (1.0, 0.1, 0.1) if self.doubt else (0.1, 0.9, 0.2)
+        force_colour = (1.0, 0.1, 0.1) if self.lost or self.doubt else (0.1, 0.9, 0.2)
         for name, points, colour in (('draft', self.draft, (1.0, 0.6, 0.0)),
                                      ('workspace', force, force_colour)):
             if not points:

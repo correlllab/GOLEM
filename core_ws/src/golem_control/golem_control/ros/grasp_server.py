@@ -13,13 +13,14 @@ import time
 from custom_ros_messages.action import GraspFrameTarget
 from geometry_msgs.msg import PoseStamped, TransformStamped
 import numpy as np
-from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.action import CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
+from golem_control.ros.goal_server import GoalServer
 from golem_control.sensors.rotations import (
     quat_apply,
     quat_mul,
@@ -378,7 +379,7 @@ class GraspTargetServer:
             use_global_arguments=False,
             start_parameter_services=False,
         )
-        self._server = ActionServer(
+        self._server = GoalServer(
             self._server_node,
             GraspFrameTarget,
             GRASP_ACTION,

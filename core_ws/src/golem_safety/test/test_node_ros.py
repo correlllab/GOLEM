@@ -409,7 +409,7 @@ def domain_ports(domain: int) -> range:
     ('g1', ['config:=sim_split'], ['safety_node-1']),
     # no box answers on this port, so estop_node publishes unplugged and safety_node holds
     ('h12', ['config:=relax_safety_split', 'estop_serial_port:=socket://127.0.0.1:1'],
-     ['estop_node-1', 'safety_node-2'])])
+     ['estop_node-1', 'hand_wrench_node.py-2', 'safety_node-3'])])
 def test_the_launch_file_runs_the_layer(robot, args, started):
     """
     ros2 launch of safety_sim.launch.py runs the layer; safety_node exits cleanly on SIGINT.

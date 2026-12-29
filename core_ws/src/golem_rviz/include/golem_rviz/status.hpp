@@ -3,6 +3,7 @@
 #define GOLEM_RVIZ__STATUS_HPP_
 
 #include <QString>
+#include <QStringList>
 
 namespace golem_rviz
 {
@@ -36,6 +37,9 @@ QString engage_block(const Status & status);
 // Return one entry of golem_agent's /agent/log (JSON: kind, text) as an HTML line.
 // The text is escaped; an entry that cannot be read is shown as it came.
 QString log_html(const QString & entry);
+
+// Return the ids of the pictures (/agent/picture) that belong to an entry of /agent/log.
+QStringList picture_ids(const QString & entry);
 
 }  // namespace golem_rviz
 

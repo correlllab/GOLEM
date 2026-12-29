@@ -202,6 +202,15 @@ ARM_MOVE_STABLE_EPS_ANG = 0.002     # rad
 # pass it to the moves they command.
 ARM_MOVE_STABLE_STOP_MSGS = 20
 
+# SAFETY: s of robot time a hand may come no nearer to its goal while it is farther off than
+# NO_PROGRESS_OFF_M / NO_PROGRESS_OFF_RAD; then the goal ends, so that a hand held by
+# furniture does not press on until the timeout. NEARER_M / NEARER_RAD: how much nearer counts
+NO_PROGRESS_SEC = 1.5
+NO_PROGRESS_OFF_M = 0.010
+NO_PROGRESS_OFF_RAD = 0.10
+NEARER_M = 0.002
+NEARER_RAD = 0.01
+
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
 # target without a fault: its timeout or a hold pinned at a joint limit
 # (NOT_REACHED). Every other abort (outcome FAILED: a stale /lowstate, an
@@ -238,11 +247,6 @@ BLEND_STEP_M = 0.02
 BLEND_STEP_RAD = 0.07
 BLEND_NEAR_M = 0.02
 BLEND_NEAR_RAD = 0.10
-# s of robot time a hand may go without coming nearer to a goal that is due, and how much
-# nearer (m, rad) counts: a slow arm is waited for, one that stands is not
-BLEND_STALL_SEC = 3.0
-BLEND_PROGRESS_M = 0.002
-BLEND_PROGRESS_RAD = 0.01
 # s of robot time a whole move may fall behind its plan
 BLEND_LATE_MAX_SEC = 20.0
 # s of delay (feedback, a slow hand) the goals after it may make up; the rest shifts the plan
@@ -269,6 +273,24 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     goals = [{arm: w[min(k, len(w) - 1)] for arm, w in lines.items()} for k in range(n)]
     goals[-1] = dict(targets)
     return goals
+
+
+class Progress:
+    """Watch whether the hands still come nearer to an arm goal."""
+
+    def __init__(self, since):
+        """Start at robot time `since` [s]; a later start does not count as standing."""
+        self.lin, self.ang, self.at = math.inf, math.inf, since
+
+    def add(self, lin, ang, now):
+        """Take the error (m, rad) read at robot time `now` [s]."""
+        if lin < self.lin - NEARER_M or ang < self.ang - NEARER_RAD:
+            self.lin, self.ang = min(self.lin, lin), min(self.ang, ang)
+            self.at = max(self.at, now)
+
+    def ends(self):
+        """Return the robot time [s] at which the hands have stood for NO_PROGRESS_SEC."""
+        return self.at + NO_PROGRESS_SEC
 
 
 # m: after a posture's plan fails, each hand first climbs this far straight up
@@ -1244,7 +1266,7 @@ class SkillsBase(SkillClients, Perception, Node):
 
         Returns while the goal still runs, once every hand is near it and robot time `due` [s]
         has come, or passed False when it ended elsewhere, was halted or not accepted. A hand
-        that is due and comes no nearer for BLEND_STALL_SEC has stopped there: passed if within
+        that is due and comes no nearer for NO_PROGRESS_SEC has stopped there: passed if within
         SPLIT_LIN_TOL / SPLIT_ANG_TOL, as the goals on the way of any split move.
         `left`: s of robot time the goal may run.
         """
@@ -1253,7 +1275,7 @@ class SkillsBase(SkillClients, Perception, Node):
             self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
             return None, False
         near, last, ended = threading.Event(), {}, Future()
-        best = {'lin': math.inf, 'ang': math.inf, 'at': max(due, self.robot_now())}
+        progress = Progress(max(due, self.robot_now()))
 
         def on_feedback(feedback_msg):
             """Note whether every hand is near its target and the plan's time has come."""
@@ -1262,10 +1284,7 @@ class SkillsBase(SkillClients, Perception, Node):
                       'right': (fb.right_error_m, fb.right_error_rad)}
             last['lin'] = max(float(errors[arm][0]) for arm in targets)
             last['ang'] = max(float(errors[arm][1]) for arm in targets)
-            if (last['lin'] < best['lin'] - BLEND_PROGRESS_M
-                    or last['ang'] < best['ang'] - BLEND_PROGRESS_RAD):
-                best.update(lin=min(best['lin'], last['lin']), ang=min(best['ang'], last['ang']),
-                            at=max(due, self.robot_now()))
+            progress.add(last['lin'], last['ang'], self.robot_now())
             if (last['lin'] < BLEND_NEAR_M and last['ang'] < BLEND_NEAR_RAD
                     and self.robot_now() >= due and not near.is_set()):
                 near.set()
@@ -1282,13 +1301,13 @@ class SkillsBase(SkillClients, Perception, Node):
         until, stood = self.robot_now() + left, False
         while not ended.done():
             # it moves on while the hand comes nearer
-            end = min(until, best['at'] + BLEND_STALL_SEC)
+            end = min(until, progress.ends())
             # wakes at once for either: the goals are closer together than the wait's polls
             self._wait_future(ended, end - self.robot_now(), outer_gh, halt_check=halt_check,
                               robot_time=True)
             if self.robot_now() < end:
                 break   # ended, halted or canceled
-            if end < until and best['at'] + BLEND_STALL_SEC <= end:
+            if end < until and progress.ends() <= end:
                 stood = bool(last) and last['lin'] < SPLIT_LIN_TOL and last['ang'] < SPLIT_ANG_TOL
                 break
             if end >= until:
@@ -1356,11 +1375,12 @@ class SkillsBase(SkillClients, Perception, Node):
         # the latest streamed errors (max over the targeted arms), for the
         # throttled convergence log and the final reached test
         last = {}
-        stable_event = threading.Event() if stable_stop_msgs else None
+        stop_event = threading.Event()
         stable = {'ref': None, 'n': 0}
+        progress = Progress(self.robot_now())
 
         def _log_feedback(feedback_msg):
-            """Log the streamed convergence and count unchanged feedbacks for the early stop."""
+            """Log the streamed convergence; stop a hand that has settled or comes no nearer."""
             fb = feedback_msg.feedback
             errors = {'left': (fb.left_error_m, fb.left_error_rad),
                       'right': (fb.right_error_m, fb.right_error_rad)}
@@ -1370,7 +1390,14 @@ class SkillsBase(SkillClients, Perception, Node):
                 f'arm move [{tag}] converging: '
                 f'lin={last["lin"] * 1000:.1f}mm ang={last["ang"]:.3f}rad',
                 throttle_duration_sec=0.5)
-            if stable_event is not None and not stable_event.is_set():
+            progress.add(last['lin'], last['ang'], self.robot_now())
+            if (self.robot_now() >= progress.ends() and not stop_event.is_set()
+                    and (last['lin'] > NO_PROGRESS_OFF_M or last['ang'] > NO_PROGRESS_OFF_RAD)):
+                self.get_logger().warn(
+                    f'arm move [{tag}] stopped: the hand came no nearer for {NO_PROGRESS_SEC} s, '
+                    f'{last["lin"] * 1000:.1f}mm {last["ang"]:.3f}rad off')
+                stop_event.set()
+            if stable_stop_msgs and not stop_event.is_set():
                 # Within a band of the running reference, not exact equality:
                 # steady-state feedback jitters ~0.1 mm. The reference moves only
                 # when a reading leaves the band, so real motion keeps resetting
@@ -1389,15 +1416,15 @@ class SkillsBase(SkillClients, Perception, Node):
                         f'{ARM_MOVE_STABLE_EPS_ANG:.3f}rad) for {stable_stop_msgs} '
                         f'msgs (lin={last["lin"] * 1000:.1f}mm '
                         f'ang={last["ang"]:.3f}rad) — stopping early')
-                    stable_event.set()
+                    stop_event.set()
 
         response = self._send_action(
             self.grasp_target_cli, goal, feedback_cb=_log_feedback,
             result_timeout=float(duration_sec) + ARM_RESULT_MARGIN_SEC,
-            outer_gh=outer_gh, stop_event=stable_event,
+            outer_gh=outer_gh, stop_event=stop_event,
             halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
         self._note_arm_move_status(response, f'arm move {tag!r}')
-        stable_stopped = stable_event is not None and stable_event.is_set()
+        stopped = stop_event.is_set()
         succeeded = (response is not None
                      and response.status == GoalStatus.STATUS_SUCCEEDED
                      and response.result.success)
@@ -1405,7 +1432,7 @@ class SkillsBase(SkillClients, Perception, Node):
                        and response.status == GoalStatus.STATUS_ABORTED
                        and response.result.outcome == NOT_REACHED)
         ok = succeeded or (
-            (stable_stopped or not_reached) and bool(last)
+            (stopped or not_reached) and bool(last)
             and last['lin'] < lin_tol and last['ang'] < ang_tol)
         if response is not None and response.result.message:
             self.get_logger().info(f'arm move [{tag}]: {response.result.message}')

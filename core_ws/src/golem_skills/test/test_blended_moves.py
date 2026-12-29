@@ -103,7 +103,7 @@ def _pose(x):
 @pytest.fixture
 def move(skills, monkeypatch):  # noqa: F811
     """Yield a function that plays an Arm and returns (reached, the arm) of one planned move."""
-    monkeypatch.setattr(base, 'BLEND_STALL_SEC', 0.3)
+    monkeypatch.setattr(base, 'NO_PROGRESS_SEC', 0.3)
     skills.set_parameters([Parameter('blend_planned_moves', value=True)])
     skills._latest_pinch_pose = lambda arm: _pose(0.30)
     path = [{'left': _pose(0.30 + 0.02 * k)} for k in range(1, 4)]
@@ -159,10 +159,10 @@ def test_a_hand_that_stays_behind_ends_the_move(move, at):
 
 
 def test_a_slow_hand_is_waited_for_while_it_comes_nearer(move):
-    """A hand that needs longer than BLEND_STALL_SEC but keeps coming does not end the move."""
+    """A hand that needs longer than NO_PROGRESS_SEC but keeps coming does not end the move."""
     reached, arm = move({1: 'slow'})
     assert reached and len(arm.goals) == 3
-    assert arm.goals[2].sent - arm.goals[1].sent > base.BLEND_STALL_SEC
+    assert arm.goals[2].sent - arm.goals[1].sent > base.NO_PROGRESS_SEC
 
 
 def test_a_slow_hand_is_not_waited_for_without_end(move, monkeypatch):
@@ -176,7 +176,7 @@ def test_a_hand_that_stops_within_the_split_tolerance_goes_on(move):
     """A goal on the way counts as reached 23 mm off, as in a move that stops at each goal."""
     reached, arm = move({1: 'stand'})
     assert reached and len(arm.goals) == 3
-    assert arm.goals[2].sent - arm.goals[1].sent >= base.BLEND_STALL_SEC
+    assert arm.goals[2].sent - arm.goals[1].sent >= base.NO_PROGRESS_SEC
 
 
 @pytest.mark.parametrize('at', [1, 2])
@@ -231,3 +231,26 @@ def test_a_gap_in_the_feedback_only_makes_the_arms_later(move):
     for number, goal in enumerate(arm.goals[3:], 1):
         assert goal.sent - after >= 0.05 * number - base.BLEND_CATCH_UP_SEC - 0.005
     assert arm.goals[-1].sent - after >= 0.15
+
+
+def _alone(skills, script, **kwargs):  # noqa: F811
+    """Send one direct 5 cm goal to an arm that plays `script`; return (reached, arm, s)."""
+    skills.measured_frame_pose = lambda frame, *args: _pose(0.30)
+    skills._retract_after_trip = Mock()
+    arm, began = Arm(script), time.monotonic()
+    skills.grasp_target_cli = arm
+    reached = skills._send_grasp_move({'left': _pose(0.35)}, 10.0, None, False, 'reach', **kwargs)
+    return reached, arm, time.monotonic() - began
+
+
+def test_a_hand_that_comes_no_nearer_ends_a_single_goal(move):
+    """SAFETY: a hand held 50 mm off does not press on until the goal's timeout."""
+    reached, arm, took = _alone(move.skills, {0: 'off'})
+    assert not reached and arm.goals[0].canceled and took < 1.0
+    assert move.skills._arm_halt_reason is None
+
+
+def test_a_hand_that_still_comes_nearer_keeps_its_goal(move):
+    """A single goal that takes longer than NO_PROGRESS_SEC is not stopped on its way."""
+    reached, _, took = _alone(move.skills, {0: 'slow'}, stable_stop_msgs=5)
+    assert reached and took > base.NO_PROGRESS_SEC

@@ -32,8 +32,10 @@ and yaw is counterclockwise. Stop competing velocity publishers and leave
 Nav2 idle. Check the path and mapped edge before moving. A step over 0.5 m (0.7 m
 with the whole-body policy) or 1 rad is refused. Send several short ones.
 The arms stay where they are, with what they hold. A step is refused when the body,
-an arm or a held object would come into anything mapped at its height. A turn also
-needs room to walk ahead, up to 0.25 m in 1 rad: near a table step back first.
+an arm or a held object would come into anything mapped at its height. The base
+drifts while it moves: a turn over 0.4 rad needs 0.32 m of free room to every side, a step to
+the side 0.15 m ahead. Near a table step back first. Smaller turns are not held to that room,
+and may bring the hips to a table less than 0.4 m ahead.
 
 ```bash
 ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \

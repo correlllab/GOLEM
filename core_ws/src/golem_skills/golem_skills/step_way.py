@@ -22,6 +22,8 @@ SWEEP_RAD = 0.05
 NEARER_M = 0.02
 # m a cell of the map reaches above and below its centre
 CELL_HALF_M = 0.05
+# m to the side of a hand's or an arm's middle what is mapped lower counts as under it
+UNDER_M = 0.10
 # m more round a hand that may hold something nobody measured
 HELD_UNKNOWN_M = 0.15
 # m added to what was measured: a camera sees one side, and the grip can slip
@@ -94,19 +96,31 @@ def arm_balls(line, size, radius):
     return np.array(balls)
 
 
-def ball_gaps(points, poses, balls):
+def ball_gaps(points, poses, balls, leaves=False):
     """
     Return (poses, points) the level m from each cell to the nearest ball at its height, or inf.
 
-    SAFETY: a ball counts over its whole height as wide as at its middle, and CELL_HALF_M more up
-    and down, for a cell is taken by whatever is in it.
+    SAFETY: a cell counts CELL_HALF_M up and down from its centre, for it is taken by whatever is
+    in it. A surface a ball is over at the start does not count for that ball, nor does anything
+    mapped as low: it already clears that height, and a hand held over a table must be able to
+    draw back over it. What stands higher than that surface counts, except with `leaves`, on a
+    step straight back: there only what reaches the ball's middle does. A robot at a table must
+    be able to step away with its hands over what lies there.
     """
-    near = np.abs(points[:, 2][:, None] - balls[None, :, 2]) <= balls[None, :, 3] + CELL_HALF_M
+    x, y, z = points.T
+    over = balls[None, :, 2] - z[:, None]
+    under = (np.hypot(x[:, None] - balls[None, :, 0], y[:, None] - balls[None, :, 1]) <= UNDER_M
+             ) & (over > CELL_HALF_M)
+    surface = np.where(under, z[:, None], -np.inf).max(axis=0)
+    away = np.maximum(np.abs(over) - CELL_HALF_M, 0.0)
+    near = (away < balls[None, :, 3]) & (z[:, None] > surface[None, :])
+    if leaves:
+        near &= over <= CELL_HALF_M
+    wide = np.sqrt(np.maximum(balls[None, :, 3] ** 2 - away ** 2, 0.0))
     c, s = np.cos(poses[:, 2])[:, None], np.sin(poses[:, 2])[:, None]
-    x = poses[:, 0][:, None] + c * balls[None, :, 0] - s * balls[None, :, 1]
-    y = poses[:, 1][:, None] + s * balls[None, :, 0] + c * balls[None, :, 1]
-    gaps = np.hypot(points[None, :, 0, None] - x[:, None, :],
-                    points[None, :, 1, None] - y[:, None, :]) - balls[None, None, :, 3]
+    bx = poses[:, 0][:, None] + c * balls[None, :, 0] - s * balls[None, :, 1]
+    by = poses[:, 1][:, None] + s * balls[None, :, 0] + c * balls[None, :, 1]
+    gaps = np.hypot(x[None, :, None] - bx[:, None, :], y[None, :, None] - by[:, None, :]) - wide
     return np.where(near[None], gaps, np.inf).min(axis=2)
 
 
@@ -135,7 +149,7 @@ def signed_gaps(xy, poses, outline):
 
 
 def cell_in_the_way(points, way, legs, arms, split_z, offset=0.0, balls=None,
-                    ball_clearance=0.0, top_z=math.inf):
+                    ball_clearance=0.0, top_z=math.inf, leaves=False):
     """
     Return the Hit of the first cell the body would be brought into on the way, or None.
 
@@ -143,8 +157,9 @@ def cell_in_the_way(points, way, legs, arms, split_z, offset=0.0, balls=None,
     (dx, dy, dyaw) the base goes through one after another in straight lines; `legs`, `arms`: the
     Outline below and above `split_z`; `offset`: m a cell starts nearer than its centre;
     `balls`: arm_balls() of both arms, None without; `ball_clearance`: m kept from them to the
-    side; `top_z`: m from which up only the balls count. A cell inside the body at the start
-    counts only where the way takes the body deeper into it.
+    side; `top_z`: m from which up only the balls count; `leaves`: as ball_gaps has
+    it. A cell inside the body at the start counts only where the way takes the body deeper into
+    it.
     """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     poses = poses_along(way)
@@ -161,7 +176,7 @@ def cell_in_the_way(points, way, legs, arms, split_z, offset=0.0, balls=None,
         reach = offset + ball_clearance + (np.hypot(balls[:, 0], balls[:, 1]) + balls[:, 3]).max()
         near = points[np.hypot(points[:, 0], points[:, 1]) <= reach + travel]
         if len(near):
-            checks.append((near, ball_gaps(near, poses, balls) - ball_clearance))
+            checks.append((near, ball_gaps(near, poses, balls, leaves) - ball_clearance))
     first = None
     for near, gaps in checks:
         gaps = gaps - offset

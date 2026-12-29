@@ -17,7 +17,8 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
       with no evidence ahead, a forward move is capped at `step_forward_blind_max`;
   way -> a move whose straight way would bring the body (step_way.py: the legs, the arms as they
       are held, the hands and what they hold, each at its height) into anything mapped is
-      refused, sideways, diagonal and turning included. A turn needs room for `step_turn_creep`;
+      refused, sideways, diagonal and turning included; so is a large turn without
+      `step_turn_room` round it, and a side step without `step_side_drift` ahead;
   workspace -> with an operator's polygon confirmed, a move that leaves it is refused
       (_step_in_workspace); without one nothing is checked;
   length -> what is left over the caps (`step_max_lin`, `step_max_ang`) is refused;
@@ -142,8 +143,11 @@ LMG_MAX_SEGMENTS = 6
 # ahead: above the floor's depth noise, below the head
 OBSTACLE_MIN_Z = 0.10
 OBSTACLE_MAX_Z = 1.60
-# rad between the poses of a turn that walks ahead meanwhile (crept_turn)
-CREPT_TURN_RAD = 0.2
+# rad: a turn over this needs step_turn_room round it; the way of a smaller one is held to its
+# coast alone, though it drifts nearly as far, or no stance at a table could be corrected
+LARGE_TURN_RAD = 0.4
+# directions in which a turn's drift is looked for
+DRIFT_WAYS = 8
 # m past an arm's own reach a scene point still belongs to it (the head camera sees the hands
 # ahead of the pelvis)
 ARM_CLEAR_M = 0.04
@@ -331,10 +335,14 @@ STEP_PARAMS = {
               'the body into anything mapped, diagonal and turning moves included. Not covered: '
               'a recovery walk once it has begun: from a marginal stance a stop is the '
               'greater danger'),
-    'step_turn_creep': (0.25, 'm/rad the base may walk ahead while it turns in place, which must '
-                              'be free before a turn over step_lmg_turn_first (over 229 turns in '
-                              'the sim at most 0.07 m in 0.3 rad, 0.20 m in 1 rad; unmeasured '
-                              'on the robot)'),
+    'step_turn_room': (0.32, 'm the base may drift, to any side, while it turns more than '
+                             'LARGE_TURN_RAD, which must be free before the turn (the sim\'s own '
+                             'base went up to 0.28 m ahead and 0.29 m aside in 15 such turns of '
+                             'the whole-body policy; another policy or simulator may drift '
+                             'another way; unmeasured on the robot)'),
+    'step_side_drift': (0.15, 'm the base may drift ahead during a step to the side, which must '
+                              'be free before it (95 % of 19 such steps in the sim; the largest '
+                              '0.175 m; unmeasured on the robot)'),
     'step_way_legs': (
         [0.15, 0.25], 'm the legs and hips reach behind and beside the pelvis below '
                       'step_arm_low_z (the H1-2\'s collision model over 217 poses of walking in '
@@ -536,7 +544,8 @@ class StepConfig:
     way_legs: tuple
     way_arms: tuple
     way_elbow: float
-    turn_creep: float
+    turn_room: float
+    side_drift: float
     way_clearance: float
     forward_clearance: float
     forward_blind_max: float
@@ -1246,38 +1255,36 @@ def bound_move(dx, dy, room, edge_x, trusted, cfg):
     return dx, dy, why
 
 
-def crept_turn(dx, dy, dyaw, creep):
+def drift_ways(dx, dy, dyaw, cfg):
     """
-    Return the poses of a move to (dx, dy, dyaw), from its start, that also walks ahead.
+    Return the ways [(poses...)] a move to (dx, dy, dyaw) may take when it drifts.
 
-    `creep`: m/rad it does so, each part along the heading the base has by then.
+    A turn over LARGE_TURN_RAD may end step_turn_room to any side of where it began, a step to the
+    side go step_side_drift ahead on its way.
     """
-    n = max(1, math.ceil(abs(dyaw) / CREPT_TURN_RAD))
-    poses, at = [(0.0, 0.0, 0.0)], (0.0, 0.0, 0.0)
-    for k in range(1, n + 1):
-        at = compose(at, creep * abs(dyaw) / n, 0.0, dyaw / n)
-        poses.append((at[0] + dx * k / n, at[1] + dy * k / n, at[2]))
-    return tuple(poses)
+    ways = []
+    if abs(dyaw) > LARGE_TURN_RAD:
+        for k in range(DRIFT_WAYS):
+            a = 2.0 * math.pi * k / DRIFT_WAYS
+            ways.append(((cfg.turn_room * math.cos(a), cfg.turn_room * math.sin(a), dyaw),))
+    elif abs(dy) > max(cfg.lin_tol, abs(dx)):
+        ways.append(((dx / 2.0 + cfg.side_drift, dy / 2.0, dyaw / 2.0), (dx, dy, dyaw)))
+    return ways
 
 
-def way_poses(dx, dy, dyaw, cfg, creep=0.0):
+def way_poses(dx, dy, dyaw, cfg):
     """
     Return the poses the base goes through to (dx, dy, dyaw), from where it stands.
 
     With the coasts known a yaw over step_lmg_turn_first is turned in place first, and the stop of
-    that turn carries the base on before it walks (_step_drive_aimed). `creep`: m/rad the
-    base may walk ahead while it turns, for a turn that has not begun.
+    that turn carries the base on before it walks (_step_drive_aimed).
     """
     goal = (dx, dy, dyaw)
-    if abs(dyaw) <= max(cfg.ang_tol, cfg.lmg_turn_first):
+    if not lmg_coasts_set(cfg) or abs(dyaw) <= max(cfg.ang_tol, cfg.lmg_turn_first):
         return (goal,)
-    if not lmg_coasts_set(cfg):
-        # the turn comes with the walk or after it (lmg_holds)
-        return (goal, *crept_turn(dx, dy, dyaw, creep)) if creep else (goal,)
-    crept = crept_turn(0.0, 0.0, dyaw, creep) if creep else ()
     coast = cfg.lmg_coast_turn_left if dyaw > 0.0 else cfg.lmg_coast_turn_right
     turned = (0.0, 0.0, dyaw - coast[2])
-    return (*crept, turned, compose(turned, *coast), goal)
+    return turned, compose(turned, *coast), goal
 
 
 def over_cap(value, cap):
@@ -1375,6 +1382,8 @@ class StepSkill:
         self._step_edge = []
         # both arms' balls (step_way.arm_balls) where they were last known, or None
         self._step_balls = None
+        # whether the goal is a step straight back
+        self._step_leaves = False
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
@@ -1480,14 +1489,15 @@ class StepSkill:
         self._step_balls = np.column_stack((self._step_over_floor(balls[:, :3]), balls[:, 3]))
         return self._step_balls
 
-    def _step_way(self, cfg, clearance):
+    def _step_way(self, cfg, clearance, leaves=None):
         """
         Return what tells of a way (poses from the base as it stands now) whether it is free.
 
         The answer is None on a free way, else (why not, the last free pose); None always without
         step_way_check or a map.
         SAFETY: the arms count where they are now (_step_arms, _step_elbows), or were when last
-        known.
+        known. `leaves`: whether the way is a step straight back (step_way.ball_gaps), None: as
+        the goal is.
         """
         got = self._step_map_cells() if cfg.way_check else None
         if got is None:
@@ -1499,11 +1509,12 @@ class StepSkill:
         arms = arms_outline(*cfg.way_arms, self._step_elbows(), cfg.way_elbow).grown(clearance)
         self._step_arms()
         balls = self._step_balls
+        leaves = self._step_leaves if leaves is None else leaves
 
         def in_the_way(*way):
             """Return the text about the first cell on `way` and the last free pose, or None."""
             hit = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset, balls,
-                                  clearance, OBSTACLE_MAX_Z)
+                                  clearance, OBSTACLE_MAX_Z, leaves)
             if hit is None:
                 return None
             x, y, z = hit.cell
@@ -1858,7 +1869,8 @@ class StepSkill:
         while self.robot_now() < end:
             self._step_check(run, cfg)
             self._step_guard_map(cfg)
-            blocked = self._step_way(cfg, 0.0)((-BACKOFF_ROOM_M, 0.0, 0.0))
+            blocked = self._step_way(cfg, 0.0, leaves=True)(
+                (-BACKOFF_ROOM_M, 0.0, 0.0))
             if blocked is not None:
                 raise _StepEnd(R.BLOCKED, 'stopped: an obstacle came '
                                           f'{cfg.stop_distance:.2f} m or nearer ahead of the '
@@ -2573,6 +2585,7 @@ class StepSkill:
         self._step_choose_topic()
         cfg = self._step_config()
         self._step_recovery = False
+        self._step_leaves = dx < 0.0 and abs(dy) <= cfg.lin_tol and abs(dyaw) <= cfg.ang_tol
         # robot time since the skill commanded zero; standing before the goal counts as rest
         self._step_zero_since = -math.inf
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
@@ -2622,8 +2635,8 @@ class StepSkill:
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
             self._step_in_workspace(dx, dy, dyaw)
-            blocked = self._step_way(cfg, cfg.way_clearance)(
-                *way_poses(dx, dy, dyaw, cfg, cfg.turn_creep))
+            in_the_way = self._step_way(cfg, cfg.way_clearance)
+            blocked = in_the_way(*way_poses(dx, dy, dyaw, cfg))
             if blocked is not None:
                 why, free = blocked
                 several = sum(abs(v) > tol for v, tol in (
@@ -2643,6 +2656,11 @@ class StepSkill:
                 self._step_target = compose(self._step_start, dx, dy, dyaw)
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
+            drifts = drift_ways(dx, dy, dyaw, cfg)
+            blocked = next(filter(None, (in_the_way(*way) for way in drifts)), None)
+            if blocked is not None:
+                raise _StepEnd(R.REFUSED, f'no room to drift on the way: {blocked[0]}; '
+                                          'step away from it first')
             if over_cap(math.hypot(dx, dy), cfg.max_lin):
                 raise _StepEnd(R.REFUSED, too_long(math.hypot(dx, dy), ang, cfg))
 

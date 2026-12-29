@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import TransformStamped
 from golem_skills.robots import G1, H12
-from golem_skills.skills.step import crept_turn, nearest_edge_ahead, StepSkill
+from golem_skills.skills.step import drift_ways, nearest_edge_ahead, StepSkill
 from golem_skills.step_way import (
     arm_balls, arms_outline, cell_in_the_way, hand_radius, HELD_UNKNOWN_M, Outline, poses_along)
 import numpy as np
@@ -126,6 +126,53 @@ def test_a_raised_hand_counts_above_the_head():
     assert ways[0] is not None and ways[1] is None
 
 
+def _trial(edge, radius):
+    """
+    Return the cells of the Blocks table with its blocks, `edge` m ahead, and the arms over it.
+
+    The right hand is where the sim's was as a step back was refused: 0.45 m ahead, 1.07 m up.
+    """
+    table = _cells(edge + 0.05, edge + 0.8, -0.55, 0.6, 0.85)
+    blocks = _cells(edge + 0.05, edge + 0.2, -0.25, 0.3, 0.95)
+    arm = arm_balls([(0.0, -0.2, 1.4), (0.05, -0.3, 1.15), (0.27, -0.22, 1.07),
+                     (0.45, -0.22, 1.07)], H12.arm_size, radius)
+    return np.concatenate([table, blocks]), arm
+
+
+@pytest.mark.parametrize('radius', [H12.hand_size, 0.18, H12.hand_size + HELD_UNKNOWN_M])
+@pytest.mark.parametrize('edge', [0.16, 0.19, 0.29])
+def test_a_robot_steps_back_with_a_hand_over_the_table(edge, radius):
+    """Empty, with a measured object or an unmeasured one, over blocks: the way back is free."""
+    cells, arm = _trial(edge, radius)
+    back = [(-0.35, 0.0, 0.0)]
+    assert cell_in_the_way(cells, back, LEGS, ARMS, 1.0, balls=arm, ball_clearance=0.05,
+                           leaves=True) is None
+    # SAFETY: what stands as high as the hand between it and the body counts all the same
+    post = np.concatenate([cells, [(0.20, -0.22, 1.05)]])
+    assert cell_in_the_way(post, back, LEGS, ARMS, 1.0, balls=arm, leaves=True) is not None
+
+
+def test_a_hand_over_a_table_moves_over_it_but_not_into_what_stands_on_it():
+    """SAFETY: the surface under the hand is cleared, a box beside the hand's way is not."""
+    table = _cells(0.35, 1.2, -0.8, 0.8, 0.85)
+    arm = _trial(0.3, 0.25)[1]
+    ask = dict(legs=LEGS, arms=ARMS, split_z=1.0, balls=arm)
+    way = [(0.05, 0.10, 0.0)]
+    assert cell_in_the_way(table, way, **ask) is None
+    box = np.concatenate([table, [(0.55, 0.05, 1.05)]])
+    assert cell_in_the_way(box, way, **ask) is not None
+
+
+def test_a_step_back_with_an_object_over_the_table_is_walked():
+    """The skill asks for a way straight back as one, and walks it."""
+    node = StubNode()
+    node.cells, node.arms = _trial(0.19, 0.18)
+    assert _run(node, dx=-0.35)[0].outcome == R.REACHED
+    node = StubNode()
+    node.cells, node.arms = _trial(0.19, 0.18)
+    assert _run(node, dx=0.0, dy=0.2)[0].outcome == R.REFUSED
+
+
 def test_what_a_hand_already_touches_does_not_hold_it_back():
     """A hand among the cells of a counter may leave it."""
     counter = _cells(0.45, 1.2, -0.6, 0.6, 0.95)
@@ -150,49 +197,71 @@ def _counter_ahead(x):
 
 
 @pytest.mark.parametrize('dyaw', [0.8, -0.8])
-@pytest.mark.parametrize('coasts', [False, True])
-def test_a_turn_with_the_arms_out_needs_room_for_its_creep(dyaw, coasts):
+def test_a_large_turn_with_the_arms_out_needs_room_to_drift(dyaw):
     """SAFETY: near furniture it is refused and says to step away; farther off it is done."""
     def turn(x):
         node = StubNode()
         node.arms = np.concatenate([_reaching(1.15, side=side) for side in (1.0, -1.0)])
         node.cells = _counter_ahead(x)
-        if coasts:
-            node.params.update(step_profile='lmg', step_lmg_coast_turn_left=[0.11, -0.08, 0.07],
-                               step_lmg_coast_turn_right=[0.10, -0.08, -0.23])
         return _run(node, dyaw=dyaw)[0], node
-    # clear of the turn on the spot (the hand reaches 0.63 m), not of one that walks on
+    # clear of the turn on the spot (the hand reaches 0.63 m), not of one that drifts
     result, node = turn(0.75)
     assert result.outcome == R.REFUSED and 'step away' in result.message
     assert set(node.sent) <= {(0.0, 0.0, 0.0)}
     assert turn(1.2)[0].outcome != R.REFUSED
 
 
-@pytest.mark.parametrize('dyaw', [1.0, -1.0])
-def test_a_turn_at_a_table_needs_the_hips_room(dyaw):
-    """SAFETY: at 0.42 m only the walk ahead during the turn meets the table; at 0.70 m nothing."""
-    def turn(x, creep=0.25):
+@pytest.mark.parametrize('dyaw', [0.9, -0.9])
+def test_a_large_turn_at_a_table_needs_the_hips_room(dyaw):
+    """SAFETY: at 0.50 m, where the sim's turn brought a hip to the table, it is refused."""
+    def turn(x, room=0.32):
         node = StubNode()
-        node.params['step_turn_creep'] = creep
+        node.params['step_turn_room'] = room
         node.cells = _cells(x, x + 0.6, -0.8, 0.8, 0.85)
         return _run(node, dyaw=dyaw)[0].outcome
-    assert turn(0.42) == R.REFUSED
-    assert turn(0.42, creep=0.0) != R.REFUSED and turn(0.70) != R.REFUSED
+    assert turn(0.50) == R.REFUSED
+    assert turn(0.50, room=0.0) != R.REFUSED and turn(0.75) != R.REFUSED
+
+
+@pytest.mark.parametrize('side', [1.0, -1.0])
+def test_a_large_turn_needs_room_beside_and_behind(side):
+    """SAFETY: which way a policy drifts is not known, so a wall counts on every side."""
+    for wall in (_cells(-0.4, 0.4, 0.65, 0.7, 1.2) * [1.0, side, 1.0],
+                 _cells(-0.55, -0.5, -0.4, 0.4, 0.5)):
+        for room in (0.0, 0.32):
+            node = StubNode()
+            node.params['step_turn_room'], node.cells = room, wall
+            assert (_run(node, dyaw=0.8 * side)[0].outcome == R.REFUSED) == (room > 0.0)
 
 
 @pytest.mark.parametrize('dyaw', [0.3, -0.3])
 def test_a_small_turn_of_the_stance_at_a_table_is_done(dyaw):
-    """0.3 rad with the table 0.25 m ahead, as a stance is corrected, has room for its creep."""
+    """0.3 rad with the table 0.25 m ahead, as a stance is corrected, is not held to the room."""
     node = StubNode()
     node.cells = _cells(0.25, 0.85, -0.8, 0.8, 0.85)
     assert _run(node, dyaw=dyaw)[0].outcome != R.REFUSED
 
 
-def test_a_crept_turn_ends_turned_and_ahead_along_its_headings():
-    """The creep follows the heading: a quarter turn ends ahead and beside."""
-    assert crept_turn(0.0, 0.0, math.pi / 2.0, 0.25 / (math.pi / 2.0))[-1] == pytest.approx(
-        (0.16, 0.16, math.pi / 2.0), abs=0.02)
-    assert crept_turn(-0.3, 0.1, 0.1, 0.5)[-1] == pytest.approx((-0.25, 0.1, 0.1), abs=0.01)
+@pytest.mark.parametrize('dy', [0.2, -0.2])
+def test_a_side_step_needs_room_ahead(dy):
+    """SAFETY: 0.13 m before a table, where the sim's drifted into it, a side step is refused."""
+    def side(x):
+        node = StubNode()
+        node.cells = _cells(x, x + 0.6, -0.8, 0.8, 0.85)
+        return _run(node, dy=dy)[0]
+    near = side(0.13)
+    assert near.outcome == R.REFUSED and 'step away' in near.message
+    assert side(0.26).outcome != R.REFUSED
+
+
+def test_the_drift_goes_to_every_side_of_a_large_turn():
+    """Its ways end step_turn_room round the start; a small turn and a walk have none."""
+    cfg = StubNode()._step_config()
+    ends = np.array([way[-1] for way in drift_ways(0.0, 0.0, 0.9, cfg)])
+    assert np.hypot(ends[:, 0], ends[:, 1]) == pytest.approx(cfg.turn_room)
+    assert ends[:, :2].min() == pytest.approx(-cfg.turn_room)
+    assert ends[:, :2].max() == pytest.approx(cfg.turn_room) and set(ends[:, 2]) == {0.9}
+    assert drift_ways(0.0, 0.0, 0.3, cfg) == [] and drift_ways(-0.4, 0.1, 0.0, cfg) == []
 
 
 def test_a_small_turn_needs_no_room_for_a_creep():
@@ -308,12 +377,14 @@ def test_a_straight_step_ends_where_its_way_is_free(goal, wall):
 def test_a_turn_before_the_walk_is_checked_with_its_drift(dyaw, edge):
     """SAFETY: with the coasts known a step turns first, in place, and its stop drifts ahead."""
     node = StubNode()
+    node.params['step_turn_room'] = 0.0
     # the edge stays clear of a turn on the spot, not of one that drifts on
     node.cells = _cells(edge, 0.9, -0.6, 0.6, 0.85)
     assert _run(node, dx=-0.3, dyaw=dyaw)[0].outcome == R.REACHED
     node = StubNode()
     node.cells = _cells(edge, 0.9, -0.6, 0.6, 0.85)
-    node.params.update(step_profile='lmg', step_lmg_coast_turn_left=[0.11, -0.08, 0.07],
+    node.params.update(step_turn_room=0.0, step_profile='lmg',
+                       step_lmg_coast_turn_left=[0.11, -0.08, 0.07],
                        step_lmg_coast_turn_right=[0.10, -0.08, -0.23])
     result, _ = _run(node, dx=-0.3, dyaw=dyaw)
     assert result.outcome == R.REFUSED and 'ahead' in result.message

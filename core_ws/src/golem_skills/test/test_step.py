@@ -327,7 +327,7 @@ class StubNode(StepSkill):
         self.elbows = ((-0.21, 0.32), (-0.21, -0.32))
         # both arms' balls (step_way.arm_balls), or None for unknown ones
         self.arms = np.zeros((0, 4))
-        self._step_balls = None
+        self._step_balls, self._step_leaves = None, False
         self.trusted = True
         self.hooks = []
         self._arm_halt_reason = None

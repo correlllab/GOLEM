@@ -1,5 +1,6 @@
 """Test the object memory: what it remembers, holds and releases, and when it trusts a hint."""
 
+import numpy as np
 import pytest
 
 from golem_skills.target_memory import (
@@ -138,3 +139,37 @@ def test_reset_memory_is_refused_while_a_goal_runs():
     r = SkillsNode._on_reset_memory(node, None, SimpleNamespace())
     assert not r.success and 'grasp is running' in r.message
     assert node.object_memory.held_by('left') == 'cube' and node._last_grasp_outcome is not None
+
+
+CORNERS = [(x, y, z) for x in (0.0, 0.1) for y in (0.0, 0.1) for z in (0.0, 0.1)]
+
+
+def test_an_entry_with_corners_says_which_object_is_meant():
+    """Not without corners, when doubted, held or too old; a new sighting ends the doubt."""
+    m = ObjectMemory()
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head')
+    assert m.known('cup', 11.0) is None
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head', corners=CORNERS, by_name=False)
+    assert m.known('cup', 11.0).by_name is False
+    assert m.known('cup', 10.0 + MEMORY_MAX_AGE_SEC + 1) is None
+    m.doubt('cup')
+    assert m.known('cup', 11.0) is None and m.hint('cup', 11.0)[0] is not None
+    m.remember('cup', (0, 0, 0), 'camera_init', 12.0, 'head', corners=CORNERS)
+    assert m.known('cup', 13.0) is not None
+    m.hold('cup', 'left', 14.0)
+    assert m.known('cup', 15.0) is None
+
+
+def test_a_placed_object_takes_its_corners_along():
+    """They are centred on the middle the place gives; at a bare pinch point there are none."""
+    m = ObjectMemory()
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head', corners=CORNERS, by_name=False)
+    m.hold('cup', 'left', 11.0)
+    m.release('left', (1.0, 2.0, 3.0), 'camera_init', 12.0, top=(1.0, 2.0, 3.05))
+    e = m.known('cup', 13.0)
+    assert np.mean(e.corners, axis=0) == pytest.approx([1.0, 2.0, 3.0])
+    assert np.ptp(e.corners, axis=0) == pytest.approx([0.1, 0.1, 0.1])
+    assert e.by_name is False
+    m.hold('cup', 'left', 14.0)
+    m.release('left', (1.0, 2.0, 3.0), 'camera_init', 15.0)
+    assert m.known('cup', 16.0) is None

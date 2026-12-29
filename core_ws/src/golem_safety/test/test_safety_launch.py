@@ -86,26 +86,30 @@ def test_the_h12_starts_its_estop_box_then_safety_node(launch_file, sim, port, m
     """
     SAFETY: the H1-2's layer is estop_node at once and a safety_node that obeys it, later.
 
+    Beside them runs the node that reports the wrench on each hand.
+
     An empty estop_serial_port is the sim's box in the sim, never a USB one, and the USB box
     on the real robot. The sim's estop_node keeps off its raw DDS topic, which is always on
     domain 0, the real robot's bus.
     """
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
-    estop, safety = _started(launch_file, robot='h12', config='relax_safety_split',
+    estop, wrench, safety = _started(launch_file, robot='h12', config='relax_safety_split',
                              start_delay='2.5')
     assert estop == ('estop', 'estop_node', 'estop_node', 0.0,
                      {'use_sim_time': sim, 'serial_port': port,
                       'raw_dds_enabled': not sim})
+    assert wrench == ('golem_safety', 'hand_wrench_node.py', 'hand_wrench_node', 0.0,
+                      {'robot': 'h12', 'use_sim_time': sim})
     assert safety == ('golem_safety', 'safety_node', 'safety_node', 2.5, {
         'robot': 'h12', 'config': 'relax_safety_split', 'sim': sim, 'use_estop': True,
         'use_sim_time': sim})
-    given, _ = _started(launch_file, robot='h12', config='x', estop_serial_port='/dev/ttyACM3')
+    given, *_ = _started(launch_file, robot='h12', config='x', estop_serial_port='/dev/ttyACM3')
     assert given[4]['serial_port'] == '/dev/ttyACM3'
 
 
 @pytest.mark.parametrize('launch_file, sim', [(SIM, True), (REAL, False)])
 def test_the_g1_starts_safety_node_alone(launch_file, sim):
-    """The G1 has no estop box: no estop_node, and use_estop false."""
+    """The G1 has no estop box and no wrench config: no estop_node, and use_estop false."""
     (safety,) = _started(launch_file, robot='g1', config='split', start_delay='0.0')
     assert safety == ('golem_safety', 'safety_node', 'safety_node', 0.0, {
         'robot': 'g1', 'config': 'split', 'sim': sim, 'use_estop': False, 'use_sim_time': sim})
@@ -140,8 +144,9 @@ def test_every_robot_with_a_profile_has_a_layer(launch_file):
         _started(launch_file, robot='h1', config='x')
 
 
-@pytest.mark.parametrize('text', ['', 'estop_box: "true"\n', 'estop: true\n',
-                                  'estop_box: true\nother: true\n'])
+@pytest.mark.parametrize('text', ['', 'estop_box: true\n',
+                                  'estop_box: "true"\nhand_wrench: true\n',
+                                  'estop_box: true\nhand_wrench: true\nother: true\n'])
 def test_a_wrong_layer_file_is_refused(text, tmp_path, monkeypatch):
     """SAFETY: a missing, misspelt or non-boolean key stops the launch, never the estop alone."""
     (tmp_path / 'layers').mkdir()
@@ -160,7 +165,8 @@ def test_the_example_layer_names_every_key():
 def test_the_default_delay_covers_the_estop_boxs_start():
     """SAFETY: by default safety_node starts after estop_node, which it would latch on."""
     for launch_file in (SIM, REAL):
-        assert _started(launch_file, robot='h12', config='x')[1][3] == 3.0
+        delays = {node[1]: node[3] for node in _started(launch_file, robot='h12', config='x')}
+        assert delays['estop_node'] == 0.0 and delays['safety_node'] == 3.0
 
 
 @pytest.mark.parametrize('robot', ROBOTS)

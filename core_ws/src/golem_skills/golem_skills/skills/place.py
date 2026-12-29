@@ -85,11 +85,11 @@ from rclpy.duration import Duration as RclpyDuration
 from custom_ros_messages.action import SkillPlace
 
 from ..actions.execution import MotionRun
-from ..base import ARM_MOVE_STABLE_STOP_MSGS
+from ..base import ARM_MOVE_STABLE_STOP_MSGS, BLEND_ROW_SPEED
 from ..perception import GEMINI_GRASP_PROMPT, GEMINI_TIMEOUT_SEC
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
-from ..hand_camera import mask_array, stamp_tuple
+from ..hand_camera import cut_sides, mask_array, stamp_tuple
 from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz,
                                 quat_geodesic, quat_to_rot)
 from ..pair_measure import (PAIR_MIN_TARGET_X_M, pair_correction, side_centre,
@@ -144,11 +144,6 @@ SET_DOWN_YAWS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0)
 # lands flat, another face down), each then turned about the vertical by FLIP_YAWS_DEG
 FLIP_ANGLES_DEG = (90.0, -90.0, 180.0)
 FLIP_YAWS_DEG = (0.0, 45.0, -45.0)
-# px: a place target's box this near its hand image's edge may be cut there,
-# its top face out of view; the top-face estimate from such a cloud read 6 cm
-# low in the Blocks sim (a 67 px sliver of the orange block at the image's
-# bottom row), which would press the held block into the target
-EDGE_MARGIN_PX = 2
 # how the carry's transit turns the hand from its orientation at the start to the
 # release orientation (carry_via), in the order the reach check tries them: with the
 # grasp's 50-60 deg approach the slerped turn passes through wrist-pitch limits on
@@ -170,6 +165,10 @@ PRE_RELEASE_CLEARANCE_M = 0.08
 # and s of robot time each may take
 DESCENT_STEP_M = 0.02
 DESCENT_STEP_SEC = 6.0
+# m/s: the mean speed of the descent, up to the stop
+# DESCENT_STEP_M above the release pose, of the climbs beside the target, and of the way to
+# 'prep' at a marginal leg balance. Unmeasured on the real H1-2
+DESCENT_SPEED = 0.08
 # m, pelvis frame: a place target nearer than this in x, or farther, is likely out of
 # reach for being too close or too far ahead, and one more than REACH_ACROSS_M past
 # the midline on the other arm's side for being across the body (reach_hint).
@@ -606,13 +605,6 @@ def retreat_climb(height, hang, approach_z):
     return max(RETREAT_MIN_CLIMB_M, height - hang + tip_drop + RETREAT_TIP_CLEARANCE_M)
 
 
-def box_at_edge(box, width, height, margin=EDGE_MARGIN_PX):
-    """Return whether pixel box [x1, y1, x2, y2] reaches within `margin` px of the image's edge."""
-    x1, y1, x2, y2 = (float(v) for v in box)
-    return (min(x1, y1) <= margin or x2 >= width - 1 - margin
-            or y2 >= height - 1 - margin)
-
-
 def reach_hint(top, arm, what='target top'):
     """
     Return where a target point is for `arm`, and which way it is likely out of reach.
@@ -1029,7 +1021,8 @@ class PlaceSkill(PlaceServo):
         return self._straight_line_move(
             self.robot.pinch_frames[arm], pose, run, gh, DESCENT_STEP_M,
             LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL, APPROACH_ANG_TOL,
-            label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame))
+            label, target_w=self._transform_pose(pose, 'pelvis', self.world_frame),
+            speed=DESCENT_SPEED)
 
     def _log_balance(self, when):
         """
@@ -1104,8 +1097,12 @@ class PlaceSkill(PlaceServo):
             xyz, f = [(w.position.x, w.position.y, w.position.z) for w in ws], self.world_frame
         else:
             xyz, f = [tuple(float(v) for v in q) for q in (mid_p, top_p, bottom_p)], 'pelvis'
-        return self.object_memory.remember(name, xyz[0], f, self.robot_now(), f'{arm}_hand',
-                                           self.pelvis_in_world(), top=xyz[1], bottom=xyz[2])
+        old = self.object_memory.recall(name)
+        return self.object_memory.remember(
+            name, xyz[0], f, self.robot_now(), f'{arm}_hand', self.pelvis_in_world(),
+            top=xyz[1], bottom=xyz[2],
+            corners=old.corners_at(xyz[0]) if old is not None and old.frame == f else None,
+            by_name=old is None or old.by_name)
 
     def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height, bottom=None,
                       release_top=None, guard=False):
@@ -1354,7 +1351,7 @@ class PlaceSkill(PlaceServo):
         climbed = self._straight_line_move(
             frame, up_p, run, gh, DESCENT_STEP_M,
             LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
-            APPROACH_ANG_TOL, 'climb after the release', target_w=up_w)
+            APPROACH_ANG_TOL, 'climb after the release', target_w=up_w, speed=DESCENT_SPEED)
         if opened_at is not None and self.robot.hand == 'magpie':
             self._log_release_trace(arm, opened_at, climb_at)
         if not climbed:
@@ -1377,7 +1374,8 @@ class PlaceSkill(PlaceServo):
                 self.robot.pinch_frames[arm], prep, run, gh,
                 RETREAT_MARGINAL_STEP_M if marginal else LINEAR_APPROACH_SEG_M,
                 LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC, APPROACH_LIN_TOL,
-                APPROACH_ANG_TOL, f"the {arm} hand to 'prep'"):
+                APPROACH_ANG_TOL, f"the {arm} hand to 'prep'",
+                speed=DESCENT_SPEED if marginal else BLEND_ROW_SPEED):
             return f"the {arm} hand's move to 'prep' stopped short"
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return "the move to 'prep' failed"
@@ -1913,7 +1911,8 @@ class PlaceSkill(PlaceServo):
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
                 DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,
-                f'descent to the release pose ({label})', target_w=pose_w):
+                f'descent to the release pose ({label})', target_w=pose_w,
+                speed=DESCENT_SPEED, last_m=DESCENT_STEP_M):
             if pose_w is None:
                 return True
             if self.arm_halt_reason() is None and self.servo_frame_to_world(
@@ -1972,7 +1971,7 @@ class PlaceSkill(PlaceServo):
             if not boxes:
                 self.get_logger().info(f'place: pair: not measured, no box for {name!r}')
                 return None
-            if box_at_edge(boxes[0], frame.info.width, frame.info.height):
+            if cut_sides(boxes[0], frame.info.width, frame.info.height):
                 self.get_logger().info(f'place: pair: not measured, {name!r} cut by the edge')
                 return None
             mask = self.segment(text=name, positive_boxes=boxes[0], image=frame.color,
@@ -2027,5 +2026,5 @@ class PlaceSkill(PlaceServo):
                 SimpleNamespace(is_cancel_requested=False), DESCENT_STEP_M,
                 LINEAR_APPROACH_SEG_RAD, DESCENT_STEP_SEC, APPROACH_LIN_TOL,
                 APPROACH_ANG_TOL, f'back up to the pre-release pose ({label})',
-                target_w=pre_w):
+                target_w=pre_w, speed=DESCENT_SPEED):
             self.get_logger().warn('place: back-up to the pre-release pose incomplete')

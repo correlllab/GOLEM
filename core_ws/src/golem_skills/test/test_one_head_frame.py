@@ -18,10 +18,13 @@ class SwayingHead(GraspDetection, Perception):
         """Start at frame 0, with nothing segmented or lifted."""
         self.now, self.segmented, self.lifted = 0, [], []
         self.poses, self.carried = 0, []
+        self.rows = slice(5, 15)
+        self.depth, self.masks = np.full((20, 20), 0.8, np.float32), []
 
     def head_frame(self):
         """Return the latest frame."""
-        return SimpleNamespace(color=self.now, number=self.now)
+        info = SimpleNamespace(k=[40.0, 0.0, 10.0, 0.0, 40.0, 10.0, 0.0, 0.0, 1.0])
+        return SimpleNamespace(color=self.now, number=self.now, depth=self.depth, info=info)
 
     def latest_image(self):
         """Return the latest colour image."""
@@ -32,11 +35,14 @@ class SwayingHead(GraspDetection, Perception):
         """Note the image the mask is made on, while the next frame arrives."""
         self.segmented.append(self.now if image is None else image)
         self.now += 1
-        return SimpleNamespace(height=20, width=20, data=bytes([255] * 400))
+        mask = np.zeros((20, 20), np.uint8)
+        mask[self.rows, 5:15] = 255
+        return SimpleNamespace(height=20, width=20, data=mask.tobytes())
 
     def frame_to_cloud(self, frame, mask, target_frame='pelvis', *_args, now=None, **_kwargs):
         """Note the frame a cloud is lifted from and the pelvis pose it is carried to."""
         self.lifted.append(frame.number)
+        self.masks.append(mask)
         self.carried.append(now)
         return np.zeros((MIN_GRASP_POINTS, 3))
 
@@ -60,8 +66,8 @@ RUN = SimpleNamespace(remaining=lambda: 10.0)
 def test_the_mask_and_both_clouds_are_of_one_frame(detect):
     """The object and scene are lifted from the frame the mask was made on, not a later one."""
     head = SwayingHead()
-    cloud, scene, why, _ = detect(head)
-    assert why is None and cloud is not None and scene is not None
+    cloud, scene, why, _, cut = detect(head)
+    assert why is None and cloud is not None and scene is not None and cut == []
     assert head.segmented == [0] and head.lifted == [0, 0]
 
 
@@ -71,14 +77,14 @@ def test_the_mask_and_both_clouds_are_of_one_frame(detect):
 def test_both_clouds_and_their_anchor_share_one_pelvis_pose(detect):
     """The object, the scene and the pose returned with them come from one pelvis lookup."""
     head = SwayingHead()
-    _, _, _, seen_from = detect(head)
+    _, _, _, seen_from, _ = detect(head)
     assert head.carried == [seen_from, seen_from] and head.poses == 1
 
 
 def test_a_held_object_is_not_carried_with_the_world():
     """What the hand holds sways with the robot, so its cloud stays in its frame's pelvis."""
     head = SwayingHead()
-    _, _, _, seen_from = head.segment_object('block', None, GOAL, held=True)
+    _, _, _, seen_from, _ = head.segment_object('block', None, GOAL, held=True)
     assert seen_from is None and head.carried == [None, None] and head.poses == 0
 
 
@@ -89,8 +95,20 @@ def test_no_head_frame_is_a_failed_detection(detect):
     """Without a head frame nothing is segmented and the reason says so."""
     head = SwayingHead()
     head.head_frame = lambda: None
-    assert detect(head) == (None, None, 'no head-camera frame', None)
+    assert detect(head) == (None, None, 'no head-camera frame', None, [])
     assert not head.segmented
+
+
+def test_a_grasp_does_not_aim_at_what_the_pictures_edge_cuts():
+    """A place or locate gets the part in view and is told; a grasp leaves it to a hand camera."""
+    head = SwayingHead()
+    head.detect_object = lambda *_a: None
+    assert head.detect_whole('block', RUN, GOAL)[2] is None
+    head.rows = slice(12, 20)
+    cloud, _, why, _, cut = head.detect_object_cloud('block', RUN, GOAL)
+    assert cloud is not None and why is None and cut == ['bottom']
+    cloud, _, why, _, cut = head.detect_whole('block', RUN, GOAL)
+    assert cloud is None and 'cut off at the bottom edge' in why
 
 
 class HeadCamera(Perception):
@@ -168,3 +186,19 @@ def test_a_colour_image_is_never_paired_with_the_depth_before_it():
     frame = head.head_frame()
     assert frame.stamp == (1, 68000000) and frame.depth[0, 0] == pytest.approx(0.6)
     assert head.latest_image().header.stamp.nanosec == 68000000
+
+
+def test_a_head_sighting_leaves_what_is_behind_the_object_out():
+    """The mask's last column shows the table: it is not lifted."""
+    head = SwayingHead()
+    head.depth[:, 14] = 1.0
+    assert head.head_sighting('block', head.head_frame(), None, GOAL)[2] is None
+    assert head.masks[0][5:15, 5:14].all() and not head.masks[0][:, 14].any()
+
+
+def test_a_head_sighting_of_two_things_in_one_mask_says_so():
+    """A finger over part of the object's mask gives no cloud, and the reason."""
+    head = SwayingHead()
+    head.depth[:, 7:12] = 0.2
+    cloud, _, why, _, _ = head.head_sighting('block', head.head_frame(), None, GOAL)
+    assert cloud is None and "'block'" in why and 'at another depth' in why

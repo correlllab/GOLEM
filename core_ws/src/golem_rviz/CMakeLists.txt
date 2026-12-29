@@ -14,6 +14,7 @@ find_package(pluginlib REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rviz_common REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(Qt5 REQUIRED COMPONENTS Widgets)
@@ -29,7 +30,8 @@ add_library(${PROJECT_NAME} SHARED
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 ament_target_dependencies(${PROJECT_NAME}
-  action_msgs geometry_msgs pluginlib rcl_interfaces rclcpp rviz_common std_msgs std_srvs)
+  action_msgs geometry_msgs pluginlib rcl_interfaces rclcpp rviz_common sensor_msgs std_msgs
+  std_srvs)
 target_link_libraries(${PROJECT_NAME} Qt5::Widgets)
 # Qt's `emit` and `slots` macros would clash with ROS headers.
 target_compile_definitions(${PROJECT_NAME} PRIVATE QT_NO_KEYWORDS)

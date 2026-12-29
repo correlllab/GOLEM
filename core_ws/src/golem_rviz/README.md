@@ -22,11 +22,11 @@ it with Panels, Add New Panel, `golem_rviz/OperatorPanel`.
 
 | Part | What it uses |
 |---|---|
-| Status line | `/control/state`, `/control/active_policy`, `/estop/triggered`, `/estop/plugged_in`, `/workspace/state`, `/agent/state`, and the warnings of `start_checks` from `/rosout` |
+| Status line | `/control/state`, `/control/active_policy`, `/estop/triggered`, `/estop/plugged_in`, `/workspace/state`, `/agent/state`, the agent's model and effort from `/agent/model`, and the warnings of `start_checks` from `/rosout` |
 | Confirm engage | `/control/confirm_engage`. Unlocked only while the controller waits for it (`waiting_confirm`, or `holding` with a settled pose) and the estop is connected and clear; the tooltip says what is missing |
 | Confirm workspace | `/workspace/confirm`, for the polygon drawn in RViz ([golem_slam](../golem_slam/README.md#workspace-polygon)) |
 | Stop motion | `/agent/stop`, then a cancel of every goal of every motion action, and 1 s of zero velocity on `/cmd_vel` |
-| Chat | `/agent/prompt`, `/agent/log` |
+| Chat | `/agent/prompt`, `/agent/log`, and `/agent/picture` for the pictures the agent got: each under its line, at the chat's width. The last 24 stay; an older, broken or missing one leaves its line |
 
 ## Configuration
 

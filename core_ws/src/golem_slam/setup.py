@@ -47,6 +47,7 @@ setup(
         'console_scripts': [
             'body_to_pelvis = golem_slam.body_to_pelvis:main',
             'level_cloud = golem_slam.level_cloud:main',
+            'floor_map = golem_slam.floor_map_node:main',
             'self_filter = golem_slam.self_filter:main',
             'level_odom = golem_slam.level_odom:main',
             'dynamic_footprint = golem_slam.dynamic_footprint:main',

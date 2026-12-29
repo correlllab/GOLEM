@@ -32,6 +32,7 @@ import os
 from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -56,6 +57,7 @@ def generate_launch_description():
         # The domain check above keeps this default off the real robot's bus.
         *game_arguments(start_position_verified='true'),
         *agent_arguments(),
+        load_map_argument(),
 
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', {
@@ -94,6 +96,7 @@ def generate_launch_description():
         # run: the arms widening it is off until someone turns it on for the game.
         include('golem_slam', 'navigation.launch.py',
                 {**sim_time, 'robot': 'h12', 'arm_footprint': 'false',
+                 **load_map_value(),
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
         # The agent and its tool server, unless agent is none; it moves nothing before the

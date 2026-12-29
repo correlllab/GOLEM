@@ -20,7 +20,10 @@ Once at startup this node:
      camera_init and finds the floor plane in them (find_floor_height);
   3. publishes the static transform odom -> camera_init: the smallest rotation
      taking camera_init's up direction to +z (camera_init's heading is kept),
-     and a z offset putting the floor at z = 0.
+     and a z offset putting the floor at z = 0. With an ``octree`` of a saved place
+     it first finds the same scans in it (relocate.py) and gives odom the place's
+     origin and heading. SAFETY: while they are not found there is no odom, so
+     nothing can drive on a wrong place; it looks again with each new set of scans.
 
 The floor comes from the lidar, not the leg kinematics, so it is right even
 when the feet are off the ground (gantry) or the legs are bent.
@@ -48,6 +51,7 @@ from tf2_ros import (
     Buffer, StaticTransformBroadcaster, TransformBroadcaster, TransformException,
     TransformListener)
 
+from golem_slam import relocate
 from golem_slam.robot_geometry import (
     matrix_to_quat, quat_to_matrix, rotation_aligning, transform_to_rt)
 from golem_slam.self_filter import cloud_points
@@ -114,6 +118,8 @@ class LevelOdom(Node):
       floor_scans       scans accumulated per floor search
       min_floor_depth   m below the lidar a floor candidate must be
       min_floor_points  points the floor's histogram bin needs
+      octree            path of a saved place's octree (.ot) to start in; '': a new map.
+                        ValueError when it cannot be read
     """
 
     def __init__(self):
@@ -133,6 +139,9 @@ class LevelOdom(Node):
         # every stance; each robot's config/<robot>/pipeline.yaml sets it.
         self.min_depth = self.declare_parameter('min_floor_depth', 1.0).value
         self.min_points = self.declare_parameter('min_floor_points', 300).value
+
+        octree = self.declare_parameter('octree', '').value
+        self.octree = relocate.read_octree(octree) if octree else None
 
         self.up = None
         self.odom_from_world = None  # (rot, trans), set once odom is published
@@ -218,20 +227,42 @@ class LevelOdom(Node):
             self.get_logger().warn(
                 'no level floor plane in view yet; retrying', throttle_duration_sec=5.0)
             return
-        self._publish(floor, float(trans @ self.up))
+        self._publish(points, floor, float(trans @ self.up))
 
-    def _publish(self, floor, sensor_height):
-        """Publish the static odom -> camera_init that levels up and puts the floor at z = 0."""
-        rot = rotation_aligning(self.up, np.array([0.0, 0.0, 1.0]))
+    def _publish(self, points, floor, sensor_height):
+        """
+        Publish the static odom -> camera_init that levels up and puts the floor at z = 0.
+
+        With an octree odom is the place's, and nothing is published until points (N x 3, in
+        camera_init) are found in it.
+        """
+        rot, trans = rotation_aligning(self.up, np.array([0.0, 0.0, 1.0])), np.zeros(3)
+        trans[2] = -floor
+        if self.octree is not None:
+            try:
+                found = relocate.find_pose(self.octree, points @ rot.T + trans)
+            except ValueError as error:
+                self.get_logger().error(f'not found in the loaded map: {error}. Looking again; '
+                                        'the robot must stand still in the mapped room',
+                                        throttle_duration_sec=5.0)
+                return
+            c, s = np.cos(found.yaw), np.sin(found.yaw)
+            turn = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+            rot, trans = turn @ rot, trans + [found.x, found.y, 0.0]
+            self.get_logger().info(
+                f'found in the loaded map at ({found.x:.2f}, {found.y:.2f}), '
+                f'{np.degrees(found.yaw):.0f} deg: {found.share:.0%} of the scan fits, '
+                f'{found.share - found.lead:.0%} at the next best spot')
         t = TransformStamped()
         t.header.stamp = self.get_clock().now().to_msg()
         t.header.frame_id = self.odom_frame
         t.child_frame_id = self.world_frame
-        t.transform.translation.z = -floor
+        (t.transform.translation.x, t.transform.translation.y,
+         t.transform.translation.z) = (float(v) for v in trans)
         (t.transform.rotation.x, t.transform.rotation.y,
          t.transform.rotation.z, t.transform.rotation.w) = (float(v) for v in matrix_to_quat(rot))
         self.broadcaster.sendTransform(t)
-        self.odom_from_world = (rot, np.array([0.0, 0.0, -floor]))
+        self.odom_from_world = (rot, trans)
         self.destroy_subscription(self.cloud_sub)
         tilt = np.degrees(np.arccos(np.clip(self.up[2], -1.0, 1.0)))
         self.get_logger().info(

@@ -3,9 +3,9 @@
 Serve custom_ros_messages/srv/SamSegment on `sam_segment` with SAM3.
 
 A request carries an image and a text prompt and/or positive and negative box
-exemplars; the response is the single best mask (mono8) and its score. SAM3's
-image API takes text and box prompts only (no click points), so the service
-takes boxes.
+exemplars; the response is one mask (mono8) and its score: the one that fits a
+positive box, else the best (mask_choice.py). SAM3's image API takes text and box
+prompts only (no click points), so the service takes boxes.
 """
 import os
 import threading
@@ -17,6 +17,7 @@ from PIL import Image as PILImage
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
 from model_server.lifecycle import spin_server
+from model_server.mask_choice import choose_mask, count_alike
 
 from cv_bridge import CvBridge
 
@@ -67,12 +68,14 @@ class SAM3:
 
     def segment(self, rgb_img, positive_boxes, negative_boxes, text):
         """
-        Segment `rgb_img` with every prompt at once; return (mask, score) of the best mask.
+        Segment `rgb_img` with every prompt at once; return (mask, score, alike).
 
         `text` is a concept prompt, `positive_boxes` / `negative_boxes`
         foreground / background exemplars as pixel [x1, y1, x2, y2]; give a
         text or at least one positive box. The mask is an (H, W) bool array at
-        the input resolution; (None, 0.0) when SAM3 produces none.
+        the input resolution; (None, 0.0, 0) when SAM3 finds none, or none that
+        fits a positive box (mask_choice.choose_mask). `alike`: how many objects
+        fit the box, or without one the text, about as well (count_alike).
         """
         self._set_image(rgb_img)
         state = self._inference_state
@@ -103,11 +106,15 @@ class SAM3:
         masks = state.get("masks")    # (N, 1, H, W) bool
         scores = state.get("scores")  # (N,)
         if masks is None or masks.shape[0] == 0:
-            return None, 0.0
-        best = int(scores.argmax().item()) if scores is not None else 0
-        mask_np = masks[best, 0].cpu().numpy().astype(bool)
-        score = float(scores[best].item()) if scores is not None else 1.0
-        return mask_np, score
+            return None, 0.0, 0
+        found = masks[:, 0].cpu().numpy().astype(bool)
+        # float(): numpy has no bfloat16
+        sure = np.ones(len(found)) if scores is None else scores.float().cpu().numpy()
+        best = choose_mask(found, sure, positive_boxes)
+        if best is None:
+            return None, 0.0, 0
+        alike = count_alike(found, sure, best, positive_boxes)
+        return found[best], float(sure[best]), alike
 
 
 def _group_boxes(flat):
@@ -172,7 +179,7 @@ class SamServer(Node):
                 f"SAM busy: model lock held > {LOCK_ACQUIRE_TIMEOUT_SEC:.0f}s "
                 "(prior inference wedged or GPU overloaded)", rec)
         try:
-            mask, score = self.sam.segment(rgb, positive_boxes, negative_boxes, text)
+            mask, score, alike = self.sam.segment(rgb, positive_boxes, negative_boxes, text)
         except Exception as e:
             self.get_logger().error(f"SAM3 segment failed: {e}")
             return self._fail(response, f"segmentation error: {e}", rec)
@@ -180,21 +187,22 @@ class SamServer(Node):
             self._lock.release()
 
         if mask is None:
-            return self._fail(response, "SAM3 produced no mask for the given prompts", rec)
+            return self._fail(response, "SAM3 found nothing that fits the given prompts", rec)
 
         mask_u8 = mask.astype(np.uint8) * 255
         response.mask = self.bridge.cv2_to_imgmsg(mask_u8, encoding="mono8")
         response.mask.header = request.image.header
         response.score = float(score)
+        response.alike = alike
         response.success = True
         response.message = "ok"
         H, W = mask.shape
         area = int(mask.sum())
         coverage = area / float(mask.size) if mask.size else 0.0
-        rec.set(score=float(score), mask_pixels=area,
+        rec.set(score=float(score), alike=alike, mask_pixels=area,
                 mask_coverage=round(coverage, 4), image_hw=[int(H), int(W)])
         self.get_logger().info(
-            f"SAM metrics: score={score:.3f} mask={area}px "
+            f"SAM metrics: score={score:.3f} alike={alike} mask={area}px "
             f"({coverage * 100:.1f}% of {W}x{H}) text={text!r} "
             f"+boxes={len(positive_boxes)} -boxes={len(negative_boxes)}")
         rec.save_image('mask', mask_u8)

@@ -45,7 +45,7 @@ from tf2_ros import TransformException
 from custom_ros_messages.action import SkillGrasp
 
 from ..actions.execution import MotionRun
-from ..base import ARM_MOVE_STABLE_STOP_MSGS, OPEN_GRIP_MIN_MM
+from ..base import ARM_MOVE_STABLE_STOP_MSGS, BLEND_ROW_SPEED, OPEN_GRIP_MIN_MM
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
 from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at,
                                       robust_extents)
@@ -373,6 +373,12 @@ def grip_failure(aperture_mm, width_mm=None):
     return None
 
 
+def passed_through(waypoints, target, last_m):
+    """Return the leading `waypoints` of a line that lie `last_m` m or more before `target`."""
+    return [wp for wp in waypoints
+            if np.linalg.norm(pose_xyz(target) - pose_xyz(wp)) >= last_m - 1e-6]
+
+
 def approach_waypoints(cur, pregrasp, contact):
     """
     Return the executor's approach from hand pose `cur` as GraspReach.reach_check waypoints.
@@ -689,13 +695,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self._retreat_after_failure(arm, gh)
             return run.abort(message)
 
-        def head():
-            """Box, segment and lift the target in the head camera."""
-            box = self.detect_object(obj, run, gh, arm)
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, None, 'detection canceled or timed out', None
-            return self.segment_object(obj, box, gh)
-
         # A grasp the caller asks of a hand opens that hand (the pre-open below), so
         # what the memory says it holds is let go where it was last seen.
         held = self.object_memory.held_by(arm) if arm is not None else None
@@ -712,7 +711,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             """Look for the target from where the robot stands."""
             return self.find_target(
                 obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
-                               if self.object_memory.held_by(a) is None], head, fresh_last=True)
+                               if self.object_memory.held_by(a) is None],
+                lambda: self.detect_whole(obj, run, gh, arm), fresh_last=True)
 
         found, err = find()
         if err and self._grasp_may_walk(obj, run, gh):
@@ -876,7 +876,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if reason is not None:
             self._last_grasp_outcome = None
             if found.camera != 'memory':
-                self.remember_seen(obj, obj_cloud, found.camera, seen_from=planned_from)
+                self.remember_seen(obj, obj_cloud, found.camera, seen_from=planned_from,
+                                   by_name=found.entry.by_name)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         if bool(self.get_parameter('held_look').value) and self.robot.hand == 'magpie':
@@ -928,7 +929,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().warn('grasp: held look: prep not reached; not measured')
             return
         box = self.detect_object(obj, run, gh, arm)
-        cloud, _, err, _ = self.segment_object(obj, box, gh, held=True)
+        cloud, _, err, _, _ = self.segment_object(obj, box, gh, held=True)
         hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
         took = time.monotonic() - t0
         if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:
@@ -1528,16 +1529,20 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         return _Contact(idx, pose_p, pose_w), None
 
     def _straight_line_move(self, frame, target, run, gh, step_m, step_rad,
-                            seg_sec, lin_tol, ang_tol, label, target_w=None):
+                            seg_sec, lin_tol, ang_tol, label, target_w=None,
+                            speed=BLEND_ROW_SPEED, last_m=0.0):
         """
         Move `frame` to `target` (pelvis frame) along a straight line; return reached.
 
-        Direct (unplanned) arm goals of at most `step_m` and
-        `step_rad` each, orientation slerped. With `target_w` (the same target
+        The hand passes through the line without a stop (move_frame_along), at the
+        mean `speed` [m/s] and with `seg_sec` s of time per `step_m` / `step_rad` of
+        the way. It stops only before the last `last_m` m, which it goes in
+        steps of `step_m`, each reached before the next. The goals are unplanned, the
+        orientation slerped. With `target_w` (the same target
         in self.world_frame) the line is laid out in the world frame and each
-        waypoint is re-resolved into the live pelvis frame just before it is
+        goal is re-resolved into the live pelvis frame just before it is
         sent; without a world TF at the start the pelvis-frame line is driven.
-        Returns False on the first missed segment, cancel, timeout or halt.
+        Returns False on the first missed goal, cancel, timeout or halt.
         """
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
@@ -1551,12 +1556,21 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         dist = float(np.linalg.norm(pose_xyz(target) - pose_xyz(cur)))
         angle = quat_geodesic(pose_quat(cur), pose_quat(target))
         waypoints = line_waypoints(cur, target, step_m, step_rad)
-        n = len(waypoints)
+        tracking = f', tracking {self.world_frame}' if target_w is not None else ''
+        through = passed_through(waypoints, target, last_m)
+        steps = waypoints[len(through):]
         self.get_logger().info(
             f'grasp: {label}: {dist * 100:.1f}cm / {math.degrees(angle):.0f}deg '
-            f'in {n} unplanned step(s)'
-            f'{f", tracking {self.world_frame}" if target_w is not None else ""}')
-        for k, wp in enumerate(waypoints, 1):
+            f'unplanned{tracking}, {len(steps)} step(s) at its end')
+        if gh.is_cancel_requested or run.remaining() <= 0.0:
+            return False
+        if through and not self.move_frame_along(
+                frame, cur, through[-1], speed=speed,
+                duration_sec=min(seg_sec * len(through), run.remaining()), outer_gh=gh,
+                label=label, lin_tol=lin_tol, ang_tol=ang_tol,
+                live=None if target_w is None else self._live_pelvis_pose):
+            return False
+        for k, wp in enumerate(steps, 1):
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return False
             if target_w is not None:
@@ -1567,7 +1581,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                     frame, wp, outer_gh=gh, duration_sec=seg_sec,
                     do_plan=False, lin_tol=lin_tol, ang_tol=ang_tol,
                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                    label=f'{label} {k}/{n}'):
+                    label=f'{label} step {k}/{len(steps)}'):
                 return False
         return True
 

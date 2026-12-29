@@ -31,9 +31,11 @@ LAUNCH = os.path.join(SHARE, 'launch', 'navigation.launch.py')
 # The pipeline profiles' values (config/<robot>/pipeline.yaml).
 PROFILES = {
     'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0,
+            'obstacle_max': 1.9,
             'finger_pairs': ['lg_left_finger', 'lg_right_finger',
                              'rg_left_finger', 'rg_right_finger']},
     'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5,
+           'obstacle_max': 1.4,
            'finger_pairs': []},
 }
 
@@ -146,11 +148,16 @@ def test_the_floor_map_has_octomaps_grid_and_cloud(robot):
     """Its cells are those of OctoMap's voxels, from the same points."""
     context, actions = pipeline(robot)
     graph_nodes = nodes(context, actions)
-    node, _, _ = graph_nodes['floor_map']
+    node, values, _ = graph_nodes['floor_map']
     with open(os.path.join(CONFIG, robot, 'octomap.yaml')) as source:
         octomap = yaml.safe_load(source)['octomap_server']['ros__parameters']
     assert octomap['resolution'] == 0.1   # FloorMapNode's cell
+    assert values['obstacle_max'] == octomap['occupancy_max_z']
     assert ('cloud', '/cloud_body_filtered') in remaps(context, node)
+    # one publisher of what Nav2 plans on
+    assert ('projected_map', '/octomap_projected_map') in remaps(
+        context, graph_nodes['octomap_server'][0])
+    assert ('projected_map', '/projected_map') in remaps(context, node)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -252,7 +259,8 @@ def test_profiles_drive_the_differences(robot):
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
         'self_filter': {'finger_pairs': profile['finger_pairs']},
-        'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0},
+        'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0, 'obstacle_min': 0.09,
+                      'obstacle_max': profile['obstacle_max']},
         'workspace': {'stop_margin': 0.5, 'hands': HANDS[robot]},
     }
     context, actions = pipeline(robot)
@@ -370,7 +378,7 @@ def test_the_h12_local_costmap_is_in_the_static_maps_frame():
 
 def test_the_h12_local_costmap_has_the_static_maps_cells():
     """
-    The H1-2's local costmap has the cells of /projected_map, which octomap_server publishes.
+    The H1-2's local costmap has the cells of /projected_map, which floor_map publishes.
 
     The static layer clears the footprint in the map's cells and MPPI checks it in the costmap's.
     With 0.05 m cells under a 0.10 m map, cells on the footprint's edge stayed solid, and a robot

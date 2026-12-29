@@ -33,6 +33,11 @@ floor_map:
   drop_max: 0.08
   # deg, the steepest the floor may be, the tilt FAST-LIO gives the map included. 0 to 45.
   slope_max_deg: 8.0
+  # m over the floor beside it, between which the centre of an occupied OctoMap voxel (0.1 m high)
+  # blocks its cell of /projected_map. obstacle_min > 0.05, half a voxel, or the floor's own voxels
+  # block; obstacle_max: the robot's height.
+  obstacle_min: 0.09
+  obstacle_max: 1.9
 
 # The local costmap's footprint (golem_slam/dynamic_footprint.py): the convex hull of
 # the local costmap's footprint in nav2.yaml (the body) and these links' collision

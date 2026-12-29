@@ -13,7 +13,7 @@ inherits from it and from every mixin under skills/). It owns:
     and intrinsics, paired by stamp in hand_frame) and TF;
   * action and service calls via actions.clients (goal state lives in actions.execution);
   * the perception pipeline (find_box, segment_one, detect_object_cloud,
-    mask_to_cloud, plan_grasp) and the motion primitives (move_frame_to,
+    head_sighting, plan_grasp) and the motion primitives (move_frame_to,
     servo_frame_to_world, goto_posture, the gripper calls);
   * the arm halt on /safety/heartbeat (arm_halt_reason).
 

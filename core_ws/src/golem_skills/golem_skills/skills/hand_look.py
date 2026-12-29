@@ -43,10 +43,10 @@ import numpy as np
 from geometry_msgs.msg import Point, Pose, Quaternion
 from rclpy.duration import Duration as RclpyDuration
 
-from ..perception import DEPTH_MIN_M, MIN_GRASP_POINTS
+from ..perception import DEPTH_MAX_M, DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
 from ..hand_camera import (
-    box_quarter_mask, cut_sides, EDGE_MARGIN_PX, mask_array, stamp_tuple)
+    box_quarter_mask, cut_sides, EDGE_MARGIN_PX, mask_array, own_pixels, stamp_tuple)
 from ..look_aim import (
     aim_pose, aimed_poses, look_rotation, min_area_px, support_height, sweep_targets,
     visible_u)
@@ -852,8 +852,11 @@ class HandLook:
         if int(mask_px.sum()) < least:
             return None, (f'a mask of {int(mask_px.sum())} px, fewer than {least:.0f}: '
                           'the object is mostly hidden')
+        own, why = own_pixels(frame, mask_px, LOOK_MIN_DEPTH_M, DEPTH_MAX_M, MIN_GRASP_POINTS)
+        if own is None:
+            return None, why
         now = self._pelvis_in_world()
-        obj_cloud = self.frame_to_cloud(frame, mask_px, 'pelvis', LOOK_MIN_DEPTH_M,
+        obj_cloud = self.frame_to_cloud(frame, own, 'pelvis', LOOK_MIN_DEPTH_M,
                                         latest_ok=False, now=now)
         if obj_cloud is None or len(obj_cloud) < MIN_GRASP_POINTS:
             return None, (f'the mask gave {0 if obj_cloud is None else len(obj_cloud)} points, '

@@ -782,3 +782,22 @@ def test_with_no_near_look_the_hand_goes_back_to_prep_first():
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
     assert node.moves[0][0] == 'left back to prep' and node.plans[0] is False
     assert node.moves[0][1]['left'] == H12.prep_posture['left'] and len(node.moves) > 1
+
+
+def test_a_look_leaves_what_is_behind_the_object_out():
+    """The mask's last column shows the table 10 cm behind: the cloud ends at the object."""
+    node = _Node({'left': True, 'right': False})
+    frame = _frame()
+    frame.depth[:, 64] = 0.40
+    sight, why = node._sight('block', 'left', frame, (4, 0), GH)
+    assert why is None and len(sight.obj_cloud) == 20 * 19
+    assert sight.obj_cloud[:, 2].min() > -0.35
+
+
+def test_a_look_at_two_things_in_one_mask_finds_nothing():
+    """A mask half on something far nearer than the object gives no cloud."""
+    node = _Node({'left': True, 'right': False})
+    frame = _frame()
+    frame.depth[:, 48:58] = 0.17
+    sight, why = node._sight('block', 'left', frame, (4, 0), GH)
+    assert sight is None and 'on something else' in why

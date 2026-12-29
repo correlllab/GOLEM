@@ -12,7 +12,7 @@ from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import TransformException
 
-from .hand_camera import cut_sides, lift, mask_array, mask_box
+from .hand_camera import cut_sides, lift, mask_array, mask_box, own_pixels
 from .perception_utils import transform_to_matrix
 from .target_view import project_box, same_object_place
 
@@ -250,9 +250,13 @@ class Perception:
         mask, why = self.segment_one(obj, boxed.box, frame.color, gh)
         if mask is None:
             return None, None, why, None, []
+        px, why = own_pixels(frame, mask_array(mask), DEPTH_MIN_M, DEPTH_MAX_M,
+                             MIN_GRASP_POINTS)
+        if px is None:
+            return None, None, f'{obj!r}: {why}', None, []
         now = None if held else self._pelvis_in_world()
-        obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame, now=now)
-        if obj_cloud is None:
+        obj_cloud = self.frame_to_cloud(frame, px, 'pelvis', now=now)
+        if obj_cloud is None or len(obj_cloud) < MIN_GRASP_POINTS:
             return None, None, f'{obj!r} mask produced no usable cloud', None, []
         why = None if held or boxed.by_name else self.misplaced(obj, obj_cloud, now)
         if why is not None:
@@ -352,32 +356,6 @@ class Perception:
         """
         frame = self.head_frame() if frame is None else frame
         return None if frame is None else self.frame_to_cloud(frame, mask, target_frame, now=now)
-
-    def mask_to_cloud(self, mask_msg, target_frame='pelvis', frame=None, now=None):
-        """
-        Back-project a mono8 mask with a head depth frame into an (N, 3) object cloud.
-
-        `frame`: the head_frame the mask was made on, None for the latest. Pass it: a
-        standing robot sways while the mask is made, and a later depth image puts the
-        mask beside the object. `now`: the pelvis pose a pelvis-frame cloud is carried to
-        (frame_to_cloud).
-
-        The cloud is in `target_frame`; None when fewer than MIN_GRASP_POINTS
-        are valid. The mask must be on the color grid, which the aligned depth
-        shares.
-        """
-        if mask_msg is None:
-            self.get_logger().error('mask_to_cloud: missing mask')
-            return None
-        mask = (np.frombuffer(bytes(mask_msg.data), dtype=np.uint8)
-                .reshape(mask_msg.height, mask_msg.width) > 127)
-        pts = self._depth_to_cloud(mask, target_frame, frame, now)
-        if pts is None:
-            return None
-        if len(pts) < MIN_GRASP_POINTS:
-            self.get_logger().warn(f'mask_to_cloud: only {len(pts)} valid points')
-            return None
-        return pts
 
     def box_to_cloud(self, box, target_frame='pelvis'):
         """

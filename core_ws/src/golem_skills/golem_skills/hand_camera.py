@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 import threading
 from typing import Optional
 
+import cv2
 import numpy as np
 
 from .perception_utils import decode_compressed_depth_image, deproject_mask
@@ -37,6 +38,20 @@ HEAD_FRAME_HISTORY = 5
 # From such a cloud the top read 6 cm low in the Blocks sim (a 67 px sliver of a block at
 # the image's bottom row), and the middle is that of the part in view.
 EDGE_MARGIN_PX = 2
+# px: how far in from a mask's outline its pixels may lie on what is behind or in front
+# of the object: a mask is off by a pixel or two, and a depth camera mixes both there
+# (set on the simulator's sharp edges; the rim's width is unmeasured on the real H1-2)
+MASK_RIM_PX = 3
+# share of the depth by which one pixel's depth may differ from its neighbour's on the
+# same object. A face seen at a grazing angle of 5 deg or more stays within it (one pixel
+# is 0.0023 rad); the support behind an edge 1 cm high lies beyond it
+MASK_RIM_STEP = 0.03
+# longest sides of the mask by which an object's points may differ in depth from its
+# middle: a thin thing that points away from a camera 20 deg above it stays within it
+FAR_SIZES = 1.5
+# share of a mask's inside that may lie farther off: more moves the 2nd percentile of the
+# points (grasp_synthesis.common.robust_extents), and with it the object's size
+FAR_SHARE = 0.02
 
 
 def stamp_tuple(stamp):
@@ -237,6 +252,86 @@ def lift(frame, mask, T, min_depth, max_depth):
     pts = _deproject(frame, mask, min_depth, max_depth)
     T = np.asarray(T, dtype=float)
     return (pts @ T[:3, :3].T + T[:3, 3]).astype(np.float32)
+
+
+def trim_rim(mask, depth):
+    """
+    Return `mask` without the rim pixels whose depth does not continue the mask's inside.
+
+    `mask`: HxW bool, `depth`: HxW [m], 0 where unknown, on the same grid. The inside is
+    the mask less its outer MASK_RIM_PX pixels (the image's edge is no outline). It grows
+    back out as many pixels, each time to the neighbours in the mask whose depth is
+    within MASK_RIM_STEP of its own. A rim pixel not reached so shows the support behind
+    the object, or what stands in front of it, and is left out. Parts too thin to have an
+    inside stay whole.
+    """
+    rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    if not len(rows):
+        return mask.copy()
+    side = 2 * MASK_RIM_PX + 1
+    # one pixel wider than the mask, for the erosion to see what is outside it; at the
+    # image's edge there is nothing more, which cv2 takes as inside
+    crop = tuple(slice(max(0, i[0] - 1), i[-1] + 2) for i in (rows, cols))
+    m, d = mask[crop], np.where(mask, depth, 0.0)[crop]
+    inside = cv2.erode(m.astype(np.uint8), np.ones((side, side), np.uint8)) > 0
+    near, reached = inside.copy(), inside & (d > 0.0)
+    for _ in range(MASK_RIM_PX):
+        near = m & (cv2.dilate(near.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+        reached = _grow_along_depth(reached, d)
+    out = mask.copy()
+    out[crop] &= reached | ~near
+    return out
+
+
+def _grow_along_depth(region, depth):
+    """Return bool `region` with every neighbour whose depth is within MASK_RIM_STEP of its own."""
+    h, w = region.shape
+    own = np.pad(np.where(region, depth, np.nan), 1, constant_values=np.nan)
+    out = region.copy()
+    for dv in (0, 1, 2):
+        for du in (0, 1, 2):
+            beside = own[dv:dv + h, du:du + w]
+            out |= np.abs(depth - beside) <= MASK_RIM_STEP * beside
+    return out
+
+
+def own_pixels(frame, mask, min_depth, max_depth, least):
+    """
+    Return (the pixels of an object's `mask` on `frame` that show it, None) or (None, why not).
+
+    `mask`: HxW bool; pixels with depth outside (`min_depth`, `max_depth`) [m] give no points
+    (lift) and are not judged. A mask is off by a pixel or two, so its rim may show what is
+    behind or in front of the object: such pixels are left out (trim_rim; the rim stays when
+    fewer than `least` pixels with depth would remain), and so is what lies farther from the
+    mask's middle depth than FAR_SIZES of its longest side. A mask with more than FAR_SHARE of
+    that in its inside, or that loses half its pixels with its rim, shows a second thing, a
+    finger in front of the object or what is behind it; the points would have the size and
+    middle of both, or be the finger's.
+    """
+    if mask.shape != frame.depth.shape:
+        return None, f'a mask of {mask.shape} on a depth image of {frame.depth.shape}'
+    in_range = (frame.depth > min_depth) & (frame.depth < max_depth)
+    depth = np.where(in_range, frame.depth, 0.0)
+    known = mask & in_range
+    kept = trim_rim(mask, depth)
+    if (kept & known).sum() < min(least, known.sum()):
+        kept = mask.copy()
+    if 0 < 2 * (kept & known).sum() <= known.sum():
+        return None, 'half of its mask or more lies at another depth than its inside'
+    if not (kept & known).any():
+        return kept, None
+    middle = float(np.median(depth[kept & known]))
+    x1, y1, x2, y2 = mask_box(mask)
+    limit = FAR_SIZES * max(x2 - x1, y2 - y1) * middle / frame.info.k[0]
+    far = kept & known & (np.abs(depth - middle) > limit)
+    side = 2 * MASK_RIM_PX + 1
+    patch = far & (cv2.erode(mask.astype(np.uint8), np.ones((side, side), np.uint8)) > 0)
+    if patch.sum() > FAR_SHARE * known.sum():
+        off = float(np.median(depth[patch])) - middle
+        return None, (f'{100.0 * patch.sum() / known.sum():.0f} % of its mask lies '
+                      f'{abs(off) * 100:.0f} cm {"behind" if off > 0 else "in front of"} the '
+                      'rest, on something else')
+    return kept & ~far, None
 
 
 def box_quarter_mask(shape, box):

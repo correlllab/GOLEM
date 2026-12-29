@@ -11,7 +11,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 # what a cell of the map is; the numbers go out in /floor_map
-FLOOR, ASSUMED, DROP = 0, 1, 2
+FLOOR, ASSUMED, DROP, LOADED = 0, 1, 2, 3
 # octomap_server's log-odds of a hit and a miss and its clamps (config/<robot>/octomap.yaml)
 HIT, MISS = np.log(0.7 / 0.3), np.log(0.4 / 0.6)
 LEAST, MOST = np.log(0.12 / 0.88), np.log(0.9 / 0.1)
@@ -51,6 +51,7 @@ class FloorMap:
         shape = (2 * self.half, 2 * self.half)
         self.floor = np.full(shape, np.nan)   # m in map: seen floor, or assumed
         self.assumed = np.zeros(shape, bool)
+        self.loaded = np.zeros(shape, bool)   # from a saved place and not seen since
         self.beside = np.full(shape, np.nan)  # m in map: the floor a drop was judged by
         self.drop = np.zeros(shape)           # log-odds
         self._started = False
@@ -85,9 +86,9 @@ class FloorMap:
         else:
             cells, xy, low = found
             i, j = cells.T
-            old = np.where(self.assumed[i, j], np.nan, self.floor[i, j])
+            old = np.where(self.assumed[i, j] | self.loaded[i, j], np.nan, self.floor[i, j])
             self.floor[i, j] = np.where(np.isfinite(old), 0.5 * (old + low), low)
-            self.assumed[i, j] = False
+            self.assumed[i, j] = self.loaded[i, j] = False
         plane = self._plane(xy, low, robot)
         if found is not None and not self._started:
             self._started = True
@@ -95,11 +96,22 @@ class FloorMap:
         self._judge(points, ij, xy, low, plane, robot)
         return found is not None
 
+    def start_from(self, cells):
+        """
+        Take the floor of a saved place, (n, 3): x, y, height in m in map, as the start.
+
+        It is marked, as nobody has seen it in this run, and the first look replaces it.
+        """
+        ij, on = self.index(cells[:, :2])
+        i, j = ij[on].T
+        self.floor[i, j], self.loaded[i, j] = cells[on, 2], True
+
     def cells(self):
         """Return (places (n, 2) m, floor heights (n,) m, kinds (n,)) of every known cell."""
         kind = np.full(self.floor.shape, -1)
         kind[np.isfinite(self.floor)] = FLOOR
         kind[self.assumed] = ASSUMED
+        kind[self.loaded] = LOADED
         kind[self.drop > DROP_SURE] = DROP
         ij = np.argwhere(kind >= 0)
         i, j = ij.T

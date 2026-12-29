@@ -1,9 +1,10 @@
 """
-Save the octree and the confirmed workspace polygon as a named place.
+Save the octree, the floor and the confirmed workspace polygon as a named place.
 
 /places/save (custom_ros_messages/SavePlace) has octomap_server's saver write the octree, adds
-the polygon in force and puts both in <places_dir>/<name> (golem_slam.places describes the
-folder). It fails, leaving nothing, when no octree comes and when it would replace a place that
+the floor's heights from /floor_map and the polygon in force, and puts all in <places_dir>/<name>
+(golem_slam.places describes the folder). Without a floor map it saves the rest and says so. It
+fails, leaving nothing, when no octree comes and when it would replace a place that
 has a polygon by one without.
 
 /places/list (std_srvs/Trigger) answers with the saved places as text.
@@ -14,16 +15,21 @@ place), octree_timeout (s of wall time to wait for the octree).
 import os
 import subprocess
 
+import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_prefix
 from custom_ros_messages.srv import SavePlace
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py import point_cloud2
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from golem_slam import places
+from golem_slam.floor_map import FLOOR, LOADED
 from golem_slam.workspace import WorkspaceState
 from golem_slam.workspace_node import STATE_TOPIC
 
@@ -31,6 +37,8 @@ from golem_slam.workspace_node import STATE_TOPIC
 SAVER = ('octomap_server', 'octomap_saver_node')
 # s: a workspace state older than this is not known
 STATE_MAX_AGE = 1.0
+# s: the floor map comes once a second
+FLOOR_MAX_AGE = 5.0
 
 
 class PlacesNode(Node):
@@ -50,6 +58,10 @@ class PlacesNode(Node):
             self.get_logger().error(f'an interrupted save could not be put right: {error}')
         self.workspace, self.workspace_heard = None, None
         self.create_subscription(String, STATE_TOPIC, self._on_workspace, 1)
+        self.floor, self.floor_heard = None, None
+        self.create_subscription(
+            PointCloud2, '/floor_map', self._on_floor,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # the workspace state goes on coming while a save waits for the octree
         group = MutuallyExclusiveCallbackGroup()
         self.create_service(SavePlace, '/places/save', self._on_save, callback_group=group)
@@ -59,6 +71,10 @@ class PlacesNode(Node):
         """Keep the newest workspace state and when it came."""
         self.workspace = WorkspaceState.from_json(msg.data)
         self.workspace_heard = self.get_clock().now()
+
+    def _on_floor(self, msg):
+        """Keep the newest floor map and when it came."""
+        self.floor, self.floor_heard = msg, self.get_clock().now()
 
     def _on_list(self, _request, response):
         """Answer with the saved places, or why they cannot be read."""
@@ -90,8 +106,11 @@ class PlacesNode(Node):
             elif os.path.exists(os.path.join(self.root, name, places.POLYGON)):
                 raise ValueError(f'{name!r} has a polygon and this save would have none ({said}). '
                                  'Confirm the polygon first, or choose another name')
+            floor, said_floor = self._floor()
+            if floor is not None:
+                places.write_floor(folder, floor)
             places.finish_place(folder, map_id, name, self.robot)
-        return f'saved {name!r} in {self.root}: the octree, {said}'
+        return f'saved {name!r} in {self.root}: the octree, {said_floor}, {said}'
 
     def _write_octree(self, path):
         """Have octomap_server's saver write its tree to path; ValueError when none comes."""
@@ -104,6 +123,17 @@ class PlacesNode(Node):
         except subprocess.TimeoutExpired:
             raise ValueError(f'octomap_server gave no octree in {self.octree_timeout:.0f} s'
                              ) from None
+
+    def _floor(self):
+        """Return (the floor's cells (n, 3) m, what to say of it), or (None, why there is none)."""
+        heard = self.floor_heard
+        if heard is None or (self.get_clock().now() - heard).nanoseconds * 1e-9 > FLOOR_MAX_AGE:
+            return None, 'NO floor heights: the floor map is silent'
+        cells = point_cloud2.read_points_numpy(self.floor, ('x', 'y', 'z', 'kind'))
+        cells = cells[np.isin(cells[:, 3], (FLOOR, LOADED)), :3]
+        if not len(cells):
+            return None, 'NO floor heights: no floor was seen'
+        return cells, f'the floor of {len(cells)} cells'
 
     def _polygon(self):
         """Return (the polygon in force, what to say of it), or (None, why there is none)."""

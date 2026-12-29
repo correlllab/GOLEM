@@ -45,9 +45,10 @@ from tf2_ros import TransformException
 from custom_ros_messages.action import SkillGrasp
 
 from ..actions.execution import MotionRun
-from ..base import ARM_MOVE_STABLE_STOP_MSGS, BLEND_ROW_SPEED, OPEN_GRIP_MIN_MM
+from ..base import (ARM_MOVE_STABLE_STOP_MSGS, BLEND_ROW_SPEED, GRIPPER_MAX_WIDTH_MM,
+                    OPEN_GRIP_MIN_MM)
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
-from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at,
+from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at, reordered,
                                       robust_extents)
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
@@ -349,6 +350,19 @@ def closing_width(obj_cloud, grasp_pose):
     return float(hi - lo) * 1000.0
 
 
+def within_jaws(cands, obj_cloud):
+    """
+    Return (`cands` without those the open jaws cannot span the object at, narrowest mm).
+
+    For methods that close on the object's middle: a grasp on a rim spans less than the
+    object. An unknown width stays in. The candidates are None when none is left.
+    """
+    widths = [closing_width(obj_cloud, g.pose) for g in cands.grasps]
+    keep = [i for i, w in enumerate(widths) if w is None or w <= GRIPPER_MAX_WIDTH_MM]
+    narrowest = min((w for w in widths if w is not None), default=None)
+    return (reordered(cands, keep) if keep else None), narrowest
+
+
 def axis_approach_closes(covered_m, depth_m):
     """Return whether an axis move that covered `covered_m` of its `depth_m` m may close there."""
     return depth_m <= 0.0 or covered_m >= AXIS_APPROACH_MIN_FRACTION * depth_m
@@ -447,6 +461,8 @@ def ranked_approach_waypoints(cur, pregrasp, contact):
     return approach + lift, (len(approach) - 1, len(approach) + len(lift) - 1)
 
 
+# m from the pelvis an object must at least stay ahead of it: the body and the hand need it
+NEAREST_AHEAD_M = 0.3
 # m: the step a no-reachable abort asks for when no shortfall was measured, and its
 # least: a shorter step lands within the step skill's tolerance (4 cm) of where it was
 MIN_STEP_HINT_M = 0.06
@@ -510,6 +526,32 @@ def step_phrase(target, length):
     n = float(np.linalg.norm(d))
     dx, dy = (d / n * length) if n > 1e-6 else (length, 0.0)
     return f'step dx={dx + 0.0:+.2f} dy={dy + 0.0:+.2f}'
+
+
+def too_far(point, arm, reach):
+    """
+    Return why `arm` cannot grasp at `point` (pelvis, m), with one step that helps, or None.
+
+    `reach`: RobotProfile.grasp_reach. The step goes straight toward the point, to REACH_FAR_X
+    from it or as much nearer as its height asks for. Where the height alone is too much for
+    the arm in front of the body, no step helps, and none is named.
+    """
+    if reach is None:
+        return None
+    (x, y, z), most = reach
+    side = y if arm == 'left' else -y
+    away = math.dist(point, (x, side, z))
+    if away <= most:
+        return None
+    from .place import REACH_FAR_X
+    said = f'out of reach: {away:.2f} m from the {arm} shoulder, at most {most:.2f} m'
+    # m the point may be ahead of the pelvis, wherever the shoulder's side is
+    level = math.sqrt(max(0.0, most**2 - (point[2] - z)**2)) - y
+    if level < NEAREST_AHEAD_M:
+        return f'{said}; it is too {"high" if point[2] > z else "low"} for the arm, no step helps'
+    length = math.hypot(point[0], point[1]) - min(REACH_FAR_X, level)
+    length = max(length, MIN_STEP_HINT_M)
+    return f'{said}; come {length:.2f} m nearer ({step_phrase(point, length)})'
 
 
 def lean_transform(lean, arm):
@@ -751,6 +793,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         crossed = found.arm is not None and found.arm != arm
         self._note_run_arm(arm)
 
+        why = too_far(centroid_p, arm, self.robot.grasp_reach)
+        if why:
+            # seen, but no arm move helps; the memory keeps it for the look after the step
+            return run.abort(f'{obj!r} is {why}')
+
         # Opened after 'prep' and before staging, so the arm travels to the
         # staging pose and everything after it with the gripper open.
         if not self.open_gripper(arm, OPEN_PERCENT):
@@ -808,7 +855,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 # seen but out of reach: say where it is and which way, so the
                 # caller can step; the detection stays in the memory, so the
                 # next call aims a look there
-                from .place import reach_hint
+                from .place import REACH_FAR_X, reach_hint
                 if self._axis_shortfall is None and self._route_failed:
                     err += ('; the arm could not get to the approach from where it was (a '
                             'joint pinned on the way): try the other arm, or this one again '
@@ -821,11 +868,13 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                             f'({step_phrase(centroid_p, length)})')
                 elif ('step dx=' not in err and 'scene beside it' not in err
                       and not self._route_failed):
-                    # no shortfall measured: the smallest step that changes the reach
-                    err += (f'; no shortfall measured: step about '
-                            f'{MIN_STEP_HINT_M * 100:.0f} cm toward it '
-                            f'({step_phrase(centroid_p, MIN_STEP_HINT_M)})')
-                err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
+                    # no shortfall measured: to where an arm reaches ahead, but at least the
+                    # smallest step that changes the reach
+                    length = max(float(centroid_p[0]) - REACH_FAR_X, MIN_STEP_HINT_M)
+                    err += (f'; no shortfall measured: step about {length * 100:.0f} cm toward '
+                            f'it ({step_phrase(centroid_p, length)})')
+                if 'step dx=' not in err:   # one step to take, not two
+                    err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
             # A failed walk ends with the arms reset and a halted
             # arm must not move, so only a servo cut short retreats.
             if contact is not None:
@@ -1103,7 +1152,20 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         cands, err = method.synthesize(inp)
         if err is None and not cands.grasps:
             err = f'{method.name} produced no grasp for {obj!r}'
-        return (None, err) if err else (cands, None)
+        if err:
+            return None, err
+        if method.graspgen:   # it plans for the gripper, and may hold a wide object by its rim
+            return cands, None
+        fits, narrowest = within_jaws(cands, obj_cloud)
+        if fits is None:
+            return None, (f'{obj!r} is too wide for the gripper: {narrowest:.0f} mm across the '
+                          f'jaws at best, and they open to {GRIPPER_MAX_WIDTH_MM:.0f} mm. Name '
+                          f'a narrower part of it')
+        if len(fits.grasps) < len(cands.grasps):
+            self.get_logger().info(
+                f'grasp[{method.name}]: {len(cands.grasps) - len(fits.grasps)} of '
+                f'{len(cands.grasps)} left out, {obj!r} is wider than the open jaws there')
+        return fits, None
 
     def _snapshot_targets(self, cands, centroid_p, planned_from):
         """
@@ -1169,7 +1231,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         width_mm = cands.gripper_width * 1000.0
         status = {}
         attempts = cands.attempts or len(cands.grasps)
-        tried = skipped = 0
+        tried, skipped, failed = 0, 0, ''
 
         def mark(i, state):
             """Set candidate `i`'s marker state and republish the markers."""
@@ -1194,6 +1256,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                         f'grasp {i} ({cands.labels[i]}) skipped by the reach check: {why}')
                     continue
             tried += 1
+            run.say(f'approach_grasp: candidate {tried} of at most '
+                    f'{min(attempts, len(cands.grasps))}{failed}')
             mark(i, 'trying')
             self._publish_target_tf(targets, targets.approaches_w[i],
                                     targets.approaches_p[i])
@@ -1237,6 +1301,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             halt = self.arm_halt_reason()
             if halt is not None:
                 return None, f'arm halted during the approach: {halt}'
+            failed = f'; the one before failed: {why}'
             self.get_logger().warn(f'grasp {i}: {why}; resetting to {reset[0]!r}')
             # a hand stopped low near the object first rises clear of it: the planned
             # reset from there failed in the Blocks sim (a far block, 2 cm short)
@@ -1267,7 +1332,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         the check cannot run (no model, no joint state or no hand pose) the
         candidates come back unchecked, in their order.
         """
-        from ..grasp_synthesis.common import reordered
         from ..grasp_synthesis.top_down import pitch_yaw
         frame = self.robot.grasp_frames[arm]
         cur = self._frame_pose_in_pelvis(frame)

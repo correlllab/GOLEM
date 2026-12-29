@@ -1,10 +1,12 @@
 """
-Keep saved places: one named folder each, with an octree and the polygon drawn in it.
+Keep saved places: one named folder each, with an octree, the floor and the polygon in it.
 
   place.yaml        format, map_id, name, robot, saved (UTC), golem_commit and files (each
                     file's SHA-256)
   octree.ot         octomap_server's tree. The 2D map and the obstacles of Nav2 and the arm
                     planner are made from it again at each start, and the robot finds itself in it
+  floor.npz         the floor's heights in it (cells: x, y, height in m, map), only when the
+                    floor map was running; not what it only assumed
   polygon.yaml      the workspace polygon, only when one was confirmed: map_id, frame, polygon (m)
 
 map_id is new with each save. A file that only holds in this map carries it, and read_place
@@ -14,7 +16,7 @@ A save is written to a hidden folder and renamed once complete, so a folder with
 name is always a whole one. Replacing a place moves the old one aside first; recover() puts it
 back when the save stopped between the two renames.
 
-No ROS here: golem_slam.places_node takes the octree and the polygon from the running nodes, and
+No ROS here: golem_slam.places_node takes the files from the running nodes, and
 navigation_launch.py starts from a place (load_map).
 """
 from contextlib import contextmanager, suppress
@@ -26,7 +28,9 @@ import re
 import shutil
 import subprocess
 import uuid
+import zipfile
 
+import numpy as np
 import yaml
 
 from golem_slam.workspace import polygon_error
@@ -34,6 +38,7 @@ from golem_slam.workspace import polygon_error
 FORMAT = 2
 # octomap_server reads the kind of tree from the extension
 PLACE, OCTREE, POLYGON = 'place.yaml', 'octree.ot', 'polygon.yaml'
+FLOOR = 'floor.npz'
 MAP_FRAME = 'map'
 # hidden folders beside the places: a save being written, and a place being replaced
 PARTIAL, REPLACED = '.partial-', '.replaced-'
@@ -194,6 +199,24 @@ def _new_place(root, name, overwrite):
         raise
 
 
+def write_floor(folder, cells):
+    """Write the floor's cells, (n, 3): x, y and height in m in map."""
+    np.savez_compressed(os.path.join(folder, FLOOR), cells=np.asarray(cells, np.float32))
+
+
+def read_floor(path):
+    """Return the floor's cells (n, 3) of a floor.npz; ValueError says what is wrong with it."""
+    try:
+        with np.load(path, allow_pickle=False) as content:
+            cells = content['cells']
+    except (OSError, KeyError, ValueError, EOFError, zipfile.BadZipFile) as error:
+        raise ValueError(f'cannot read {path}: {error}') from None
+    if cells.ndim != 2 or cells.shape[1] != 3 or cells.dtype.kind != 'f' \
+            or not np.isfinite(cells).all():
+        raise ValueError(f'{path} has no cells of x, y and height')
+    return cells.astype(float)
+
+
 def finish_place(folder, map_id, name, robot):
     """Check that the octree is there and write place.yaml over all files."""
     octree = os.path.join(folder, OCTREE)
@@ -221,7 +244,10 @@ def _read_yaml(path):
 
 def read_place(root, name):
     """
-    Return a place's place.yaml plus path (its folder) and polygon ([(x, y), ...] m or None).
+    Return a place's place.yaml with where its files are and what it holds.
+
+    Beside place.yaml's keys: path (its folder), polygon ([(x, y), ...] m or None) and floor
+    (whether it has the floor's heights).
 
     ValueError when it is missing, of another format, incomplete or changed since it was
     saved, or when its polygon is not valid or belongs to another map.
@@ -242,8 +268,9 @@ def read_place(root, name):
             or not place['map_id'] or not place.get('saved') or 'robot' not in place
             or OCTREE not in files):
         raise ValueError(f'{path}/{PLACE} lacks its map_id, robot, date or some of its files')
-    if os.path.exists(os.path.join(path, POLYGON)) and POLYGON not in files:
-        raise ValueError(f'{path}/{POLYGON} was not saved with the place')
+    for entry in (POLYGON, FLOOR):
+        if os.path.exists(os.path.join(path, entry)) and entry not in files:
+            raise ValueError(f'{path}/{entry} was not saved with the place')
     for entry, digest in files.items():
         file = os.path.join(path, os.path.basename(entry))
         if not os.path.isfile(file):
@@ -260,7 +287,9 @@ def read_place(root, name):
         if error or content.get('frame') != MAP_FRAME:
             raise ValueError(f'{path}/{POLYGON}: {error or "it is not in the map frame"}')
         polygon = [(float(x), float(y)) for x, y in points]
-    return {**place, 'path': path, 'polygon': polygon}
+    if FLOOR in files:
+        read_floor(os.path.join(path, FLOOR))
+    return {**place, 'path': path, 'polygon': polygon, 'floor': FLOOR in files}
 
 
 def list_places(root):

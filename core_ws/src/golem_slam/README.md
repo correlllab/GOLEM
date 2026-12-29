@@ -99,11 +99,13 @@ Nav2's goals. The same drive never goes on by itself: send a new goal once the p
 It stops Nav2 in the same way once the odometry has left the robot with fresh stamps
 ([odometry_watch.py](golem_slam/odometry_watch.py)): the base jumped or moved faster than the
 robot walks, the pelvis changed its height by over 0.2 m in a second, or, while Nav2 drives, the
-base went off the way it was ordered by more than 0.25 m and 0.1 m/s over at most 3 s. The
+base went where its orders of the last 3 s cannot have led it, by more than 0.15 m and 0.1 m/s.
+The robot may follow an order up to 0.7 s late, and ahead and to the side to a different degree. The
 position and the map are then not trusted and **no drive is let through until
 `/workspace/confirm`**, with or without a polygon. The reason is in the log and in
 `/workspace/state`. Support the robot and restart the bringup, unless the scan still fits the
-map in RViz. A slower drift, and a turn that is wrong alone, are not noticed.
+map in RViz. A slower drift, and a turn that is wrong alone, are not noticed. On a diagonal order
+a slide of 0.3 m/s can stay unnoticed when it looks like a robot that follows only a part of it.
 
 Walking the robot faster than 0.5 m/s by any means, Unitree's remote included, looks the same: the
 state says that the position is not known. Mapping goes on, but a place saved then has no

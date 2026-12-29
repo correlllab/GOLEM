@@ -1,0 +1,35 @@
+# The H1-2's hand_wrench_node (golem_safety/hand_wrench.py). Every key is required.
+
+# Per arm: the frame of the URDF the wrench is given in, and its joints from the torso out.
+arms:
+  left:
+    frame: left_grasp_frame
+    joints: [left_shoulder_pitch_joint, left_shoulder_roll_joint, left_shoulder_yaw_joint,
+             left_elbow_joint, left_wrist_roll_joint, left_wrist_pitch_joint, left_wrist_yaw_joint]
+    # The real robot's measured drives, a copy of CL_Assets robots/h1_2/joint_dynamics.yaml in the
+    # joints' order: static friction (N*m), damping (N*m*s/rad) and rotor inertia (kg*m^2).
+    friction: [0.86, 1.19, 0.06, 1.47, 0.21, 0.05, 0.28]
+    damping: [2.8, 1.43, 1.28, 0.5, 0.05, 0.26, 0.05]
+    armature: [0.03, 0.03, 0.01, 0.018, 0.0045, 0.003, 0.0075]
+  right:
+    frame: right_grasp_frame
+    joints: [right_shoulder_pitch_joint, right_shoulder_roll_joint, right_shoulder_yaw_joint,
+             right_elbow_joint, right_wrist_roll_joint, right_wrist_pitch_joint,
+             right_wrist_yaw_joint]
+    friction: [0.81, 1.16, 0.14, 1.04, 0.24, 0.15, 0.12]
+    damping: [3.0, 2.69, 1.2, 0.7, 0.05, 0.18, 0.16]
+    armature: [0.03, 0.03, 0.01, 0.025, 0.0054, 0.003, 0.0061]
+# The frame of the URDF /lowstate's accelerometer is mounted on.
+imu_frame: imu_link
+# N*m, > 0: the least error a joint's torque is taken to have; above it, its static friction.
+torque_error: 0.3
+# Hz, > 0: the low-pass on every measured value; it delays the wrench by about 0.2 / cutoff_hz s.
+cutoff_hz: 8.0
+# rad: a joint nearer than this to its mechanical stop may lean on it, which tau_est does not
+# show. Inside the arm controllers' order range (2 deg, 0.035), so no order alone gets there.
+stop_margin: 0.03
+# m/s: the hand's speed against the torso above which nothing is given.
+hand_speed: 0.3
+# N and N*m: nothing is given in a pose where the error in the worst direction is larger.
+force_error: 30.0
+moment_error: 5.0

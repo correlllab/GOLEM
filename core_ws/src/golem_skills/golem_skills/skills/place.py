@@ -1104,8 +1104,12 @@ class PlaceSkill(PlaceServo):
             xyz, f = [(w.position.x, w.position.y, w.position.z) for w in ws], self.world_frame
         else:
             xyz, f = [tuple(float(v) for v in q) for q in (mid_p, top_p, bottom_p)], 'pelvis'
-        return self.object_memory.remember(name, xyz[0], f, self.robot_now(), f'{arm}_hand',
-                                           self.pelvis_in_world(), top=xyz[1], bottom=xyz[2])
+        old = self.object_memory.recall(name)
+        return self.object_memory.remember(
+            name, xyz[0], f, self.robot_now(), f'{arm}_hand', self.pelvis_in_world(),
+            top=xyz[1], bottom=xyz[2],
+            corners=old.corners_at(xyz[0]) if old is not None and old.frame == f else None,
+            by_name=old is None or old.by_name)
 
     def _verify_place(self, run, gh, arm, name, target, top_p, top_w, height, bottom=None,
                       release_top=None, guard=False):

@@ -21,6 +21,10 @@ seen by a hand camera (a close, top-down view of the top face), or set down by
 bottom point and the object's height), at most FRESH_MAX_AGE_SEC ago, with the pelvis
 within FRESH_MAX_MOVED_M of where it was then, and not moved since (not held). An
 entry of an object something was placed on keeps the object's own top, not the stack's.
+known(): an entry may say which object a name means: its `corners`, projected into a
+picture, are where to look for it (target_view.py). It takes a usable hint with corners
+that no search has missed since (doubt()). `by_name` tells that nobody pointed at the
+object: it was the only one of its name in the picture where it was found.
 
 This module imports no ROS package.
 """
@@ -85,6 +89,26 @@ class Entry:
     # (x, y, z) m in `frame`: the point of its bottom face under its centre (the
     # support seen around it, grasp.held_object_bottom), or None
     bottom: Optional[tuple] = None
+    # 8 x (x, y, z) m in `frame`: the box around its points (target_view.cloud_corners), or
+    # None
+    corners: Optional[tuple] = None
+    # whether it was found by its name alone, not pointed at
+    by_name: bool = True
+    # whether the entry no longer says which object the name means: a search did not find it
+    # there, or the name fitted several
+    doubted: bool = False
+
+    def corners_at(self, point):
+        """Return `corners` moved so that their centre is `point` (in `frame`), or None."""
+        if self.corners is None:
+            return None
+        c = np.asarray(self.corners, dtype=float)
+        return xyz_rows(c - c.mean(axis=0) + np.asarray(point, dtype=float))
+
+
+def xyz_rows(points):
+    """Return points as a tuple of float (x, y, z) tuples, or None for None."""
+    return None if points is None else tuple(tuple(float(v) for v in p) for p in points)
 
 
 class ObjectMemory:
@@ -97,14 +121,16 @@ class ObjectMemory:
         # key -> the name as first given, for every object remembered or noted
         self._names = {}
 
-    def remember(self, name, point, frame, stamp, source, pelvis=None, top=None, bottom=None):
-        """Store where `name` was seen (`source`: one of SOURCES); it is no longer held."""
+    def remember(self, name, point, frame, stamp, source, pelvis=None, top=None, bottom=None,
+                 corners=None, by_name=True, doubted=False):
+        """Store where `name` was seen (Entry's fields); it is no longer held."""
         if source not in SOURCES:
             raise ValueError(f'unknown memory source {source!r}')
         entry = Entry(name, tuple(float(v) for v in point), frame, float(stamp), source,
                       None if pelvis is None else tuple(float(v) for v in pelvis), None,
                       None if top is None else tuple(float(v) for v in top),
-                      None if bottom is None else tuple(float(v) for v in bottom))
+                      None if bottom is None else tuple(float(v) for v in bottom),
+                      xyz_rows(corners), by_name, doubted)
         with self._lock:
             self._entries[memory_key(name)] = entry
             self._names.setdefault(memory_key(name), name)
@@ -147,7 +173,8 @@ class ObjectMemory:
         Put the object `arm` holds at `point`; return its name, or None if none was held.
 
         `top`, `bottom`: its top-face centre and bottom point in `frame`, when the
-        place knows them (then fresh() accepts the entry); None otherwise.
+        place knows them (then fresh() accepts the entry); None otherwise. With them
+        `point` is its middle, and its corners move there with it.
         """
         def xyz(v):
             """Return `v` as a float tuple, or None."""
@@ -157,7 +184,9 @@ class ObjectMemory:
             for k, e in self._entries.items():
                 if e.held_by == arm:
                     self._entries[k] = Entry(e.name, xyz(point), frame, float(stamp), 'placed',
-                                             xyz(pelvis), None, xyz(top), xyz(bottom))
+                                             xyz(pelvis), None, xyz(top), xyz(bottom),
+                                             None if top is None else e.corners_at(point),
+                                             e.by_name, e.doubted)
                     return e.name
         return None
 
@@ -168,6 +197,14 @@ class ObjectMemory:
             e = self._entries.get(key)
             if e is not None:
                 self._entries[key] = replace(e, held_by=None)
+
+    def doubt(self, name):
+        """Keep `name`'s entry as a hint only: it was not found there."""
+        key = memory_key(name)
+        with self._lock:
+            e = self._entries.get(key)
+            if e is not None:
+                self._entries[key] = replace(e, doubted=True)
 
     def held_by(self, arm):
         """Return the name of the object `arm` holds, or None."""
@@ -217,6 +254,11 @@ class ObjectMemory:
                 return None, (f'the robot has moved {moved:.1f} m since {name!r} was seen, '
                               f'more than {MEMORY_MAX_MOVED_M:.1f} m')
         return e, None
+
+    def known(self, name, now, pelvis=None):
+        """Return `name`'s Entry when it says which object is meant and where, else None."""
+        e, _ = self.hint(name, now, pelvis)
+        return None if e is None or e.corners is None or e.doubted else e
 
     def fresh(self, name, now, pelvis):
         """

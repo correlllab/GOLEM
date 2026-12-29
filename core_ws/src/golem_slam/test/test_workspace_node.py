@@ -41,7 +41,7 @@ class _World:
         self.robot, self.map_to_odom = (3.0, 3.0, 0.0), (0.0, 0.0, 0.0)
         self.cancels, self.mapping, self.planning, self.mask = 0, True, True, None
         # TF goes on; Nav2 sends 0.3 m/s ahead; the speeds that came through the node
-        self.tracking, self.driving, self.passed = True, False, []
+        self.tracking, self.driving, self.passed, self.velocity = True, False, [], 0.3
         self.helper = rclpy.create_node('workspace_test_world')
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
@@ -107,7 +107,7 @@ class _World:
         """Send Nav2's velocity while driving."""
         if self.driving:
             msg = Twist()
-            msg.linear.x = 0.3
+            msg.linear.x = self.velocity
             self.nav2.publish(msg)
 
     def speed(self):
@@ -376,6 +376,18 @@ def test_a_drive_with_the_arms_away_from_home_is_logged(world, monkeypatch):
     hand[:] = 0.25, 0.28  # golem_skills' prep
     assert world.wait(lambda: logged)
     assert 'left_grasp_frame' in logged[0] and world.speed() == 0.3
+
+
+def test_a_velocity_that_is_no_number_is_zero(world):
+    """SAFETY: Nav2's smoother drops NaN and repeats its last velocity, so zero goes on instead."""
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    for velocity in (math.nan, math.inf):
+        world.velocity = velocity
+        assert world.wait(lambda: world.speed() == 0.0)
+    world.velocity = 0.3
+    assert world.wait(lambda: world.speed() == 0.3)
+    assert set(world.passed) == {0.0, 0.3} and not world.cancels
 
 
 def test_a_clock_set_back_does_not_make_an_old_pose_fresh(world, monkeypatch):

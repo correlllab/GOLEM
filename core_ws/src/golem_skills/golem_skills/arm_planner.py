@@ -8,7 +8,7 @@ kinematics, and subsamples them into spaced pelvis-frame waypoints that any arm 
 /grasp_frame_target.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import threading
 import time
@@ -75,6 +75,21 @@ class PlanOutcome:
     goal_blocked: bool = False
     # s from the path's start, one per pose: when the plan has the hands there
     times: tuple = ()
+    # rad, arm -> how far the path takes the joint of that arm that moves most from its start
+    travel: dict = field(default_factory=dict)
+
+
+def joint_travel(joint_names, points, arms):
+    """
+    Return {arm: rad}: the farthest any joint of `arm` gets from the path's first point.
+
+    A joint of neither arm (the torso) moves both hands and counts for each of `arms`.
+    """
+    q = np.array([point.positions for point in points], dtype=float)
+    far = np.abs(q - q[0]).max(axis=0)
+    other = {'left': 'right_', 'right': 'left_'}
+    return {arm: max((float(rad) for name, rad in zip(joint_names, far)
+                      if not name.startswith(other[arm])), default=0.0) for arm in arms}
 
 
 def sample_trajectory_poses(waypoints, max_lin, max_ang):
@@ -316,4 +331,6 @@ class ArmPlanClient:
             waypoints[-1] = {arm: targets[arm] for arm in targets}
         return PlanOutcome(
             ok=True, poses=waypoints, approximate=approximate,
-            message=str(response.message), times=times)
+            message=str(response.message), times=times,
+            travel=joint_travel(response.trajectory.joint_names, response.trajectory.points,
+                                tuple(targets)))

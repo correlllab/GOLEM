@@ -15,7 +15,8 @@ import numpy as np
 
 from .hand_look import LOOK_MIN_DEPTH_M
 from .locate import point_stamped
-from ..hand_camera import box_quarter_mask, lift, make_hand_frame, mask_array
+from ..hand_camera import (
+    box_quarter_mask, cut_sides, lift, make_hand_frame, mask_array, mask_box)
 from ..perception import (
     DEPTH_MAX_M, DEPTH_MIN_M, MIN_GRASP_POINTS, MIN_POINT_PATCH_SAMPLES)
 from ..perception_utils import pose_to_matrix
@@ -82,7 +83,15 @@ class PointObject:
         mask, why = self.segment_one(name, box, req.image)
         if mask is None:
             return why
-        cloud = lift(frame, mask_array(mask), in_pelvis, nearest, DEPTH_MAX_M)
+        mask = mask_array(mask)
+        around = mask_box(mask)
+        cut = cut_sides(around, mask.shape[1], mask.shape[0]) if around else []
+        if cut:
+            # its middle and size would be those of the part in view
+            return (f'{name!r} is cut off at the {" and ".join(cut)} edge of the picture; step '
+                    'back or use another camera so that all of it shows, or box a free spot on '
+                    'it with surface')
+        cloud = lift(frame, mask, in_pelvis, nearest, DEPTH_MAX_M)
         if cloud is None or len(cloud) < MIN_GRASP_POINTS:
             return (f'only {0 if cloud is None else len(cloud)} points of it have depth, fewer '
                     f'than {MIN_GRASP_POINTS}; look from nearer or from another side')

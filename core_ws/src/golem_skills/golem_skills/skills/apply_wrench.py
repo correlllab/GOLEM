@@ -9,10 +9,10 @@ goals.
 
 SAFETY: the estimate is a report and the wrench tips the robot. The skill lets go when the
 estimate goes silent or invalid, which a hard push can cause by itself, when it shows another
-contact, when the pelvis moves with the push, and on the balance guard's leg check. The release
-has no balance check of its own, because stopping it would keep the load that tips the robot. It
-orders the hand no farther than it is, and never past where it began. Unmeasured on the
-real H1-2.
+contact, when the pelvis moves with the push or the robot walks off any way, and on the balance
+guard's leg check. The release has no balance check of its own, because stopping it would keep
+the load that tips the robot. It orders the hand no farther than it is, and never past where it
+began. Unmeasured on the real H1-2.
 """
 
 from dataclasses import dataclass
@@ -51,6 +51,9 @@ LASTING_SEC = 0.2
 # m: the pelvis moved this far with the push: the robot leans. A fall under 20 N took 1.9 s and
 # was 1 cm along after 0.5 s, 4 cm after 1 s
 LEAN_M = 0.02
+# m: the pelvis moved this far any way: the robot walks off. In the simulator the falls under a
+# steady force began so, at least 2.5 s before
+WALK_M = 0.05
 # s: the longest release; without an estimate the goal is back well before it
 RELEASE_SEC = 4.0
 
@@ -102,6 +105,10 @@ class Push:
         self.goal[:3, 3] += move[0] * self.axes[:3]
         turn = Rotation.from_rotvec(move[1] * self.axes[3:]).as_matrix()
         self.goal[:3, :3] = turn @ self.goal[:3, :3]
+
+    def walked(self):
+        """Return how far (m) the pelvis is from where the push began, on the level."""
+        return float(np.linalg.norm(self.now[:2, 3] - self.pelvis[:2, 3]))
 
     def leaned(self):
         """Return how far (m) the pelvis has moved the way the push drives it."""
@@ -290,6 +297,9 @@ class ApplyWrenchSkill:
             lean = self.balance_halt_reason()
             if lean is None and push.leaned() > LEAN_M:
                 lean = f'the pelvis moved {1000 * push.leaned():.0f} mm with the push'
+            if lean is None and push.walked() > WALK_M:
+                lean = (f'the robot moved {1000 * push.walked():.0f} mm from where the push '
+                        'began: it does not stand still under it')
             if lean is not None:
                 return R.UNSTEADY, lean
             other_at = None if push.rest <= OTHER_SIGMA else other_at or now

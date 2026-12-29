@@ -213,6 +213,25 @@ def test_without_an_estimate_nothing_is_pushed(monkeypatch):
     assert result.outcome == R.REFUSED and 'wrist' in result.message and not robot.goals
 
 
+def test_without_fresh_odometry_nothing_is_pushed(monkeypatch):
+    """SAFETY: a robot that walks off would not be seen, so the push does not begin."""
+    robot = Robot(monkeypatch)
+    robot.pelvis = None
+    result = robot._exec_apply_wrench(Goal((10.0, 0.0, 0.0)))
+    assert result.outcome == R.REFUSED and 'odometry' in result.message and not robot.goals
+
+
+@pytest.mark.parametrize('to, ends', [((0.06, 0.0), True), ((0.0, 0.06), True),
+                                      ((0.04, 0.01), False)])
+def test_a_robot_that_walks_off_ends_the_push_whichever_way(monkeypatch, to, ends):
+    """SAFETY: more than 5 cm aside of or against the push lets go; less goes on."""
+    robot = Robot(monkeypatch)
+    _at(robot, 10.0, lambda: setattr(robot, 'pelvis', np.array([*to, 0.0])))
+    result = robot._exec_apply_wrench(Goal((0.0, 20.0, 0.0), max_way=0.2))
+    assert ('from where the push began' in result.message) == ends, result.message
+    assert (result.outcome == R.UNSTEADY) == ends and np.linalg.norm(robot.force) < 3.0
+
+
 @pytest.mark.parametrize('happens, outcome', [
     (lambda r, g: setattr(r, 'valid', False), R.ESTIMATE_LOST),
     (lambda r, g: setattr(r, 'extra', np.array([0.0, 0, 15, 0, 0, 0])), R.ESTIMATE_LOST),

@@ -72,7 +72,7 @@ ros2 action send_goal /skill/apply_wrench custom_ros_messages/action/SkillApplyW
 
 **A pull or a push can tip the robot, and pulling does it sooner.** Keep it on the gantry: the
 skill is unmeasured on the real H1-2. It needs `golem_safety`'s wrench estimate, so it refuses
-on the G1. The estimate takes any other touch of the hand or the arm for part of the push. Read
+on the G1. It lets go once the robot has moved 5 cm from where the push began. The estimate takes any other touch of the hand or the arm for part of the push. Read
 `outcome` and `message`: after `ESTIMATE_LOST` or a message with `SAFETY`, the hand may still
 press.
 

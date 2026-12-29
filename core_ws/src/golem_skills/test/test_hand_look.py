@@ -23,8 +23,8 @@ from golem_skills.perception import Perception
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.reach_model import ReachResult
 from golem_skills.skills.hand_look import (
-    AIM_MAX_MOVES, HandLook, LOOK_MIN_DEPTH_M, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index,
-    pick_sighting, posture_pose, Sighting)
+    AIM_MAX_MOVES, HandLook, LOOK_MIN_DEPTH_M, LOOK_NEAR_TRAVEL_RAD, LOOK_STAY_TRAVEL_RAD,
+    LOOK_SWEEP_MAX_SEC, look_arms, nearest_index, pick_sighting, posture_pose, Sighting)
 
 W, H = 80, 60
 # the RoboCasa hand camera the look poses are solved for: 256 px, fx 231 px, and
@@ -166,6 +166,9 @@ class _Node(HandLook):
         # names of the looks golem_ompl finds no way to
         self.no_way = ()
         self._last_planning_failed = False
+        self._last_plan_message = 'the sink is in the way'
+        # the travel_max of each move
+        self.travels = []
         self.opened = []
         self.halt = None
         self._log = _Logger()
@@ -203,9 +206,11 @@ class _Node(HandLook):
         """Return the stand-in's robot time."""
         return self.now
 
-    def goto_posture(self, name, posture, outer_gh=None):
+    def goto_posture(self, name, posture, outer_gh=None, climb=True, travel_max=None):
         """Record the posture; reach it unless there is no way or the move stops short."""
+        assert not climb, 'a look moves no hand unplanned'
         self.moves.append((name, posture))
+        self.travels.append(travel_max)
         self.now += 6.0
         self._last_planning_failed = any(word in name for word in self.no_way)
         return not (self.short or self._last_planning_failed)
@@ -673,9 +678,22 @@ def test_a_look_without_a_clear_way_is_skipped():
     node = _aim_node(_travel_by_roll)
     node.sees['right'], node.no_way = True, ('aimed look',)
     sight, why = node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
-    assert sight is None and why.count('no clear way') == len(node.moves) == AIM_MAX_MOVES
+    assert sight is None
+    assert why.count('the sink is in the way') == len(node.moves) == AIM_MAX_MOVES
     node.no_way = ()
     assert node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)[0] is not None
+
+
+def test_the_way_to_a_look_swings_no_arm_while_a_hand_holds():
+    """SAFETY: the holding arm stays, the looking one keeps to a near move; else no bound."""
+    for held, most in ((False, None), (True, {'left': LOOK_STAY_TRAVEL_RAD,
+                                              'right': LOOK_NEAR_TRAVEL_RAD})):
+        node = _aim_node(_travel_by_roll)
+        node.sees['right'] = True
+        if held:
+            node.object_memory.hold('blue cube', 'left', 0.0)
+        node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
+        assert node.travels == [most]
 
 
 def test_the_aimed_look_without_the_reach_model_tries_every_look():

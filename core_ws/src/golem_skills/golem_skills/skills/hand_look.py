@@ -91,6 +91,8 @@ LOOK_TRAVEL_ENOUGH_RAD = 0.8
 # look has up to 32 per arm (7 rungs at 4 rolls, 4 no-turn tries), and in the Blocks sim
 # the first 12 by the hand's turn were all refused while a later one was near
 LOOK_ASSESS_MAX = 40
+# rad: the same for an arm that does not look: it stays, but for the planner's own rounding
+LOOK_STAY_TRAVEL_RAD = 0.2
 # rad: a near look keeps every arm joint at least this far inside its limits
 LOOK_MIN_MARGIN_RAD = 0.05
 # m: a look keeps the pinch point this far above the support at both ends of its way
@@ -536,7 +538,21 @@ class HandLook:
         self.get_logger().info(f'look: no near look from where the {arm} hand is; back to '
                                f"'prep' first (joint travel {r.travel:.2f} rad)")
         return self.goto_posture(f'{arm} back to prep', self.others_posture({arm: prep}),
-                                 outer_gh=gh)
+                                 outer_gh=gh, climb=False,
+                                 travel_max=self.look_travel_max([arm]))
+
+    def look_travel_max(self, arms):
+        """
+        Return the most (rad) a way to a look may move each arm, or None while no hand holds.
+
+        SAFETY: the planner knows nothing of what a hand holds. The pose of a look can be near
+        and the way to it still a detour that swings the arm: `arms`, which look, then keep to
+        LOOK_NEAR_TRAVEL_RAD, and an arm that does not look stays where it is.
+        """
+        if self.far_looks_allowed():
+            return None
+        return {arm: LOOK_NEAR_TRAVEL_RAD if arm in arms else LOOK_STAY_TRAVEL_RAD
+                for arm in ARMS}
 
     def far_looks_allowed(self):
         """Return whether a far (reconfiguring) look may go: no hand holds anything."""
@@ -721,7 +737,9 @@ class HandLook:
         Move to `posture` (`name` in the log) and look for `obj` with `arms`' cameras.
 
         SAFETY: the move is planned: only the planner knows what stands beside the object, such
-        as the edge of the sink it lies in. Without a way there is no look from there.
+        as the edge of the sink it lies in. Without a way there is no look from there, and the
+        hands stay where they are. Only while the balance guard warns do hands go straight,
+        inward (base.goto_posture).
         `keep_closed`: the looking hands hold something and
         do not open. Returns (Sighting, None) or (None, why naming `where` the hands
         looked from).
@@ -734,7 +752,8 @@ class HandLook:
         for arm in ([] if keep_closed else arms):
             if not self.open_gripper(arm):
                 return None, f'the {arm} gripper did not open for the look'
-        if not self.goto_posture(name, posture, outer_gh=gh):
+        if not self.goto_posture(name, posture, outer_gh=gh, climb=False,
+                                 travel_max=self.look_travel_max(arms)):
             # The look needs the camera above the workspace, not the exact
             # posture: the wrist yaw can pin at its limit a few cm short, and
             # the frame's own TF places what it sees. Only a halt stops it.
@@ -742,7 +761,7 @@ class HandLook:
             if halt is not None or gh.is_cancel_requested:
                 return None, f'the move to {name!r} failed: {halt or "canceled"}'
             if self._last_planning_failed:
-                return None, f'no clear way to {name!r}'
+                return None, f'no way to {name!r}: {self._last_plan_message}'
             self.get_logger().warn(
                 f'look: {name!r} was not reached; looking from where the hand stopped')
         self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))

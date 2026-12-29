@@ -370,6 +370,24 @@ def test_a_planning_failure_in_arm_planner_does_not_halt_the_arms(skills):
     assert not skills._last_way_unchecked
 
 
+@pytest.mark.parametrize('travel', [{'left': 0.21}, {}])
+def test_a_plan_that_swings_an_arm_too_far_is_not_sent(skills, travel):
+    """SAFETY: over travel_max, or with the travel unknown, no goal goes to the arms."""
+    _beat(skills, True)
+    pose = robot_profile('h12').prep_posture['left']
+    target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
+    skills.arm_planner = Mock()
+    skills.arm_planner.plan.return_value = PlanOutcome(
+        ok=True, poses=[{'left': target}], travel=travel)
+    skills.grasp_target_cli = Mock()
+    assert not skills._send_split_or_planned(
+        {'left': target}, {'left': None}, 5.0, None, True, 'look', None, 0.01, 0.05,
+        travel_max={'left': 0.2})
+    assert skills._last_planning_failed
+    assert 'swings the left arm' in skills._last_plan_message
+    skills.grasp_target_cli.send_goal_async.assert_not_called()
+
+
 def test_a_goal_that_is_not_sent_leaves_no_word_of_the_one_before(skills):
     """SAFETY: a halted goal must not be read as the last one's planning failure."""
     _beat(skills, True)

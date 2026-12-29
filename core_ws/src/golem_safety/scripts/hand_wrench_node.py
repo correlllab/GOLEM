@@ -7,6 +7,8 @@ Publish the wrench the outside applies to each hand (golem_safety/hand_wrench.py
 It reads /lowstate and publishes /safety/<side>_hand_wrench, custom_ros_messages/HandWrench, at
 50 Hz of robot time. It logs when a hand starts and stops being loaded. It commands nothing and
 stops nothing, and safety_node runs in a process of its own, which this one cannot hold up.
+It takes the newest of the 500 states a second 100 times a second: decoding one in Python costs
+more than everything else here.
 Exits 1 on a robot without hand_wrench/<robot>.yaml.
 """
 
@@ -28,13 +30,16 @@ from golem_safety.hand_wrench import HandWrenches  # noqa: E402
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.clock import Clock, ClockType  # noqa: E402
-from rclpy.executors import ExternalShutdownException  # noqa: E402
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
 from unitree_hg.msg import LowState  # noqa: E402
 import yaml  # noqa: E402
 
 PERIOD_S = 0.02
+SAMPLE_S = 0.01   # wall s between two looks at /lowstate; the filter needs far fewer than all
+# at most this much waits at each look: a /lowstate, a /clock and the timer
+WAITING = 3
 TICK_S = 0.001     # LowState.tick's unit
 STALE_S = 0.1      # wall s without /lowstate before the hands are published as not valid
 # N: a hand counts as loaded over the first and as free again under the second
@@ -82,7 +87,7 @@ class HandWrenchNode(Node):
         self._hands.add(dt, [m.q for m in motors], [m.dq for m in motors],
                         [m.tau_est for m in motors], msg.imu_state.accelerometer)
         self._since += dt
-        if self._since >= PERIOD_S:
+        if self._since > PERIOD_S - SAMPLE_S / 2:   # samples come up to some ms apart
             self._since = 0.0
             self._publish(self._hands.estimates())
 
@@ -133,7 +138,14 @@ def main() -> int:
         rclpy.shutdown()
         return 1
     try:
-        rclpy.spin(node)
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
+        look = time.monotonic()
+        while rclpy.ok():
+            for _ in range(WAITING):
+                executor.spin_once(timeout_sec=0.0)
+            look = max(look + SAMPLE_S, time.monotonic())   # late once is not caught up on
+            time.sleep(max(0.0, look - time.monotonic()))
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     except RuntimeError:

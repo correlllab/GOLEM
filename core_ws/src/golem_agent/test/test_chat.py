@@ -1,5 +1,6 @@
 """Test the chat node with a stand-in for golem_cli.sh and the agent node."""
 
+import base64
 import json
 import threading
 import time
@@ -10,6 +11,7 @@ import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
@@ -20,6 +22,11 @@ echo '{"type":"system","subtype":"init","model":"claude-x"}'
 say() { printf '{"type":"assistant","session_id":"s1","message":{"content":[%s]}}\\n' "$1"; }
 say "{\\"type\\":\\"text\\",\\"text\\":\\"$text|$*\\"}"
 [ "$text" != long ] || sleep 60
+[ "$text" != look ] || {
+say '{"type":"tool_use","id":"t1","name":"mcp__golem__look","input":{"camera":"head"}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[
+{"type":"text","text":"head camera, 0.1 s old"},{"type":"image","source":{"type":"base64",
+"media_type":"image/jpeg","data":"/9j/AAEC"}}]}]}}' | tr -d '\\n'; echo; }
 [ "$text" != fail ] || { echo 'not logged in'; exit 1; }
 """
 
@@ -171,6 +178,46 @@ def test_parses_claudes_events():
         assert chat.parse(json.dumps({'type': 'assistant', 'session_id': 's', 'message': {
             'model': model, 'content': []}})) == ('s', entries)
     assert chat.parse('{"type":"system"}\n') == (None, []) == chat.parse('\n')
+
+
+def test_a_picture_goes_out_beside_its_entry(talk):
+    """The picture has a topic of its own; the log has one line and the picture's id."""
+    _, operator, _, states, _ = talk
+    pictures, entries = [], []
+    latched = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    operator.create_subscription(CompressedImage, '/agent/picture', pictures.append, latched)
+    operator.create_subscription(
+        String, '/agent/log', lambda m: entries.append(json.loads(m.data)), latched)
+    operator.say('look')
+    assert _until(lambda: pictures and any('pictures' in entry for entry in entries))
+    entry = next(entry for entry in entries if 'pictures' in entry)
+    assert entry == {'kind': 'result', 'text': 'look: head camera, 0.1 s old',
+                     'pictures': [pictures[0].header.frame_id]}
+    assert pictures[0].format == 'jpeg'
+    assert bytes(pictures[0].data) == base64.b64decode('/9j/AAEC')
+    assert _until(lambda: states[-1] == 'idle')
+
+
+def test_any_tools_pictures_shrink_its_result_to_a_line():
+    """Several pictures and a long text fit too; one that cannot be read or is huge is named."""
+    def result(*parts, tool='t1'):
+        """Return the entries of one result with these image data and texts."""
+        content = [{'type': 'text', 'text': part} if isinstance(part, str) else
+                   {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png',
+                                                'data': part[0]}} for part in parts]
+        return chat.parse(json.dumps({'type': 'user', 'message': {'content': [
+            {'type': 'tool_result', 'tool_use_id': tool, 'content': content}]}}),
+            {'t1': 'grasp'})[1]
+
+    good = base64.b64encode(b'png').decode()
+    assert result('{"a":\n 1}', [good], [good]) == \
+        [('result', 'grasp: {"a": 1}', [('png', b'png')] * 2)]
+    text = result('x' * 500, [good])[0][1]
+    assert len(text) < 200 and text.endswith(' ...')
+    assert result([good], tool='t2') == [('result', 'picture:', [('png', b'png')])]
+    huge = base64.b64encode(bytes(chat.PICTURE_MAX + 1)).decode()
+    for bad in ('%%%', '', None, 5, huge):
+        assert result('seen', [bad]) == [('result', 'seen\n[image]')]
 
 
 def test_refuses_an_agent_it_cannot_read():

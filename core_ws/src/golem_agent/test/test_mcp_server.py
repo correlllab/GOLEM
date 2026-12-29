@@ -342,3 +342,17 @@ def test_gives_no_pose_it_does_not_know(served):
     agent.ages['odometry'] = 5.0
     lost, = _talk(server, ask)[2]
     assert lost.isError and 'no odometry for 5 s' in lost.content[0].text
+
+
+@pytest.mark.parametrize('motion, kept', [
+    (('grasp', {'target_object': 'Red drawer'}), False),
+    (('grasp', {'target_object': 'cup'}), True),
+    (('place', {'place_target': 'table'}), False), (('step', {'forward_m': 0.1}), True)])
+def test_forgets_where_an_object_was_once_a_hand_may_have_moved_it(served, motion, kept):
+    """A grasp of the object and any place end its pose; another object's grasp does not."""
+    agent, toolbox, server = served
+    _located(agent, toolbox)
+    asked = _talk(server, motion, (
+        'get_object_pose', {'target_object': 'red drawer', 'frame': 'pelvis'}))[2][1]
+    assert asked.isError != kept
+    assert kept or 'locate has not found' in asked.content[0].text

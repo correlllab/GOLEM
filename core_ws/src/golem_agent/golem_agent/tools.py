@@ -128,6 +128,12 @@ class Toolbox:
             goal.timeout.sec = math.ceil(timeout)
         call = self._agent.send_goal(name, goal)
         with self._lock:
+            if name in ('grasp', 'place'):
+                # it may move the object: where a locate saw it holds no longer. A place names
+                # its target, not what the hand sets down, so it ends them all
+                gone = _key(fields['target_object']) if name == 'grasp' else None
+                self._located = {number: known for number, known in self._located.items()
+                                 if gone is not None and known != gone}
             self._last_number += 1
             number = self._last_number
             self._goals[number] = call
@@ -283,8 +289,8 @@ class Toolbox:
         position is in m. x_axis points straight out of the object's surface, z_axis as near up
         as that allows; both are unit vectors in `frame`: minus x_axis pushes on the object, x_axis
         pulls it. A grasp frame turns with the hand: its numbers hold only for the hand's pose
-        now, so ask again after a move. It is where the object was seen, seen_ago_sec ago: once
-        something moved the object, locate it again.
+        now, so ask again after a move. It is where the object was seen, seen_ago_sec ago. A
+        grasp of it and any place end that: locate it again.
         """
         seen = self._sighting(target_object)
         anchor = self._from_anchor(seen, frame, Time())

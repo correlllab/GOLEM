@@ -13,6 +13,8 @@ agent node (node.py) alone, on this computer.
 - pub /agent/log (std_msgs/String, the last LOG_KEPT latched): JSON {"kind", "text"}; kind is
   prompt, text (the agent's words), tool, result, error or note
 - pub /agent/state (std_msgs/String, latched): idle, working or stopping
+- pub /agent/model (std_msgs/String, latched): the model that runs, as the agent names it, and
+  its effort; the model is not known before the first prompt
 - srv /agent/stop (std_srvs/Trigger): end the turn, then cancel the motion the agent started and
   wait until it has ended. SAFETY: not an emergency stop: a skill takes seconds to end.
 
@@ -39,6 +41,9 @@ from std_srvs.srv import Trigger
 
 # the agents whose output parse() reads
 AGENTS = ('claude',)
+# how hard the agent thinks before it acts (claude's --effort). Set here, as the agent does not
+# report the one it would choose itself
+EFFORT = 'medium'
 # lines a late subscriber still gets
 LOG_KEPT = 200
 # characters of a tool's result that are logged; the agent gets all of them
@@ -68,7 +73,8 @@ def parse(line):
     Return (conversation id or None, [(kind, text)]) of one line of claude's stream-json.
 
     A line that is not JSON is an error message of the agent or the script. The id comes with
-    the agent's own events, so a turn that never reached the model does not change it.
+    the agent's own events, so a turn that never reached the model does not change it. The kind
+    model names the model that runs or answered; it is no entry of the log.
     """
     try:
         event = json.loads(line)
@@ -77,6 +83,11 @@ def parse(line):
     if not isinstance(event, dict):
         return None, [('error', line.strip())] if line.strip() else []
     kind, out = event.get('type'), []
+    message = event.get('message') if kind == 'assistant' else event
+    model = message.get('model') if isinstance(message, dict) else None
+    # an error that the agent words itself comes from the model '<synthetic>'
+    if kind in ('system', 'assistant') and model and not model.startswith('<'):
+        out.append(('model', model))
     if kind in ('assistant', 'user'):
         content = event.get('message', {}).get('content')
         for part in content if isinstance(content, list) else []:
@@ -116,6 +127,7 @@ class Chat(Node):
         kept = QoSProfile(depth=LOG_KEPT, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._log = self.create_publisher(String, '/agent/log', kept)
         self._state = self.create_publisher(String, '/agent/state', latched)
+        self._model = self.create_publisher(String, '/agent/model', latched)
         self.create_subscription(String, '/agent/prompt', self._on_prompt, 10)
         # groups of their own: the stop waits, and the answers it waits for must come through
         self._cancel = self.create_client(Trigger, '/agent/cancel_motion',
@@ -123,6 +135,7 @@ class Chat(Node):
         self.create_service(Trigger, '/agent/stop', self._on_stop,
                             callback_group=MutuallyExclusiveCallbackGroup())
         self._state.publish(String(data='idle'))
+        self._model.publish(String(data=f'model known after a prompt, {EFFORT} effort'))
         self.say('note', f'{self.agent} is ready')
 
     def say(self, kind, text):
@@ -135,7 +148,7 @@ class Chat(Node):
         # --unattended: nobody is there to answer a question, on the real robot either.
         # SAFETY: the operator's checks are the estop, /agent/stop and the agent node's own
         command = ['bash', str(self._script), self.agent, '--unattended',
-                   '-p', '--output-format', 'stream-json', '--verbose']
+                   '-p', '--output-format', 'stream-json', '--verbose', '--effort', EFFORT]
         return command + (['--resume', self._session] if self._session else [])
 
     def _on_prompt(self, message):
@@ -176,8 +189,11 @@ class Chat(Node):
             for line in process.stdout:
                 session, entries = parse(line)
                 self._session = session or self._session
-                for entry in entries:
-                    self.say(*entry)
+                for entry_kind, entry in entries:
+                    if entry_kind == 'model':
+                        self._model.publish(String(data=f'{entry}, {EFFORT} effort'))
+                    else:
+                        self.say(entry_kind, entry)
             code = process.wait()
             if code and not self._stopping:
                 self.say('error', f'{self.agent} ended with status {code}')

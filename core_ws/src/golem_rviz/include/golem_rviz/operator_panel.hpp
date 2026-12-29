@@ -81,6 +81,8 @@ private:
   QTimer * refresh_timer_, * zero_timer_;
   int zeros_left_ = 0;
   QString workspace_text_ = "not heard", agent_text_ = "not running";
+  // the agent's model and effort; empty while it said nothing
+  QString agent_model_;
   // start_checks' item -> its standing warning
   QMap<QString, QString> checks_;
 };

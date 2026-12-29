@@ -179,6 +179,8 @@ void OperatorPanel::connect_to(rclcpp::Node::SharedPtr node)
       }),
     node->create_subscription<String>("/agent/state", latched,
       [this](String::ConstSharedPtr m) {agent_text_ = QString::fromStdString(m->data);}),
+    node->create_subscription<String>("/agent/model", latched,
+      [this](String::ConstSharedPtr m) {agent_model_ = QString::fromStdString(m->data);}),
     node->create_subscription<String>("/agent/log", rclcpp::QoS(200).transient_local(),
       [this](String::ConstSharedPtr m) {
         log_->append(log_html(QString::fromStdString(m->data)));
@@ -201,6 +203,7 @@ void OperatorPanel::refresh()
   }
   if (node_->count_publishers("/agent/state") == 0) {
     agent_text_ = "not running";
+    agent_model_.clear();
   }
   if (node_->count_publishers("/workspace/state") == 0) {
     workspace_text_ = "not heard";
@@ -209,7 +212,7 @@ void OperatorPanel::refresh()
     QString("Controller: %1   |   Policy: %2   |   Estop: %3   |   Workspace: %4   |   Agent: %5")
     .arg(status_.controller.isEmpty() ? "not running" : status_.controller,
       status_.policy.isEmpty() ? "none" : status_.policy, estop_text(status_), workspace_text_,
-      agent_text_));
+      agent_model_.isEmpty() ? agent_text_ : agent_text_ + " (" + agent_model_ + ")"));
   check_label_->setText(QStringList(checks_.values()).join("\n"));
   check_label_->setVisible(!checks_.isEmpty());
   const bool off_pose = !status_.pose.isEmpty() && !status_.pose.startsWith("settled");

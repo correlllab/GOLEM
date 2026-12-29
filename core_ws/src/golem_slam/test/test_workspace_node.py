@@ -61,6 +61,8 @@ class _World:
         self.node = WorkspaceNode(parameter_overrides=[
             Parameter(name, value=value)
             for name, value in parameters.items()])
+        # the tests put the robot elsewhere at once, which the odometry's watch takes for a fault
+        self.node.odometry.update = lambda *_: ''
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.helper)
         self.executor.add_node(self.node)
@@ -302,6 +304,51 @@ def test_a_stopped_drive_does_not_go_on_when_the_pose_returns(world):
     time.sleep(1.2)
     world.driving = True
     assert world.wait(lambda: world.speed() == 0.3)
+
+
+@pytest.mark.parametrize('bounded', [True, False])
+def test_a_jump_of_the_odometry_stops_nav2_until_the_operator_confirms(world, bounded):
+    """
+    The pose is young and wrong after a jump: no later goal drives either, polygon or not.
+
+    The reason is in the state, which the skills and RViz read.
+    """
+    del world.node.odometry.update
+    if bounded:
+        world.node.draft = list(SQUARE)
+        world.node.confirm()
+    world.driving = True
+    assert world.wait(lambda: world.ready() == bounded and world.speed() == 0.3)
+    time.sleep(0.5)  # the watch needs a pose from before the jump
+    world.robot = (3.0, 3.8, 0.0)
+    assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
+    assert world.wait(lambda: world.cancels > 0)
+    assert not world.ready() and 'the odometry moved 0.80 m' in world.node.state().reason
+    world.driving = False
+    time.sleep(1.5)
+    world.driving, world.passed[:] = True, []
+    assert world.wait(lambda: len(world.passed) > 10)
+    assert not any(world.passed), 'a new goal drove on the wrong position'
+    world.driving = False
+    world.node.confirm()
+    assert world.wait(lambda: world.ready() == bounded)
+    time.sleep(1.5)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+
+
+def test_clear_does_not_trust_the_position_again(world):
+    """Taking the polygon away after a jump leaves the drive stopped."""
+    del world.node.odometry.update
+    world.node.draft = list(SQUARE)
+    world.node.confirm()
+    time.sleep(0.5)  # the watch needs a pose from before the jump
+    world.robot = (3.0, 3.8, 0.0)
+    assert world.wait(lambda: world.node.lost)
+    world.node.clear()
+    world.driving = True
+    assert world.wait(lambda: len(world.passed) > 10)
+    assert not any(world.passed)
 
 
 def test_the_stop_margin_holds_the_commands_too(world):

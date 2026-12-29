@@ -20,7 +20,9 @@ from geometry_msgs.msg import PoseStamped
 from golem_slam.workspace import WorkspaceState
 from rosidl_runtime_py import message_to_ordereddict
 
+from .annotate import AXIS_M, draw, find_mark
 from .goals import Refused
+from .interfaces import FRAMES
 
 Arm = Literal['left', 'right']
 # auto: the skill takes the closer one, or for place the one that holds; no empty string, which
@@ -142,6 +144,7 @@ class Toolbox:
                 'heading_deg': round(yaw_deg(pose.transform.rotation), 1)},
             'walking_area': self._walking_area(),
             'hands': {},
+            'frames': FRAMES,
             'silent_sensors': agent.silent_streams(),
             'unavailable': [name for name, up in agent.available().items() if not up],
         }
@@ -169,8 +172,13 @@ class Toolbox:
         return {'corners_map': [[round(v, 2) for v in corner]
                                 for corner in state.workspace.polygon.tolist()]}
 
-    def look(self, camera: Camera = 'head') -> list:
-        """Return what a camera sees now, as an image. The G1 has only the head camera."""
+    def look(self, camera: Camera = 'head', annotated: list[str] | str | None = None) -> list:
+        """
+        Return what a camera sees now, as an image. The G1 has only the head camera.
+
+        `annotated`: a frame's name or a list of names, from get_state's frames. Each that lies
+        in the picture is drawn as its three axes, x red, y green, z blue, with its name.
+        """
         name = f'{camera}_color'
         if name not in self._agent.latest:
             raise Refused(f'this robot has no {camera} camera')
@@ -178,7 +186,44 @@ class Toolbox:
         if age > FRAME_MAX_AGE_SEC:
             raise Refused(f'no picture from the {camera} camera' if age == math.inf else
                           f'the {camera} camera stopped {age:.0f} s ago')
-        return [f'{camera} camera, {age:.1f} s old', bytes(self._agent.latest[name].data)]
+        picture = self._agent.latest[name]
+        text = f'{camera} camera, {age:.1f} s old'
+        names = [annotated] if isinstance(annotated, str) else annotated or []
+        if not names:
+            return [text, bytes(picture.data)]
+        drawn, note = self._annotate(camera, picture, list(dict.fromkeys(names)))
+        return [f'{text}. {note}', drawn]
+
+    def _annotate(self, camera, picture, names):
+        """Return (`picture` with the frames `names` drawn, as jpeg bytes, what was drawn)."""
+        info = self._agent.latest[f'{camera}_camera_info']
+        if info is None:
+            raise Refused(f'no camera_info from the {camera} camera: nothing can be drawn')
+        marks, missing = [], []
+        for name in names:
+            try:
+                # at the picture's own time, as the robot moves
+                pose = self._agent.frame_pose(name, picture.header.frame_id, picture.header.stamp)
+            except Refused as error:
+                missing.append(f'{name}: {error}')
+                continue
+            mark, why = find_mark(name, pose, info)
+            if mark is None:
+                missing.append(f'{name}: {why}')
+            else:
+                marks.append(mark)
+        note = 'No frame drawn.'
+        if marks:
+            seen = '; '.join(f'{m.name} at pixel ({m.origin[0]:.0f}, {m.origin[1]:.0f}), '
+                             f'{m.ahead_m:.2f} m ahead of the camera' for m in marks)
+            note = (f'Drawn, axes {AXIS_M * 100:.0f} cm long, x red, y green, z blue: {seen}. '
+                    'A frame is drawn even where something hides it.')
+        if missing:
+            note += f' Not drawn: {"; ".join(missing)}. Usable names: {", ".join(FRAMES)}.'
+        try:
+            return draw(bytes(picture.data), marks), note
+        except ValueError as error:
+            raise Refused(str(error)) from error
 
     def wait_goal(self, goal_id: int, seconds: float = WAIT_MAX_SEC) -> dict:
         """

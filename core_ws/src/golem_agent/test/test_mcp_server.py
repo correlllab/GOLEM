@@ -1,20 +1,24 @@
 """Test the MCP server with a real MCP client, over a stub Toolbox and over a fake AgentNode."""
 
 import asyncio
+import base64
 import json
 from types import SimpleNamespace
 import urllib.error
 import urllib.request
 
+import cv2
 from geometry_msgs.msg import PoseStamped
+from golem_agent.goals import Refused
 from golem_agent.interfaces import actions, services
 from golem_agent.mcp_server import McpServer
 from golem_agent.toolnames import MOTION_TOOLS, TOOLS
 from golem_agent.tools import Toolbox
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
+import numpy as np
 import pytest
-from sensor_msgs.msg import CompressedImage
+from sensor_msgs.msg import CameraInfo, CompressedImage
 from std_msgs.msg import String
 
 
@@ -245,3 +249,34 @@ def test_refuses_web_pages_and_a_taken_port(served):
         assert refused.value.code in (403, 421)
     with pytest.raises(OSError, match='cannot use port'):
         McpServer(served[1], server.port)
+
+
+def test_draws_frames_only_when_asked(served):
+    """A look without `annotated` is the camera's own jpeg; with it the text says what is where."""
+    agent, _, server = served
+    camera = CameraInfo(width=320, height=240, k=[200., 0., 160., 0., 200., 120., 0., 0., 1.])
+    agent.latest['head_camera_info'] = camera
+    ahead = np.eye(4)
+    ahead[:3, 3] = 0.1, 0.0, 1.0
+    behind = np.diag([1.0, 1.0, 1.0, 1.0])
+    behind[2, 3] = -1.0
+    poses = {'left_grasp_frame': ahead, 'map': behind}
+
+    def frame_pose(frame, _reference, _stamp):
+        """Return the test's pose, or refuse as TF does."""
+        if frame not in poses:
+            raise Refused(f'TF knows no {frame} here')
+        return poses[frame]
+    agent.frame_pose = frame_pose
+    jpeg = cv2.imencode('.jpg', np.full((240, 320, 3), 128, np.uint8))[1].tobytes()
+    agent.latest['head_color'] = CompressedImage(data=jpeg)
+    plain, one, many = _talk(server, ('look', {}), ('look', {'annotated': 'left_grasp_frame'}), (
+        'look', {'annotated': ['left_grasp_frame', 'map', 'cup']}))[2]
+    assert base64.b64decode(plain.content[1].data) == jpeg
+    assert 'left_grasp_frame at pixel (180, 120), 1.00 m' in one.content[0].text
+    drawn = cv2.imdecode(np.frombuffer(base64.b64decode(one.content[1].data), np.uint8), 1)
+    blue, green, red = drawn[120, 190].astype(int)   # halfway along x: 0.1 m is 20 px
+    assert red > 150 > max(blue, green)
+    text = many.content[0].text
+    assert 'map: behind the camera' in text and 'cup: TF knows no cup here' in text
+    assert 'Usable names: left_grasp_frame' in text

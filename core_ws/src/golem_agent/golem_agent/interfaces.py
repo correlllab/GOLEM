@@ -38,6 +38,16 @@ COLOR_TOPICS = {
 }
 
 
+# the TF frames worth naming to an agent, on both robots, and what each is
+FRAMES = {
+    'left_grasp_frame': 'the left hand, where it pinches',
+    'right_grasp_frame': 'the right hand, where it pinches',
+    'pelvis': "the robot's hip: x forward, y left, z up",
+    'base_footprint': 'the robot on the floor: x forward, y left, z up',
+    'map': 'the map, on the floor where mapping began: z up',
+}
+
+
 @dataclass(frozen=True)
 class Stream:
     """Describe a topic to keep the newest message of."""

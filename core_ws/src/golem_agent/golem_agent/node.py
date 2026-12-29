@@ -27,17 +27,20 @@ import time
 from ament_index_python.packages import get_package_prefix
 from golem_control.model.profile import load_profile
 from golem_slam.workspace import WorkspaceState
+import numpy as np
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
+from rclpy.duration import Duration
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_ros import Buffer, LookupException, TransformException, TransformListener
 
 from .goals import GoalCall, Refused
 from .interfaces import actions, ARMS, ROBOTS, services, streams
@@ -54,6 +57,8 @@ HEARTBEAT_TIMEOUT_SEC = 0.5
 WORKSPACE_MAX_AGE_SEC = 1.0
 # s between looks at the heartbeat while a goal runs
 WATCH_PERIOD_SEC = 0.05
+# s of ROS time a transform for a picture that is newer than TF is waited for
+TF_WAIT_SEC = 0.3
 # s of wall time the exit waits for a canceled motion to end; a skill can need 10 s
 EXIT_CANCEL_SEC = 12.0
 # m, rad: the farthest one hand goal may be from where the hand is, golem_skills'
@@ -182,6 +187,25 @@ class AgentNode(Node):
             return self._tf_buffer.lookup_transform(frame, 'base_footprint', Time())
         except TransformException:
             return None
+
+    def frame_pose(self, frame, reference, stamp):
+        """
+        Return `frame`'s 4x4 pose in `reference` at `stamp` (builtin_interfaces Time).
+
+        Waits up to TF_WAIT_SEC of ROS time for the transform; raises Refused without one.
+        """
+        try:
+            found = self._tf_buffer.lookup_transform(
+                reference, frame, Time.from_msg(stamp), Duration(seconds=TF_WAIT_SEC))
+        except LookupException as error:
+            raise Refused(f'TF knows no {frame} here') from error
+        except TransformException as error:
+            raise Refused(f'no pose at that time ({error})') from error
+        t, q = found.transform.translation, found.transform.rotation
+        pose = np.eye(4)
+        pose[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+        pose[:3, 3] = t.x, t.y, t.z
+        return pose
 
     def available(self):
         """Return {action or service name: whether its server is up}."""

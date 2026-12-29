@@ -114,7 +114,7 @@ stop the robot.** The estop still judges each joint's torque alone.
   poses in front of the body the calculated error in the worst direction is 13 N
   and 2.2 N·m (median). `covariance` holds it for the present pose. In the
   simulator, whose drives have exactly the friction that is subtracted, loads of
-  up to 20 N and 2 N·m came back within 6 N and 1.1 N·m; expect worse on the robot.
+  up to 20 N and 2 N·m came back within 6 N and 1.2 N·m; expect worse on the robot.
 - **Noise.** While the robot stands, up to 1.4 N and 0.33 N·m (one sigma, per axis);
   with the hand moving at about 0.1 m/s, 1.8 N and 0.43 N·m, at most 6.5 N and 1.4 N·m.
 - **One known direction is far more certain:** 1 to 3 N or 0.3 N·m.

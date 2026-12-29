@@ -24,7 +24,8 @@ GOALS = 8
 
 def goal(seconds):
     """Return a goal that lasts so long."""
-    return GraspFrameTarget.Goal(timeout=Duration(nanosec=int(seconds % 1 * 1e9), sec=int(seconds)))
+    span = Duration(sec=int(seconds), nanosec=int(seconds % 1 * 1e9))
+    return GraspFrameTarget.Goal(timeout=span)
 
 
 def wait(future, timeout=5.0):
@@ -38,7 +39,7 @@ def wait(future, timeout=5.0):
 
 @pytest.fixture
 def client(monkeypatch):
-    """Yield a client of a server whose goals last their own timeout, with those seconds as the message."""
+    """Yield a client of a server whose goals last their timeout and tell it as their message."""
     monkeypatch.setattr(goal_server, 'RESULT_KEPT_S', KEPT_S)
 
     def execute(handle):

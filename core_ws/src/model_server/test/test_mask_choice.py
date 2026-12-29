@@ -1,6 +1,6 @@
 """Test which of SAM3's masks sam_server answers with."""
 
-from model_server.mask_choice import box_iou, choose_mask, mask_box
+from model_server.mask_choice import box_iou, choose_mask, count_alike, mask_box
 import numpy as np
 import pytest
 
@@ -50,3 +50,16 @@ def test_boxes():
     assert mask_box(LEFT) == [20.0, 40.0, 40.0, 60.0]
     assert box_iou([0, 0, 10, 10], [10, 0, 20, 10]) == 0.0
     assert box_iou([0, 0, 10, 10], [5, 0, 15, 10]) == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize('scores, alike', [((0.9, 0.85), 2), ((0.85, 0.9), 2), ((0.9, 0.6), 1)])
+def test_two_objects_that_score_alike_are_counted(scores, alike):
+    """A name that fits two objects about as well does not say which is meant."""
+    masks, scores = np.stack([LEFT, RIGHT]), np.array(scores)
+    assert count_alike(masks, scores, choose_mask(masks, scores, [])) == alike
+
+
+def test_one_object_found_twice_counts_once():
+    """A second mask of the same object, or of a part of it, is no second object."""
+    masks = np.stack([LEFT, block(22, 40, 42, 60), block(25, 45, 35, 55)])
+    assert count_alike(masks, np.array([0.9, 0.9, 0.9]), 0) == 1

@@ -5,6 +5,10 @@ import numpy as np
 # least overlap (intersection over union) of a mask's bounding box with a positive box: a box
 # drawn around the object with a margin of half its size on every side still gives 0.25
 MIN_BOX_IOU = 0.2
+# scores this close do not tell two objects apart. Not measured yet
+ALIKE_SCORE = 0.15
+# overlap (intersection over the smaller mask) from which two masks show one object
+SAME_OBJECT_OVERLAP = 0.5
 
 
 def mask_box(mask):
@@ -44,3 +48,22 @@ def choose_mask(masks, scores, positive_boxes):
         fits.append(0.0 if found is None else max(box_iou(found, b) for b in positive_boxes))
     best = int(np.argmax(fits))
     return best if fits[best] >= MIN_BOX_IOU else None
+
+
+def count_alike(masks, scores, chosen):
+    """
+    Return how many separate objects score within ALIKE_SCORE of mask `chosen`, itself included.
+
+    SAM3 can return one object twice, or a part of it: masks that overlap by
+    SAME_OBJECT_OVERLAP count once.
+    """
+    close = [i for i in np.argsort(scores)[::-1]
+             if i != chosen and scores[i] >= scores[chosen] - ALIKE_SCORE]
+    kept = [np.asarray(masks[chosen])]
+    for i in close:
+        mask = np.asarray(masks[i])
+        size = int(mask.sum())
+        if size and all((mask & k).sum() < SAME_OBJECT_OVERLAP * min(size, int(k.sum()))
+                        for k in kept):
+            kept.append(mask)
+    return len(kept)

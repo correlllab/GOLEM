@@ -65,6 +65,10 @@ class _Agent:
         """Return the age the test set, else fresh."""
         return self.ages.get(name, 0.1)
 
+    def since(self, stamp):
+        """Return how long before now, 10.3 s of ROS time, `stamp` was, None for an empty one."""
+        return 10.3 - stamp.sec if stamp.sec else None
+
     def robot_pose(self):
         """Return no pose."""
 
@@ -193,6 +197,15 @@ def test_keeps_feedback_in_a_file(served, tmp_path):
     written = (tmp_path / 'logs/feedback.md').read_text()
     assert written.index('look was dark') < written.index('no tool opens a door')
     assert written.count('h12, domain 95, policy unknown') == 2 and 'xxx' not in written
+
+
+def test_tells_when_a_picture_was_taken_not_when_it_arrived(served):
+    """A picture that arrives late has its true age; one without a stamp says so."""
+    stamp = served[0].latest['head_color'].header.stamp
+    for sec, words in ((9, 'taken 1.3 s ago'), (5, 'taken 5.3 s ago'), (0, 'unknown time')):
+        stamp.sec = sec
+        answer = _talk(served[2], ('look', {}))[2][0]
+        assert not answer.isError and words in answer.content[0].text
 
 
 def test_answers_a_refusal_as_an_error(served):

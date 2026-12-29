@@ -175,6 +175,16 @@ class AgentNode(Node):
         heard = self._heard.get(name)
         return float('inf') if heard is None else time.monotonic() - heard
 
+    def since(self, stamp):
+        """
+        Return s of ROS time since `stamp` (builtin_interfaces Time), None for an empty one.
+
+        A stamp later than now, from another computer's clock, counts as 0.
+        """
+        if stamp.sec == 0 and stamp.nanosec == 0:
+            return None
+        return max(0.0, (self.get_clock().now() - Time.from_msg(stamp)).nanoseconds * 1e-9)
+
     def robot_pose(self, frame='map'):
         """
         Return the newest TransformStamped of base_footprint in `frame`, or None without one.

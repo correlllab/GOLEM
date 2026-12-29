@@ -176,6 +176,8 @@ def test_holds_the_newest_data(robot, make_agent):
     assert agent.joints == {'knee': (0.5, 0.1), 'finger': (0.2, None)}
     assert agent.robot_pose().transform.translation.x == 2.0
     assert agent.age('low_state') < 5.0
+    assert 0.0 <= agent.since(transform.header.stamp) < 5.0
+    assert agent.since(CompressedImage().header.stamp) is None
     assert 'low_state' not in agent.silent_streams()
     assert 'head_depth' in agent.silent_streams()
 

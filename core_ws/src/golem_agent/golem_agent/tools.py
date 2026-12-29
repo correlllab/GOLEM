@@ -182,12 +182,15 @@ class Toolbox:
         name = f'{camera}_color'
         if name not in self._agent.latest:
             raise Refused(f'this robot has no {camera} camera')
-        age = self._agent.age(name)
-        if age > FRAME_MAX_AGE_SEC:
-            raise Refused(f'no picture from the {camera} camera' if age == math.inf else
-                          f'the {camera} camera stopped {age:.0f} s ago')
+        silent = self._agent.age(name)
+        if silent > FRAME_MAX_AGE_SEC:
+            raise Refused(f'no picture from the {camera} camera' if silent == math.inf else
+                          f'the {camera} camera stopped {silent:.0f} s ago')
         picture = self._agent.latest[name]
-        text = f'{camera} camera, {age:.1f} s old'
+        # since it was taken, not since it arrived: a late picture shows where the robot was
+        age = self._agent.since(picture.header.stamp)
+        text = f'{camera} camera, ' + (
+            'taken at an unknown time' if age is None else f'taken {age:.1f} s ago')
         names = [annotated] if isinstance(annotated, str) else annotated or []
         if not names:
             return [text, bytes(picture.data)]

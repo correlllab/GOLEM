@@ -98,6 +98,8 @@ class Entry:
     # whether the entry no longer says which object the name means: a search did not find it
     # there, or the name fitted several
     doubted: bool = False
+    # whether the picture's edge cut the object: the fields are those of the part in view
+    cut: bool = False
 
     def corners_at(self, point):
         """Return `corners` moved so that their centre is `point` (in `frame`), or None."""
@@ -123,7 +125,7 @@ class ObjectMemory:
         self._names = {}
 
     def remember(self, name, point, frame, stamp, source, pelvis=None, top=None, bottom=None,
-                 corners=None, by_name=True, doubted=False):
+                 corners=None, by_name=True, doubted=False, cut=False):
         """Store where `name` was seen (Entry's fields); it is no longer held."""
         if source not in SOURCES:
             raise ValueError(f'unknown memory source {source!r}')
@@ -131,7 +133,7 @@ class ObjectMemory:
                       None if pelvis is None else tuple(float(v) for v in pelvis), None,
                       None if top is None else tuple(float(v) for v in top),
                       None if bottom is None else tuple(float(v) for v in bottom),
-                      xyz_rows(corners), by_name, doubted)
+                      xyz_rows(corners), by_name, doubted, cut)
         with self._lock:
             self._entries[memory_key(name)] = entry
             self._names.setdefault(memory_key(name), name)

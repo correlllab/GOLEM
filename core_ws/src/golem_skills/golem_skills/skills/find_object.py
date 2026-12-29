@@ -442,12 +442,13 @@ class FindObject:
 
     def _head_look(self, obj, run, gh):
         """Look for `obj` with the head camera; remember and return it as Found, or None."""
-        cloud, scene, err, seen_from = self.detect_object_cloud(obj, run, gh)
+        cloud, scene, err, seen_from, cut = self.detect_object_cloud(obj, run, gh)
         if err is not None:
             self.get_logger().info(f'find: {obj!r} not in view: {err}')
             return None
         return Found(cloud, scene, 'head', None,
-                     self.remember_seen(obj, cloud, 'head', scene, seen_from), seen_from)
+                     self.remember_seen(obj, cloud, 'head', scene, seen_from, cut=bool(cut)),
+                     seen_from)
 
     def _sighting(self, entry, how, found):
         """Return the ObjectSighting of a target_memory Entry, seen from where the robot is."""

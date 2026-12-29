@@ -1,10 +1,10 @@
 """
-Keep saved places: one named folder each, with a map and what belongs to it.
+Keep saved places: one named folder each, with an octree and the polygon drawn in it.
 
-  place.yaml        format, map_id, name, robot, saved (UTC), golem_commit, resolution (m), spots
-                    (name: [x m, y m, yaw rad] in map) and files (each file's SHA-256)
-  graph.posegraph   slam_toolbox's serialized pose graph, with graph.data
-  map.pgm, map.yaml the 2D map as nav2_map_server reads it
+  place.yaml        format, map_id, name, robot, saved (UTC), golem_commit and files (each
+                    file's SHA-256)
+  octree.ot         octomap_server's tree. The 2D map and the obstacles of Nav2 and the arm
+                    planner are made from it again at each start, and the robot finds itself in it
   polygon.yaml      the workspace polygon, only when one was confirmed: map_id, frame, polygon (m)
 
 map_id is new with each save. A file that only holds in this map carries it, and read_place
@@ -14,7 +14,8 @@ A save is written to a hidden folder and renamed once complete, so a folder with
 name is always a whole one. Replacing a place moves the old one aside first; recover() puts it
 back when the save stopped between the two renames.
 
-No ROS here: golem_slam.places_node takes the map and the graph from the running nodes.
+No ROS here: golem_slam.places_node takes the octree and the polygon from the running nodes, and
+navigation_launch.py starts from a place (load_map).
 """
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
@@ -26,27 +27,16 @@ import shutil
 import subprocess
 import uuid
 
-import numpy as np
 import yaml
 
 from golem_slam.workspace import polygon_error
 
-FORMAT = 1
-PLACE, POLYGON = 'place.yaml', 'polygon.yaml'
-MAP_IMAGE, MAP_META = 'map.pgm', 'map.yaml'
-# slam_toolbox appends the extensions
-GRAPH = 'graph'
-GRAPH_FILES = ('graph.posegraph', 'graph.data')
+FORMAT = 2
+# octomap_server reads the kind of tree from the extension
+PLACE, OCTREE, POLYGON = 'place.yaml', 'octree.ot', 'polygon.yaml'
 MAP_FRAME = 'map'
 # hidden folders beside the places: a save being written, and a place being replaced
 PARTIAL, REPLACED = '.partial-', '.replaced-'
-# /map's cells: occupied from, free up to (slam_toolbox writes 0, 100 and -1)
-OCCUPIED_FROM, FREE_TO = 65, 25
-# map.pgm's grey values, as nav2_map_server writes them
-OCCUPIED_GREY, FREE_GREY, UNKNOWN_GREY = 0, 254, 205
-# map.yaml's thresholds on (255 - grey) / 255. The unknown grey is 0.1961: with the usual 0.25
-# for free, nav2_map_server loads all unknown space as free floor
-OCCUPIED_THRESH, FREE_THRESH = 0.65, 0.196
 
 
 def storage_dir():
@@ -107,27 +97,6 @@ def _write_yaml(path, content):
         yaml.safe_dump(content, target, sort_keys=False)
 
 
-def write_map(folder, cells, resolution, origin):
-    """
-    Write map.pgm and map.yaml.
-
-    cells: HxW of /map's values, row 0 at the lowest y; resolution: m; origin: (x m, y m,
-    yaw rad) of cell (0, 0)'s corner.
-    """
-    cells = np.asarray(cells)
-    grey = np.full(cells.shape, UNKNOWN_GREY, dtype=np.uint8)
-    grey[(cells >= 0) & (cells <= FREE_TO)] = FREE_GREY
-    grey[cells >= OCCUPIED_FROM] = OCCUPIED_GREY
-    with open(os.path.join(folder, MAP_IMAGE), 'wb') as target:
-        target.write(b'P5\n%d %d\n255\n' % (cells.shape[1], cells.shape[0]))
-        # an image's first row is its top, the map's highest y
-        target.write(grey[::-1].tobytes())
-    _write_yaml(os.path.join(folder, MAP_META), {
-        'image': MAP_IMAGE, 'mode': 'trinary', 'resolution': float(resolution),
-        'origin': [float(v) for v in origin], 'negate': 0,
-        'occupied_thresh': OCCUPIED_THRESH, 'free_thresh': FREE_THRESH})
-
-
 def write_polygon(folder, map_id, polygon):
     """Write polygon.yaml: the workspace polygon ([[x, y], ...], m, map frame) of map map_id."""
     _write_yaml(os.path.join(folder, POLYGON), {
@@ -180,7 +149,7 @@ def new_place(root, name, overwrite=False):
     """
     Give (folder, map_id) to write a place's files into; the place appears when the body ends.
 
-    The caller writes the graph, the map and maybe the polygon, then finish_place(). An
+    The caller writes the octree and maybe the polygon, then finish_place(). An
     exception in the body leaves root as it was. ValueError: the name is bad or taken, or
     another save into root is running, in this process or another.
     """
@@ -225,17 +194,15 @@ def _new_place(root, name, overwrite):
         raise
 
 
-def finish_place(folder, map_id, name, robot, resolution, spots):
-    """Check that the graph and map files are there and write place.yaml over all of them."""
-    for needed in (*GRAPH_FILES, MAP_IMAGE, MAP_META):
-        path = os.path.join(folder, needed)
-        if not os.path.isfile(path) or not os.path.getsize(path):
-            raise ValueError(f'{needed} was not written')
+def finish_place(folder, map_id, name, robot):
+    """Check that the octree is there and write place.yaml over all files."""
+    octree = os.path.join(folder, OCTREE)
+    if not os.path.isfile(octree) or not os.path.getsize(octree):
+        raise ValueError(f'{OCTREE} was not written')
     _write_yaml(os.path.join(folder, PLACE), {
         'format': FORMAT, 'map_id': map_id, 'name': name, 'robot': robot,
         'saved': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-        'golem_commit': golem_commit(), 'resolution': float(resolution),
-        'spots': {spot: [float(v) for v in pose] for spot, pose in spots.items()},
+        'golem_commit': golem_commit(),
         'files': {entry: _sha256(os.path.join(folder, entry))
                   for entry in sorted(os.listdir(folder))}})
 
@@ -273,7 +240,7 @@ def read_place(root, name):
     if (not isinstance(files, dict) or not all(isinstance(entry, str) for entry in files)
             or not isinstance(place.get('map_id'), str)
             or not place['map_id'] or not place.get('saved') or 'robot' not in place
-            or not {*GRAPH_FILES, MAP_IMAGE, MAP_META} <= set(files)):
+            or OCTREE not in files):
         raise ValueError(f'{path}/{PLACE} lacks its map_id, robot, date or some of its files')
     if os.path.exists(os.path.join(path, POLYGON)) and POLYGON not in files:
         raise ValueError(f'{path}/{POLYGON} was not saved with the place')

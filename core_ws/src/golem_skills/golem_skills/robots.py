@@ -2,7 +2,7 @@
 Hold what the manipulation skills need to know about each robot they drive.
 
 The skills node's `robot` parameter (default 'h12') picks one RobotProfile from
-ROBOTS, once at start-up. Everything robot-specific the grasp and pick_place
+ROBOTS, once at start-up. Everything robot-specific the grasp and place
 skills read comes from it; the rest of the package is the same for every robot.
 
 This module imports no ROS package.
@@ -39,7 +39,7 @@ class ToolFrame:
 
 @dataclass(frozen=True)
 class RobotProfile:
-    """Name what the grasp and pick_place skills drive on one robot."""
+    """Name what the grasp and place skills drive on one robot."""
 
     # golem_upper_ik's robot name, also the node's `robot` parameter value
     name: str
@@ -49,7 +49,7 @@ class RobotProfile:
     grasp_frames: dict
     # arm -> pinch-point frame, at the finger contact point: the arm's grasp
     # frame in golem_upper_ik's config/<robot>/robot.yaml (grasp_frames), the
-    # frame /grasp_frame_target drives. pick_place's lift drives it.
+    # frame /grasp_frame_target drives. The grasp's lift drives it.
     pinch_frames: dict
     # arm -> pinch-frame pose (x, y, z m, qx, qy, qz, qw; pelvis frame) the
     # arms go to before the head camera looks: out of its view

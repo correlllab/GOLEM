@@ -1,9 +1,9 @@
-"""Load the step skill's parameter values measured for one lmg_deploy policy."""
+"""Load the step skill's parameter values measured for one whole-body policy."""
 
 import math
 
-# the `step_gait` value that stands for whichever lmg_deploy policy the robot runs
-RUNNING_POLICY = 'lmg_deploy'
+# the `step_gait` value that stands for whichever whole-body policy the robot runs
+RUNNING_POLICY = 'whole_body'
 
 
 def _is_number(value):

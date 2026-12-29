@@ -8,8 +8,8 @@ time, so they keep the real driver's rates per robot second at any
 GOLEM_SIM_RATE.
 
 Per side, as the real driver (magpie_control's gripper_node.py, launched in the
-<side> namespace) names them; the real driver's gripper/reset_overload service
-is not simulated:
+<side> namespace) names them. The simulated motors never overload, so reset_overload only
+succeeds:
   /<side>/gripper/state                       magpie_msgs/msg/GripperState (10 Hz of sim time)
   /<side>/gripper/open                        std_srvs/srv/Trigger
   /<side>/gripper/close                       std_srvs/srv/Trigger
@@ -17,6 +17,7 @@ is not simulated:
   /<side>/gripper/set_force                   magpie_msgs/srv/SetGripperForce
   /<side>/gripper/calibrate                   std_srvs/srv/Trigger
   /<side>/gripper/reset_parameters            std_srvs/srv/Trigger
+  /<side>/gripper/reset_overload              std_srvs/srv/Trigger
   /<side>/gripper/deligrasp                   magpie_msgs/action/DeliGrasp
 """
 import math
@@ -159,6 +160,8 @@ class MagpieHandBridge(Node):
                             callback_group=self._cb_group)
         self.create_service(Trigger, f"{ns}/reset_parameters",
                             self._on_reset_parameters, callback_group=self._cb_group)
+        self.create_service(Trigger, f"{ns}/reset_overload",
+                            self._on_reset_overload, callback_group=self._cb_group)
 
         self.action_server = ActionServer(
             self, DeliGrasp, f"{ns}/deligrasp",
@@ -170,7 +173,7 @@ class MagpieHandBridge(Node):
 
         self.get_logger().info(
             f"MagpieHandBridge[{side}] up: /{ns}/"
-            "{state,open,close,set_position,set_force,calibrate,reset_parameters,deligrasp}")
+            "{state,open,close,set_position,set_force,calibrate,reset_parameters,reset_overload,deligrasp}")
 
     def _actuator_id(self, name: str) -> int:
         """Return the named actuator's id, raising RuntimeError if it is missing."""
@@ -373,6 +376,12 @@ class MagpieHandBridge(Node):
         except Exception as e:
             response.success = False
             response.message = f"reset_parameters failed: {e}"
+        return response
+
+    def _on_reset_overload(self, request, response):
+        """Succeed without doing anything: the fingers and the force limit stay as they are, as on the real driver."""
+        response.success = True
+        response.message = f"{self.side} hand: the sim's motors do not overload"
         return response
 
     def _on_deligrasp(self, goal_handle):

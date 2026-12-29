@@ -1,29 +1,26 @@
 """
-Start the loco-manipulation game against the sim: lmg_deploy's MARL policy on all 27 joints.
+Start the loco-manipulation game against the sim: golem_control's whole-body MARL policy.
 
-    ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true [use_skills:=true]
-    ros2 service call /marl_deploy_node/confirm_engage std_srvs/srv/Trigger
+    ros2 launch golem_bringup lmg_sim.launch.py
+    ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 Start the simulator first. Everything starts at once: the state publishers (h12_state),
-the command path (h12_control without frame_task_server, with the sim's estop box and the
-real robot's delay), the policy (h12_locomanipulationgame: lmg_deploy's policies/h12/),
-navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy walks on only while the
-operator's /cmd_vel is quiet),
-golem_skills (use_skills: /skill/*, among them /skill/frontier_explore, which walks the
-policy through Nav2) and RViz for Nav2 goals (use_rviz). golem_skills does not wait for
-the perception and gripper services or frame_task_server, none of which run here, and
-plans its frontier
-goals with the H1-2's Nav2 footprint (golem_slam's config/h12/nav2.yaml).
+the command path (h12_control without upper_control_node, with the sim's estop box and the
+real robot's delay), the policy (h12_locomanipulationgame: golem_control's policies/lmg_h12/),
+the arm planner, navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy walks on
+only while the operator's /cmd_vel is quiet) and the agent with its tool server (agent).
+h12_desktop.launch.py starts the rest: the model servers, golem_skills and RViz.
 safety_config defaults to the real robot's preset, relax_safety_split: the policy was
 trained against its estops, and the sim is where to see that it does not trip them.
 lmg_real.launch.py is the real-robot counterpart.
 
-The operator gates are lmg_real's: start_position_verified:=true (default false) starts
-marl_deploy_node, which ramps to the policy's default pose and holds it, under the sim's
-elastic band, until ~/confirm_engage; the sim's estop box latches golem_safety as the real
-one does (ENTER in the sim's terminal). The sim-only steps: once engaged the node releases
+The sim needs no operator check of the start pose (start_position_verified, default true here
+and false in lmg_real): whole_body_control_node starts at once, ramps to the policy's default
+pose and holds it, under the sim's elastic band, until /control/confirm_engage, as on the real
+robot; the sim's estop box latches golem_safety as the real one does (ENTER in the sim's
+terminal). The sim-only steps: once engaged the node releases
 the band through /elastic_band/toggle, and it reads the torso IMU with the sim's calibration
-(lmg_deploy's config/imu_calibration.yaml h12_sim: no offset, the sim's IMU being exact)
+(golem_control's config/imu_calibration.yaml h12_sim: no offset, the sim's IMU being exact)
 where lmg_real removes the real robot's (h12).
 
 SAFETY: a sim bringup on the real robot's command bus would drive the robot (and the test
@@ -32,17 +29,15 @@ scripts confirm the engage themselves), so it refuses an unset or 0 ROS_DOMAIN_I
 """
 import os
 
-from ament_index_python.packages import get_package_share_directory
-from golem_bringup.h12_footprint import h12_footprint
+from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -53,22 +48,16 @@ def generate_launch_description():
             'Export a sim domain (e.g. ROS_DOMAIN_ID=42), or use lmg_real.launch.py '
             'on the robot.')
 
-    bringup_share = get_package_share_directory('golem_bringup')
     sim_time = {'use_sim_time': LaunchConfiguration('use_sim_time')}
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='true',
                               description='true: every node runs on the simulator /clock; '
                                           'false: only the safety layer does'),
-        *game_arguments(),
-        DeclareLaunchArgument('use_skills', default_value='false',
-                              description='true: start golem_skills (/skill/*, among them '
-                                          '/skill/frontier_explore); needs use_slam'),
-        DeclareLaunchArgument('use_rviz', default_value='true',
-                              description='true: start RViz on rviz_config'),
-        DeclareLaunchArgument(
-            'rviz_config', default_value=os.path.join(bringup_share, 'rviz', 'h12', 'main.rviz'),
-            description='RViz config file (path)'),
+        # The domain check above keeps this default off the real robot's bus.
+        *game_arguments(start_position_verified='true'),
+        *agent_arguments(),
+        load_map_argument(),
 
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', {
@@ -76,7 +65,7 @@ def generate_launch_description():
             'urdf_file': urdf_path('h12', ros=True),
         }),
         # safety_node alone: the policy owns both of its inputs, so no
-        # frame_task_server runs.
+        # upper_control_node runs.
         include('golem_bringup', 'h12/h12_control.launch.py', {
             **sim_time,
             'sim': 'true',
@@ -85,12 +74,16 @@ def generate_launch_description():
             # Empty for the sim's estop box, as estop_node reads the real one.
             'estop_serial_port': '',
         }),
+        # The arm planner for golem_skills (/plan_arm_trajectory), shared with the split stack.
+        include('golem_ompl', 'planner.launch.py', {
+            **sim_time,
+            'robot': 'h12',
+            'config': 'safety_split.yaml',
+        }),
         # The policy, on all 27 joints, behind lmg_real's operator gates.
         include('golem_bringup', 'h12/h12_locomanipulationgame.launch.py', {
             **sim_time,
             **{name: LaunchConfiguration(name) for name in GAME_ARGS},
-            'urdf_path': urdf_path('h12'),
-            'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
             # SAFETY: the operator's confirm, fixed as in lmg_real, not an argument.
             'engage_wait_for_confirm': 'true',
             # Sim only: release the elastic band once engaged.
@@ -103,38 +96,10 @@ def generate_launch_description():
         # run: the arms widening it is off until someone turns it on for the game.
         include('golem_slam', 'navigation.launch.py',
                 {**sim_time, 'robot': 'h12', 'arm_footprint': 'false',
+                 **load_map_value(),
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),
-        # The /skill/* action servers, without waiting for the H1-2's perception and
-        # gripper services or frame_task_server, which the game does not run. Its arm
-        # moves go to /grasp_frame_target's server, the game here.
-        Node(
-            package='golem_skills',
-            executable='skills',
-            name='golem_skills',
-            parameters=[{'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'),
-                                                        value_type=bool),
-                         'wait_for_services': False,
-                         # the policy's own measured step settings; the defaults are ALMI's
-                         'step_gait': 'lmg_deploy',
-                         # steps wait for Nav2 to stop on the topic the policy takes it from
-                         'step_nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC,
-                         'footprint': h12_footprint()}],
-            output='screen',
-            emulate_tty=True,
-            condition=IfCondition(LaunchConfiguration('use_skills')),
-        ),
-
-        # The operator's view, and where Nav2 goals are set.
-        Node(
-            package='rviz2',
-            executable='rviz2',
-            name='rviz2_locomanipulationgame',
-            arguments=['-d', LaunchConfiguration('rviz_config')],
-            parameters=[{'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'),
-                                                        value_type=bool)}],
-            output='screen',
-            emulate_tty=True,
-            condition=IfCondition(LaunchConfiguration('use_rviz')),
-        ),
+        # The agent and its tool server, unless agent is none; it moves nothing before the
+        # operator's first prompt.
+        agent_block(sim_time),
     ])

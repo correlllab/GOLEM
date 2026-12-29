@@ -21,9 +21,9 @@ import numpy as np
 import pinocchio as pin
 from pink.exceptions import NoSolutionFound
 
-from golem_upper_ik.core.ik_solver import IKSolver
-from golem_upper_ik.core.robot_model import FixedState, RobotModel
-from golem_upper_ik.profile import load_profile
+from golem_control.ik.solver import IKSolver
+from golem_control.model.profile import load_profile
+from golem_control.model.robot_model import FixedState, RobotModel
 
 from .robots import arm_of, robot_profile
 

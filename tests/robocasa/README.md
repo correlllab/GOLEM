@@ -28,12 +28,13 @@ projection check renders, so give it an offscreen GL context:
 MUJOCO_GL=egl PYTHONPATH=golem_robocasa python3 -m unittest discover -s tests/robocasa -p test_realsense_profile.py -v
 ```
 
-The spawn placement and margin search both robots build on (`robosuite_common.py`:
-backing off, the sideways shifts, the give-up) are checked on a small MuJoCo scene by
-`test_robosuite_common.py` and `test_h12_spawn_collision.py` (`spawn_scene.py` holds the
-scene and a stand-in env), and through the G1's wrapper by `g1/test_g1_spawn_collision.py`.
-That the H1-2's spawn clears `golem_upper_ik`'s start-up arm moves is kept by
-`tests/docker/test_sim_startup_poses.py` (the sim's copy of them equals the controller's).
+`test_spawns.py` checks the start positions (`golem_robocasa/spawns.yaml`): every scene has
+one, and the robot stands exactly there, with room for its hanging arms and for
+`golem_control`'s start-up arm moves (`spawn_room.py`; `tests/docker/test_sim_startup_poses.py`
+keeps its copy of them equal to the controller's). Run it after changing a position. It builds
+all 60 kitchens, about five minutes. The placement helpers both robots share are checked on a small
+MuJoCo scene by `test_robosuite_common.py` (`spawn_scene.py` holds the scene and a stand-in
+env), and the G1's by `g1/test_g1_model.py`.
 `test_h12_self_contact.py` checks that every H1-2 link has a collision shape and that the
 spawn, the limp poses and the start-up arm moves bring no two links together.
 
@@ -80,16 +81,24 @@ previous one rather than being dropped, so every scheduled frame is published
 pose snapshots (`mid360.ScanRing`): the ring holds one frame of casts, and when
 the thread falls that far behind the loop waits for it, so the real-time factor
 drops instead of the lidar falling more than a frame behind.
-The launcher selects EGL for offscreen camera rendering in both display modes;
-the camera context is created before the passive viewer opens, because a new
-EGL context cannot be made current once the GLFW window exists. The viewer
-draws its own `MjData`, refreshed and synced at 60 Hz on a separate thread
-(`viewer_sync.py`, shared by both robots), so
-`handle.sync()` never blocks physics. Mouse perturbation forces from each sync
-are applied to the simulation on every step. The thread also shows the measured
+The launcher selects EGL for offscreen rendering in both display modes. The
+viewer runs in a process of its own (`viewer_window.py`), because with NVIDIA's
+driver no EGL context can be made current while the same process has a window
+open: neither lidar nor cameras would deliver. A thread of the sim
+(`viewer_sync.py`, shared by both robots) sends it the newest state at up to
+60 Hz, so the window never blocks physics. Mouse perturbation forces come back
+and are applied on every step, for at most 0.5 s after the window's last answer.
+Closing the window ends the sim. The window also shows the measured
 real-time factor (sim time over the last second of wall time), the
 `GOLEM_SIM_RATE` target and the sim time in the viewer's top-left corner.
-`test_viewer_sync.py` checks the thread against a fake handle.
+`test_viewer_sync.py` checks both processes against a fake handle and a fake window.
+`test_viewer_lidar.py` casts the lidar beside the real window. It is skipped
+without a display, and shows the fault it guards against only on a screen driven
+by NVIDIA's GLX, not on a virtual one:
+
+```bash
+GOLEM_DISPLAY=gui tests/robocasa/run_in_container.sh -p test_viewer_lidar.py
+```
 
 The pacer repays at most 100 ms of wall-clock lag without dropping simulation
 steps. It does not make an overloaded scene run in real time.

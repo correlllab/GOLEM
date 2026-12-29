@@ -392,8 +392,7 @@ class YoloServer(Node):
         vis = self._draw_overlay(bgr, boxes, scores, class_ids, queries)
         if vis is not None:
             self._publish_annotated(channel, vis, msg.header)
-            if self.logger.visualize:
-                self._save_overlay_to_disk(rec, vis)
+            rec.save_overlay('overlay', vis)
         rec.finish(success=True, message="ok")
 
     def _build_bundle(self, channel, image_msg, boxes, scores, class_ids, queries):
@@ -455,14 +454,6 @@ class YoloServer(Node):
         except Exception as e:
             self.get_logger().warn(
                 f'{channel.annotated_topic}: publish failed: {e}')
-
-    def _save_overlay_to_disk(self, rec, vis):
-        """Save the annotated frame to the model's log directory."""
-        try:
-            import cv2
-            cv2.imwrite(rec.path('overlay', 'png'), vis)
-        except Exception as e:
-            self.get_logger().warn(f'yolo overlay save failed: {e}')
 
 
 def RunYoloServer(args=None):

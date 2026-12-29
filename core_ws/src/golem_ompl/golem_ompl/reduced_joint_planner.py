@@ -1,15 +1,20 @@
-"""Plan in the reduced (IK-joint) space of a RobotModel with OMPL: ReducedJointPlanner.
+"""Plan in the reduced joint space of a RobotModel with OMPL: ReducedJointPlanner.
+
+Uses one fixed pipeline: validate start and goal, try a smoothstep-timed straight joint path,
+and if blocked solve with RRTConnect, simplify/shortcut, smooth with a B-spline (falling back
+to the pre-B-spline shortcut path if smoothing overshoots), and stretch waypoint count to stay
+within max_acceleration.
 
 A path is valid when every joint is within its limits, the self-collision model reports no
-collision, the planner frames stay within the configured workspace bounds, and, when the caller
-sets obstacles (an ObstacleChecker), no arm sphere comes too near an observed obstacle. The planner
-needs a self-collision model; ArmPlanner refuses a robot without one.
+collision, the planner frames stay within any configured workspace bounds, and, when the
+caller sets obstacles (an ObstacleChecker), no arm sphere comes too near an observed obstacle.
 """
+from dataclasses import dataclass
+
 import numpy as np
 from ompl import base as ob
 from ompl import geometric as og
 from rclpy.logging import get_logger
-from dataclasses import dataclass
 
 # two arms of seven IK joints each, left first: an arm whose start and goal differ by less
 # than _ARM_MOVE_TOL (rad) on every joint is pinned when the caller gives no active mask
@@ -23,35 +28,27 @@ _FRAME_ROTATION_RADIUS = 0.20
 
 @dataclass
 class PlannerConfig:
-    """Hold the planner's settings (the controller config's planner section).
+    """Hold the planner's tuning settings (from the controller config's planner section).
 
     Units: timeout and simplify_time in s of steady time (host compute budgets), dt in s of
-    robot time (a waypoint per control period); range, validity_resolution and
-    start_limit_tolerance in rad (joint space); moving_speed in m/s; max_acceleration in
-    rad/s^2 of robot time, None for no bound; the frame_* bounds and margins in m, in the pelvis
-    frame, None for no bound.
-    config/<robot>/example.controller.yaml in the source tree describes each key.
+    robot time (a waypoint per control period); validity_resolution and start_limit_tolerance
+    in rad (joint space); moving_speed in m/s; max_acceleration in rad/s^2 of robot time, None
+    for no bound; the frame_* bounds and margins in m, in the pelvis frame, None for no bound.
     """
 
-    planner: str = 'RRTConnect'
     timeout: float = 1.0
-    range: float = 0.0
-    try_direct: bool = True
-    simplify: bool = True
     simplify_time: float = 1.0
-    shortcut: bool = True
     moving_speed: float = 0.25
     dt: float = 1.0 / 30.0
     min_interpolation_steps: int = 2
     max_interpolation_steps: int = 300
     # the most a joint's velocity changes along a path, from rest at its start to rest at its
     # end: a path that would change it faster gets more waypoints, up to
-    # max_interpolation_steps. Not a config key: the controller sets its acceleration limit
+    # max_interpolation_steps
     max_acceleration: float = None
     validity_resolution: float = 0.0025
     constraint_check_steps: int = 10
     # frames bounded by the frame_* limits and timed by moving_speed; the caller sets them
-    # (arm_planner.planner_config_of), and the planner refuses a config without them
     frame_names: tuple = None
     frame_x_max: float = 0.50
     frame_y_min: float = None
@@ -67,7 +64,7 @@ class PlannerConfig:
 
 @dataclass
 class PlanResult:
-    """Hold a plan's outcome: success, the (N, IK joints) path, and why."""
+    """Hold a plan's outcome: success, the (N, nq) path, and why."""
 
     success: bool
     path: np.ndarray
@@ -75,10 +72,10 @@ class PlanResult:
 
 
 class ReducedJointPlanner:
-    """Plan valid paths between reduced (IK-joint) configurations with OMPL."""
+    """Plan valid paths between reduced joint configurations with OMPL RRTConnect."""
 
     def __init__(self, robot_model, config: PlannerConfig = None):
-        """Build the OMPL problem once for robot_model; ValueError for a bad model or config."""
+        """Build the OMPL RRTConnect problem once for robot_model; ValueError if invalid."""
         self.robot_model = robot_model
         self.config = config if config is not None else PlannerConfig()
         self._check_robot_model_ready()
@@ -103,7 +100,7 @@ class ReducedJointPlanner:
         self.si.setStateValidityCheckingResolution(
             float(self.config.validity_resolution)
         )
-        self.ss.setPlanner(self._make_planner())
+        self.ss.setPlanner(og.RRTConnect(self.si))
 
     def _check_robot_model_ready(self):
         """Raise ValueError unless the model has a reduced and a self-collision model."""
@@ -124,10 +121,7 @@ class ReducedJointPlanner:
             raise ValueError('Planner max_acceleration must be positive')
         if self.config.min_interpolation_steps < 2:
             raise ValueError('Planner min_interpolation_steps must be at least 2')
-        if (
-            self.config.max_interpolation_steps <
-            self.config.min_interpolation_steps
-        ):
+        if self.config.max_interpolation_steps < self.config.min_interpolation_steps:
             raise ValueError(
                 'Planner max_interpolation_steps must be at least '
                 'min_interpolation_steps'
@@ -195,30 +189,6 @@ class ReducedJointPlanner:
         q[~self.active_mask] = self.pinned_q[~self.active_mask]
         return q
 
-    def _make_planner(self):
-        """Return the OMPL planner the config names; ValueError if this OMPL lacks it."""
-        # resolved by name at run time: OMPL builds expose different sets of planners
-        planner_name = self.config.planner.lower()
-        planner_classes = {
-            'rrtconnect': 'RRTConnect',
-            'rrt': 'RRT',
-            'rrtstar': 'RRTstar',
-            'prm': 'PRM',
-            'lazyprm': 'LazyPRM',
-            'kpiece1': 'KPIECE1',
-        }
-        class_name = planner_classes.get(planner_name)
-        planner_cls = getattr(og, class_name, None) if class_name else None
-        if planner_cls is None:
-            raise ValueError(
-                f'Unsupported OMPL planner: {self.config.planner}'
-            )
-
-        planner = planner_cls(self.si)
-        if self.config.range > 0.0 and hasattr(planner, 'setRange'):
-            planner.setRange(float(self.config.range))
-        return planner
-
     def _make_validity_checker(self):
         """Return the state validity checker in the form this OMPL binding takes."""
         if hasattr(ob, 'StateValidityCheckerFn'):
@@ -258,11 +228,14 @@ class ReducedJointPlanner:
     def _is_state_valid(self, state):
         """Return whether an OMPL state is valid (OMPL's validity callback)."""
         q = self._state_to_array(state)
-        reason = self._validity_failure(q, 'state')
-        return reason == ''
+        return self._validity_failure(q, 'state') == ''
 
-    def _validity_failure(self, q, name):
-        """Return why q (called name) is invalid: limits, self-collision, workspace; or ''."""
+    def _validity_failure(self, q, name, blocked=True):
+        """Return why q (called name) is invalid, or ''.
+
+        In order: limits, self-collision, obstacles, workspace.
+        blocked=False says q is known to be clear of the obstacles (_obstacle_blocked).
+        """
         if not self.robot_model.check_within_limits_reduced(q):
             return (
                 f'{name} is outside reduced joint limits: '
@@ -270,13 +243,18 @@ class ReducedJointPlanner:
             )
         if not self.robot_model.check_collision_free_reduced(q):
             return f'{name} is in self-collision'
-        reason = self._obstacle_failure(q, name)
+        reason = self._obstacle_failure(q, name) if blocked else ''
         if reason:
             return reason
-        reason = self._workspace_constraint_failure(q, name)
-        if reason:
-            return reason
-        return ''
+        return self._workspace_constraint_failure(q, name)
+
+    def _obstacle_blocked(self, path):
+        """Return, per pose of path, whether _obstacle_failure gives a reason, in one query."""
+        if self.obstacles is None or len(path) == 0:
+            return np.zeros(len(path), dtype=bool)
+        motor_path = np.tile(self.robot_model.state['q'], (len(path), 1))
+        motor_path[:, self.robot_model.reduced_mask] = path
+        return self.obstacles.blocked(motor_path)
 
     def _obstacle_failure(self, q_reduced, name):
         """Return why q_reduced brings an arm too near an obstacle, or '' (or no obstacles)."""
@@ -298,8 +276,7 @@ class ReducedJointPlanner:
     def _clamp_start_into_limits(self, start):
         """Return start with overshoots within start_limit_tolerance clamped into the limits.
 
-        Larger overshoots are left untouched, so plan() still rejects a bad pose. A clamp is
-        printed.
+        Larger overshoots are left untouched, so plan() still rejects a bad pose.
         """
         tol = self.config.start_limit_tolerance
         if tol is None or tol <= 0.0:
@@ -325,7 +302,7 @@ class ReducedJointPlanner:
         return result
 
     def _motor_q(self, q_reduced):
-        """Return the measured body q with the IK joints at q_reduced."""
+        """Return the measured body q with the reduced joints at q_reduced."""
         q = np.copy(self.robot_model.state['q'])
         q[self.robot_model.reduced_mask] = q_reduced
         return q
@@ -412,7 +389,7 @@ class ReducedJointPlanner:
         steps = max(int(self.config.min_interpolation_steps), steps)
         steps = min(int(self.config.max_interpolation_steps), steps)
         duration = max(steps - 1, 1) * dt
-        metadata = {
+        return {
             'waypoint_count': steps,
             'duration': duration,
             'effective_speed': path_length / duration,
@@ -422,10 +399,9 @@ class ReducedJointPlanner:
             'frame_rotation_lengths': rotation_lengths,
             'length_estimate_samples': len(sample_path),
         }
-        return metadata
 
     def _print_interpolation_metadata(self, metadata, label):
-        """Print a path's interpolation metadata, labelled."""
+        """Log a path's interpolation metadata, labelled."""
         frame_lengths = ', '.join(
             f'{name}={length:.4f}m '
             f'(pos={metadata["frame_translation_lengths"][name]:.4f}, '
@@ -462,9 +438,7 @@ class ReducedJointPlanner:
         q = self._motor_q(q_reduced)
         for frame_name in self.frame_names:
             position = self.robot_model.get_frame_position(frame_name, q)
-            x = position[0]
-            y = position[1]
-            z = position[2]
+            x, y, z = position[0], position[1], position[2]
             min_z = self.frame_min_z.get(frame_name)
             corridor_z = self.corridor_min_z.get(frame_name)
             if corridor_z is not None:
@@ -536,23 +510,25 @@ class ReducedJointPlanner:
 
     def _path_validity_failure(self, path):
         """Return why path is invalid at a waypoint or between two, or ''."""
+        blocked = self._obstacle_blocked(path)
         for idx, q in enumerate(path):
-            reason = self._validity_failure(q, f'path waypoint {idx}')
+            reason = self._validity_failure(q, f'path waypoint {idx}', blocked[idx])
             if reason:
                 return reason
 
         # between waypoints only the obstacles and the workspace bounds are sampled,
         # constraint_check_steps per segment
         steps = max(1, int(self.config.constraint_check_steps))
-        for idx in range(len(path) - 1):
-            for sub_idx in range(1, steps):
-                segment_alpha = sub_idx / steps
-                q = (1.0 - segment_alpha) * path[idx]
-                q += segment_alpha * path[idx + 1]
-                reason = (self._obstacle_failure(q, f'path segment {idx}') or
-                          self._workspace_constraint_failure(q, f'path segment {idx}'))
-                if reason:
-                    return reason
+        alphas = np.arange(1, steps) / steps
+        between = ((1.0 - alphas)[:, None] * path[:-1, None]
+                   + alphas[:, None] * path[1:, None]).reshape(-1, path.shape[1])
+        blocked = self._obstacle_blocked(between)
+        for idx, q in enumerate(between):
+            name = f'path segment {idx // (steps - 1)}'
+            reason = self._obstacle_failure(q, name) if blocked[idx] else ''
+            reason = reason or self._workspace_constraint_failure(q, name)
+            if reason:
+                return reason
         return ''
 
     def _infer_active_mask(self, start, goal):
@@ -567,12 +543,25 @@ class ReducedJointPlanner:
             mask[7:] = True
         return mask
 
-    def plan(self, start, goal, active_mask=None):
-        """Return a PlanResult: a valid path from start to goal (reduced q), or why there is none.
+    def _time_ompl_path(self, path, label):
+        """Return an OMPL PathGeometric retimed along a smoothstep within max_acceleration."""
+        sparse_path = self._path_to_array(path, cap=False)
+        metadata = self._interpolation_metadata(sparse_path)
+        self._print_interpolation_metadata(metadata, label)
+        steps = max(metadata['waypoint_count'], sparse_path.shape[0])
 
-        active_mask (one bool per IK joint) says which joints may move; the others stay at
-        start. Without one, a 14-joint model moves only the arms whose start and goal differ.
-        The direct, smoothstep-timed path is tried first (try_direct), then OMPL.
+        def timed(count):
+            """Return the OMPL path interpolated to count states, along a smoothstep."""
+            path.interpolate(count)
+            return self._smooth_path_timing(self._path_to_array(path))
+        return self._within_max_acceleration(timed, steps, label)
+
+    def plan(self, start, goal, active_mask=None):
+        """Return a PlanResult: a valid path from start to goal (reduced q), or why not.
+
+        active_mask (one bool per reduced joint) says which joints may move; the others stay
+        at start. Without one, a 14-joint model moves only the arms whose start and goal
+        differ. Always tries the direct smoothstep path first, then RRTConnect.
         """
         start = self._as_reduced_array(start, 'start')
         goal = self._as_reduced_array(goal, 'goal')
@@ -594,16 +583,14 @@ class ReducedJointPlanner:
                     reason=reason,
                 )
 
-        direct_failure = ''
-        if self.config.try_direct:
-            path = self._direct_path(start, goal)
-            direct_failure = self._path_validity_failure(path)
-            if not direct_failure:
-                return PlanResult(
-                    success=True,
-                    path=path,
-                    reason='direct path',
-                )
+        direct = self._direct_path(start, goal)
+        direct_failure = self._path_validity_failure(direct)
+        if not direct_failure:
+            return PlanResult(
+                success=True,
+                path=direct,
+                reason='direct path',
+            )
 
         self.si.setStateValidityCheckingResolution(
             float(self.config.validity_resolution)
@@ -624,9 +611,8 @@ class ReducedJointPlanner:
             )
 
         # bool(PlannerStatus) is true for APPROXIMATE_SOLUTION as well as EXACT_SOLUTION. An
-        # approximate path ends at the closest state OMPL reached, not at the goal, so
-        # executing it would drive the arm to a near-miss and leave the steady-state hold
-        # chasing a gap it cannot close: it is a planning failure
+        # approximate path ends at the closest state OMPL reached, not at the goal, so it is a
+        # planning failure
         if not self.ss.haveExactSolutionPath():
             return PlanResult(
                 success=False,
@@ -635,18 +621,15 @@ class ReducedJointPlanner:
             )
 
         path = self.ss.getSolutionPath()
-        self._shorten_path(path)
-        sparse_path = self._path_to_array(path, cap=False)
-        metadata = self._interpolation_metadata(sparse_path)
-        self._print_interpolation_metadata(metadata, 'ompl path')
-        steps = max(metadata['waypoint_count'], sparse_path.shape[0])
-
-        def timed(count):
-            """Return the OMPL path interpolated to count states, along a smoothstep."""
-            path.interpolate(count)
-            return self._smooth_path_timing(self._path_to_array(path))
-        path_array = self._within_max_acceleration(timed, steps, 'ompl path')
+        fallback = self._shorten_path(path)
+        path_array = self._time_ompl_path(path, 'ompl path')
         reason = self._path_validity_failure(path_array)
+        if reason and fallback is not None:
+            # B-spline smoothing does not check validity and can overshoot; retry the
+            # collision-checked shortcut path before failing
+            fallback_array = self._time_ompl_path(fallback, 'ompl shortcut path')
+            if self._path_validity_failure(fallback_array) == '':
+                return PlanResult(success=True, path=fallback_array, reason='success')
         if reason:
             return PlanResult(
                 success=False,
@@ -739,13 +722,7 @@ class ReducedJointPlanner:
         return float(np.max(np.abs(np.diff(rest, n=2, axis=0)))) / self.config.dt ** 2
 
     def _within_max_acceleration(self, timed, steps, label):
-        """Return timed(count), count grown from steps until the path keeps max_acceleration.
-
-        timed(count) returns the path timed over count waypoints. The count grows with the
-        square root of the peak's excess (a smoothstep's acceleration falls with the square of
-        its duration) until the path is within max_acceleration or has max_interpolation_steps
-        waypoints.
-        """
+        """Return timed(count), count grown from steps until the path keeps max_acceleration."""
         path = timed(steps)
         limit = self.config.max_acceleration
         if limit is None:
@@ -763,17 +740,11 @@ class ReducedJointPlanner:
         return path
 
     def _shorten_path(self, path):
-        """Simplify an OMPL path (simplify), then shortcut and smooth it (shortcut).
-
-        B-spline smoothing can overshoot into collision; plan() validates the result.
-        """
-        if not self.config.simplify:
-            return
-
+        """Simplify, shortcut and B-spline smooth an OMPL path; return the pre-B-spline copy."""
         self.ss.simplifySolution(float(self.config.simplify_time))
-
-        if self.config.shortcut:
-            simplifier = og.PathSimplifier(self.si)
-            simplifier.ropeShortcutPath(path)
-            simplifier.reduceVertices(path)
-            simplifier.smoothBSpline(path)
+        simplifier = og.PathSimplifier(self.si)
+        simplifier.ropeShortcutPath(path)
+        simplifier.reduceVertices(path)
+        fallback = og.PathGeometric(path)
+        simplifier.smoothBSpline(path)
+        return fallback

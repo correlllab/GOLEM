@@ -68,8 +68,8 @@ The workspace is built with `--symlink-install`, so a Python edit under
   test (`tests/g1/test_sim_bringup.sh`) runs the same core
   (`g1_core.launch.py`, with the sim configs: the leg node always runs, and
   without the confirm) and stops the controller the same way (SIGINT). If
-  `core_ws/src/golem_safety/README.md`, `core_ws/src/golem_upper_ik/README.md`
-  or `core_ws/src/golem_lowerbody_rl/README.md` at the frozen commit disagrees
+  `core_ws/src/golem_safety/README.md` or `core_ws/src/golem_control/README.md`
+  at the frozen commit disagrees
   with them, fix this checklist before the session.
 
 ### 2. Network and docker/.env (laptop shell)
@@ -275,20 +275,20 @@ a goal to it stops short.
 
 ```bash
 # The grasp frames' poses (pelvis frame: m, quaternion x y z w) at arms_front_45, then at
-# home: forward kinematics of golem_upper_ik's config/g1/robot.yaml named_configs with the
-# waist at 0, on golem_upper_ik's model of the G1 (its RobotModel).
+# home: forward kinematics of golem_control's config/g1/robot.yaml named_configs with the
+# waist at 0, on golem_control's model of the G1 (its RobotModel).
 ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
   "{left: {header: {frame_id: pelvis}, pose: {position: {x: 0.3407, y: 0.0721, z: -0.0623},
      orientation: {x: 0.6986, y: 0.2252, z: -0.3308, w: 0.5931}}},
     right: {header: {frame_id: pelvis}, pose: {position: {x: 0.3407, y: -0.0721, z: -0.0623},
      orientation: {x: 0.6986, y: -0.2252, z: -0.3308, w: -0.5931}}},
-    plan: false, timeout: {sec: 30}}"
+    timeout: {sec: 30}}"
 ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameTarget \
   "{left: {header: {frame_id: pelvis}, pose: {position: {x: 0.3213, y: 0.1116, z: 0.0952},
      orientation: {x: 0.7071, y: 0.0, z: -0.0001, w: 0.7071}}},
     right: {header: {frame_id: pelvis}, pose: {position: {x: 0.3213, y: -0.1116, z: 0.0952},
      orientation: {x: 0.7071, y: 0.0, z: -0.0001, w: -0.7071}}},
-    plan: false, timeout: {sec: 30}}"
+    timeout: {sec: 30}}"
 ```
 
 A goal reports `success: true` (`outcome` 1, `REACHED`) once both grasp frames
@@ -309,8 +309,8 @@ the safety layer's input latches its estop.
 3. In terminal 2, stop the controller alone:
 
    ```bash
-   pgrep -af frame_task_server    # one line: the controller node
-   pkill -INT -f frame_task_server
+   pgrep -af upper_control_node    # one line: the controller node
+   pkill -INT -f upper_control_node
    ```
 
    The controller sends one last command and stops: mode 0 and zero gains on
@@ -349,17 +349,17 @@ PYTHONUNBUFFERED=1 ros2 launch golem_bringup g1_real_robot.launch.py use_hands:=
 
 What you should see, beyond step 7:
 
-1. The leg node, `lowerbody_controller_node`, prints `loaded run config
+1. The leg node, `lower_control_node`, prints `loaded run config
    .../config/g1/real.yaml and policy .../config/g1/policies/homie.yaml`. It
    starts 2 s after the controller and sends nothing while it waits; it may
    print `waiting to pre-pose the legs: <reason>`. It waits for the heartbeat
-   and an upright `rt/lowstate` (`golem_lowerbody_rl`'s README, Phases).
+   and an upright `rt/lowstate` (`golem_control`'s README).
 2. `pre-posing the legs: a cosine ramp from where they are to the pre-pose
    over 2.0 s`, and the safety layer's `input_engaged` with `"source":
    "split_mode_lower"`. The legs blend from where they hang to HOMIE's default
    pose over 2 s.
 3. `legs pre-posed (settled, max error <x> rad) — holding until the operator
-   confirms (ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger)`
+   confirms (ros2 service call /control/confirm_engage std_srvs/srv/Trigger)`
    (`NOT SETTLED: ...` instead, as a warning, when the legs did not reach the
    pose). The legs hold the pose, with every fault check active. `the policy
    may start (/lowstate's tick ran at 1.00 s per s of the node's clock)`
@@ -370,7 +370,7 @@ What you should see, beyond step 7:
 4. The confirm, in terminal 2:
 
    ```bash
-   ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+   ros2 service call /control/confirm_engage std_srvs/srv/Trigger
    ```
 
    It answers `success=True` with `confirmed: the policy starts on the next

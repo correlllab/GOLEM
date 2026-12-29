@@ -109,12 +109,6 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - QT_X11_NO_MITSHM=1
       - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
-      # H1-2: m of clearance between the robot and any non-floor geom at
-      # spawn. Empty: the task's spawn_margin, else 0.20 (golem_sim.py).
-      - GOLEM_SPAWN_MARGIN=${GOLEM_SPAWN_MARGIN:-}
-      # Both robots: m the robot is backed off the spawn counter into open
-      # floor, for walking and navigation. Empty: 0, at the counter.
-      - GOLEM_SPAWN_BACKOFF=${GOLEM_SPAWN_BACKOFF:-}
       # H1-2: 0 keeps the robot's own links in its lidar scan as occluders.
       # Empty: they are filtered out (golem_sim.py).
       - GOLEM_LIDAR_SELF_FILTER=${GOLEM_LIDAR_SELF_FILTER:-}
@@ -153,8 +147,6 @@ services:
       # /sim/reset_objects; measurement_bridge.py). Off by default, as ground
       # truth.
       - GOLEM_SIM_EXPERIMENT=${GOLEM_SIM_EXPERIMENT:-0}
-      # H1-2: "dx,dy", m in the world frame, added to the task's spawn.
-      - GOLEM_SPAWN_OFFSET=${GOLEM_SPAWN_OFFSET:-}
     volumes:
       - type: bind
         source: ../golem_robocasa
@@ -231,10 +223,20 @@ services:
       # graspgen_server's gripper assets root, into which the Magpie gripper is
       # mounted below.
       - GRASPGENX_ASSETS_DIR=/opt/graspgenx/assets
+      # Claude Code keeps its login and settings here, all in the mount below.
+      - CLAUDE_CONFIG_DIR=/root/.claude
     volumes:
       - type: bind
         source: ../core_ws
         target: /home/code/core_ws
+        bind:
+          create_host_path: false
+      # Claude Code's login, kept across containers and image builds
+      # (prepare_mounts in docker_common.sh creates the host directory).
+      # SAFETY: it holds the account's credentials; never copy it into an image.
+      - type: bind
+        source: ${GOLEM_CACHE_DIR:-../container_cache}/claude
+        target: /root/.claude
         bind:
           create_host_path: false
       # The CycloneDDS configuration (CYCLONEDDS_URI), read-only at a fixed

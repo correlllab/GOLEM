@@ -18,6 +18,7 @@ from magpie_hand_bridge import MagpieHandBridge
 from mujoco_env import BandLowering, ElasticBand, FallLogger
 from estop_server import start_estop_server
 from sim_names import NameResolver
+from spawns import spawn_pose
 from unitree_interface import SimInterface
 
 NUM_MOTORS = 27
@@ -42,74 +43,18 @@ def _initial_motor_qpos():
     return qpos
 
 
-# Slots in ROS_MOTOR_ORDER: 12 torso, 13-19 left arm, 20-26 right arm, each arm
-# shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw.
-_TORSO, _ARMS = 12, (13, 20)
+def spawn(env, resolver):
+    """Put the robot at rest at the scene's start position (spawns.yaml), its lowest geom 2 cm above the floor.
 
-
-def _limp_upper_body_poses(model, motor_qpos, spawn):
-    """Return the poses the unpowered upper body sags into, as (qpos indices, values) pairs.
-
-    The spawn clearance must hold in them too, since every motor is off until
-    the first command. Measured in RoboCasa: the torso twists up to ~0.7 rad
-    either way, the shoulders pitch back ~0.25 rad, the elbows bend ~0.45 rad
-    and the wrists drop onto their pitch stops, swinging the grippers forward.
-    """
-    poses = []
-    for twist in (0.75, -0.75):
-        q = np.array(spawn, dtype=float)
-        q[_TORSO] = twist
-        for base in _ARMS:
-            q[base + 0] = 0.25    # shoulder pitch (rad, + is backward)
-            q[base + 2] = -0.2    # shoulder yaw
-            q[base + 3] = 0.45    # elbow
-            wrist_pitch = int(np.flatnonzero(model.jnt_qposadr == motor_qpos[base + 5])[0])
-            q[base + 5] = model.jnt_range[wrist_pitch, 0]
-        poses.append((motor_qpos, q))
-    return poses
-
-
-# The arm postures (rad, left arm then right, each shoulder pitch/roll/yaw, elbow, wrist
-# roll/pitch/yaw) golem_upper_ik's frame_task_server moves through at start, while the band
-# still holds the robot at its spawn: golem_upper_ik/config/h12/robot.yaml's
-# startup_sequence and named_configs, copied because the sim reads no controller config
-# (tests/docker/test_sim_startup_poses.py keeps them equal).
-STARTUP_ARM_STAGES = (
-    ("init_1", (0.0, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.0, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
-    ("init_2", (0.7, 0.35, 0.0, 1.3, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 1.3, 0.0, 0.0, 0.0)),
-    ("init_3", (0.7, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0)),
-    ("home", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
-)
-
-def spawn(env, resolver, backoff=0.0, margin=None, offset=(0.0, 0.0)):
-    """Put the robot at rest in its spawn pose, clear of the fixtures by margin, in the sagged poses too.
-
-    Call after env.reset(), whose zero-action settling folds the limp robot.
-    The robot is placed at RoboCasa's spawn shifted by offset ((dx, dy) m,
-    world), its lowest geom 2 cm above the floor, and backed off (its -x) until
-    every robot geom is margin (m; None: the env's spawn_margin, else 0.20)
-    from any non-floor geom, in the spawn pose, the poses the unpowered upper
-    body sags into and along the controller's start-up arm moves
-    (STARTUP_ARM_STAGES); where backing straight off does not reach it, the
-    search shifts sideways too (robosuite_common.place_robot_collision_free).
-    backoff (m) then backs it up to that much further into open floor. Zeroes
-    every velocity in the scene.
+    Call after env.reset(), whose zero-action settling folds the limp robot. Zeroes every
+    velocity in the scene.
     """
     data = env.sim.data._data
-    init_qpos = _initial_motor_qpos()
-    data.qpos[resolver.motor_qpos] = init_qpos
+    data.qpos[resolver.motor_qpos] = _initial_motor_qpos()
     data.qvel[:] = 0.0
-    pos = list(env.init_robot_base_pos)
-    pos[0] += offset[0]
-    pos[1] += offset[1]
-    h1_2_robosuite.place_robot_collision_free(
-        env, pos, robosuite_common.euler_to_wxyz(getattr(env, "init_robot_base_ori", None)),
-        extra_backoff=backoff,
-        margin=getattr(env, "spawn_margin", 0.20) if margin is None else margin,
-        poses=(_limp_upper_body_poses(env.sim.model._model, resolver.motor_qpos, init_qpos)
-               + robosuite_common.startup_arm_poses(resolver.motor_qpos, init_qpos, STARTUP_ARM_STAGES,
-                                                  _ARMS[0])),
-    )
+    (x, y), quat = spawn_pose(env, "h12")
+    robosuite_common.place_robot_clear(env, (x, y, h1_2_robosuite.POS_OFFSET[2]), quat, clearance=0.02)
+    print(f"[h12_robot] spawn at ({x:.3f}, {y:.3f}) m")
 
 
 # The elastic band on the torso holds the robot until SPACE or /elastic_band/toggle releases
@@ -188,22 +133,8 @@ class H12Robot:
         return NameResolver(env.sim.model._model)
 
     def spawn(self, env, resolver):
-        """Spawn the H1-2 (spawn above) with the spawn knobs.
-
-        GOLEM_SPAWN_BACKOFF (m, default 0: at the counter) backs the robot further into open
-        floor; Nav2 needs a free start cell to plan (~1.0). GOLEM_SPAWN_MARGIN (m, unset: the
-        env's spawn_margin, else 0.20) is the clearance to the fixtures.
-        GOLEM_SPAWN_OFFSET="dx,dy" (m, world) shifts the task's spawn before placement; unset
-        keeps the task's own.
-        """
-        margin = os.environ.get("GOLEM_SPAWN_MARGIN", "").strip()
-        offset = os.environ.get("GOLEM_SPAWN_OFFSET", "").strip()
-        dx, dy = (float(v) for v in offset.split(",")) if offset else (0.0, 0.0)
-        if offset:
-            print(f"[h12_robot] spawn offset ({dx:+.3f}, {dy:+.3f}) m")
-        spawn(env, resolver, backoff=float(os.environ.get("GOLEM_SPAWN_BACKOFF", "0") or 0),
-              margin=float(margin) if margin else None, offset=(dx, dy))
-        print("[h12_robot] initial stance from baked-in sim defaults")
+        """Spawn the H1-2 (spawn above)."""
+        spawn(env, resolver)
 
     def make_band(self, data, resolver, lowering=True):
         """Return (band, torso body id): make_band above, hanging the robot or, lowering False, the fixed anchor."""

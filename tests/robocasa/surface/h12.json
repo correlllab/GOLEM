@@ -33,6 +33,7 @@
         "/left/gripper/calibrate": "std_srvs/srv/Trigger",
         "/left/gripper/close": "std_srvs/srv/Trigger",
         "/left/gripper/open": "std_srvs/srv/Trigger",
+        "/left/gripper/reset_overload": "std_srvs/srv/Trigger",
         "/left/gripper/reset_parameters": "std_srvs/srv/Trigger",
         "/left/gripper/set_force": "magpie_msgs/srv/SetGripperForce",
         "/left/gripper/set_position": "magpie_msgs/srv/SetGripperPosition"
@@ -50,6 +51,7 @@
         "/right/gripper/calibrate": "std_srvs/srv/Trigger",
         "/right/gripper/close": "std_srvs/srv/Trigger",
         "/right/gripper/open": "std_srvs/srv/Trigger",
+        "/right/gripper/reset_overload": "std_srvs/srv/Trigger",
         "/right/gripper/reset_parameters": "std_srvs/srv/Trigger",
         "/right/gripper/set_force": "magpie_msgs/srv/SetGripperForce",
         "/right/gripper/set_position": "magpie_msgs/srv/SetGripperPosition"

@@ -561,14 +561,14 @@ if 'config' in sys.argv:
                 (self.root / 'calls').unlink(missing_ok=True)
                 # The stub sim never comes up, so start_sim stops the run.
                 self.run_sim_test(self.root / f'{robot} out', f'sim_test_setup {robot} sim t stack-{robot} stack 199; '
-                                  'SIM_ENV=(-e GOLEM_SPAWN_BACKOFF=2.0); sim_test_start_sim x.py "${SIM_ENV[@]}"')
+                                  'SIM_ENV=(-e GOLEM_SIM_RATE=2); sim_test_start_sim x.py "${SIM_ENV[@]}"')
                 run = next(c for c in self.run_calls() if '-d' in c)
                 env = [b for a, b in zip(run, run[1:]) if a == '-e']
                 self.assertIn(f'GOLEM_ROBOT={robot}', env)
-                self.assertIn('GOLEM_SPAWN_BACKOFF=2.0', env)
+                self.assertIn('GOLEM_SIM_RATE=2', env)
                 self.assertEqual('GOLEM_CMD_TIMEOUT=' in env, robot == 'g1')
                 self.assertFalse(any(e.startswith('GOLEM_CMD_TIMEOUT') for e in env if e != 'GOLEM_CMD_TIMEOUT='))
-                self.assertIn('GOLEM_SPAWN_MARGIN=', env)
+                self.assertEqual('GOLEM_LIDAR_SELF_FILTER=' in env, robot == 'h12')
                 self.assertEqual(self.overlay() in self.compose_files(run), robot == 'g1')
                 self.assertIn('/home/code/tests/sim/x.py sim --out /out', run[-1])
                 # The H1-2 sim imports magpie_msgs, which launch_robocasa.sh builds into msgs_ws.
@@ -854,15 +854,15 @@ if 'config' in sys.argv:
         self.assertNotIn('GOLEM_CMD_TIMEOUT', env)
         self.assertNotIn('GOLEM_ROBOT', env)
 
-    def test_base_robocasa_service_passes_spawn_and_lidar_knobs_empty(self):
-        """The base robocasa service passes the spawn backoff and lidar self-filter knobs, empty unless set."""
-        # Empty: the sim's own defaults (no backoff, self-filter on).
+    def test_base_robocasa_service_passes_rate_and_lidar_knobs_empty(self):
+        """The base robocasa service passes the rate and lidar self-filter knobs, empty unless set."""
+        # Empty: the sim's own defaults (real time, self-filter on).
         env = self.compose_config('docker-compose.yml', profile='robocasa')['robocasa']['environment']
-        for key in ('GOLEM_SPAWN_BACKOFF', 'GOLEM_LIDAR_SELF_FILTER'):
+        for key in ('GOLEM_SIM_RATE', 'GOLEM_LIDAR_SELF_FILTER'):
             self.assertEqual(env[key], '', key)
         env = self.compose_config('docker-compose.yml', profile='robocasa',
-                                  GOLEM_SPAWN_BACKOFF='2.0')['robocasa']['environment']
-        self.assertEqual(env['GOLEM_SPAWN_BACKOFF'], '2.0')
+                                  GOLEM_SIM_RATE='2')['robocasa']['environment']
+        self.assertEqual(env['GOLEM_SIM_RATE'], '2')
 
     def test_robocasa_service_keeps_the_images_egl_and_its_gpu(self):
         """The robocasa service runs on the NVIDIA runtime and leaves MUJOCO_GL to the image's egl, whatever the shell says."""
@@ -902,7 +902,7 @@ if 'config' in sys.argv:
         self.assertEqual(sim['GOLEM_ROBOT'], 'g1')
         # Empty: the sim's own defaults (g1_sensors.py), e.g. camera scale 0.5.
         for key in ('GOLEM_CMD_TIMEOUT', 'GOLEM_LIDAR', 'GOLEM_LIDAR_POINTS', 'GOLEM_LIDAR_HZ',
-                    'GOLEM_CAMERA_HZ', 'GOLEM_CAMERA_SCALE', 'GOLEM_SPAWN_BACKOFF'):
+                    'GOLEM_CAMERA_HZ', 'GOLEM_CAMERA_SCALE'):
             self.assertEqual(sim[key], '', key)
         self.assertNotIn('G1_DDS_INTERFACE', sim)
         self.assertNotIn('GOLEM_ARM_SDK_TIMEOUT', sim)
@@ -916,6 +916,19 @@ if 'config' in sys.argv:
         mounts = {v['target']: v['source'] for v in services['robocasa']['volumes']}
         self.assertEqual(mounts['/home/code/CL_Assets'], str(self.root / 'CL_Assets'))
         self.assertFalse([s for s in mounts.values() if 'third_party' in s])
+
+    def test_claude_login_outlives_the_ros_container(self):
+        """Claude's whole configuration directory is a host directory under the cache, made before the start for this user only."""
+        ros = self.compose_config('docker-compose.yml', profile='ros', GOLEM_CACHE_DIR='/cache')['ros']
+        target = ros['environment']['CLAUDE_CONFIG_DIR']
+        self.assertEqual([v['source'] for v in ros['volumes'] if v['target'] == target], ['/cache/claude'])
+        cache = self.root / 'a cache'
+        for _ in range(2):   # the second start keeps what the first one saved
+            r = self.run_script('docker/scripts/docker_run.sh', 'ros', GOLEM_CACHE_DIR=str(cache))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((cache / 'claude').stat().st_mode & 0o777, 0o700)
+            (cache / 'claude/login').touch()
+        self.assertTrue((cache / 'claude/login').exists())
 
     def test_base_ros_service_mounts_both_robots(self):
         """The base ros service mounts tools/ read-only, without creating it, and no policy; nor does the sim."""

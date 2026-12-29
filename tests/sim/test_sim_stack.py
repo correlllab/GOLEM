@@ -1,6 +1,6 @@
 """Test either robot's whole stack in the RoboCasa sim, closed loop: the roles run in the containers.
 
-The robot stands unsupported once the elastic band is off, Nav2 walks it to a goal ahead
+The robot stands unsupported once the elastic band is off, Nav2 walks it to a goal nearby
 while /grasp_frame_target moves its arms, and SLAM stays healthy throughout. test_sim_stack.sh runs
 the roles and has the usage.
 
@@ -10,7 +10,7 @@ the roles and has the usage.
           a robot geom and anything but the floor, and every test_sim_bringup.RECORD_EVERY steps the
           pelvis (<out>/sim.npz, contacts.json). At startup, with the robot at the
           spawn, it maps the kitchen from the sim's geometry (<out>/scene.npz) and
-          places the goal GOAL_AHEAD m ahead of the pelvis (<out>/goal.json). It
+          places the goal GOAL_DISTANCE m from the pelvis (<out>/goal.json). It
           stops on <out>/stop and saves sim.npz, then contacts.json.
   drive   in the ros container, beside the robot's sim bringup with navigation:
           waits until the band is off and Nav2's lifecycle nodes are active, stands
@@ -26,11 +26,11 @@ the roles and has the usage.
 
 The goal. The sim maps the kitchen around the spawn from the world bounding box
 of every geom that is not the robot's or the floor's, visual or colliding,
-between 2 cm and the robot's height (ROBOTS), on a 5 cm grid. The goal is GOAL_AHEAD m
-from the pelvis along its heading, facing that way; the sim refuses it
-(goal.json's "error", and the test fails) unless it is in open floor: at least
-GOAL_CLEARANCE m from every occupied cell and reachable from the spawn through
-cells PATH_CLEARANCE m clear. The drive sends it in the map frame: through odom
+between 2 cm and the robot's height (ROBOTS), on a 5 cm grid. The goal is GOAL_DISTANCE
+m from the pelvis, facing the way there, in the first of GOAL_DIRECTIONS that is in open
+floor (the start faces a counter): at least GOAL_CLEARANCE m from every occupied cell and
+reachable from the spawn through cells PATH_CLEARANCE m clear. Without one the sim writes
+goal.json's "error", and the test fails. The drive sends it in the map frame: through odom
 as FAST_LIO's odometry defines it, matched to the sim's pelvis at one stamp,
 then slam_toolbox's map -> odom.
 
@@ -85,7 +85,8 @@ import test_sim_nav as nav_test  # noqa: E402
 ROBOTS = {"h12": {"min_pelvis_z": 0.77, "height": 1.80},
           "g1": {"min_pelvis_z": bringup_test.MIN_PELVIS_Z, "height": 1.40}}
 # The goal, from the sim's geometry.
-GOAL_AHEAD = 1.5  # m from the spawn's pelvis along its heading
+GOAL_DISTANCE = 1.5  # m from the spawn's pelvis
+GOAL_DIRECTIONS = {"ahead": 0.0, "to the left": 90.0, "to the right": -90.0, "behind": 180.0}  # deg from its heading, in order
 GOAL_CLEARANCE = 0.75  # m to the nearest occupied cell: the footprint's half diagonal + a 0.4 m margin
 PATH_CLEARANCE = nav_test.PATH_CLEARANCE  # 0.35 m
 # The drive.
@@ -93,7 +94,7 @@ NAV2_NODES = nav_test.NAV2_NODES
 STAND_S = 3.0  # s of sim time standing before the goal, Nav2 up
 SETTLE_S = 2.0  # s of sim time after the goal's result
 GOAL_TIMEOUT_S = 90.0  # s of sim time from the goal to its result
-# robot -> the two golem_upper_ik named configs whose grasp-frame poses the arms go to while
+# robot -> the two golem_control named configs whose grasp-frame poses the arms go to while
 # walking, out and back to the start-up posture (test_sim_bringup.posture_targets)
 ARM_MOVES = {"h12": ("prep", "home"), "g1": ("arms_front_45", "home")}
 # s: each /grasp_frame_target goal's timeout, robot time (the controller's default,
@@ -101,7 +102,7 @@ ARM_MOVES = {"h12": ("prep", "home"), "g1": ("arms_front_45", "home")}
 ARM_GOAL_S = 15
 ARM_TIMEOUT_S = 60.0  # s of wall time for each /grasp_frame_target goal's result
 # m, rad: a move that ends without reaching (its timeout, a hold pinned at a joint limit) still
-# reaches within these of its targets, by its last feedback (golem_upper_ik's own tolerance is
+# reaches within these of its targets, by its last feedback (golem_control's own tolerance is
 # about 1 mm, which a walking robot's arms can hover just outside of)
 ARM_TOL_M = 0.01
 ARM_TOL_RAD = 0.05
@@ -139,25 +140,31 @@ def map_scene(out, robot, model, data, base_body):
     pelvis, yaw, origin, res = grid.pelvis, grid.yaw, grid.origin, nav_test.GRID_RES
     solid, clearance, reachable, cell = grid.solid, grid.clearance, grid.reachable, grid.cell
     spawn_cell = grid.spawn_cell
-    gx, gy = pelvis[0] + GOAL_AHEAD * math.cos(yaw), pelvis[1] + GOAL_AHEAD * math.sin(yaw)
-    goal_cell = cell((gx, gy))
     np.savez(os.path.join(out, "scene.npz"), origin=origin, res=res, solid=solid, clearance=clearance,
              reachable=reachable, spawn=pelvis, spawn_yaw=yaw)
     goal = {"robot": robot, "spawn": [float(v) for v in pelvis], "spawn_yaw": yaw,
             "spawn_clearance": float(clearance[spawn_cell]), "grid_origin": origin.tolist(), "res": res,
-            "goal_z": list(z_range), "goal": [gx, gy, yaw], "goal_clearance": float(clearance[goal_cell]),
-            "goal_distance": GOAL_AHEAD}
-    if not reachable[goal_cell]:
-        goal["error"] = (f"the goal {GOAL_AHEAD} m ahead ({gx:.2f}, {gy:.2f}) is not reachable from the spawn "
-                         f"through cells {PATH_CLEARANCE} m clear")
-    elif goal["goal_clearance"] < GOAL_CLEARANCE:
-        goal["error"] = (f"the goal {GOAL_AHEAD} m ahead ({gx:.2f}, {gy:.2f}) is {goal['goal_clearance']:.2f} m "
-                         f"from the nearest obstacle, not in open floor ({GOAL_CLEARANCE} m)")
+            "goal_z": list(z_range), "goal_distance": GOAL_DISTANCE}
+    tried = []
+    for direction, turn in GOAL_DIRECTIONS.items():
+        heading = nav_test._wrap(yaw + math.radians(turn))
+        gx, gy = pelvis[0] + GOAL_DISTANCE * math.cos(heading), pelvis[1] + GOAL_DISTANCE * math.sin(heading)
+        goal_cell = cell((gx, gy))
+        inside = all(0 <= i < n for i, n in zip(goal_cell, solid.shape))
+        if inside and reachable[goal_cell] and clearance[goal_cell] >= GOAL_CLEARANCE:
+            goal.update(goal=[gx, gy, heading], goal_direction=direction, goal_clearance=float(clearance[goal_cell]))
+            break
+        tried.append(f"{direction} {clearance[goal_cell]:.2f} m of room{'' if reachable[goal_cell] else ', unreachable'}"
+                     if inside else f"{direction} off the map")
+    else:
+        goal["error"] = (f"no goal {GOAL_DISTANCE} m from the spawn has {GOAL_CLEARANCE} m of room and a way there "
+                         f"through cells {PATH_CLEARANCE} m clear: {'; '.join(tried)}")
     with open(os.path.join(out, "goal.json"), "w") as f:
         json.dump(goal, f, indent=1)
     print(f"[test_sim_stack] {robot}: spawn pelvis ({pelvis[0]:.3f}, {pelvis[1]:.3f}), yaw {math.degrees(yaw):.1f} "
-          f"deg, {goal['spawn_clearance']:.2f} m of room; goal ({gx:.3f}, {gy:.3f}), "
-          f"{goal['goal_clearance']:.2f} m of room" + (f"; {goal['error']}" if "error" in goal else ""), flush=True)
+          f"deg, {goal['spawn_clearance']:.2f} m of room; "
+          + (goal["error"] if "error" in goal else f"goal {goal['goal_direction']}, ({gx:.3f}, {gy:.3f}), "
+             f"{goal['goal_clearance']:.2f} m of room"), flush=True)
 
 
 class Recorder(bringup_test.StepRecorder):
@@ -325,7 +332,6 @@ class Driver(nav_test.SimDriver):
             o = target.pose.orientation
             o.x, o.y, o.z, o.w = v[3:]
             setattr(goal, arm, target)
-        goal.plan = False
         goal.timeout.sec = ARM_GOAL_S
         self.mark(f"{name}_sent")
         self.arm_error = None
@@ -588,7 +594,7 @@ class Report:
                                     travelled_straight=float(math.hypot(*(end_xyz[:2] - start_xyz[:2]))))
         ok = bool(result.get("success")) and took <= GOAL_TIMEOUT_S and max(err, settled) <= FINAL_TOL
         self.check("goal reached", ok,
-                   f"({gx:.3f}, {gy:.3f}), {GOAL_AHEAD} m ahead of the spawn with {g['goal_clearance']:.2f} m of room: "
+                   f"({gx:.3f}, {gy:.3f}), {GOAL_DISTANCE} m from the spawn ({g['goal_direction']}) with {g['goal_clearance']:.2f} m of room: "
                    f"NavigateToPose status {result.get('status')} (4 = succeeded) after {took:.1f} s of sim time "
                    f"(limit {GOAL_TIMEOUT_S:.0f} s); the true pelvis at the result {err:.3f} m from it, "
                    f"{self.s['t'][last] - self.s['t'][i_end]:.1f} s later {settled:.3f} m (limit {FINAL_TOL} m); "
@@ -709,7 +715,7 @@ class Report:
             self.check("goal in open floor", False, g["error"])
         else:
             self.check("goal in open floor", True,
-                       f"({g['goal'][0]:.3f}, {g['goal'][1]:.3f}), {GOAL_AHEAD} m ahead of the spawn "
+                       f"({g['goal'][0]:.3f}, {g['goal'][1]:.3f}), {GOAL_DISTANCE} m {g['goal_direction']} from the spawn "
                        f"({g['spawn'][0]:.3f}, {g['spawn'][1]:.3f}, yaw {math.degrees(g['spawn_yaw']):.1f} deg), "
                        f"{g['goal_clearance']:.2f} m of room (limit {GOAL_CLEARANCE} m)")
             release = self.stack_up()

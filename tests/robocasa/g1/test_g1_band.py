@@ -20,13 +20,14 @@ import unittest
 import mujoco
 import numpy as np
 
-import function_tests
-import mujoco_env
-import robosuite_common
-import sim_common
-from g1 import g1_robot, g1_robosuite
-from g1.sim_names import NameResolver
-from g1.unitree_interface import SimInterface
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # tests/robocasa
+import function_tests  # noqa: E402
+import mujoco_env  # noqa: E402
+import sim_common  # noqa: E402
+from g1 import g1_robot, g1_robosuite  # noqa: E402
+from g1.sim_names import NameResolver  # noqa: E402
+from g1.unitree_interface import SimInterface  # noqa: E402
+from spawn_room import robot_env_contacts  # noqa: E402
 
 LAYOUT, STYLE, SEED = 9, 9, 42  # the surface probe's G1 kitchen
 HOLD_S = 3.0  # s of sim time hanging with nothing commanding the robot
@@ -82,11 +83,11 @@ def _run(model, data, iface, band, body, lowering, seconds, each_step=None):
 
 
 def _kitchen_contacts(model, data):
-    """Return the robot's penetrating contacts with anything but the floor (robosuite_common.robot_env_contacts)."""
+    """Return the robot's penetrating contacts with anything but the floor (spawn_room.robot_env_contacts)."""
     def floor(geom):
         """Return whether geom is the floor."""
         return (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom) or "").startswith("floor")
-    return [c for c in robosuite_common.robot_env_contacts(model, data) if not (floor(c.geom1) or floor(c.geom2))]
+    return [c for c in robot_env_contacts(model, data) if not (floor(c.geom1) or floor(c.geom2))]
 
 
 def _tilt_deg(data, body):
@@ -99,7 +100,7 @@ def test_spawn_clear_of_floor_and_kitchen():
     env, model, data, resolver, iface, spawn = _sim()
     model, data, resolver, iface, band, body, lowering = _from_spawn()
     assert g1_robosuite.lowest_robot_point_z(env) > 0.0
-    contacts = robosuite_common.robot_env_contacts(model, data)
+    contacts = robot_env_contacts(model, data)
     assert not contacts, f"{len(contacts)} robot<->kitchen contacts at spawn"
     np.testing.assert_allclose(band.hook, g1_robot.BAND_HOOK)
     np.testing.assert_allclose(band.point, band.hook_point(data, body))
@@ -168,7 +169,7 @@ def test_release_drops_limp_robot():
 def test_sim_reads_no_policy():
     """Importing g1_robosuite, which builds the sim's robot, opens nothing of HOMIE's policy.
 
-    It touches no file or directory with "homie" in its path (golem_lowerbody_rl's
+    It touches no file or directory with "homie" in its path (golem_control's
     policies/homie/), puts none on sys.path and imports no such module.
     """
     code = textwrap.dedent("""

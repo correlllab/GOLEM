@@ -1,0 +1,351 @@
+"""
+Turn AgentNode into the tools a language model calls (mcp_server.py serves them).
+
+A method listed in toolnames.py is a tool: its docstring and its arguments are what the model
+reads. A motion returns its goal's number at once, as it can take minutes, and wait_goal follows
+it.
+
+SAFETY: a tool sends nothing AgentNode would refuse. A motion that a tool started is also
+canceled once no tool has been called for `lease` s: whoever started it is gone.
+"""
+
+from collections import OrderedDict
+import contextlib
+import math
+import threading
+import time
+from typing import Literal
+
+from geometry_msgs.msg import PoseStamped
+from golem_slam.workspace import WorkspaceState
+from rosidl_runtime_py import message_to_ordereddict
+
+from .goals import Refused
+
+Arm = Literal['left', 'right']
+# auto: the skill takes the closer one, or for place the one that holds; no empty string, which
+# Gemini refuses in a list of choices
+AutoArm = Literal['left', 'right', 'auto']
+Camera = Literal['head', 'left_hand', 'right_hand']
+
+# s of wall time: the longest wait_goal holds its answer, below every terminal agent's own
+# timeout of a tool call
+WAIT_MAX_SEC = 20.0
+# s of wall time a camera frame may be old
+FRAME_MAX_AGE_SEC = 2.0
+# s of wall time a hand's service may take
+HAND_CALL_SEC = 15.0
+# s one hand move may take
+HAND_MOVE_SEC = 15.0
+# m: the highest a tool lets place drop an object from
+DROP_MAX_M = 0.3
+# characters one give_feedback entry may have, and bytes at which the file takes no more
+FEEDBACK_MAX_CHARS = 4000
+FEEDBACK_FILE_MAX = 1_000_000
+# ended goals wait_goal can still be asked for
+GOALS_KEPT = 50
+
+
+def yaw_deg(rotation):
+    """Return the heading (deg, counter-clockwise from +x) of a level Quaternion."""
+    return math.degrees(2.0 * math.atan2(rotation.z, rotation.w))
+
+
+class Toolbox:
+    """Hold the tools and the goals they started; tools are callable from any thread."""
+
+    def __init__(self, agent, lease, feedback_file):
+        """
+        Serve AgentNode `agent`; give_feedback appends to the Path feedback_file.
+
+        lease (s) is the module docstring's, ValueError if not > 0.
+        """
+        if not lease > 0.0:
+            raise ValueError('mcp_lease_sec must be positive')
+        self._agent = agent
+        self._lease = lease
+        self._feedback_file = feedback_file
+        self._lock = threading.Lock()
+        self._goals = OrderedDict()    # number -> GoalCall
+        self._last_number = 0
+        self._motion = None            # the last motion a tool started
+        self._calls = 0                # tools running now
+        self._last_call = time.monotonic()
+
+    @contextlib.contextmanager
+    def in_use(self):
+        """Hold the lease while a tool runs, and start it again after."""
+        with self._lock:
+            self._calls += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._calls -= 1
+                self._last_call = time.monotonic()
+
+    def watch_lease(self):
+        """Cancel the motion a tool started when nobody has called one for the lease."""
+        with self._lock:
+            motion = self._motion
+            idle = 0.0 if self._calls else time.monotonic() - self._last_call
+        if motion is not None and not motion.done() and idle > self._lease:
+            self._agent.get_logger().error(
+                f'canceling {motion.name}: no tool call for {idle:.0f} s',
+                throttle_duration_sec=5.0)
+            motion.cancel()
+
+    def _start(self, name, moves=True, timeout=None, **fields):
+        """Send a goal of action `name` with `fields` and return what wait_goal takes."""
+        if fields.get('arm') == 'auto':
+            fields['arm'] = ''
+        goal = self._agent.action_table[name].kind.Goal(**fields)
+        if timeout is not None:
+            if not 0.0 < timeout < 1e5:
+                raise Refused('the time limit must be positive')
+            goal.timeout.sec = math.ceil(timeout)
+        call = self._agent.send_goal(name, goal)
+        with self._lock:
+            self._last_number += 1
+            number = self._last_number
+            self._goals[number] = call
+            while len(self._goals) > GOALS_KEPT:
+                self._goals.popitem(last=False)
+            if moves:
+                self._motion = call
+        return {'goal_id': number, 'status': 'started', 'next': 'call wait_goal until it ended'}
+
+    # --- reading ----------------------------------------------------------------------------
+
+    def get_state(self) -> dict:
+        """
+        Return the robot's state: pose, hands, whether it may move, and what is missing.
+
+        pose_map is the base on the map: x, y in m, heading in deg counter-clockwise from +x.
+        Hands are in m in the pelvis frame: x forward, y left, z up. Tools under `unavailable`
+        have no server now.
+        """
+        agent = self._agent
+        with self._lock:
+            running = {number: call.name for number, call in self._goals.items()
+                       if not call.done()}
+        pose = agent.robot_pose()
+        policy = agent.latest.get('control_policy')
+        state = {
+            'robot': agent.robot,
+            'may_move': agent.halt_reason() or 'yes',
+            'control_policy': policy.data if policy is not None else 'unknown',
+            'running_goals': running,
+            'pose_map': None if pose is None else {
+                'x': round(pose.transform.translation.x, 3),
+                'y': round(pose.transform.translation.y, 3),
+                'heading_deg': round(yaw_deg(pose.transform.rotation), 1)},
+            'walking_area': self._walking_area(),
+            'hands': {},
+            'silent_sensors': agent.silent_streams(),
+            'unavailable': [name for name, up in agent.available().items() if not up],
+        }
+        for arm in ('left', 'right'):
+            hand = {}
+            measured = agent.latest[f'{arm}_hand_pose']
+            if measured is not None:
+                p = measured.pose.position
+                hand['position'] = [round(v, 3) for v in (p.x, p.y, p.z)]
+            gripper = agent.latest.get(f'{arm}_gripper')
+            if gripper is not None:
+                hand.update(opening_mm=round(gripper.position, 1), force_n=round(gripper.force, 1),
+                            contact=gripper.contact_detected)
+            state['hands'][arm] = hand
+        return state
+
+    def _walking_area(self):
+        """Return what the workspace node says of the polygon Nav2 may walk in."""
+        latest = self._agent.latest['workspace']
+        if latest is None:
+            return 'unknown: navigation is not running'
+        state = WorkspaceState.from_json(latest.data)
+        if not state.ready:
+            return f'not ready: {state.reason}'
+        return {'corners_map': [[round(v, 2) for v in corner]
+                                for corner in state.workspace.polygon.tolist()]}
+
+    def look(self, camera: Camera = 'head') -> list:
+        """Return what a camera sees now, as an image. The G1 has only the head camera."""
+        name = f'{camera}_color'
+        if name not in self._agent.latest:
+            raise Refused(f'this robot has no {camera} camera')
+        age = self._agent.age(name)
+        if age > FRAME_MAX_AGE_SEC:
+            raise Refused(f'no picture from the {camera} camera' if age == math.inf else
+                          f'the {camera} camera stopped {age:.0f} s ago')
+        return [f'{camera} camera, {age:.1f} s old', bytes(self._agent.latest[name].data)]
+
+    def wait_goal(self, goal_id: int, seconds: float = WAIT_MAX_SEC) -> dict:
+        """
+        Wait up to `seconds` (at most 20) for a goal to end; return its progress or its result.
+
+        While the status is `running`, call it again: a motion nobody follows is canceled.
+        """
+        with self._lock:
+            call = self._goals.get(goal_id)
+        if call is None:
+            raise Refused(f'no goal {goal_id}')
+        if not call.wait(min(max(0.0, seconds), WAIT_MAX_SEC)):
+            feedback = call.feedback
+            return {'goal_id': goal_id, 'goal': call.name, 'status': 'running',
+                    'progress': None if feedback is None else message_to_ordereddict(feedback)}
+        answer = {'goal_id': goal_id, 'goal': call.name,
+                  'status': 'succeeded' if call.succeeded else 'failed'}
+        if call.error:
+            answer['error'] = call.error
+        if call.result is not None:
+            answer['result'] = message_to_ordereddict(call.result)
+        return answer
+
+    def cancel(self) -> dict:
+        """Cancel the running motion, whoever started it. Not an emergency stop."""
+        motion = self._agent.cancel_motion()
+        if motion is None:
+            return {'status': 'nothing was moving'}
+        ended = motion.wait(5.0)
+        return {'goal': motion.name,
+                'status': 'stopped' if ended else 'cancel sent, the goal has not ended yet'}
+
+    def recall(self, query: str, count: int = 3) -> dict:
+        """Search the pictures the robot has taken for `query`; return where it stood (goal)."""
+        return self._start('retrieve_memory', moves=False, query=query, top_k=count)
+
+    def get_robocasa_task(self) -> dict:
+        """
+        Return the simulated kitchen's task: its name, and its instruction in words.
+
+        Carry it out only when the user asks for it. It does not say where things are or whether
+        the task is done: look. The real robot has no such task.
+        """
+        latest = self._agent.latest
+        name, goal = latest['robocasa_task_name'], latest['robocasa_task_goal']
+        if name is None or goal is None:
+            raise Refused('no RoboCasa task: this is the real robot, or the simulator is not up')
+        return {'name': name.data, 'instruction': goal.data}
+
+    def give_feedback(self, text: str) -> dict:
+        """
+        Write a remark on the robot's software to a file its developers read later.
+
+        For a tool that misled you, failed for no clear reason or is missing: say what you tried,
+        what you expected and what happened, one problem per call. Nobody reads it now, so tell
+        the user what matters to them yourself.
+        """
+        text = text.strip()
+        if not text or len(text) > FEEDBACK_MAX_CHARS:
+            raise Refused(f'the feedback must have 1 to {FEEDBACK_MAX_CHARS} characters')
+        agent, path = self._agent, self._feedback_file
+        policy = agent.latest.get('control_policy')
+        entry = (f"## {time.strftime('%Y-%m-%d %H:%M:%S')}, {agent.robot}, "
+                 f'domain {agent.context.get_domain_id()}, '
+                 f"policy {policy.data if policy is not None else 'unknown'}\n\n{text}\n\n")
+        try:
+            with self._lock:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.exists() and path.stat().st_size > FEEDBACK_FILE_MAX:
+                    raise Refused(f'{path} is full: its reader must empty it')
+                with path.open('a', encoding='utf-8') as file:
+                    file.write(entry)
+        except OSError as error:
+            raise Refused(f'cannot write the feedback: {error}') from error
+        return {'status': 'written', 'file': str(path)}
+
+    # --- moving -----------------------------------------------------------------------------
+
+    def step(self, forward_m: float = 0.0, left_m: float = 0.0,
+             turn_left_deg: float = 0.0) -> dict:
+        """
+        Walk a short way from here: at most 0.5 m and 57 deg. Negative is back, right, clockwise.
+
+        Stops short of mapped obstacles. The result says how far the base really moved.
+        """
+        if not (forward_m or left_m or turn_left_deg):
+            raise Refused('no distance given: set forward_m, left_m or turn_left_deg')
+        return self._start('step', dx=float(forward_m), dy=float(left_m),
+                           dyaw=math.radians(turn_left_deg))
+
+    def go_to(self, x: float, y: float, heading_deg: float) -> dict:
+        """
+        Walk to a pose on the map, round obstacles. See pose_map in get_state.
+
+        Refused while the arms are out or a hand may hold something: navigate walks then.
+        """
+        target = PoseStamped()
+        target.header.frame_id = 'map'
+        target.pose.position.x, target.pose.position.y = float(x), float(y)
+        half = math.radians(heading_deg) / 2.0
+        target.pose.orientation.z, target.pose.orientation.w = math.sin(half), math.cos(half)
+        return self._start('navigate_to_pose', pose=target)
+
+    def navigate(self, target_object: str, time_limit_sec: float = 600.0) -> dict:
+        """Find an object, exploring if need be, and walk until it is in view."""
+        return self._start('navigate', timeout=time_limit_sec, target_object=target_object)
+
+    def explore(self, time_limit_sec: float = 300.0) -> dict:
+        """Walk to unknown parts of the map until it is complete."""
+        return self._start('frontier_explore', timeout=time_limit_sec)
+
+    def locate(self, target_object: str, arm: AutoArm = 'auto',
+               time_limit_sec: float = 120.0) -> dict:
+        """Find an object without walking; the arms may move to aim the hand cameras."""
+        return self._start('locate', timeout=time_limit_sec, target_object=target_object, arm=arm)
+
+    def grasp(self, target_object: str, arm: AutoArm = 'auto', from_above: bool = False,
+              time_limit_sec: float = 300.0) -> dict:
+        """
+        Pick up an object and lift it. The hand holds it until place or set_hand opens it.
+
+        Name the part to hold when it matters: 'screwdriver handle'.
+        """
+        return self._start('grasp', timeout=time_limit_sec, target_object=target_object, arm=arm,
+                           top_down=from_above)
+
+    def place(self, place_target: str, arm: AutoArm = 'auto', drop_height_m: float = 0.0,
+              time_limit_sec: float = 180.0) -> dict:
+        """
+        Set the held object down on something, such as 'blue block'. Grasp it first.
+
+        A drop_height_m above 0 opens the hand that far above the target instead, as for 'bowl'.
+        The object can be released although the goal failed: read the message, then look.
+        """
+        if not 0.0 <= drop_height_m <= DROP_MAX_M:
+            raise Refused(f'drop_height_m must be from 0 to {DROP_MAX_M}')
+        return self._start('place', timeout=time_limit_sec, place_target=place_target, arm=arm,
+                           height=float(drop_height_m))
+
+    def move_hand(self, arm: Arm, forward_m: float = 0.0, left_m: float = 0.0,
+                  up_m: float = 0.0) -> dict:
+        """
+        Move one hand at most 0.10 m in a straight line from where it is, keeping its angle.
+
+        It does not avoid obstacles: look first. Prefer grasp and place.
+        """
+        if not (forward_m or left_m or up_m):
+            raise Refused('no distance given: set forward_m, left_m or up_m')
+        measured = self._agent.latest[f'{arm}_hand_pose']
+        if measured is None:
+            raise Refused(f'no measured pose of the {arm} hand')
+        target = PoseStamped()
+        target.header.frame_id = 'pelvis'
+        start = measured.pose.position
+        target.pose.position.x = start.x + forward_m
+        target.pose.position.y = start.y + left_m
+        target.pose.position.z = start.z + up_m
+        target.pose.orientation = measured.pose.orientation
+        return self._start('grasp_frame_target', timeout=HAND_MOVE_SEC, **{arm: target})
+
+    def set_hand(self, arm: Arm, action: Literal['open', 'close']) -> dict:
+        """Open or close a hand where it is. Opening drops what it holds."""
+        hand = 'gripper' if self._agent.robot == 'h12' else 'hand'
+        name = f'{arm}_{hand}_{action}'
+        future = self._agent.call(name, self._agent.service_table[name].kind.Request())
+        answered = threading.Event()
+        future.add_done_callback(lambda _: answered.set())
+        if not answered.wait(HAND_CALL_SEC):
+            raise Refused(f'{name} did not answer in {HAND_CALL_SEC:.0f} s')
+        return message_to_ordereddict(future.result())

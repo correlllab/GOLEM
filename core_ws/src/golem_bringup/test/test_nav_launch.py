@@ -6,7 +6,7 @@ and the sim's or the real robot's arguments, beside the leg node the sim
 always starts; on the real robot also the MID-360 driver. The real and sim
 launches pass use_nav on. use_skills starts golem_skills on the G1 bringup. The
 H1-2's includers pass robot h12. Needs the workspace built and sourced
-(golem_bringup, golem_ros2_models, golem_slam and golem_upper_ik installed).
+(golem_bringup, golem_ros2_models, golem_slam and golem_control installed).
 """
 
 import importlib.util
@@ -32,6 +32,8 @@ SLAM_SHARE = get_package_share_directory('golem_slam')
 NAV_LAUNCH = os.path.join(SLAM_SHARE, 'launch', 'navigation.launch.py')
 G1_CONFIG = os.path.join(SLAM_SHARE, 'config', 'g1')
 SIM = dict(sim='true', use_sim_time='true')
+# golem_slam's defaults: no saved place is loaded
+NEW_MAP = {'load_map': ''}
 REAL_VERIFIED = dict(safety_config='split', start_position_verified='true')
 
 
@@ -39,7 +41,7 @@ def _includes(**args):
     """
     Return the IncludeLaunchDescription actions g1_core starts with args.
 
-    Not the golem_safety and golem_upper_ik launch files, which start the core's own nodes.
+    Not the golem_safety and golem_control launch files, which start the core's own nodes.
     """
     return _core(**args)[1]
 
@@ -54,6 +56,7 @@ def _nav_include(**args):
     """Return (path, {argument: value}) of golem_slam's launch file g1_core includes with args."""
     (include,) = [i for i in _includes(**args) if _location(i) == NAV_LAUNCH]
     context = LaunchContext()
+    context.launch_configurations.update(NEW_MAP)
     include.launch_description_source.get_launch_description(context)  # resolves its location
     path = include.launch_description_source.location
 
@@ -114,7 +117,7 @@ def test_real_bringup_starts_the_lidar_driver_and_the_real_fastlio_config():
                            'g1_real_drivers.launch.py')
     assert sorted(_location(i) for i in includes) == sorted([drivers, NAV_LAUNCH])
     path, arguments = _nav_include(**passed)
-    assert arguments == {'robot': 'g1', 'use_sim_time': 'false'}
+    assert arguments == {'robot': 'g1', 'use_sim_time': 'false', **NEW_MAP}
     nodes = _nav_nodes(path, arguments)
     _, values, files = nodes['fast_lio']
     assert files == [os.path.join(G1_CONFIG, 'fastlio.yaml')]
@@ -137,10 +140,10 @@ def test_sim_bringup_includes_navigation():
     passed = _passed_to_core('g1_sim.launch.py', use_nav='true')
     assert passed['use_nav'] == 'true'
     # The leg node starts; navigation comes with the core, on sim time.
-    assert 'lowerbody_controller_node' in _core_nodes(**passed)
+    assert 'lower_control_node' in _core_nodes(**passed)
     path, arguments = _nav_include(**passed)
     assert path == NAV_LAUNCH
-    assert arguments == {'robot': 'g1', 'use_sim_time': 'true',
+    assert arguments == {'robot': 'g1', 'use_sim_time': 'true', **NEW_MAP,
                          'fast_lio_config': os.path.join(G1_CONFIG, 'fastlio_sim.yaml')}
     assert arguments['fast_lio_config'].endswith('config/g1/fastlio_sim.yaml')
 
@@ -188,7 +191,7 @@ def test_sim_nav_with_the_legs():
     """The sim always starts the leg node, which Nav2 drives through /cmd_vel."""
     passed = _passed_to_core('g1_sim.launch.py', use_nav='true')
     nodes = _core_nodes(**passed)
-    assert nodes['lowerbody_controller_node'].parameters['config'] == 'sim'
+    assert nodes['lower_control_node'].parameters['config'] == 'sim'
     path, arguments = _nav_include(**passed)
     assert path == NAV_LAUNCH
     assert arguments['fast_lio_config'] == os.path.join(G1_CONFIG, 'fastlio_sim.yaml')
@@ -198,7 +201,7 @@ def test_real_nav_with_the_legs():
     """The real G1 with verified legs starts both navigation and the leg node."""
     passed = _passed_to_core('g1_real_robot.launch.py', **REAL_VERIFIED)
     assert (passed['sim'], passed['use_nav']) == ('false', 'true')
-    assert 'lowerbody_controller_node' in _core_nodes(**passed)
+    assert 'lower_control_node' in _core_nodes(**passed)
 
 
 def _launch_module(path):
@@ -211,7 +214,7 @@ def _launch_module(path):
 
 @pytest.mark.parametrize('package, launch_file', [
     ('golem_bringup', 'h12/h12_sim.launch.py'),
-    ('golem_bringup', 'h12/h12_real_robot.launch.py'),
+    ('golem_bringup', 'h12/h12_real.launch.py'),
     ('golem_bringup', 'h12/lmg_sim.launch.py'),
     ('golem_bringup', 'h12/lmg_real.launch.py'),
     ('golem_bringup', 'h12/h12_real_slam.launch.py'),

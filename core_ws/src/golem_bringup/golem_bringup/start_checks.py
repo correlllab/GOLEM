@@ -3,7 +3,7 @@ Say in the desktop's launch terminal what the skills would be missing on the rea
 
 Every CHECK_SEC the node looks at:
 - what drives the robot (the whole-body policy, the leg controller or neither, from their
-  latched topics), and whether step_gait fits it;
+  latched topics);
 - the map's publisher: another one means the robot's SLAM restarted (said once);
 - the robot's clock against this computer's, from the stamps it puts on /joint_states;
 - the arm planner's service;
@@ -34,12 +34,11 @@ CAMERAS = {'head': 15.0, 'left_hand': 30.0, 'right_hand': 30.0}
 # what is counted -> the camera_info topic under /realsense/<camera>/ beside it
 STREAMS = {'colour': 'color/camera_info', 'aligned depth': 'aligned_depth_to_color/camera_info'}
 PLAN_SERVICE = '/plan_arm_trajectory'
-# latched by lmg_deploy's marl_deploy_node (lmg_real): the policy's <run>/<agent>
-WHOLE_BODY_TOPIC = '/marl_deploy_node/policy'
-# latched by the same node, also before it named its policy: the state it is in
-WHOLE_BODY_STATE_TOPIC = '/marl_deploy_node/state'
-# latched by golem_lowerbody_rl's node (h12_real_robot): the policy driving the legs, or idle
-LEGS_TOPIC = '/lowerbody/active_policy'
+# latched by golem_control's locomotion nodes (/control/active_policy and /control/state)
+POLICY_TOPIC = '/control/active_policy'
+STATE_TOPIC = '/control/state'
+WHOLE_BODY_NODE = 'whole_body_control_node'
+LOWER_NODE = 'lower_control_node'
 
 # the fault of what may be off on purpose, said once
 OFF = 'off'
@@ -95,24 +94,20 @@ def camera_report(camera, rates, driven=True, expected=True):
     return fault, f'camera {camera}: {"; ".join(parts)}'
 
 
-def robot_report(whole_body, legs, step_gait):
+def robot_report(whole_body, legs):
     """
     Return (fault, text) for what drives the robot.
 
     `whole_body`: the policy its node announces ('' when unnamed) or None without that node;
-    `legs`: whether the leg node runs; `step_gait`: golem_skills' choice of step settings.
+    `legs`: whether the leg node runs.
     """
     if whole_body is not None and legs:
         return 'two', ('robot: the whole-body policy and the leg controller both run. Stop one: '
                        'they share the arm action and the command inputs')
     if whole_body is not None:
-        text = f'robot: whole-body policy {whole_body or "without a name"}'
-        if not step_gait:
-            return 'almi steps', (f"{text}, but /skill/step uses the ALMI legs' settings; "
-                                  'step_gait:=lmg_deploy uses those measured in the sim')
-        return '', text
+        return '', f'robot: whole-body policy {whole_body or "without a name"}'
     if legs:
-        return '', 'robot: leg controller (golem_lowerbody_rl)'
+        return '', 'robot: leg controller (golem_control)'
     return OFF, ('robot: no controller heard. Either it is not started yet '
                  '(start_position_verified:=true starts it) or the robot runs only sensors '
                  '(h12_real_slam)')
@@ -139,11 +134,11 @@ class StartChecks(Node):
                 CameraInfo, f'/realsense/{camera}/{STREAMS[name]}',
                 lambda _, key=(camera, name): self._count(key), qos_profile_sensor_data)
         self._planner = self.create_client(PlanArmTrajectory, PLAN_SERVICE)
-        self._step_gait = self.declare_parameter('step_gait', '').value
         self._policy = ''
-        self.create_subscription(
-            String, WHOLE_BODY_TOPIC, self._on_policy,
-            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self._state = ''
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(String, POLICY_TOPIC, self._on_policy, latched)
+        self.create_subscription(String, STATE_TOPIC, self._on_state, latched)
         # the ids of every /map publisher so far, and how many came after the first
         self._map_ids, self._map_new = set(), 0
         self.create_timer(CHECK_SEC, self.look)
@@ -154,8 +149,12 @@ class StartChecks(Node):
             (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds * 1e-9)
 
     def _on_policy(self, msg):
-        """Keep the policy the whole-body node announces."""
+        """Keep the policy the locomotion controller announces."""
         self._policy = msg.data
+
+    def _on_state(self, msg):
+        """Keep the lifecycle state the locomotion controller announces."""
+        self._state = msg.data
 
     def _map_report(self):
         """Return (fault, text) for the map; a new publisher's makes remembered positions wrong."""
@@ -182,16 +181,27 @@ class StartChecks(Node):
         found = {'clock': clock_report(list(self._delays))}
         found['map'] = self._map_report()
         # A latched message outlives its publisher here, so the publisher is asked for.
-        whole_body = None
-        if self.count_publishers(WHOLE_BODY_TOPIC):
-            whole_body = self._policy
-        elif self.count_publishers(WHOLE_BODY_STATE_TOPIC):
-            whole_body = ''
-        legs = self.count_publishers(LEGS_TOPIC) > 0
-        found['robot'] = robot_report(whole_body, legs, self._step_gait)
+        policy_pubs = self.get_publishers_info_by_topic(POLICY_TOPIC)
+        state_pubs = self.get_publishers_info_by_topic(STATE_TOPIC)
+        nodes = {info.node_name for info in policy_pubs} | {info.node_name for info in state_pubs}
+        whole_body, legs = None, False
+        if WHOLE_BODY_NODE in nodes or LOWER_NODE in nodes:
+            if WHOLE_BODY_NODE in nodes:
+                whole_body = self._policy if policy_pubs else ''
+            legs = LOWER_NODE in nodes
+        elif len(state_pubs) > 1 or len(policy_pubs) > 1:
+            whole_body, legs = self._policy, True
+        elif policy_pubs or state_pubs:
+            if (self._policy and '/' in self._policy) or self._state in (
+                'waiting_heartbeat', 'waiting_state', 'prepose', 'waiting_confirm', 'engaged'
+            ) or (not self._policy and not self._state):
+                whole_body = self._policy if policy_pubs else ''
+            else:
+                legs = True
+        found['robot'] = robot_report(whole_body, legs)
         ready = self._planner.service_is_ready()
-        # without a controller nobody takes arm goals, so the planner may be off too
-        missing = 'missing' if legs or whole_body is not None else OFF
+        # golem_skills calls the arm planner for both the split and whole-body stacks
+        missing = 'missing' if (whole_body is not None or legs) else OFF
         found['planner'] = ('', 'arm planner: running') if ready else (
             missing, f'arm planner: {PLAN_SERVICE} is not there; planned arm goals will be '
                      'refused. Start golem_ompl')

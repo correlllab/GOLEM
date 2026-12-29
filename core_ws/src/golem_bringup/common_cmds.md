@@ -20,8 +20,8 @@ ros2 action list -t
 ```
 
 Verify a true heartbeat, completed startup and stable stance. Check each
-goal’s result before the next. A registered endpoint can still be a stub.
-For the separate whole-body policy use [LMG startup](../lmg_deploy/README.md#running-in-the-sim).
+goal’s result before the next.
+For the separate whole-body policy use [golem_control](../golem_control/README.md).
 
 ## Public interfaces
 
@@ -37,7 +37,8 @@ ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
   "{dy: 0.2}" --feedback
 ```
 
-Wait for the active step to finish. Overlapping step requests are rejected.
+One skill runs at a time. A goal sent meanwhile is accepted and aborted at once with
+`busy: <skill> is running`; after a cancel, wait for the result before the next goal.
 Read `outcome`, `message` and `moved_dx`, `moved_dy`, `moved_dyaw`. A step can
 be shortened. Stop arm work on `UNSTEADY`. Check actual pose after `OVERSHOT`.
 
@@ -74,8 +75,8 @@ ros2 action send_goal /skill/navigate custom_ros_messages/action/SkillNavigate \
   "{target_object: 'yellow block', explore_timeout: {sec: 300, nanosec: 0}}" --feedback
 ```
 
-Start Nav2, `embedding_server` and `object_memory` first. No bringup starts
-the last two. A failed search says what ended it:
+Nav2 runs with the robot's launch, and `embedding_server` and `object_memory` with
+`h12_desktop.launch.py` (`use_memory:=false` leaves both out). A failed search says what ended it:
 
 - everything reachable in the workspace has been observed
 - the explore limit was reached: `explore_timeout` in the goal, or the skills
@@ -83,8 +84,8 @@ the last two. A failed search says what ended it:
 - the goal's own `timeout` ran out, which bounds the whole skill
 - a cancel, a lost safety heartbeat or a workspace no longer in force
 
-`memory_navigate` (default false) lets `/skill/grasp` and `/skill/pick_place`
-search the same way when their object is not in view. `memory_min_score` drops
+`memory_navigate` (default false) lets `/skill/grasp`
+search the same way when its object is not in view. `memory_min_score` drops
 weak matches and `memory_max_views` bounds the remembered places visited.
 
 ### Grasp
@@ -103,20 +104,12 @@ ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
 The skill checks the grip and attempts a lift. Read the result for a short
 lift or lost object. Verify the measured pose before commanding more motion.
 
-### Pick and place
-
-Use this for a new pick followed by release above the destination. The skill
-detects the destination first. Budget time for detection, grasp and release.
-The inner grasp budget reserves 60 s for placement with a 10 s minimum for
-the grasp. The outer timeout still applies.
-
-```bash
-ros2 action send_goal /skill/pick_place custom_ros_messages/action/SkillPickPlace \
-  "{target_object: 'mug', place_target: 'sink', arm: 'right', timeout: {sec: 300, nanosec: 0}}" \
-  --feedback
-```
-
 ### Place an object already held
+
+To pick and place, send `/skill/grasp`, read its result, then send
+`/skill/place`. The hand keeps its grip between the two, and `/skill/step` may
+move the robot in between. `/skill/place` refuses while the last grasp's object
+was not lifted.
 
 ```bash
 # set what a hand holds down on the purple block; the skill finds the holding hand
@@ -133,11 +126,12 @@ retreat status. A failed verification can follow a successful release.
 ### Grasp-frame targets
 
 Inspect `/left_grasp_frame_pose` and `/right_grasp_frame_pose` before
-choosing an absolute pose. An omitted arm retains its target. The standard
-controller resolves other TF frames once. LMG uses stance targets, plans the
-torso with the arms and refuses a goal without a clear path. See
-[upper IK](../golem_upper_ik/README.md#grasp-frame-targets) and
-[LMG](../lmg_deploy/README.md).
+choosing an absolute pose. An omitted arm retains its target. Both
+`upper_control_node` (split) and `whole_body_control_node` in `golem_control`
+serve the exact same direct pose-tracking `/grasp_frame_target` contract,
+resolving non-`pelvis` TF frames once (collision-free path planning lives in
+`golem_ompl` and is called by `golem_skills`). See
+[golem_control](../golem_control/README.md).
 
 ```bash
 # right grasp frame to a point in front of the robot, the wrist level (pelvis frame)
@@ -145,20 +139,15 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
   "{right: {header: {frame_id: pelvis},
             pose: {position: {x: 0.40, y: -0.25, z: 0.10},
                    orientation: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}}},
-    plan: true, timeout: {sec: 30}}" \
+    timeout: {sec: 30}}" \
   --feedback
 ```
 
 For interactive goals, run `ros2 run golem_bringup grasp_frame_target_gui`
 with a display. Use Sync to measured before adjusting position in metres
-or orientation in degrees. Planning is enabled by default. On the H1-2,
-Sample left, Sample right and Sample both load a random goal from the policy's
-training distribution, crouching goals included, and leave the arms' ticks as
-they are. They turn live sending off and send nothing until you click Send,
-which sends only the ticked arms. Sample both checks that the arms clear each
-other at the goal. Goals sent while one runs wait their turn; Cancel ends all of them.
-Keep the plan tick on. `lmg_deploy` refuses a sampled goal
-that touches the robot or needs a crouch, and says why in the status line.
+or orientation in degrees. Goals are sent directly to `/grasp_frame_target`
+without obstacle planning, so keep the workspace clear. Goals sent while one
+runs wait their turn; Cancel ends all of them.
 
 ### Frontier exploration
 
@@ -178,8 +167,8 @@ corresponding type from `ros2 action list -t` for fields and units.
 Inspect `ros2 param describe /golem_skills grasp_method` before changing
 the method. The next goal uses the new value.
 
-**Timeouts depend on the skill.** A zero or omitted deadline lets `grasp`,
-`pick_place` and `place` run until completion, cancellation or failure.
+**Timeouts depend on the skill.** A zero or omitted deadline lets `grasp`
+and `place` run until completion, cancellation or failure.
 `step` calculates a deadline from the motion. `frontier_explore` uses the
 node’s `default_timeout`. Supply a positive duration for an explicit deadline.
 Check the action result after cancellation. If acceptance times out, the
@@ -195,19 +184,19 @@ Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
 only with feet loaded and the operator ready. A silent leg controller can
 leave the last targets active. A canceled action is not an emergency stop.
 
-Run `h12_real_desktop.launch.py` for perception and skills, with the same
+Run `h12_desktop.launch.py` for perception and skills, with the same
 command whatever runs onboard. It starts `golem_skills` and the model servers:
 don't start another `golem_skills` by hand, or two nodes answer the same goals.
-The hand cameras start with it when they are plugged into that computer.
+The hand cameras start with the robot's launch.
 
 Its `start check:` lines name the policy the robot runs and say when the
 robot's clock is off, the arm planner is missing, or a camera is lost, silent
 or slow. They stop nothing and don't see an image lost on the network, so read
 them before the first goal and still check the images.
 
-Under `lmg_real.launch.py` consider `step_gait:=lmg_deploy`: the default step
-settings were measured for the ALMI legs. The policy's own were measured in
-simulation only, so try `/skill/step` on the gantry first.
+Under `lmg_real.launch.py` `/skill/step` uses the settings measured for the policy the
+robot runs, in simulation only, so try it on the gantry first. A policy without measured
+settings is refused.
 
 After an estop restart the desktop launch as well as the robot: `golem_skills`
 refuses every arm move until then.
@@ -220,7 +209,7 @@ coordinates blindly to hardware.
 - Check both [closed-loop tests](../../../tests/sim/README.md) for arm motion
   while walking. Use [Blocks](../../../tests/blocks/README.md) for manipulation
   with simulated masks. Check every action result as well as the test exit code.
-- Missing arm action — inspect [startup and pairing](../golem_upper_ik/README.md#behavior).
+- Missing arm action — inspect [golem_control](../golem_control/README.md).
 - No heartbeat or a latch — inspect [safety events](../golem_safety/README.md#testing-and-troubleshooting)
   and restart the whole bringup after resolving the cause.
 - Detection or grip failure — check visibility, target description, selected

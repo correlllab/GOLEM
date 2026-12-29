@@ -378,6 +378,8 @@ prepare_mounts() {
             require_file "$GOLEM_ROOT/core_ws/cyclonedds.xml"
             require_dir "$GOLEM_ASSETS_DIR/graspgenx/assets/magpie"
             require_dir "$GOLEM_ASSETS_DIR/graspgenx/assets/meshes/magpie"
+            # Claude Code's login, readable by the container's root and this user only.
+            [ -d "$GOLEM_CACHE_DIR/claude" ] || mkdir -p -m 700 "$GOLEM_CACHE_DIR/claude"
             ;;
     esac
 }

@@ -26,7 +26,7 @@ NON_BODY_JOINT = {
 H12_HINGES = {f'{g}_{s}_hinge_{i}' for g in ('lg', 'rg') for s in ('left', 'right')
               for i in (1, 2, 3)}
 # sha256 of CL_Assets' g1/g1_sphere.urdf, installed verbatim: the lab's sphere model with
-# the optimiser-fitted torso column (CL_Assets/README.md). golem_upper_ik's G1 d_min and its
+# the optimiser-fitted torso column (CL_Assets/README.md). golem_control's G1 d_min and its
 # tests' distances hold for this file; a changed sphere model must change this too.
 G1_SPHERE_SHA256 = '68c5e5cf93a6fcb5958f98dc88909be0632dd1165500adf6d1b4e8d64225dcf0'
 
@@ -207,7 +207,7 @@ def test_pinocchio_loads_the_sphere_model_with_its_srdf(robot):
 
 
 def test_g1_sphere_model_is_the_pinned_file():
-    """The installed G1 sphere model is the file golem_upper_ik's distances were set for."""
+    """The installed G1 sphere model is the file golem_control's distances were set for."""
     with open(paths.collision_paths('g1')[0], 'rb') as f:
         assert hashlib.sha256(f.read()).hexdigest() == G1_SPHERE_SHA256
 

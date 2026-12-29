@@ -1,22 +1,25 @@
 """
 Build golem_slam's navigation graph, one for every robot (launch/navigation.launch.py).
 
-The robot argument picks a config directory, config/<robot>/: FAST-LIO
-(fastlio.yaml), Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline
-profile (pipeline.yaml: the lidar link, the scan's height band, level_odom's
-values, the arm links that widen the local costmap's footprint and the workspace's
-stop margin). The nodes,
-their executables and remaps are the same on every robot. Nav2's velocity
-smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names
-another topic.
+The robot argument picks a config directory, config/<robot>/: FAST-LIO (fastlio.yaml),
+Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline profile (pipeline.yaml: the
+lidar link, the scan's height band, level_odom's values, the fingers self_filter joins,
+the arm links that widen the local costmap's footprint and the workspace's stop margin).
+The nodes, their executables and remaps are the same on every robot. Nav2's velocity
+smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names another topic.
 
 Every node starts at once, with no delays or conditions, except dynamic_footprint, which
 needs arm_footprint; each waits for its inputs (TF, clouds, the map) itself. Data flows:
 MID-360 -> FAST-LIO -> self_filter -> level_odom, OctoMap and level_cloud ->
 pointcloud_to_laserscan -> slam_toolbox, and Nav2 on OctoMap's /projected_map and the
 scan. The launch stops before any node starts when the robot has no config directory or
-its pipeline.yaml lacks a key. It needs the robot's state (robot_state_publisher with
-joint states) from the including bringup.
+its pipeline.yaml lacks a key.
+
+With load_map the map is not new: OctoMap starts with a saved place's octree and the workspace
+node with its polygon, and level_odom finds the robot in the octree, so that odom, and with it
+the map, has the place's origin. The place (golem_slam.places) is checked before any node starts.
+
+It needs the robot's state (robot_state_publisher with joint states) from the including bringup.
 """
 import os
 
@@ -33,15 +36,36 @@ from launch_ros.parameter_descriptions import ParameterValue
 from nav2_common.launch import RewrittenYaml
 
 from golem_slam.body_to_pelvis import LIVOX_FRAME, static_transform_arguments, transform
-from golem_slam.places import storage_dir
+from golem_slam import places
 
 # Where Nav2's velocity smoother publishes unless nav_cmd_vel_topic names another
 # topic: the robot's /cmd_vel, which the leg controllers walk on.
 DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
-                 ('level_odom', 'min_floor_depth'), ('footprint', 'arm_links'),
-                 ('footprint', 'padding'), ('workspace', 'stop_margin'))
+                 ('level_odom', 'min_floor_depth'), ('self_filter', 'finger_pairs'),
+                 ('footprint', 'arm_links'), ('footprint', 'padding'),
+                 ('workspace', 'stop_margin'))
+
+
+def loaded_place(places_dir, name, robot):
+    """
+    Return the paths of a place's octree and polygon, '' for each it has not.
+
+    name: the place, '' for none. RuntimeError, before any node starts: the place cannot be
+    used or was saved with another robot.
+    """
+    if not name:
+        return '', ''
+    try:
+        place = places.read_place(os.path.expanduser(places_dir), name)
+    except ValueError as error:
+        raise RuntimeError(f'golem_slam: load_map: {error}') from None
+    if place['robot'] != robot:
+        raise RuntimeError(f"golem_slam: load_map: {name!r} is the {place['robot']}'s map, not "
+                           f"the {robot}'s: their lidars see other heights")
+    return (os.path.join(place['path'], places.OCTREE),
+            os.path.join(place['path'], places.POLYGON) if place['polygon'] else '')
 
 
 def _config_dir():
@@ -87,6 +111,12 @@ def _pipeline(context):
     body_footprint = local_footprint(LaunchConfiguration('nav2_params_file').perform(context))
     arm_footprint = LaunchConfiguration('arm_footprint').perform(context).lower() == 'true'
 
+    octree, polygon = loaded_place(LaunchConfiguration('places_dir').perform(context),
+                                   LaunchConfiguration('load_map').perform(context), robot)
+    # SAFETY: only a simulated robot drives inside a loaded polygon without the operator's look
+    # at whether the map fits the room
+    confirmed = bool(polygon) and use_sim_time.perform(context).lower() == 'true'
+
     # The driver and the sims stamp the lidar points and the IMU 'livox_frame', the
     # raw sensor frame, which the URDF's lidar link is; this joins it to the TF tree.
     livox_frame_tf = Node(
@@ -128,7 +158,7 @@ def _pipeline(context):
         executable='level_odom',
         name='level_odom',
         output='screen',
-        parameters=[profile['level_odom'], {'use_sim_time': use_sim_time}],
+        parameters=[profile['level_odom'], {'octree': octree, 'use_sim_time': use_sim_time}],
         remappings=[('imu', '/livox/imu'), ('cloud', '/cloud_body_filtered'),
                     ('odometry', '/Odometry')],
     )
@@ -141,7 +171,9 @@ def _pipeline(context):
         executable='self_filter',
         name='self_filter',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
+        # ROS has no empty list of strings: [''] is none
+        parameters=[{'finger_pairs': profile['self_filter']['finger_pairs'] or [''],
+                     'use_sim_time': use_sim_time}],
         remappings=[
             ('cloud_in', '/cloud_registered_body'),
             ('cloud_out', '/cloud_body_filtered'),
@@ -169,7 +201,7 @@ def _pipeline(context):
         name='octomap_server',
         output='screen',
         parameters=[LaunchConfiguration('octomap_params_file'),
-                    {'use_sim_time': use_sim_time}],
+                    {'octomap_path': octree, 'use_sim_time': use_sim_time}],
         remappings=[('cloud_in', '/cloud_body_filtered')],
     )
 
@@ -227,15 +259,13 @@ def _pipeline(context):
     # Between Nav2 and its velocity smoother: stops the drive when the robot's pose is old.
     # Also the workspace polygon the operator confirms: keepout masks for both costmaps, and
     # the same stop past the stop margin. Nav2 is unbounded until then.
-    # SAFETY: workspace_confirmed is refused without use_sim_time.
     workspace_node = Node(
         package='golem_slam',
         executable='workspace',
         name='workspace',
         output='screen',
-        parameters=[{'workspace_file': LaunchConfiguration('workspace_file'),
-                     'confirmed': ParameterValue(LaunchConfiguration('workspace_confirmed'),
-                                                 value_type=bool),
+        parameters=[{'polygon_file': polygon,
+                     'confirmed': confirmed,
                      'footprint': ParameterValue(body_footprint, value_type=str),
                      'stop_margin': float(profile['workspace']['stop_margin']),
                      'use_sim_time': use_sim_time}],
@@ -323,6 +353,16 @@ def _robot_file(name):
     return PathJoinSubstitution([_config_dir(), LaunchConfiguration('robot'), name])
 
 
+def load_map_argument():
+    """Return the declaration of the argument that loads a place, for the bringups too."""
+    return DeclareLaunchArgument(
+        'load_map', default_value='',
+        description='the saved place to start in: its octree and boundary polygon (ros2 run '
+                    'golem_slam place list); empty: a new map. The robot finds itself in the '
+                    'octree while it stands still. The simulator confirms the polygon at once; '
+                    'on the real robot confirm it once the scan fits the map')
+
+
 def generate_launch_description():
     """Declare the arguments and build the graph for the robot argument's config directory."""
     return LaunchDescription([
@@ -353,16 +393,9 @@ def generate_launch_description():
                                           "the arms (pipeline.yaml's footprint.arm_links); "
                                           "false: nav2.yaml's body polygon, with no "
                                           'dynamic_footprint node'),
-        DeclareLaunchArgument('workspace_file',
-                              default_value=os.path.join(storage_dir(), 'workspace.yaml'),
-                              description='the workspace polygon (path): loaded as a draft to '
-                                          'confirm, written by /workspace/save'),
-        DeclareLaunchArgument('places_dir', default_value=storage_dir(),
+        DeclareLaunchArgument('places_dir', default_value=places.storage_dir(),
                               description='the folder of the saved places (path), which '
-                                          '/places/save writes to'),
-        DeclareLaunchArgument('workspace_confirmed', default_value='false',
-                              description='true confirms workspace_file at the start, in '
-                                          'simulation only; the node refuses it without '
-                                          'use_sim_time'),
+                                          '/places/save writes to and load_map reads'),
+        load_map_argument(),
         OpaqueFunction(function=_pipeline),
     ])

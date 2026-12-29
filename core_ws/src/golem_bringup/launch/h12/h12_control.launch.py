@@ -1,20 +1,20 @@
 """
-Start the H1-2's command path: estop_node, safety_node, frame_task_server, arm_planner_server.
+Start the H1-2's command path: estop_node, safety_node, upper_control_node, arm_planner_server.
 
-golem_safety's safety_node is the only writer of /lowcmd; golem_upper_ik's
-frame_task_server (use_frame_task) commands the arms and torso through it, and plans its
+golem_safety's safety_node is the only writer of /lowcmd; golem_control's
+upper_control_node (use_frame_task) commands the arms and torso through it, and plans its
 planned goals through golem_ompl's arm_planner_server (use_frame_task too, on the same
 controller config). Each comes from its own package's launch file (safety_sim.launch.py or
-safety_real.launch.py for the first two, upper_ik.launch.py, planner.launch.py). The order,
+safety_real.launch.py for the first two, upper_control.launch.py, planner.launch.py). The order,
 on the wall clock: estop_node and arm_planner_server at once, safety_node after safety_delay,
-frame_task_server after frame_task_delay, in the sim as on the real robot.
+upper_control_node after frame_task_delay, in the sim as on the real robot.
 
 arm_planner_server keeps planned paths clear of the clouds planner_obstacles names: by default
 the SLAM OctoMap's occupied centres (golem_slam's navigation) and the head camera's depth
 points. A planned goal is refused while one of them has no fresh cloud.
 
-upper_ik.launch.py is included first: it refuses a frame_task_config that does not run
-with safety_config (golem_upper_ik.pairing) before this file starts any node. Without
+upper_control.launch.py is included first: it refuses a frame_task_config that does not run
+with safety_config (golem_control.lifecycle.pairing) before this file starts any node. Without
 use_frame_task it is not included, and any safety_config passes. sim has no default:
 every top-level file says whether the robot is simulated.
 
@@ -36,7 +36,7 @@ while estop_node is retrying latches, so safety_delay must cover the time estop_
 to connect. A first attempt that outlasts safety_delay and then connects only delays the
 start: safety_node engages nothing and publishes no /safety/heartbeat, which the leg
 controller waits for before it pre-poses the legs, until that first sample.
-frame_task_server waits up to its controller.startup_timeout for safety_node to relay its
+upper_control_node waits up to its controller.startup_timeout for safety_node to relay its
 commands.
 """
 
@@ -78,7 +78,7 @@ def generate_launch_description():
                         'else for the real box, found on USB serial'),
         DeclareLaunchArgument(
             'use_frame_task', default_value='true',
-            description='true: start frame_task_server, the arm IK action server '
+            description='true: start upper_control_node, the arm IK action server '
                         "(/grasp_frame_target), and golem_ompl's arm_planner_server, which plans "
                         'its planned goals (/plan_arm_trajectory)'),
         DeclareLaunchArgument(
@@ -91,12 +91,12 @@ def generate_launch_description():
             'safety_config', default_value='relax_safety_split.yaml',
             description='golem_safety config: a name under its config/h12/, or a path. '
                         'With use_frame_task only the safety configs in '
-                        'golem_upper_ik/config/h12/pairing.yaml start, by name (a path only '
+                        'golem_control/config/h12/pairing.yaml start, by name (a path only '
                         'if its file name is one of them), and sim and real configs do not '
                         'mix'),
         DeclareLaunchArgument(
             'frame_task_config', default_value='safety_split.yaml',
-            description='golem_upper_ik config for frame_task_server. With use_frame_task '
+            description='golem_control config for upper_control_node. With use_frame_task '
                         'it must be the one pairing.yaml pairs with safety_config, by name '
                         '(a path only if its file name is that one)'),
         # SAFETY: safety_delay must cover the time estop_node
@@ -106,7 +106,7 @@ def generate_launch_description():
             description='s (wall clock) before safety_node starts; >= 0'),
         DeclareLaunchArgument(
             'frame_task_delay', default_value='5.0',
-            description='s (wall clock) before frame_task_server starts; >= 0'),
+            description='s (wall clock) before upper_control_node starts; >= 0'),
     ]
 
     use_sim_time = LaunchConfiguration('use_sim_time')
@@ -115,7 +115,7 @@ def generate_launch_description():
 
     return LaunchDescription(args + [
         # First: its pairing check refuses before any node starts.
-        include('golem_upper_ik', 'upper_ik.launch.py', {
+        include('golem_control', 'upper_control.launch.py', {
             'robot': ROBOT,
             'config': LaunchConfiguration('frame_task_config'),
             'safety_config': safety_config,
@@ -123,7 +123,7 @@ def generate_launch_description():
             'use_sim_time': use_sim_time,
             'start_delay': LaunchConfiguration('frame_task_delay'),
         }, condition=IfCondition(LaunchConfiguration('use_frame_task'))),
-        # The arm planner for frame_task_server's planned goals, at once: it builds its
+        # The arm planner for upper_control_node's planned goals, at once: it builds its
         # models, then serves /plan_arm_trajectory.
         include('golem_ompl', 'planner.launch.py', {
             'robot': ROBOT,

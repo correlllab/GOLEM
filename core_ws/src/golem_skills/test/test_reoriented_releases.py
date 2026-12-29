@@ -1,4 +1,4 @@
-"""Test place's re-oriented releases (place_reoriented_releases) and the pool distance."""
+"""Test place's re-oriented releases (place_reoriented_releases)."""
 
 import math
 
@@ -6,9 +6,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from golem_skills.goal_pool import GoalPool
 from golem_skills.perception_utils import pose_quat, pose_to_matrix
-from golem_skills.robots import ARMS
 from golem_skills.skills.grasp_reach import MARGIN_ENOUGH_RAD
 from golem_skills.skills.place import (FLIP_ANGLES_DEG, FLIP_YAWS_DEG, SET_DOWN_GAP_M,
                                        SET_DOWN_YAWS_DEG, flipped_releases, release_candidates,
@@ -65,24 +63,9 @@ def test_the_flips_are_distinct_from_the_turned_poses():
         assert min((q.inv() * r).magnitude() for q in plain) > 0.1, label
 
 
-def test_the_rank_puts_margin_first_then_the_nearest_training_goal():
-    """Enough margin beats more pool nearness; among those, nearer first; then more margin."""
-    ok_far = release_rank(MARGIN_ENOUGH_RAD + 0.2, 0.30)
-    ok_near = release_rank(MARGIN_ENOUGH_RAD + 0.01, 0.05)
-    thin_near = release_rank(MARGIN_ENOUGH_RAD - 0.05, 0.01)
-    assert sorted([thin_near, ok_far, ok_near]) == [ok_near, ok_far, thin_near]
-    # no pool: by margin alone
-    assert release_rank(0.3, None) < release_rank(0.2, None)
-
-
-def test_the_pool_distance_is_metres_plus_weighted_turn_to_the_nearest_goal():
-    """The nearest row counts, its distance and its turn at the given weight."""
-    rows = np.array([[0.4, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0],
-                     [0.9, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0]])
-    pool = GoalPool({a: rows for a in ARMS}, {a: np.ones(2, bool) for a in ARMS},
-                    {a: np.eye(4) for a in ARMS})
-    q = Rotation.from_euler('z', 0.2).as_quat()
-    assert pool.distance('left', (0.43, 0.2, 0.0), q, rot_weight=0.5) == pytest.approx(
-        0.03 + 0.5 * 0.2)
-    assert pool.distance("right", (0.4, 0.2, 0.0),
-                         (0.0, 0.0, 0.0, 1.0)) == pytest.approx(0.0)
+def test_the_rank_puts_enough_margin_first_then_most_margin():
+    """Candidates with MARGIN_ENOUGH_RAD outrank thinner margins, ordered by margin."""
+    big = release_rank(MARGIN_ENOUGH_RAD + 0.2)
+    ok = release_rank(MARGIN_ENOUGH_RAD + 0.01)
+    thin = release_rank(MARGIN_ENOUGH_RAD - 0.05)
+    assert sorted([thin, ok, big]) == [big, ok, thin]

@@ -48,7 +48,7 @@ class Skill(NavigateSkill, FindObject):
                                              held_by=lambda arm: self.held.get(arm))
         self.workspace_bounds = SimpleNamespace(ready=lambda: (
             (workspace, None) if workspace is not None else (None, why)))
-        self._step_slot, self._frontier_lock = threading.Lock(), threading.Lock()
+        self._frontier_lock = threading.Lock()
         free = np.full((60, 80), 0, dtype=np.int16)
         free[[0, -1]] = free[:, [0, -1]] = 100
         self._frontier_grids = {'map': Grid(free, RES, (0.0, 0.0), 0.0),
@@ -142,7 +142,6 @@ class Skill(NavigateSkill, FindObject):
 
     def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
         """Get there, unless the place is blocked or more than `limit` s away."""
-        assert self._step_slot.locked()
         assert ROOM.fits(x, y, yaw)[0]
         if any(math.dist((x, y), b) < 0.6 for b in self.blocked):
             return 'the Nav2 goal ended with status 6'
@@ -186,7 +185,7 @@ def test_a_remembered_object_is_walked_to():
     s = Skill(place=(6.5, 5.0), frames=[frame(5.0, 4.5, 0.3, 0.05), frame(2, 3, 0, 0.01)])
     sighting, _ = s.find()
     assert sighting.how == 'memory' and s.walked == [(5.0, 4.5, 0.3)]
-    assert not s.stale and not s._step_slot.locked()
+    assert not s.stale
 
 
 def test_a_moved_object_marks_its_old_place_stale_and_is_explored_for():
@@ -448,22 +447,11 @@ def test_a_memory_that_records_nothing_ends_it():
     assert 'recorded nothing at 3 viewpoints' in s.find()[1] and len(s.walked) == 3
 
 
-def test_a_held_object_or_a_running_step_does_not_walk():
-    """The robot does not search with something in a hand; a step keeps the base."""
+def test_a_held_object_does_not_walk():
+    """The robot does not search with something in a hand."""
     s = Skill()
     s.held = {'left': 'bottle'}
     assert "the left hand holds 'bottle'" in s.find()[1] and not s.walked
-    s = Skill()
-    s._step_slot.acquire()
-    assert s.find(explore_timeout=30.0)[0] is None and not s.walked
-
-
-def test_bring_into_view_does_nothing_when_off():
-    """pick_place neither looks nor walks with memory_navigate off, and searches with it on."""
-    s = Skill(place=(7.0, 1.0), enabled=False)
-    assert s.bring_into_view('mug', s.run, s.gh) is None and not s.looks and not s.walked
-    s.params['memory_navigate'] = True
-    assert s.bring_into_view('mug', s.run, s.gh) is None and s.walked
 
 
 def test_the_goals_explore_timeout_wins_over_the_default():

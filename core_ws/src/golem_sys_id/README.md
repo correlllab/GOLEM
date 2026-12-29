@@ -1,7 +1,7 @@
 # golem_sys_id
 
-Use this package to record H1-2 joint stops, wrist steps, single-joint
-responses and hand-camera calibration views. For existing bags, start with [offline analysis](analysis/README.md).
+Use this package to record H1-2 joint stops, single-joint responses and hand-camera calibration
+views. For existing bags, start with [offline analysis](analysis/README.md).
 
 **Before any hardware launch, follow the [preflight and stop rules](reports/2026-12-16_sysid_plan.md).**
 Each launch starts its own safety writer. Stop other controllers and support
@@ -52,80 +52,44 @@ Mode 1 keeps the drivers on with every gain and torque 0, and the joints move fr
 the wrist, excitation, IMU and policy recordings. The [bag index](bags/README.md)
 lists recording conditions and incomplete runs.
 
-## Wrist step test
-
-`launch/h12_wrist_step.launch.py` (real robot) and `h12_wrist_step_sim.launch.py` (the H1-2
-sim) step one wrist joint around where it hangs and record a bag, to measure the joint's
-inertia, damping and friction. The robot hangs from its gantry; every other motor is off.
-
-```bash
-# real robot, onboard PC (about 30 s per joint)
-export ROS_DOMAIN_ID=0
-ros2 launch golem_sys_id h12_wrist_step.launch.py joint:=right_wrist_pitch_joint
-```
-
-For analysis from the package directory, set `bag` to the recorded bag’s
-absolute path. Use a sourced ROS shell for extraction.
-
-```bash
-python3 analysis/extract.py /tmp/wrist_npz '' "${bag:?Set the bag path first}"
-python3 analysis/wrists.py step --bag "/tmp/wrist_npz/$(basename "$bag").npz" \
-  --joint right_wrist_pitch_joint
-```
-
-The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
-`config/h12/wrist_step_full.yaml` after `safety_delay` (3 s), and `wrist_step` after
-`step_delay` (5 s). `wrist_step` (`golem_sys_id/wrist_step.py`) takes the joint's angle q0 from
-the first `/lowstate`, ramps its gains in over 1 s at q0, holds q0 + step, q0, q0 − step, q0
-for `hold_s` each, `cycles` times, ramps the gains out, sends the zero command and exits. It
-refuses (exit 1, before it publishes) any joint but the six wrists, kp above 30, kd above 2, a
-step above 0.2 rad, or a step within 0.1 rad of `golem_safety`'s joint limits. When it
-exits (done, refused or interrupted), the launch shuts itself down: the bag is closed with its
-`metadata.yaml`, and `safety_node` and `estop_node` stop. If the launch does not exit, press
-the estop box first, then Ctrl-C it; a bag left without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`.
-
-| Argument | Default | Meaning |
-|---|---|---|
-| `joint` | required | the wrist joint, e.g. `left_wrist_yaw_joint` |
-| `kp`, `kd` | 20.0, 0.5 | the joint's gains during the steps (the policies run kp 20) |
-| `step` | 0.1 | rad each side of q0 |
-| `hold_s`, `cycles` | 1.5, 3 | s per target; repeats of the four targets |
-
-`config/h12/wrist_step_full.yaml` is `zero_torque_full` with kp up to 30 and kd up to 2 on every
-joint (the node sends 0 on all but the tested one), no feed-forward torque, and the total-torque
-bound at 0.05 of the effort on every joint but the wrists (0.30 there).
-
 ## Joint excitation
 
 `launch/h12_joint_excite.launch.py` (real robot) and `h12_joint_excite_sim.launch.py` (the
-H1-2 sim) excite one joint of the hanging robot and record a bag: `mode:=step` (inertia,
-damping, friction), `chirp` (frequency response, actuation delay, the hip roll's series drive)
-or `sweep` (friction and damping with gravity separated). The robot hangs from its gantry with
-its feet clear; every other motor is off. Check the group caps in
+H1-2 sim) excite one joint of the hanging robot (including all six wrists) and record a bag:
+`mode:=step` (inertia, damping, friction), `chirp` (frequency response, actuation delay, the
+hip roll's series drive) or `sweep` (friction and damping with gravity separated). The robot
+hangs from its gantry with its feet clear; every other motor is off. Check the group caps in
 `golem_sys_id/joint_excite.py` and the installed launch arguments with `--show-args`.
 
 ```bash
 export ROS_DOMAIN_ID=0
 ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=right_elbow_joint mode:=step \
   kp:=40.0 kd:=1.0 amplitude:=0.1
+# or a wrist joint (wrist group caps: kp <= 30, kd <= 2, amplitude <= 0.2)
+ros2 launch golem_sys_id h12_joint_excite.launch.py joint:=right_wrist_pitch_joint mode:=step
 ```
 
 After extraction, use the matching joint and mode in the analysis shell.
 
 ```bash
-python3 analysis/excite.py step --bag "${npz:?Set the extracted file path first}" --joint right_elbow_joint
+python3 analysis/extract.py /tmp/excite_npz '' "${bag:?Set the bag path first}"
+python3 analysis/excite.py step --bag "/tmp/excite_npz/$(basename "$bag").npz" --joint right_elbow_joint
 ```
 
-The launch starts what `h12_wrist_step` does, with `config/h12/joint_excite_full.yaml` (kp up to
-200 and kd up to 5 relayed, no feed-forward torque, the total-torque bound at 0.15 of the effort
-on hips, knees and torso and 0.30 on arms, wrists and ankles) and `joint_excite`
-(`golem_sys_id/joint_excite.py`). The node ramps the joint's gains in at its angle q0, moves to
-q0 + `center_offset`, runs the mode, moves back, ramps out, sends the zero command and exits,
-and the launch shuts down with it, as `h12_wrist_step`'s does. It
-refuses, before it publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude,
-chirp frequency (or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an
-excursion within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`,
-`kd`, `amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
+The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
+`config/h12/joint_excite_full.yaml` (kp up to 200 and kd up to 5 relayed, no feed-forward
+torque, the total-torque bound at 0.15 of the effort on hips, knees and torso and 0.30 on
+arms, wrists and ankles) after `safety_delay` (3 s), and `joint_excite`
+(`golem_sys_id/joint_excite.py`) after `step_delay` (5 s). The node ramps the joint's gains in
+at its angle q0, moves to q0 + `center_offset`, runs the mode, moves back, ramps out, sends
+the zero command and exits. When it exits (done, refused or interrupted), the launch shuts
+itself down: the bag is closed with its `metadata.yaml`, and `safety_node` and `estop_node`
+stop. If the launch does not exit, press the estop box first, then Ctrl-C it; a bag left
+without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`. It refuses, before it
+publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude, chirp frequency
+(or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an excursion
+within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`, `kd`,
+`amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
 launch argument's description gives units and meaning).
 
 ## Hand-camera calibration views
@@ -134,8 +98,8 @@ launch argument's description gives units and meaning).
 checkerboard from many sides, and saves the images with the robot's poses. Then
 [`solve_hand_calibration`](#solve-a-run) works out where the cameras sit.
 
-The collector is a client of `/grasp_frame_target` on a running H1-2 simulator bringup (`h12_sim`,
-or `lmg_sim` with `start_position_verified:=true`) and sends no motor command. **It refuses ROS
+The collector is a client of `/grasp_frame_target` on a running H1-2 simulator bringup (`lmg_sim`
+with `start_position_verified:=true`, or `h12_sim`) and sends no motor command. **It refuses ROS
 domain 0 without `--real-robot` ([On the real robot](#on-the-real-robot)).**
 
 Before starting:
@@ -156,6 +120,8 @@ Before starting:
   free;**
 - clear the way to `home`: the first move there comes before any board has been seen, and is checked
   against neither the board nor a table;
+- start the bringup with `agent:=none` where it has that argument. The agent moves the robot without
+  asking, and a goal of its own would replace the collector's;
 - let the robot balance for about 75 s first. Its feet creep most at the start, and in the one
   simulator run that waited the solved cameras came out better.
 
@@ -200,7 +166,10 @@ ros2 run golem_sys_id collect_hand_calibration --cols 8 --rows 5 --square-mm 40 
 1. **Before the motors are on, mark the board's spot**, its centre at least 1.35 m in front of the
    middle of the robot. With its fingers an arm reaches at most 1.09 m from there. A step, a
    fall or a robot that swings on the gantry comes on top.
-2. **Nothing stands in front of the robot yet.** The first `go` takes both arms home, unchecked.
+2. **Nothing stands in front of the robot yet.** The first `go` takes both arms home, unchecked. It
+   is only offered when both are within one hop of home (`move.hop_m`, `hop_rad`), as after the
+   bringup's start. From farther away the program ends without moving anything: support the robot
+   and restart the bringup.
 3. The program asks for the board. Carry it to its spot from the far side, never between it and
    the robot, and step back before you answer: **the motors are on.**
    Before the first move both cameras have to see all of it, its long side upright. An open finger
@@ -216,6 +185,12 @@ against something: press the estop, with the robot on the gantry.**
 
 It does not start when images are stamped more than 0.05 s after or 0.25 s before the newest joint
 state. A smaller offset between the clocks goes unnoticed.
+
+**Sway.** A look waits until the lidar, at the top of the body, has moved at most 20 mm and 1 deg
+end to end within 3 s (`sway`), over the left foot by the leg joints and over the floor by live
+odometry. The second also shows a sole that rocks, which no other check here does. Without a quiet
+spell within 60 s the program says how far the body moved and asks whether to wait again. The arms
+hold meanwhile. The limits are estimates, unmeasured on the real H1-2.
 
 **Coverage.** An arm is covered with 20 different views: two tilted 35 deg or more to each of two of
 the board's sides, optical axes and rolls that span 45 and 90 deg, and three views each from the
@@ -316,7 +291,8 @@ most a fifth. `solve.py` has the method.
   goal was not answered, or a cancel not acknowledged, the arm may still move: use the estop.**
   `run.yaml` then says `arms_held: false`.
 - Before a move the hand, its fingers and the arm are checked against the board, its post and the
-  surface, along the straight line of each short hop and the straight joint motion.
+  surface, along the straight line of each short hop and the straight joint motion. A hop is short
+  enough for `golem_control`'s whole-body node to go on from the arm's present posture.
 - A view is only taken when, by the same check, the arm can go straight home from it, except that
   the board may be in the way: a way home that backs off is looked for when it is time to return.
 - When the straight way home is out of the arm's reach or ends too near a joint's limit, home is
@@ -324,14 +300,12 @@ most a fifth. `solve.py` has the method.
   any other. Without a clear one the run ends with the arm held.
 - A move under way is canceled below `clearance.clearance_m` (30 mm) at the latest. A hand that is
   nearer already may only move away, and the run stops when it does not.
-- The planner's obstacle map can keep the arm's own trace for some seconds and refuse a move because
-  of it. A refused view is replaced by another; a refused way home is tried again
+- The arm server can refuse a goal before the arm moves: no joint solution, or its arm guard would
+  stop it. A refused view is replaced by another; a refused way home is tried again
   `limits.return_retries` times, `return_wait_s` apart, and then ends the run with the arms held.
-- The arm servers know none of these obstacles. `h12_sim`'s planner sees only what the lidar and
-  head camera see, not near a goal; `lmg_sim`'s checks only the robot's own body. When the straight
-  motion is blocked for them they may plan another one, which nothing checked. The collector then
-  cancels the goal once the measured hand comes too near a board; the hand still needs its
-  stopping distance.
+- The arm servers know none of these obstacles, only the robot's own body, and go directly to each
+  goal. When a hand leaves the checked line the collector cancels the goal once the measured hand
+  comes too near a board; the hand still needs its stopping distance.
 - The board is remembered relative to the left foot. A foot that moves against the other one, or
   in the odometry, makes the collector look for the board again. Without odometry, or with a frozen
   one, both feet slipping together go unnoticed, which it says.

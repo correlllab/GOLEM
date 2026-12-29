@@ -223,7 +223,7 @@ What they showed (the fits: `analysis/`; the arm fits took the test's kp phase, 
 - **IMU (item 1).** Hanging still, the quaternion reads roll +0.46, pitch +0.05 deg and the
   accelerometer roll +0.66, pitch +2.39 deg: the same 2.3 deg pitch gap as on 2026-12-15. Gyro bias
   at most 0.005 rad/s.
-- **IMU on the feet (item 7).** `ros2 run lmg_deploy calibrate_imu 0216_imucal_A1 0216_imucal_B1
+- **IMU on the feet (item 7).** `ros2 run golem_control calibrate_imu --robot h12 0216_imucal_A1 0216_imucal_B1
   0216_imucal_A2 0216_imucal_B2`: roll +1.29, pitch -1.54 deg (pairs +1.40 / -1.55 and +1.17 /
   -1.52), against `imu_calibration.yaml`'s +1.0 / -1.7 (PR #53); not changed. The feet disagree by
   0.40-0.50 deg pitch in all four, the right reading less toe-down.
@@ -280,7 +280,7 @@ What they showed (`ros2 run golem_sys_id ankle_limits <bag>` for the ankles):
   (0.19; `golem_safety`'s table 0.38), the left wrist yaw at about +-1.22 (1.27); hip yaw reaches
   about +-0.50 (0.43), ankle roll about +-0.30 (0.262).
 - Soles flat with no weight on them (`ankle_flat_unloaded_A2` and `_B` over their soles-down
-  stretches, `ros2 run lmg_deploy calibrate_imu <bag> --knee-load-tau -100`: the negative value turns
+  stretches, `ros2 run golem_control calibrate_imu --robot h12 <bag> --knee-load-tau -100`: the negative value turns
   off the knee-load filter, which keeps samples with each knee's `tau_est` at or below minus the
   value): each foot's estimate of `imu_link`'s tilt, right less left, is +1.33 pitch / +1.62 roll deg
   facing forward and +1.57 / +1.59 turned, +1.45 / +1.60 for the pair. With the robot's weight on its
@@ -307,6 +307,7 @@ Recorded on the operator desktop with `lmg_real.launch.py` on the onboard PC.
 | `coop150k_walk_ankleoffsets_2026-11-24_{1418,1433}` | walks with the right ankle offsets set, every topic (`ros2 bag record -a`) |
 | `coop150k_standing_{1,2}` | the coop150k policy standing. `_2` ends with Ctrl-C on the launch and 12 s more of `/lowstate`: what the motors do once `/lowcmd` stops |
 | `lmg_legsenergy200k_s43_2026-11-20_{1157,1449}` | the legsenergy200k s43 policy |
+| `policy_bag_walk`, `reach` | real-robot bags of the earlier Explicit500 policy (walk to Nav2 goals, and arm reach; moved from `lmg_deploy/bags/`) |
 
 `imucal_ankle_calibration_2026-11-24_README.txt` describes the 2026-11-24 bags one by one: the
 motor 10 / 11 offsets of each, the facing, `calibrate_imu`'s numbers, and what happened in each walk.

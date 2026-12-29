@@ -1,4 +1,4 @@
-"""Test the H1-2's frontier exploration on lmg_deploy's policy in the sim, closed loop: the roles run in the containers.
+"""Test the H1-2's frontier exploration on golem_control's policy in the sim, closed loop: the roles run in the containers.
 
 golem_skills' frontier explorer walks the H1-2, on the loco-manipulation game's MARL policy
 (lmg_sim.launch.py), through Nav2 from the spawn until it reports the RoboCasa kitchen
@@ -8,9 +8,9 @@ H1-2 counterpart of tests/g1/test_sim_explore.py, built on test_sim_stack.py.
   sim     test_sim_stack.py's sim role, recording besides its pelvis every joint of the
           scene (qpos) at each sample, and at the spawn the compiled model
           (<out>/model.mjb) for the video role. The stack test's goal (goal.json) is not used.
-  drive   in the ros container, beside 'ros2 launch golem_bringup lmg_sim.launch.py
-          start_position_verified:=true use_rviz:=false use_skills:=true': calls
-          /marl_deploy_node/confirm_engage, as the operator does on the robot, and waits
+  drive   in the ros container, beside 'ros2 launch golem_bringup lmg_sim.launch.py'
+          and golem_skills from h12_desktop.launch.py: calls
+          /control/confirm_engage, as the operator does on the robot, and waits
           until the policy node has released the sim's elastic band, Nav2 is active and
           /skill/frontier_explore is served, stands STAND_S, sends one SkillFrontierExplore goal (timeout EXPLORE_TIMEOUT_S, the
           explorer's defaults otherwise) and waits for its result; records what the stack
@@ -252,7 +252,7 @@ def run_drive(out):
     try:
         d.mark("drive_start")
         if (d.wait_band_released(timeout=300.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True,
-                                 confirm_service="/marl_deploy_node/confirm_engage") and d.wait_nav()
+                                 confirm_service="/control/confirm_engage") and d.wait_nav()
                 and d.wait_explorer()):
             d.spin_for(STAND_S)
             ok = d.explore()
@@ -371,7 +371,7 @@ def run_video(out):
     maps = np.load(os.path.join(out, "maps.npz"))
     map_meta = [maps[f"meta_{i}"] for i in range(int(maps["count"]))]
     map_t = np.array([m[0] for m in map_meta])
-    goals = g1_explore.explorer_goals(os.path.join(out, "launch.log"))
+    goals = g1_explore.explorer_goals(os.path.join(out, "desktop.log"))
     feedback = ev.get("explore_result", {}).get("feedback") or []
     # From the band's release (or the start) to the end.
     t0 = ev.get("band_released", {}).get("sim") or float(t[0])

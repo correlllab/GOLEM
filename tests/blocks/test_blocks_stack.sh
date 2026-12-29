@@ -31,7 +31,7 @@
 #                     wider than the hand after the climb, and stop once the legs' margin
 #                     falls under its look gate (default off)
 #   --step-profile almi|lmg|gait  golem_skills' step_profile: lmg drives /skill/step as held
-#                     commands, a translation then a turn, for lmg_deploy (default almi). gait uses
+#                     commands, a translation then a turn, for the whole-body controller (default almi). gait uses
 #                     the running policy's measured settings (golem_skills' step_gait), ignoring
 #                     the --lmg-* flags
 #   --coarse-stance on|off  stance bands at least 8 cm / 0.15 rad wide (the step skill's tolerance
@@ -57,7 +57,7 @@
 #   --settle-before-prep on|off  golem_skills' step_settle_before_prep: a step whose arms start
 #                     away from prep waits for steady legs before moving them (default off)
 #   --reach-margin-from-clip on|off  golem_skills' reach_margin_from_clip: grasp and place rank
-#                     candidates by joint margin from lmg_deploy's installed target clip
+#                     candidates by joint margin from the whole-body controller's installed target clip
 #                     (default off)
 #   --contact-guard off|observe|on  golem_skills' contact_guard: during servo, descent and climb
 #                     moves, an arm joint past its target clip (--contact-guard-depth, for
@@ -96,11 +96,10 @@
 #      with GOLEM_SIM_EXPERIMENT=1 (the opt-in /sim/ground_truth and /sim/reset_objects,
 #      read only by this suite's test-side programs) and GOLEM_SIM_ODOM=0;
 #   2. in the sim's network namespace, the ros container runs
-#      'ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false'
-#      (use_rviz:=true with GOLEM_TEST_VIDEO=1)
-#      (use_vision:=false: no gemini, sam or graspgen server and no golem_skills of the
-#      bringup's; this suite starts its own), the band release with the leg policy's
-#      /lowerbody/confirm_engage (stack_harness.py engage), standin_perception.py
+#      'ros2 launch golem_bringup h12_sim.launch.py' (with GOLEM_TEST_VIDEO=1 also
+#      h12_desktop.launch.py for its RViz alone; no model server and no golem_skills of
+#      the bringup's: this suite starts its own), the band release with the leg policy's
+#      /control/confirm_engage (stack_harness.py engage), standin_perception.py
 #      (gemini_query and sam_segment from ground truth), golem_skills on sim time
 #      (robot h12, wait_for_services false, the H1-2's Nav2 footprint, grasp_method
 #      heuristic: the sequences ask for top_down) and stack_harness.py run.
@@ -279,8 +278,10 @@ if [ "$SIM_TEST_VIDEO" = 1 ]; then
 fi
 sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
 
-RVIZ=false
-[ "$SIM_TEST_VIDEO" != 1 ] || RVIZ=true
+# RViz only for the video.
+RVIZ=:
+[ "$SIM_TEST_VIDEO" != 1 ] ||
+    RVIZ="ros2 launch golem_bringup h12_desktop.launch.py use_model_servers:=false use_skills:=false"
 
 # The run's settings, compose overlay and build lock (suite 'blocks'), then tests/blocks
 # mounted read-only into both containers, which common.sh's overlay does not mount.
@@ -312,21 +313,25 @@ NSEQ=5
 [ "$SEQUENCES" = all ] || NSEQ=$(tr ',' '\n' <<< "$SEQUENCES" | grep -c .)
 BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 [ "$KEEP" = 0 ] || BUDGET=86400
-# --arm-stack: upper_ik is the H1-2 sim bringup (ALMI legs, golem_upper_ik arms); lmg is
-# lmg_deploy's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
+# --arm-stack: upper_ik is the H1-2 sim bringup (ALMI legs, split arm controller); lmg is
+# the whole-body controller's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
 # started by this script for both
 case "$ARM_STACK" in
-    upper_ik) LAUNCH_ARGS="h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false" CONFIRM=/lowerbody/confirm_engage ;;
-    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false" CONFIRM=/marl_deploy_node/confirm_engage ;;
+    upper_ik) LAUNCH_ARGS="h12_sim.launch.py agent:=none" CONFIRM=/control/confirm_engage ;;
+    lmg) LAUNCH_ARGS="lmg_sim.launch.py agent:=none" CONFIRM=/control/confirm_engage ;;
     *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
 esac
 HARNESS_CMD=true
-# the longest single step golem_skills takes: step_max_lin, or step_lmg_max_lin for lmg_deploy
+# the longest single step golem_skills takes: step_max_lin, or step_lmg_max_lin for the whole-body controller
 APPROACH_MAX=0.5
 [ "$STEP_PROFILE" = almi ] || APPROACH_MAX=0.7
+# the step tolerance the harness plans with, as the golem_skills parameters below set it
+STEP_TOL_ARGS=
+[ "$STEP_PROFILE" != gait ] || STEP_TOL_ARGS="--step-gait whole_body"
+[ "$COARSE" != on ] || STEP_TOL_ARGS="$STEP_TOL_ARGS --step-lin-tol 0.08"
 if [ "$HARNESS" = 1 ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/stack_harness.py run --out /out/blocks \
-        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --coarse-stance $COARSE --stance-retries $RETRIES --approach-max $APPROACH_MAX --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} ${STOL:+--stance-tol $STOL} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
+        --sequences $SEQUENCES --runs $RUNS --step-timeout $STEP_TIMEOUT --grasp-timeout $GRASP_TIMEOUT --arm-side-stance $ARM_SIDE --opening-backoff $OPENING --coarse-stance $COARSE --stance-retries $RETRIES --approach-max $APPROACH_MAX $STEP_TOL_ARGS --yaw-cap $YAW_CAP ${FAR_AIM:+--far-row-place-aim $FAR_AIM} --base-row $BASE_ROW --side-step-max $SIDE_MAX --group $GROUP --task $TASK ${BAND:+--stance-band $BAND} ${STOL:+--stance-tol $STOL} $SERVO $NOSTANCE ${SEED:+--shuffle-seed $SEED}"
 fi
 if [ "$HARNESS" = 1 ] && [ -n "$SWEEP" ]; then
     HARNESS_CMD="python3 -u /home/code/tests/blocks/step_sweep.py --out /out/blocks --arms $SWEEP --turns ${STEP_SWEEP_TURNS:-0} --passes ${STEP_SWEEP_PASSES:-2} --rest ${STEP_SWEEP_REST:-2.5} --stops ${STEP_SWEEP_STOPS:-0}"
@@ -342,6 +347,8 @@ fi
 sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
         > /out/launch.log 2>&1 &
     LAUNCH=\$!
+    $RVIZ > /out/rviz.log 2>&1 &
+    RVIZ=\$!
     # The legs: confirm the policy and wait for the band's release.
     python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out --confirm-service $CONFIRM 2>&1 | tee /out/engage.log
     [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
@@ -377,7 +384,7 @@ print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
     'use_sim_time': True, 'robot': 'h12', 'wait_for_services': False,
     'grasp_method': 'heuristic', 'record_runs': True, 'footprint': fp,
     'place_look_guard': $([ "$LOOK_GUARD" = on ] && echo True || echo False),
-    **({'step_gait': 'lmg_deploy'} if '$STEP_PROFILE' == 'gait' else {'step_profile': '$STEP_PROFILE'}),
+    **({'step_gait': 'whole_body'} if '$STEP_PROFILE' == 'gait' else {'step_profile': '$STEP_PROFILE'}),
     **({'step_nav_cmd_vel_topic': '/nav_cmd_vel'} if '$ARM_STACK' == 'lmg' else {}),
     **({'step_lin_tol': 0.08, 'step_ang_tol': 0.15} if '$COARSE' == 'on' else {}),
     **({'arm_goal_min_timeout': 15.0, 'step_still_max_wait': 12.0, 'step_stall_sec': 8.0,
@@ -407,7 +414,7 @@ PY
     fi
     touch /out/stop
     sleep 5
-    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG_PID 2>/dev/null
+    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG_PID \$RVIZ 2>/dev/null
     kill -INT \$LAUNCH
     wait \$LAUNCH
     exit \$rc"

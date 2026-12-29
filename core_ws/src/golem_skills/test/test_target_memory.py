@@ -1,5 +1,6 @@
 """Test the object memory: what it remembers, holds and releases, and when it trusts a hint."""
 
+import numpy as np
 import pytest
 
 from golem_skills.target_memory import (
@@ -103,34 +104,72 @@ def test_clear_forgets_every_object_and_hold():
     assert m.clear() == (0, 0)
 
 
-def _reset_node(active):
-    """Return a stand-in node for reset_memory with `active` goals running and one hold."""
-    import threading
+def _reset_node(running=None):
+    """Return a stand-in node for reset_memory, skill `running` in the slot, and one hold."""
     from types import SimpleNamespace
+    from golem_skills.actions.slot import SkillSlot
+    slot = SkillSlot()
+    if running:
+        slot.enter(running)
     m = ObjectMemory()
     m.remember('cube', (0.3, 0.2, -0.2), 'camera_init', 10.0, 'head')
     m.hold('cube', 'left', 11.0)
     log = SimpleNamespace(info=lambda *_: None)
-    return SimpleNamespace(object_memory=m, _last_grasp_outcome=object(), _active_goals=active,
-                           _active_lock=threading.Lock(), get_logger=lambda: log)
+    return SimpleNamespace(object_memory=m, _last_grasp_outcome=object(), _skill_slot=slot,
+                           get_logger=lambda: log)
 
 
 def test_reset_memory_clears_the_memory_holds_and_last_grasp():
     """With no goal running, the service forgets everything and says what it cleared."""
     from types import SimpleNamespace
     from golem_skills.node import SkillsNode
-    node = _reset_node(0)
+    node = _reset_node()
     r = SkillsNode._on_reset_memory(node, None, SimpleNamespace())
     assert r.success
     assert r.message == 'cleared 1 remembered object(s), 1 hold(s) and the last grasp outcome'
     assert node._last_grasp_outcome is None and node.object_memory.held_by('left') is None
+    assert SkillsNode._on_reset_memory(node, None, SimpleNamespace()).success, 'slot not freed'
 
 
 def test_reset_memory_is_refused_while_a_goal_runs():
     """A running skill goal makes the service refuse and change nothing."""
     from types import SimpleNamespace
     from golem_skills.node import SkillsNode
-    node = _reset_node(1)
+    node = _reset_node('grasp')
     r = SkillsNode._on_reset_memory(node, None, SimpleNamespace())
-    assert not r.success and 'executing' in r.message
+    assert not r.success and 'grasp is running' in r.message
     assert node.object_memory.held_by('left') == 'cube' and node._last_grasp_outcome is not None
+
+
+CORNERS = [(x, y, z) for x in (0.0, 0.1) for y in (0.0, 0.1) for z in (0.0, 0.1)]
+
+
+def test_an_entry_with_corners_says_which_object_is_meant():
+    """Not without corners, when doubted, held or too old; a new sighting ends the doubt."""
+    m = ObjectMemory()
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head')
+    assert m.known('cup', 11.0) is None
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head', corners=CORNERS, by_name=False)
+    assert m.known('cup', 11.0).by_name is False
+    assert m.known('cup', 10.0 + MEMORY_MAX_AGE_SEC + 1) is None
+    m.doubt('cup')
+    assert m.known('cup', 11.0) is None and m.hint('cup', 11.0)[0] is not None
+    m.remember('cup', (0, 0, 0), 'camera_init', 12.0, 'head', corners=CORNERS)
+    assert m.known('cup', 13.0) is not None
+    m.hold('cup', 'left', 14.0)
+    assert m.known('cup', 15.0) is None
+
+
+def test_a_placed_object_takes_its_corners_along():
+    """They are centred on the middle the place gives; at a bare pinch point there are none."""
+    m = ObjectMemory()
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head', corners=CORNERS, by_name=False)
+    m.hold('cup', 'left', 11.0)
+    m.release('left', (1.0, 2.0, 3.0), 'camera_init', 12.0, top=(1.0, 2.0, 3.05))
+    e = m.known('cup', 13.0)
+    assert np.mean(e.corners, axis=0) == pytest.approx([1.0, 2.0, 3.0])
+    assert np.ptp(e.corners, axis=0) == pytest.approx([0.1, 0.1, 0.1])
+    assert e.by_name is False
+    m.hold('cup', 'left', 14.0)
+    m.release('left', (1.0, 2.0, 3.0), 'camera_init', 15.0)
+    assert m.known('cup', 16.0) is None

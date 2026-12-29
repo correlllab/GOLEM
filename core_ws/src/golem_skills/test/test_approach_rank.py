@@ -398,6 +398,28 @@ def test_a_stop_within_the_depth_tolerance_closes():
     assert contact is not None and why is None
 
 
+@pytest.mark.parametrize('reached, tripped, closes', [
+    (True, False, True),
+    # a correction that only ends short still closes where the hand is
+    (False, False, True),
+    (False, True, False)])
+def test_no_grasp_closes_where_the_guard_pulled_the_hand_to(reached, tripped, closes):
+    """SAFETY: the balance guard stops the last correction: the candidate is missed."""
+    g = top_down_pose((0.45, -0.2, -0.09), 60.0, 0.0)
+    targets = SimpleNamespace(grasps_p=[g], approaches_p=[approach_pose(g, -0.10)],
+                              have_world=True, grasps_w=[g],
+                              approaches_w=[approach_pose(g, -0.10)])
+    node = _AxisNode(99, 0.0)
+    node.contact = approach_pose(g, -CONTACT_OFFSET)
+    node._live_pelvis_pose = lambda pose: pose
+    node.servo_frame_to_world = lambda *a, **k: reached
+    node._last_move_tripped = tripped
+    contact, why = node._move_in_along_axis(SimpleNamespace(is_cancel_requested=False), 'right',
+                                            targets, 0, strict_depth=True)
+    assert (contact is not None) is closes
+    assert why is None if closes else 'balance guard' in why
+
+
 def test_a_refusal_by_the_scene_alone_asks_for_the_other_arm_not_a_step():
     """Every approach hitting a neighbour: the abort says so and gives no step."""
     node = _Node({})
@@ -492,7 +514,7 @@ def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
 
 def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
     """'goal brings ... of an obstacle' is a blocked posture; a path or timeout failure is not."""
-    from golem_skills.base import goal_blocked
+    from golem_skills.arm_planner import goal_blocked
     assert goal_blocked("Planning failed: goal brings left_wrist_yaw_link_sphere2 within "
                         "0.030 m of an obstacle (/realsense/head/depth/color/points)")
     assert not goal_blocked('Planning failed: OMPL failed to find a solution before timeout; '

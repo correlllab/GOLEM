@@ -73,18 +73,16 @@ def test_the_rates_are_those_cl_realsense_asks_for(launch_file):
     assert rates == {name: start_checks.CAMERAS[name] for name in rates}
 
 
-@pytest.mark.parametrize('whole_body, legs, step_gait, fault, words', [
-    ('run/agent_1', False, 'lmg_deploy', '', 'run/agent_1'),
-    ('run/agent_1', False, '', 'almi steps', "ALMI legs' settings"),
-    ('', False, 'lmg_deploy', '', 'without a name'),
-    (None, True, '', '', 'leg controller'),
-    (None, True, 'lmg_deploy', '', 'leg controller'),
-    ('run/agent_1', True, '', 'two', 'both run'),
-    (None, False, '', start_checks.OFF, 'h12_real_slam'),
+@pytest.mark.parametrize('whole_body, legs, fault, words', [
+    ('run/agent_1', False, '', 'run/agent_1'),
+    ('', False, '', 'without a name'),
+    (None, True, '', 'leg controller'),
+    ('run/agent_1', True, 'two', 'both run'),
+    (None, False, start_checks.OFF, 'h12_real_slam'),
 ])
-def test_what_drives_the_robot_is_named(whole_body, legs, step_gait, fault, words):
-    """Each stack is named; ALMI step settings under the whole-body policy are a fault."""
-    got, text = start_checks.robot_report(whole_body, legs, step_gait)
+def test_what_drives_the_robot_is_named(whole_body, legs, fault, words):
+    """Each stack is named; both at once are a fault."""
+    got, text = start_checks.robot_report(whole_body, legs)
     assert got == fault
     assert words in text
 
@@ -163,29 +161,30 @@ def test_a_camera_that_goes_away_is_lost(graph):
 
 
 def test_the_robot_is_followed_from_one_stack_to_the_other(graph):
-    """What a stopped stack latched is forgotten; the planner is missed once one runs."""
+    """What a stopped stack latched is forgotten; both stacks need the arm planner."""
     node, robot, spin_until = graph
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    policy = robot.create_publisher(String, start_checks.WHOLE_BODY_TOPIC, latched)
+    policy = robot.create_publisher(String, start_checks.POLICY_TOPIC, latched)
     policy.publish(String(data='run/agent_1'))
-    assert spin_until(lambda: node._policy)
+    assert spin_until(lambda: node._policy == 'run/agent_1')
     found = node.reports()
-    assert found['robot'][0] == 'almi steps' and 'run/agent_1' in found['robot'][1]
+    assert found['robot'] == ('', 'robot: whole-body policy run/agent_1')
+    assert found['planner'][0] == 'missing'
+    policy.publish(String(data='almi'))
+    assert spin_until(lambda: node._policy == 'almi')
+    found = node.reports()
+    assert found['robot'] == ('', 'robot: leg controller (golem_control)')
     assert found['planner'][0] == 'missing'
     robot.destroy_publisher(policy)
-    legs = robot.create_publisher(String, start_checks.LEGS_TOPIC, latched)
-    assert spin_until(lambda: node.count_publishers(start_checks.WHOLE_BODY_TOPIC) == 0
-                      and node.count_publishers(start_checks.LEGS_TOPIC) == 1)
-    assert node.reports()['robot'] == ('', 'robot: leg controller (golem_lowerbody_rl)')
-    robot.destroy_publisher(legs)
 
 
 def test_a_new_map_is_said_once_however_short_the_gap(graph, monkeypatch):
     """Another publisher of /map makes remembered positions wrong, even between two looks."""
     node, _, _ = graph
     ids, lines = [], []
-    monkeypatch.setattr(node, 'get_publishers_info_by_topic', lambda _: [
-        SimpleNamespace(endpoint_gid=[i]) for i in ids])
+    monkeypatch.setattr(node, 'get_publishers_info_by_topic', lambda topic: [
+        SimpleNamespace(endpoint_gid=[i], node_name='slam') for i in ids]
+        if topic == '/map' else [])
     monkeypatch.setattr(node, 'get_logger', lambda: SimpleNamespace(
         info=lines.append, warning=lines.append))
     monkeypatch.setattr(start_checks, 'REMIND_SEC', 0.0)
@@ -198,10 +197,13 @@ def test_a_new_map_is_said_once_however_short_the_gap(graph, monkeypatch):
 
 
 def test_a_robot_that_does_not_name_its_policy_is_heard(graph):
-    """An older whole-body node, with only its state latched, is not taken for no controller."""
+    """A whole-body node with only its state latched is not taken for no controller."""
     node, _, _ = graph
-    node.count_publishers = lambda topic: topic == start_checks.WHOLE_BODY_STATE_TOPIC
-    assert node.reports()['robot'][0] == 'almi steps'
+    node.get_publishers_info_by_topic = lambda topic: (
+        [SimpleNamespace(node_name=start_checks.WHOLE_BODY_NODE)]
+        if topic == start_checks.STATE_TOPIC else []
+    )
+    assert node.reports()['robot'] == ('', 'robot: whole-body policy without a name')
 
 
 @pytest.fixture

@@ -32,7 +32,7 @@ confirm only when the simulated robot is ready.
 ```bash
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
-ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 ```
 
 See [Running the stack](docs/RUNNING.md) for the interactive estop, a grasp
@@ -52,14 +52,15 @@ each configured per robot.
 |---|---|
 | `golem_bringup` | Launch files that start the whole robot, sim or real ([`CLAUDE.md`](CLAUDE.md) §6) |
 | `golem_safety` | The only writer of the motor command topic: relays, clips and checks every command, latches the estop |
-| `golem_upper_ik` | Arm IK controller (`/grasp_frame_target`, the arm interface every caller uses) with planning and self-collision avoidance |
-| `golem_lowerbody_rl` | Leg controller running the walking policies (ALMI, FAME and walk on the H1-2; HOMIE on the G1) |
+| `golem_control` | Unified motion control: split lower-body RL policies (ALMI, FAME, walk, HOMIE), split upper-body Pink QP IK, and whole-body MARL policy behind `/control/*` and `/grasp_frame_target` |
+| `golem_ompl` | Unified upper-body (torso/waist + arms) collision-free OMPL path planner (`/plan_arm_trajectory`) |
 | `golem_slam` | FAST-LIO odometry, slam_toolbox mapping and Nav2 navigation |
-| `golem_skills` | The `/skill/*` actions an LLM can call (grasp, pick and place, frontier exploration) |
+| `golem_skills` | The `/skill/*` actions an LLM can call (grasp, place, step, navigate, frontier exploration) |
 | `golem_ros2_models` | Both robots' URDFs, meshes and self-collision models for ROS |
 | `model_server` | Gemini, SAM3, GraspGenX and YOLO behind ROS services |
-| `lmg_deploy` | The loco-manipulation game's whole-body MARL policy |
 | `dex_3` | The G1's Dex3-1 hands |
+| `golem_rviz` | The RViz panel to engage the H1-2, confirm its workspace, stop a motion and talk to the agent |
+| `golem_agent` | Agent node: the robot's data, its skills, hands and Nav2 as Python calls and as MCP tools for `claude`, `agy` and `codex` |
 
 See the [developer guide](CLAUDE.md) for package boundaries, test requirements
 and shared interfaces. The RoboCasa simulator lives in `golem_robocasa/` and
@@ -89,12 +90,12 @@ running the [G1 acceptance tests](tests/g1/README.md).
 [the G1 guide](docs/g1/index.md).
 
 **Licence note.** HOMIE's walking policy in
-`core_ws/src/golem_lowerbody_rl/policies/homie/` (from
+`core_ws/src/golem_control/policies/homie/` (from
 [OpenHomie](https://github.com/InternRobotics/OpenHomie)) is for
 non-commercial use only. Its `LICENSE` is CC BY-NC 4.0, but OpenHomie's README
 says CC BY-NC-SA 4.0, which also requires changed versions to be shared under
 the same licence: treat it as CC BY-NC-SA 4.0. The packages around it
-(`golem_lowerbody_rl`, which runs it, and `dex_3`) are MIT. See the policy's
+(`golem_control`, which runs it, and `dex_3`) are MIT. See the policy's
 `README.md`.
 
 ## Tests

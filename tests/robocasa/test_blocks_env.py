@@ -17,6 +17,7 @@ import mujoco
 import numpy as np
 
 import blocks_env
+from spawn_room import robot_env_contacts
 from spawn_scene import import_h12_robot
 
 STEPS = 500  # physics steps the blocks settle for: 1 s
@@ -27,7 +28,7 @@ SETTLE_SPEED = 0.01
 # m: the farthest the pelvis may stand from the near row of blocks at any height: the H1-2's
 # arm reach at the 0.85 m table, about 0.55 m ahead of the pelvis (not checked by this test), so
 # a spawn pushed further back fails. Measured: 0.39-0.55 m for both robots, more for a taller
-# table (it meets the body further from the pelvis), with the spawn search's 0.04 m steps.
+# table (it meets the body further from the pelvis).
 MAX_NEAR_ROW_DISTANCE = 0.55
 # m: float rounding allowed at MAX_NEAR_ROW_DISTANCE.
 DISTANCE_TOL = 1e-6
@@ -38,8 +39,8 @@ ARENA_MOCAP_BODIES = {"left_eef_target", "right_eef_target"}
 ROBOT_PREFIXES = ("robot0_", "gripper0_")
 TABLE_GEOMS = {"table_top"} | {f"table_leg_{i}" for i in range(4)}
 WALL_GEOMS = set(blocks_env.room_walls())
-# m: the least floor the walls must leave behind the origin (GOLEM_SPAWN_BACKOFF's 2 m and a
-# step), to each side of the robot and beyond the table's far edge.
+# m: the least floor the walls must leave behind the origin (2 m to
+# walk back and a step), to each side of the robot and beyond the table's far edge.
 MIN_BACK_CLEARANCE = 2.5
 MIN_SIDE_CLEARANCE = 2.0
 MIN_FRONT_CLEARANCE = 2.0
@@ -232,14 +233,13 @@ class _BlocksChecks:
     def test_spawn_faces_the_table_clear_of_it_and_near_the_blocks(self):
         """The robot spawns facing +x, short of the table, touching nothing but the floor, the near row within MAX_NEAR_ROW_DISTANCE."""
         # This runs before the settle test steps the shared sim: unittest sorts tests by name.
-        import robosuite_common
         model, data = self.model, self.data
         pos = data.xpos[self.pelvis]
         w, x, y, z = data.xquat[self.pelvis]
         yaw = np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
         self.assertAlmostEqual(float(yaw), 0.0, places=6)
         self.assertLess(pos[0], blocks_env.TABLE_NEAR_X)
-        self.assertEqual(robosuite_common.robot_env_contacts(model, data), [])
+        self.assertEqual(robot_env_contacts(model, data), [])
         near_x = min(p[0] for p in blocks_env.block_positions(self.height).values())
         print(f"\n  {type(self).__name__}: pelvis at x {pos[0]:+.3f} m, y {pos[1]:+.3f} m, "
               f"z {pos[2]:.3f} m; the table edge {blocks_env.TABLE_NEAR_X - pos[0]:.3f} m and the near row "

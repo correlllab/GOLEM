@@ -11,8 +11,8 @@ holds the robot up on an elastic band until /elastic_band/toggle releases it.
 golem_safety runs sim_split and the controller sim_split: golem_safety streams
 zero gains on every motor from the robot's first rt/lowstate and engages each
 input on its own first command. The leg node
-(golem_lowerbody_rl's lowerbody_controller_node) always
-runs HOMIE, on golem_lowerbody_rl's config/g1/sim.yaml: once golem_safety beats
+(golem_control's lower_control_node) always
+runs HOMIE, on golem_control's config/g1/sim.yaml: once golem_safety beats
 and rt/lowstate is upright, it moves the legs to the policy's default pose;
 once the controller commands and has finished its start-up moves, it starts
 the policy at zero velocity (no operator confirm in the sim) and releases the
@@ -33,6 +33,7 @@ sim:=true on domain 0).
 """
 
 from golem_bringup.include import include
+from golem_bringup.maps import load_map_argument, load_map_value
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -57,6 +58,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_skills', default_value='false',
             description='true: start the golem_skills action servers (/skill/*)'),
+        load_map_argument(),
         # The whole stack.
         include(
             'golem_bringup', 'g1/g1_core.launch.py',
@@ -66,10 +68,11 @@ def generate_launch_description():
                 'use_rviz': LaunchConfiguration('use_rviz'),
                 'use_hands': LaunchConfiguration('use_hands'),
                 'safety_config': LaunchConfiguration('safety_config'),
-                # Empty: the one golem_upper_ik's config/g1/pairing.yaml pairs with
+                # Empty: the one golem_control's config/g1/pairing.yaml pairs with
                 # safety_config.
                 'controller_config': '',
                 'use_nav': LaunchConfiguration('use_nav'),
+                **load_map_value(),
                 'use_skills': LaunchConfiguration('use_skills'),
             },
         ),

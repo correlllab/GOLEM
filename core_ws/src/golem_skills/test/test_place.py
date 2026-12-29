@@ -16,8 +16,8 @@ from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
-from golem_skills.skills.pick_place import _top_face_point, PLACE_HEIGHT
-from golem_skills.skills.place import (GRASP, PINCH, PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
+from golem_skills.skills.place import (_top_face_point, GRASP, PINCH, PLACE_HEIGHT,
+                                       PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
                                        RETREAT_MIN_CLIMB_M, RETREAT_MARGINAL_STEP_M,
                                        RETREAT_UNKNOWN_CLIMB_M,
@@ -214,7 +214,7 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
     node.postures = SimpleNamespace(prep={})
     node.world_frame = 'odom'
     node._arm_halt_reason = None
-    node._last_grasp_outcome = SimpleNamespace(arm='left', height=0.05)
+    node._last_grasp_outcome = SimpleNamespace(arm='left', height=0.05, lift_error=None)
     node.arm_halt_reason = lambda: None
     node._reach_model_start = lambda: None
     node.goto_posture = lambda *_a, **_kw: True
@@ -266,6 +266,26 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
     assert len(tried_points) == 2
     assert 'near spot' in result.message
     assert node._last_grasp_outcome is None
+
+
+def test_place_refuses_an_object_that_was_not_lifted():
+    """A grasp whose lift failed ends the place before any arm move: 'prep' would drag it."""
+    from types import SimpleNamespace
+    from custom_ros_messages.action import SkillPlace
+
+    ended, moved = [], []
+    node = SimpleNamespace(
+        _validated_arm=lambda goal: None, _timeout_sec=lambda goal: 60.0,
+        robot_now=lambda: 0.0, get_logger=_NoopLogger,
+        _last_grasp_outcome=SimpleNamespace(arm='left', lift_error='lift failed at 2cm of 6cm'),
+        _reach_model_start=lambda: moved.append('reach model'),
+        clear_head_view=lambda *_: moved.append('prep'))
+    gh = SimpleNamespace(
+        request=SkillPlace.Goal(place_target='red block'), is_cancel_requested=False,
+        publish_feedback=lambda _fb: None, abort=lambda: ended.append('aborted'))
+    result = PlaceSkill._place(node, gh)
+    assert ended == ['aborted'] and not moved and not result.success
+    assert 'lift failed at 2cm' in result.message
 
 
 class _ArmNode:

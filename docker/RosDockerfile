@@ -67,7 +67,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-rclcpp \
         ros-humble-rclcpp-components \
         ros-humble-rviz2 \
-        # the pinocchio that golem_upper_ik and lmg_deploy exec_depend on; with
+        # the pinocchio that golem_control imports; with
         # ROS sourced, `import pinocchio` resolves to this build, ahead of the
         # pip `pin` of step 3 on PYTHONPATH
         ros-humble-pinocchio \
@@ -87,7 +87,7 @@ RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2 && \
     rm -rf /tmp/Livox-SDK2
 
 # -----------------------------------------------------------------------------
-# 3. Python: golem_upper_ik's controller stack (Pink differential IK, the QP
+# 3. Python: golem_control's controller stack (Pink differential IK, the QP
 #    backends, OMPL planning, meshcat) and open3d.
 # -----------------------------------------------------------------------------
 # Remove base's NumPy-2 kinematics closure (pinocchio and its cmeel C++
@@ -323,7 +323,7 @@ RUN grep -viE '^psutil==' /opt/graspgenx-constraints.txt \
 RUN mkdir -p "$GRASPGENX_CHECKPOINT_DIR" "$GRASPGENX_GRIPPER_CFG_DIR"
 
 # -----------------------------------------------------------------------------
-# The Intel RealSense ROS driver: h12_real_desktop.launch.py includes
+# The Intel RealSense ROS driver: h12_real_drivers.launch.py includes
 # cl_realsense's h12_hand_cameras.launch.py, which runs realsense2_camera_node
 # for the wrist cameras. image-transport-plugins supplies the compressed
 # transports; with no plugin the node's image publishers fail with "No plugins
@@ -346,7 +346,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # -----------------------------------------------------------------------------
 # The G1's additions. joint_state_publisher_gui: golem_ros2_models'
-# display.launch.py. onnxruntime 1.23.2: golem_lowerbody_rl runs HOMIE's
+# display.launch.py. onnxruntime 1.23.2: golem_control runs HOMIE's
 # walking policy with it.
 # -----------------------------------------------------------------------------
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -374,6 +374,40 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-serial 
 RUN pip install -c /opt/golem-locks/ros-amd64-12.txt --no-cache-dir --no-deps \
         "faiss-cpu==1.14.3" "sentencepiece==0.2.1" \
     && python3 -c "import faiss, numpy, sentencepiece; faiss.IndexFlatIP(4); assert numpy.__version__.startswith('1.'), numpy.__version__"
+
+# -----------------------------------------------------------------------------
+# mcp 1.19.0: the MCP Python SDK golem_agent serves its tools to terminal agents
+# with. The newest release that runs on apt's PyJWT 2.3.0.
+# -----------------------------------------------------------------------------
+RUN pip install -c /opt/golem-locks/ros-amd64-13.txt --no-cache-dir mcp==1.19.0 \
+    && python3 -c "import mcp.server.fastmcp, uvicorn"
+
+# -----------------------------------------------------------------------------
+# The terminal agents that drive the robot through golem_agent's tool server
+# (golem_agent/scripts/golem_cli.sh): Claude Code, Codex and Antigravity's agy,
+# each the vendor's release at one version, checked against its published hash.
+# They hold no login. DISABLE_AUTOUPDATER keeps Claude Code at this version.
+# -----------------------------------------------------------------------------
+ENV DISABLE_AUTOUPDATER=1
+RUN curl -fsSL -o /usr/local/bin/claude \
+        https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude \
+    && echo "b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5  /usr/local/bin/claude" | sha256sum -c - \
+    && chmod 755 /usr/local/bin/claude \
+    && claude --version
+RUN curl -fsSL -o /tmp/codex.tgz https://registry.npmjs.org/@openai/codex/-/codex-0.178.0-linux-x64.tgz \
+    && echo "07ffab9d71aa0bae5324edbd3c4dfc4765bfabe7dd51ede5ffe10cb52b4c2f9976fb444758efbef14da7398333dba09821e5cee1bfe6e9e425b866e2f54a5bfa  /tmp/codex.tgz" | sha512sum -c - \
+    && mkdir -p /opt/codex \
+    && tar -xzf /tmp/codex.tgz -C /opt/codex --strip-components=3 --no-same-owner package/vendor/x86_64-unknown-linux-musl \
+    && rm /tmp/codex.tgz \
+    && ln -s /opt/codex/bin/codex /usr/local/bin/codex \
+    && codex --version
+RUN curl -fsSL -o /tmp/agy.tgz \
+        https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz \
+    && echo "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272  /tmp/agy.tgz" | sha512sum -c - \
+    && tar -xzf /tmp/agy.tgz -C /tmp --no-same-owner antigravity \
+    && install -m 755 /tmp/antigravity /usr/local/bin/agy \
+    && rm /tmp/agy.tgz /tmp/antigravity \
+    && agy --version
 
 # -----------------------------------------------------------------------------
 # Clamp setuptools, wheel and numpy again, for the reasons of step 6: the

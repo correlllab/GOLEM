@@ -2,8 +2,8 @@
 
     ros2 run golem_ompl arm_planner_server --ros-args -p robot:=h12 -p config:=safety_split
 
-Parameters: robot (required; a robot with data in golem_upper_ik's config/) and config
-(required; a golem_upper_ik controller config name under share/golem_upper_ik/config/<robot>/,
+Parameters: robot (required; a robot with data in golem_control's config/) and config
+(required; a golem_control IK config name under share/golem_control/config/<robot>/ik/,
 or a path), whose planner section, controller.d_min, controller.timeout and clip range the
 planner runs on (ArmPlanner).
 
@@ -31,7 +31,7 @@ budgets are s of steady time; the returned path is timed in s of robot time.
 """
 import os
 
-# One BLAS thread before numpy loads, as frame_task_server: the planner is single-threaded
+# One BLAS thread before numpy loads, as upper_control_node: the planner is single-threaded
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
@@ -57,9 +57,9 @@ from golem_ompl.arm_planner import (  # noqa: E402
 )
 from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, ObstacleSettings  # noqa: E402
 from golem_safety.console import never_wait_for_terminal  # noqa: E402
-from golem_upper_ik.config import load_controller_config  # noqa: E402
-from golem_upper_ik.profile import load_profile  # noqa: E402
-from golem_upper_ik.ros2.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
+from golem_control.lifecycle.ik_config import load_ik_config  # noqa: E402
+from golem_control.model.profile import load_profile  # noqa: E402
+from golem_control.ros.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
 
 __all__ = ['PLAN_SERVICE', 'PlannerServer', 'main', 'parse_request']
 
@@ -118,12 +118,12 @@ def _non_negative(request, field):
 def parse_request(request, planner: ArmPlanner) -> dict:
     """Return a PlanArmTrajectory request as ArmPlanner's arguments; PlanRefused if malformed.
 
-    A joint goal whose start names the planner's torso_joints too is over its upper_joints:
-    start and goal are then rad per upper_joint, and the torso_joints stay at their start
-    unless goal_joints names them. Returns measured_q (rad per body joint), start (rad per IK
-    joint), limits ((body joints,
-    2) rad), timing (dt, frame_speed, max_acceleration, plan_timeout), ik_timeout, and either
-    targets ({arm: 4x4} for a pose goal) or goal and arms (a joint goal).
+    When start names the planner's torso_joints too, planning runs over upper_joints (torso/
+    waist + arms) for both pose goals and joint goals; otherwise it runs over arm_joints with
+    the torso/waist pinned at measured. Returns measured_q (rad per body joint), start (rad
+    per arm_joint or upper_joint), limits ((body joints, 2) rad), timing (dt, frame_speed,
+    max_acceleration, plan_timeout), ik_timeout, and either targets ({arm: 4x4} for a pose
+    goal) or goal and arms (a joint goal).
     """
     profile = planner.profile
     body = list(profile.body_joints)
@@ -164,9 +164,6 @@ def parse_request(request, planner: ArmPlanner) -> dict:
         raise PlanRefused('the request gives no goal: a pose (left_pose, right_pose) or '
                           'goal_joints')
     if targeted:
-        if joints is not planner.arm_joints:
-            raise PlanRefused('a pose goal does not move the torso: start must name the arm '
-                              'joints only')
         targets = {}
         for arm, pose in targeted.items():
             if pose.header.frame_id != POSE_FRAME:
@@ -231,10 +228,10 @@ class PlannerServer(Node):
         self.config_name = self.declare_parameter('config', '').value
         if not self.config_name:
             raise ValueError(f'robot {self.robot}: the config parameter is required: a '
-                             'golem_upper_ik controller config name or path, e.g. '
+                             'golem_control IK config name or path, e.g. '
                              'config:=safety_split')
         self.summary = f'robot {self.robot}, config {self.config_name}'
-        self.config = load_controller_config(self.robot, self.config_name)
+        self.config = load_ik_config(self.robot, self.config_name)
         self._declare_obstacles()
         self.planner = None
         self.unavailable = None
@@ -360,12 +357,9 @@ class PlannerServer(Node):
                         sources, parsed['measured_q'], parsed['start'], [],
                         self.obstacle_settings))
             else:
-                upper = len(parsed['start']) == len(self.planner.upper_joints)
-                plan = self.planner.plan_upper_goal(
+                plan = self.planner.plan_joint_goal(
                     parsed['measured_q'], parsed['start'], parsed['goal'], parsed['timing'],
-                    obstacles=obstacles) if upper else self.planner.plan_joint_goal(
-                    parsed['measured_q'], parsed['start'], parsed['goal'], parsed['arms'],
-                    parsed['timing'], obstacles=obstacles)
+                    arms=parsed['arms'], obstacles=obstacles)
         except PlanRefused as error:
             return self._refuse(response, str(error))
         except NoSolutionFound as error:
@@ -409,7 +403,7 @@ class PlannerServer(Node):
 
 
 def main(args=None):
-    """Run the node until SIGINT or SIGTERM (golem_upper_ik's utility.run)."""
+    """Run the node until SIGINT or SIGTERM (golem_control's utility.run)."""
     never_wait_for_terminal(1)  # OMPL's own lines; run() sees to stderr
     run('arm_planner_server', PlannerServer, args=args)
 

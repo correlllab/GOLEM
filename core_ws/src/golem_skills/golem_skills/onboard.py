@@ -1,10 +1,11 @@
 """
 Tell which controller walks the robot and which step settings fit it.
 
-The whole-body policy's node (lmg_deploy) names its policy and its state, the leg controller
-(golem_lowerbody_rl) the policy that drives the legs. A latched message outlives its publisher
-in the subscriber, so it counts only while somebody publishes the topic, and is forgotten when
-the last publisher goes: a controller started again says nothing yet.
+Both locomotion controllers in golem_control (`whole_body_control_node` and `lower_control_node`)
+publish their lifecycle state on `/control/state` and active policy on `/control/active_policy`
+(latched). A latched message outlives its publisher in the subscriber, so it counts only while
+somebody publishes the topic, and is forgotten when the last publisher goes: a controller started
+again says nothing yet.
 """
 
 import threading
@@ -17,50 +18,56 @@ from std_msgs.msg import String
 
 from .step_gaits import RUNNING_POLICY
 
-POLICY_TOPIC = '/marl_deploy_node/policy'       # '<run>/<agent>', or '' unnamed
-STATE_TOPIC = '/marl_deploy_node/state'
-LEGS_TOPIC = '/lowerbody/active_policy'         # the policy's name while it runs, or IDLE
+POLICY_TOPIC = '/control/active_policy'         # '<run>/<agent>', leg policy name, '' or IDLE
+STATE_TOPIC = '/control/state'                  # controller lifecycle state
 IDLE = 'idle'
-# SAFETY: the only states in which the whole-body policy walks on /cmd_vel. A command sent
+WHOLE_BODY_NODE = 'whole_body_control_node'
+LOWER_NODE = 'lower_control_node'
+# SAFETY: the only states in which a controller walks on /cmd_vel or /nav_cmd_vel. A command sent
 # before the engage would walk the robot as the operator confirms.
-WALKING_STATES = ('nav', 'arm_goal')
+WHOLE_BODY_STATES = ('engaged',)
+LEG_STATES = ('running',)
+WALKING_STATES = WHOLE_BODY_STATES + LEG_STATES
 
 
 class Stack(NamedTuple):
-    """Hold what the controllers say; None where no publisher is."""
+    """Hold what the active locomotion controller says; None where no publisher is."""
 
-    policy: Optional[str] = None    # the whole-body policy's name
-    state: Optional[str] = None     # its node's state
-    legs: Optional[str] = None      # the leg controller's policy, or IDLE
+    policy: Optional[str] = None     # active policy name, '' unnamed, or IDLE
+    state: Optional[str] = None      # controller lifecycle state
+    kind: Optional[str] = None       # 'whole_body', 'lower', 'conflict', or None
 
     @property
     def whole_body(self):
         """Return whether the whole-body policy's node runs, engaged or not."""
-        return self.policy is not None or self.state is not None
+        if self.kind == 'whole_body':
+            return True
+        if self.kind == 'lower':
+            return False
+        return self.state in WHOLE_BODY_STATES or (
+            self.policy is not None and '/' in self.policy
+        )
 
     @property
     def heard(self):
-        """Return whether a controller has said all it says."""
-        return self.legs is not None or None not in (self.policy, self.state)
+        """Return whether a controller has said both its state and policy."""
+        return None not in (self.policy, self.state)
 
     @property
-    def legs_walk(self):
-        """Return whether the leg controller drives the legs."""
-        return self.legs not in (None, IDLE)
+    def walking(self):
+        """Return whether the active locomotion controller is walking."""
+        return self.kind != 'conflict' and self.state in WALKING_STATES
 
 
 def refusal(stack):
     """Return why nothing would walk the robot safely on /cmd_vel now, or None."""
-    walks = stack.state in WALKING_STATES
-    if walks and stack.legs_walk:
-        return 'the whole-body policy and the leg controller are both active: stop one'
-    if walks or stack.legs_walk:
+    if stack.kind == 'conflict':
+        return 'multiple locomotion controllers are active on /control/state: stop one'
+    if stack.walking:
         return None
-    if stack.whole_body:
-        return ('the whole-body policy is not walking (its state is '
+    if stack.state is not None or stack.policy is not None or stack.kind is not None:
+        return (f'the controller is not walking (its state is '
                 f'{stack.state or "not heard"!r})')
-    if stack.legs is not None:
-        return 'the leg controller is idle: it is not engaged, or it stopped'
     return ('no controller heard: it is not started, or the robot runs only sensors '
             '(h12_real_slam)')
 
@@ -72,11 +79,11 @@ def choose(stack, gait, load):
     `gait` is the step_gait parameter: '' for the defaults (the ALMI legs'), RUNNING_POLICY for the
     measured settings of whichever whole-body policy runs, or a policy key for that policy's
     alone. `load(key)` returns a policy's settings and raises ValueError or OSError without
-    any. The leg controller always gets the defaults.
+    any. The split leg controller always gets the defaults.
     """
-    if not gait or not stack.whole_body or stack.legs_walk:
+    if not gait or not stack.whole_body:
         return '', {}, None
-    if not stack.policy:
+    if not stack.policy or stack.policy == IDLE:
         return '', {}, ('the whole-body policy does not say which one it is, so no measured '
                         'step settings can be chosen for it')
     if gait not in (RUNNING_POLICY, stack.policy):
@@ -88,7 +95,7 @@ def choose(stack, gait, load):
 
 
 class Onboard:
-    """Follow the controllers' latched topics; callable from any thread."""
+    """Follow the controller's latched /control/* topics; callable from any thread."""
 
     def __init__(self, node, on_change):
         """Subscribe on `node`; `on_change()` is called after each message."""
@@ -122,11 +129,27 @@ class Onboard:
                                                callback_group=group,
                                                event_callbacks=SubscriptionEventCallbacks(
                                                    liveliness=forget(topic)))
-                      for topic in (POLICY_TOPIC, STATE_TOPIC, LEGS_TOPIC)]
+                      for topic in (POLICY_TOPIC, STATE_TOPIC)]
 
     def stack(self):
         """Return the Stack of now."""
         with self._lock:
             last = dict(self._last)
-        return Stack(*(last.get(topic) if self._node.count_publishers(topic) else None
-                       for topic in (POLICY_TOPIC, STATE_TOPIC, LEGS_TOPIC)))
+        state_pubs = self._node.get_publishers_info_by_topic(STATE_TOPIC)
+        policy_pubs = self._node.count_publishers(POLICY_TOPIC)
+        if len(state_pubs) > 1 or policy_pubs > 1:
+            return Stack(
+                last.get(POLICY_TOPIC) if policy_pubs else None,
+                last.get(STATE_TOPIC) if state_pubs else None,
+                'conflict',
+            )
+        state = last.get(STATE_TOPIC) if state_pubs else None
+        policy = last.get(POLICY_TOPIC) if policy_pubs else None
+        names = {info.node_name for info in state_pubs}
+        if WHOLE_BODY_NODE in names:
+            kind = 'whole_body'
+        elif LOWER_NODE in names:
+            kind = 'lower'
+        else:
+            kind = None
+        return Stack(policy, state, kind)

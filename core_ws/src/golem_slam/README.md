@@ -34,13 +34,17 @@ The same nodes, executables and remaps on every robot:
   lidar-to-IMU extrinsic and the live TF from `pelvis` to `livox_frame`, so the
   pelvis follows the torso joint (H1-2) or the waist (G1);
 - `self_filter`: drops the robot's own body from FAST-LIO's deskewed cloud
-  (`/cloud_body_filtered`). A cloud is dropped while a link lacks a TF.
+  (`/cloud_body_filtered`): every link's padded box, and on the H1-2 the gap
+  between the gripper's fingers with a held object of about 5 cm. Whatever is
+  inside, a person's fingers too, is no obstacle to Nav2 or `/skill/step`; a
+  larger held object still is one. A cloud is dropped while a link lacks a TF.
   A link that has never had a TF (the G1's Dex3 finger links without a hand
   driver) is waited for `unseen_link_grace` (2 s of cloud-stamp time, default)
   after the first cloud with any TF, then skipped and logged once; a link that
   had a TF and loses it always drops the cloud;
 - `level_odom`: gravity- and floor-aligned `odom`, and `odom → base_footprint`
-  per FAST-LIO odometry, with `body → pelvis` at each odometry stamp;
+  per FAST-LIO odometry, with `body → pelvis` at each odometry stamp. With `load_map`
+  it gives `odom` the saved place's origin (below);
 - OctoMap (`/projected_map`, the static layer of both costmaps);
 - `level_cloud`: the filtered cloud in `base_footprint` (`/cloud_base_filtered`),
   with stamp-exact lookups and a bounded queue instead of a TF message filter,
@@ -58,30 +62,28 @@ The same nodes, executables and remaps on every robot:
   keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
 - `workspace`: passes Nav2's velocities on while the robot's pose is fresh, and keeps the
   polygon that bounds its driving, once confirmed (below);
-- `places`: saves the map and the polygon as a named place, when asked (below);
+- `places`: saves the octree and the polygon as a named place, when asked (below);
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
-  pass `/nav_cmd_vel`, which `lmg_deploy` arbitrates with the operator's `/cmd_vel`).
+  pass `/nav_cmd_vel`, which `golem_control` arbitrates with the operator's `/cmd_vel`).
 
 ## Workspace polygon
 
 A confirmed polygon keeps Nav2's driving inside it, goals clicked in RViz included. Until
-one is confirmed Nav2 is unbounded, as it is without this node. Every bringup starts with
-none, because the map starts anew.
+one is confirmed Nav2 is unbounded, as it is without this node. A bringup starts with none
+unless it loads a place that has one ([Saved places](#saved-places)).
 
 1. In RViz (fixed frame `map`) add the MarkerArray `/workspace/markers`.
-2. Make a draft, drawn orange, in one of three ways:
+2. Make a draft, drawn orange, in one of two ways, or load a place:
    - click its corners in order with RViz's "Publish Point" tool;
-   - stand the robot on each corner in turn and call `/workspace/save_corner`;
-   - call `/workspace/load`, or let the start load `workspace_file`.
+   - stand the robot on each corner in turn and call `/workspace/save_corner`.
    `/workspace/undo` drops the last point and `/workspace/clear_draft` all of them.
 3. Check it against the room, with the robot inside, and confirm it. It turns green.
 
 ```bash
 ros2 service call /workspace/save_corner std_srvs/srv/Trigger
 ros2 service call /workspace/confirm std_srvs/srv/Trigger   # its message says why if refused
-ros2 service call /workspace/save std_srvs/srv/Trigger      # to workspace_file (core_ws/places/workspace.yaml)
 ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded again
 ```
 
@@ -106,8 +108,7 @@ can still drive it back in: the node opens the planner's mask round the robot, t
 inside only. Near the edge only the planner's limit and this
 stop protect the footprint: the controller's own mask holds little more than the centre.
 
-A file saved in another bringup is only a draft: it fits the room only if the map started
-in the same place. SLAM corrections move the robot's estimate and not the polygon. When
+SLAM corrections move the robot's estimate and not the polygon. When
 one moves the robot by more than `jump_distance` (0.3 m) or `jump_angle` (0.17 rad) at
 once, the polygon turns red, Nav2's goals are canceled and `/workspace/confirm` is needed
 again. A slow drift of the map is not noticed.
@@ -122,36 +123,48 @@ and refuses one outside, but nothing stops it at the edge on the way. It is not 
 barrier for people. The stop margin and the jump limits are unmeasured on the real robots.
 
 `/workspace/state` (`std_msgs/String`) carries the state at 10 Hz for other nodes, which
-read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not ready. In
-simulation `workspace_confirmed:=true` confirms `workspace_file` at the start.
+read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not ready.
 
 ## Saved places
 
-A place is one named folder with a map and the polygon confirmed in it. With the bringup
-running, the robot standing still and the polygon green:
+A place is one named folder with OctoMap's octree of a room and the polygon confirmed in it.
+With the bringup running and the polygon green, save it, and start any later bringup in it:
 
 ```bash
 ros2 run golem_slam place save kitchen               # refuses a name that exists
 ros2 run golem_slam place save kitchen --overwrite   # replaces it
 ros2 run golem_slam place list
+ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen   # every bringup has load_map
 ```
 
-**Read the answer**: it says whether the polygon was saved with the map, and why if not. A
-save takes 5 to 10 s, because it waits for the next `/map`. It is refused when the robot moves
-meanwhile, and when it would replace a place that has a polygon by one without. The services behind the command
-are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/places/list`
+**Read the save's answer**: it says whether the polygon was saved too, and why if not. A save
+is refused when it would replace a place that has a polygon by one without. The services behind
+the command are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/places/list`
 (`std_srvs/srv/Trigger`).
 
-**A saved place cannot be loaded yet.** Every bringup still starts a new map.
+Without `load_map` every bringup starts a new map. With it:
+
+1. OctoMap starts with the saved octree, so `/projected_map`, which Nav2 plans on, and the arm
+   planner's obstacles are there from the start and go on being updated.
+2. `level_odom` looks for the robot in the octree with its first second of lidar, from anywhere
+   in the room. **Let the robot stand still until it logs `found in the loaded map`.** While it
+   logs `not found in the loaded map` there is no `odom` frame and Nav2 does not drive: the room
+   is another one, has changed too much, or looks alike from two spots. Start it elsewhere.
+3. The polygon comes back as a draft. On the real robot check in RViz that the scan lies on the
+   map, then call `/workspace/confirm`: **until then Nav2 is unbounded.** In simulation it is
+   confirmed at once.
+
+slam_toolbox's `/map`, which `/skill/frontier_explore` explores by, starts new every time, and
+slam_toolbox does not match its scans to the octree. A pose found a little wrong, or a drift
+later on, therefore stays: the scan then stands beside the walls in RViz.
 
 Places go to `places_dir`, by default `places/` in the workspace sourced (`core_ws/places`,
 which Git ignores and which outlives the container; its files belong to root). A save that
 fails or is killed never leaves a broken place under a name. The one it was to replace stays
 whole; after a kill at the last moment `place list` says that the next bringup or save puts it
-back. Stopping the `place save` command does not stop the save. The folder
-holds slam_toolbox's pose graph, the 2D map for `nav2_map_server`, the polygon and
-`place.yaml`; `golem_slam/places.py` describes them. `place list` checks each file's checksum.
-The polygon carries its map's id and is refused beside any other map.
+back. Stopping the `place save` command does not stop the save. `golem_slam/places.py` describes
+the folder's files. `place list` checks each file's checksum. The polygon carries its map's id
+and is refused beside any other map.
 
 `place.yaml` records the GOLEM commit from `$GOLEM_COMMIT`, or from the checkout when Git can
 read it. The containers mount no Git folder, so without the variable it says `unknown`.
@@ -172,8 +185,7 @@ against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: fal
 ## Before the first real H1-2 run
 
 The H1-2's graph has not run on the real robot. Replay at least 3 recorded
-real-robot bags (`record_slam_bag` recordings) through `navigation.launch.py
-robot:=h12` and check FAST-LIO, `level_odom` and the map. Those bags' points
+real-robot bags through `navigation.launch.py robot:=h12` and check FAST-LIO, `level_odom` and the map. Those bags' points
 were recorded with the driver's roll 180 and the IMU upright, so rotate both
 back to the raw frame (180° about x) first. Keep the MID-360 unsynced (no PTP:
 the driver then stamps with the host clock, so lidar and joint-state stamps

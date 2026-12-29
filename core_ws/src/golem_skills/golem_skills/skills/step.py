@@ -37,6 +37,9 @@ While the skill drives, an obstacle in the map nearer ahead than `step_stop_dist
 it step back, unless something is behind, and end BLOCKED; so does anything that comes into the
 rest of the way. A map that no longer comes ends it HALTED (_step_guard).
 
+Odometry that moved farther than the robot can walk ends a step HALTED and refuses the next
+ones until it is back where it was (odom_watch), whether it jumped during a step or between two.
+
 The command law, the error, the stop and settle decisions and the forward bound are pure
 functions below, tested without ROS. Durations are robot time (SkillsBase.robot_now: the
 sim's /clock under use_sim_time); the odometry's age is the node's clock minus the TF stamp.
@@ -82,6 +85,7 @@ from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TR
                              LeanTrend, lean_warning, worst_margin)
 from ..actions.execution import MotionRun
 from ..base import POSTURE_ANG_TOL, POSTURE_LIN_TOL
+from ..odom_watch import OdomWatch
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
@@ -110,6 +114,8 @@ ONBOARD_WAIT_SEC = 2.0
 ONBOARD_POLL_SEC = 0.05
 # Hz of the command loop; the leg node zeroes a /cmd_vel older than 0.5 s
 STEP_RATE_HZ = 20.0
+# s between two looks at the odometry while no step is driven
+ODOM_LOOK_SEC = 0.1
 # own /cmd_vel messages remembered, to tell them from another publisher's
 OWN_CMD_MEMORY = 40
 # s of robot time in which the skill's own message on Nav2's topic comes back to it
@@ -138,6 +144,9 @@ OBSTACLE_MAX_Z = 1.60
 # m: scene points this close to a hand's pinch frame are the hand (at 'prep' the head
 # camera sees both, about 0.25 m ahead of the pelvis)
 HAND_CLEAR_M = 0.15
+# m or rad a move may be over its cap: SkillStep's fields are 32-bit floats, so a caller's move of
+# exactly the cap arrives up to 1e-7 longer once it is turned into the base frame
+CAP_ROUNDING = 1e-4
 # m: scene points nearer than this ahead of the pelvis are the robot's own body
 SELF_X_M = 0.05
 # default goal timeout (step_timeout): s of robot time, plus s per m and per rad
@@ -238,13 +247,13 @@ STEP_PARAMS = {
     'step_pulse_sec': (0.3, 's of robot time of each pulse at the slowest command'),
     'step_recover_min': (0.12, 'm: a straight step back at least this long is the marginal '
                                'stance\'s recovery walk (_step_recover)'),
-    'step_recover_floor': (0.14, 'rad: least leg margin under which the recovery walk is '
+    'step_recover_floor': (0.14, 'rad from a leg\'s end stop under which the recovery walk is '
                                  'refused (deepest start measured 0.149 rad; unmeasured below)'),
-    'step_recover_abort': (0.10, 'rad: least leg margin under which a recovery walk stops '
+    'step_recover_abort': (0.10, 'rad from a leg\'s end stop under which the walk stops '
                                  '(least during a measured walk 0.137 rad; unmeasured)'),
     'step_recover_below': (
-        0.19, 'rad: a straight step back runs as the recovery walk while the least leg margin '
-              'reads under this, steady or not. In the sim a 0.12 m step back from 0.16 rad '
+        0.19, 'rad: a straight step back runs as the recovery walk while a leg reads nearer '
+              'its end stop than this, steady or not. In the sim a 0.12 m step back from 0.16 rad '
               'that read steady ran as pulses, the margin fell to 0.128 rad, and on the zero '
               'command that followed the robot ran 2 m sideways with an ankle roll 0.007 rad '
               'from its limit; the walk restores about 0.21 rad'),
@@ -937,7 +946,7 @@ def legs_steady(worst, rate):
     Return whether the legs stand steady: the least margin and its trend inside the guard's rule.
 
     `worst`: balance_guard.worst_margin's tuple; `rate`: LeanTrend.shrink_rate() [rad/s] or
-    None. Steady at LEG_TREND_MARGIN_RAD or more from every limit, not shrinking faster than
+    None. Steady at LEG_TREND_MARGIN_RAD or more from every estop, not shrinking faster than
     LEG_TREND_RATE_RAD_S.
     """
     if worst is None:
@@ -1251,6 +1260,11 @@ def way_poses(dx, dy, dyaw, cfg):
     return turned, compose(turned, *coast), goal
 
 
+def over_cap(value, cap):
+    """Return whether a move (m or rad) is over its cap by more than the rounding of a goal."""
+    return value > cap + CAP_ROUNDING
+
+
 def too_long(lin, ang, cfg):
     """Return the refusal of a step of `lin` m and `ang` rad that is over a cap."""
     return (f'too long for one step: {lin:.2f} m and {ang:.2f} rad asked, at most '
@@ -1293,7 +1307,7 @@ class StepSkill:
         """Declare the parameters, and the /cmd_vel publisher and watcher."""
         self.declare_parameter('step_gait', '', ParameterDescriptor(description=(
             "whose measured step_* values (config/<robot>/step_gaits.yaml) replace the defaults "
-            "while the whole-body policy walks: 'lmg_deploy' for the policy the robot runs, "
+            "while the whole-body policy walks: 'whole_body' for the policy the robot runs, "
             "'<run>/<agent>' for that one alone (another or an unmeasured one refuses "
             "/skill/step), or '' for none; the leg controller always gets the defaults and a "
             'step_* parameter set explicitly, at launch or later, wins until the node restarts; '
@@ -1326,6 +1340,9 @@ class StepSkill:
             self._step_nav_pub = self.create_publisher(Twist, nav_topic, 10)
             self.create_subscription(Twist, nav_topic, self._step_on_nav_cmd_vel, 10,
                                      callback_group=self._cb_group)
+        # SAFETY: watched between steps too: a jump during a grasp moves the next step's map
+        self._step_jump = OdomWatch()
+        self.create_timer(ODOM_LOOK_SEC, self._step_look_at_odom, callback_group=self._cb_group)
         # the least leg margin over the last seconds, for the step's own leg checks
         self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
@@ -1486,7 +1503,7 @@ class StepSkill:
             elif almi:
                 self.get_logger().warning(
                     f"step: the ALMI legs' settings drive the whole-body policy {stack.policy!r}; "
-                    'step_gait:=lmg_deploy uses those measured for it in the sim')
+                    'step_gait:=whole_body uses those measured for it in the sim')
             else:
                 self.get_logger().info('step: default settings' + (
                     f', but set explicitly: {explicit}' if explicit else ''))
@@ -1500,6 +1517,9 @@ class StepSkill:
         moment after start-up.
         """
         end = time.monotonic() + wait
+        jumped = self._step_look_at_odom()
+        if jumped is not None:
+            return jumped
         while True:
             stack = self._step_onboard.stack()
             why = refusal(stack) or self._step_choice()[1]
@@ -1543,8 +1563,7 @@ class StepSkill:
         Only the whole-body policy does; the leg controller hears /cmd_vel alone.
         """
         stack = self._step_onboard.stack()
-        self._step_to_nav = (self._step_nav_pub is not None and stack.whole_body
-                             and not stack.legs_walk)
+        self._step_to_nav = self._step_nav_pub is not None and stack.whole_body
 
     def _step_publish(self, cmd):
         """Publish `cmd` (vx, vy, wz) where the controller takes it; remember it as our own."""
@@ -1629,6 +1648,29 @@ class StepSkill:
         age = (self.get_clock().now() - Time.from_msg(tf.header.stamp)).nanoseconds * 1e-9
         return ((t.x, t.y, _yaw(tf.transform.rotation)), age), None
 
+    def _step_look_at_odom(self):
+        """Show the watch the latest odometry; return why the position is not known, or None."""
+        got, _ = self._step_base_pose()
+        if got is None:
+            return self._step_jump.fault()
+        (x, y, _yaw_now), age = got
+        stamp = self.robot_now() - age
+        # after a stall several poses come at once; only from one to the next is a jump plain
+        for t in self._step_jump.unseen(stamp):
+            at = self._step_place_at(t)
+            if at is not None:
+                self._step_jump.update(t, *at)
+        return self._step_jump.update(stamp, x, y)
+
+    def _step_place_at(self, stamp):
+        """Return base_footprint's (x, y) in odom at `stamp` (s of the node's clock), or None."""
+        try:
+            t = self.tf_buffer.lookup_transform(
+                ODOM_FRAME, BASE_FRAME, Time(nanoseconds=int(stamp * 1e9))).transform.translation
+        except TransformException:
+            return None
+        return t.x, t.y
+
     def _step_in_workspace(self, dx, dy, dyaw):
         """
         Raise REFUSED when the move from here leaves the operator's workspace polygon.
@@ -1649,7 +1691,7 @@ class StepSkill:
             raise _StepEnd(R.REFUSED, f'outside the workspace: {why}')
 
     def _step_odom(self, cfg):
-        """Return the live (x, y, yaw) in odom; raise _StepEnd HALTED when stale or missing."""
+        """Return the live (x, y, yaw) in odom; raise _StepEnd HALTED when it cannot be used."""
         got, why = self._step_base_pose()
         if got is None:
             raise _StepEnd(R.HALTED, f'odometry lost: {why}')
@@ -1658,6 +1700,10 @@ class StepSkill:
         if age > cfg.odom_timeout:
             raise _StepEnd(R.HALTED, f'odometry stale: {ODOM_FRAME} -> {BASE_FRAME} is '
                                      f'{age:.2f} s old (limit {cfg.odom_timeout:.2f} s)')
+        # SAFETY: a fresh pose may be metres off: a move steered on it walks there
+        jumped = self._step_look_at_odom()
+        if jumped is not None:
+            raise _StepEnd(R.HALTED, jumped)
         self._step_last_pose = pose
         return pose
 
@@ -1704,6 +1750,9 @@ class StepSkill:
         halt = self.arm_halt_reason()
         if halt is not None:
             raise _StepEnd(R.HALTED, f'halted: {halt}')
+        jumped = self._step_look_at_odom()
+        if jumped is not None:
+            raise _StepEnd(R.HALTED, jumped)
         # SAFETY: only a controller that walks may be commanded: a fault ends the move, and a
         # command must not wait for the next engage
         why = refusal(self._step_onboard.stack())
@@ -1891,22 +1940,30 @@ class StepSkill:
 
     def _step_legs(self):
         """
-        Return (worst_margin's tuple or None, the margin's shrink rate or None) of the legs now.
+        Return (worst_margin's tuple to the estop or None, its shrink rate or None) of the legs.
 
-        (None, None) without leg limits or fresh leg readings: the balance guard is off.
+        (None, None) without leg limits, where the balance guard is off, or fresh leg readings,
+        where _step_check ends the goal (arm_halt_reason).
         """
-        limits = getattr(self, '_leg_limits', None)
-        if not limits:
+        worst = self._step_worst(getattr(self, '_estop_limits', None))
+        if worst is None:
             return None, None
+        self._step_lean.add(self.robot_now(), worst[1])
+        return worst, self._step_lean.shrink_rate()
+
+    def _step_stop_margin(self):
+        """Return worst_margin's tuple of the leg nearest its end stop, or None without one."""
+        return self._step_worst(getattr(self, '_leg_limits', None))
+
+    def _step_worst(self, limits):
+        """Return worst_margin's tuple of the fresh leg readings to `limits`, or None."""
+        if not limits:
+            return None
         now = self.robot_now()
         with self._joints_lock:
             positions = {name: v[0] for name, v in self._joints.items()
                          if name in limits and now - v[1] <= LEG_STATE_MAX_AGE_SEC}
-        worst = worst_margin(positions, limits)
-        if worst is None:
-            return None, None
-        self._step_lean.add(now, worst[1])
-        return worst, self._step_lean.shrink_rate()
+        return worst_margin(positions, limits)
 
     def _step_leg_check(self, run, cfg):
         """
@@ -1921,9 +1978,10 @@ class StepSkill:
         if self._step_recovery:
             # SAFETY: a recovery walk starts on a marginal stance, so the guard's rule would
             # stop it at once; it stops only under step_recover_abort instead
-            if worst is None or worst[1] >= cfg.recover_abort:
+            stop = self._step_stop_margin()
+            if stop is None or stop[1] >= cfg.recover_abort:
                 return
-            why = (f'{worst[0]} {worst[1]:.3f} rad from its limit during the recovery walk, '
+            why = (f'{stop[0]} {stop[1]:.3f} rad from its end stop during the recovery walk, '
                    f'under {cfg.recover_abort:.2f} rad')
         else:
             # SAFETY: while the base walks, and until it has stood on zero commands for
@@ -1947,7 +2005,7 @@ class StepSkill:
         """
         Return whether the stance is marginal: unsteady, or low, over MARGINAL_LOOK_SEC.
 
-        Low is a least leg margin under step_recover_below at any reading.
+        Low is a leg nearer its end stop than step_recover_below at any reading.
 
         The margin sways with the stance, so one reading can look steady on a marginal one
         (in the sim 0.155 rad as a 3 s minimum read steady at the goal's start). False with
@@ -1960,8 +2018,9 @@ class StepSkill:
         while self.robot_now() < end:
             self._step_check(run, cfg, nav=True)
             worst, rate = self._step_legs()
+            stop = self._step_stop_margin()
             steady = (steady and legs_steady(worst, rate)
-                      and worst[1] >= cfg.recover_below)
+                      and stop is not None and stop[1] >= cfg.recover_below)
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
         return not steady
 
@@ -1969,7 +2028,7 @@ class StepSkill:
         """
         Walk straight back `dx` (m, negative) in one drive to re-place the feet; return the result.
 
-        SAFETY: from a marginal stance (least leg margin 0.149-0.184 rad, H1-2 on ALMI in the
+        SAFETY: from a marginal stance (a leg 0.149-0.184 rad from its limit, H1-2 on ALMI in the
         RoboCasa Blocks sim) one continuous 0.12 m walk back at 0.15 m/s ended at 0.211-0.217
         rad in 5 of 5 trials, no estop or fall, the least margin during any recovery walk
         0.137 rad. So the walk runs below the guard's warn line, from step_recover_floor
@@ -1977,15 +2036,15 @@ class StepSkill:
         walk that goes under step_recover_abort ends UNSTEADY on zero commands, and the goal
         ends REACHED only on steady legs. No corrections and no gait re-arms follow it.
         """
-        worst, _rate = self._step_legs()
-        if worst is not None and worst[1] < cfg.recover_floor:
-            raise _StepEnd(R.REFUSED, f'the stance is too marginal to walk out of: {worst[0]} '
-                                      f'{worst[1]:.3f} rad from its limit, under the recovery '
-                                      f'floor {cfg.recover_floor:.2f} rad')
+        stop = self._step_stop_margin()
+        if stop is not None and stop[1] < cfg.recover_floor:
+            raise _StepEnd(R.REFUSED, f'the stance is too marginal to walk out of: {stop[0]} '
+                                      f'{stop[1]:.3f} rad from its end stop, under the '
+                                      f'recovery floor {cfg.recover_floor:.2f} rad')
         self._step_recovery = True
         self.get_logger().info('step: recovery walk back '
-                               + ('' if worst is None else
-                                  f'from {worst[0]} {worst[1]:.3f} rad from its limit'))
+                               + ('' if stop is None else
+                                  f'from {stop[0]} {stop[1]:.3f} rad from its end stop'))
         start = self.robot_now()
         cmd = (-cfg.recover_speed, 0.0, 0.0)
         while relative(self._step_start, self._step_odom(cfg))[0] > dx:
@@ -2004,11 +2063,11 @@ class StepSkill:
             raise _StepEnd(R.UNSTEADY, 'recovery walk done, but the legs did not stand steady '
                            'for ' f'{cfg.steady_sec:.1f} s within {cfg.steady_wait:.1f} s ('
                            + ('no leg reading' if worst is None else
-                              f'{worst[0]} {worst[1]:.3f} rad from its limit') + ')')
-        worst, _rate = self._step_legs()
+                              f'{worst[0]} {worst[1]:.3f} rad from its estop') + ')')
+        stop = self._step_stop_margin()
         return self._step_finish(run, R.REACHED, 'recovered: feet re-placed by a walk back'
-                                 + ('' if worst is None else
-                                    f', {worst[0]} {worst[1]:.3f} rad from its limit'))
+                                 + ('' if stop is None else
+                                    f', {stop[0]} {stop[1]:.3f} rad from its end stop'))
 
     def _step_hold_steady(self, run, cfg):
         """
@@ -2469,7 +2528,7 @@ class StepSkill:
         if lin <= cfg.lin_tol and ang <= cfg.ang_tol:
             return self._step_finish(run, R.REACHED, 'nothing to move: the move is inside '
                                                      'the tolerance')
-        if ang > cfg.max_ang:
+        if over_cap(ang, cfg.max_ang):
             # what is near can shorten a walk under its cap, but no turn
             return self._step_finish(run, R.REFUSED, too_long(lin, ang, cfg))
         timeout = self._timeout_sec(goal, default=default_timeout(
@@ -2496,7 +2555,7 @@ class StepSkill:
                     self.get_logger().warn(
                         f'step: legs not steady within {cfg.steady_wait:.1f} s before the '
                         'move to prep' + ('' if worst is None else
-                                          f' ({worst[0]} {worst[1]:.3f} rad from its limit)')
+                                          f' ({worst[0]} {worst[1]:.3f} rad from its estop)')
                         + '; moving the arms anyway')
                 if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
                     self._step_check(run, cfg, nav=True)
@@ -2541,7 +2600,7 @@ class StepSkill:
                 self._step_target = compose(self._step_start, dx, dy, dyaw)
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
-            if math.hypot(dx, dy) > cfg.max_lin:
+            if over_cap(math.hypot(dx, dy), cfg.max_lin):
                 raise _StepEnd(R.REFUSED, too_long(math.hypot(dx, dy), ang, cfg))
 
             # A forward move that ends near a mapped obstacle walks in two stages: to
@@ -2592,11 +2651,11 @@ class StepSkill:
             # its first stage's target
             travel = (travel_direction(self._step_start, dx, dy, dyaw) if approach is None
                       else None)
-            # m the base stood past the target along the travel when it was accepted
-            overshoot = 0.0
+            # the target moves with every overshoot below, so the miss is measured on this one
+            asked = self._step_target
             if pulsed:
                 # SAFETY: as after a settle below, pulses are never undone against the travel
-                self._step_target, overshoot = overshoot_retarget(
+                self._step_target, _ = overshoot_retarget(
                     self._step_target, self._step_last_pose, travel)
             residual = self._step_err(cfg)
             # with the coasts known an approach is one walk: a first stage would leave a short
@@ -2613,7 +2672,6 @@ class StepSkill:
                 self._step_target, past = overshoot_retarget(
                     self._step_target, self._step_last_pose, travel)
                 if past > 0.0:
-                    overshoot = max(overshoot, past)
                     residual = self._step_err(cfg)
                     self.get_logger().info(f'step: {past:.3f} m past the target along the '
                                            f'goal; not walking back: residual {_fmt(residual)}')
@@ -2635,11 +2693,17 @@ class StepSkill:
                     break
                 if action == 'give_up':
                     raise _StepEnd(R.STALLED, 'settled outside tolerance after the corrections: '
-                                              'residual ' + _fmt(residual))
+                                              'residual '
+                                   + _fmt(base_error(self._step_last_pose, asked)))
                 corrections += 1
                 phase = 'correct'
+            # SAFETY: judged on the place asked for: the target has moved with every overshoot,
+            # and several small ones, or one and a sideways miss, add up unseen on it
+            miss = base_error(self._step_last_pose, asked)
+            # m the base came to rest past the goal along the travel, over all its corrections
+            _, overshoot = overshoot_retarget(asked, self._step_last_pose, travel)
             if approach is None:
-                done = 'reached: residual ' + _fmt(residual)
+                done = 'reached: residual ' + _fmt(miss)
             else:
                 walk = (self._step_approach_aimed if aimed_approach
                         else self._step_creep_lmg if cfg.profile == 'lmg' else self._step_creep)
@@ -2651,9 +2715,9 @@ class StepSkill:
                 raise _StepEnd(R.UNSTEADY, f'{done}, but the legs did not stand steady for '
                                f'{cfg.steady_sec:.1f} s within {cfg.steady_wait:.1f} s ('
                                + ('no leg reading' if worst is None else
-                                  f'{worst[0]} {worst[1]:.3f} rad from its limit')
+                                  f'{worst[0]} {worst[1]:.3f} rad from its estop')
                                + (f', closing at {rate:.3f} rad/s' if rate else '') + ')')
-            if overshoot > cfg.lin_tol:
+            if overshoot > 0.0 and math.hypot(miss[0], miss[1]) > cfg.lin_tol:
                 return self._step_finish(run, R.OVERSHOT, f'overshot: {overshoot:.3f} m past '
                                          'the target along the goal, not walked back; '
                                          + done.replace('reached: ', ''))

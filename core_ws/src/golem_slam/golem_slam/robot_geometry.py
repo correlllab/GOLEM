@@ -155,6 +155,66 @@ def link_boxes(urdf_xml, padding):
             for name, pts in link_collision_points(urdf_xml).items()}
 
 
+def _fixed_offset(root, link, other):
+    """Return `other`'s (rotation, translation) in `link`; ValueError if a joint can move them."""
+    fixed = {}
+    for joint in root.findall('joint'):
+        if joint.get('type') == 'fixed':
+            origin = joint.find('origin')
+            at = {} if origin is None else origin.attrib
+            fixed[joint.find('child').get('link')] = (
+                joint.find('parent').get('link'),
+                rpy_to_matrix(*_parse_floats(at.get('rpy'), [0.0, 0.0, 0.0])),
+                _parse_floats(at.get('xyz'), [0.0, 0.0, 0.0]))
+
+    def chain(name):
+        """Return {ancestor: (rotation, translation) of `name` in it} over fixed joints."""
+        rot, trans = np.eye(3), np.zeros(3)
+        found = {name: (rot, trans)}
+        while name in fixed:
+            name, r, t = fixed[name]
+            rot, trans = r @ rot, r @ trans + t
+            found[name] = (rot, trans)
+        return found
+
+    ours, theirs = chain(link), chain(other)
+    for name, (rot, trans) in ours.items():
+        if name in theirs:
+            r, t = theirs[name]
+            return rot.T @ r, rot.T @ (t - trans)
+    raise ValueError(f'{link} and {other} are not joined by fixed joints')
+
+
+def close_gap(boxes, urdf_xml, link, other):
+    """
+    Lengthen `link`'s box to meet `other`'s, along the axis they stand apart on.
+
+    boxes is link_boxes' result, changed in place; boxes that already meet stay as they are.
+    Raises ValueError when a link has no box, a joint between the two can move, or their boxes
+    stand apart on more than one of `link`'s axes.
+    """
+    for name in (link, other):
+        if name not in boxes:
+            raise ValueError(f'{name} has no collision geometry')
+    rot, trans = _fixed_offset(ET.fromstring(urdf_xml), link, other)
+    lo, hi = boxes[link]
+    far_lo, far_hi = boxes[other]
+    corners = np.array([[x, y, z] for x in (far_lo[0], far_hi[0])
+                        for y in (far_lo[1], far_hi[1])
+                        for z in (far_lo[2], far_hi[2])]) @ rot.T + trans
+    far_lo, far_hi = corners.min(axis=0), corners.max(axis=0)
+    apart = np.flatnonzero((far_lo > hi) | (far_hi < lo))
+    if len(apart) > 1:
+        raise ValueError(f'{link} and {other} do not face each other')
+    lo, hi = lo.copy(), hi.copy()
+    for axis in apart:
+        if far_lo[axis] > hi[axis]:
+            hi[axis] = far_lo[axis]
+        else:
+            lo[axis] = far_hi[axis]
+    boxes[link] = lo, hi
+
+
 def points_in_box(points, rot, trans, lo, hi):
     """Return the mask of points (frame F) in box [lo, hi] of a link posed (rot, trans) in F."""
     local = (points - trans) @ rot

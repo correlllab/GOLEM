@@ -1,0 +1,346 @@
+"""
+Test what the whole-body controller must bound, hold and refuse (no ROS nodes).
+
+Ported from lmg_deploy's test_controller.py and test_node_config.py. The actors are stand-ins;
+the export, the robot model and the IK are the shipped ones.
+"""
+
+import numpy as np
+import pytest
+from whole_body_harness import Actor, make_controller, state_at, term_slice, UPPER
+
+
+STOPPED_SHORT = 0.015     # m: a hand farther from its arrived arm's target is held off
+# Nm: the most a hand held off its goal may go on pressing with, torso and then each arm
+HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
+
+
+def rest_goal(ctrl, arms=(0, 1)):
+    """Return the grasp goal at the default joints for arms, {arm: (position, quaternion)}."""
+    poses = ctrl.grasp_poses(ctrl.default)
+    return {arm: poses[arm] for arm in arms}
+
+
+# -- an export the controller would misread ------------------------------------------------
+
+@pytest.mark.parametrize('actor', ['legs', 'arms'])
+@pytest.mark.parametrize('change', ['unknown', 'missing'])
+def test_an_export_with_other_observation_terms_is_refused_at_start(actor, change):
+    """SAFETY: a term it cannot build, or a sum unlike num_obs, is refused before it engages."""
+    terms = make_controller().cfg[f'{actor}_obs_terms']
+    terms = [*terms[:-1], 'height_scan'] if change == 'unknown' else terms[:-1]
+    with pytest.raises(ValueError, match=f'{actor}_obs_terms'):
+        make_controller(**{f'{actor}_obs_terms': terms})
+
+
+@pytest.mark.parametrize('key', ['arm_residual_scales', 'prepose_ranges', 'arm_range'])
+def test_an_export_that_lost_a_value_set_by_hand_is_refused(key):
+    """SAFETY: a fresh export without a hand-set value is refused by name, not run without it."""
+    with pytest.raises(ValueError, match=key):
+        make_controller(**{key: None})
+
+
+def test_action_scales_for_another_number_of_joints_are_refused():
+    """SAFETY: scales that do not fit the actor's joints are refused at the start."""
+    with pytest.raises(ValueError, match='leg_action_scales'):
+        make_controller(leg_action_scales=[0.25] * 11)
+
+
+@pytest.mark.parametrize('imu', [
+    {'source': 'livox', 'frame': 'livox_imu_link', 'gyro_lowpass_hz': 8.0},
+    {'frame': 'imu_link', 'gyro_lowpass_hz': 8.0},
+    {'source': 'livox', 'orientation': 'calibrated'},
+])
+def test_an_export_off_the_torso_imu_is_refused(imu):
+    """SAFETY: an export trained on another IMU than /lowstate's torso IMU is refused."""
+    with pytest.raises(ValueError):
+        make_controller(imu=imu)
+
+
+# -- point 11: an arm solve that fails -----------------------------------------------------
+
+def test_a_qp_without_a_solution_keeps_the_last_arm_target(monkeypatch):
+    """SAFETY: legs and arms go on with finite targets when the arms' QP has no solution."""
+    from golem_control.ik import solver
+    ctrl = make_controller()
+    state = state_at(ctrl.default)
+    ctrl.reset(state)
+    goal = rest_goal(ctrl, [0])
+
+    def fail(*args, **kwargs):
+        """Fail as Pink does when the solver finds nothing."""
+        raise solver.pink.exceptions.NoSolutionFound(None, None)
+
+    kept = ctrl.seed_q.copy()
+    monkeypatch.setattr(solver.pink, 'solve_ik', fail)
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.05, 0.0, 0.05], goal[0][1])})
+    assert np.isfinite(ctrl.step(state).q).all()
+    np.testing.assert_allclose(ctrl.seed_q, kept, atol=1e-9)
+    assert 'NoSolutionFound' in ctrl.take_arm_fault()
+
+
+# -- point 21: the arms' integral ----------------------------------------------------------
+
+def test_an_unreachable_goal_winds_nothing_up():
+    """SAFETY: at rest short of a goal out of reach the integral adds nothing."""
+    ctrl = make_controller(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    goal = rest_goal(ctrl)
+    ctrl.request_grasp_goal({a: (p + [0.0, 0.0, -0.14], o) for a, (p, o) in goal.items()})
+    for _ in range(150):
+        ctrl.step(state_at(ctrl.default))
+    assert ctrl.seed_error > 0.02
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral, 0.0, atol=1e-9)
+    assert not ctrl.arm_pipeline.frozen
+
+
+# -- point 6 and the bounds on what is sent ------------------------------------------------
+
+@pytest.mark.parametrize('command', [(3.0, -3.0, 5.0), (-3.0, 3.0, -5.0)])
+def test_the_velocity_command_stays_in_the_trained_range(command):
+    """SAFETY: the actors never see more than the export's command_ranges (point 6)."""
+    ctrl = make_controller()
+    ctrl.reset(state_at(ctrl.default))
+    ctrl.set_velocity_command(*command)
+    for _ in range(600):
+        ctrl.step(state_at(ctrl.default))
+    ranges = ctrl.cfg['command_ranges']
+    side = 1 if command[0] > 0 else 0
+    want = [ranges['lin_vel_x'][side], ranges['lin_vel_y'][1 - side], ranges['ang_vel_z'][side]]
+    seen = ctrl.legs_net.inputs[-1][term_slice(ctrl.cfg, 'legs', 'velocity_commands')]
+    np.testing.assert_allclose(seen, want, atol=1e-3)
+
+
+def saturated(sign=1.0, **overrides):
+    """Return a controller whose actors ask for far too much."""
+    return make_controller(legs=Actor(np.full(12, 1e3)), arms=Actor(np.full(15, sign * 1e3)),
+                           arm_residual_scales=[1.0] * 15, **overrides)
+
+
+def test_targets_stay_inside_the_exports_limits():
+    """SAFETY: saturated actions leave every target inside target_limits and the profile's."""
+    ctrl = saturated(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    for _ in range(100):
+        cmd = ctrl.step(state_at(ctrl.default))
+    limits = np.array([ctrl.cfg['target_limits'][name] for name in ctrl.profile.body_joints])
+    low = np.maximum(limits[:, 0], ctrl.profile.q_low)
+    high = np.minimum(limits[:, 1], ctrl.profile.q_high)
+    assert np.all(cmd.q <= high + 1e-12) and np.all(cmd.q >= low - 1e-12)
+    assert np.abs(cmd.q - ctrl.default).max() > 0.3        # the actors did pull
+
+
+def test_torque_headroom_bounds_the_pd_demand():
+    """SAFETY: each target's PD torque at the measured state is within the headroom's share."""
+    ctrl = saturated(-1.0)
+    dq = np.random.default_rng(0).normal(scale=2.0, size=27)
+    ctrl.reset(state_at(ctrl.default))
+    cmd = ctrl.step(state_at(ctrl.default, dq=dq))
+    demand = ctrl.kp * (cmd.q - ctrl.default) - ctrl.kd * dq
+    assert np.all(np.abs(demand) <= ctrl.cfg['torque_headroom'] * ctrl.effort_limits + 1e-9)
+
+
+def test_a_reset_resets_both_recurrent_actors():
+    """SAFETY: an episode never starts on the last one's hidden state."""
+    ctrl = make_controller()
+    before = ctrl.legs_net.resets, ctrl.arms_net.resets
+    ctrl.reset(state_at(ctrl.default))
+    assert (ctrl.legs_net.resets, ctrl.arms_net.resets) == (before[0] + 1, before[1] + 1)
+
+
+def test_the_engage_blend_moves_the_legs_from_the_held_target():
+    """SAFETY: with engage_blend_s the legs go linearly from the held target to the policy's."""
+    ctrl = make_controller(legs=Actor(np.ones(12)), engage_blend_s=0.1, torque_headroom=None,
+                           target_limits=None)
+    held = ctrl.default[:12] - 0.1
+    policy = ctrl.default[:12] + ctrl.leg_scales
+    ctrl.reset(state_at(ctrl.default), held_legs=held)
+    for k in range(12):
+        cmd = ctrl.step(state_at(ctrl.default))
+        want = held + min(1.0, (k + 1) / 10) * (policy - held)
+        np.testing.assert_allclose(cmd.q[:12], np.clip(want, ctrl.lower[:12], ctrl.upper[:12]))
+
+
+def test_the_legs_lowpass_starts_at_the_held_target():
+    """SAFETY: with leg_action_lowpass_hz the legs leave the held target without a step."""
+    ctrl = make_controller(legs=Actor(np.ones(12)), leg_action_lowpass_hz=8.0,
+                           torque_headroom=None, target_limits=None)
+    y = ctrl.default[:12] - 0.1
+    policy = ctrl.default[:12] + ctrl.leg_scales
+    alpha = 1.0 - np.exp(-2.0 * np.pi * 8.0 * ctrl.dt)
+    ctrl.reset(state_at(ctrl.default), held_legs=y)
+    for _ in range(5):
+        y = y + alpha * (policy - y)
+        cmd = ctrl.step(state_at(ctrl.default))
+        np.testing.assert_allclose(cmd.q[:12], np.clip(y, ctrl.lower[:12], ctrl.upper[:12]))
+
+
+# -- holds and reached goals ----------------------------------------------
+
+def wrists(ctrl, q):
+    """Return both wrists' positions (2, 3; m) at body joints q."""
+    return np.stack([ctrl.robot_model.get_frame_pose_body(frame, q)[0]
+                     for frame in ctrl.ee_frames])
+
+
+def test_a_hold_keeps_the_whole_upper_body_at_the_measured_joints():
+    """SAFETY: with the torso turned and an arm on its way, a hold's targets are the measured."""
+    ctrl = make_controller(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    goal = rest_goal(ctrl, [0])
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.08, 0.0, 0.12], goal[0][1])})
+    q = ctrl.default.copy()
+    q[12] = 0.4
+    q[13:20] += [-0.3, 0.2, 0.1, 0.4, 0.0, -0.1, 0.05]
+    ctrl.hold_joints(q)
+    for _ in range(100):
+        ctrl.step(state_at(q))
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q, q[UPPER], atol=1e-6)
+
+
+def arrived(before, now, off):
+    """
+    Return (controller, measured q) with both arms arrived at a goal at the default joints.
+
+    before, now: the integral (rad) at the goal's start and now. off: how far (m) the left hand
+    is from its goal, by its shoulder's pitch.
+    """
+    ctrl = make_controller()
+    ctrl.reset(state_at(ctrl.default))
+    ctrl.arm_pipeline.integral[:] = before
+    ctrl.request_grasp_goal(rest_goal(ctrl))
+    ctrl.step(state_at(ctrl.default))
+    ctrl.arm_pipeline.integral[:] = now
+    q = ctrl.default.copy()
+    q[UPPER] = ctrl.arm_pipeline.ik_q
+    start = wrists(ctrl, q)[0]
+    while np.linalg.norm(wrists(ctrl, q)[0] - start) < off:
+        q[13] += 0.001
+    return ctrl, q
+
+
+@pytest.mark.parametrize('before, now, held', [
+    (0.0, 0.3, 0.0),         # wound up during the goal
+    (0.02, 0.3, 0.02),       # wound up with a load in the hand since before
+    (0.02, -0.3, 0.0),       # pushed the other way
+    (0.3, 0.3, None),        # wound up already when the goal began: the bound
+])
+def test_a_hand_held_off_its_goal_lets_go(before, now, held):
+    """SAFETY: a blocked hand keeps no more push than it carried when the goal began."""
+    ctrl, q = arrived(before, now, 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    ctrl.step(state_at(q))
+    bound = HOLD_TORQUE[1:8] / ctrl.kp[13:20]
+    want = bound if held is None else np.clip(held, -bound, bound)
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], want, atol=1e-3)
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral[8:], now, atol=1e-3)
+
+
+@pytest.mark.parametrize('off, moving', [(0.0, False), (0.5 * STOPPED_SHORT, False),
+                                         (4 * STOPPED_SHORT, True)])
+def test_a_hand_in_place_or_on_its_way_keeps_its_load(off, moving):
+    """SAFETY: a hold must not drop what a hand carries that nothing holds off."""
+    ctrl, q = arrived(0.0, 0.2, off)
+    ctrl.arm_pipeline.traj_v[1:8] = 0.5 * moving
+    ctrl.hold_joints(q)
+    ctrl.step(state_at(q))
+    np.testing.assert_allclose(ctrl.arm_pipeline.integral, 0.2, atol=1e-3)
+
+
+def test_canceling_one_arm_leaves_the_other_ones_command():
+    """SAFETY: a resting arm keeps its command, or a loaded hand would sink with every cancel."""
+    ctrl, q = arrived(0.0, 0.1, 0.0)
+    commanded, sagged = ctrl.arm_pipeline.ik_q.copy(), q.copy()
+    sagged[UPPER] += 0.02
+    for _ in range(3):
+        ctrl.hold_joints(sagged, [0])
+    ctrl.step(state_at(sagged))
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[8:], commanded[8:], atol=1e-6)
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[:8], sagged[12:20], atol=1e-6)
+
+
+@pytest.mark.parametrize('follow, sag', [(1.0, 0.0), (0.05, 0.0), (0.05, 0.03)])
+def test_a_reached_goal_keeps_the_posture_it_arrived_in(follow, sag):
+    """
+    SAFETY: no later solve moves elbows or torso while the hand holds its goal.
+
+    follow: the share of the way to the command the joints go each tick. sag: how far (rad) they
+    rest off it. The pelvis sways by 0.03 rad, as it does in a standing robot, so the solver has
+    to move the arms all the time.
+    """
+    ctrl = make_controller(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    goal = rest_goal(ctrl, [0])
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.15, 0.10, 0.20], goal[0][1])})
+    pipe, q = ctrl.arm_pipeline, ctrl.default.copy()
+    solved = None
+    for tick in range(1200):
+        half = 0.015 * np.sin(2.0 * np.pi * np.array([0.7, 0.4]) * tick / 100.0)
+        quat = np.array([1.0, *half, 0.0])
+        ctrl.step(state_at(q, quat=quat / np.linalg.norm(quat)))
+        q[UPPER] += follow * (pipe.ik_q + sag - q[UPPER])
+        if solved is None and not ctrl.searching:
+            solved = ctrl.seed_q.copy()
+            assert abs(solved[0]) > 0.2, 'the solution does not turn the torso: test another goal'
+        elif solved is not None:
+            assert np.abs(ctrl.seed_q - solved).max() < 0.15, f'tick {tick}'
+    assert np.linalg.norm(wrists(ctrl, q)[0] - ctrl.believed[0, :3]) < 0.06
+
+
+def test_a_solution_is_one_the_arms_are_let_to_take():
+    """SAFETY: at rest off its goal an arm does not count as arrived: its integral stays 0."""
+    ctrl = make_controller(torque_headroom=None)
+    ctrl.reset(state_at(ctrl.default))
+    goal = rest_goal(ctrl, [0])
+    ctrl.request_grasp_goal({0: (goal[0][0] + [0.12, -0.20, 0.10], goal[0][1])})
+    q = ctrl.default.copy()
+    for _ in range(300):
+        ctrl.step(state_at(q))
+        q[UPPER] = ctrl.arm_pipeline.ik_q
+    off = np.linalg.norm(wrists(ctrl, q)[0] - ctrl.believed[0, :3])
+    assert off < ctrl.seed_error + 0.01, f'{off:.3f} m off, the solve says {ctrl.seed_error:.3f}'
+
+
+# -- a joint outside its bounds --------------------------------------------------------------
+
+@pytest.mark.parametrize('how', ['engage', 'hold', 'goal'])
+def test_a_joint_pushed_out_of_its_bounds_comes_back_without_a_jump(how):
+    """SAFETY: the target starts at the measured joint and returns within the speed limit."""
+    ctrl = make_controller()
+    slot = ctrl.profile.body_joints.index('right_shoulder_roll_joint')
+    q = ctrl.default.copy()
+    if how != 'engage':
+        ctrl.reset(state_at(q))
+        ctrl.step(state_at(q))
+    q[slot] = ctrl.upper[slot] + 0.12
+    if how == 'engage':
+        ctrl.reset(state_at(q))
+    else:
+        ctrl.hold_joints(q)
+    if how == 'goal':
+        ctrl.step(state_at(q))
+        ctrl.request_grasp_goal(rest_goal(ctrl))
+    pipe, targets = ctrl.arm_pipeline, [q[slot]]
+    for _ in range(150):
+        ctrl.step(state_at(q))
+        targets.append(pipe.ik_q[slot - UPPER.start])
+        q[slot] = targets[-1]
+    steps = np.abs(np.diff(targets))
+    assert steps.max() <= pipe.cfg.trajectory_max_vel * ctrl.dt + 1e-9
+    assert steps[0] < 0.005 and targets[-1] <= ctrl.upper[slot] + 1e-9
+
+
+def test_a_commanded_target_leaves_the_bounds_no_further_than_the_joint():
+    """SAFETY: gravity offset and residual push no target past the bounds or the joint outside."""
+    ctrl = make_controller(arms=Actor(np.full(15, 5.0)))
+    slot = ctrl.profile.body_joints.index('right_shoulder_roll_joint')
+    q = ctrl.default.copy()
+    q[slot] = ctrl.upper[slot] + 0.12
+    ctrl.reset(state_at(q))
+    for _ in range(150):
+        before = ctrl.arm_pipeline.ik_q.copy()
+        command = ctrl.step(state_at(q)).q
+        high = np.maximum(ctrl.upper[UPPER], np.maximum(before, ctrl.arm_pipeline.ik_q))
+        low = np.minimum(ctrl.lower[UPPER], np.minimum(before, ctrl.arm_pipeline.ik_q))
+        assert (command[UPPER] <= high + 1e-9).all() and (command[UPPER] >= low - 1e-9).all()
+        q[UPPER] = ctrl.arm_pipeline.ik_q

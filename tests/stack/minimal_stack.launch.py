@@ -1,8 +1,8 @@
 """Start the H1-2's real safety, arm and ALMI leg controllers for the isolated stack tests.
 
-Starts, at once and in this order: golem_safety's safety_node, golem_upper_ik's
-frame_task_server and joint_state_publisher, robot_state_publisher on the H1-2 URDF and, for
-the locomotion case only, golem_lowerbody_rl's lowerbody_controller_node pinned to ALMI. Every
+Starts, at once and in this order: golem_safety's safety_node, golem_control's
+upper_control_node and joint_state_publisher, robot_state_publisher on the H1-2 URDF and, for
+the locomotion case only, golem_control's lower_control_node pinned to ALMI. Every
 node runs on sim time with the real H1-2's configs, as h12_sim does (no estop_node:
 safety_node runs without use_estop here). If any node exits, the whole launch shuts
 down.
@@ -38,10 +38,10 @@ def generate_launch_description():
              output='screen'),
         # The arm controller under test in the arms case, and the torso and arm hold in locomotion;
         # its config pairs with the safety config above.
-        Node(package='golem_upper_ik', executable='frame_task_server', name='frame_task_server',
+        Node(package='golem_control', executable='upper_control_node', name='upper_control_node',
              parameters=[sim_time, {'robot': 'h12', 'config': 'safety_split.yaml'}], output='screen'),
         # /joint_states from /lowstate, for robot_state_publisher's TF.
-        Node(package='golem_upper_ik', executable='joint_state_publisher', name='joint_state_publisher',
+        Node(package='golem_control', executable='joint_state_publisher', name='joint_state_publisher',
              parameters=[sim_time, {'robot': 'h12'}], output='screen'),
         Node(package='robot_state_publisher', executable='robot_state_publisher', name='robot_state_publisher',
              parameters=[sim_time, {'robot_description': Path(urdf_path('h12', ros=True)).read_text()}],
@@ -49,11 +49,11 @@ def generate_launch_description():
     ]
     if case == 'locomotion':
         # The leg controller under test: ALMI on the H1-2's sim run config, as the sim bringups
-        # run it (check_lowerbody.py gives the operator's confirm; it releases the band). Its start needs frame_task_server's
+        # run it (check_lowerbody.py gives the operator's confirm; it releases the band). Its start needs upper_control_node's
         # fresh commands and first /left_grasp_frame_pose, so the arm controller above runs in this
         # case too.
         nodes.append(Node(
-            package='golem_lowerbody_rl', executable='lowerbody_controller_node', name='lowerbody_controller_node',
+            package='golem_control', executable='lower_control_node', name='lower_control_node',
             parameters=[sim_time, {'robot': 'h12', 'config': 'sim', 'policy': 'almi'}], output='screen'))
     # A dead controller invalidates the test, so no run continues with part of the stack.
     guards = [RegisterEventHandler(OnProcessExit(target_action=node, on_exit=[

@@ -6,6 +6,7 @@ the stand-in ends it; no ROS graph is needed. Importing the skill needs the work
 messages.
 """
 
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -192,3 +193,36 @@ def test_a_grasp_with_the_arm_that_looked_goes_on_from_where_it_stopped():
     """No other hand is in the way, so an unreached staging posture stops nothing."""
     node = _Node(0.28, 'left', arrives=False)
     assert _grasp(node) == 'canceled'
+
+
+@pytest.mark.parametrize('x, refused', [(0.60, False), (1.10, True)])
+def test_an_object_out_of_the_arms_length_ends_the_grasp_before_a_hand_opens(x, refused):
+    """The result names the distance and one step; an object in reach goes on."""
+    node = _Node(0.28, None, closest='left')
+    node.found.obj_cloud = np.tile((x, 0.28, -0.1), (40, 1))
+    said = _grasp(node)
+    assert (node.opened == []) == refused
+    assert ('out of reach' in said) == refused and said.count('step dx=') == int(refused)
+    assert node.moves == ([] if refused else ['staging left'])
+
+
+def test_the_step_of_a_far_object_brings_it_within_the_arms_reach():
+    """After the step the same object is no longer too far, for either arm, low or high."""
+    reach = robot_profile('h12').grasp_reach
+    for arm, y, z in (('left', 0.3, -0.1), ('right', -0.3, -0.1), ('left', -0.1, -0.1),
+                      ('left', 0.3, -0.45), ('right', 0.0, 1.25)):
+        said = grasp.too_far((1.4, y, z), arm, reach)
+        dx, dy = (float(v) for v in re.search(r'dx=(\S+) dy=([-+0-9.]+)', said).groups())
+        assert grasp.too_far((1.4 - dx, y - dy, z), arm, reach) is None
+
+
+def test_a_robot_without_a_measured_reach_is_not_checked():
+    """The G1's profile names none, so nothing is refused there."""
+    assert grasp.too_far((3.0, 0.0, 0.0), 'left', robot_profile('g1').grasp_reach) is None
+
+
+@pytest.mark.parametrize('z, word', [(-1.0, 'too low'), (1.6, 'too high')])
+def test_no_step_is_named_where_the_height_alone_is_out_of_reach(z, word):
+    """An object on the floor or over the arm's reach stays out of it from everywhere."""
+    said = grasp.too_far((0.6, 0.2, z), 'left', robot_profile('h12').grasp_reach)
+    assert word in said and 'step dx=' not in said

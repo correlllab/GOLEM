@@ -78,6 +78,7 @@ from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                             PULL_IN_STEP_M, RELIEVE_SLACK_M, LeanTrend, arm_extension,
                             lean_warning, load_estop_limits, load_leg_limits, pull_in,
                             relieves, worst_margin)
+from .joint_log import OrderReader
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -360,7 +361,7 @@ GRASP_POSE_WAIT_SEC = 0.5
 HEARTBEAT_TIMEOUT_SEC = 0.5
 
 # Skills whose runs get a run_telemetry directory
-RECORDED_SKILLS = frozenset({'grasp'})
+RECORDED_SKILLS = frozenset({'grasp', 'place'})
 
 # skill name -> (action type, action server name); SkillsNode serves every
 # entry
@@ -697,6 +698,10 @@ class SkillsBase(SkillClients, Perception, Node):
         self._run_log_root = _log_root('golem_skills', __file__)
         self._run_lock = threading.Lock()
         self._active_run = None
+        # arm joint name -> its motor's slot; {} without golem_safety's profile
+        self._arm_slots = {name: joint[0] for joints in load_arm_joints(self.robot.name).values()
+                           for name, joint in joints.items()}
+        self._order_reader = OrderReader(self.context) if self._record_runs else None
 
         # read per goal, so `ros2 param set /golem_skills grasp_method <name>`
         # applies to the next grasp; _check_grasp_method refuses unknown names
@@ -1913,6 +1918,11 @@ class SkillsBase(SkillClients, Perception, Node):
                                   f'{CONTACT_BACKOFF_TAG} after [{tag}]',
                                   ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL)
 
+    def _measured_joints(self):
+        """Return {name: (position [rad], s of robot time it came)} of every joint heard."""
+        with self._joints_lock:
+            return dict(self._joints)
+
     def latest_joint_state(self):
         """
         Return every joint heard on /joint_states as one JointState, or None before the first.
@@ -2207,7 +2217,9 @@ class SkillsBase(SkillClients, Perception, Node):
                 rec = RunRecorder(
                     self, skill, out_dir, self.world_frame, self.robot.grasp_frames,
                     arm=arm if arm in ARMS else None,
-                    request=request).start()
+                    request=request, joints=(
+                        self._arm_slots, self._measured_joints, self._order_reader.latest,
+                        self.robot_now) if self._arm_slots else None).start()
             # recording must never break a skill
             except Exception as e:
                 self.get_logger().warn(f'run telemetry: start failed: {e}')

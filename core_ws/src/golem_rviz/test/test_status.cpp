@@ -44,3 +44,14 @@ TEST(Status, ShowsLogEntriesAsText)
   EXPECT_TRUE(html.contains("agent: ") && html.contains("&lt;b&gt;a&lt;/b&gt;<br>b"));
   EXPECT_TRUE(golem_rviz::log_html("no json").contains("no json"));
 }
+
+// An entry names its pictures; one without, or with something else there, has none.
+TEST(Status, FindsAnEntrysPictures)
+{
+  using golem_rviz::picture_ids;
+  EXPECT_EQ(picture_ids(R"({"kind": "result", "text": "look", "pictures": ["a", "", "b", 3]})"),
+    QStringList({"a", "b"}));
+  for (const char * none : {R"({"text": "x"})", R"({"text": "x", "pictures": "a"})", "no json"}) {
+    EXPECT_TRUE(picture_ids(none).isEmpty()) << none;
+  }
+}

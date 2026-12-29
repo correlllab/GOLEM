@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 
 #include <QApplication>
+#include <QBuffer>
+#include <QTextBlock>
 
 #include <functional>
 #include <memory>
@@ -198,6 +200,146 @@ TEST_F(Panel, SendsWhatTheOperatorTypes)
       return !heard.empty();
     }));
   EXPECT_EQ(heard, std::vector<std::string>{"look around"});
+}
+
+// Hold the chat, and an agent that sends entries and pictures.
+class Chat : public Panel
+{
+protected:
+  using Picture = sensor_msgs::msg::CompressedImage;
+
+  // Show the panel, wide enough for a picture smaller than the chat.
+  void SetUp() override
+  {
+    Panel::SetUp();
+    chat = panel.findChild<QTextEdit *>("log");
+    panel.resize(1200, 500);
+    panel.show();
+  }
+
+  // Send an entry that names pictures by their ids.
+  void say(const std::string & text, const std::string & ids)
+  {
+    std_msgs::msg::String entry;
+    entry.data = R"({"kind": "result", "text": ")" + text + R"(", "pictures": [)" + ids + "]}";
+    log->publish(entry);
+  }
+
+  // Send a plain picture of this size as jpeg, or `broken` bytes in its place.
+  void send(const std::string & id, int width, int height, const std::string & broken = "")
+  {
+    QByteArray bytes = QByteArray::fromStdString(broken);
+    if (broken.empty()) {
+      QImage image(width, height, QImage::Format_RGB32);
+      image.fill(Qt::darkCyan);
+      QBuffer buffer(&bytes);
+      image.save(&buffer, "JPG");
+    }
+    Picture picture;
+    picture.header.frame_id = id;
+    picture.format = "jpeg";
+    picture.data.assign(bytes.begin(), bytes.end());
+    pictures->publish(picture);
+  }
+
+  // Return the shown pictures' widths, in the order of the chat, and check their shape.
+  std::vector<int> widths(double shape = 4.0 / 3.0) const
+  {
+    std::vector<int> found;
+    for (QTextBlock line = chat->document()->begin(); line.isValid(); line = line.next()) {
+      for (auto part = line.begin(); !part.atEnd(); ++part) {
+        const auto format = part.fragment().charFormat().toImageFormat();
+        if (format.isValid()) {
+          EXPECT_NEAR(format.width() / format.height(), shape, 0.02);
+          found.push_back(static_cast<int>(format.width()));
+        }
+      }
+    }
+    return found;
+  }
+
+  // Return the chat's text without the pictures' own signs.
+  QString text() const
+  {
+    return chat->toPlainText().remove(QChar(QChar::ObjectReplacementCharacter));
+  }
+
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr log =
+    robot->create_publisher<std_msgs::msg::String>(
+    "/agent/log", rclcpp::QoS(200).transient_local());
+  rclcpp::Publisher<Picture>::SharedPtr pictures =
+    robot->create_publisher<Picture>("/agent/picture", rclcpp::QoS(100).transient_local());
+  QTextEdit * chat = nullptr;
+};
+
+// A picture stands under its own line whichever came first, and never wider than the chat.
+TEST_F(Chat, ShowsAPictureUnderItsLine)
+{
+  say("look: head camera", R"("a")");
+  say("later", "");
+  ASSERT_TRUE(until([&] {return text().contains("later");}));
+  EXPECT_TRUE(widths().empty());
+  send("a", 1280, 960);
+  ASSERT_TRUE(until([&] {return widths().size() == 1;}));
+  const QString plain = chat->toPlainText();
+  EXPECT_LT(plain.indexOf("head camera"), plain.indexOf(QChar(QChar::ObjectReplacementCharacter)));
+  EXPECT_LT(plain.indexOf(QChar(QChar::ObjectReplacementCharacter)), plain.indexOf("later"));
+  // kept at most 960 px wide; then as wide as a narrower chat, and wider again with it
+  EXPECT_EQ(widths()[0], 960);
+  for (const int width : {900, 1000, 800}) {
+    panel.resize(width, 500);
+    EXPECT_TRUE(until([&] {
+        const int room = chat->viewport()->width();
+        return chat->width() < width && widths()[0] <= room && widths()[0] > room - 40;
+      })) << width << " " << widths()[0] << " " << chat->viewport()->width();
+  }
+  // before its entry, two in one entry, and small enough to stay as they are
+  send("b", 160, 120);
+  send("c", 80, 60);
+  until([&] {return false;});
+  say("two", R"("b", "c")");
+  EXPECT_TRUE(until([&] {return widths().size() == 3;}));
+  EXPECT_EQ(widths()[1], 160);
+  EXPECT_EQ(widths()[2], 80);
+}
+
+// A broken, cut or missing picture leaves its line, and the chat goes on.
+TEST_F(Chat, KeepsTheLineOfABrokenPicture)
+{
+  say("broken", R"("a")");
+  say("cut", R"("b")");
+  say("missing", R"("c")");
+  say("good", R"("d")");
+  send("a", 0, 0, "no picture");
+  send("b", 0, 0, std::string("\xff\xd8\xff\xe0\x00\x10JFIF", 10));
+  send("d", 160, 120);
+  EXPECT_TRUE(until([&] {return widths().size() == 1;}));
+  for (const char * line : {"broken", "cut", "missing", "good"}) {
+    EXPECT_TRUE(text().contains(line)) << line;
+  }
+}
+
+// Of many pictures the last 24 stay; the older ones become their line, and their memory is free.
+TEST_F(Chat, KeepsOnlyTheLastPictures)
+{
+  const auto name = [](int i) {return "p" + std::to_string(i);};
+  for (int i = 0; i < 30; ++i) {
+    say("line " + name(i) + ".", "\"" + name(i) + "\"");
+    send(name(i), 160 + i, (160 + i) * 3 / 4);
+    ASSERT_TRUE(until([&] {
+        const auto all = widths();
+        return !all.empty() && all.back() == 160 + i;
+      })) << i;
+  }
+  EXPECT_EQ(widths().size(), 24u);
+  EXPECT_EQ(widths().front(), 166);
+  for (int i = 0; i < 30; ++i) {
+    EXPECT_TRUE(text().contains(QString::fromStdString("line " + name(i) + ".")));
+    const auto kept = chat->document()->resource(
+      QTextDocument::ImageResource, QUrl(QString::fromStdString("picture:" + name(i))));
+    EXPECT_EQ(kept.isNull(), i < 6) << i;
+  }
+  EXPECT_EQ(chat->document()->blockCount(), 30);
 }
 
 // Start Qt and ROS, then run the tests.

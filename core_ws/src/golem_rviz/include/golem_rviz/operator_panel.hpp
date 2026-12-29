@@ -2,16 +2,23 @@
 #ifndef GOLEM_RVIZ__OPERATOR_PANEL_HPP_
 #define GOLEM_RVIZ__OPERATOR_PANEL_HPP_
 
+#include <QHash>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMap>
 #include <QPushButton>
+#include <QTextBlock>
+#include <QTextCursor>
 #include <QTextEdit>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <chrono>
+#include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <action_msgs/srv/cancel_goal.hpp>
@@ -19,6 +26,7 @@
 #include <rcl_interfaces/msg/log.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rviz_common/panel.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -46,10 +54,14 @@ public:
   // Create the subscriptions and clients on `node`, which the GUI thread must spin.
   void connect_to(rclcpp::Node::SharedPtr node);
 
+  // Fit the chat's pictures to a new width of the chat.
+  bool eventFilter(QObject * watched, QEvent * event) override;
+
 private:
   using Trigger = std_srvs::srv::Trigger;
   using CancelGoal = action_msgs::srv::CancelGoal;
   using Clock = std::chrono::steady_clock;
+  using Picture = sensor_msgs::msg::CompressedImage;
 
   // Show the newest status and lock or unlock the engage button.
   void refresh();
@@ -63,6 +75,20 @@ private:
   void send_prompt();
   // Show the outcome of the last button.
   void tell(const QString & text, bool good);
+  // Add an entry of /agent/log to the chat, and its pictures as soon as they are there.
+  void add_entry(const QString & entry);
+  // Decode a picture that an entry named, on the worker thread; one no entry named yet waits.
+  void take_picture(Picture::ConstSharedPtr picture);
+  // Put a decoded picture under its entry's text, and the oldest away when there are too many.
+  void show_picture(const QString & id, const QImage & image);
+  // Take the oldest picture out of the chat; its text line stays.
+  void remove_oldest_picture();
+  // Return the chat's line with this mark, or an invalid block once the chat has dropped it.
+  QTextBlock line_of(int mark) const;
+  // Return a cursor that selects a picture, or one without a selection when the chat dropped it.
+  QTextCursor select_picture(const QString & id, int mark) const;
+  // Return the size at which a picture is shown in the chat as wide as it is now.
+  QSize shown_size(const QSize & size) const;
 
   rclcpp::Node::SharedPtr node_;
   Status status_;
@@ -85,6 +111,27 @@ private:
   QString agent_model_;
   // start_checks' item -> its standing warning
   QMap<QString, QString> checks_;
+
+  // A picture in the chat: its id, its line's mark and its own size.
+  struct Shown
+  {
+    QString id;
+    int mark;
+    QSize size;
+  };
+  // pictures that entries wait for: id -> the mark of the entry's line
+  QHash<QString, int> wanted_;
+  // the ids in wanted_, oldest first
+  std::deque<QString> wanted_order_;
+  // pictures that came before their entry, oldest first
+  std::deque<Picture::ConstSharedPtr> early_;
+  // the pictures the chat shows, oldest first
+  std::deque<Shown> shown_;
+  // the mark of the last line with pictures
+  int last_mark_ = 0;
+  // one thread, so that pictures come in order. The last member: it waits for its work as the
+  // panel goes, before anything else does
+  QThreadPool decoder_;
 };
 
 }  // namespace golem_rviz

@@ -57,7 +57,9 @@ class Skill(NavigateSkill, FindObject):
         self._observed, self._arrived = Grid(self.seen, RES, (0.0, 0.0), 0.0), 0.0
         self.gh = SimpleNamespace(is_cancel_requested=False, request=SimpleNamespace(
             explore_timeout=SimpleNamespace(sec=0, nanosec=0)))
-        self.run = SimpleNamespace(remaining=lambda: max(0.0, self.goal_end - self.clock))
+        self.said = []
+        self.run = SimpleNamespace(remaining=lambda: max(0.0, self.goal_end - self.clock),
+                                   say=self.said.append)
 
     def get_parameter(self, name):
         """Return a scripted parameter."""
@@ -203,6 +205,7 @@ def test_an_object_never_seen_is_found_by_exploring():
     s = Skill(place=(7.0, 1.0))
     sighting, _ = s.find()
     assert sighting.how == 'explore' and s.walked
+    assert s.said[-1].startswith('searching: ') and 'm walked' in s.said[-1]
 
 
 def test_an_absent_object_ends_with_everything_observed():

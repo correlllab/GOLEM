@@ -12,7 +12,7 @@ from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import TransformException
 
-from .hand_camera import lift, mask_array, mask_box
+from .hand_camera import cut_sides, lift, mask_array, mask_box
 from .perception_utils import transform_to_matrix
 from .target_view import project_box, same_object_place
 
@@ -204,26 +204,39 @@ class Perception:
 
     def detect_object_cloud(self, obj, run, gh):
         """
-        Locate `obj` in the head camera; return (obj_cloud, scene_cloud, None, seen_from).
+        Locate `obj` in the head camera; return (obj_cloud, scene_cloud, None, seen_from, cut).
 
         find_box -> SAM mask -> pelvis-frame object cloud, plus the whole-frame scene cloud
         as obstacle context and the pelvis pose they belong to (head_sighting);
-        (None, None, reason, None) on failure. The box, the mask and both clouds are of one
+        (None, None, reason, None, []) on failure. The box, the mask and both clouds are of one
         frame.
         """
         frame = self.head_frame()
         if frame is None:
-            return None, None, 'no head-camera frame', None
+            return None, None, 'no head-camera frame', None, []
         boxed, why = self.find_box(obj, frame, gh)
         if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, None, 'detection canceled or timed out', None
+            return None, None, 'detection canceled or timed out', None, []
         if boxed is None:
-            return None, None, why, None
+            return None, None, why, None, []
         return self.head_sighting(obj, frame, boxed, gh)
+
+    def detect_whole(self, obj, run, gh):
+        """
+        Return detect_object_cloud's tuple, but a failure for an object the picture's edge cuts.
+
+        The middle and the size of the part in view are not the object's, so a grasp leaves
+        such an object to a hand camera.
+        """
+        sighting = self.detect_object_cloud(obj, run, gh)
+        if sighting[-1]:
+            why = f'{obj!r} is cut off at the {" and ".join(sighting[-1])} edge of the picture'
+            return None, None, why, None, sighting[-1]
+        return sighting
 
     def head_sighting(self, obj, frame, boxed, gh, held=False):
         """
-        Segment `obj` on a head_frame; return (obj_cloud, scene_cloud, reason or None, seen_from).
+        Segment `obj` on a head_frame; return (obj_cloud, scene_cloud, why not, seen_from, cut).
 
         `boxed`: find_box's answer on `frame`; what SAM finds there must be the object the
         memory knows (misplaced), unless its name alone picked it. Both clouds are in the pelvis
@@ -231,19 +244,23 @@ class Perception:
         without the world TF). Anchor or move the points with it, not with a later lookup: a
         standing robot sways 1 to 2 cm in between. With `held` the object moves with the robot,
         so both stay in the pelvis frame at the frame's stamp and `seen_from` is None.
+        `cut`: the picture's sides that cut the object (hand_camera.cut_sides); its cloud is
+        then only the part in view, with another middle, size and perhaps top.
         """
         mask, why = self.segment_one(obj, boxed.box, frame.color, gh)
         if mask is None:
-            return None, None, why, None
+            return None, None, why, None, []
         now = None if held else self._pelvis_in_world()
         obj_cloud = self.mask_to_cloud(mask, target_frame='pelvis', frame=frame, now=now)
         if obj_cloud is None:
-            return None, None, f'{obj!r} mask produced no usable cloud', None
+            return None, None, f'{obj!r} mask produced no usable cloud', None, []
         why = None if held or boxed.by_name else self.misplaced(obj, obj_cloud, now)
         if why is not None:
-            return None, None, why, None
+            return None, None, why, None, []
         scene = self.scene_to_cloud(target_frame='pelvis', frame=frame, now=now)
-        return obj_cloud, scene, None, now
+        around = mask_box(mask_array(mask))
+        cut = cut_sides(around, mask.width, mask.height) if around else []
+        return obj_cloud, scene, None, now, cut
 
     def head_frame(self):
         """

@@ -45,7 +45,8 @@ from rclpy.duration import Duration as RclpyDuration
 
 from ..perception import DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
-from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
+from ..hand_camera import (
+    box_quarter_mask, cut_sides, EDGE_MARGIN_PX, mask_array, stamp_tuple)
 from ..look_aim import (
     aim_pose, aimed_poses, look_rotation, min_area_px, support_height, sweep_targets,
     visible_u)
@@ -247,8 +248,8 @@ class HandLook:
         Find `obj` by the detection order; return (Found, None) or (None, why).
 
         `arms`: the arms whose hand cameras may look (hands that hold nothing);
-        `head`: a callable returning the head camera's (obj_cloud, scene, error, seen_from)
-        (perception.head_sighting).
+        `head`: a callable returning the head camera's (obj_cloud, scene, error, seen_from,
+        cut) (perception.head_sighting).
         The order: an object the memory says is held is refused at once; the head
         camera; with `fresh_ok`, a fresh memory entry (target_memory's fresh(): a
         Found whose obj_cloud is None and whose entry carries the top); when the
@@ -268,10 +269,10 @@ class HandLook:
                 f'look: the {entry.held_by} gripper holds nothing now; {obj!r} is no '
                 'longer held')
             self.object_memory.let_go(obj)
-        obj_cloud, scene, err, seen_from = head()
+        obj_cloud, scene, err, seen_from, cut = head()
         if err is None:
             return Found(obj_cloud, scene, 'head', None, self.remember_seen(
-                obj, obj_cloud, 'head', scene, seen_from), seen_from), None
+                obj, obj_cloud, 'head', scene, seen_from, cut=bool(cut)), seen_from), None
         why = [f'head camera: {err}']
         if gh.is_cancel_requested or run.remaining() <= 0.0 or not self.robot.look_postures:
             return None, why[0]
@@ -340,7 +341,7 @@ class HandLook:
         return aperture is not None and grip_failure(aperture) is not None
 
     def remember_seen(self, obj, obj_cloud, source, scene=None, seen_from=None,
-                      by_name=None, doubted=False, stamp=None):
+                      by_name=None, doubted=False, stamp=None, cut=False):
         """
         Write `obj`'s cloud centroid and top-face centre to the memory, anchored; return the Entry.
 
@@ -351,10 +352,16 @@ class HandLook:
         pelvis's world pose the clouds are expressed in (None: the latest). `by_name`:
         whether the name alone picked the object (None: as in the entry it was looked for
         with); `doubted`: whether that name fitted several; `stamp`: s of robot time it was
-        seen (None: now).
+        seen (None: now). `cut`: the picture's edge cut the object, so the cloud is a part of
+        it; such a sighting is written only while the memory knows no whole one, else the
+        whole one stays and is returned.
         """
         from .grasp import held_object_bottom
         from .place import top_face_centre
+        old = (self.object_memory.known(obj, self.robot_now(), self.pelvis_in_world())
+               if cut or by_name is None else None)
+        if cut and old is not None and not old.cut:
+            return old
         cloud = np.asarray(obj_cloud, dtype=float)
         c, top = cloud.mean(axis=0), top_face_centre(cloud)
         bottom = held_object_bottom(cloud, scene) if scene is not None else None
@@ -366,13 +373,12 @@ class HandLook:
         else:
             anchored, frame = [tuple(p) for p in pts], 'pelvis'
         if by_name is None:
-            old = self.object_memory.known(obj, self.robot_now(), self.pelvis_in_world())
             by_name = old is None or old.by_name
         return self.object_memory.remember(
             obj, anchored[0], frame, self.robot_now() if stamp is None else stamp, source,
             self.pelvis_in_world() if seen_from is None else seen_from[:3, 3],
             top=anchored[1], bottom=anchored[10] if bottom is not None else None,
-            corners=anchored[2:10], by_name=by_name, doubted=doubted)
+            corners=anchored[2:10], by_name=by_name, doubted=doubted, cut=cut)
 
     def pelvis_point_in_world(self, p, seen_from=None):
         """
@@ -811,7 +817,6 @@ class HandLook:
         cut by the far link to 0.04 gave a 0-3 mm wide cloud that the grasp closed
         beside).
         """
-        from .place import box_at_edge, EDGE_MARGIN_PX
         readings = self.servo_box_source.boxes(arm, obj, frame, after, gh, or_by_name)
         if not readings:
             return None, 'no box'
@@ -823,7 +828,7 @@ class HandLook:
         left, right = visible_u(frame.info.k)
         finger_edges = (left + EDGE_MARGIN_PX, right - EDGE_MARGIN_PX)
         whole = [r for r in readings
-                 if not box_at_edge(r.box, frame.info.width, frame.info.height)
+                 if not cut_sides(r.box, frame.info.width, frame.info.height)
                  and min(r.box[0], r.box[2]) > finger_edges[0]
                  and max(r.box[0], r.box[2]) < finger_edges[1]]
         if not whole:

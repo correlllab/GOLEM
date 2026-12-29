@@ -17,6 +17,7 @@ class SwayingHead(Perception):
         """Start at frame 0, with nothing segmented or lifted."""
         self.now, self.segmented, self.lifted = 0, [], []
         self.poses, self.carried = 0, []
+        self.rows = slice(5, 15)
 
     def head_frame(self):
         """Return the latest frame."""
@@ -30,7 +31,9 @@ class SwayingHead(Perception):
         """Note the image the mask is made on, while the next frame arrives."""
         self.segmented.append(image)
         self.now += 1
-        return SimpleNamespace(height=20, width=20, data=bytes([255] * 400)), None
+        mask = np.zeros((20, 20), np.uint8)
+        mask[self.rows, 5:15] = 255
+        return SimpleNamespace(height=20, width=20, data=mask.tobytes()), None
 
     def frame_to_cloud(self, frame, mask, target_frame='pelvis', *_args, now=None, **_kwargs):
         """Note the frame a cloud is lifted from and the pelvis pose it is carried to."""
@@ -60,15 +63,15 @@ RUN = SimpleNamespace(remaining=lambda: 10.0)
 def test_the_mask_and_both_clouds_are_of_one_frame():
     """The object and scene are lifted from the frame the mask was made on, not a later one."""
     head = SwayingHead()
-    cloud, scene, why, _ = head.detect_object_cloud('block', RUN, GOAL)
-    assert why is None and cloud is not None and scene is not None
+    cloud, scene, why, _, cut = head.detect_object_cloud('block', RUN, GOAL)
+    assert why is None and cloud is not None and scene is not None and cut == []
     assert head.segmented == [0] and head.lifted == [0, 0]
 
 
 def test_both_clouds_and_their_anchor_share_one_pelvis_pose():
     """The object, the scene and the pose returned with them come from one pelvis lookup."""
     head = SwayingHead()
-    _, _, _, seen_from = head.detect_object_cloud('block', RUN, GOAL)
+    _, _, _, seen_from, _ = head.detect_object_cloud('block', RUN, GOAL)
     assert head.carried == [seen_from, seen_from] and head.poses == 1
     assert head.judged == seen_from
 
@@ -76,7 +79,7 @@ def test_both_clouds_and_their_anchor_share_one_pelvis_pose():
 def test_a_held_object_is_not_carried_with_the_world():
     """What the hand holds sways with the robot, so its cloud stays in its frame's pelvis."""
     head = SwayingHead()
-    _, _, _, seen_from = head.head_sighting(
+    _, _, _, seen_from, _ = head.head_sighting(
         'block', head.head_frame(), BOX, GOAL, held=True)
     assert seen_from is None and head.carried == [None, None] and head.poses == 0
 
@@ -86,8 +89,19 @@ def test_no_head_frame_is_a_failed_detection():
     head = SwayingHead()
     head.head_frame = lambda: None
     assert head.detect_object_cloud('block', RUN, GOAL) == (
-        None, None, 'no head-camera frame', None)
+        None, None, 'no head-camera frame', None, [])
     assert not head.segmented
+
+
+def test_a_grasp_does_not_aim_at_what_the_pictures_edge_cuts():
+    """A place or locate gets the part in view and is told; a grasp leaves it to a hand camera."""
+    head = SwayingHead()
+    assert head.detect_whole('block', RUN, GOAL)[2] is None
+    head.rows = slice(12, 20)
+    cloud, _, why, _, cut = head.detect_object_cloud('block', RUN, GOAL)
+    assert cloud is not None and why is None and cut == ['bottom']
+    cloud, _, why, _, cut = head.detect_whole('block', RUN, GOAL)
+    assert cloud is None and 'cut off at the bottom edge' in why
 
 
 class HeadCamera(Perception):

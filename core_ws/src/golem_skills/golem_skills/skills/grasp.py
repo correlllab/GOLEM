@@ -706,7 +706,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             return self.find_target(
                 obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
                                if self.object_memory.held_by(a) is None],
-                lambda: self.detect_object_cloud(obj, run, gh), fresh_last=True)
+                lambda: self.detect_whole(obj, run, gh), fresh_last=True)
 
         found, err = find()
         if err and self._grasp_may_walk(obj, run, gh):
@@ -929,7 +929,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             p = pinch.position
             boxed, err = self.find_box(obj, frame, gh, held_at=(p.x, p.y, p.z))
             if boxed is not None:
-                cloud, _, err, _ = self.head_sighting(obj, frame, boxed, gh, held=True)
+                cloud, _, err, _, _ = self.head_sighting(obj, frame, boxed, gh, held=True)
         hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
         took = time.monotonic() - t0
         if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:

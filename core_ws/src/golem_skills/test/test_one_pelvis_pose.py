@@ -88,7 +88,7 @@ def test_a_held_look_keeps_the_cloud_with_the_hand():
     def head_sighting(*_a, **kwargs):
         """Record how the cloud is asked for; see nothing."""
         asked.append(kwargs)
-        return None, None, 'nothing seen', None
+        return None, None, 'nothing seen', None, []
 
     def find_box(*_a, **kwargs):
         """Record where the object is looked for."""

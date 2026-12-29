@@ -451,13 +451,13 @@ class FindObject:
         if frame is not None:
             boxed, why = self.find_box(obj, frame, gh, any_one=True)
         if boxed is not None:
-            cloud, scene, why, seen_from = self.head_sighting(obj, frame, boxed, gh)
+            cloud, scene, why, seen_from, cut = self.head_sighting(obj, frame, boxed, gh)
         if cloud is None:
             self.get_logger().info(f'find: {obj!r} not in view: {why}')
             return None
         entry = self.remember_seen(obj, cloud, 'head', scene, seen_from,
                                    by_name=True if boxed.by_name else None,
-                                   doubted=boxed.several)
+                                   doubted=boxed.several, cut=bool(cut))
         return Found(cloud, scene, 'head', None, entry, seen_from)
 
     def _sighting(self, entry, how, found):

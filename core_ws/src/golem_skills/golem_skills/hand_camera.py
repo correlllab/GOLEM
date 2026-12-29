@@ -33,6 +33,10 @@ HAND_FRAME_HISTORY = 60
 # frames kept of the head camera: only its newest pair is read, so enough for a depth
 # image to arrive after its colour frame
 HEAD_FRAME_HISTORY = 5
+# px: an object this near its image's edge may be cut there, its top face out of view.
+# From such a cloud the top read 6 cm low in the Blocks sim (a 67 px sliver of a block at
+# the image's bottom row), and the middle is that of the part in view.
+EDGE_MARGIN_PX = 2
 
 
 def stamp_tuple(stamp):
@@ -263,6 +267,19 @@ def mask_box(mask):
     if len(rows) == 0:
         return None
     return [float(cols[0]), float(rows[0]), float(cols[-1] + 1), float(rows[-1] + 1)]
+
+
+def cut_sides(box, width, height):
+    """
+    Return the sides of a width x height image where pixel box [x1, y1, x2, y2] may be cut.
+
+    Those within EDGE_MARGIN_PX of the box, of 'left', 'right', 'top' and 'bottom'; an
+    empty list for a box that is whole.
+    """
+    x1, y1, x2, y2 = (float(v) for v in box)
+    gaps = {'left': min(x1, x2), 'right': width - 1 - max(x1, x2),
+            'top': min(y1, y2), 'bottom': height - 1 - max(y1, y2)}
+    return [side for side, gap in gaps.items() if gap <= EDGE_MARGIN_PX]
 
 
 def _deproject(frame, mask, min_depth, max_depth):

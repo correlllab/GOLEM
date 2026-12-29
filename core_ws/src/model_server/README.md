@@ -10,7 +10,6 @@ other workspace perception packages; the servers share only this package's
 
 | Executable | Service | Interface | Notes |
 |---|---|---|---|
-| `gemini_server` | `/gemini_query`, `/gemini_point` | `custom_ros_messages/srv/GeminiQuery`, `custom_ros_messages/srv/GeminiPoint` | `/gemini_query`: image/text → Gemini text (optional captioned `images` and per-request `model`). `/gemini_point`: image + prompt → list of pixel points (`geometry_msgs/Point[]`, x=col, y=row) + labels from Gemini's normalized `[y, x]` output. Needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`). |
 | `sam_server` | `/sam_segment` | `custom_ros_messages/srv/SamSegment` | SAM3 promptable segmentation. Loads `weights/sam3.pt`. |
 | `graspgen_server` | `/graspgen` | `custom_ros_messages/srv/GraspGen` | GraspGenX 6-DOF grasp planning. Loads `weights/graspgen/release/{gen,dis}`. |
 | `yolo_server` | pub/sub: `<image_topic>/detections` | `custom_ros_messages/msg/DetectionBundle` | YOLO-World open-vocabulary detection. Subscribes to N `image_topics` (CompressedImage), publishes a DetectionBundle per input topic at `publish_rate_hz` (default 5 Hz). Classes come from the live `queries` param. Loads `weights/yolo_world_battery_best.pt`. |
@@ -44,7 +43,7 @@ package's `weights/graspgen`) and its gripper description from
 ## Dependencies
 
 ROS deps are in `package.xml`. The model libraries are pip-installed in the ros
-container and have no rosdep keys: `google-genai`, `pillow` (gemini); `torch`,
+container and have no rosdep keys: `torch`,
 `pillow`, `sam3` (sam); `torch`, `graspgenx` (graspgen); `torch`, `ultralytics`
 (yolo); `torch`, `transformers`, `sentencepiece` (SigLIP's tokenizer), `pillow`
 (embedding).
@@ -66,9 +65,7 @@ colcon test --packages-select model_server --event-handlers console_direct+; col
 `test/test_embedding_server.py` checks `embedding_server`'s request checks, where it
 loads the model from, and that its vectors are float32 unit rows with texts padded to
 the maximum length (SigLIP's training convention), on a stubbed model; it needs no GPU
-or weights. `test/test_gemini_server.py` checks the order in which `gemini_server` sends
-a request's image, prompt, captions and further images, its refusals, pointing parser,
-and the config of a request that names another model; it calls no API.
+or weights.
 `test/test_graspgen_server.py` checks `graspgen_server`'s model lock timeout and gripper
 width lookup without loading weights. `test/test_lifecycle.py` checks startup log
 retention, `clear_logs`, and ordered server teardown on spin errors. The other servers

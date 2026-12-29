@@ -2,15 +2,13 @@
 Provide the geometry and decoding helpers the skills share.
 
 Decode a compressedDepth image, back-project a pixel mask to camera-frame
-points, convert between poses, transforms, matrices and quaternions, move a
-pose along its approach axis, and pull JSON and boxes out of a Gemini reply.
+points, convert between poses, transforms, matrices and quaternions, and
+move a pose along its approach axis.
 Depends on numpy, OpenCV, geometry_msgs and
 model_server's rotations (mat_to_quat, which graspgen_server shares).
 """
 
 import copy
-import json
-import re
 import math
 
 import numpy as np
@@ -117,70 +115,6 @@ def matrix_to_pose(T):
     pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = (
         float(qx), float(qy), float(qz), float(qw))
     return pose
-
-
-# a "box_2d": [y1, x1, y2, x2] entry, found in replies that are not valid JSON
-_BOX_2D_RE = re.compile(
-    r'"box_2d"\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,'
-    r'\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]')
-
-
-def extract_json(text):
-    """
-    Return the JSON value in a Gemini text reply, best-effort, or None.
-
-    Strips a ```json fence, else tries the outermost [...] then {...} span.
-    When nothing parses but the text carries "box_2d": [...] arrays (Gemini
-    sometimes drops a key, e.g. echoes the label as a bare string), returns
-    them as [{"box_2d": [...]}, ...].
-    """
-    if not text:
-        return None
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.strip() == "```json":
-            text = "\n".join(lines[i + 1:]).split("```")[0]
-            break
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, ValueError):
-        pass
-    for opener, closer in (("[", "]"), ("{", "}")):
-        a, b = text.find(opener), text.rfind(closer)
-        if 0 <= a < b:
-            try:
-                return json.loads(text[a:b + 1])
-            except (json.JSONDecodeError, ValueError):
-                continue
-    boxes = [{'box_2d': [float(v) for v in m]} for m in _BOX_2D_RE.findall(text)]
-    return boxes or None
-
-
-def gemini_boxes(text, width, height):
-    """
-    Return every "box_2d" box in a Gemini reply as pixel [x1, y1, x2, y2] lists, in reply order.
-
-    Gemini gives [y1, x1, y2, x2] normalized to 0-1000; each box is scaled
-    to a `width` x `height` image and its corners sorted. Entries without a
-    4-number box_2d are skipped; [] when nothing parses.
-    """
-    data = extract_json(text)
-    if isinstance(data, dict):
-        data = [data]
-    if not isinstance(data, list):
-        return []
-    boxes = []
-    for entry in data:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            y1, x1, y2, x2 = (float(v) for v in entry['box_2d'])
-        except (KeyError, ValueError, TypeError):
-            continue
-        px1, px2 = sorted((x1 / 1000.0 * width, x2 / 1000.0 * width))
-        py1, py2 = sorted((y1 / 1000.0 * height, y2 / 1000.0 * height))
-        boxes.append([px1, py1, px2, py2])
-    return boxes
 
 
 def pose_xyz(pose):

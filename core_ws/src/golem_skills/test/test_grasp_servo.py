@@ -108,7 +108,7 @@ def test_small_or_outward_steps_never_count_as_blocked(commanded):
 
 
 def test_the_tolerances_sit_above_the_measurement_noise():
-    """X is no tighter than the +/-3 mm Gemini+SAM noise, X <= Y, and range below the clearance."""
+    """X is no tighter than the +/-3 mm mask noise, X <= Y, and range below the clearance."""
     assert VISUAL_SERVO_X_TOL_M >= 0.003
     assert VISUAL_SERVO_X_TOL_M <= VISUAL_SERVO_Y_TOL_M
     assert VISUAL_SERVO_RANGE_TOL_M < VISUAL_SERVO_SURFACE_CLEARANCE_M

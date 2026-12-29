@@ -3,7 +3,7 @@
 <package format="3">
   <name>model_server</name>
   <version>0.0.0</version>
-  <description>Self-contained ROS 2 service servers for Gemini, SAM3, GraspGenX, YOLO and SigLIP.</description>
+  <description>Self-contained ROS 2 service servers for SAM3, GraspGenX, YOLO and SigLIP.</description>
   <maintainer email="maxlconway@gmail.com">max</maintainer>
   <license>MIT</license>
 

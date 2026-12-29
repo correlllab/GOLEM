@@ -2,7 +2,7 @@
 """
 Log each model call's inputs, outputs and overlays to disk, behind two ROS parameters.
 
-Each model node (gemini, sam, graspgen, yolo, and golem_skills' skills node)
+Each model node (sam, graspgen, yolo, and golem_skills' skills node)
 declares the parameters with declare_logging_params:
 
     enable_logging        save raw inputs/outputs and a per-call metadata record

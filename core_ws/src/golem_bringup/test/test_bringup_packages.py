@@ -338,7 +338,7 @@ def test_the_desktop_starts_the_models_and_skills_for_the_h12():
     """
     models = 'golem_vision_models.launch.py'
     nodes = _walk(models, **_passed_to('h12_desktop.launch.py', models))
-    assert set(nodes) == {'gemini_server', 'sam_server', 'yolo_server', 'graspgen_server',
+    assert set(nodes) == {'sam_server', 'yolo_server', 'graspgen_server',
                           'embedding_server', 'skills'}
     skills = nodes['skills'].parameters
     assert skills['footprint'] == h12_footprint()

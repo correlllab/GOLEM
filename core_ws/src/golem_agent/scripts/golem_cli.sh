@@ -66,7 +66,7 @@ mkdir -p "$WORK/.agents/agents"
 cd "$WORK"
 
 # Always use each CLI's logged-in subscription account, never an API key exported for another
-# tool (e.g. GEMINI_API_KEY forwarded into the ros container for model_server).
+# tool, also when the ros container's environment brings one.
 unset ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
 
 case "$AGENT" in

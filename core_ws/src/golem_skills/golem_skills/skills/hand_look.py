@@ -45,7 +45,8 @@ from rclpy.duration import Duration as RclpyDuration
 
 from ..perception import DEPTH_MIN_M, MIN_GRASP_POINTS
 from ..grasp_synthesis.common import pose_at
-from ..hand_camera import box_quarter_mask, mask_array, stamp_tuple
+from ..hand_camera import (
+    box_quarter_mask, cut_sides, EDGE_MARGIN_PX, mask_array, stamp_tuple)
 from ..look_aim import (
     aim_pose, aimed_poses, look_rotation, min_area_px, support_height, sweep_targets,
     visible_u)
@@ -790,7 +791,6 @@ class HandLook:
         cut by the far link to 0.04 gave a 0-3 mm wide cloud that the grasp closed
         beside).
         """
-        from .place import box_at_edge, EDGE_MARGIN_PX
         readings = self.servo_box_source.boxes(arm, obj, frame.color, frame.info, after, gh)
         if not readings:
             return None, 'no box'
@@ -802,7 +802,7 @@ class HandLook:
         left, right = visible_u(frame.info.k)
         finger_edges = (left + EDGE_MARGIN_PX, right - EDGE_MARGIN_PX)
         whole = [r for r in readings
-                 if not box_at_edge(r.box, frame.info.width, frame.info.height)
+                 if not cut_sides(r.box, frame.info.width, frame.info.height)
                  and min(r.box[0], r.box[2]) > finger_edges[0]
                  and max(r.box[0], r.box[2]) < finger_edges[1]]
         if not whole:

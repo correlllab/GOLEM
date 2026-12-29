@@ -210,14 +210,22 @@ def test_an_object_out_of_the_arms_length_ends_the_grasp_before_a_hand_opens(x, 
 
 
 def test_the_step_of_a_far_object_brings_it_within_the_arms_reach():
-    """After the step the same object is no longer too far, for either arm."""
+    """After the step the same object is no longer too far, for either arm, low or high."""
     reach = robot_profile('h12').grasp_reach
-    for arm, y in (('left', 0.3), ('right', -0.3), ('left', -0.1)):
-        said = grasp.too_far((1.4, y, -0.1), arm, reach)
+    for arm, y, z in (('left', 0.3, -0.1), ('right', -0.3, -0.1), ('left', -0.1, -0.1),
+                      ('left', 0.3, -0.45), ('right', 0.0, 1.25)):
+        said = grasp.too_far((1.4, y, z), arm, reach)
         dx, dy = (float(v) for v in re.search(r'dx=(\S+) dy=([-+0-9.]+)', said).groups())
-        assert grasp.too_far((1.4 - dx, y - dy, -0.1), arm, reach) is None
+        assert grasp.too_far((1.4 - dx, y - dy, z), arm, reach) is None
 
 
 def test_a_robot_without_a_measured_reach_is_not_checked():
     """The G1's profile names none, so nothing is refused there."""
     assert grasp.too_far((3.0, 0.0, 0.0), 'left', robot_profile('g1').grasp_reach) is None
+
+
+@pytest.mark.parametrize('z, word', [(-1.0, 'too low'), (1.6, 'too high')])
+def test_no_step_is_named_where_the_height_alone_is_out_of_reach(z, word):
+    """An object on the floor or over the arm's reach stays out of it from everywhere."""
+    said = grasp.too_far((0.6, 0.2, z), 'left', robot_profile('h12').grasp_reach)
+    assert word in said and 'step dx=' not in said

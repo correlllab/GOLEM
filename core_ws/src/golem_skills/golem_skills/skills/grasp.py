@@ -441,6 +441,8 @@ def ranked_approach_waypoints(cur, pregrasp, contact):
     return approach + lift, (len(approach) - 1, len(approach) + len(lift) - 1)
 
 
+# m from the pelvis an object must at least stay ahead of it: the body and the hand need it
+NEAREST_AHEAD_M = 0.3
 # m: the step a no-reachable abort asks for when no shortfall was measured, and its
 # least: a shorter step lands within the step skill's tolerance (4 cm) of where it was
 MIN_STEP_HINT_M = 0.06
@@ -508,21 +510,28 @@ def step_phrase(target, length):
 
 def too_far(point, arm, reach):
     """
-    Return why `arm` cannot grasp at `point` (pelvis, m) and one step that helps, or None.
+    Return why `arm` cannot grasp at `point` (pelvis, m), with one step that helps, or None.
 
-    `reach`: RobotProfile.grasp_reach. The step goes straight toward the point, to
-    REACH_FAR_X from it.
+    `reach`: RobotProfile.grasp_reach. The step goes straight toward the point, to REACH_FAR_X
+    from it or as much nearer as its height asks for. Where the height alone is too much for
+    the arm in front of the body, no step helps, and none is named.
     """
     if reach is None:
         return None
     (x, y, z), most = reach
-    away = math.dist(point, (x, y if arm == 'left' else -y, z))
+    side = y if arm == 'left' else -y
+    away = math.dist(point, (x, side, z))
     if away <= most:
         return None
     from .place import REACH_FAR_X
-    length = max(math.hypot(point[0], point[1]) - REACH_FAR_X, MIN_STEP_HINT_M)
-    return (f'out of reach: {away:.2f} m from the {arm} shoulder, at most {most:.2f} m; come '
-            f'{length:.2f} m nearer ({step_phrase(point, length)})')
+    said = f'out of reach: {away:.2f} m from the {arm} shoulder, at most {most:.2f} m'
+    # m the point may be ahead of the pelvis, wherever the shoulder's side is
+    level = math.sqrt(max(0.0, most**2 - (point[2] - z)**2)) - y
+    if level < NEAREST_AHEAD_M:
+        return f'{said}; it is too {"high" if point[2] > z else "low"} for the arm, no step helps'
+    length = math.hypot(point[0], point[1]) - min(REACH_FAR_X, level)
+    length = max(length, MIN_STEP_HINT_M)
+    return f'{said}; come {length:.2f} m nearer ({step_phrase(point, length)})'
 
 
 def lean_transform(lean, arm):

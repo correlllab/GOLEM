@@ -56,10 +56,22 @@ def test_boxes():
 def test_two_objects_that_score_alike_are_counted(scores, alike):
     """A name that fits two objects about as well does not say which is meant."""
     masks, scores = np.stack([LEFT, RIGHT]), np.array(scores)
-    assert count_alike(masks, scores, choose_mask(masks, scores, [])) == alike
+    assert count_alike(masks, scores, choose_mask(masks, scores, []), []) == alike
 
 
 def test_one_object_found_twice_counts_once():
     """A second mask of the same object, or of a part of it, is no second object."""
     masks = np.stack([LEFT, block(22, 40, 42, 60), block(25, 45, 35, 55)])
-    assert count_alike(masks, np.array([0.9, 0.9, 0.9]), 0) == 1
+    assert count_alike(masks, np.array([0.9, 0.9, 0.9]), 0, []) == 1
+
+
+def test_a_box_most_of_a_width_beside_the_object_finds_it():
+    """A place remembered over a walk is off by up to 4 cm on a 5 cm cube."""
+    assert choose_mask(np.stack([LEFT]), np.ones(1), [[36, 40, 56, 60]]) == 0
+
+
+def test_a_box_between_two_objects_fits_both():
+    """The nearer one is not taken for the one meant; a box on one of them is clear."""
+    masks, scores = np.stack([LEFT, block(42, 40, 62, 60)]), np.array([0.9, 0.3])
+    for box, alike in (([32, 40, 52, 60], 2), ([20, 40, 40, 60], 1)):
+        assert count_alike(masks, scores, choose_mask(masks, scores, [box]), [box]) == alike

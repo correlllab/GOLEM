@@ -75,7 +75,7 @@ class SAM3:
         text or at least one positive box. The mask is an (H, W) bool array at
         the input resolution; (None, 0.0, 0) when SAM3 finds none, or none that
         fits a positive box (mask_choice.choose_mask). `alike`: how many objects
-        fit a text without a box about as well (count_alike), else 1.
+        fit the box, or without one the text, about as well (count_alike).
         """
         self._set_image(rgb_img)
         state = self._inference_state
@@ -113,7 +113,7 @@ class SAM3:
         best = choose_mask(found, sure, positive_boxes)
         if best is None:
             return None, 0.0, 0
-        alike = 1 if positive_boxes else count_alike(found, sure, best)
+        alike = count_alike(found, sure, best, positive_boxes)
         return found[best], float(sure[best]), alike
 
 

@@ -49,6 +49,18 @@ def test_a_new_hold_lets_go_of_what_the_hand_held_and_a_sighting_ends_a_hold():
     assert m.held_by('right') is None
 
 
+def test_what_a_hand_holds_is_as_large_as_its_last_grasp_measured():
+    """The reach is the held object's; a grasp nobody measured, or an empty hand, has none."""
+    m = ObjectMemory()
+    m.hold('pan', 'right', 1.0, 0.3)
+    assert m.held_reach('right') == 0.3 and m.held_reach('left') is None
+    m.hold('pan', 'right', 2.0)
+    assert m.held_reach('right') is None
+    m.hold('pan', 'right', 3.0, 0.3)
+    m.release('right', (0.4, 0.0, -0.1), 'camera_init', 4.0)
+    assert m.held_reach('right') is None
+
+
 def test_an_unknown_source_is_refused():
     """Only the listed sources write the memory."""
     with pytest.raises(ValueError):

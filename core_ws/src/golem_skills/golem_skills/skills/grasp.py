@@ -349,6 +349,21 @@ def closing_width(obj_cloud, grasp_pose):
     return float(hi - lo) * 1000.0
 
 
+def held_reach(obj_cloud, bottom, pinch):
+    """
+    Return how far (m) an object reaches from the pinch point that holds it, or None.
+
+    `obj_cloud`: (N, 3) points, `bottom`: its bottom point or None, and `pinch`: (x, y, z), all in
+    one frame. Of the cloud clear of its support, without the farthest EXTENT_PERCENTILE percent.
+    """
+    pts = above_support(np.asarray(obj_cloud, dtype=float))
+    if len(pts) < 3:
+        return None
+    reach = np.percentile(np.linalg.norm(pts - np.asarray(pinch, dtype=float), axis=1),
+                          100.0 - EXTENT_PERCENTILE)
+    return float(max(reach, 0.0 if bottom is None else math.dist(bottom, pinch)))
+
+
 def axis_approach_closes(covered_m, depth_m):
     """Return whether an axis move that covered `covered_m` of its `depth_m` m may close there."""
     return depth_m <= 0.0 or covered_m >= AXIS_APPROACH_MIN_FRACTION * depth_m
@@ -856,7 +871,9 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx],
             bottom_in_hand=self._bottom_in_hand(arm, bottom), height=held_height)
         self._last_grasp_outcome = outcome
-        self.object_memory.hold(obj, arm, self.robot_now())
+        self.object_memory.hold(obj, arm, self.robot_now(), self._held_reach(
+            obj, arm, *self._follow_pelvis(planned_from, obj_cloud, scene, bottom_p,
+                                           centroid_p)[:3:2]))
 
         # Lift the object clear of what it stood on, then check it came along.
         if not run.phase('lift', 0.9):
@@ -1011,6 +1028,22 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if w is None:
             return np.asarray(point_p, dtype=float), 'pelvis'
         return pose_xyz(w), self.world_frame
+
+    def _held_reach(self, obj, arm, obj_cloud, bottom_p):
+        """
+        Return held_reach of `obj` in `arm`'s hand as measured now, or None when unknown.
+
+        `obj_cloud`, `bottom_p`: the object in the pelvis frame now, or None without its bottom.
+        SAFETY: what walks with it counts an unknown one as large, one the picture cut too.
+        """
+        pinch = self.measured_frame_pose(self.robot.pinch_frames[arm])
+        seen = self.object_memory.recall(obj)
+        reach = None
+        if pinch is not None and not (seen is not None and seen.cut):
+            reach = held_reach(obj_cloud, bottom_p, pose_xyz(pinch))
+        self.get_logger().info(f'grasp: {obj!r} reaches ' + (
+            'an unknown length' if reach is None else f'{reach:.3f} m') + ' from the pinch point')
+        return reach
 
     def _bottom_in_hand(self, arm, bottom):
         """

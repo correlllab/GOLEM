@@ -5,8 +5,10 @@ from types import SimpleNamespace
 
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import TransformStamped
-from golem_skills.skills.step import StepSkill
-from golem_skills.step_way import arms_outline, cell_in_the_way, Outline, poses_along
+from golem_skills.robots import G1, H12
+from golem_skills.skills.step import crept_turn, nearest_edge_ahead, StepSkill
+from golem_skills.step_way import (
+    arm_balls, arms_outline, cell_in_the_way, hand_radius, HELD_UNKNOWN_M, Outline, poses_along)
 import numpy as np
 import pytest
 from test_step import _after_first_stop, _cells, _coasting_node, _run, StubNode
@@ -89,7 +91,193 @@ def test_the_first_cell_on_the_way_is_named():
     assert hit.free == pytest.approx((-0.12, 0.0, 0.0), abs=0.021)
 
 
+# --- the hands ---------------------------------------------------------------------
+
+
+def _reaching(z, radius=H12.hand_size, side=-1.0):
+    """Return the balls of an arm (side 1.0: the left) whose hand is held out at height z."""
+    return arm_balls([(0.0, 0.2 * side, 1.4), (0.05, 0.3 * side, 1.15), (0.27, 0.25 * side, z),
+                      (0.45, 0.25 * side, z)], H12.arm_size, radius)
+
+
+def test_an_arm_is_covered_from_the_shoulder_to_the_hand():
+    """No ball is farther from the next than its radius, and the last is the hand's."""
+    balls = _reaching(1.2, 0.2)
+    assert np.linalg.norm(np.diff(balls[:, :3], axis=0), axis=1).max() <= H12.arm_size + 1e-9
+    assert balls[0] == pytest.approx((0.0, -0.2, 1.4, H12.arm_size))
+    assert balls[-1] == pytest.approx((0.45, -0.25, 1.2, 0.2))
+
+
+@pytest.mark.parametrize('z, radius, free', [
+    (1.16, H12.hand_size, True), (0.95, H12.hand_size, False), (1.16, 0.25, False)])
+def test_a_hand_counts_at_its_height(z, radius, free):
+    """SAFETY: over a counter 0.95 m up a hand may walk, at its height or holding much not."""
+    counter = _cells(0.75, 1.2, -0.6, 0.6, 0.95)
+    hit = cell_in_the_way(counter, [(0.3, 0.0, 0.0)], LEGS, ARMS, 1.0,
+                          balls=_reaching(z, radius))
+    assert (hit is None) == free
+
+
+def test_a_raised_hand_counts_above_the_head():
+    """SAFETY: a wall cupboard 1.75 m up stops a hand held there, not the body below it."""
+    cupboard = _cells(0.75, 1.1, -0.6, 0.6, 1.75)
+    ways = [cell_in_the_way(cupboard, [(0.6, 0.0, 0.0)], LEGS, ARMS, 1.0,
+                            balls=_reaching(z), top_z=1.6) for z in (1.75, 1.2)]
+    assert ways[0] is not None and ways[1] is None
+
+
+def test_what_a_hand_already_touches_does_not_hold_it_back():
+    """A hand among the cells of a counter may leave it."""
+    counter = _cells(0.45, 1.2, -0.6, 0.6, 0.95)
+    assert cell_in_the_way(counter, [(-0.3, 0.0, 0.0)], LEGS, ARMS, 1.0,
+                           balls=_reaching(0.95)) is None
+
+
+def test_a_hand_is_as_large_as_what_it_may_hold():
+    """SAFETY: nobody's measure counts as large, a small object no less than the hand."""
+    assert hand_radius(0.11, True, None) == H12.hand_size
+    assert hand_radius(0.11, False, None) == H12.hand_size + HELD_UNKNOWN_M
+    assert hand_radius(0.11, False, 0.02) == H12.hand_size
+    assert hand_radius(0.11, False, 0.30) > 0.30
+
+
 # --- the skill ---------------------------------------------------------------------
+
+
+def _counter_ahead(x):
+    """Return the cells of a wall cupboard at the hands' height, x m ahead."""
+    return _cells(x, x + 0.4, -0.6, 0.6, 1.15)
+
+
+@pytest.mark.parametrize('dyaw', [0.8, -0.8])
+@pytest.mark.parametrize('coasts', [False, True])
+def test_a_turn_with_the_arms_out_needs_room_for_its_creep(dyaw, coasts):
+    """SAFETY: near furniture it is refused and says to step away; farther off it is done."""
+    def turn(x):
+        node = StubNode()
+        node.arms = np.concatenate([_reaching(1.15, side=side) for side in (1.0, -1.0)])
+        node.cells = _counter_ahead(x)
+        if coasts:
+            node.params.update(step_profile='lmg', step_lmg_coast_turn_left=[0.11, -0.08, 0.07],
+                               step_lmg_coast_turn_right=[0.10, -0.08, -0.23])
+        return _run(node, dyaw=dyaw)[0], node
+    # clear of the turn on the spot (the hand reaches 0.63 m), not of one that walks on
+    result, node = turn(0.75)
+    assert result.outcome == R.REFUSED and 'step away' in result.message
+    assert set(node.sent) <= {(0.0, 0.0, 0.0)}
+    assert turn(1.2)[0].outcome != R.REFUSED
+
+
+@pytest.mark.parametrize('dyaw', [1.0, -1.0])
+def test_a_turn_at_a_table_needs_the_hips_room(dyaw):
+    """SAFETY: at 0.42 m only the walk ahead during the turn meets the table; at 0.70 m nothing."""
+    def turn(x, creep=0.25):
+        node = StubNode()
+        node.params['step_turn_creep'] = creep
+        node.cells = _cells(x, x + 0.6, -0.8, 0.8, 0.85)
+        return _run(node, dyaw=dyaw)[0].outcome
+    assert turn(0.42) == R.REFUSED
+    assert turn(0.42, creep=0.0) != R.REFUSED and turn(0.70) != R.REFUSED
+
+
+@pytest.mark.parametrize('dyaw', [0.3, -0.3])
+def test_a_small_turn_of_the_stance_at_a_table_is_done(dyaw):
+    """0.3 rad with the table 0.25 m ahead, as a stance is corrected, has room for its creep."""
+    node = StubNode()
+    node.cells = _cells(0.25, 0.85, -0.8, 0.8, 0.85)
+    assert _run(node, dyaw=dyaw)[0].outcome != R.REFUSED
+
+
+def test_a_crept_turn_ends_turned_and_ahead_along_its_headings():
+    """The creep follows the heading: a quarter turn ends ahead and beside."""
+    assert crept_turn(0.0, 0.0, math.pi / 2.0, 0.25 / (math.pi / 2.0))[-1] == pytest.approx(
+        (0.16, 0.16, math.pi / 2.0), abs=0.02)
+    assert crept_turn(-0.3, 0.1, 0.1, 0.5)[-1] == pytest.approx((-0.25, 0.1, 0.1), abs=0.01)
+
+
+def test_a_small_turn_needs_no_room_for_a_creep():
+    """A yaw within step_lmg_turn_first is no turn in place."""
+    node = StubNode()
+    node.arms, node.cells = _reaching(1.15), _counter_ahead(0.75)
+    small = 0.8 * node.params['step_lmg_turn_first']
+    assert _run(node, dyaw=small)[0].outcome != R.REFUSED
+
+
+def test_no_step_starts_while_an_arm_is_nowhere():
+    """SAFETY: without the transforms of an arm it is not known what it would come to."""
+    node = StubNode()
+    node.arms = None
+    result, _ = _run(node, dx=-0.2)
+    assert result.outcome == R.REFUSED and 'place of an arm' in result.message
+    assert set(node.sent) <= {(0.0, 0.0, 0.0)}
+
+
+def test_an_arm_lost_on_the_way_counts_where_it_was():
+    """SAFETY: the guard goes on with the last known arms."""
+    node = StubNode()
+    node._step_balls, node.arms = _reaching(1.15), None
+    node.cells = _counter_ahead(0.75)
+    way = StepSkill._step_way(node, node._step_config(), 0.0)
+    assert way((0.3, 0.0, 0.0)) is not None and way((-0.3, 0.0, 0.0)) is None
+
+
+def _arm_node(profile=H12, empty=True, reach=None, held=None, lost=()):
+    """Return what _step_arms reads: arms straight ahead, what the memory and the grippers say."""
+    places = {'shoulder_pitch_link': (0.0, 0.2, 1.4), 'elbow_link': (0.1, 0.3, 1.1),
+              'wrist_pitch_link': (0.3, 0.25, 1.1), 'grasp_frame': (0.5, 0.25, 1.1)}
+
+    def lookup(_to, frame, _time):
+        if frame in lost:
+            raise TransformException('unknown')
+        arm, name = frame.split('_', 1)
+        t = TransformStamped()
+        x, y, z = places[name]
+        t.transform.translation.x, t.transform.translation.z = x, z
+        t.transform.translation.y = y if arm == 'left' else -y
+        return t
+    return SimpleNamespace(
+        tf_buffer=SimpleNamespace(lookup_transform=lookup), _step_balls=None,
+        robot=profile,
+        object_memory=SimpleNamespace(held_by=lambda arm: held if arm == 'right' else None,
+                                      held_reach=lambda arm: reach if arm == 'right' else None),
+        _hand_empty=lambda arm: empty or arm == 'left', _step_over_floor=lambda points: points)
+
+
+@pytest.mark.parametrize('kw, radius', [
+    ({}, H12.hand_size), ({'empty': False}, H12.hand_size + HELD_UNKNOWN_M),
+    ({'held': 'pan', 'empty': True}, H12.hand_size + HELD_UNKNOWN_M),
+    ({'held': 'pan', 'empty': False, 'reach': 0.3}, 0.33)])
+def test_the_arms_are_read_with_what_they_hold(kw, radius):
+    """Both arms are there; the right hand is as large as the memory or its gripper says."""
+    node = _arm_node(**kw)
+    balls = StepSkill._step_arms(node)
+    hands = balls[np.isclose(balls[:, 0], 0.5)]
+    assert hands[hands[:, 1] > 0.0][0] == pytest.approx((0.5, 0.25, 1.1, H12.hand_size))
+    assert hands[hands[:, 1] < 0.0][0] == pytest.approx((0.5, -0.25, 1.1, radius))
+    assert node._step_balls is balls
+
+
+def test_a_g1s_arms_count_with_its_own_sizes():
+    """Its frames have the same names; a Dex3 hand that nobody can call empty counts as full."""
+    balls = StepSkill._step_arms(_arm_node(G1, empty=False))
+    assert balls[0, 3] == G1.arm_size and balls[-1, 3] == G1.hand_size + HELD_UNKNOWN_M
+
+
+def test_an_unknown_link_leaves_the_last_arms():
+    """One missing transform makes the arms unknown and keeps what was known."""
+    node = _arm_node(lost=('left_wrist_pitch_link',))
+    node._step_balls = before = _reaching(1.2)
+    assert StepSkill._step_arms(node) is None and node._step_balls is before
+
+
+def test_the_camera_does_not_take_a_held_object_for_an_edge():
+    """Points within the hand's ball are left out, a table past it is not."""
+    held = np.array([[0.45, -0.25, 0.95]]) + np.random.default_rng(0).uniform(-.1, .1, (400, 3))
+    xs, ys = np.meshgrid(np.arange(0.8, 1.2, 0.01), np.arange(-0.4, 0.4, 0.01))
+    top = np.stack([xs.ravel(), ys.ravel(), np.full(xs.size, 0.75)], axis=1)
+    cfg = StubNode()._step_config()
+    edge = nearest_edge_ahead(np.concatenate([held, top]), _reaching(1.0, 0.2), 0.0, cfg)
+    assert edge == pytest.approx(0.8, abs=0.03)
 
 
 @pytest.mark.parametrize('goal', [{'dx': -0.38, 'dy': 0.28}, {'dx': -0.48, 'dy': 0.12}])
@@ -186,7 +374,8 @@ def test_cells_and_elbows_are_read_where_they_are_now():
         return {'map': transform(0.0, -1.0, math.pi / 2.0),
                 'left_elbow_link': transform(-0.2, 0.33)}[frame]
     node = SimpleNamespace(tf_buffer=SimpleNamespace(lookup_transform=lookup),
-                           _step_map=('map', np.array([[1.0, 0.0, 0.8]])))
+                           _step_map=('map', np.array([[1.0, 0.0, 0.8]])),
+                           _step_over_floor=lambda points: points)
     here, there = StepSkill._step_map_cells(node)
     assert here[0] == pytest.approx((0.0, 0.0, 0.8)) and there[0] == pytest.approx((1.0, 0.0, 0.8))
     assert StepSkill._step_elbows(node) == [(-0.2, 0.33), None]

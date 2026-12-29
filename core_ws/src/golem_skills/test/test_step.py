@@ -137,8 +137,9 @@ def test_the_edge_ahead_skips_the_floor_and_the_hands():
     """The nearest edge is the table's, not the floor or a hand seen nearer."""
     hand = np.array([[0.25, -0.28, 0.9]]) + np.random.default_rng(0).normal(0, 0.01, (50, 3))
     scene = np.concatenate([_table(0.30), hand])
-    assert nearest_edge_ahead(scene, [(0.25, -0.28, 0.9)], 0.0, CFG) == pytest.approx(0.30)
-    assert nearest_edge_ahead(None, [], 0.0, CFG) is None
+    arms = np.array([(0.25, -0.28, 0.9, 0.11)])
+    assert nearest_edge_ahead(scene, arms, 0.0, CFG) == pytest.approx(0.30)
+    assert nearest_edge_ahead(None, None, 0.0, CFG) is None
 
 
 def _cells(x0, x1, y0, y1, z):
@@ -306,7 +307,7 @@ class StubNode(StepSkill):
     """Run StepSkill on a fake clock with a base that follows /cmd_vel exactly."""
 
     def __init__(self):
-        """Start at the odom origin, arms at prep, a live heartbeat, nothing ahead."""
+        """Start at the odom origin, no arm in the way, a live heartbeat, nothing ahead."""
         self.t = 100.0
         self.pose = [0.0, 0.0, 0.0]
         self.cmd = (0.0, 0.0, 0.0)
@@ -324,6 +325,9 @@ class StubNode(StepSkill):
         # (N, 3) mapped cell centres in odom, or None without a map, and the elbows' (x, y)
         self.cells = None
         self.elbows = ((-0.21, 0.32), (-0.21, -0.32))
+        # both arms' balls (step_way.arm_balls), or None for unknown ones
+        self.arms = np.zeros((0, 4))
+        self._step_balls = None
         self.trusted = True
         self.hooks = []
         self._arm_halt_reason = None
@@ -397,9 +401,11 @@ class StubNode(StepSkill):
         """Know no pose but the latest, unless a test put some in `past` (stamp -> x, y)."""
         return next((at for t, at in self.past.items() if abs(t - stamp) < 1e-3), None)
 
-    def _step_arms_at_prep(self):
-        """Report the arms at prep."""
-        return True
+    def _step_arms(self):
+        """Return the test's arms and keep the last known ones."""
+        if self.arms is not None:
+            self._step_balls = self.arms
+        return self.arms
 
     def _step_map_fault(self, cfg):
         """Return the test's fault of the map."""
@@ -1276,10 +1282,10 @@ def test_a_step_over_the_caps_is_refused(make, goal, limit):
     assert all(c == (0.0, 0.0, 0.0) for c in node.sent) and node.pose == [0.0, 0.0, 0.0]
 
 
-def test_a_turn_over_its_cap_is_refused_before_the_arms_move():
+def test_a_turn_over_its_cap_is_refused_before_anything_is_looked_at():
     """Nothing near can shorten a turn, so nothing has to be looked at first."""
     node = StubNode()
-    node._step_arms_at_prep = lambda: pytest.fail('the arms were asked for')
+    node._step_arms = lambda: pytest.fail('the arms were asked for')
     assert _run(node, dx=-0.2, dyaw=1.2)[0].outcome == R.REFUSED
 
 
@@ -1660,49 +1666,6 @@ def test_under_lmg_the_loop_sends_held_commands_never_mixed_nor_re_aimed():
     assert node.sent[-1] == (0.0, 0.0, 0.0)
 
 
-def _prep_node(settle, margin_of_t):
-    """Return a StubNode whose arms start away from prep, recording when the prep move starts."""
-    node = StubNode()
-    node.params['step_settle_before_prep'] = settle
-    node.prep_at = []
-    node._step_arms_at_prep = lambda: bool(node.prep_at)
-
-    def goto_posture(name, posture, outer_gh=None):
-        """Record the move's start and put the arms at prep."""
-        node.prep_at.append(node.t)
-        return True
-    node.goto_posture = goto_posture
-    node.robot = type('Robot', (), {'prep_posture': None})()
-    _legs(node, margin_of_t)
-    return node
-
-
-def test_without_settle_before_prep_the_arms_move_at_once():
-    """By default (step_settle_before_prep false) the prep move starts with the goal."""
-    node = _prep_node(False, lambda t: 0.12)
-    t0 = node.t
-    _run(node, dy=0.2)
-    assert node.prep_at and node.prep_at[0] - t0 < 0.1
-
-
-def test_settle_before_prep_waits_for_steady_legs_on_zero_commands():
-    """With the flag the prep move waits until the legs stood steady for step_steady_sec."""
-    t0 = 100.0
-    node = _prep_node(True, lambda t: 0.12 if t - t0 < 1.5 else 0.25)
-    _run(node, dy=0.2)
-    assert node.prep_at[0] - t0 >= 1.5 + CFG.steady_sec - 0.1
-    before = [c for c, t in zip(node.sent, node.sent_t) if t < node.prep_at[0]]
-    assert before and all(c == (0.0, 0.0, 0.0) for c in before)
-
-
-def test_settle_before_prep_moves_the_arms_anyway_after_its_wait():
-    """Legs that never steady hold the prep move for step_steady_wait, then it goes ahead."""
-    t0 = 100.0
-    node = _prep_node(True, lambda t: 0.12)
-    _run(node, dy=0.2)
-    assert node.prep_at[0] - t0 == pytest.approx(CFG.steady_wait, abs=0.2)
-
-
 # a 6 m square around the stub's start, whose footprint and stop margin leave the base 2 m
 # or so to every side
 ROOM = Workspace([(-3, -3), (3, -3), (3, 3), (-3, 3)], SQUARE.footprint, SQUARE.stop_margin)
@@ -1734,24 +1697,6 @@ def test_a_step_whose_odometry_jumps_ends_and_the_next_is_refused(goal):
     assert result.outcome == R.REFUSED, result.message
     assert 'the position is not known' in result.message
     assert not any(any(cmd) for cmd in node.sent[sent:])
-
-
-def test_a_jump_while_the_arms_move_ends_the_step_before_it_walks():
-    """The target was set on the good pose; no walk to it starts from the wrong one."""
-    node = StubNode()
-    node._step_arms_at_prep = lambda: False
-    node.robot = SimpleNamespace(name='h12', prep_posture={})
-    node._step_look_at_odom()
-
-    def goto_posture(*args, **kwargs):
-        """Reach the posture, the odometry off by then."""
-        node.t += 0.6
-        _odometry_off(node)
-        return True
-    node.goto_posture = goto_posture
-    result, _ = _run(node, dy=0.2)
-    assert result.outcome == R.HALTED, result.message
-    assert not any(any(cmd) for cmd in node.sent)
 
 
 def test_a_jump_inside_a_burst_is_seen_although_only_the_last_pose_is_read():

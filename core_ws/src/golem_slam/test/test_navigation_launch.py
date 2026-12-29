@@ -132,13 +132,25 @@ def test_one_graph():
     assert h12 == g1
     names = {entry[3] for entry in h12 if entry[0] == 'node'}
     assert names == {'livox_frame_tf', 'fast_lio', 'body_to_pelvis', 'level_odom',
-                     'self_filter', 'level_cloud', 'octomap_server',
+                     'self_filter', 'level_cloud', 'octomap_server', 'floor_map',
                      'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint',
                      'workspace', 'places'}
     # Everything Nav2 drives with goes to the workspace node first.
     for server in ('controller_server', 'behavior_server'):
         assert ('remap', f'{server}:cmd_vel', 'cmd_vel_unchecked') in h12
     assert ('include', 'navigation_launch.py') in h12
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_floor_map_has_octomaps_grid_and_cloud(robot):
+    """Its cells are those of OctoMap's voxels, from the same points."""
+    context, actions = pipeline(robot)
+    graph_nodes = nodes(context, actions)
+    node, _, _ = graph_nodes['floor_map']
+    with open(os.path.join(CONFIG, robot, 'octomap.yaml')) as source:
+        octomap = yaml.safe_load(source)['octomap_server']['ros__parameters']
+    assert octomap['resolution'] == 0.1   # FloorMapNode's cell
+    assert ('cloud', '/cloud_body_filtered') in remaps(context, node)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -190,6 +202,20 @@ def test_load_map_starts_from_the_places_octree_and_polygon(tmp_path, sim, polyg
     assert ns['level_odom'][1]['octree'] == f'{path}/octree.ot'
     assert ns['workspace'][1]['polygon_file'] == (f'{path}/polygon.yaml' if polygon else '')
     assert ns['workspace'][1]['confirmed'] is (sim == 'true' and polygon)
+    assert ns['floor_map'][1]['floor_file'] == '', 'a place saved before the floor map'
+
+
+def test_load_map_starts_the_floor_map_from_the_places_floor(tmp_path):
+    """The heights saved with a place reach floor_map; without load_map none do."""
+    with places.new_place(str(tmp_path), 'hall') as (folder, map_id):
+        with open(os.path.join(folder, places.OCTREE), 'wb') as octree:
+            octree.write(b'tree')
+        places.write_floor(folder, [[0.05, 0.05, 0.01]])
+        places.finish_place(folder, map_id, 'hall', 'h12')
+    ns = nodes(*pipeline('h12', load_map='hall', places_dir=str(tmp_path)))
+    assert ns['floor_map'][1]['floor_file'] == f'{tmp_path}/hall/floor.npz'
+    ns = nodes(*pipeline('h12', places_dir=str(tmp_path)))
+    assert ns['floor_map'][1]['floor_file'] == ''
 
 
 @pytest.mark.parametrize('robot, name, said', [
@@ -226,6 +252,7 @@ def test_profiles_drive_the_differences(robot):
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
         'self_filter': {'finger_pairs': profile['finger_pairs']},
+        'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0},
         'workspace': {'stop_margin': 0.5, 'hands': HANDS[robot]},
     }
     context, actions = pipeline(robot)

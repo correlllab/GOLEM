@@ -5,10 +5,10 @@ Publish the wrench the outside applies to each hand (golem_safety/hand_wrench.py
     ros2 run golem_safety hand_wrench_node.py --ros-args -p robot:=h12
 
 It reads /lowstate and publishes /safety/<side>_hand_wrench, custom_ros_messages/HandWrench, at
-50 Hz of robot time. It logs when a hand starts and stops being loaded. It commands nothing and
+50 Hz. It logs when a hand starts and stops being loaded. It commands nothing and
 stops nothing, and safety_node runs in a process of its own, which this one cannot hold up.
-It takes the newest of the 500 states a second 100 times a second: decoding one in Python costs
-more than everything else here.
+It decodes only the newest state each time, not all 500 a second: one costs more in Python than
+everything else here.
 Exits 1 on a robot without hand_wrench/<robot>.yaml.
 """
 
@@ -36,8 +36,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
 from unitree_hg.msg import LowState  # noqa: E402
 import yaml  # noqa: E402
 
-PERIOD_S = 0.02
-SAMPLE_S = 0.01   # wall s between two looks at /lowstate; the filter needs far fewer than all
+PERIOD_S = 0.02   # wall s from one look at /lowstate to the next
 # at most this much waits at each look: a /lowstate, a /clock and the timer
 WAITING = 3
 TICK_S = 0.001     # LowState.tick's unit
@@ -64,7 +63,7 @@ class HandWrenchNode(Node):
         self._frames = {side: arm['frame'] for side, arm in config['arms'].items()}
         self._pubs = {side: self.create_publisher(HandWrench, f'/safety/{side}_hand_wrench', 10)
                       for side in self._frames}
-        self._tick, self._since = None, 0.0
+        self._tick = None
         self._seen = time.monotonic()
         self._loaded = {}   # side: (robot time it began, the largest force so far in N)
         self.create_subscription(
@@ -77,7 +76,7 @@ class HandWrenchNode(Node):
                                'late; a report that stops nothing')
 
     def _on_lowstate(self, msg: LowState) -> None:
-        """Take one sample; publish once PERIOD_S has passed."""
+        """Take one sample and publish."""
         if msg.mode_machine != self._machine:
             return
         self._seen = time.monotonic()
@@ -86,10 +85,7 @@ class HandWrenchNode(Node):
         motors = msg.motor_state[:self._count]
         self._hands.add(dt, [m.q for m in motors], [m.dq for m in motors],
                         [m.tau_est for m in motors], msg.imu_state.accelerometer)
-        self._since += dt
-        if self._since > PERIOD_S - SAMPLE_S / 2:   # samples come up to some ms apart
-            self._since = 0.0
-            self._publish(self._hands.estimates())
+        self._publish(self._hands.estimates())
 
     def _publish(self, estimates: dict) -> None:
         """Publish every hand's estimate with one stamp."""
@@ -144,7 +140,7 @@ def main() -> int:
         while rclpy.ok():
             for _ in range(WAITING):
                 executor.spin_once(timeout_sec=0.0)
-            look = max(look + SAMPLE_S, time.monotonic())   # late once is not caught up on
+            look = max(look + PERIOD_S, time.monotonic())   # late once is not caught up on
             time.sleep(max(0.0, look - time.monotonic()))
     except (KeyboardInterrupt, ExternalShutdownException):
         pass

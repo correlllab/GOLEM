@@ -18,7 +18,7 @@ URDF = str(ASSETS / 'ros_assets' / 'h1_2_magpie_ros.urdf')
 CONFIG = yaml.safe_load((HERE.parent / 'hand_wrench' / 'h12.yaml').read_text())
 JOINTS = yaml.safe_load((HERE.parent / 'robots' / 'h12.yaml').read_text())['joints']
 SLOTS = {joint['name']: joint['slot'] for joint in JOINTS}
-DT = 0.002
+DT = 0.02   # as the node feeds it
 UPRIGHT = np.array([0.0, 0.0, 9.81])
 # rad, the arm's joints from the torso out: both hands in front of the body, the elbows bent
 ARM = {'left': [-0.4, 0.3, 0.2, 0.9, 0.1, -0.1, 0.2],
@@ -73,7 +73,7 @@ def plant():
 def settle(q, tau, dq=None, accelerometer=UPRIGHT, config=CONFIG):
     """Return the estimates after 1 s of the same /lowstate."""
     node = HandWrenches(URDF, JOINTS, config)
-    for _ in range(500):
+    for _ in range(50):
         node.add(DT, q, np.zeros(len(q)) if dq is None else dq, tau, accelerometer)
     return node.estimates()
 
@@ -158,7 +158,7 @@ def test_what_cannot_be_told_is_nan_with_a_reason(plant, case):
         dq[SLOTS['left_shoulder_pitch_joint']] = 2.0
     q = plant.pose(arm)
     node = HandWrenches(URDF, JOINTS, CONFIG)
-    for _ in range(500):
+    for _ in range(50):
         node.add(DT, q, dq, plant.torques(q), UPRIGHT)
     if case == 'gap':
         node.add(1.0, q, dq, plant.torques(q), UPRIGHT)

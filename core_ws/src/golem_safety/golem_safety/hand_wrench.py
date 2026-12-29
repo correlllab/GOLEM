@@ -115,6 +115,7 @@ class HandWrenches:
         # two equal first-order stages whose product falls to half the power at cutoff_hz
         self._time = np.sqrt(np.sqrt(2.0) - 1.0) / (2.0 * np.pi * config['cutoff_hz'])
         self._stages = None
+        self._rate = None   # how fast the second stage changes, per s
         self._settled = 0.0
 
     @property
@@ -140,7 +141,9 @@ class HandWrenches:
         gain = -np.expm1(-dt / self._time)
         first, second = self._stages
         first += gain * (sample - first)
-        second += gain * (first - second)
+        step = gain * (first - second)
+        second += step
+        self._rate = step / dt
         self._settled += dt
 
     def estimates(self) -> dict[str, Estimate]:
@@ -150,7 +153,7 @@ class HandWrenches:
         if not all(np.isfinite(stage).all() for stage in self._stages):
             self.restart()
             return {side: _none('/lowstate has a value that is not finite') for side in self._arms}
-        first, second = self._stages
+        second = self._stages[1]
         felt = float(np.linalg.norm(second[-3:]))
         if not GRAVITY[0] < felt < GRAVITY[1]:
             reason = f'the accelerometer reads {felt:.1f} m/s^2'
@@ -158,7 +161,7 @@ class HandWrenches:
         count = (len(second) - 3) // 3
         q, dq, tau = (second[i * count:(i + 1) * count] for i in range(3))
         # the second stage's own rate, so it is as late as everything else
-        ddq = (first - second)[count:2 * count] / self._time
+        ddq = self._rate[count:2 * count]
 
         model, data = self._model, self._data
         full = [np.zeros(model.nv) for _ in range(3)]

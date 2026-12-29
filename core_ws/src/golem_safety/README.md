@@ -54,7 +54,7 @@ These are the default ROS names. DDS maps `/lowcmd` to `rt/lowcmd`.
 | pub | `/lowcmd` | `LowCmd` | reliable, keep-last 1 | always |
 | pub | `/safety/heartbeat` | `std_msgs/Bool` | reliable, depth 10 | 10 Hz on the steady clock once relaying can begin: true, then false once the estop latches |
 
-| pub | `/safety/left_hand_wrench`, `/safety/right_hand_wrench` | `custom_ros_messages/HandWrench` | reliable, depth 10 | H1-2, 50 Hz of robot time, from `hand_wrench_node.py` |
+| pub | `/safety/left_hand_wrench`, `/safety/right_hand_wrench` | `custom_ros_messages/HandWrench` | reliable, depth 10 | H1-2, 50 Hz, from `hand_wrench_node.py` |
 
 Use either the full-body input or the two split inputs. The relay takes the
 newest command per input. Slots remain at zero gain until their input engages.

@@ -100,7 +100,7 @@ It stops Nav2 in the same way once the odometry has left the robot with fresh st
 ([odometry_watch.py](golem_slam/odometry_watch.py)): the base jumped or moved faster than the
 robot walks, the pelvis changed its height by over 0.2 m in a second, or, while Nav2 drives, the
 base went where its orders of the last 3 s cannot have led it, by more than 0.15 m and 0.1 m/s.
-The robot may follow an order up to 0.5 s late, and ahead and to the side to a different degree. The
+The robot may follow an order up to 0.7 s late, and ahead and to the side to a different degree. The
 position and the map are then not trusted and **no drive is let through until
 `/workspace/confirm`**, with or without a polygon. The reason is in the log and in
 `/workspace/state`. Support the robot and restart the bringup, unless the scan still fits the

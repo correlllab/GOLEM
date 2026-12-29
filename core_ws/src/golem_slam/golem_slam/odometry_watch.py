@@ -23,7 +23,7 @@ RISE_M = 0.2
 # s of poses each new one is compared with
 KEEP_SEC = 1.0
 # m, and m/s times the seconds between them, that two poses of a drive may lie off every way the
-# robot can have walked on its orders. Good drives in the RoboCasa sim used up to 0.84 of it.
+# robot can have walked on its orders. Good drives in the RoboCasa sim used up to 0.85 of it.
 # Unmeasured on the real robots
 STRAY_M = 0.15
 STRAY_MPS = 0.1
@@ -36,8 +36,9 @@ ORDER_SEC = 3.0
 AHEAD = 1.3
 SIDE = 1.0
 # s an order may take to act, on starts, stops and turns back: in the sim the split stack follows
-# 0.3 s late, the whole-body one 0.6 s
-DELAYS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
+# 0.3 s late, the whole-body one 0.6 s. Once, as an order to the side changed during a turn, the
+# split stack followed a second late; STRAY_M covers the rest of that
+DELAYS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 
 
 def off_line(x, y, ex, ey):

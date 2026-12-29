@@ -70,6 +70,10 @@ class RobotProfile:
     # arm -> pinch-frame pose (as prep_posture) the hands go by when they reach walk_posture
     # with an elbow out: one from which they end with walk_posture's joints
     walk_unwind: Optional[dict] = None
+    # (the left shoulder's x, y, z, and how far from it the centre of a graspable object can be),
+    # m, pelvis frame: the stretched arm from shoulder to pinch point, plus the lean. A grasp
+    # of something farther off is refused before the arm moves. None: not checked
+    grasp_reach: Optional[tuple] = None
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
@@ -181,6 +185,8 @@ H12 = RobotProfile(
                   'right': (0.3028, -0.1807, 0.0569, 0.0327, 0.6421, 0.0400, 0.7649)},
     },
     graspgen_gripper='magpie',
+    # the arm is .87 m long; the farthest object grasped in 80 simulated tries was .95 m off
+    grasp_reach=((0.0, 0.148, 0.423), 1.0),
     hand='magpie',
     hand_cameras=True,
     hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},

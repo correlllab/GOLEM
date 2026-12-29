@@ -506,6 +506,25 @@ def step_phrase(target, length):
     return f'step dx={dx + 0.0:+.2f} dy={dy + 0.0:+.2f}'
 
 
+def too_far(point, arm, reach):
+    """
+    Return why `arm` cannot grasp at `point` (pelvis, m) and one step that helps, or None.
+
+    `reach`: RobotProfile.grasp_reach. The step goes straight toward the point, to
+    REACH_FAR_X from it.
+    """
+    if reach is None:
+        return None
+    (x, y, z), most = reach
+    away = math.dist(point, (x, y if arm == 'left' else -y, z))
+    if away <= most:
+        return None
+    from .place import REACH_FAR_X
+    length = max(math.hypot(point[0], point[1]) - REACH_FAR_X, MIN_STEP_HINT_M)
+    return (f'out of reach: {away:.2f} m from the {arm} shoulder, at most {most:.2f} m; come '
+            f'{length:.2f} m nearer ({step_phrase(point, length)})')
+
+
 def lean_transform(lean, arm):
     """
     Return the 4x4 pelvis displacement a reach by `arm` leans the robot by (pelvis frame).
@@ -745,6 +764,11 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         crossed = found.arm is not None and found.arm != arm
         self._note_run_arm(arm)
 
+        why = too_far(centroid_p, arm, self.robot.grasp_reach)
+        if why:
+            # seen, but no arm move helps; the memory keeps it for the look after the step
+            return run.abort(f'{obj!r} is {why}')
+
         # Opened after 'prep' and before staging, so the arm travels to the
         # staging pose and everything after it with the gripper open.
         if not self.open_gripper(arm, OPEN_PERCENT):
@@ -802,7 +826,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                 # seen but out of reach: say where it is and which way, so the
                 # caller can step; the detection stays in the memory, so the
                 # next call aims a look there
-                from .place import reach_hint
+                from .place import REACH_FAR_X, reach_hint
                 if self._axis_shortfall is None and self._route_failed:
                     err += ('; the arm could not get to the approach from where it was (a '
                             'joint pinned on the way): try the other arm, or this one again '
@@ -815,11 +839,13 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
                             f'({step_phrase(centroid_p, length)})')
                 elif ('step dx=' not in err and 'scene beside it' not in err
                       and not self._route_failed):
-                    # no shortfall measured: the smallest step that changes the reach
-                    err += (f'; no shortfall measured: step about '
-                            f'{MIN_STEP_HINT_M * 100:.0f} cm toward it '
-                            f'({step_phrase(centroid_p, MIN_STEP_HINT_M)})')
-                err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
+                    # no shortfall measured: to where an arm reaches ahead, but at least the
+                    # smallest step that changes the reach
+                    length = max(float(centroid_p[0]) - REACH_FAR_X, MIN_STEP_HINT_M)
+                    err += (f'; no shortfall measured: step about {length * 100:.0f} cm toward '
+                            f'it ({step_phrase(centroid_p, length)})')
+                if 'step dx=' not in err:   # one step to take, not two
+                    err = f'{err}; {reach_hint(centroid_p, arm, what=f"{obj!r} centre")}'
             # A failed walk ends with the arms reset and a halted
             # arm must not move, so only a servo cut short retreats.
             if contact is not None:

@@ -54,12 +54,13 @@ FRESH_MAX_AGE_SEC = 180.0
 # of the base walks further and makes the entry a hint only
 FRESH_MAX_MOVED_M = 0.15
 # what may write an entry
-SOURCES = ('head', 'left_hand', 'right_hand', 'placed', 'grasped')
+SOURCES = ('head', 'left_hand', 'right_hand', 'placed', 'grasped', 'pointed')
 # the sources whose entries fresh() accepts: a hand camera's view of the top face, or
 # a place's release with the top known (in the Blocks sim the released blocks stood
 # 1-9 mm from where the release put them; the verification look's own measure of the
-# placed block erred by 26-46 mm), the place's best estimate when no camera sees it
-FRESH_SOURCES = ('left_hand', 'right_hand', 'placed')
+# placed block erred by 26-46 mm), the place's best estimate when no camera sees it, or a
+# free spot a caller pointed at (skills/point_object.py)
+FRESH_SOURCES = ('left_hand', 'right_hand', 'placed', 'pointed')
 
 
 def memory_key(name):

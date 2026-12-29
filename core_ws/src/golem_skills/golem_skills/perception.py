@@ -176,6 +176,29 @@ class Perception:
         and/or pixel-xyxy box exemplars. Pass the skill goal handle as
         `outer_gh` so a cancel ends the wait.
         """
+        resp = self._ask_sam(text, positive_boxes, negative_boxes, image, outer_gh)
+        return None if resp is None or not resp.success else resp.mask
+
+    def segment_one(self, name, box, image, outer_gh=None):
+        """
+        Return (mono8 mask, None) of the one object called `name`, or (None, why).
+
+        `box`: pixel-xyxy around it, or None for the name alone, which must then fit only one
+        object in the picture. SAM's count of what fits as well (SamSegment.alike) decides.
+        """
+        resp = self._ask_sam(name, box, None, image, outer_gh)
+        if resp is None:
+            return None, 'SAM did not answer'
+        if not resp.success:
+            return None, f'SAM found no {name!r} ' + ('in the box' if box else 'in the picture')
+        if resp.alike > 1:
+            return None, (f'{resp.alike} objects fit {name!r} '
+                          + ('and the box ' if box else '')
+                          + 'alike; point at the one that is meant (~/point_object)')
+        return resp.mask, None
+
+    def _ask_sam(self, text, positive_boxes, negative_boxes, image, outer_gh):
+        """Call sam_segment (segment's arguments); return its response, or None."""
         img = image if image is not None else self.latest_image()
         if img is None:
             self.get_logger().error('segment: no head-camera image yet')
@@ -185,11 +208,7 @@ class Perception:
         req.text = text or ''
         req.positive_boxes = [float(v) for v in (positive_boxes or [])]
         req.negative_boxes = [float(v) for v in (negative_boxes or [])]
-        resp = self._call_service(self.sam_cli, req, 'SamSegment',
-                                  outer_gh=outer_gh)
-        if resp is None or not resp.success:
-            return None
-        return resp.mask
+        return self._call_service(self.sam_cli, req, 'SamSegment', outer_gh=outer_gh)
 
     def _gemini_box(self, obj, run, gh):
         """

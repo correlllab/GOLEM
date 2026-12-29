@@ -28,6 +28,7 @@ import time  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.action import ActionServer  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
+from custom_ros_messages.srv import PointObject as PointObjectSrv  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
 from .actions.slot import SkillSlot  # noqa: E402
@@ -37,6 +38,7 @@ from model_server.model_logging import ModelLogger, declare_logging_params  # no
 from .skills import (  # noqa: E402
     NavigateSkill, GraspSkill, PlaceSkill,
     FrontierExploreSkill, StepSkill, LocateSkill, FindObject,
+    PointObject,
 )
 from .skills.step import is_still  # noqa: E402
 
@@ -47,7 +49,7 @@ STOP_POLL_SEC = 0.05
 
 class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PlaceSkill,
                  FrontierExploreSkill, StepSkill, LocateSkill,
-                 FindObject):
+                 FindObject, PointObject):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -87,6 +89,9 @@ class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PlaceSkill,
 
         self.reset_memory_srv = self.create_service(
             Trigger, '~/reset_memory', self._on_reset_memory, callback_group=self._cb_group)
+        self.point_object_srv = self.create_service(
+            PointObjectSrv, '~/point_object', self._on_point_object,
+            callback_group=self._cb_group)
 
         self.get_logger().info(
             f'golem_skills ready: serving {sorted(self.skill_servers)} on /skill/<name>')

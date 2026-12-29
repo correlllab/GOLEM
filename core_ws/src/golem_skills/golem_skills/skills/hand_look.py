@@ -319,7 +319,7 @@ class HandLook:
         return aperture is not None and grip_failure(aperture) is not None
 
     def remember_seen(self, obj, obj_cloud, source, scene=None, seen_from=None,
-                      by_name=None, doubted=False):
+                      by_name=None, doubted=False, stamp=None):
         """
         Write `obj`'s cloud centroid and top-face centre to the memory, anchored; return the Entry.
 
@@ -329,7 +329,8 @@ class HandLook:
         grasp from a fresh entry knows how tall what it holds is. `seen_from`: the
         pelvis's world pose the clouds are expressed in (None: the latest). `by_name`:
         whether the name alone picked the object (None: as in the entry it was looked for
-        with); `doubted`: whether that name fitted several.
+        with); `doubted`: whether that name fitted several; `stamp`: s of robot time it was
+        seen (None: now).
         """
         from .grasp import held_object_bottom
         from .place import top_face_centre
@@ -347,7 +348,8 @@ class HandLook:
             old = self.object_memory.known(obj, self.robot_now(), self.pelvis_in_world())
             by_name = old is None or old.by_name
         return self.object_memory.remember(
-            obj, anchored[0], frame, self.robot_now(), source, self.pelvis_in_world(),
+            obj, anchored[0], frame, self.robot_now() if stamp is None else stamp, source,
+            self.pelvis_in_world() if seen_from is None else seen_from[:3, 3],
             top=anchored[1], bottom=anchored[10] if bottom is not None else None,
             corners=anchored[2:10], by_name=by_name, doubted=doubted)
 

@@ -13,8 +13,10 @@ from .frontier_explore import FrontierExploreSkill
 from .step import StepSkill
 from .locate import LocateSkill
 from .find_object import FindObject
+from .point_object import PointObject
 
 __all__ = [
     'NavigateSkill', 'GraspSkill', 'PlaceSkill',
     'FrontierExploreSkill', 'StepSkill', 'LocateSkill', 'FindObject',
+    'PointObject',
 ]

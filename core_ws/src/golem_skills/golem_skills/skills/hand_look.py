@@ -52,6 +52,7 @@ from ..look_aim import (
 from ..perception_utils import pose_to_matrix, quat_geodesic
 from ..robots import ARMS
 from ..target_memory import memory_key
+from ..target_view import cloud_corners
 
 
 # m, nearest depth a look keeps: beyond the Magpie pads' deepest reach ahead of
@@ -317,7 +318,8 @@ class HandLook:
         aperture = self.gripper_aperture(arm)
         return aperture is not None and grip_failure(aperture) is not None
 
-    def remember_seen(self, obj, obj_cloud, source, scene=None, seen_from=None):
+    def remember_seen(self, obj, obj_cloud, source, scene=None, seen_from=None,
+                      by_name=None, doubted=False, stamp=None):
         """
         Write `obj`'s cloud centroid and top-face centre to the memory, anchored; return the Entry.
 
@@ -325,22 +327,31 @@ class HandLook:
         stand in for the place target's detection. With the frame's `scene` cloud,
         the bottom found under the object (grasp.held_object_bottom) too, so a
         grasp from a fresh entry knows how tall what it holds is. `seen_from`: the
-        pelvis's world pose the clouds are expressed in (None: the latest).
+        pelvis's world pose the clouds are expressed in (None: the latest). `by_name`:
+        whether the name alone picked the object (None: as in the entry it was looked for
+        with); `doubted`: whether that name fitted several; `stamp`: s of robot time it was
+        seen (None: now).
         """
         from .grasp import held_object_bottom
         from .place import top_face_centre
         cloud = np.asarray(obj_cloud, dtype=float)
         c, top = cloud.mean(axis=0), top_face_centre(cloud)
         bottom = held_object_bottom(cloud, scene) if scene is not None else None
-        pts = [c, top] + ([bottom] if bottom is not None else [])
+        corners = cloud_corners(cloud, None if bottom is None else bottom[2])
+        pts = [c, top, *corners] + ([bottom] if bottom is not None else [])
         ws = [self.pelvis_point_in_world(p, seen_from) for p in pts]
         if all(w is not None for w in ws):
             anchored, frame = [_xyz(w) for w in ws], self.world_frame
         else:
             anchored, frame = [tuple(p) for p in pts], 'pelvis'
+        if by_name is None:
+            old = self.object_memory.known(obj, self.robot_now(), self.pelvis_in_world())
+            by_name = old is None or old.by_name
         return self.object_memory.remember(
-            obj, anchored[0], frame, self.robot_now(), source, self.pelvis_in_world(),
-            top=anchored[1], bottom=anchored[2] if bottom is not None else None)
+            obj, anchored[0], frame, self.robot_now() if stamp is None else stamp, source,
+            self.pelvis_in_world() if seen_from is None else seen_from[:3, 3],
+            top=anchored[1], bottom=anchored[10] if bottom is not None else None,
+            corners=anchored[2:10], by_name=by_name, doubted=doubted)
 
     def pelvis_point_in_world(self, p, seen_from=None):
         """

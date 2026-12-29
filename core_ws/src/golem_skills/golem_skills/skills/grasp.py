@@ -876,7 +876,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         if reason is not None:
             self._last_grasp_outcome = None
             if found.camera != 'memory':
-                self.remember_seen(obj, obj_cloud, found.camera, seen_from=planned_from)
+                self.remember_seen(obj, obj_cloud, found.camera, seen_from=planned_from,
+                                   by_name=found.entry.by_name)
             return fail(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                         f'candidate {cands.labels[contact.idx]}: {reason}')
         if bool(self.get_parameter('held_look').value) and self.robot.hand == 'magpie':

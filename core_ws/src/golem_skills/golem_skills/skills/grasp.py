@@ -45,9 +45,9 @@ from tf2_ros import TransformException
 from custom_ros_messages.action import SkillGrasp
 
 from ..actions.execution import MotionRun
-from ..base import ARM_MOVE_STABLE_STOP_MSGS, OPEN_GRIP_MIN_MM
+from ..base import ARM_MOVE_STABLE_STOP_MSGS, GRIPPER_MAX_WIDTH_MM, OPEN_GRIP_MIN_MM
 from ..grasp_synthesis import METHODS, SynthesisInput, method_name
-from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at,
+from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at, reordered,
                                       robust_extents)
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
@@ -347,6 +347,19 @@ def closing_width(obj_cloud, grasp_pose):
     d = pts @ pose_to_matrix(grasp_pose)[:3, 0]
     lo, hi = np.percentile(d, (EXTENT_PERCENTILE, 100.0 - EXTENT_PERCENTILE))
     return float(hi - lo) * 1000.0
+
+
+def within_jaws(cands, obj_cloud):
+    """
+    Return (`cands` without those the open jaws cannot span the object at, narrowest mm).
+
+    For methods that close on the object's middle: a grasp on a rim spans less than the
+    object. An unknown width stays in. The candidates are None when none is left.
+    """
+    widths = [closing_width(obj_cloud, g.pose) for g in cands.grasps]
+    keep = [i for i, w in enumerate(widths) if w is None or w <= GRIPPER_MAX_WIDTH_MM]
+    narrowest = min((w for w in widths if w is not None), default=None)
+    return (reordered(cands, keep) if keep else None), narrowest
 
 
 def axis_approach_closes(covered_m, depth_m):
@@ -1097,7 +1110,20 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         cands, err = method.synthesize(inp)
         if err is None and not cands.grasps:
             err = f'{method.name} produced no grasp for {obj!r}'
-        return (None, err) if err else (cands, None)
+        if err:
+            return None, err
+        if method.graspgen:   # it plans for the gripper, and may hold a wide object by its rim
+            return cands, None
+        fits, narrowest = within_jaws(cands, obj_cloud)
+        if fits is None:
+            return None, (f'{obj!r} is too wide for the gripper: {narrowest:.0f} mm across the '
+                          f'jaws at best, and they open to {GRIPPER_MAX_WIDTH_MM:.0f} mm. Name '
+                          f'a narrower part of it')
+        if len(fits.grasps) < len(cands.grasps):
+            self.get_logger().info(
+                f'grasp[{method.name}]: {len(cands.grasps) - len(fits.grasps)} of '
+                f'{len(cands.grasps)} left out, {obj!r} is wider than the open jaws there')
+        return fits, None
 
     def _snapshot_targets(self, cands, centroid_p, planned_from):
         """
@@ -1261,7 +1287,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
         the check cannot run (no model, no joint state or no hand pose) the
         candidates come back unchecked, in their order.
         """
-        from ..grasp_synthesis.common import reordered
         from ..grasp_synthesis.top_down import pitch_yaw
         frame = self.robot.grasp_frames[arm]
         cur = self._frame_pose_in_pelvis(frame)

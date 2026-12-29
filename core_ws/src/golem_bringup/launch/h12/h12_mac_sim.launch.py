@@ -21,6 +21,7 @@ must be a sim domain (safety_node refuses sim:=true on domain 0).
 """
 
 from golem_bringup.include import include
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_bringup.rviz import h12_rviz
 from golem_ompl.voxel_obstacles import OCTOMAP_CLOUD, obstacles_text
 from launch import LaunchDescription
@@ -37,9 +38,11 @@ def generate_launch_description():
         DeclareLaunchArgument('policy', default_value='almi',
                               description='The policy golem_control runs on the legs: '
                                           'almi, fame or walk; any other is refused'),
+        load_map_argument(),
         # Everything that runs on the robot, against the sim.
         include('golem_bringup', 'h12/h12_sim.launch.py', {
             'policy': LaunchConfiguration('policy'),
+            **load_map_value(),
             # no skills and no camera images on the Mac sim for the agent to use
             'agent': 'none',
             # no head camera cloud on the Mac sim, so the planner does not wait for one

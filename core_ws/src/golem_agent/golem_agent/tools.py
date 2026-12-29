@@ -253,10 +253,11 @@ class Toolbox:
         Tell the skills which object a name means: a box drawn around it in a picture of look.
 
         box is [x1, y1, x2, y2] in pixels of that picture, from its top left corner, close
-        around the whole object. grasp, place and locate then take the object at that place
-        when they are given the same name; choose names that differ, as 'left mug'. Moves
-        nothing. Returns where the object is (odometry frame, m) and its size: check that they
-        make sense. With surface true the box marks a free spot, for place with on_surface.
+        around the whole object; one that the picture's edge cuts is refused. grasp, place and
+        locate then take the object at that place when they are given the same name; choose
+        names that differ, as 'left mug'. Moves nothing. Returns where the object is
+        (odometry frame, m) and its size: check that they make sense. With surface true the box
+        marks a free spot, for place with on_surface.
         """
         with self._lock:
             shown = self._frames.get(frame_id)

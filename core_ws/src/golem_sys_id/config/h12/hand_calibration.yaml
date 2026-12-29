@@ -15,12 +15,12 @@ arms:
 color_stream: color/image_rect_raw/compressed
 
 move:
-  # golem_ompl's straight joint path bows out of the straight line by up to 3 cm on such a hop
-  hop_m: 0.15
-  hop_rad: 0.6
-  # golem_upper_ik's IK spends 5 s on each of 4 seeds before it plans to the nearest pose of a
-  # target just out of reach: 20.6 s for one 2 mm out of reach (h12_sim)
-  hop_timeout_s: 40.0
+  # less than the 0.15 m and 0.5 rad within which golem_control's whole-body node goes on from the
+  # present posture; a longer goal may swing the elbows to another one. The first hop starts at the
+  # measured hand, up to 0.015 m and 0.1 rad off its last target
+  hop_m: 0.13
+  hop_rad: 0.4
+  hop_timeout_s: 20.0
   home_timeout_s: 60.0
   near_enough_m: 0.05
   near_enough_rad: 0.2
@@ -47,7 +47,9 @@ scene:
   surface_extent_m: null
 
 capture:
-  still_rad: 0.003
+  # the whole-body controller moves the arms with the stance: this much goes with a sway at the
+  # limit below, and an image stamped 20 ms wrong is then about 1 mm off at the board
+  still_rad: 0.02
   still_s: 0.4
   still_timeout_s: 8.0
   frames: 5
@@ -56,6 +58,15 @@ capture:
   tf_wait_s: 1.0
   min_frames: 3
   home_looks: 3
+
+sway:
+  body_frame: livox_link
+  # two periods of the 0.7 Hz sway seen on the real robot
+  window_s: 3.0
+  # at 0.7 Hz about 0.045 m/s, so an image stamped 20 ms wrong is about 1 mm off
+  limit_m: 0.02
+  limit_rad: 0.0175
+  timeout_s: 60.0
 
 limits:
   faults_in_a_row: 3

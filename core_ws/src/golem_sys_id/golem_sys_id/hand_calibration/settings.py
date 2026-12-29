@@ -20,6 +20,8 @@ SURFACE_BELOW_MAX_M = 2.0
 # m, less than any surface a board stands on: a smaller surface_extent_m was also in
 # another unit
 SURFACE_EXTENT_MIN_M = 0.1
+# s, less than the transforms are kept for (10 s)
+SWAY_WINDOW_MAX_S = 8.0
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,17 @@ class CaptureSettings:
 
 
 @dataclass(frozen=True)
+class SwaySettings:
+    """Set how far the body may sway while a hand looks."""
+
+    body_frame: str
+    window_s: float
+    limit_m: float
+    limit_rad: float
+    timeout_s: float
+
+
+@dataclass(frozen=True)
 class LimitSettings:
     """Set when the collector gives up."""
 
@@ -130,6 +143,7 @@ class Settings:
     clearance: ClearanceSettings
     scene: SceneSettings
     capture: CaptureSettings
+    sway: SwaySettings
     limits: LimitSettings
     planner: dict
 
@@ -200,6 +214,8 @@ def parse_settings(raw):
     for name in ('hop_m', 'hop_rad', 'hop_timeout_s', 'home_timeout_s'):
         if getattr(settings.move, name) <= 0.0:
             raise ValueError(f'move.{name} must be more than 0')
+    if not 0.0 < settings.sway.window_s <= SWAY_WINDOW_MAX_S:
+        raise ValueError(f'sway.window_s must be more than 0 and at most {SWAY_WINDOW_MAX_S:g} s')
     # SAFETY: clearance_m is the floor under every move, so it may not be contact
     if settings.clearance.clearance_m <= 0.0:
         raise ValueError('clearance.clearance_m must be more than 0')

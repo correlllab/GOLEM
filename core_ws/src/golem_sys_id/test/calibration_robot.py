@@ -58,6 +58,7 @@ def pose(turn, xyz):
 T_WRIST_MOUNT = pose((0.1, 0.2, -0.3), (0.05, 0.01, 0.0))
 T_MOUNT_OPTICAL = pose((1.0, -0.4, 0.7), (0.0, 0.01, 0.02))
 T_FEET = pose((0.0, 0.0, 0.1), (0.02, -0.2, 0.0))
+T_PELVIS_LIDAR = pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.7))
 
 
 class World:
@@ -192,7 +193,8 @@ class FakeRobot:
         if self.joints_on:
             self.joints.publish(joints)
         T_pelvis_foot = np.linalg.inv(self.world.foot_pelvis(t))
-        edges = [edge('pelvis', 'left_wrist', self.world.pelvis_wrist(), stamp)]
+        edges = [edge('pelvis', 'left_wrist', self.world.pelvis_wrist(), stamp),
+                 edge('pelvis', 'livox_link', T_PELVIS_LIDAR, stamp)]
         edges += [edge('pelvis', f'{side}_{part}', pose((0, 0, 0), (
                       self.world.hand_x - back, y, 0.1)), stamp)
                   for side, y in (('left', 0.2), ('right', -0.2))

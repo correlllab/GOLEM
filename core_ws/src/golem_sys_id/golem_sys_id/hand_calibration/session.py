@@ -17,12 +17,14 @@ What it does after each outcome:
 - the arm server refused the goal before moving: another view is tried, and refusals_in_a_row
   of them end the arm; a refused way back is tried again after a wait;
 - the goal failed: nothing is looked at, and faults_in_a_row of them stop the run;
+- the body sways too much: it waits for a quiet spell, then asks whether to wait again;
 - a board far from where this arm's views put it (it may be another one): as no board;
 - no board from home: the arm ends. No board later: back to the last pose that saw it, then
   home, before the arm ends;
 - no clear way home because of the arm's reach: home by way of the poses it has been at.
 
-With real_robot the board is placed only once both arms are at home, the second arm starts only
+With real_robot both arms have to be within one hop of home at the start, since that move is
+checked against nothing. The board is placed only once they are there, the second arm starts only
 when that is confirmed, and the first goal that the clearance watch ends, or that ends far from its
 target, stops the run, as the first failed one does by the settings.
 
@@ -45,10 +47,9 @@ from golem_sys_id.hand_calibration.reach import (
     board_scene, inverse, plate_half, pose_gap, ReachError, route, RouteRequest)
 import numpy as np
 
-# How a move ended (Moved.outcome). The first three are GraspFrameTarget's outcomes.
+# How a move ended (Moved.outcome). The first two are GraspFrameTarget's outcomes.
 REACHED = 'REACHED'
 NOT_REACHED = 'NOT_REACHED'
-REACHED_APPROXIMATE = 'REACHED_APPROXIMATE'
 # the collector ended it: it came too near an obstacle, or a foot moved
 STOPPED = 'STOPPED'
 # the arm server refused it before any motion
@@ -56,7 +57,7 @@ REFUSED = 'REFUSED'
 # anything else: a fault
 FAILED = 'FAILED'
 # the outcomes after which the hand is somewhere worth looking from
-LOOK_AFTER = (REACHED, NOT_REACHED, REACHED_APPROXIMATE, STOPPED)
+LOOK_AFTER = (REACHED, NOT_REACHED, STOPPED)
 
 GO, SKIP, STOP = 'go', 'skip', 'stop'
 # the purpose of a look that only checks where the board was put
@@ -69,6 +70,8 @@ THERE_RAD = 0.05
 # measured, and what no hand may come to: above contact
 LEAVING_SLACK_M = 0.003
 CONTACT_M = 0.001
+# looks in a row that the body's sway may spoil before the operator is asked
+SPOILED_LOOKS = 3
 
 # whether the odometry can tell a slip: Robot.foot_in_odom()
 ODOM_OK, ODOM_NONE, ODOM_FROZEN = 'ok', 'none', 'frozen'
@@ -78,7 +81,7 @@ class Stop(Exception):
     """End the run with the arms held where they are."""
 
     def __init__(self, kind, reason):
-        """`kind`: setup, operator, interrupted, heartbeat, robot_state, fault or error."""
+        """`kind`: setup, operator, interrupted, heartbeat, robot_state, sway, fault or error."""
         super().__init__(reason)
         self.kind = kind
         self.reason = reason
@@ -242,9 +245,9 @@ class Session:
         Take the parts of a run.
 
         `robot`: check(), camera(arm), arm_state(arm), feet(), foot_in_odom(), move(targets,
-        timeout_s, watch), look(arm) and goals_ended, as collector.Robot has them. `checker`:
-        home() and check(), as reach.ReachProcess has them. `operator`: ask(text, always) ->
-        GO, SKIP or STOP. `spec`: the board.BoardSpec.
+        timeout_s, watch), quiet(), swaying(), look(arm) and goals_ended, as
+        collector.Robot has them. `checker`: home() and check(), as reach.ReachProcess has
+        them. `operator`: ask(text, always) -> GO, SKIP or STOP. `spec`: the board.BoardSpec.
         `arms`: the arms in order. `detect`: board.detect. `make_belief()`: a BoardBelief.
         `make_planner(camera)`: a ViewPlanner for a Camera. `move_board`: the operator moves the
         board to each further arm's hand; otherwise it stays where every hand sees it from home.
@@ -324,12 +327,21 @@ class Session:
             self.runs[arm] = ArmRun(arm, camera, self._make_belief(), planner)
 
     def _start_at_home(self):
-        """Send both arms home in one planned goal; Stop unless both get there."""
+        """Send both arms home in one goal; Stop unless both get there."""
         away = {arm: self._from_home(arm) for arm in self.home}
         if all(there(gap) for gap in away.values()):
             return
         text = ', '.join(f'{arm} {gap[0]:.3f} m and {math.degrees(gap[1]):.0f} deg'
                          for arm, gap in away.items())
+        move = self.settings.move
+        # SAFETY: nothing checks this move, so on the real robot it is no longer than one hop
+        if self.real_robot and any(gap[0] > move.hop_m or gap[1] > move.hop_rad
+                                   for gap in away.values()):
+            raise Stop('setup', f'the arms are not near home ({text} away), and the way there is '
+                                f'not checked: only up to {move.hop_m:.2f} m and '
+                                f'{math.degrees(move.hop_rad):.0f} deg are allowed. Nothing was '
+                                'moved. Support the robot and restart the bringup, which takes '
+                                'the arms to their start pose, then start again')
         answer = self.operator.ask(
             f'Both arms go home (away by {text}). The board has not been seen yet, so this '
             'move is NOT checked against the board, its stand or any table: confirm only if the '
@@ -637,7 +649,7 @@ class Session:
         ended far from its target.
         """
         settings = self.settings
-        # SAFETY: a planned path may leave the checked line; the watch cancels it there. The
+        # SAFETY: the hand may leave the checked line; the watch cancels the goal there. The
         # slack below what the check found keeps ordinary tracking errors from tripping it, and
         # clearance_m is the floor, so that stops in a row cannot lead down to contact.
         least = settings.clearance.clearance_m
@@ -694,7 +706,7 @@ class Session:
         for _ in range(limits.return_retries):
             if moved.outcome != REFUSED:
                 break
-            # the planner's obstacle map can still show the arm where it was a moment ago
+            # the arm server solves it anew from where the body stands by then
             self.say(f'{run.arm} arm: refused, trying again in {limits.return_wait_s:g} s')
             self.robot.pause(limits.return_wait_s)
             moved, target = self._return_once(run, T_goal, name)
@@ -790,6 +802,31 @@ class Session:
                 raise Stop('fault', 'a foot moved and the board is not in view: its place is no '
                                     'longer known')
 
+    def _steady_look(self, run):
+        """
+        Return the robot's Look of `run`'s arm, taken while the body stands quietly.
+
+        Without a quiet spell the operator is asked, with --auto too, whether to wait again; Stop
+        unless the answer is GO.
+        """
+        spoiled = 0
+        while True:
+            swaying = self.robot.quiet()
+            if swaying is None:
+                look = self.robot.look(run.arm)
+                swaying = self.robot.swaying()
+                if swaying is None:
+                    return look
+                spoiled += 1
+                if spoiled < SPOILED_LOOKS:
+                    continue
+            spoiled = 0
+            if self.operator.ask(
+                    f'*** The robot sways too much for the {run.arm} camera: {swaying}. ***\n'
+                    'The arms hold. go: wait for a quiet spell again. stop: end the run.',
+                    always=True) != GO:
+                raise Stop('sway', f'the robot sways too much to look: {swaying}')
+
     def _look(self, run, purpose, moved, command, candidate):
         """
         Take a burst, detect the board, save it all; return (whether it is a view, why not).
@@ -799,7 +836,7 @@ class Session:
         its target in the pelvis frame. `candidate`: the view it was meant to be.
         """
         self.robot.check()
-        look = self.robot.look(run.arm)
+        look = self._steady_look(run)
         run.looks += 1
         capture = self.settings.capture
         frames, good, reasons = [], [], []

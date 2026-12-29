@@ -28,7 +28,7 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>custom_ros_messages</exec_depend>
   <exec_depend>golem_skills</exec_depend>
-  <exec_depend>golem_upper_ik</exec_depend>
+  <exec_depend>golem_control</exec_depend>
   <exec_depend>golem_safety</exec_depend>
   <exec_depend>estop</exec_depend>
 

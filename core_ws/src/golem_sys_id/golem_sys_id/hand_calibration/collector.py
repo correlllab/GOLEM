@@ -47,7 +47,7 @@ from golem_sys_id.hand_calibration import reach, session
 from golem_sys_id.hand_calibration.dataset import Dataset
 from golem_sys_id.hand_calibration.session import (
     ArmState, Camera, FAILED, Frame, GO, Look, Moved, NOT_REACHED, ODOM_FROZEN, ODOM_NONE,
-    ODOM_OK, REACHED, REACHED_APPROXIMATE, REFUSED, SKIP, STOP, Stop, STOPPED)
+    ODOM_OK, REACHED, REFUSED, SKIP, STOP, Stop, STOPPED)
 from golem_sys_id.hand_calibration.settings import ARMS, check_surface, load_settings
 import numpy as np
 import rclpy
@@ -70,12 +70,12 @@ CAMERA_INFO_STREAM = 'color/camera_info'
 # the lens models OpenCV's five or eight coefficients describe
 LENS_MODELS = ('', 'plumb_bob', 'rational_polynomial')
 
-# The starts of the arm servers' FAILED messages when they refuse a goal before any motion:
-# golem_upper_ik's planner, and lmg_deploy's goal planner (golem_skills/base.py reads the same).
-# With the last the same goal may pass when it is sent once more.
-PLANNING_FAILED_PREFIX = 'planning failed:'
-ARM_PLANNER_PREFIX = 'arm planner: '
-ARM_PLANNER_RETRY_PREFIX = ARM_PLANNER_PREFIX + 'try again: '
+# golem_control's whole_body_control_node refuses a goal before any motion with a FAILED message
+# that starts with the first, or with the second and has the third: its arm guard ends a goal
+# under way with the second too
+NO_SOLUTION_PREFIX = 'the arm IK has no solution'
+ARM_GUARD_PREFIX = 'arm guard: '
+WOULD_TOUCH = ' would touch '
 
 # Every time below is s of steady time unless it says robot time.
 # the longest /safety/heartbeat (10 Hz) and /joint_states (100 Hz) may stay silent
@@ -97,16 +97,17 @@ ACCEPT_WAIT_S = 10.0
 CANCEL_WAIT_S = 2.0
 WARN_EVERY_S = 5.0
 END_WAIT_S = 60.0
-# robot time past its timeout a goal's result is waited for: lmg_deploy starts the timeout after
-# up to 16 s of solving
-RESULT_MARGIN_S = 26.0
-RETRY_WAIT_S = 1.0
+# robot time past its timeout a goal's result is waited for
+RESULT_MARGIN_S = 10.0
 POLL_S = 0.02
 # robot time a goal's errors must move less than this for the goal to be ended near its target:
-# a hand that settles outside the arm server's tolerance (2 mm) would wait for its timeout
+# a hand that settles outside the arm server's tolerance would wait for its timeout
 SETTLED_S = 1.0
 SETTLED_M = 0.0005
 SETTLED_RAD = 0.002
+# poses the body's sway is read from, over the window; and s between two readings
+SWAY_SAMPLES = 31
+SWAY_POLL_S = 0.1
 
 # s an image's stamp may lie behind the newest joint state's when the image arrives, at the best of
 # CLOCK_IMAGES images: beyond this the computers' clocks differ, or the images come too late
@@ -267,11 +268,16 @@ class Settled:
 def outcome_of(outcome, message):
     """Return the session's name for a GraspFrameTarget result's `outcome` and `message`."""
     Result = GraspFrameTarget.Result
-    if outcome == Result.FAILED and message.startswith(
-            (PLANNING_FAILED_PREFIX, ARM_PLANNER_PREFIX)):
+    if outcome == Result.FAILED and (message.startswith(NO_SOLUTION_PREFIX) or (
+            message.startswith(ARM_GUARD_PREFIX) and WOULD_TOUCH in message)):
         return REFUSED
-    return {Result.REACHED: REACHED, Result.NOT_REACHED: NOT_REACHED,
-            Result.REACHED_APPROXIMATE: REACHED_APPROXIMATE}.get(outcome, FAILED)
+    return {Result.REACHED: REACHED, Result.NOT_REACHED: NOT_REACHED}.get(outcome, FAILED)
+
+
+def spread(poses):
+    """Return the most (m, rad) that any two of the 4x4 `poses` are apart."""
+    gaps = [reach.pose_gap(a, b) for i, a in enumerate(poses) for b in poses[:i]]
+    return tuple(float(most) for most in np.max(gaps, axis=0))
 
 
 class Robot(Node):
@@ -282,7 +288,7 @@ class Robot(Node):
         Subscribe to what a run with `arms` needs.
 
         `interrupted`: a threading.Event that a signal sets. `say(text)` tells the operator.
-        `real_robot`: check the clocks at the start, and send no refused goal again by itself.
+        `real_robot`: check the clocks at the start.
         """
         super().__init__('collect_hand_calibration')
         self.settings, self.arms, self.say = settings, arms, say
@@ -612,33 +618,23 @@ class Robot(Node):
 
     def arm_servers(self):
         """Return the names of the nodes that may serve the arm goals."""
-        return sorted(set(self.get_node_names()) & {'frame_task_server', 'marl_deploy_node'})
+        return sorted({'upper_control_node', 'whole_body_control_node'}
+                      & set(self.get_node_names()))
 
     # -- moving -----------------------------------------------------------------------
 
     def move(self, targets, timeout_s, watch):
         """
-        Send one planned goal and wait for its end; return a session.Moved.
+        Send one goal and wait for its end; return a session.Moved.
 
         `targets`: {arm: the grasp frame's 4x4 pelvis pose}; the other arm keeps its place.
         `timeout_s`: s of robot time. `watch`: a session.Watch, or None. Raises Stop, the goal
-        canceled, as check() does. A goal the server says may pass next time is sent once more,
-        but not on the real robot, where every try is confirmed.
+        canceled, as check() does.
         """
-        moved = self._send(targets, timeout_s, watch)
-        if (moved.outcome == REFUSED and moved.message.startswith(ARM_PLANNER_RETRY_PREFIX)
-                and not self._real_robot):
-            self._wait(lambda: False, RETRY_WAIT_S)
-            moved = self._send(targets, timeout_s, watch)
-        return moved
-
-    def _send(self, targets, timeout_s, watch):
-        """Send one goal for move()."""
         self.check()
         goal = GraspFrameTarget.Goal()
         for arm, T in targets.items():
             setattr(goal, arm, pose_message(T, self.settings.base_frame))
-        goal.plan = True
         goal.timeout = Duration(sec=int(timeout_s), nanosec=int(timeout_s % 1.0 * 1e9))
         errors = {}
 
@@ -761,6 +757,51 @@ class Robot(Node):
         self._wait(lambda: False, wait_s)
 
     # -- looking ----------------------------------------------------------------------
+
+    def _sway_in(self, frame):
+        """Return the most (m, rad) the body moved in `frame` in the last window, or None."""
+        sway = self.settings.sway
+        found = self._latest(frame, sway.body_frame)
+        if found is None:
+            return None
+        newest, step_ns = Time.from_msg(found.header.stamp), sway.window_s * 1e9 / (
+            SWAY_SAMPLES - 1)
+        try:
+            return spread([transform_to_matrix(self._tf.lookup_transform(
+                frame, sway.body_frame, Time(
+                    nanoseconds=newest.nanoseconds - int(number * step_ns),
+                    clock_type=newest.clock_type)).transform) for number in range(SWAY_SAMPLES)])
+        except (TransformException, ValueError):
+            return None
+
+    def swaying(self):
+        """
+        Return why the body sways too much to look, with how far it went, or None.
+
+        The leg joints tell how far it moves over the left foot, and live odometry how far it
+        moves over the floor, which also shows a sole that rocks. The larger one counts.
+        """
+        settings, sway = self.settings, self.settings.sway
+        # Stop when the transforms lag
+        self._pose(settings.fixed_frame, sway.body_frame)
+        found = [self._sway_in(settings.fixed_frame)]
+        if self.foot_in_odom()[1] == ODOM_OK:
+            found.append(self._sway_in(settings.odom_frame))
+        if None in found:
+            return f'its transforms do not cover the last {sway.window_s:g} s yet'
+        m, rad = np.max(found, axis=0)
+        if m <= sway.limit_m and rad <= sway.limit_rad:
+            return None
+        return (f'{sway.body_frame} moved {m * 1e2:.1f} cm and {math.degrees(rad):.1f} deg end to '
+                f'end within {sway.window_s:g} s; at most {sway.limit_m * 1e2:.1f} cm and '
+                f'{math.degrees(sway.limit_rad):.1f} deg can be used')
+
+    def quiet(self):
+        """Wait up to sway.timeout_s for a quiet spell; return None, or swaying()'s last text."""
+        deadline = time.monotonic() + self.settings.sway.timeout_s
+        while (why := self.swaying()) is not None and time.monotonic() < deadline:
+            self._wait(lambda: False, SWAY_POLL_S)
+        return why
 
     def look(self, arm):
         """Wait until `arm` is still, then return a session.Look of a burst taken after that."""

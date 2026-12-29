@@ -4,7 +4,7 @@
 
 # the robot whose arm model and grasp frames are used: h12 (the G1 has no hand cameras)
 robot: h12
-# the posture each arm starts and ends at: a golem_upper_ik named_configs name (config/h12/robot.yaml)
+# the posture each arm starts and ends at: a golem_control named_configs name (config/h12/robot.yaml)
 home_config: home
 # the frame goals are sent in, and the feet, mounts and joints hang from
 base_frame: pelvis
@@ -30,12 +30,13 @@ arms:
 color_stream: color/image_rect_raw/compressed
 
 move:
-  # m, rad: the longest hop, each one planned goal; more than 0
-  hop_m: 0.15
-  hop_rad: 0.6
-  # s of robot time a hop, and the first move of both arms home, may take, planning included;
-  # more than 0. A planner that times out ends a --real-robot run
-  hop_timeout_s: 40.0
+  # m, rad: the longest hop, each one goal; more than 0. Also how far from home the arms may be
+  # when a --real-robot run starts, since the first move home is not checked
+  hop_m: 0.13
+  hop_rad: 0.4
+  # s of robot time a hop, and the first move of both arms home, may take, the IK's search
+  # included; more than 0
+  hop_timeout_s: 20.0
   home_timeout_s: 60.0
   # m, rad: a hand that stops this near a hop's end goes on, and this near home is home
   near_enough_m: 0.05
@@ -88,7 +89,7 @@ scene:
 capture:
   # an arm is still when none of its joints, or the torso, moves more than still_rad in still_s
   # of robot time; without that in still_timeout_s nothing is captured
-  still_rad: 0.003
+  still_rad: 0.02
   still_s: 0.4
   still_timeout_s: 8.0
   # images per look (at least 1), s of robot time between them, and s to wait for them
@@ -102,12 +103,25 @@ capture:
   # looks from home before the arm is given up
   home_looks: 3
 
+# A look waits until the body stands quietly: body_frame's motion over the left foot, by the leg
+# joints, and over the floor, by the odometry when it is live, both end to end
+sway:
+  # the TF frame watched: the lidar, at the top of the body, where a sway is largest
+  body_frame: livox_link
+  # s of robot time looked back on, more than 0 and at most 8; longer than one sway
+  window_s: 3.0
+  # m, rad: the most it may have moved in that time
+  limit_m: 0.02
+  limit_rad: 0.0175
+  # s to wait for a quiet spell before the operator is asked whether to wait again
+  timeout_s: 60.0
+
 limits:
   # failed goals in a row that stop the run, and goals refused before any motion that end the arm
   faults_in_a_row: 3
   refusals_in_a_row: 8
   # a refused way home, or back to the last pose that saw the board, is tried this many times more,
-  # after a wait (s) each: the planner's obstacle map can keep the arm's own trace for a while
+  # after a wait (s) each: the arm server solves it anew from where the body stands by then
   return_retries: 6
   return_wait_s: 5.0
   # views asked of the planner at a time, and how often it is asked, for each move

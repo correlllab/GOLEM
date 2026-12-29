@@ -38,6 +38,7 @@ def test_the_shipped_files_load(name):
     ('move', 'hop_m', 0.0, 'move.hop_m'),
     ('move', 'back_off_m', [], 'move.back_off_m'),
     ('capture', 'min_frames', 6, 'capture.min_frames'),
+    ('sway', 'window_s', 9.0, 'sway.window_s'),
     ('capture', 'frames', True, 'capture.frames'),
 ])
 def test_a_setting_that_cannot_run_is_refused(raw, section, key, value, words):

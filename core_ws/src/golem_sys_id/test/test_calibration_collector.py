@@ -5,23 +5,25 @@ SAFETY: calibration_robot sets the ROS domain to 61, localhost only.
 """
 
 from importlib.util import find_spec
+import math
 import os
 import pty
+import re
 import subprocess
 import sys
 import threading
 import time
 
 from calibration_robot import (  # sets the ROS domain; keep it before rclpy
-    CAMERA, CAMERAS, CONFIG, JOINTS, OPTICAL, pose, Result, Rig, T_MOUNT_OPTICAL)
+    CAMERA, CAMERAS, CONFIG, JOINTS, OPTICAL, pose, Result, Rig, T_MOUNT_OPTICAL, World)
 from golem_sys_id.hand_calibration import collector
 from golem_sys_id.hand_calibration.collector import (
     checked_domain, HeartbeatWatch, JointHistory, Operator, outcome_of, Refused, Settled,
     StateWatch)
 from golem_sys_id.hand_calibration.reach import board_scene, translation
 from golem_sys_id.hand_calibration.session import (
-    FAILED, GO, NOT_REACHED, ODOM_FROZEN, ODOM_NONE, ODOM_OK, REACHED, REACHED_APPROXIMATE,
-    REFUSED, SKIP, STOP, Stop, STOPPED, Watch)
+    FAILED, GO, NOT_REACHED, ODOM_FROZEN, ODOM_NONE, ODOM_OK, REACHED, REFUSED, SKIP, STOP,
+    Stop, STOPPED, Watch)
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -200,18 +202,27 @@ def test_a_goal_is_settled_once_its_errors_stop_changing():
 
 
 def test_the_arm_servers_outcomes_are_told_apart():
-    """Refusals before motion are not faults, and their texts are the ones the skills know."""
-    # read, not imported: the module needs every package the skills use
-    with open(find_spec('golem_skills.base').origin, encoding='utf-8') as stream:
-        skills = stream.read()
-    for name in ('PLANNING_FAILED_PREFIX', 'ARM_PLANNER_PREFIX'):
-        assert f'{name} = {getattr(collector, name)!r}\n' in skills
-    assert "ARM_PLANNER_RETRY_PREFIX = ARM_PLANNER_PREFIX + 'try again: '\n" in skills
+    """Refusals before motion are not faults, and their texts are golem_control's own."""
+    # read, not imported: the modules need the whole controller
+    texts = {}
+    for name in ('controllers.arm_guard', 'controllers.whole_body', 'ik.goal_search'):
+        with open(find_spec(f'golem_control.{name}').origin, encoding='utf-8') as stream:
+            texts[name] = stream.read()
+    assert f'ABORT_PREFIX = {collector.ARM_GUARD_PREFIX!r}\n' in texts['controllers.arm_guard']
+    assert f"f'{collector.NO_SOLUTION_PREFIX} (" in texts['controllers.whole_body']
+    assert f"'{{}}{collector.WOULD_TOUCH}{{}}'" in texts['ik.goal_search']
     assert outcome_of(Result.REACHED, '') == REACHED
     assert outcome_of(Result.NOT_REACHED, '') == NOT_REACHED
-    assert outcome_of(Result.REACHED_APPROXIMATE, '') == REACHED_APPROXIMATE
-    assert outcome_of(Result.FAILED, 'planning failed: no path') == REFUSED
-    assert outcome_of(Result.FAILED, 'arm planner: try again: busy') == REFUSED
+    held = '; arms hold where they are'
+    assert outcome_of(
+        Result.FAILED, f'the arm IK has no solution (out of reach, at best 30 mm off){held}'
+    ) == REFUSED
+    assert outcome_of(Result.FAILED, f'arm guard: a would touch b{held}') == REFUSED
+    # this one ended a goal under way
+    assert outcome_of(
+        Result.FAILED, 'arm guard: a is closing on b: 9 mm apart at 0.20 m/s; the arms hold'
+    ) == FAILED
+    assert outcome_of(Result.NOT_REACHED, 'replaced by a newer goal') == NOT_REACHED
     assert outcome_of(Result.FAILED, 'the arm lost its state') == FAILED
     assert outcome_of(Result.CANCELED, '') == FAILED
 
@@ -337,31 +348,21 @@ def test_it_does_not_start_without_a_true_heartbeat(make_rig, beating, beat, wor
         rig.robot.prepare()
 
 
-def test_a_goal_moves_one_arm_and_plans(make_rig):
-    """The goal asks for a plan in the pelvis frame and leaves the other arm's frame empty."""
+def test_a_goal_moves_one_arm(make_rig):
+    """The goal is in the pelvis frame and leaves the other arm's frame empty."""
     rig = make_rig()
     moved = rig.goes()
     assert (moved.outcome, moved.message) == (REACHED, 'ok')
     goal, = rig.fake.goals
-    assert goal.plan and goal.left.header.frame_id == 'pelvis'
+    assert goal.left.header.frame_id == 'pelvis'
     assert goal.right.header.frame_id == '' and goal.timeout.sec == 5
     assert goal.left.pose.position.x == pytest.approx(0.45)
 
 
-def test_a_try_again_refusal_is_sent_once_more(make_rig, monkeypatch):
-    """The whole-body planner's transient refusals get one more try, no other does."""
-    monkeypatch.setattr(collector, 'RETRY_WAIT_S', 0.05)
+def test_a_refused_goal_is_not_sent_again(make_rig):
+    """SAFETY: every try on the real robot is confirmed, so a refusal ends the move."""
     rig = make_rig()
-    rig.fake.behaviour = (Result.FAILED, 'arm planner: try again: busy')
-    assert rig.goes().outcome == REFUSED and len(rig.fake.goals) == 2
-    rig.fake.behaviour = (Result.FAILED, 'planning failed: no path')
-    assert rig.goes().outcome == REFUSED and len(rig.fake.goals) == 3
-
-
-def test_a_refused_goal_is_not_sent_again_on_the_real_robot(make_rig):
-    """SAFETY: there every try is confirmed, so a transient refusal ends the move too."""
-    rig = make_rig(real_robot=True)
-    rig.fake.behaviour = (Result.FAILED, 'arm planner: try again: busy')
+    rig.fake.behaviour = (Result.FAILED, 'the arm IK has no solution (stuck)')
     assert rig.goes().outcome == REFUSED and len(rig.fake.goals) == 1
 
 
@@ -586,12 +587,58 @@ def test_a_hand_that_leaves_the_checked_way_is_stopped(make_rig):
 
 
 def test_a_hand_that_settles_near_its_target_ends_the_goal(make_rig):
-    """A goal that will not come within the server's 2 mm does not wait for its timeout."""
+    """A goal that will not come within the server's tolerance does not wait for its timeout."""
     rig = make_rig()
     rig.fake.behaviour, rig.fake.errors = 'hang', (0.01, 0.02)
     started = time.monotonic()
     assert rig.goes(timeout_s=60.0).outcome == NOT_REACHED
     assert 0.9 < time.monotonic() - started < 5.0
+
+
+def swaying_by(amplitude_m):
+    """Return World.foot_pelvis of a pelvis that shifts to both sides by `amplitude_m`."""
+    return lambda t: pose((0.0, 0.0, 0.0), (
+        amplitude_m * math.sin(2.0 * math.pi * 0.7 * t), -0.1, 0.95))
+
+
+def test_the_bodys_sway_is_measured_end_to_end(make_rig):
+    """The size is told and compared with the limit, and a quiet spell is waited for."""
+    rig = make_rig()
+    vars(rig.robot.settings.sway)['timeout_s'] = 0.3
+    rig.fake.world.foot_pelvis = swaying_by(0.03)
+    time.sleep(3.3)
+    why = rig.robot.quiet()
+    moved, turned = map(float, re.search(r'moved (\S+) cm and (\S+) deg', why).groups())
+    assert moved == pytest.approx(6.0, abs=0.3) and turned == 0.0
+    vars(rig.robot.settings.sway)['timeout_s'] = 10.0
+    rig.fake.world.foot_pelvis = swaying_by(0.005)
+    started = time.monotonic()
+    assert rig.robot.quiet() is None and 2.0 < time.monotonic() - started < 5.0
+
+
+def test_a_sole_that_rocks_shows_in_the_odometry(make_rig):
+    """The leg joints stand still while the foot tilts under them, so only odometry tells."""
+    class Rocking(World):
+        """Tilt the left foot by 2 deg to both sides."""
+
+        @property
+        def T_odom_foot(self):
+            """Return the foot now."""
+            return pose((math.radians(2.0) * math.sin(4.4 * time.monotonic()), 0.0, 0.0),
+                        (1.0, 2.0, 0.05))
+
+        @T_odom_foot.setter
+        def T_odom_foot(self, _):
+            """Keep it rocking."""
+    rig = make_rig()
+    rig.fake.world = Rocking()
+    rig.fake.world.foot_pelvis = swaying_by(0.0)
+    time.sleep(3.3)
+    assert rig.robot.swaying() is None
+    rig.fake.odometry = True
+    time.sleep(3.3)
+    turned = float(re.search(r'and (\S+) deg end', rig.robot.swaying()).group(1))
+    assert turned == pytest.approx(4.0, abs=0.3)
 
 
 def test_a_look_takes_new_frames_with_the_poses_of_their_own_stamp(make_rig):

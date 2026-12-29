@@ -4,10 +4,10 @@ Check a move of one hand against the arm's reach, the board, its post and any su
 The arm servers check the robot's own body. Neither knows a board or its post, so nothing
 moves before RouteChecker.check() has passed it:
 
-- the hand follows the straight line of each hop with golem_upper_ik's IK
+- the hand follows the straight line of each hop with golem_control's IK
   (golem_skills.reach_model.ReachModel), which must reach every hop's end;
 - the gripper, its fingers and the arm stay clear of the Scene along that line, and along the
-  straight joint motion between the hops' ends, which is what golem_ompl tries first.
+  straight joint motion between the hops' ends, which is how the whole-body controller goes.
 
 Building the model holds the GIL for seconds, which would stall the heartbeat's callback, so
 ReachProcess runs the checker in a child process (serve()).
@@ -34,7 +34,7 @@ HAND_BOXES_M = {
     'fingers': (-0.097, 0.047, -0.110, 0.110, -0.021, 0.021),
 }
 # (part, link at each end without the arm's prefix, radius m): capsules a little wider than
-# the spheres of golem_upper_ik's self-collision model
+# the spheres of golem_control's self-collision model
 ARM_CAPSULES = (
     ('upper arm', 'shoulder_yaw_link', 'elbow_link', 0.055),
     ('forearm', 'elbow_link', 'wrist_roll_link', 0.055),
@@ -294,7 +294,7 @@ class RouteChecker:
 
     def home(self, config_name):
         """
-        Return {arm: the grasp frame's 4x4 pelvis pose} at golem_upper_ik's named config.
+        Return {arm: the grasp frame's 4x4 pelvis pose} at golem_control's named config.
 
         Every joint the IK does not solve (the torso, the legs) is at 0. KeyError for a config
         the robot does not have.

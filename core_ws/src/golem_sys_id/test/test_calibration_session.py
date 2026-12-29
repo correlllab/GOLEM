@@ -15,8 +15,7 @@ from golem_sys_id.hand_calibration.dataset import Dataset
 from golem_sys_id.hand_calibration.reach import inverse, pose_gap, RouteCheck, translation
 from golem_sys_id.hand_calibration.session import (
     ArmState, Camera, CONTACT_M, FAILED, Frame, GO, Look, Moved, NOT_REACHED, ODOM_FROZEN,
-    ODOM_NONE, ODOM_OK, REACHED, REACHED_APPROXIMATE, REFUSED, Session, SKIP, STOP, Stop, STOPPED,
-    Watch)
+    ODOM_NONE, ODOM_OK, REACHED, REFUSED, Session, SKIP, STOP, Stop, STOPPED, Watch)
 from golem_sys_id.hand_calibration.settings import ARMS, load_settings
 from golem_sys_id.hand_calibration.view_planner import PlannerConfig, ViewPlanner
 import numpy as np
@@ -103,6 +102,8 @@ class SimRobot:
         self.script = []
         # per arm: what blinds its next looks; True for no board
         self.blind = {'left': [], 'right': []}
+        # what the next waits for a quiet spell, and the checks after a look, say; None when empty
+        self.sways, self.spoils = [], []
         # the camera's true pose in its nominal optical frame
         self.mount_error = translation((0.008, -0.006, 0.01))
         self.moves, self.watches, self.pauses = [], [], []
@@ -151,6 +152,14 @@ class SimRobot:
     def pause(self, wait_s):
         """Note the wait."""
         self.pauses.append(wait_s)
+
+    def quiet(self):
+        """Return why no quiet spell came, or None."""
+        return self.sways.pop(0) if self.sways else None
+
+    def swaying(self):
+        """Return why the look just taken is spoiled, or None."""
+        return self.spoils.pop(0) if self.spoils else None
 
     def look(self, arm):
         """Return three frames from where the hand is."""
@@ -532,6 +541,56 @@ def test_the_real_robots_arms_go_home_before_the_board_is_placed(make):
     assert all('left' not in goal for goal in robot.moves[second:])
 
 
+@pytest.mark.parametrize('away', [
+    translation((-0.2, 0.0, 0.0)), Rotation.from_euler('x', 40.0, degrees=True)])
+def test_the_real_robots_arms_are_not_sent_home_from_afar(make, away):
+    """SAFETY: the unchecked first move is at most one hop; from farther nothing is sent."""
+    if isinstance(away, Rotation):
+        turn, away = away.as_matrix(), np.eye(4)
+        away[:3, :3] = turn
+    robot = SimRobot()
+    robot.hands['right'] = HOME['right'] @ away
+    run = make(robot, real_robot=True)
+    outcome = run.session.run()
+    assert outcome['kind'] == 'setup' and 'not near home' in outcome['reason']
+    assert 'restart the bringup' in outcome['reason']
+    assert not robot.moves and not run.operator.asked
+
+
+def test_a_swaying_robot_is_waited_for_and_asked_about(make):
+    """No look is taken while the body sways; the size is told, and each go waits once more."""
+    robot = SimRobot()
+    robot.sways = ['livox_link moved 12.0 cm'] * 2
+    run = make(robot, arms=('left',))
+    assert run.session.run()['state'] == 'complete'
+    assert len(run.operator.always) == 2 and not robot.sways
+    assert all('moved 12.0 cm' in text for text in run.operator.always)
+    assert run.views('left')[0]['accepted']
+
+
+@pytest.mark.parametrize('answer', [SKIP, STOP])
+def test_a_run_ends_when_the_robot_goes_on_swaying(make, answer):
+    """SAFETY: the arms hold, and no view of a swaying robot is saved."""
+    robot = SimRobot()
+    robot.sways = ['livox_link moved 12.0 cm']
+    run = make(robot, arms=('left',), answers=[answer])
+    outcome = run.session.run()
+    assert outcome['kind'] == 'sway' and '12.0 cm' in outcome['reason'] and outcome['arms_held']
+    assert not robot.moves and not run.views('left')
+
+
+def test_a_look_that_a_sway_spoils_is_taken_again(make):
+    """A sway that starts during a look costs that look, and the third in a row a question."""
+    robot = SimRobot()
+    robot.spoils = ['livox_link moved 5.0 cm'] * 2
+    run = make(robot, arms=('left',))
+    assert run.session.run()['state'] == 'complete' and not run.operator.always
+    robot = SimRobot()
+    robot.spoils = ['livox_link moved 5.0 cm'] * 3
+    run = make(robot, arms=('left',))
+    assert run.session.run()['state'] == 'complete' and len(run.operator.always) == 1
+
+
 def test_the_real_robots_board_is_asked_for_until_both_cameras_see_it(make):
     """A board hidden from the right hand is moved before the left arm starts, not after it."""
     robot = SimRobot()
@@ -645,11 +704,12 @@ def test_another_board_is_never_adopted(make):
 # -- outcomes -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('outcome', [NOT_REACHED, REACHED_APPROXIMATE, STOPPED])
+@pytest.mark.parametrize('outcome', [NOT_REACHED, STOPPED])
 def test_a_hand_that_stops_short_still_looks(make, outcome):
     """The view is judged by where the hand is, not by the action's word."""
     robot = SimRobot()
-    robot.script = [outcome]
+    # every hop of the first view's way
+    robot.script = [outcome] * 4
     run = make(robot, arms=('left',))
     run.session.run()
     views = [view for view in run.views('left') if view['purpose'] == 'view']
@@ -770,7 +830,7 @@ def test_a_blocked_way_is_tried_with_a_back_off(make):
 
 
 @pytest.mark.parametrize('outcome, rest_is_clear, sent', [
-    (NOT_REACHED, True, 2), (NOT_REACHED, False, 1), (REACHED_APPROXIMATE, False, 1),
+    (NOT_REACHED, True, 2), (NOT_REACHED, False, 1),
     # the line that was checked is the one it is on
     (REACHED, False, 2)])
 def test_the_rest_of_the_way_is_checked_again_after_a_short_hop(

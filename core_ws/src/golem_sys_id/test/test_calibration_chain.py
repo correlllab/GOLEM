@@ -49,8 +49,8 @@ def taken(tmp_path_factory):
     rig = Rig(monkeypatch, T_foot_board=T_foot_board, odometry=True)
     try:
         rig.robot.prepare()
-        # the joint and TF histories have to reach back over the burst
-        rig.robot._wait(lambda: False, 1.0)
+        # this robot sways far more than a look allows; its stamps are exact
+        vars(rig.robot.settings.sway).update(limit_m=1.0, limit_rad=1.0)
         dataset = Dataset(tmp_path_factory.mktemp('run'), {})
         session = Session(
             rig.robot, None, None, dataset, rig.robot.settings, SPEC, ('left',), detect=detect,

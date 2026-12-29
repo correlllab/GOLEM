@@ -106,9 +106,13 @@ stop the robot.** The estop still judges each joint's torque alone.
 - **Frame.** At the origin of `left_grasp_frame` or `right_grasp_frame`, in its
   axes; `header.frame_id` names it. A hand that presses with 20 N along +x reads
   about -20 N in x.
-- **Not valid.** Every number is NaN and `reason` says why: a wrist or arm joint
-  near its mechanical stop, a hand faster than `hand_speed`, no fresh
-  `/lowstate`, or a pose in which some direction cannot be told.
+- **Not valid means unknown, never "no force".** The messages go on with `valid`
+  false, every number NaN and the cause in `reason`: a wrist or arm joint near its
+  mechanical stop, a hand faster than `hand_speed`, no fresh `/lowstate`, or a pose
+  in which some direction cannot be told. **Treat it as "may be pressing":** a hand
+  that presses hard often turns a wrist onto its stop, so the value goes missing
+  just when the load is large. In the simulator 20 N down or 2 N·m on an
+  outstretched hand did it.
 - **The whole wrench is uncertain.** At rest, joint friction hides up to
   1.5 N·m at the elbow, and seven joints barely determine six numbers. Over
   poses in front of the body the calculated error in the worst direction is 13 N
@@ -123,8 +127,6 @@ stop the robot.** The estop still judges each joint's torque alone.
   that nothing else acts on the hand: a sideways contact can read as part of it.
 - **What it counts as load.** A held object's weight and a touch on the forearm.
   Subtract the value from before a push, while the hand keeps its orientation.
-- **A load can end the estimate.** 20 N down or 2 N·m on an outstretched hand can
-  turn a wrist onto its stop; the hand is then not valid while the load lasts.
 - **Rate, delay and cost.** 40 to 50 values a second, about 10 % of a desktop's core, in
   a process of its own at nice 10. A slow change shows about 26 ms late (`cutoff_hz` in
   [hand_wrench/h12.yaml](hand_wrench/h12.yaml)).

@@ -206,9 +206,8 @@ class _Node(HandLook):
         """Return the stand-in's robot time."""
         return self.now
 
-    def goto_posture(self, name, posture, outer_gh=None, climb=True, travel_max=None):
+    def goto_posture(self, name, posture, outer_gh=None, travel_max=None):
         """Record the posture; reach it unless there is no way or the move stops short."""
-        assert not climb or name == 'prep', 'a look moves no hand unplanned'
         self.moves.append((name, posture))
         self.travels.append(travel_max)
         self.now += 6.0

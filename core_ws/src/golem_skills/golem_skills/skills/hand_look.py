@@ -538,7 +538,7 @@ class HandLook:
         self.get_logger().info(f'look: no near look from where the {arm} hand is; back to '
                                f"'prep' first (joint travel {r.travel:.2f} rad)")
         return self.goto_posture(f'{arm} back to prep', self.others_posture({arm: prep}),
-                                 outer_gh=gh, climb=False,
+                                 outer_gh=gh,
                                  travel_max=self.look_travel_max([arm]))
 
     def look_travel_max(self, arms):
@@ -752,7 +752,7 @@ class HandLook:
         for arm in ([] if keep_closed else arms):
             if not self.open_gripper(arm):
                 return None, f'the {arm} gripper did not open for the look'
-        if not self.goto_posture(name, posture, outer_gh=gh, climb=False,
+        if not self.goto_posture(name, posture, outer_gh=gh,
                                  travel_max=self.look_travel_max(arms)):
             # The look needs the camera above the workspace, not the exact
             # posture: the wrist yaw can pin at its limit a few cm short, and

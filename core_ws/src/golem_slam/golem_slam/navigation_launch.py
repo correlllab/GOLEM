@@ -51,13 +51,13 @@ PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height')
 
 def loaded_place(places_dir, name, robot):
     """
-    Return the paths of a place's octree and polygon, '' for each it has not.
+    Return the paths of a place's octree, polygon and floor, '' for each it has not.
 
     name: the place, '' for none. RuntimeError, before any node starts: the place cannot be
     used or was saved with another robot.
     """
     if not name:
-        return '', ''
+        return '', '', ''
     try:
         place = places.read_place(os.path.expanduser(places_dir), name)
     except ValueError as error:
@@ -66,7 +66,8 @@ def loaded_place(places_dir, name, robot):
         raise RuntimeError(f"golem_slam: load_map: {name!r} is the {place['robot']}'s map, not "
                            f"the {robot}'s: their lidars see other heights")
     return (os.path.join(place['path'], places.OCTREE),
-            os.path.join(place['path'], places.POLYGON) if place['polygon'] else '')
+            os.path.join(place['path'], places.POLYGON) if place['polygon'] else '',
+            os.path.join(place['path'], places.FLOOR) if place['floor'] else '')
 
 
 def _config_dir():
@@ -112,8 +113,8 @@ def _pipeline(context):
     body_footprint = local_footprint(LaunchConfiguration('nav2_params_file').perform(context))
     arm_footprint = LaunchConfiguration('arm_footprint').perform(context).lower() == 'true'
 
-    octree, polygon = loaded_place(LaunchConfiguration('places_dir').perform(context),
-                                   LaunchConfiguration('load_map').perform(context), robot)
+    octree, polygon, floor = loaded_place(LaunchConfiguration('places_dir').perform(context),
+                                          LaunchConfiguration('load_map').perform(context), robot)
     # SAFETY: only a simulated robot drives inside a loaded polygon without the operator's look
     # at whether the map fits the room
     confirmed = bool(polygon) and use_sim_time.perform(context).lower() == 'true'
@@ -213,7 +214,7 @@ def _pipeline(context):
         executable='floor_map',
         name='floor_map',
         output='screen',
-        parameters=[profile['floor_map'], {'use_sim_time': use_sim_time}],
+        parameters=[profile['floor_map'], {'floor_file': floor, 'use_sim_time': use_sim_time}],
         remappings=[('cloud', '/cloud_body_filtered'), ('floor_map', '/floor_map')],
     )
 

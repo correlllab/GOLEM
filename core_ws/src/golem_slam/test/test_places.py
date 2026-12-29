@@ -1,8 +1,10 @@
 """Tests of the place folders: what a save writes, refuses and leaves behind when it fails."""
 import os
+import pathlib
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 import yaml
 
@@ -44,6 +46,34 @@ def test_a_place_without_a_polygon(tmp_path):
     """A map saved with no polygon in force has none."""
     save(tmp_path, polygon=None)
     assert places.read_place(str(tmp_path), 'kitchen')['polygon'] is None
+
+
+def test_the_floor_reads_back_and_an_old_place_has_none(tmp_path):
+    """The heights come back to a tenth of a millimetre; a place without them still loads."""
+    save(tmp_path)
+    assert places.read_place(str(tmp_path), 'kitchen')['floor'] is False
+    cells = np.array([[0.05, 0.05, 0.012], [0.15, 0.05, -0.034]])
+    with places.new_place(str(tmp_path), 'hall') as (folder, map_id):
+        (pathlib.Path(folder) / places.OCTREE).write_bytes(b'tree')
+        places.write_floor(folder, cells)
+        places.finish_place(folder, map_id, 'hall', 'h12')
+    place = places.read_place(str(tmp_path), 'hall')
+    assert place['floor'] is True
+    read = places.read_floor(os.path.join(place['path'], places.FLOOR))
+    assert np.abs(read - cells).max() < 1e-4
+
+
+@pytest.mark.parametrize('content', [
+    b'no archive', None, np.zeros((3, 2)), np.full((2, 3), np.nan)])
+def test_a_floor_that_is_none_is_refused(tmp_path, content):
+    """A broken file is named before a node starts from it."""
+    path = tmp_path / places.FLOOR
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    elif content is not None:
+        np.savez(path, cells=content)
+    with pytest.raises(ValueError, match='floor.npz'):
+        places.read_floor(str(path))
 
 
 def test_an_existing_place_is_only_replaced_when_asked(tmp_path):

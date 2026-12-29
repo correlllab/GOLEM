@@ -11,7 +11,7 @@ from std_msgs.msg import Header
 from tf2_msgs.msg import TFMessage
 from geometry_msgs.msg import TransformStamped
 
-from golem_slam.floor_map import ASSUMED, DROP, FLOOR, FloorMap
+from golem_slam.floor_map import ASSUMED, DROP, FLOOR, FloorMap, LOADED
 
 ROBOT = (0.0, 0.0)
 
@@ -171,6 +171,20 @@ def test_a_covered_pit_is_floor_again():
         floor.add(_scan(lambda x, y: 0.0 * x, seed=seed), ROBOT)
     assert _kind(floor, 1.85, 0.05) == FLOOR
     assert _share(floor, DROP) == 0.0
+
+
+def test_a_loaded_floor_is_marked_and_gives_way_at_the_first_look():
+    """A saved floor 6 cm wrong is there at once, and where it is seen nothing of it is left."""
+    floor = _map()
+    side = np.arange(-4.95, 5.0, 0.1)
+    xy = np.stack(np.meshgrid(side, side), axis=-1).reshape(-1, 2)
+    floor.start_from(np.column_stack([xy, np.full(len(xy), 0.06)]))
+    assert _kind(floor, 2.05, 0.05) == LOADED
+    floor.add(_scan(lambda x, y: 0.0 * x, reach=3.0), ROBOT)
+    places, height, kinds = floor.cells()
+    seen = height[kinds == FLOOR]
+    assert len(seen) > 2000 and abs(seen.mean()) < 0.015 and np.abs(seen).max() < 0.045
+    assert _kind(floor, 4.55, 0.05) == LOADED and _kind(floor, 0.05, 0.05) == LOADED
 
 
 def test_the_node_publishes_what_it_saw():

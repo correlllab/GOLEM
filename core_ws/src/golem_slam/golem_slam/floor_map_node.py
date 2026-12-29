@@ -4,15 +4,16 @@ Publish the floor's height and the drops below it (golem_slam.floor_map).
 Subscribes cloud (sensor_msgs/PointCloud2, FAST-LIO's scan without the robot's body) and looks up
 its pose in map at its stamp. Publishes floor_map (sensor_msgs/PointCloud2 in map, latched, 1 Hz):
 one point per known cell of `cell` m, with x, y, the floor's height z (m) and `kind`: 0 floor that
-was seen, 1 floor assumed under and round the robot at the start, 2 drop, where z is the height of
-the floor beside it.
+was seen, 1 floor assumed under and round the robot at the start, 3 floor of the saved place in
+floor_file that nobody has seen in this run, 2 drop, where z is the height of the floor beside it.
 
 SAFETY: it says how high the floor is, not that it is free: OctoMap knows what stands on it. A cell
 that is not in it is unknown. The lidar sees nothing on the floor within about 1 m of the robot,
 and often nothing at all below an edge: this is no protection from a stair.
 
-ROS parameters: map_frame, base_frame, cell and size (m), rate (Hz, clouds looked at; the others
-are skipped), and drop_max and slope_max_deg, which config/example.pipeline.yaml describes.
+ROS parameters: floor_file (path of a place's floor.npz to start with, '' for none), map_frame,
+base_frame, cell and size (m), rate (Hz, clouds looked at; the others are skipped), and drop_max
+and slope_max_deg, which config/example.pipeline.yaml describes.
 """
 
 from collections import deque
@@ -34,6 +35,7 @@ from sensor_msgs_py import point_cloud2  # noqa: E402
 from std_msgs.msg import Header  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
+from golem_slam import places  # noqa: E402
 from golem_slam.floor_map import FloorMap  # noqa: E402
 from golem_slam.robot_geometry import transform_to_rt  # noqa: E402
 from golem_slam.self_filter import cloud_points  # noqa: E402
@@ -57,6 +59,9 @@ class FloorMapNode(Node):
         self.base_frame = value('base_frame', 'base_footprint')
         self.map = FloorMap(value('cell', 0.1), value('size', 40.0), value('drop_max', 0.08),
                             np.radians(value('slope_max_deg', 8.0)))
+        saved = value('floor_file', '')
+        if saved:
+            self.map.start_from(places.read_floor(saved))
         # the last clouds, as the newest may still wait for its pose
         self.waiting = deque(maxlen=5)
         self.stamp = None

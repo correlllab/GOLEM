@@ -202,6 +202,7 @@ def test_load_map_starts_from_the_places_octree_and_polygon(tmp_path, sim, polyg
     assert ns['level_odom'][1]['octree'] == f'{path}/octree.ot'
     assert ns['workspace'][1]['polygon_file'] == (f'{path}/polygon.yaml' if polygon else '')
     assert ns['workspace'][1]['confirmed'] is (sim == 'true' and polygon)
+    assert ns['floor_map'][1]['floor_file'] == '', 'a place saved before the floor map'
 
 
 @pytest.mark.parametrize('robot, name, said', [

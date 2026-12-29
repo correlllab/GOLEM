@@ -38,7 +38,7 @@ from model_server.model_logging import ModelLogger, declare_logging_params  # no
 from .skills import (  # noqa: E402
     NavigateSkill, GraspSkill, PlaceSkill,
     FrontierExploreSkill, StepSkill, LocateSkill, FindObject,
-    PointObject,
+    PointObject, ApplyWrenchSkill,
 )
 from .skills.step import is_still  # noqa: E402
 
@@ -49,7 +49,7 @@ STOP_POLL_SEC = 0.05
 
 class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PlaceSkill,
                  FrontierExploreSkill, StepSkill, LocateSkill,
-                 FindObject, PointObject):
+                 FindObject, PointObject, ApplyWrenchSkill):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -64,6 +64,7 @@ class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PlaceSkill,
         self._step_init()
         self._navigate_init()
         self._find_init()
+        self._wrench_init()
 
         executors = {
             'navigate':   self._exec_navigate,
@@ -72,6 +73,7 @@ class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PlaceSkill,
             'frontier_explore': self._exec_frontier_explore,
             'step':       self._exec_step,
             'locate':     self._exec_locate,
+            'apply_wrench': self._exec_apply_wrench,
         }
         goal_callbacks = {'frontier_explore': self._on_frontier_goal}
         self.skill_servers = {

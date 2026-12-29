@@ -55,7 +55,7 @@ from custom_ros_messages.srv import GeminiPoint, GeminiQuery, SamSegment, GraspG
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillNavigate, SkillGrasp, SkillPlace,
-    SkillStep, SkillFrontierExplore, SkillLocate,
+    SkillStep, SkillFrontierExplore, SkillLocate, SkillApplyWrench,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
 from magpie_msgs.msg import GripperState
@@ -339,6 +339,7 @@ SKILL_ACTIONS = {
     'frontier_explore': (SkillFrontierExplore, '/skill/frontier_explore'),
     'step':        (SkillStep,       '/skill/step'),
     'locate':      (SkillLocate,     '/skill/locate'),
+    'apply_wrench': (SkillApplyWrench, '/skill/apply_wrench'),
 }
 
 

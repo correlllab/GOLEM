@@ -80,19 +80,21 @@ def hand_radius(size, empty, reach):
     return max(size, reach + HELD_SPARE_M)
 
 
-def arm_balls(line, size, radius):
+def arm_balls(line, size, radius, full=False):
     """
-    Return (N, 4) balls (x, y, z, radius) that cover an arm along `line` and what its hand holds.
+    Return (N, 5) balls (x, y, z, radius, low) that cover an arm along `line` and what it holds.
 
     `line`: the (x, y, z) of the shoulder, the joints after it and the pinch point last;
-    `size`: m the arm reaches past that line; `radius`: the hand's (hand_radius).
+    `size`: m the arm reaches past that line; `radius`: the hand's (hand_radius); `full`: whether
+    it may hold something. `low`: m something may hang below a ball's middle, 0.0 but for a full
+    hand, whose object may hang as far down as it reaches.
     """
     line = [np.asarray(p, dtype=float) for p in line]
     balls = []
     for a, b in zip(line, line[1:]):
         n = max(1, math.ceil(np.linalg.norm(b - a) / size))
-        balls.extend((*(a + (b - a) * k / n), size) for k in range(n))
-    balls.append((*line[-1], radius))
+        balls.extend((*(a + (b - a) * k / n), size, 0.0) for k in range(n))
+    balls.append((*line[-1], radius, radius if full else 0.0))
     return np.array(balls)
 
 
@@ -103,19 +105,22 @@ def ball_gaps(points, poses, balls, leaves=False):
     SAFETY: a cell counts CELL_HALF_M up and down from its centre, for it is taken by whatever is
     in it. A surface a ball is over at the start does not count for that ball, nor does anything
     mapped as low: it already clears that height, and a hand held over a table must be able to
-    draw back over it. What stands higher than that surface counts, except with `leaves`, on a
-    step straight back: there only what reaches the ball's middle does. A robot at a table must
-    be able to step away with its hands over what lies there.
+    draw back over it. For something held that is only the cell straight below it: it may hang
+    beside a block, as low as the block's foot. What stands higher than that surface counts,
+    except with `leaves`, on a step straight back: there only what reaches the ball's middle
+    does, or as low as something in the hand may hang. A robot at a table must be able to step
+    away with its empty hands over what lies there, but not drag an object through it.
     """
     x, y, z = points.T
     over = balls[None, :, 2] - z[:, None]
-    under = (np.hypot(x[:, None] - balls[None, :, 0], y[:, None] - balls[None, :, 1]) <= UNDER_M
-             ) & (over > CELL_HALF_M)
+    beside = np.where(balls[:, 4] > 0.0, CELL_HALF_M * math.sqrt(2.0), UNDER_M)
+    under = (np.hypot(x[:, None] - balls[None, :, 0], y[:, None] - balls[None, :, 1])
+             <= beside[None, :]) & (over > CELL_HALF_M)
     surface = np.where(under, z[:, None], -np.inf).max(axis=0)
     away = np.maximum(np.abs(over) - CELL_HALF_M, 0.0)
     near = (away < balls[None, :, 3]) & (z[:, None] > surface[None, :])
     if leaves:
-        near &= over <= CELL_HALF_M
+        near &= over <= balls[None, :, 4] + CELL_HALF_M
     wide = np.sqrt(np.maximum(balls[None, :, 3] ** 2 - away ** 2, 0.0))
     c, s = np.cos(poses[:, 2])[:, None], np.sin(poses[:, 2])[:, None]
     bx = poses[:, 0][:, None] + c * balls[None, :, 0] - s * balls[None, :, 1]

@@ -104,8 +104,8 @@ def test_an_arm_is_covered_from_the_shoulder_to_the_hand():
     """No ball is farther from the next than its radius, and the last is the hand's."""
     balls = _reaching(1.2, 0.2)
     assert np.linalg.norm(np.diff(balls[:, :3], axis=0), axis=1).max() <= H12.arm_size + 1e-9
-    assert balls[0] == pytest.approx((0.0, -0.2, 1.4, H12.arm_size))
-    assert balls[-1] == pytest.approx((0.45, -0.25, 1.2, 0.2))
+    assert balls[0] == pytest.approx((0.0, -0.2, 1.4, H12.arm_size, 0.0))
+    assert balls[-1] == pytest.approx((0.45, -0.25, 1.2, 0.2, 0.0))
 
 
 @pytest.mark.parametrize('z, radius, free', [
@@ -126,36 +126,52 @@ def test_a_raised_hand_counts_above_the_head():
     assert ways[0] is not None and ways[1] is None
 
 
-def _trial(edge, radius):
+def _trial(edge, reach=None, blocks=0.95, z=1.07):
     """
-    Return the cells of the Blocks table with its blocks, `edge` m ahead, and the arms over it.
+    Return the cells of the Blocks table, its blocks up to `blocks`, and the arm over it.
 
-    The right hand is where the sim's was as a step back was refused: 0.45 m ahead, 1.07 m up.
+    The table is `edge` m ahead. The right hand is where the sim's was as a step back was refused:
+    0.45 m ahead, `z` up. `reach`: m what it holds reaches, None for an empty hand.
     """
     table = _cells(edge + 0.05, edge + 0.8, -0.55, 0.6, 0.85)
-    blocks = _cells(edge + 0.05, edge + 0.2, -0.25, 0.3, 0.95)
-    arm = arm_balls([(0.0, -0.2, 1.4), (0.05, -0.3, 1.15), (0.27, -0.22, 1.07),
-                     (0.45, -0.22, 1.07)], H12.arm_size, radius)
-    return np.concatenate([table, blocks]), arm
+    on_it = _cells(edge + 0.05, edge + 0.2, -0.25, 0.3, blocks)
+    if reach is not None:
+        on_it = on_it[on_it[:, 0] < 0.38]  # behind what is held, not under it
+    arm = arm_balls([(0.0, -0.2, 1.4), (0.05, -0.3, 1.15), (0.27, -0.22, z), (0.45, -0.22, z)],
+                    H12.arm_size, hand_radius(H12.hand_size, reach is None, reach),
+                    reach is not None)
+    return np.concatenate([table, on_it]), arm
 
 
-@pytest.mark.parametrize('radius', [H12.hand_size, 0.18, H12.hand_size + HELD_UNKNOWN_M])
+def _back(cells, arm):
+    """Return the hit on a step straight back over 0.35 m."""
+    return cell_in_the_way(cells, [(-0.35, 0.0, 0.0)], LEGS, ARMS, 1.0, balls=arm,
+                           ball_clearance=0.05, leaves=True)
+
+
 @pytest.mark.parametrize('edge', [0.16, 0.19, 0.29])
-def test_a_robot_steps_back_with_a_hand_over_the_table(edge, radius):
-    """Empty, with a measured object or an unmeasured one, over blocks: the way back is free."""
-    cells, arm = _trial(edge, radius)
-    back = [(-0.35, 0.0, 0.0)]
-    assert cell_in_the_way(cells, back, LEGS, ARMS, 1.0, balls=arm, ball_clearance=0.05,
-                           leaves=True) is None
+def test_a_robot_steps_back_with_an_empty_hand_over_the_table(edge):
+    """The table and the blocks on it are lower than the hand, so the way back is free."""
+    cells, arm = _trial(edge)
+    assert _back(cells, arm) is None
     # SAFETY: what stands as high as the hand between it and the body counts all the same
-    post = np.concatenate([cells, [(0.20, -0.22, 1.05)]])
-    assert cell_in_the_way(post, back, LEGS, ARMS, 1.0, balls=arm, leaves=True) is not None
+    assert _back(np.concatenate([cells, [(0.20, -0.22, 1.05)]]), arm) is not None
+
+
+@pytest.mark.parametrize('edge', [0.16, 0.19, 0.29])
+def test_a_held_object_goes_back_over_the_table_but_not_through_what_stands_on_it(edge):
+    """SAFETY: 0.2 m of object may hang into a 0.1 m block behind it; a raised hand clears it."""
+    cells, arm = _trial(edge, 0.20)
+    table = cells[cells[:, 2] < 0.9]
+    assert _back(table, arm) is None
+    assert _back(cells, arm) is not None
+    assert _back(*_trial(edge, 0.20, z=1.25)) is None
 
 
 def test_a_hand_over_a_table_moves_over_it_but_not_into_what_stands_on_it():
     """SAFETY: the surface under the hand is cleared, a box beside the hand's way is not."""
     table = _cells(0.35, 1.2, -0.8, 0.8, 0.85)
-    arm = _trial(0.3, 0.25)[1]
+    arm = _trial(0.3, 0.22)[1]
     ask = dict(legs=LEGS, arms=ARMS, split_z=1.0, balls=arm)
     way = [(0.05, 0.10, 0.0)]
     assert cell_in_the_way(table, way, **ask) is None
@@ -163,14 +179,14 @@ def test_a_hand_over_a_table_moves_over_it_but_not_into_what_stands_on_it():
     assert cell_in_the_way(box, way, **ask) is not None
 
 
-def test_a_step_back_with_an_object_over_the_table_is_walked():
-    """The skill asks for a way straight back as one, and walks it."""
-    node = StubNode()
-    node.cells, node.arms = _trial(0.19, 0.18)
-    assert _run(node, dx=-0.35)[0].outcome == R.REACHED
-    node = StubNode()
-    node.cells, node.arms = _trial(0.19, 0.18)
-    assert _run(node, dx=0.0, dy=0.2)[0].outcome == R.REFUSED
+def test_the_skill_steps_back_from_the_table():
+    """It walks back with an empty hand over the blocks, and says to raise a full one."""
+    for reach, outcome in ((None, R.REACHED), (0.20, R.REFUSED)):
+        node = StubNode()
+        node.cells, node.arms = _trial(0.29, reach)
+        result = _run(node, dx=-0.35)[0]
+        assert result.outcome == outcome, result.message
+    assert 'raise a hand' in result.message
 
 
 def test_what_a_hand_already_touches_does_not_hold_it_back():
@@ -321,8 +337,9 @@ def test_the_arms_are_read_with_what_they_hold(kw, radius):
     node = _arm_node(**kw)
     balls = StepSkill._step_arms(node)
     hands = balls[np.isclose(balls[:, 0], 0.5)]
-    assert hands[hands[:, 1] > 0.0][0] == pytest.approx((0.5, 0.25, 1.1, H12.hand_size))
-    assert hands[hands[:, 1] < 0.0][0] == pytest.approx((0.5, -0.25, 1.1, radius))
+    assert hands[hands[:, 1] > 0.0][0] == pytest.approx((0.5, 0.25, 1.1, H12.hand_size, 0.0))
+    assert hands[hands[:, 1] < 0.0][0] == pytest.approx(
+        (0.5, -0.25, 1.1, radius, radius if kw else 0.0))
     assert node._step_balls is balls
 
 
@@ -330,6 +347,7 @@ def test_a_g1s_arms_count_with_its_own_sizes():
     """Its frames have the same names; a Dex3 hand that nobody can call empty counts as full."""
     balls = StepSkill._step_arms(_arm_node(G1, empty=False))
     assert balls[0, 3] == G1.arm_size and balls[-1, 3] == G1.hand_size + HELD_UNKNOWN_M
+    assert balls[-1, 4] == balls[-1, 3]
 
 
 def test_an_unknown_link_leaves_the_last_arms():

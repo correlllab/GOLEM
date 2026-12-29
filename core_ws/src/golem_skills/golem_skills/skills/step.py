@@ -1093,7 +1093,7 @@ def nearest_edge_ahead(points, arms, dy, cfg):
             & (pts[:, 0] > SELF_X_M)
             & (pts[:, 1] > min(0.0, dy) - cfg.body_half_width)
             & (pts[:, 1] < max(0.0, dy) + cfg.body_half_width))
-    for *at, radius in () if arms is None else arms:
+    for *at, radius, _low in () if arms is None else arms:
         keep &= np.linalg.norm(pts - np.asarray(at), axis=1) > radius + ARM_CLEAR_M
     edges = support_edges(pts[keep])
     if not edges:
@@ -1484,9 +1484,9 @@ class StepSkill:
                 line.append((at.x, at.y, at.z))
             empty = self.object_memory.held_by(arm) is None and self._hand_empty(arm)
             balls.append(arm_balls(line, self.robot.arm_size, hand_radius(
-                self.robot.hand_size, empty, self.object_memory.held_reach(arm))))
+                self.robot.hand_size, empty, self.object_memory.held_reach(arm)), not empty))
         balls = np.concatenate(balls)
-        self._step_balls = np.column_stack((self._step_over_floor(balls[:, :3]), balls[:, 3]))
+        self._step_balls = np.column_stack((self._step_over_floor(balls[:, :3]), balls[:, 3:]))
         return self._step_balls
 
     def _step_way(self, cfg, clearance, leaves=None):
@@ -2646,7 +2646,9 @@ class StepSkill:
                     raise _StepEnd(R.REFUSED, f'no room on the way: {why}' + (
                         '; one direction after the other may be free' if several else
                         '; a turn needs room all round, step away from it first'
-                        if abs(dyaw) > cfg.ang_tol else ''))
+                        if abs(dyaw) > cfg.ang_tol else
+                        '; raise a hand that holds something over it first'
+                        if self._step_leaves else ''))
                 # a straight move ends where its way is still free, as one cut to the room does
                 text = (f'the way of {math.hypot(dx, dy):.2f} m cut to '
                         f'{math.hypot(free[0], free[1]):.2f} m ({why})')

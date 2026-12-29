@@ -137,7 +137,7 @@ def test_the_edge_ahead_skips_the_floor_and_the_hands():
     """The nearest edge is the table's, not the floor or a hand seen nearer."""
     hand = np.array([[0.25, -0.28, 0.9]]) + np.random.default_rng(0).normal(0, 0.01, (50, 3))
     scene = np.concatenate([_table(0.30), hand])
-    arms = np.array([(0.25, -0.28, 0.9, 0.11)])
+    arms = np.array([(0.25, -0.28, 0.9, 0.11, 0.0)])
     assert nearest_edge_ahead(scene, arms, 0.0, CFG) == pytest.approx(0.30)
     assert nearest_edge_ahead(None, None, 0.0, CFG) is None
 
@@ -326,7 +326,7 @@ class StubNode(StepSkill):
         self.cells = None
         self.elbows = ((-0.21, 0.32), (-0.21, -0.32))
         # both arms' balls (step_way.arm_balls), or None for unknown ones
-        self.arms = np.zeros((0, 4))
+        self.arms = np.zeros((0, 5))
         self._step_balls, self._step_leaves = None, False
         self.trusted = True
         self.hooks = []

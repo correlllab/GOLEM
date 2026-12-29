@@ -46,6 +46,13 @@ The same nodes, executables and remaps on every robot:
   per FAST-LIO odometry, with `body → pelvis` at each odometry stamp. With `load_map`
   it gives `odom` the saved place's origin (below);
 - OctoMap (`/projected_map`, the static layer of both costmaps);
+- `floor_map`: the floor's height per 10 cm cell of `map` and the drops below it (`/floor_map`,
+  `sensor_msgs/PointCloud2`, latched, 1 Hz; `kind` 0 floor, 1 assumed floor, 2 drop). For RViz;
+  nothing else reads it. It follows a map that FAST-LIO tilts by a degree or two, and a ramp. It
+  says how high the floor is, not that it is free. **It is no protection from a
+  stair:** a drop shows only where the lidar gets points below the edge, within 3 m, and a cell
+  that is not in it is unknown. Within about 1.3 m of the robot's first place nobody has seen the
+  floor (`kind` 1): look yourself that nothing lies there;
 - `level_cloud`: the filtered cloud in `base_footprint` (`/cloud_base_filtered`),
   with stamp-exact lookups and a bounded queue instead of a TF message filter,
   which can stall while the robot walks;

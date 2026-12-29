@@ -132,13 +132,25 @@ def test_one_graph():
     assert h12 == g1
     names = {entry[3] for entry in h12 if entry[0] == 'node'}
     assert names == {'livox_frame_tf', 'fast_lio', 'body_to_pelvis', 'level_odom',
-                     'self_filter', 'level_cloud', 'octomap_server',
+                     'self_filter', 'level_cloud', 'octomap_server', 'floor_map',
                      'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint',
                      'workspace', 'places'}
     # Everything Nav2 drives with goes to the workspace node first.
     for server in ('controller_server', 'behavior_server'):
         assert ('remap', f'{server}:cmd_vel', 'cmd_vel_unchecked') in h12
     assert ('include', 'navigation_launch.py') in h12
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_floor_map_has_octomaps_grid_and_cloud(robot):
+    """Its cells are those of OctoMap's voxels, from the same points."""
+    context, actions = pipeline(robot)
+    graph_nodes = nodes(context, actions)
+    node, _, _ = graph_nodes['floor_map']
+    with open(os.path.join(CONFIG, robot, 'octomap.yaml')) as source:
+        octomap = yaml.safe_load(source)['octomap_server']['ros__parameters']
+    assert octomap['resolution'] == 0.1   # FloorMapNode's cell
+    assert ('cloud', '/cloud_body_filtered') in remaps(context, node)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -226,6 +238,7 @@ def test_profiles_drive_the_differences(robot):
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
         'level_odom': {'min_floor_depth': profile['min_floor_depth']},
         'self_filter': {'finger_pairs': profile['finger_pairs']},
+        'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0},
         'workspace': {'stop_margin': 0.5, 'hands': HANDS[robot]},
     }
     context, actions = pipeline(robot)

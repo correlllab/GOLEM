@@ -43,12 +43,16 @@ class FakeSkills:
         self.arm_planner = types.SimpleNamespace(
             plan=lambda targets, *_a, **_k: PlanOutcome(ok=True, poses=[targets]))
         for name in ('_send_grasp_move', '_send_split_or_planned', '_retract_after_trip',
-                     '_send_relieving', '_latest_pinch_pose', '_arm_move_halt_reason'):
+                     '_send_relieving', '_latest_pinch_pose', '_arm_move_halt_reason',
+                     '_send_blended'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
 
-    def get_parameter(self, _name):
-        """Return blend_planned_moves as it is by default."""
-        return types.SimpleNamespace(value=False)
+    def _move_halt_check(self, *_a):
+        """Return no halt check: _pass_goal consults the guard itself."""
+
+    def _pass_goal(self, targets, due, left, outer_gh, tag, *_a):
+        """Send a goal on the way like the last one; return (no handle, passed)."""
+        return None, self._send_one_grasp_goal(targets, left, outer_gh, False, tag)
 
     def latest_joint_state(self):
         """Return no joint state for the stub arm planner."""

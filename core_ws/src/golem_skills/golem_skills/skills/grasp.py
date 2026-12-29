@@ -689,13 +689,6 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self._retreat_after_failure(arm, gh)
             return run.abort(message)
 
-        def head():
-            """Box, segment and lift the target in the head camera."""
-            box = self.detect_object(obj, run, gh, arm)
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None, None, 'detection canceled or timed out', None
-            return self.segment_object(obj, box, gh)
-
         # A grasp the caller asks of a hand opens that hand (the pre-open below), so
         # what the memory says it holds is let go where it was last seen.
         held = self.object_memory.held_by(arm) if arm is not None else None
@@ -712,7 +705,8 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             """Look for the target from where the robot stands."""
             return self.find_target(
                 obj, run, gh, [a for a in look_arms(arm, self.robot.look_postures)
-                               if self.object_memory.held_by(a) is None], head, fresh_last=True)
+                               if self.object_memory.held_by(a) is None],
+                lambda: self.detect_whole(obj, run, gh, arm), fresh_last=True)
 
         found, err = find()
         if err and self._grasp_may_walk(obj, run, gh):
@@ -929,7 +923,7 @@ class GraspSkill(GraspDetection, HandLook, GraspServo, GraspMarkers, GraspReach)
             self.get_logger().warn('grasp: held look: prep not reached; not measured')
             return
         box = self.detect_object(obj, run, gh, arm)
-        cloud, _, err, _ = self.segment_object(obj, box, gh, held=True)
+        cloud, _, err, _, _ = self.segment_object(obj, box, gh, held=True)
         hand = self._frame_pose_in_pelvis(self.robot.grasp_frames[arm])
         took = time.monotonic() - t0
         if err or cloud is None or len(cloud) < MIN_HELD_LOOK_POINTS or hand is None:

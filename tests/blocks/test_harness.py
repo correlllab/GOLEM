@@ -5,6 +5,7 @@
 import json
 import math
 import os
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -347,10 +348,34 @@ class TestClassify(unittest.TestCase):
                  for p in ((True, "block_red: remembered"), (False, "no visible block"))]
         self.assertNotIn("pointed", H.step_line(steps[0]))
         self.assertIn("not pointed at: no visible block", H.step_line(steps[1]))
-        rec = {"passed": True, "run": 0, "sequence": "s", "steps": steps, "head_sees": None, "head_misses": None}
+        tries = [("red block", False), ("blue block", False), ("red block", True)]
+        rec = {"passed": True, "run": 0, "sequence": "s", "steps": steps, "head_sees": None, "head_misses": None,
+               "pointed_ahead": [{"name": n, "ok": ok} for n, ok in tries]}
         summary = H.summarise([rec])
-        self.assertEqual(summary["pointed"], {"asked": 2, "done": 1})
-        self.assertIn("Pointed at before the goal: 1 of 2", H.report_text(summary))
+        self.assertEqual(summary["pointed"], {"asked": 2, "done": 1, "blocks": 2, "ahead": 1})
+        self.assertIn("Pointed at before walking up: 1 of 2 blocks", H.report_text(summary))
+        self.assertIn("Pointed at again before the goal: 1 of 2", H.report_text(summary))
+
+    def test_blocks_to_point_at_ahead(self):
+        """Every block a sequence names is pointed at once; moves and free spots name none."""
+        seq = {"steps": [{"skill": "locate", "target_object": "red block"}, {"skill": "step", "dx": 0.1},
+                         {"skill": "grasp", "target_object": "red block"},
+                         {"skill": "place", "place_target": "green block"},
+                         {"skill": "place", "place_target": "the table"}]}
+        self.assertEqual(H.block_names(seq), ["red block", "green block"])
+
+    def test_pointing_ahead_tries_a_missed_block_again(self):
+        """A block that was not seen whole from one stop is pointed at from the next, the others not again."""
+        node = SimpleNamespace(not_pointed=["red block", "blue block"], run_rec={"pointed_ahead": []},
+                               latest=lambda: (0.0, np.eye(4), {}), seen={"red block"})
+        node.point = lambda step: (step["target_object"] in node.seen, "")
+        H.Harness.point_ahead(node)
+        self.assertEqual(node.not_pointed, ["blue block"])
+        node.seen = {"blue block"}
+        H.Harness.point_ahead(node)
+        self.assertEqual(node.not_pointed, [])
+        self.assertEqual([(x["name"], x["ok"]) for x in node.run_rec["pointed_ahead"]],
+                         [("red block", True), ("blue block", False), ("blue block", True)])
 
     def test_messages(self):
         """golem_skills' messages map to their classes."""

@@ -205,6 +205,19 @@ def test_load_map_starts_from_the_places_octree_and_polygon(tmp_path, sim, polyg
     assert ns['floor_map'][1]['floor_file'] == '', 'a place saved before the floor map'
 
 
+def test_load_map_starts_the_floor_map_from_the_places_floor(tmp_path):
+    """The heights saved with a place reach floor_map; without load_map none do."""
+    with places.new_place(str(tmp_path), 'hall') as (folder, map_id):
+        with open(os.path.join(folder, places.OCTREE), 'wb') as octree:
+            octree.write(b'tree')
+        places.write_floor(folder, [[0.05, 0.05, 0.01]])
+        places.finish_place(folder, map_id, 'hall', 'h12')
+    ns = nodes(*pipeline('h12', load_map='hall', places_dir=str(tmp_path)))
+    assert ns['floor_map'][1]['floor_file'] == f'{tmp_path}/hall/floor.npz'
+    ns = nodes(*pipeline('h12', places_dir=str(tmp_path)))
+    assert ns['floor_map'][1]['floor_file'] == ''
+
+
 @pytest.mark.parametrize('robot, name, said', [
     ('h12', 'hall', 'no place'), ('h12', '../x', 'not a place name'), ('g1', 'kitchen', "h12's")])
 def test_a_map_that_cannot_be_loaded_starts_nothing(tmp_path, robot, name, said):

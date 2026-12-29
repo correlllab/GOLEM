@@ -124,6 +124,11 @@ limits:
     # SAFETY: rad, each joint's estop_offset in CL_Assets robots/h1_2/joint_limits.yaml: the estop
     # latches 1 deg (0.017453) inside the measured stops, the ankles 1 deg + 0.02 rad
     # (0.037453, for the ankle linkage's roll-dependent pitch stop).
+    # SAFETY: the wrists are the exception: contact may push one onto its mechanical stop, and
+    # the robot keeps standing. Their angle latches 0.3 rad (17 deg) beyond the measured stops,
+    # where no intact wrist can be: only a broken reading gets there. A wrist's torque and
+    # speed still latch below, but a wrist on its stop hands the rest of the load to the stop,
+    # which tau_est does not show.
     position_offset:
       - 0.017453 # left_hip_yaw_joint
       - 0.017453 # left_hip_pitch_joint
@@ -142,16 +147,16 @@ limits:
       - 0.017453 # left_shoulder_roll_joint
       - 0.017453 # left_shoulder_yaw_joint
       - 0.017453 # left_elbow_joint
-      - 0.017453 # left_wrist_roll_joint
-      - 0.017453 # left_wrist_pitch_joint
-      - 0.017453 # left_wrist_yaw_joint
+      - -0.3 # left_wrist_roll_joint
+      - -0.3 # left_wrist_pitch_joint
+      - -0.3 # left_wrist_yaw_joint
       - 0.017453 # right_shoulder_pitch_joint
       - 0.017453 # right_shoulder_roll_joint
       - 0.017453 # right_shoulder_yaw_joint
       - 0.017453 # right_elbow_joint
-      - 0.017453 # right_wrist_roll_joint
-      - 0.017453 # right_wrist_pitch_joint
-      - 0.017453 # right_wrist_yaw_joint
+      - -0.3 # right_wrist_roll_joint
+      - -0.3 # right_wrist_pitch_joint
+      - -0.3 # right_wrist_yaw_joint
     velocity_ratio:
       - 1.00 # left_hip_yaw_joint
       - 1.00 # left_hip_pitch_joint

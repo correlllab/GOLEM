@@ -148,6 +148,10 @@ The error is unmeasured on the real H1-2. A mounting error of the torso IMU of
 - **Limits.** Non-finite command fields on any body slot latch the estop.
   Measured position, velocity or torque outside estop limits or non-finite
   also latch it. The configured tick-lag check runs only on domain 0.
+  In `relax_safety_split`, which the bringups start, a wrist's angle latches only
+  0.3 rad beyond its mechanical stop, as a broken reading: contact may push a
+  wrist onto its stop and the robot keeps standing. The stop then carries load
+  that `tau_est` does not show, so the wrist's torque limit does not bound it.
 - **Clipping.** The relay clips position, velocity, feed-forward torque
   and gains. With `limits.clip.total_torque_ratio` it also checks predicted
   torque, `kp × (q_cmd − q) + kd × (dq_cmd − dq) + tau`, against effort times

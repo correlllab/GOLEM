@@ -57,7 +57,8 @@ mark the counters and appliances, a plan appear to each frontier, and the robot
 walk to it. Unreachable frontiers are blacklisted after a timeout and the
 explorer moves on; the action succeeds with
 `map explored: X of N frontier goal(s) reached (A by Nav2, B seen on the way), F failed`
-when no frontiers remain.
+when no frontiers remain. It aborts with the reason when goals failed and none was reached,
+or as soon as a goal fails while the workspace allows no driving.
 
 ## The env knobs
 

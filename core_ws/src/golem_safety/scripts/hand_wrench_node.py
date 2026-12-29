@@ -15,22 +15,25 @@ from pathlib import Path
 import sys
 import time
 
-from ament_index_python.packages import get_package_share_directory
-from custom_ros_messages.msg import HandWrench
-from golem_ros2_models.paths import urdf_path
-from golem_safety.console import never_wait_for_terminal
-from golem_safety.hand_wrench import HandWrenches
-import numpy as np
-import rclpy
-from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
-from unitree_hg.msg import LowState
-import yaml
-
-# nice(1)'s number: a report gives way to safety_node and the controllers, which run at 0
+# A report gives way to safety_node and the controllers, which run at 0. Linux keeps this number
+# per thread, so it is set before the imports below start theirs.
 NICE = 10
+os.nice(NICE)
+
+from ament_index_python.packages import get_package_share_directory  # noqa: E402
+from custom_ros_messages.msg import HandWrench  # noqa: E402
+from golem_ros2_models.paths import urdf_path  # noqa: E402
+from golem_safety.console import never_wait_for_terminal  # noqa: E402
+from golem_safety.hand_wrench import HandWrenches  # noqa: E402
+import numpy as np  # noqa: E402
+import rclpy  # noqa: E402
+from rclpy.clock import Clock, ClockType  # noqa: E402
+from rclpy.executors import ExternalShutdownException  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
+from unitree_hg.msg import LowState  # noqa: E402
+import yaml  # noqa: E402
+
 PERIOD_S = 0.02
 TICK_S = 0.001     # LowState.tick's unit
 STALE_S = 0.1      # wall s without /lowstate before the hands are published as not valid
@@ -122,7 +125,6 @@ class HandWrenchNode(Node):
 def main() -> int:
     """Run the node until it is stopped; return the exit code."""
     never_wait_for_terminal()
-    os.nice(NICE)
     rclpy.init()
     try:
         node = HandWrenchNode()
@@ -134,6 +136,10 @@ def main() -> int:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except RuntimeError:
+        # a signal in the middle of taking a message: rclpy raises this with the context gone
+        if rclpy.ok():
+            raise
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

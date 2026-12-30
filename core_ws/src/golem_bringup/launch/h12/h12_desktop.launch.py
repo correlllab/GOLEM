@@ -14,9 +14,14 @@ use_skills, GraspGen), golem_skills (use_skills), the object memory with its emb
 (use_memory, not without the model servers), RViz (use_rviz) and, on the real robot,
 start_checks, whose `start check:` lines say what the robot runs and what it is not
 delivering. Everything that commands, senses or navigates runs with the robot's launch file.
+
+With bag_name, ros2 bag starts before them and records the robot's state, commands, motion and
+log (golem_bringup/bag.py's BAG_TOPICS, no pictures or point clouds) to
+golem_sys_id/bags/<bag_name> until Ctrl-C.
 """
 import os
 
+from golem_bringup.bag import record_named_bag
 from golem_bringup.include import include
 from golem_bringup.rviz import h12_rviz
 from launch import LaunchDescription
@@ -75,6 +80,13 @@ def generate_launch_description():
                                           'word; empty (default): none'),
         DeclareLaunchArgument('use_rviz', default_value='true',
                               description='true: start RViz on main.rviz'),
+        DeclareLaunchArgument('bag_name', default_value='',
+                              description='Name of a bag to record in golem_sys_id/bags, which '
+                                          'must not exist yet, or nothing starts; empty '
+                                          '(default): no bag'),
+
+        # First: a bag_name that cannot be used ends the launch before anything runs.
+        record_named_bag(),
 
         # The model servers and the LLM-callable skills.
         include('golem_bringup', 'h12/golem_vision_models.launch.py',

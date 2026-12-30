@@ -163,10 +163,12 @@ def test_a_loaded_octree_gives_odom_its_origin_or_no_odom(monkeypatch):
     stamp = rclpy.time.Time().to_msg()
     node = SimpleNamespace(
         up=np.array([0.0, 0.0, 1.0]), octree=object(), odom_from_world=None, cloud_sub=None,
+        hold=None,
         odom_frame='odom', world_frame='camera_init', get_logger=lambda: log,
         broadcaster=SimpleNamespace(sendTransform=sent.append),
         destroy_subscription=lambda _sub: None,
         get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: stamp)))
+    node._send = lambda *a: LevelOdom._send(node, *a)
     points = np.array([[1.0, 0.0, 0.5]])
     LevelOdom._publish(node, points, -1.2, 0.0)
     assert not sent and node.odom_from_world is None
@@ -178,3 +180,53 @@ def test_a_loaded_octree_gives_odom_its_origin_or_no_odom(monkeypatch):
     assert np.allclose([moved.translation.x, moved.translation.y, moved.translation.z],
                        [1.0, 2.0, 1.2])
     assert np.isclose(moved.rotation.z, np.sqrt(0.5))
+
+
+def test_level_odom_holds_the_floor():
+    """
+    A scan that shows the floor 5 cm off lifts odom -> camera_init back, slowly.
+
+    The frame sent stays the one static transform; without the scan's own pose nothing is sent.
+    """
+    from types import SimpleNamespace
+    from geometry_msgs.msg import TransformStamped
+    from golem_slam.floor_hold import FloorHold
+    from golem_slam.level_odom import LevelOdom
+    from sensor_msgs_py import point_cloud2
+    from std_msgs.msg import Header
+    from tf2_ros import Buffer
+
+    sent, buffer = [], Buffer()
+    log = SimpleNamespace(info=lambda *a, **kw: None, warn=lambda *a, **kw: None)
+    node = SimpleNamespace(
+        hold=FloorHold(), up=np.array([0.0, 0.0, 1.0]), tf_buffer=buffer,
+        odom_from_world=(np.eye(3), np.array([0.0, 0.0, 1.45])),
+        odom_frame='odom', world_frame='camera_init', body_frame='body', base_frame='pelvis',
+        broadcaster=SimpleNamespace(sendTransform=sent.append), get_logger=lambda: log,
+        get_clock=lambda: rclpy.clock.Clock())
+    node._send = lambda *a: LevelOdom._send(node, *a)
+    node._hold_floor = lambda msg: LevelOdom._hold_floor(node, msg)
+
+    def scan(tenths):
+        """Send one scan at this many tenths of a second; the floor is 1.4 m under the lidar."""
+        r, a = RNG.uniform(1.0, 3.5, 1500), RNG.uniform(-np.pi, np.pi, 1500)
+        points = np.column_stack([r * np.cos(a), r * np.sin(a), RNG.normal(-1.4, 0.01, 1500)])
+        header = Header(frame_id='body')
+        header.stamp.sec, header.stamp.nanosec = tenths // 10, tenths % 10 * 100000000
+        LevelOdom._on_cloud(node, point_cloud2.create_cloud_xyz32(
+            header, points.astype(np.float32)))
+        return header.stamp
+
+    scan(10)
+    assert not sent
+    for tenths in range(10, 110):
+        for parent, child in (('camera_init', 'body'), ('body', 'pelvis')):
+            t = TransformStamped()
+            t.header.frame_id, t.child_frame_id = parent, child
+            t.header.stamp.sec, t.header.stamp.nanosec = tenths // 10, tenths % 10 * 100000000
+            t.transform.rotation.w = 1.0
+            buffer.set_transform(t, 'test')
+        scan(tenths)
+    heights = [t.transform.translation.z for t in sent]
+    assert abs(heights[-1] - 1.4) < 0.005 and np.abs(np.diff(heights)).max() < 0.0011
+    assert {(t.header.frame_id, t.child_frame_id) for t in sent} == {('odom', 'camera_init')}

@@ -41,7 +41,8 @@ The same nodes, executables and remaps on every robot:
   had a TF and loses it always drops the cloud;
 - `level_odom`: gravity- and floor-aligned `odom`, and `odom → base_footprint`
   per FAST-LIO odometry, with `body → pelvis` at each odometry stamp. With `load_map`
-  it gives `odom` the saved place's origin (below);
+  it gives `odom` the saved place's origin (below). With `hold_floor` (H1-2; off on the G1, where it
+  is untried) it keeps `odom` level and on the floor against FAST-LIO's drift, below;
 - OctoMap (`/occupied_cells_vis_array`, and by z `/octomap_projected_map`);
 - `floor_map`: the floor's height per 10 cm cell of `map` and the drops below it (`/floor_map`,
   `sensor_msgs/PointCloud2`, latched, 1 Hz; `kind` 0 floor, 1 assumed floor, 2 drop, 3 floor of
@@ -86,6 +87,26 @@ The same nodes, executables and remaps on every robot:
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
   pass `/nav_cmd_vel`, which `golem_control` arbitrates with the operator's `/cmd_vel`).
+
+## Holding the floor
+
+FAST-LIO's height and tilt wander: by 4 to 16 cm and 0.9 to 2 degrees in seven simulated runs of
+7 to 10 minutes. With `hold_floor`, `level_odom` corrects `odom → camera_init` by the floor each
+scan shows ([floor_hold.py](golem_slam/floor_hold.py)). Unmeasured on the real robots.
+
+- The robot's x and y in `odom` do not change: `odom` turns about the pelvis, by at most 1 cm/s and
+  0.2 deg/s. The heading changes by far less than FAST-LIO's own error.
+- The floor must be seen on four of eight sides, on two of them within 1.6 m, with nothing under
+  it. Without such a floor nothing is corrected, and the log says so once a minute.
+- A floor more than 8 cm or 2 degrees off, or more than 30 cm or 3 degrees since the start, is no
+  drift: the log warns `odom is not held to the floor` and `odom` stays as it is. It goes on by
+  itself once the floor is within the limits again. If the warning stays, stop driving and restart
+  the bringup.
+- **A ramp under 2 degrees looks like a drift and is levelled out**, and so is a floor that rises
+  slowly. Use it on flat floors.
+- What OctoMap and `floor_map` hold already is not moved. While the floor is held, old and new
+  heights differ by the correction still open.
+- It does not replace the odometry watch below, which still ends a drive when the pose runs away.
 
 ## Workspace polygon
 
@@ -221,7 +242,7 @@ config (`MID360_config.json`, read by the real robot's driver launch), Nav2
 (`nav2.yaml`), OctoMap (`octomap.yaml`) and `pipeline.yaml`, whose keys are all
 required: `lidar_link` (the URDF link of the raw sensor frame), `scan`
 (`min_height`, `max_height`: the scan band in m above the floor) and
-`level_odom` (`min_floor_depth`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
+`level_odom` (`min_floor_depth`, `hold_floor`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
 and the m of padding `dynamic_footprint` widens the local footprint by; `reach_max`: the m it may reach). The H1-2's FAST-LIO extrinsic is the URDF's
 `livox_link` in `livox_imu_link`; `test/test_navigation_launch.py` checks it
 against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: false`), as

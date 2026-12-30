@@ -3,6 +3,31 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV3_100Hz` driven by the agent: steps, Nav2, arm moves, a grasp, 2026-12-30
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `1230_agent_nav_and_arms` | 2026-12-30 14:37 | 1266 s | `lmg_real` with SLAM, Nav2 and the agent onboard, `PaperV3_100Hz` agent_124800, started in the saved place `lab`; confirm at 17.5 s. The operator's prompts and the agent's answers are in `/rosout` (`agent_chat`). The bag ends with the robot engaged and the estop never pressed |
+
+Recorded with `h12_desktop.launch.py bag_name:=`: its topics are `golem_bringup/bag.py`'s, without
+pictures or point clouds. There is no `npz/` extraction yet.
+
+- **Control ticks were late in every minute: 2.5 to 17.8 % over 10 ms**, longest 64 ms, against the 1 %
+  above which `golem_control`'s README says not to walk or move the arms. The policy kept its balance.
+- The node's IMU check, after 5 s standing, read a pitch difference to the kinematics of +1.47 deg,
+  over its 1 deg warning; roll -0.62 deg.
+- `/skill/step`: two 0.5 m steps ahead (69 s, 80 s) settled 5.5 and 5.7 cm short. A step back of 0.3 m (666 s) needed
+  three corrections, and the skill did not see the base come to rest. A step 0.12 m back and 0.20 m to the
+  right beside a table (1019 s) went ahead instead and ended on a mapped obstacle; Nav2's guard also
+  reported the footprint 0.13 m from the workspace's edge. A step back of 0.24 m (1079 s) ended on an obstacle too.
+- Nav2: one goal of the agent's (633-638 s) succeeded, after a first plan refused with "Starting point in lethal space".
+- Grasps of a blue block with the left hand: the first closed on nothing (849 s), the second had no reachable approach
+  (904 s), the third held and lifted it 10 cm (974 s). It was never placed on the red block: no release pose was
+  reachable (999 s), and later the arm guard stopped the left wrist 3 mm from the torso (1123 s).
+- The operator moved the arms by hand before 534 s, so the arms' offsets from their targets around
+  480-534 s are not a control error.
+- The head camera failed to start and delivered nothing at first; it was slow or without depth at times later.
+
 ## `PaperV3_100Hz` with the arm residual off: walks, arm goals and a grasp try, 2026-12-23
 
 | Bag | Start (local) | Length | What it is |

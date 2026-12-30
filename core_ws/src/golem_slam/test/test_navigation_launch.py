@@ -32,12 +32,12 @@ LAUNCH = os.path.join(SHARE, 'launch', 'navigation.launch.py')
 PROFILES = {
     'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0,
             'hold_floor': True,
-            'obstacle_max': 1.9,
+            'obstacle_max': 1.9, 'stop_margin': 0.25,
             'finger_pairs': ['lg_left_finger', 'lg_right_finger',
                              'rg_left_finger', 'rg_right_finger']},
     'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5,
            'hold_floor': False,
-           'obstacle_max': 1.4,
+           'obstacle_max': 1.4, 'stop_margin': 0.5,
            'finger_pairs': []},
 }
 
@@ -262,7 +262,7 @@ def test_profiles_drive_the_differences(robot):
         'self_filter': {'finger_pairs': profile['finger_pairs']},
         'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0, 'obstacle_min': 0.09,
                       'obstacle_max': profile['obstacle_max']},
-        'workspace': {'stop_margin': 0.5},
+        'workspace': {'stop_margin': profile['stop_margin']},
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)

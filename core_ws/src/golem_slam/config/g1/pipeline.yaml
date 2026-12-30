@@ -24,3 +24,4 @@ footprint:               # the local costmap's footprint (golem_slam/dynamic_foo
   arms_tucked: ''        # golem_skills has no such posture for it
 workspace:               # the bounds of Nav2's driving (golem_slam/workspace_node.py)
   stop_margin: 0.5       # provisional: unmeasured on the real robot
+  max_speed: 0.30        # nav2.yaml's vx_max; it does not walk sideways

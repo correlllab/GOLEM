@@ -497,6 +497,20 @@ def test_the_stop_margin_holds_the_commands_too(world):
     assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
 
 
+def test_a_diagonal_order_is_no_faster_than_a_straight_one(world):
+    """SAFETY: ahead and sideways together stay within max_speed, on the same curve."""
+    order = Twist()
+    order.linear.x, order.linear.y, order.angular.z = 0.3, -0.3, 0.4
+    slowed = world.node._slowed(order)
+    assert math.hypot(slowed.linear.x, slowed.linear.y) == pytest.approx(world.node.max_speed)
+    assert slowed.linear.x == pytest.approx(-slowed.linear.y)
+    assert slowed.angular.z / slowed.linear.x == pytest.approx(0.4 / 0.3)
+    order.linear.y = 0.0
+    assert world.node._slowed(order) is order
+    world.driving, world.velocity = True, 0.5
+    assert world.wait(lambda: world.speed() == pytest.approx(world.node.max_speed))
+
+
 def test_no_drive_with_an_arm_too_far_out(world):
     """SAFETY: past reach_max Nav2 does not look, so the commands are zero until the arm is in."""
     world.reach = 1.1

@@ -60,6 +60,7 @@ walk the legs into the counter the hand is over.
 
 ROS parameters: polygon_file (path, '' for none), confirmed (true confirms the file at the
 start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin (m),
+max_speed (m/s, of Nav2's velocity ahead and to the side together; its own limits are per axis),
 reach_max (m from base_frame's origin), arms_tucked (the outline with the arms drawn in by
 /skill/tuck_arms, Nav2's string form, m, or '' where there is none), resolution (m, the masks'
 cells), rate (Hz),
@@ -309,6 +310,9 @@ class WorkspaceNode(Node):
             'footprint', '[[0.49, 0.28], [0.49, -0.28], [0.41, -0.33], [-0.2, -0.275], '
             '[-0.2, 0.275], [0.41, 0.33]]').value)
         self.stop_margin = float(self.declare_parameter('stop_margin', 0.5).value)
+        self.max_speed = float(self.declare_parameter('max_speed', 0.3).value)
+        if not (math.isfinite(self.max_speed) and self.max_speed > 0.0):
+            raise ValueError(f'max_speed must be a number over 0 m/s, not {self.max_speed}')
         self.resolution = float(self.declare_parameter('resolution', 0.05).value)
         self.reach_max = float(self.declare_parameter('reach_max', 1.0).value)
         tucked = self.declare_parameter('arms_tucked', '').value
@@ -691,9 +695,24 @@ class WorkspaceNode(Node):
         if not whole:
             self.get_logger().warn('Nav2 sent a velocity that is no number; sent on as zero',
                                    throttle_duration_sec=2.0)
-        sent = msg if whole and not self.held else Twist()
+        sent = self._slowed(msg) if whole and not self.held else Twist()
         self.order = (sent.linear.x, sent.linear.y)
         self.commands.publish(sent)
+
+    def _slowed(self, msg):
+        """
+        Return msg with its velocity over the floor scaled down to max_speed, its turn with it.
+
+        SAFETY: stop_margin is the room to stop from max_speed. Nav2 limits each axis alone, so a
+        diagonal order is up to 1.41 times as fast. Scaling the turn too keeps the path's curve.
+        """
+        speed = math.hypot(msg.linear.x, msg.linear.y)
+        if speed <= self.max_speed:
+            return msg
+        slowed, share = Twist(), self.max_speed / speed
+        slowed.linear.x, slowed.linear.y = msg.linear.x * share, msg.linear.y * share
+        slowed.angular.z = msg.angular.z * share
+        return slowed
 
     def _reset_controller(self):
         """

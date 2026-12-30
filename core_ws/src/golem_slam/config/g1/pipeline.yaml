@@ -6,6 +6,7 @@ scan:                    # above floor returns and FAST-LIO's z drift, below the
   max_height: 1.3
 level_odom:
   min_floor_depth: 0.5
+  hold_floor: false      # untried on the G1
 self_filter:
   finger_pairs: []       # the Dex3 fingers' boxes follow their measured joints
 floor_map:               # the H1-2's limits: untried on the G1

@@ -45,7 +45,19 @@ The same nodes, executables and remaps on every robot:
 - `level_odom`: gravity- and floor-aligned `odom`, and `odom → base_footprint`
   per FAST-LIO odometry, with `body → pelvis` at each odometry stamp. With `load_map`
   it gives `odom` the saved place's origin (below);
-- OctoMap (`/projected_map`, the static layer of both costmaps);
+- OctoMap (`/occupied_cells_vis_array`, and by z `/octomap_projected_map`);
+- `floor_map`: the floor's height per 10 cm cell of `map` and the drops below it (`/floor_map`,
+  `sensor_msgs/PointCloud2`, latched, 1 Hz; `kind` 0 floor, 1 assumed floor, 2 drop, 3 floor of
+  the loaded place, not seen since). It follows a map that FAST-LIO tilts by a degree or two,
+  and a ramp. It says how high the floor is, not that it is free. **It is no protection from a
+  stair:** a drop shows only where the lidar gets points below the edge, within 3 m, and a cell
+  that is not in it is unknown. Within about 1.3 m of the robot's first place nobody has seen the
+  floor (`kind` 1): look yourself that nothing lies there.
+  It also makes `/projected_map`, the static layer of both costmaps, from OctoMap's voxels: a
+  cell is blocked by a voxel over the floor beside it (`floor_map.obstacle_min`), not over z = 0,
+  and by a drop of two cells or more that three clouds have shown, 1 s after the first. OctoMap
+  decides as before what is there and when it is gone. Beyond 2 m from known floor, and before any
+  is known, its own judgement by z stays. Where the map tilts down, a thing whose voxel lies under OctoMap's `occupancy_min_z` stays unseen;
 - `level_cloud`: the filtered cloud in `base_footprint` (`/cloud_base_filtered`),
   with stamp-exact lookups and a bounded queue instead of a TF message filter,
   which can stall while the robot walks;
@@ -62,7 +74,7 @@ The same nodes, executables and remaps on every robot:
   keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
 - `workspace`: passes Nav2's velocities on while the robot's pose is fresh, and keeps the
   polygon that bounds its driving, once confirmed (below);
-- `places`: saves the octree and the polygon as a named place, when asked (below);
+- `places`: saves the octree, the floor and the polygon as a named place, when asked (below);
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
@@ -89,13 +101,15 @@ ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded 
 
 `confirm` is refused while `/projected_map` has been quiet for `map_timeout` (5 s). A
 confirmed polygon counts as ready in `/workspace/state` only once the planner's costmap
-shows it, and not while the map is quiet. Neither stops a goal that is already running.
+shows it, and not once no new map has come for 2 s.
 
 **The node also stands between Nav2 and the legs**, with or without a polygon: every velocity
 of Nav2 passes through it (`cmd_vel_unchecked` to `cmd_vel_nav`, then the velocity smoother).
 Nav2 does not look at how old the robot's pose is. Once `map` -> `base_footprint` is older
 than 0.5 s, because the lidar, the odometry or SLAM stopped, the node sends zero and cancels
 Nav2's goals. The same drive never goes on by itself: send a new goal once the pose is back.
+It does the same when no new `/projected_map` has come for 2 s, because the node that makes it
+died or hangs: Nav2 would drive on with the last map.
 It stops Nav2 in the same way once the odometry has left the robot with fresh stamps
 ([odometry_watch.py](golem_slam/odometry_watch.py)): the base jumped or moved faster than the
 robot walks, the pelvis changed its height by over 0.2 m in a second, or, while Nav2 drives, the
@@ -143,7 +157,8 @@ read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not
 
 ## Saved places
 
-A place is one named folder with OctoMap's octree of a room and the polygon confirmed in it.
+A place is one named folder with OctoMap's octree of a room, the floor's heights in it and the
+polygon confirmed in it. A place saved before the floor map has no heights and loads as before.
 With the bringup running and the polygon green, save it, and start any later bringup in it:
 
 ```bash
@@ -153,7 +168,8 @@ ros2 run golem_slam place list
 ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen   # every bringup has load_map
 ```
 
-**Read the save's answer**: it says whether the polygon was saved too, and why if not. A save
+**Read the save's answer**: it says whether the floor and the polygon were saved too, and why if
+not. A save
 is refused when it would replace a place that has a polygon by one without. The services behind
 the command are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/places/list`
 (`std_srvs/srv/Trigger`).
@@ -161,7 +177,8 @@ the command are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/place
 Without `load_map` every bringup starts a new map. With it:
 
 1. OctoMap starts with the saved octree, so `/projected_map`, which Nav2 plans on, and the arm
-   planner's obstacles are there from the start and go on being updated.
+   planner's obstacles are there from the start and go on being updated. So does `floor_map` with
+   the saved heights; what is seen replaces them. The place's files change only with a save.
 2. `level_odom` looks for the robot in the octree with its first second of lidar, from anywhere
    in the room. **Let the robot stand still until it logs `found in the loaded map`.** While it
    logs `not found in the loaded map` there is no `odom` frame and Nav2 does not drive: the room

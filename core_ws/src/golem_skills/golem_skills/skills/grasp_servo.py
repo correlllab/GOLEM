@@ -105,26 +105,18 @@ VISUAL_SERVO_TIMEOUT_SEC = 90.0
 # s: sight counts as lost after 1.5 hand-camera Gemini queries
 # (box_sources.SERVO_GEMINI_TIMEOUT_SEC) without a usable box
 VISUAL_SERVO_DETECT_WAIT_SEC = 1.5 * SERVO_GEMINI_TIMEOUT_SEC
-# m: lost sight is usually geometry (out of frame, occluded by the fingers,
-# inside the hand camera's minimum range), so the hand backs straight up
-# (pelvis +Z) by this much and keeps servoing
-VISUAL_SERVO_LOST_RETRACT_M = 0.05
 # m: depth at or below which the object is too close to steer by: it would sit
 # between the finger links, short of the pads
 VISUAL_SERVO_MIN_RANGE_M = 0.055
-# consecutive too-close readings before backing off, so one frame never
-# commands a 5 cm retreat
+# consecutive too-close readings that end the servo, so one frame never does
 VISUAL_SERVO_TOO_CLOSE_STRIKES = 2
 # m: a measurement's depth must lie within this band around the last depth and
 # the one the last correction predicts; rejects fingers, shadows and background
 # but not honest motion (VISUAL_SERVO_MAX_STEP_M is inside the band)
 VISUAL_SERVO_RANGE_BAND_M = 0.02
-# Back-offs per run, lost-sight and too-close together: unbounded, the loop
-# would walk the arm out of the workspace 5 cm at a time.
-VISUAL_SERVO_MAX_RETRACTS = 2
 # Stall detection: an iteration is progress only if it beats the best error by
 # STALL_EPS; STALL_ITERS iterations without progress end the run with the
-# residual in the message (both reset after a back-off).
+# residual in the message .
 VISUAL_SERVO_STALL_ITERS = 5
 VISUAL_SERVO_STALL_EPS_M = 0.001
 # proportional gain, < 1 so a bad depth sample cannot fling the hand and the
@@ -185,9 +177,7 @@ class GraspServo:
         converged then also needs it within VISUAL_SERVO_YAW_TOL_RAD (an
         unmeasured yaw does not hold it back).
 
-        Lost sight and too-close are recoverable: back straight up (pelvis +Z)
-        by VISUAL_SERVO_LOST_RETRACT_M and carry on, at most
-        VISUAL_SERVO_MAX_RETRACTS times.
+        Lost sight and too close end it where the hand is.
 
         Returns (pose, None), the pelvis-frame gripper Pose it converged at,
         where the caller closes with no contact move, or (None, reason).
@@ -204,7 +194,6 @@ class GraspServo:
         blocked_hits = 0
         deadline = self.robot_now() + VISUAL_SERVO_TIMEOUT_SEC
         last_seen = self.robot_now()
-        retracts = 0
         best_err, stalled = None, 0
         # consecutive readings inside VISUAL_SERVO_MIN_RANGE_M
         too_close_hits = 0
@@ -235,7 +224,7 @@ class GraspServo:
                 arm, obj, after, gh)
             # A depth outside the band around the last and the predicted depth
             # is not this object (finger, shadow, background): drop the frame.
-            # Persistent implausibility ends in the lost-sight back-off.
+            # Persistent implausibility ends as lost sight.
             if p_cam is not None and pred_z is not None:
                 lo = min(last_z, pred_z) - VISUAL_SERVO_RANGE_BAND_M
                 hi = max(last_z, pred_z) + VISUAL_SERVO_RANGE_BAND_M
@@ -250,8 +239,7 @@ class GraspServo:
                     self.get_clock().sleep_for(RclpyDuration(seconds=0.1))
                     continue
             # Lost (nothing usable for the detect wait) and too close (inside
-            # MIN_RANGE for STRIKES frames in a row) are both answered by
-            # backing straight up and looking again.
+            # MIN_RANGE for STRIKES frames in a row) both end the servo.
             if p_cam is not None and float(p_cam[2]) < VISUAL_SERVO_MIN_RANGE_M:
                 too_close_hits += 1
             else:
@@ -260,43 +248,11 @@ class GraspServo:
                     and self.robot_now() - last_seen > VISUAL_SERVO_DETECT_WAIT_SEC)
             too_close = too_close_hits >= VISUAL_SERVO_TOO_CLOSE_STRIKES
             if lost or too_close:
-                why = (f'lost sight of {obj!r} in the {arm} hand camera for '
-                       f'{VISUAL_SERVO_DETECT_WAIT_SEC:.0f}s' if lost else
-                       f'{obj!r} at {p_cam[2] * 1000:.0f}mm is inside the '
-                       f'{VISUAL_SERVO_MIN_RANGE_M * 1000:.0f}mm minimum range')
-                if retracts >= VISUAL_SERVO_MAX_RETRACTS:
-                    return None, (
-                        f'{why}; still not servo-able after {retracts} retract(s) of '
-                        f'{VISUAL_SERVO_LOST_RETRACT_M * 100:.0f}cm')
-                retracts += 1
-                self.get_logger().warn(
-                    f'grasp: {why} — backing off '
-                    f'{VISUAL_SERVO_LOST_RETRACT_M * 100:.0f}cm up (pelvis +Z) '
-                    f'({retracts}/{VISUAL_SERVO_MAX_RETRACTS})')
-                cur = self._frame_pose_in_pelvis(frame)
-                if cur is None:
-                    return None, (f'{why} and TF {frame!r} -> pelvis failed, so the '
-                                  'back-off pose is unknown')
-                up = Pose()
-                up.position.x = cur.position.x
-                up.position.y = cur.position.y
-                up.position.z = cur.position.z + VISUAL_SERVO_LOST_RETRACT_M
-                up.orientation = planned_q
-                self.move_frame_to(
-                    frame, up, outer_gh=gh,
-                    duration_sec=VISUAL_SERVO_MOVE_SEC, do_plan=False,
-                    stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                    label=f'visual servo back-off {retracts}/'
-                          f'{VISUAL_SERVO_MAX_RETRACTS}')
-                # The hand is somewhere new: `after` becomes a clock instant
-                # (frames from before the move show the old vantage point) and
-                # the lost-sight wait, stall counters and depth prediction reset.
-                after = stamp_tuple(self.get_clock().now().to_msg())
-                last_seen = self.robot_now()
-                best_err, stalled = None, 0
-                last_z = pred_z = None
-                too_close_hits = 0
-                continue
+                return None, (
+                    f'lost sight of {obj!r} in the {arm} hand camera for '
+                    f'{VISUAL_SERVO_DETECT_WAIT_SEC:.0f}s' if lost else
+                    f'{obj!r} at {p_cam[2] * 1000:.0f}mm is inside the '
+                    f'{VISUAL_SERVO_MIN_RANGE_M * 1000:.0f}mm minimum range')
             if p_cam is None:
                 self.get_clock().sleep_for(RclpyDuration(seconds=0.1))
                 continue

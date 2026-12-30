@@ -41,7 +41,7 @@ class _World:
         self.robot, self.map_to_odom = (3.0, 3.0, 0.0), (0.0, 0.0, 0.0)
         self.cancels, self.mapping, self.planning, self.mask = 0, True, True, None
         # TF goes on; Nav2 sends 0.3 m/s ahead; the speeds that came through the node
-        self.tracking, self.driving, self.passed = True, False, []
+        self.tracking, self.driving, self.passed, self.velocity = True, False, [], 0.3
         self.helper = rclpy.create_node('workspace_test_world')
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
@@ -107,7 +107,7 @@ class _World:
         """Send Nav2's velocity while driving."""
         if self.driving:
             msg = Twist()
-            msg.linear.x = 0.3
+            msg.linear.x = self.velocity
             self.nav2.publish(msg)
 
     def speed(self):
@@ -282,6 +282,72 @@ def test_an_old_pose_stops_nav2_without_a_workspace(world):
     assert world.wait(lambda: world.cancels > 0)
 
 
+@pytest.mark.parametrize('bounded', [False, True])
+def test_a_drive_ends_when_the_map_stops(world, bounded):
+    """
+    SAFETY: with a fresh pose and no new map the drive ends, polygon or not, and says why.
+
+    The same drive stays at zero once maps come again; the next one passes.
+    """
+    world.node.map_max_age = 0.5
+    if bounded:
+        world.node.draft = list(SQUARE)
+        world.node.confirm()
+        assert world.wait(world.ready)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    world.mapping = False
+    assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
+    assert world.wait(lambda: world.cancels > 0)
+    assert 'no new /projected_map' in world.node.must_stop()[0] and world._located()
+    assert not bounded or 'no new /projected_map' in world.node.state().reason
+    world.mapping = True
+    assert world.wait(lambda: not world.node.map_stopped())
+    world.passed.clear()
+    time.sleep(1.2)
+    assert set(world.passed) == {0.0}
+    world.driving = False
+    time.sleep(1.2)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+
+
+def test_a_map_that_comes_late_ends_no_drive(world):
+    """Maps 1.2 s apart, more than a busy processor caused, let the drive go on."""
+    world.driving, world.mapping = True, False
+    assert world.wait(lambda: world.speed() == 0.3)
+    world.passed.clear()
+    for _ in range(3):
+        time.sleep(1.2)
+        world.maps.publish(OccupancyGrid())
+    assert set(world.passed) == {0.3} and not world.cancels
+
+
+def test_a_paused_simulation_makes_no_map_old(world, monkeypatch):
+    """With sim time standing still no map is due; once it runs on without one, it is old."""
+    world.mapping = False
+    time.sleep(0.3)
+    heard = world.node.map_heard
+    monkeypatch.setattr(world.node, 'get_parameter',
+                        lambda name: Parameter(name, value=name == 'use_sim_time'))
+    monkeypatch.setattr(world.node, 'map_came', world.node.map_came - 60.0)
+    now = heard + Duration(seconds=0.1)
+    monkeypatch.setattr(world.node, 'get_clock', lambda: SimpleNamespace(now=lambda: now))
+    assert not world.node.map_stopped()
+    now = heard + Duration(seconds=2.5)
+    assert 'for 2.5 s' in world.node.map_stopped()
+
+
+def test_a_clock_set_back_does_not_make_an_old_map_fresh(world, monkeypatch):
+    """SAFETY: on the real robot the map's age does not follow the wall clock."""
+    world.mapping = False
+    time.sleep(0.3)
+    past = world.node.map_heard - Duration(seconds=3600.0)
+    monkeypatch.setattr(world.node, 'get_clock', lambda: SimpleNamespace(now=lambda: past))
+    monkeypatch.setattr(world.node, 'map_came', world.node.map_came - 3.0)
+    assert 'no new /projected_map' in world.node.map_stopped()
+
+
 def test_goals_are_canceled_on_an_old_pose_though_no_command_comes(world):
     """A goal that waits for the scans is canceled too: it would go on when they return."""
     world.tracking = False
@@ -376,6 +442,18 @@ def test_a_drive_with_the_arms_away_from_home_is_logged(world, monkeypatch):
     hand[:] = 0.25, 0.28  # golem_skills' prep
     assert world.wait(lambda: logged)
     assert 'left_grasp_frame' in logged[0] and world.speed() == 0.3
+
+
+def test_a_velocity_that_is_no_number_is_zero(world):
+    """SAFETY: Nav2's smoother drops NaN and repeats its last velocity, so zero goes on instead."""
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    for velocity in (math.nan, math.inf):
+        world.velocity = velocity
+        assert world.wait(lambda: world.speed() == 0.0)
+    world.velocity = 0.3
+    assert world.wait(lambda: world.speed() == 0.3)
+    assert set(world.passed) == {0.0, 0.3} and not world.cancels
 
 
 def test_a_clock_set_back_does_not_make_an_old_pose_fresh(world, monkeypatch):

@@ -47,7 +47,7 @@ BLIND = 1.3
 class FloorMap:
     """A square grid of floor heights and of drops, centred on the map's origin."""
 
-    def __init__(self, cell, size, drop_max, slope_max):
+    def __init__(self, cell=0.1, size=40.0, drop_max=0.08, slope_max=np.radians(8.0)):
         """
         Start with nothing known.
 
@@ -107,15 +107,20 @@ class FloorMap:
         self._judge(points, ij, xy, low, plane, robot)
         return found is not None
 
-    def start_from(self, cells):
+    def start_from(self, cells, robot=None):
         """
         Take the floor of a saved place, (n, 3): x, y, height in m in map, as the start.
+
+        robot: (x, y) m in map, where it stands: the floor round it gives heights() its slope.
 
         It is marked, as nobody has seen it in this run, and the first look replaces it.
         """
         ij, on = self.index(cells[:, :2])
         i, j = ij[on].T
         self.floor[i, j], self.loaded[i, j] = cells[on, 2], True
+        if robot is not None:
+            robot = np.asarray(robot, dtype=float)
+            self._plane_at = self._plane(cells[on, :2], cells[on, 2], robot), robot
 
     def cells(self):
         """Return (places (n, 2) m, floor heights (n,) m, kinds (n,)) of every known cell."""

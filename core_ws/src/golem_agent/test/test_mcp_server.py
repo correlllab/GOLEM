@@ -172,6 +172,21 @@ def test_places_what_the_hand_holds(served):
     assert [goal.height for _, goal in served[0].sent] == pytest.approx([0.0, 0.1])
 
 
+def test_pushes_with_a_wrench_in_a_named_frame(served):
+    """The frame, the wrench and the hold time reach the skill; without a frame it is an error."""
+    push, bare = _talk(
+        served[2], ('apply_wrench', {'arm': 'right', 'frame': 'pelvis', 'force_n': [10, 0, -5],
+                                     'hold_sec': 1.5}),
+        ('apply_wrench', {'arm': 'right', 'force_n': [10, 0, 0]}))[2]
+    assert not push.isError and bare.isError
+    (name, goal), = served[0].sent
+    assert (name, goal.arm, goal.wrench.header.frame_id) == ('apply_wrench', 'right', 'pelvis')
+    force = goal.wrench.wrench.force
+    assert (force.x, force.y, force.z) == (10.0, 0.0, -5.0)
+    assert goal.hold_time.sec == 1 and goal.hold_time.nanosec == 500000000
+    assert goal.max_way == pytest.approx(0.05)
+
+
 def test_moves_a_hand_from_where_it_is(served):
     """move_hand adds to the measured pose and leaves the other hand without a target."""
     agent = served[0]

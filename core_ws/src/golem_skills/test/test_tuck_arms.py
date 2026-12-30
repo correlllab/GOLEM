@@ -153,6 +153,7 @@ class _Node(TuckArmsSkill):
 
     def __init__(self, robot=H12, full=None, no_way=(), elbow_out=0.0, halt=None, brings_in=0.0):
         """`full`: arm -> m reach of what it holds; `no_way`: names of refused tries."""
+        self.widths = [(1.1, 0.33)]   # (s after a move, half the outline's width m)
         self.brings_in = brings_in   # m each way by tuck_unwind brings the elbow in
         self.robot, self.full, self.no_way = robot, dict(full or {}), list(no_way)
         self.elbow_out, self.halt, self.sent, self.now = elbow_out, halt, [], 0.0
@@ -160,11 +161,16 @@ class _Node(TuckArmsSkill):
         self._last_planning_failed, self._last_plan_message = False, ''
         self._tuck_wake, self.context = threading.Event(), SimpleNamespace(ok=lambda: True)
         self._outline = np.array([[0.3, 0.44], [0.3, -0.44]]), 0.0
+        self._outline_shrank, self.later = -math.inf, []   # [(robot time s, half width m)]
 
     def robot_now(self):
         """Return a clock that goes on with every look; the outline comes with it."""
         self.now += 0.01
         self._outline = self._outline[0], self.now
+        while self.later and self.later[0][0] <= self.now:
+            _, half = self.later.pop(0)
+            self._on_outline(SimpleNamespace(points=[SimpleNamespace(x=0.3, y=half),
+                                                     SimpleNamespace(x=0.3, y=-half)]))
         return self.now
 
     def get_logger(self):
@@ -232,7 +238,7 @@ class _Node(TuckArmsSkill):
             return False
         self.sent.append(goals)
         self.hands.update(goals)
-        self._outline = np.array([[0.3, 0.33], [0.3, -0.33]]), self.now
+        self.later = [(self.now + after, half) for after, half in self.widths]
         return True
 
 
@@ -250,6 +256,18 @@ def test_success_tells_the_width_before_and_after():
     assert ended == 'succeeded'
     assert result.width_before == pytest.approx(0.88) and result.width_after == pytest.approx(0.66)
     assert '0.66 m wide now, 0.88 m before' in result.message
+
+
+@pytest.mark.parametrize('widths, wide', [
+    ([(0.1, 0.53), (2.4, 0.38)], 0.76),   # it grows on the way, and a loaded arm settles slowly
+    ([(1.1, 0.40), (1.9, 0.33)], 0.66),   # it shrinks in two steps
+    ([], 0.88)])
+def test_the_width_told_is_the_one_the_arms_end_with(widths, wide):
+    """The outline follows the arms late: what it was while they moved is not told."""
+    node = _Node()
+    node.widths = widths
+    result = _tuck(node)[1]
+    assert result.width_after == pytest.approx(wide) and f'{wide:.2f} m wide now' in result.message
 
 
 def test_empty_arms_are_planned_to_the_joints_and_full_ones_to_poses():

@@ -41,9 +41,14 @@ ASIDE_MOST_M = 0.07
 ELBOW_OUT_M = 0.05
 # the most times the hands go by tuck_unwind and back to bring an elbow in
 UNWIND_MOST = 2
-# s of robot time after the move until the outline is read: it shrinks once the arms have been
-# still for 1 s. And the most it may be old, and is waited for
-OUTLINE_SETTLE_SEC, OUTLINE_MAX_AGE_SEC, OUTLINE_WAIT_SEC = 1.6, 1.0, 5.0
+# s of robot time: the outline grows with the arms at once and shrinks once they have been still
+# for 1 s, and a loaded arm settles slowly. It is read STAYS after it shrank last, or after SETTLE
+# if it does not shrink
+OUTLINE_STAYS_SEC, OUTLINE_SETTLE_SEC = 1.2, 4.0
+# m a side of the outline has to come in to count as that
+OUTLINE_SHRANK_M = 0.005
+# s of robot time: the most the outline may be old, and is waited for
+OUTLINE_MAX_AGE_SEC, OUTLINE_WAIT_SEC = 1.0, 5.0
 # m what a hand holds may come nearer to a thing it is already near at the start: the map's cells
 NEARER_M = 0.02
 # m from the pinch point within which a mapped cell is taken for the held object itself
@@ -138,15 +143,31 @@ class TuckArmsSkill:
     def _tuck_init(self):
         """Follow the outline Nav2 drives with."""
         self._outline = None   # ((n, 2) m in base_footprint, robot time s it came)
+        self._outline_shrank = -math.inf   # robot time s
         self._tuck_wake = threading.Event()
         self.create_subscription(Polygon, OUTLINE_TOPIC, self._on_outline, 1,
                                  callback_group=self._cb_group)
 
     def _on_outline(self, msg):
-        """Keep the newest outline."""
+        """Keep the newest outline, and when it shrank last."""
         points = np.array([(p.x, p.y) for p in msg.points]).reshape(-1, 2)
         if len(points):
-            self._outline = points, self.robot_now()
+            now, last = self.robot_now(), self._outline
+            if last is not None and max((points.min(axis=0) - last[0].min(axis=0)).max(),
+                                        (last[0].max(axis=0) - points.max(axis=0)).max()
+                                        ) > OUTLINE_SHRANK_M:
+                self._outline_shrank = now
+            self._outline = points, now
+
+    def _wait_for_the_outline(self):
+        """Wait until the outline has followed the arms, which have just stopped."""
+        moved = self.robot_now()
+        while self.context.ok():
+            now, shrank = self.robot_now(), self._outline_shrank
+            if now - moved >= OUTLINE_SETTLE_SEC or (
+                    shrank > moved and now - shrank >= OUTLINE_STAYS_SEC):
+                return
+            self._sleep_robot(0.1, self._tuck_wake)
 
     def _outline_width(self, since=-math.inf):
         """Return the width (m) of an outline from after `since` (robot time s), waited for."""
@@ -300,7 +321,7 @@ class TuckArmsSkill:
         stuck = self._unwind_elbows(arms, goals, reach, move) if done else None
         if not run.phase('measure', 0.8):
             return run.result
-        self._sleep_robot(OUTLINE_SETTLE_SEC, self._tuck_wake)
+        self._wait_for_the_outline()
         after = self._outline_width(since=self.robot_now() - OUTLINE_MAX_AGE_SEC)
         run.result.width_after = after or 0.0
         wide = ("Nav2's outline is not known" if after is None else

@@ -169,7 +169,7 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
     assert values['stop_margin'] > 0.0
     with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as source:
         footprint = yaml.safe_load(source)['footprint']
-    assert all(values[k] == footprint[k] for k in ('reach_max', 'arms_home'))
+    assert all(values[k] == footprint[k] for k in ('reach_max', 'arms_tucked'))
     with open(nav2) as source:
         params = yaml.safe_load(source)
     for name in ('global', 'local'):

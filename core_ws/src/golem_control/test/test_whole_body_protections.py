@@ -13,6 +13,7 @@ from whole_body_harness import Actor, make_controller, state_at, term_slice, UPP
 STOPPED_SHORT = 0.015     # m: a hand farther from its arrived arm's target is held off
 # Nm: the most a hand held off its goal may go on pressing with, torso and then each arm
 HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
+GIVE_WAY_RAD = 0.05       # rad: an arm that pressed gives way by at most this a joint
 
 
 def rest_goal(ctrl, arms=(0, 1)):
@@ -267,6 +268,76 @@ def test_a_hand_blocked_from_above_does_not_push_up():
     ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, 40), 2 * STOPPED_SHORT)
     ctrl.hold_joints(q)
     np.testing.assert_allclose(ctrl.arm_pipeline.integral[1:8], 0.0, atol=1e-6)
+
+
+def pushed_on(ctrl, q, shift, seconds):
+    """Return the left arm's stiffness torque (Nm) seconds s after it moved by shift (rad)."""
+    q = q.copy()
+    q[13:20] += shift
+    for _ in range(round(seconds / ctrl.dt)):
+        ctrl.step(state_at(q))
+    return ctrl.kp[UPPER] * (ctrl.arm_pipeline.ik_q - q[UPPER])
+
+
+def test_an_arm_that_pressed_gives_way_when_it_springs_back():
+    """SAFETY: after a hold that ends a push down, the arm rests where the obstacle moves it to."""
+    ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, -40), 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    push = pushed_on(ctrl, q, 0.02, 0.5)
+    np.testing.assert_allclose(push[1:8], 0.0, atol=1e-6)
+    held = ctrl.arm_pipeline.ik_q.copy()
+    pushed_on(ctrl, q, 0.02, 1.0)
+    # then it is stiff again, and gives way no further
+    push = pushed_on(ctrl, q, 0.04, 0.5)
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[1:5], held[1:5], atol=1e-6)
+    assert np.all(push[1:5] < -1.0)
+
+
+def test_an_arm_gives_way_no_further_than_its_bound():
+    """SAFETY: a wrong gravity torque cannot take an arm far that gives way."""
+    ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, -40), 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    pushed_on(ctrl, q, 0.5, 0.5)
+    assert np.abs(ctrl.arm_pipeline.ik_q - q[UPPER])[1:5].max() <= GIVE_WAY_RAD + 1e-9
+
+
+@pytest.mark.parametrize('before, now, off', [
+    ((0, 0, 0), (0, 0, 10), 4), ((0, 0, 0), (0, 0, 10), 0), ((0, 0, 0), (0, 0, 40), 2),
+    ((0, 0, 10), (0, 0, 10), 4), ((0, 0, 10), (0, 0, -40), 2), ((0, 0, 0), (0, 0, -40), 0),
+])
+def test_an_arm_that_carries_or_is_not_held_off_does_not_give_way(before, now, off):
+    """SAFETY: a loaded hand must not sink with a hold, even if it pressed with the load in it."""
+    ctrl, q, _, _ = arrived(before, now, off * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    held = ctrl.arm_pipeline.ik_q.copy()
+    pushed_on(ctrl, q, 0.02, 0.5)
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[1:5], held[1:5], atol=1e-6)
+
+
+def test_a_goal_during_the_giving_way_starts_where_the_arm_is():
+    """SAFETY: the next goal begins at the measured joints without a jump."""
+    ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, -40), 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    pushed_on(ctrl, q, 0.02, 0.3)
+    moved = q.copy()
+    moved[13:20] += 0.02
+    ctrl.request_grasp_goal(rest_goal(ctrl))
+    ctrl.step(state_at(moved))
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[1:5], moved[13:17], atol=0.005)
+    first = ctrl.arm_pipeline.ik_q.copy()
+    moved[13:17] += 0.03    # pushed on: the goal's way goes on, not along with the arm
+    ctrl.step(state_at(moved))
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[1:5], first[1:5], atol=0.01)
+
+
+def test_the_other_arm_does_not_give_way():
+    """Only the arm that pressed gives way; the other one stays at its measured joints."""
+    ctrl, q, _, _ = arrived((0, 0, 0), (0, 0, -40), 2 * STOPPED_SHORT)
+    ctrl.hold_joints(q)
+    moved = q.copy()
+    moved[20:27] += 0.02
+    ctrl.step(state_at(moved))
+    np.testing.assert_allclose(ctrl.arm_pipeline.ik_q[8:15], q[20:27], atol=1e-6)
 
 
 def test_a_loaded_hand_that_presses_keeps_no_push():

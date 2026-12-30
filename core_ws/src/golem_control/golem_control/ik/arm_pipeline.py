@@ -73,6 +73,9 @@ class ArmPipeline:
         self.residual = np.zeros(self.n, dtype=np.float64)
         self.frozen = False
         self.settled_steps = 0
+        # a joint hold's joints that something holds off: they come back into their range by no
+        # torque of the hold's, whatever hold_return_torque says
+        self.held_off = np.zeros(self.n, dtype=bool)
 
     def reset(self, q_measured: np.ndarray) -> None:
         """
@@ -87,6 +90,7 @@ class ArmPipeline:
         self.residual[:] = 0.0
         self.frozen = False
         self.settled_steps = 0
+        self.held_off[:] = False
 
     def _synchronized_step(self) -> np.ndarray:
         """Step all upper-body joints together toward posture within max_vel and max_acc."""
@@ -112,6 +116,7 @@ class ArmPipeline:
             reach = np.divide(
                 c.hold_return_torque, c.kp, out=np.full(self.n, np.inf), where=c.kp > 0.0
             )
+            reach[self.held_off & np.isfinite(reach)] = 0.0
             # a reach that ends short of the range: from there on the range itself is the bound
             below = q_measured + reach < c.ik_lower
             above = q_measured - reach > c.ik_upper

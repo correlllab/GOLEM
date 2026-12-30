@@ -188,8 +188,12 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
 For interactive goals, run `ros2 run golem_bringup grasp_frame_target_gui`
 with a display. Use Sync to measured before adjusting position in metres
 or orientation in degrees. Goals are sent directly to `/grasp_frame_target`
-without obstacle planning, so keep the workspace clear. Goals sent while one
-runs wait their turn; Cancel ends all of them.
+without obstacle planning, so keep the workspace clear. On the H1-2, Randomize
+left, right and both load a random pose within the arms' reach, which can be
+behind or beside the robot. They leave the ticks as they are, turn live sending
+off and send nothing until you click Send, which sends only the ticked arms.
+Only the goal is checked for self-collision, not the way to it. Goals sent while
+one runs wait their turn; Cancel ends all of them.
 
 ### Frontier exploration
 

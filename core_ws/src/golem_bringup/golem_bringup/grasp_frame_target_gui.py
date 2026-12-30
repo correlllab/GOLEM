@@ -9,11 +9,18 @@ number field for an exact value. They start at the measured pose from
 only the ticked arms; an unticked arm stays where it is. Home puts the controls on the
 grasp frames' poses at the robot's ``home`` named configuration (golem_control's
 robot.yaml); the ``robot`` parameter (h12 or g1, default h12) picks the robot.
+
+Randomize left, right and both put those arms' controls on a random pose the arm can reach
+(random_arm_goals.py), both arms clear of each other. The other arm's controls and the ticks
+stay as they are. They send nothing and turn live sending off: the goal goes out only on
+Send. The way to it is not checked. The G1's model has no grasp frames, so there they are off.
 """
 import math
 import sys
 
-ARMS = ('left', 'right')
+import numpy as np
+
+from golem_bringup.random_arm_goals import ARMS, RandomArmGoals
 
 # Slider ranges, pelvis frame: (min, max) in m for x, y, z and deg for roll, pitch, yaw.
 RANGES = {
@@ -23,6 +30,11 @@ RANGES = {
 AXES = ('x', 'y', 'z', 'roll', 'pitch', 'yaw')
 STEPS_PER_UNIT = {'x': 1000, 'y': 1000, 'z': 1000, 'roll': 10, 'pitch': 10, 'yaw': 10}
 OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED'}
+
+
+def position_bounds():
+    """Return the sliders' position ranges as ((x, y, z) lowest, (x, y, z) highest), m."""
+    return tuple(zip(*(RANGES[axis] for axis in 'xyz')))
 
 
 def rpy_to_quaternion(roll, pitch, yaw):
@@ -158,6 +170,12 @@ def main(args=None):
             super().__init__('grasp_frame_target_gui')
             self.robot = self.declare_parameter('robot', 'h12').value
             self.home = home_values(self.robot)
+            self.random_goals, self.no_random = None, ''
+            try:
+                self.random_goals = RandomArmGoals(self.robot)
+            except (ImportError, ValueError) as e:
+                self.no_random = f'no random goals for {self.robot}: {e}'
+                self.get_logger().warn(self.no_random)
             self.measured = {arm: None for arm in ARMS}
             for arm in ARMS:
                 self.create_subscription(
@@ -309,7 +327,11 @@ def main(args=None):
     cancel_btn = QtWidgets.QPushButton('Cancel')
     sync_btn = QtWidgets.QPushButton('Sync to measured')
     home_btn = QtWidgets.QPushButton('Home')
-    for w in (live, timeout, home_btn, sync_btn, send_btn, cancel_btn):
+    for w in (live, timeout, home_btn):
+        controls.addWidget(w)
+    random_column = QtWidgets.QVBoxLayout()
+    controls.addLayout(random_column)
+    for w in (sync_btn, send_btn, cancel_btn):
         controls.addWidget(w)
     layout.addLayout(controls)
     status = QtWidgets.QLabel()
@@ -334,6 +356,28 @@ def main(args=None):
         for arm, panel in panels.items():
             panel.touched = True
             panel.set_values(node.home[arm])
+
+    def randomize(arms):
+        """Put the controls of arms on a random goal, ticks unchanged (sends nothing)."""
+        live.setChecked(False)  # SAFETY: a later field edit must not send the random goal
+        goal = node.random_goals.draw(arms, position_bounds(), rng)
+        if goal is None:
+            node.status = 'no random goal found: try again'
+            return
+        for arm, pose in goal.items():
+            panels[arm].touched = True
+            panels[arm].set_values(matrix_to_values(pose))
+        node.status = f"randomized {' and '.join(arms)}: not sent, Send sends the ticked arms"
+
+    rng = np.random.default_rng()
+    for label, arms in (('left', ('left',)), ('right', ('right',)), ('both', ARMS)):
+        button = QtWidgets.QPushButton(f'Randomize {label}')
+        button.setEnabled(node.random_goals is not None)
+        # SAFETY: taking focus would end a field's edit, which sends when live sending is on.
+        button.setFocusPolicy(QtCore.Qt.NoFocus)
+        button.setToolTip(node.no_random or 'a random pose within reach; sends nothing')
+        button.clicked.connect(lambda _, a=arms: randomize(a))
+        random_column.addWidget(button)
 
     def on_released():
         """Send on a slider's release or a field's Enter when live sending is on."""

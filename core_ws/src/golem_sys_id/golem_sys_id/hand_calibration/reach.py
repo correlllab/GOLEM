@@ -1,13 +1,14 @@
 """
 Check a move of one hand against the arm's reach, the board, its post and any surface.
 
-The arm servers check the robot's own body. Neither knows a board or its post, so nothing
-moves before RouteChecker.check() has passed it:
+The arm servers know neither a board nor its post, and stop a move that closes on the robot's own
+body only when it is under way. So nothing moves before RouteChecker has passed it:
 
 - the hand follows the straight line of each hop with golem_control's IK
   (golem_skills.reach_model.ReachModel), which must reach every hop's end;
 - the gripper, its fingers and the arm stay clear of the Scene along that line, and along the
-  straight joint motion between the hops' ends, which is how the whole-body controller goes.
+  straight joint motion between the hops' ends, which is how the whole-body controller goes;
+- golem_control's arm guard would let every hop pass (body_moves.BodyMoves).
 
 Building the model holds the GIL for seconds, which would stall the heartbeat's callback, so
 ReachProcess runs the checker in a child process (serve()).
@@ -271,7 +272,8 @@ class RouteCheck:
 
     # why not, or None when it may
     why: Optional[str] = None
-    # what refused it: 'reach', 'limit', 'clearance' or 'start' (the hand is inside already)
+    # what refused it: 'reach', 'limit', 'clearance', 'body' (the robot's own) or 'start' (the
+    # hand is inside already)
     kind: Optional[str] = None
     # the least clearance found, m, and between what
     clearance_m: float = math.inf
@@ -280,17 +282,25 @@ class RouteCheck:
     start_m: float = math.inf
     # rad between the joint nearest a position limit and that limit, at the end
     margin_rad: Optional[float] = None
+    # the least distance between the arms and the robot's own body, m, and between what
+    body_m: float = math.inf
+    body_nearest: str = ''
+    # the joints at the end, rad, in the request's order; None when it was not predicted
+    positions: Optional[tuple] = None
 
 
 class RouteChecker:
     """Check routes on a ReachModel (~15 s to build)."""
 
-    def __init__(self, robot, model=None):
-        """Build `robot`'s ReachModel, or take `model`, one already built."""
+    def __init__(self, robot, model=None, body=None):
+        """Build `robot`'s ReachModel and BodyMoves, or take those already built."""
         if model is None:
             from golem_skills.reach_model import ReachModel
             model = ReachModel(robot)
-        self.model = model
+        if body is None:
+            from golem_sys_id.hand_calibration.body_moves import BodyMoves
+            body = BodyMoves(robot)
+        self.model, self.body = model, body
 
     def home(self, config_name):
         """
@@ -361,15 +371,30 @@ class RouteChecker:
         margin, joint = model.joint_margin(request.arm)
         if margin < request.joint_margin_rad:
             return refused('limit', f'{joint} would be {margin:.3f} rad from its limit', margin)
-        return RouteCheck(None, None, *lowest, start[0], margin)
+        body = self.body_check(request.names, request.positions,
+                               [{request.arm: hop} for hop in request.hops])
+        return RouteCheck(body.why, body.kind, *lowest, start[0], margin, body.body_m,
+                          body.body_nearest, body.positions)
+
+    def body_check(self, names, positions, goals):
+        """
+        Return the RouteCheck of `goals`, {arm: pelvis pose} each, against the robot's body only.
+
+        `names`, `positions`: the measured joints.
+        """
+        body = self.body.check(names, positions, goals)
+        return RouteCheck(body.why, None if body.why is None else 'body',
+                          body_m=body.distance_m, body_nearest=body.nearest,
+                          positions=body.positions)
 
 
 def serve(conn, robot, make_checker=RouteChecker):
     """
     Build `robot`'s checker and answer requests on `conn` until its other end closes.
 
-    Sends ('ready', None) or ('error', reason) once. A request is ('home', config name) or
-    ('route', RouteRequest); its answer ('ok', result) or ('error', reason).
+    Sends ('ready', None) or ('error', reason) once. A request is ('home', config name),
+    ('route', RouteRequest) or ('body', body_check()'s arguments); its answer ('ok', result) or
+    ('error', reason).
     """
     # Ctrl-C reaches the whole process group; the parent ends this process itself
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -385,7 +410,8 @@ def serve(conn, robot, make_checker=RouteChecker):
         except (EOFError, OSError):
             return
         try:
-            reply = ('ok', {'home': checker.home, 'route': checker.check}[kind](argument))
+            reply = ('ok', {'home': checker.home, 'route': checker.check,
+                            'body': lambda goals: checker.body_check(*goals)}[kind](argument))
         except Exception as error:  # one bad request leaves the checker serving
             reply = ('error', f'{type(error).__name__}: {error}')
         conn.send(reply)
@@ -443,6 +469,10 @@ class ReachProcess:
     def check(self, request):
         """Return the RouteCheck of a RouteRequest, as RouteChecker does."""
         return self._ask('route', request, "a route's check")
+
+    def body_check(self, names, positions, goals):
+        """Return the RouteCheck of goals against the robot's own body, as RouteChecker does."""
+        return self._ask('body', (names, positions, goals), "a move's check")
 
     def close(self):
         """End the child process."""

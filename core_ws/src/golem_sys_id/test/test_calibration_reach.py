@@ -7,6 +7,7 @@ import signal
 from types import SimpleNamespace
 
 from golem_sys_id.hand_calibration import reach
+from golem_sys_id.hand_calibration.body_moves import BodyCheck
 from golem_sys_id.hand_calibration.reach import (
     arm_clearance, board_scene, line, plate_half, pose_gap, ReachError, ReachProcess, route,
     RouteChecker, RouteRequest, serve, translation)
@@ -133,6 +134,18 @@ def test_a_hand_that_is_too_near_may_only_leave():
 # -- the route check ------------------------------------------------------------------
 
 
+class FreeBody:
+    """Stand in for BodyMoves: a robot whose own body is never in the way."""
+
+    def __init__(self, why=None):
+        """`why`: what it has against every move."""
+        self.why = why
+
+    def check(self, names, positions, goals):
+        """Return the BodyCheck, the arm where it was."""
+        return BodyCheck(self.why, 0.2, 'left_elbow_link to torso_link', tuple(positions))
+
+
 class PointArm:
     """Stand in for ReachModel: a hand whose joints are its grasp frame's x, y, z and yaw."""
 
@@ -188,14 +201,15 @@ def request(goal, start=(0.3, 0.0, 0.0, 0.0)):
 
 def test_a_clear_route_passes():
     """A route away from everything passes and says how near it came."""
-    check = RouteChecker('h12', PointArm()).check(request(translation((0.4, 0.1, 0.0))))
+    check = RouteChecker('h12', PointArm(), FreeBody()).check(
+        request(translation((0.4, 0.1, 0.0))))
     assert check.why is None and 0.05 < check.clearance_m < 0.2 and check.nearest
 
 
 def test_the_way_is_checked_not_only_its_end():
     """Both ends are clear, but the straight way sweeps the hand through the board."""
     goal = turned((0, 0, 1), -math.pi / 2, (0.6, -0.4, 0))
-    checker = RouteChecker('h12', PointArm())
+    checker = RouteChecker('h12', PointArm(), FreeBody())
     check = checker.check(request(goal, (0.6, 0.35, 0.0, -math.pi / 2)))
     assert check.kind == 'clearance'
     assert checker.check(request(goal, (0.6, -0.4, 0.0, -math.pi / 2))).why is None
@@ -205,28 +219,36 @@ def test_the_way_is_checked_not_only_its_end():
 def test_the_straight_joint_motion_is_checked_too(detour_m, kind):
     """A joint motion that bulges into the board between the IK's poses is refused."""
     goal = translation((0.4, 0.114, 0.0))
-    check = RouteChecker('h12', PointArm(detour_m=detour_m)).check(
+    check = RouteChecker('h12', PointArm(detour_m=detour_m), FreeBody()).check(
         request(goal, (0.4, 0.0, 0.0, 0.0)))
     assert check.kind == kind
 
 
 def test_a_route_out_of_reach_is_refused():
     """A hop the arm stops short of is refused, saying which."""
-    check = RouteChecker('h12', PointArm(reach_m=0.35)).check(
+    check = RouteChecker('h12', PointArm(reach_m=0.35), FreeBody()).check(
         request(translation((0.42, 0.0, 0.0))))
     assert check.kind == 'reach' and 'hop 1 of 1' in check.why
 
 
 def test_a_view_at_a_joint_limit_is_refused():
     """The arm must keep its joints off their limits at the end."""
-    check = RouteChecker('h12', PointArm(margin=0.01)).check(
+    check = RouteChecker('h12', PointArm(margin=0.01), FreeBody()).check(
         request(translation((0.35, 0.0, 0.0))))
     assert check.kind == 'limit' and 'left_wrist_yaw_joint' in check.why
 
 
+def test_a_way_the_arm_guard_would_stop_is_refused():
+    """SAFETY: a way clear of the board is refused for the robot's own body, as its own kind."""
+    check = RouteChecker('h12', PointArm(), FreeBody('too near')).check(
+        request(translation((0.4, 0.1, 0.0))))
+    assert check.kind == 'body' and check.why == 'too near'
+    assert check.body_nearest == 'left_elbow_link to torso_link'
+
+
 def test_a_hand_already_inside_is_not_moved():
     """A start inside the board means the board is not where it is believed."""
-    check = RouteChecker('h12', PointArm()).check(
+    check = RouteChecker('h12', PointArm(), FreeBody()).check(
         request(translation((0.3, 0.0, 0.0)), (0.58, 0.0, 0.0, 0.0)))
     assert check.kind == 'start'
 
@@ -247,7 +269,7 @@ def test_a_route_from_too_near_never_loses_what_it_gained(ends, kind):
     for x in ends:
         hops += route(here, translation((x, 0, 0)), (1, 0, 0), 0.0, 0.15, 0.6)
         here = hops[-1]
-    checker = RouteChecker('h12', PointArm())
+    checker = RouteChecker('h12', PointArm(), FreeBody())
     check = checker.check(replace(request(here, start), hops=tuple(hops)))
     assert check.kind == kind, check.why
     assert 0.015 < check.start_m < 0.025
@@ -255,7 +277,7 @@ def test_a_route_from_too_near_never_loses_what_it_gained(ends, kind):
 
 def test_home_is_the_named_configs_poses():
     """Both arms' home poses come from forward kinematics; an unknown name is an error."""
-    checker = RouteChecker('h12', PointArm())
+    checker = RouteChecker('h12', PointArm(), FreeBody())
     home = checker.home('home')
     assert set(home) == {'left', 'right'}
     np.testing.assert_allclose(home['left'][:3, 3], (0.1, 0.2, 0.3))

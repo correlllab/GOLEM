@@ -8,7 +8,7 @@ is for the simulator's Calibration task, which has no table.
 Both hands see the one board from home and nobody touches it, or the operator moves it from hand
 to hand (--move-board).
 
-It is a client of /grasp_frame_target on a running bringup (h12_sim or lmg_sim) and writes a
+It is a client of /grasp_frame_target on a running whole-body bringup (lmg_sim) and writes a
 dataset (dataset.py); session.py decides what it does, and reach.py checks each move.
 
 The main thread runs the session; a ROS thread runs every callback and every action client
@@ -60,7 +60,7 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import CameraInfo, CompressedImage, JointState
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 from unitree_hg.msg import LowState
@@ -318,6 +318,12 @@ class Robot(Node):
         self.create_subscription(LowState, '/lowstate', self._on_state, QoSProfile(
             depth=1, reliability=ReliabilityPolicy.BEST_EFFORT), raw=True)
         self.create_subscription(JointState, '/joint_states', self._on_joints, 50)
+        self._policy = None
+        self.create_subscription(
+            String, '/control/active_policy',
+            lambda message: setattr(self, '_policy', message.data),
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                       reliability=ReliabilityPolicy.RELIABLE))
         self.create_subscription(TFMessage, '/tf_static', self._on_static, QoSProfile(
             depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL,
             reliability=ReliabilityPolicy.RELIABLE))
@@ -480,14 +486,14 @@ class Robot(Node):
         settings = self.settings
         beating = self._find(
             lambda: self._heartbeat.problem(time.monotonic()) != 'no /safety/heartbeat yet',
-            'no /safety/heartbeat: start the bringup (h12_sim or lmg_sim) on this domain first')
+            'no /safety/heartbeat: start the bringup (lmg_sim) on this domain first')
         problem = self._heartbeat.problem(time.monotonic())
         if beating and problem is not None:
             raise Refused(problem)
         self._find(lambda: self._state.problem(time.monotonic()) is None,
                    'no /lowstate whose tick advances')
         self._find(self._client.server_is_ready,
-                   f'no arm server on {GRASP_ACTION}: start h12_sim, or lmg_sim with '
+                   f'no arm server on {GRASP_ACTION}: start lmg_sim with '
                    'start_position_verified:=true')
         self._find(lambda: self._joints.latest('torso_joint'), 'no body joints on /joint_states')
         names = self._joints.latest('torso_joint')[1]
@@ -620,6 +626,16 @@ class Robot(Node):
         """Return the names of the nodes that may serve the arm goals."""
         return sorted({'upper_control_node', 'whole_body_control_node'}
                       & set(self.get_node_names()))
+
+    def need_policy(self, wanted):
+        """Refused unless the whole-body controller runs the policy named `wanted`."""
+        # SAFETY: the moves are predicted with that policy's arm settings (body_moves.py)
+        running = self._find(lambda: self._policy, 'no /control/active_policy: the moves can only '
+                             'be checked against the robot\'s body for the whole-body controller '
+                             '(lmg_sim or lmg_real)')
+        if running != wanted:
+            raise Refused(f'the policy {running} is running, and the moves are checked for '
+                          f'{wanted}')
 
     # -- moving -----------------------------------------------------------------------
 
@@ -976,7 +992,7 @@ def parse_arguments(arguments):
         # SAFETY: --real-robot is typed out, never completed from a shorter word
         prog='collect_hand_calibration', allow_abbrev=False,
         description='Collect hand-camera calibration views of a fixed checkerboard. Needs a '
-                    'running h12_sim or lmg_sim, both grippers open and the board in view of '
+                    'running lmg_sim, both grippers open and the board in view of '
                     "both hand cameras from the 'home' posture, or with --move-board of the "
                     "first arm's. Stay out of both arms' reach until it ends or asks for you.")
     parser.add_argument('--cols', type=int, required=True, help='inner corners along a row')
@@ -1056,6 +1072,7 @@ def collect(options, domain, interrupted, say):
     """Run a collection; return the process's exit code (main's docstring)."""
     from golem_sys_id.hand_calibration.belief import BoardBelief
     from golem_sys_id.hand_calibration.board import BoardSpec, detect
+    from golem_sys_id.hand_calibration.body_moves import shipped_policy
     from golem_sys_id.hand_calibration.view_planner import PlannerConfig, ViewPlanner
     spec = BoardSpec(options.cols, options.rows, options.square_mm * 1e-3)
     settings = make_settings(options)
@@ -1072,6 +1089,7 @@ def collect(options, domain, interrupted, say):
         robot = Robot(settings, options.arms, interrupted, say, options.real_robot)
         checker = reach.ReachProcess(settings.robot, poll=robot.check)
         robot.prepare()
+        robot.need_policy(shipped_policy(settings.robot))
         say("waiting for the arm's model")
         # before the run's folder is made, so one that says `running` really was
         checker.wait_ready()

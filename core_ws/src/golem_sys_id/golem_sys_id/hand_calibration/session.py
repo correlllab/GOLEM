@@ -14,6 +14,8 @@ What it does after each outcome:
 
 - the arm got there, stopped short, or was stopped by the clearance watch: it looks, and the
   view is judged by the measured pose;
+- the arm guard would stop a move by its prediction (reach.py): the move is not sent, and another
+  view is tried;
 - the arm server refused the goal before moving: another view is tried, and refusals_in_a_row
   of them end the arm; a refused way back is tried again after a wait;
 - the goal failed: nothing is looked at, and faults_in_a_row of them stop the run;
@@ -36,7 +38,7 @@ package: collector.py has the real ones, the tests simulated ones.
 """
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import traceback
 from typing import Optional
@@ -167,6 +169,13 @@ class Watch:
         what it gains instead.
         """
         return min(self.floor_m, max(CONTACT_M, best_m - LEAVING_SLACK_M))
+
+
+@dataclass(frozen=True)
+class _Expected:
+    """Stand in for the board.Detection of a view that was not taken."""
+
+    T_cam_board: np.ndarray
 
 
 @dataclass
@@ -334,7 +343,8 @@ class Session:
         text = ', '.join(f'{arm} {gap[0]:.3f} m and {math.degrees(gap[1]):.0f} deg'
                          for arm, gap in away.items())
         move = self.settings.move
-        # SAFETY: nothing checks this move, so on the real robot it is no longer than one hop
+        # SAFETY: only the robot's own body is checked, so on the real robot it is no longer than
+        # one hop
         if self.real_robot and any(gap[0] > move.hop_m or gap[1] > move.hop_rad
                                    for gap in away.values()):
             raise Stop('setup', f'the arms are not near home ({text} away), and the way there is '
@@ -342,6 +352,10 @@ class Session:
                                 f'{math.degrees(move.hop_rad):.0f} deg are allowed. Nothing was '
                                 'moved. Support the robot and restart the bringup, which takes '
                                 'the arms to their start pose, then start again')
+        body = self._body_check({arm: self.home[arm] for arm in self.home})
+        if body.why is not None:
+            raise Stop('setup', f'the arms cannot go home from here ({text} away): {body.why}. '
+                                'Nothing was moved. Support the robot and restart the bringup')
         answer = self.operator.ask(
             f'Both arms go home (away by {text}). The board has not been seen yet, so this '
             'move is NOT checked against the board, its stand or any table: confirm only if the '
@@ -352,6 +366,12 @@ class Session:
         if moved.outcome not in LOOK_AFTER or not all(
                 self._near(self._from_home(arm)) for arm in self.home):
             raise Stop('fault', f'the arms did not get home: {moved.outcome}, {moved.message}')
+
+    def _body_check(self, goal):
+        """Return the RouteCheck of one `goal`, {arm: pelvis pose}, against the robot's body."""
+        self.robot.check()
+        state = self.robot.arm_state(next(iter(goal)))
+        return self.checker.body_check(state.names, state.positions, [goal])
 
     def _both_home(self):
         """Stop unless both arms are at home, before the operator reaches in."""
@@ -434,6 +454,7 @@ class Session:
                 found, tried = self._look_at_home(run)
             if not found and not run.handed_over:
                 return 'board not found', f'from home, {tried}'
+        self._tell_reach(run)
         while True:
             self.robot.check()
             if run.planner.done:
@@ -463,6 +484,60 @@ class Session:
                 self.say(f'{run.arm} arm: no usable view there ({why})')
                 if not self._find_again(run):
                     return 'board lost', why
+
+    def _tell_reach(self, run):
+        """
+        Say, before `run`'s arm moves, how many views each arm still to come can take.
+
+        The first arm speaks for all when the board stays where it is. With fewer views than
+        asked for the operator decides, with --auto too; Stop unless the answer is GO.
+        """
+        first = self.move_board or run.arm == self.arms[0]
+        if not first:
+            return
+        short = []
+        self.say('Counting the views within reach, up to three minutes. Nothing moves.')
+        for arm in (run.arm,) if self.move_board else self.arms:
+            planner, tried = self._rehearse(run, arm)
+            views, needed = planner.coverage()['views'], planner.config.min_views
+            self.say(f'{arm} arm: {views} of {needed} views are within reach'
+                     + ('' if planner.done else f' ({"; ".join(planner.gaps())}; {tried})'))
+            if views < needed:
+                short.append(f'{views} of {needed} views for the {arm} arm')
+        if short and self.operator.ask(
+                f'*** The board stands badly: only {" and ".join(short)} are within reach. ***\n'
+                'The arms are still at home. go: take what there is. stop: end the run, then '
+                'start again with the board elsewhere.', always=True) != GO:
+            raise Stop('operator', 'too few views are within reach of the board')
+
+    def _rehearse(self, run, arm):
+        """
+        Return (`arm`'s planner after every view it could take from home, _choose()'s last text).
+
+        `run` knows where the board is. Nothing moves: each view's joints are the predicted ones.
+        """
+        there = self.runs[arm]
+        state = self.robot.arm_state(arm)
+        T_home = state.T_fixed_pelvis @ self.home[arm]
+        trial = ArmRun(arm, there.camera, run.belief, self._make_planner(there.camera))
+
+        def see(T_fixed_grasp, candidate):
+            """Have the trial's planner see the board from the grasp frame's pose."""
+            trial.planner.add_view(_Expected(
+                inverse(T_fixed_grasp @ state.T_grasp_cam) @ run.belief.pose), 0, candidate)
+            trial.T_seen.append(T_fixed_grasp)
+
+        see(T_home, None)
+        tried = ''
+        while not (trial.planner.done or trial.planner.exhausted):
+            chosen, tried = self._choose(trial, state)
+            if chosen is None:
+                break
+            candidate, hops, _, check = chosen
+            state = replace(state, T_fixed_grasp=hops[-1],
+                            positions=check.positions or state.positions)
+            see(hops[-1], candidate)
+        return trial.planner, tried
 
     def _not_seen_by_others(self, run):
         """
@@ -523,16 +598,18 @@ class Session:
             scene.moved(T), self._required(run), self.settings.clearance.clearance_m,
             move.reach_m, move.reach_rad, move.joint_margin_rad))
 
-    def _way(self, run, T_goal):
+    def _way(self, run, T_goal, state=None):
         """
         Return (hops, scene, RouteCheck) of the first clear route to fixed-frame `T_goal`.
+
+        `state`: the ArmState it starts from; the measured one without it.
 
         The straight one is tried first. One that comes too near is tried with each back-off,
         and one the arm cannot follow by way of home, since the IK that follows it may get
         there from another posture. Without a clear one the check is the first that failed.
         """
         move = self.settings.move
-        state, scene = self.robot.arm_state(run.arm), self._scene(run)
+        state, scene = state or self.robot.arm_state(run.arm), self._scene(run)
         T_home = state.T_fixed_pelvis @ self.home[run.arm]
         axis, step = state.T_grasp_cam[:3, 2], (move.hop_m, move.hop_rad)
         check = None
@@ -588,16 +665,17 @@ class Session:
         return route(T_from, state.T_fixed_pelvis @ self.home[run.arm],
                      state.T_grasp_cam[:3, 2], 0.0, move.hop_m, move.hop_rad)
 
-    def _choose(self, run):
+    def _choose(self, run, start=None):
         """
         Return ((candidate, hops, scene, check) of the best clear view or None, tried).
 
         A view whose posture the arm cannot get home from is refused like one out of its reach.
+        `start`: the ArmState the arm is taken to be in; the measured one without it.
         """
         limits = self.settings.limits
         reasons = []
         for _ in range(limits.proposal_rounds):
-            state = self.robot.arm_state(run.arm)
+            state = start or self.robot.arm_state(run.arm)
             candidates = run.planner.propose(
                 run.belief.pose, run.belief.spread(), state.T_fixed_grasp @ state.T_grasp_cam,
                 state.T_fixed_pelvis @ self.home[run.arm] @ state.T_grasp_cam, limits.candidates)
@@ -605,13 +683,17 @@ class Session:
                 break
             for candidate in candidates:
                 hops, scene, check = self._way(
-                    run, candidate.T_fixed_cam @ inverse(state.T_grasp_cam))
+                    run, candidate.T_fixed_cam @ inverse(state.T_grasp_cam), start)
                 if check.why is None:
                     found = candidate, hops, scene, check
-                    check = self._check(run, state, hops + self._line_home(run, state, hops[-1]),
-                                        scene)
-                    # a way home that is only too near the board can be tried with a back-off
-                    if check.why is None or check.kind == 'clearance':
+                    way = hops + self._line_home(run, state, hops[-1])
+                    check = self._check(run, state, way, scene)
+                    if check.kind == 'clearance':
+                        # one that is only too near the board can be tried with a back-off
+                        T = inverse(state.T_fixed_pelvis)
+                        check = self.checker.body_check(
+                            state.names, state.positions, [{run.arm: T @ hop} for hop in way])
+                    if check.why is None:
                         return found, ''
                 run.planner.add_refusal(candidate, check.why, tried=False)
                 reasons.append(check.kind)
@@ -637,7 +719,9 @@ class Session:
             last = hop
         return (f'{arm} arm: {distance:.3f} m and {math.degrees(turn):.0f} deg away, by a '
                 f'{path:.3f} m path in {len(hops)} hops; closest clearance '
-                f'{check.clearance_m * 1e3:.0f} mm ({check.nearest})')
+                f'{check.clearance_m * 1e3:.0f} mm ({check.nearest})'
+                + (f", {check.body_m * 1e3:.0f} mm on the robot itself ({check.body_nearest})"
+                   if check.body_nearest else ''))
 
     def _go(self, run, hops, scene, check):
         """
@@ -669,6 +753,15 @@ class Session:
                     return Moved(moved.outcome, f'{moved.message}; stopped at hop {number} of '
                                                 f'{len(hops)}: {again.why}'), target
             target = inverse(state.T_fixed_pelvis) @ hop
+            # SAFETY: the arm stands a little off where the route's check had it
+            body = self._body_check({run.arm: target})
+            if body.why is not None:
+                if number:
+                    return Moved(moved.outcome, f'{moved.message}; stopped at hop {number} of '
+                                                f'{len(hops)}: {body.why}'), target
+                moved = Moved(REFUSED, body.why)
+                self._count(moved)
+                break
             moved = self.robot.move({run.arm: target}, settings.move.hop_timeout_s, watch)
             self._count(moved)
             if moved.outcome == STOPPED and check.start_m < least:

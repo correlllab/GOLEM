@@ -214,6 +214,8 @@ class Clear:
     def __init__(self, why=lambda request: None):
         """`why(request)`: a kind of refusal, or None."""
         self.why, self.requests = why, []
+        # what the robot's own body has against goals ({arm: pelvis pose}, ...), and all asked
+        self.body, self.goals = lambda goals: None, []
         self.clearance_m = self.start_m = 0.2
 
     def home(self, name):
@@ -227,6 +229,12 @@ class Clear:
         kind = self.why(request)
         return RouteCheck(kind and f'refused for {kind}', kind, self.clearance_m,
                           'fingers to board', self.start_m, 0.3)
+
+    def body_check(self, names, positions, goals):
+        """Return the RouteCheck of goals against the robot's own body."""
+        self.goals.append(goals)
+        why = self.body(goals)
+        return RouteCheck(why, why and 'body')
 
 
 class Asked:
@@ -1004,6 +1012,63 @@ def test_a_view_without_a_way_home_is_not_taken(make, kind, moves):
     run = make(checker=Clear(why), arms=('left',))
     run.session.run()
     assert bool(run.robot.moves) == moves
+
+
+def test_a_way_home_against_the_body_is_not_taken(make):
+    """SAFETY: a way home too near the board as well as the body does not count as the former."""
+    def why(request):
+        """Refuse every way home for the board."""
+        return 'clearance' if pose_gap(request.hops[-1], HOME['left'])[0] < 1e-6 else None
+    checker = Clear(why)
+    checker.body = lambda goals: 'the arm guard could stop it' if len(goals) > 1 else None
+    run = make(checker=checker, arms=('left',))
+    run.session.run()
+    assert not run.robot.moves
+
+
+def test_a_hop_the_arm_guard_would_stop_is_not_sent(make):
+    """SAFETY: each hop is predicted again from the measured joints, right before it is sent."""
+    checker = Clear()
+    run = make(checker=checker, arms=('left',))
+    checker.body = lambda goals: 'the arm guard could stop it' if len(goals) == 1 else None
+    outcome = run.session.run()
+    assert not run.robot.moves and outcome['arms']['left']['end'] == 'moves refused'
+
+
+@pytest.mark.parametrize('real_robot', [False, True])
+def test_the_first_way_home_is_checked_for_both_arms(make, real_robot):
+    """SAFETY: no question is asked and nothing moves when the arms cannot go home cleanly."""
+    robot, checker = SimRobot(), Clear()
+    for arm in ARMS:
+        robot.hands[arm] = translation((-0.05, 0.0, 0.0)) @ HOME[arm]
+    checker.body = lambda goals: 'the arm guard could stop it'
+    run = make(robot, checker, real_robot=real_robot)
+    outcome = run.session.run()
+    assert outcome['kind'] == 'setup' and 'cannot go home' in outcome['reason']
+    assert set(checker.goals[0][0]) == set(ARMS)
+    assert not robot.moves and not run.operator.asked
+
+
+@pytest.mark.parametrize('answer, state', [(STOP, 'stopped'), (GO, 'incomplete')])
+def test_too_few_views_are_told_before_the_first_move(make, answer, state):
+    """The operator decides at home, with --auto too, for both arms at once."""
+    run = make(checker=Clear(lambda request: 'body'), answers=[answer])
+    outcome = run.session.run()
+    assert not run.robot.moves and outcome['state'] == state
+    assert len(run.operator.always) == 1
+    assert '0 of 4 views for the left arm and 0 of 4 views for the right' in (
+        run.operator.always[0])
+
+
+def test_the_views_within_reach_are_counted_without_moving(make):
+    """A board that both arms can cover is said to be so before the first question of a move."""
+    run = make()
+    moves, say = [], run.said.append
+    run.session.say = lambda text: (say(text), moves.append((text, len(run.robot.moves))))
+    assert run.session.run()['state'] == 'complete'
+    told = [(text, count) for text, count in moves if 'views are within reach' in text]
+    assert len(told) == 2 and all(count == 0 for _, count in told)
+    assert not run.operator.always
 
 
 @pytest.mark.parametrize('kind, retraced', [('limit', True), ('clearance', False)])

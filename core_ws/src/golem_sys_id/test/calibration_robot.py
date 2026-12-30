@@ -32,7 +32,7 @@ from rclpy.qos import (  # noqa: E402
 from rclpy.time import Time  # noqa: E402
 from scipy.spatial.transform import Rotation  # noqa: E402
 from sensor_msgs.msg import CameraInfo, CompressedImage, JointState  # noqa: E402
-from std_msgs.msg import Bool  # noqa: E402
+from std_msgs.msg import Bool, String  # noqa: E402
 from test_calibration_board import CAMERAS, render  # noqa: E402
 from tf2_msgs.msg import TFMessage  # noqa: E402
 from unitree_hg.msg import LowState  # noqa: E402
@@ -139,6 +139,7 @@ class FakeRobot:
         self.image_offset_s = image_offset_s
         node, group = self.node, ReentrantCallbackGroup()
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.policy = node.create_publisher(String, '/control/active_policy', latched)
         self.heartbeat = node.create_publisher(Bool, '/safety/heartbeat', 10)
         self.lowstate = node.create_publisher(LowState, '/lowstate', QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE)) if state else None

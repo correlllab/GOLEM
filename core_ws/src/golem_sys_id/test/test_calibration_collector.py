@@ -27,6 +27,7 @@ from golem_sys_id.hand_calibration.session import (
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
+from std_msgs.msg import String
 
 
 # -- without a robot ------------------------------------------------------------------
@@ -300,6 +301,17 @@ def make_rig(monkeypatch):
     yield build
     for rig in rigs:
         rig.close()
+
+
+def test_only_the_policy_the_moves_are_predicted_for_is_accepted(make_rig):
+    """SAFETY: another policy's name, or none, refuses the run before anything moves."""
+    rig = make_rig()
+    with pytest.raises(Refused, match='no /control/active_policy'):
+        rig.robot.need_policy('best')
+    rig.fake.policy.publish(String(data='best'))
+    rig.robot.need_policy('best')
+    with pytest.raises(Refused, match='the policy best is running'):
+        rig.robot.need_policy('other')
 
 
 def test_the_robots_state_and_camera_are_read(make_rig):

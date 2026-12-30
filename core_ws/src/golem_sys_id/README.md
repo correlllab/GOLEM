@@ -99,7 +99,7 @@ checkerboard from many sides, and saves the images with the robot's poses. Then
 [`solve_hand_calibration`](#solve-a-run) works out where the cameras sit.
 
 The collector is a client of `/grasp_frame_target` on a running H1-2 simulator bringup (`lmg_sim`
-with `start_position_verified:=true`, or `h12_sim`) and sends no motor command. **It refuses ROS
+with `start_position_verified:=true`) and sends no motor command. **It refuses ROS
 domain 0 without `--real-robot` ([On the real robot](#on-the-real-robot)).**
 
 Before starting:
@@ -293,7 +293,16 @@ most a fifth. `solve.py` has the method.
 - Before a move the hand, its fingers and the arm are checked against the board, its post and the
   surface, along the straight line of each short hop and the straight joint motion. A hop is short
   enough for `golem_control`'s whole-body node to go on from the arm's present posture.
-- A view is only taken when, by the same check, the arm can go straight home from it, except that
+- Every move, the first one home too, is first played on `golem_control`'s own whole-body
+  controller, from the measured joints, and `golem_safety`'s arm guard judges it with 25 mm more
+  room than it keeps (`RESERVE_M` in `body_moves.py`). A move it could stop is not sent. In two
+  simulator runs the arms came up to 14 mm nearer to a stop than predicted; the reserve is
+  unmeasured on the real H1-2. A guard stop still ends the run with the arms held.
+- The prediction uses the arm settings of the default whole-body policy, so the program refuses to
+  start with another policy, or without the whole-body controller.
+- Before an arm first moves the program counts the views within its reach, for up to three minutes.
+  With fewer than wanted it asks, with `--auto` too, whether to go on or to move the board.
+- A view is only taken when, by the same checks, the arm can go straight home from it, except that
   the board may be in the way: a way home that backs off is looked for when it is time to return.
 - When the straight way home is out of the arm's reach or ends too near a joint's limit, home is
   tried by way of the poses the arm has seen the board from, newest first, each route checked like
@@ -382,7 +391,7 @@ docker/scripts/docker_run.sh ros bash -lc \
 `golem_safety_dump_config` loads the config with zero gains and torque and the widened estop
 range; `test/test_ankle_limits.py` the push detection, ranges and report on synthetic traces;
 `test/test_calibration_*.py` the hand-camera collector: its decisions on a simulated robot, its
-route checks, its files, its node against a fake arm server on domain 61, localhost only,
+route checks, the arm guard's prediction on recorded moves (`test/data`), its files, its node against a fake arm server on domain 61, localhost only,
 that the board's place comes out of the yaml of a swaying robot with rendered images, and
 the solver on made-up runs with a known camera, with every fault it should report;
 `test/test_launch.py` that the real file includes `safety_real.launch.py` and the sim file

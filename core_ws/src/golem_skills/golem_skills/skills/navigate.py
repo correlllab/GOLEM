@@ -26,12 +26,9 @@ from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.action import ActionClient
 
 from custom_ros_messages.action import SkillNavigate, SkillRetrieveMemory
-from golem_control.model.profile import load_profile
 
 from ..actions.execution import MotionRun
-from ..base import GRASP_POSE_WAIT_SEC
 from ..grasp_synthesis.common import robust_extents
-from ..robots import ARMS
 from .step import MAP_FRAME, is_still, wrap_angle
 
 
@@ -57,15 +54,6 @@ ARRIVAL_LOOKS = 2
 LOOK_AGAIN_SEC = 0.5
 # s of robot time between the poses the settle is judged on
 SETTLE_POLL_SEC = 0.1
-
-# rad: how far each arm joint may be from golem_control's 'home' for a walk. With the hands at
-# home as arms_at judges them, no link from the shoulder to the wrist then stands more than
-# 1 mm outside the H1-2's outline (golem_slam's nav2.yaml), which leaves the elbow 41 mm; at
-# 0.15 rad it is 10 mm. Sag and tracking error have to fit in too: unmeasured on the real H1-2.
-HOME_JOINT_TOL = 0.12
-# rad: the farthest a joint may be off 'home' for the arms to go by walk_unwind. A grasp leaves
-# up to 1.3; past this the elbow is bent the other way, and the posture can end at a joint limit
-UNWIND_MAX = 2.0
 
 # one frame of the visual memory: where the robot stood (x m, y m, yaw rad, map), how well it
 # matches the query, and its id
@@ -151,7 +139,7 @@ class NavigateSkill:
         obj = perception_name(gh.request.target_object)
         if not run.phase('planning', 0.0):
             return run.result
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        if not self.clear_the_view(gh):
             return run.abort("move to 'prep' before looking failed")
         found = self._head_look(obj, run, gh)
         if found is not None:
@@ -208,81 +196,19 @@ class NavigateSkill:
         return [RememberedFrame((p.x, p.y, p.theta), float(s), i) for p, s, i in zip(
             r.robot_poses, r.scores, r.memory_ids)], None
 
-    def arms_ready_to_walk(self, gh):
-        """
-        Bring the arms to the robot's walk_posture; return None, or why Nav2 may not drive.
-
-        SAFETY: Nav2 keeps only its outline away from obstacles, and the outline covers the
-        arms in this posture alone. A hand that holds something, or may (a silent gripper,
-        or one neither open nor shut), is not moved: what it holds would stick out too.
-
-        The arm controllers take hand poses only, so the hands can arrive with an elbow out;
-        they then go by walk_unwind once, and the joints are measured again.
-        """
-        posture = self.robot.walk_posture
-        if posture is None:
-            return None
-        halt = self.arm_halt_reason()
-        if halt is not None:
-            return halt
-        for arm in ARMS:
-            held = self.object_memory.held_by(arm)
-            if held is not None:
-                return f'the {arm} hand holds {held!r}'
-            if not self._hand_empty(arm):
-                return (f'the {arm} hand may hold something: its gripper reads neither open '
-                        'nor shut; open it first')
-        missed = "the arms did not reach 'home', where Nav2's outline covers them"
-        if not self.arms_at(posture) and not self.goto_posture('home', posture, outer_gh=gh):
-            return missed
-        off, most = self._joints_off_home()
-        if off and most <= UNWIND_MAX:
-            self.get_logger().warn(f"the hands are at 'home', but not the joints ({off}); "
-                                   'unwinding the arms')
-            if not (self.goto_posture('unwind', self.robot.walk_unwind, outer_gh=gh)
-                    and self.goto_posture('home', posture, outer_gh=gh)):
-                return f'{missed}: the joints were off ({off}) and unwinding the arms failed'
-            off, _ = self._joints_off_home()
-        if off is None:
-            return f'{missed}: the arm joints are not measured (/joint_states)'
-        if off:
-            return (f'{missed}: the hands are there, but not the joints ({off}), so an elbow '
-                    'may stand outside it')
-        return None
-
-    def _joints_off_home(self):
-        """
-        Return which measured arm joints are off golem_control's 'home', and the most (rad).
-
-        The joints are '' when all are home and None when they are not measured.
-
-        SAFETY: the hands' poses leave each elbow free to stand out, past Nav2's outline. Only
-        readings that arrive after this call count, so a silent /joint_states refuses the walk.
-        """
-        profile = load_profile(self.robot.name)
-        names = profile.enabled_joints
-        q = self.joint_positions_since(names, self.robot_now(), GRASP_POSE_WAIT_SEC)
-        if q is None:
-            return None, math.nan
-        # not <=, so that a NaN reading counts as off
-        off = {name: q[name] - home for name, home in zip(names, profile.named_configs['home'])
-               if not abs(q[name] - home) <= HOME_JOINT_TOL}
-        most = math.inf if any(map(math.isnan, off.values())) else max(map(abs, off.values()),
-                                                                       default=0.0)
-        return ', '.join(f'{name} by {rad:+.2f} rad' for name, rad in off.items()), most
-
     def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
         """
         Send one Nav2 goal to (x m, y m, yaw rad) in map; return None once there, else why.
 
         It is canceled after `limit` s of robot time, if WALK_TIMEOUT_SEC or the skill's own
-        deadline has not ended it before.
+        deadline has not ended it before. The arms stay as they are: Nav2's outline (golem_slam's
+        dynamic_footprint) takes them in, and what the hands hold.
         """
         if not self._navigate_cli.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
             return f'Nav2 {NAVIGATE_ACTION} is not available'
-        why = self.arms_ready_to_walk(gh)
-        if why is not None:
-            return why
+        halt = self.arm_halt_reason()
+        if halt is not None:
+            return halt
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = MAP_FRAME
         goal.pose.header.stamp = self.get_clock().now().to_msg()

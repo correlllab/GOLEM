@@ -512,10 +512,9 @@ class FrontierExploreSkill:
                 )
             if not run.phase('navigating', 0.5):
                 return run.result
-            # before each goal: another skill may have moved the arms since the last
-            why = self.arms_ready_to_walk(gh)
-            if why is not None:
-                return run.abort(f'not walking: {why}')
+            halt = self.arm_halt_reason()
+            if halt is not None:
+                return run.abort(f'not walking: {halt}')
             sent += 1
             log.info(
                 f'goal {sent}: ({goal.x:.2f}, {goal.y:.2f}) yaw {math.degrees(goal.yaw):.0f} '
@@ -548,7 +547,7 @@ class FrontierExploreSkill:
                 failed += 1
                 reason = (
                     'its footprint covers an obstacle now' if why == 'blocked'
-                    else f'Nav2 status {status}'
+                    else self.workspace_bounds.stopped() or f'Nav2 status {status}'
                 )
                 log.warn(
                     f'goal {sent}: failed ({reason}) after {last_end - start:.1f} s; '

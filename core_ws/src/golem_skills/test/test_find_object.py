@@ -43,7 +43,7 @@ class Skill(NavigateSkill, FindObject):
         self.silent = False
         self.params = {'memory_navigate': enabled, 'memory_min_score': 0.025,
                        'memory_max_views': 3, 'explore_timeout': explore}
-        self.robot = SimpleNamespace(prep_posture={})
+        self.robot = SimpleNamespace(prep_posture={'left': 'l', 'right': 'r'})
         self.object_memory = SimpleNamespace(hint=lambda *_: (hint, 'none'),
                                              held_by=lambda arm: self.held.get(arm))
         self.workspace_bounds = SimpleNamespace(ready=lambda: (
@@ -93,9 +93,14 @@ class Skill(NavigateSkill, FindObject):
         """Return the scripted halt."""
         return self.halt
 
-    def goto_posture(self, *_a, **_k):
+    def others_posture(self, looks):
+        """Return the posture that moves the arms of `looks` alone."""
+        return looks
+
+    def goto_posture(self, _name, posture, outer_gh=None):
         """Reach every posture."""
         self.prep += 1
+        self.moved = sorted(posture)
         return True
 
     def _step_base_pose(self, _frame=None):
@@ -450,11 +455,13 @@ def test_a_memory_that_records_nothing_ends_it():
     assert 'recorded nothing at 3 viewpoints' in s.find()[1] and len(s.walked) == 3
 
 
-def test_a_held_object_does_not_walk():
-    """The robot does not search with something in a hand."""
+@pytest.mark.parametrize('held, moved', [(['left'], ['right']), (['left', 'right'], None)])
+def test_a_search_walks_with_what_the_hands_hold(held, moved):
+    """Only an empty hand goes to 'prep'; one that holds something stays where it is."""
     s = Skill()
-    s.held = {'left': 'bottle'}
-    assert "the left hand holds 'bottle'" in s.find()[1] and not s.walked
+    s.held, s.moved = dict.fromkeys(held, 'bottle'), None
+    s.find()
+    assert s.walked and s.moved == moved
 
 
 def test_the_goals_explore_timeout_wins_over_the_default():
@@ -471,7 +478,7 @@ def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
     s = Skill()
     s.goal_end, sent = left, []
     s.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
-    s.arms_ready_to_walk = lambda _gh: None
+    s.arm_halt_reason = lambda: None
     s._navigate_cli = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
     s._send_action = lambda *_a, result_timeout, **_k: sent.append(result_timeout)
     assert NavigateSkill._walk_to(s, 1.0, 2.0, 0.0, s.run, s.gh, limit=limit) is not None

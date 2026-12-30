@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import urllib.error
 import urllib.request
 
+from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseStamped, TransformStamped
+from golem_agent import tools as tools_module
 from golem_agent.interfaces import actions, services
 from golem_agent.mcp_server import McpServer
 from golem_agent.toolnames import MOTION_TOOLS, TOOLS
@@ -15,7 +17,7 @@ from golem_agent.tools import Toolbox
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 import pytest
-from sensor_msgs.msg import CompressedImage
+from sensor_msgs.msg import CameraInfo, CompressedImage
 from std_msgs.msg import String
 
 
@@ -41,6 +43,14 @@ class _Call:
         self.canceled = True
 
 
+def _image(frame, late, data):
+    """Return an image of `frame`, `late` s after second 5."""
+    message = CompressedImage(data=data)
+    message.header.frame_id = frame
+    message.header.stamp = Time(sec=5, nanosec=int(late * 1e9))
+    return message
+
+
 class _Agent:
     """Stand in for an H1-2 AgentNode that records the goals sent."""
 
@@ -54,9 +64,14 @@ class _Agent:
         hand.pose.position.x, hand.pose.orientation.w = 0.3, 1.0
         self.latest = {'left_hand_pose': hand, 'right_hand_pose': None, 'workspace': None,
                        'robocasa_task_name': None, 'robocasa_task_goal': None,
-                       'head_color': CompressedImage(data=b'jpeg')}
+                       'head_color': _image('color_frame', 0.0, b'jpeg'),
+                       'head_depth': _image('depth_frame', 0.03, b'png'),
+                       'head_camera_info': CameraInfo(width=640, height=360)}
         self.ages = {}
         self.sent = []
+        self.located = True            # whether TF knows where the robot was
+        self.asked = []                # the service requests
+        self.found = True              # what point_object answers
 
     def age(self, name):
         """Return the age the test set, else fresh."""
@@ -64,6 +79,22 @@ class _Agent:
 
     def robot_pose(self):
         """Return no pose."""
+
+    def pose_at(self, frame, stamp):
+        """Return a pose that names the TF frame and the time it was asked for."""
+        if not self.located:
+            return None
+        pose = PoseStamped()
+        pose.header.frame_id, pose.header.stamp = frame, stamp
+        return pose
+
+    def call(self, name, request):
+        """Answer a service at once."""
+        self.asked.append((name, request))
+        response = self.service_table[name].kind.Response(success=self.found, message='so it is')
+        response.position.point.x, response.size.z = 1.5, 0.25
+        return SimpleNamespace(add_done_callback=lambda done: done(None),
+                               result=lambda: response)
 
     def halt_reason(self):
         """Return that motion is allowed."""
@@ -74,7 +105,7 @@ class _Agent:
 
     def available(self):
         """Return one server that is down."""
-        return {'step': True, 'gemini_query': False}
+        return {'step': True, 'sam_segment': False}
 
     def send_goal(self, name, goal):
         """Record the goal."""
@@ -226,8 +257,70 @@ def test_shows_pictures_and_state(served):
     assert [part.type for part in look.content] == ['text', 'image']
     assert look.content[1].mimeType == 'image/jpeg'
     state = json.loads(state.content[0].text)
-    assert state['unavailable'] == ['gemini_query'] and state['may_move'] == 'yes'
+    assert state['unavailable'] == ['sam_segment'] and state['may_move'] == 'yes'
     assert state['hands']['left']['position'] == [0.3, 0.0, 0.0]
+
+
+def test_points_at_an_object_in_a_picture_it_was_shown(served):
+    """The request holds that picture, its depth and the poses then, not what came since."""
+    agent, toolbox, server = served
+    look, = _talk(server, ('look', {}))[2]
+    assert 'frame_id 1, 640 x 360 pixels' in look.content[0].text
+    agent.latest['head_color'] = _image('color_frame', 2.0, b'newer')
+    agent.latest['head_depth'] = _image('depth_frame', 2.0, b'newer')
+    toolbox.look()
+    told, = _talk(server, ('point_at', {'frame_id': 1, 'name': 'left mug',
+                                        'box': [10, 20, 30.5, 40]}))[2]
+    (name, request), = agent.asked
+    assert name == 'point_object' and request.name == 'left mug' and request.camera == 'head'
+    assert bytes(request.image.data) == b'jpeg' and bytes(request.depth.data) == b'png'
+    assert request.camera_info.width == 640 and not request.surface
+    assert list(request.box) == [10.0, 20.0, 30.5, 40.0]
+    # the depth names the head camera's optical frame; both poses are at the picture's stamp
+    assert [(p.header.frame_id, p.header.stamp.sec, p.header.stamp.nanosec)
+            for p in (request.camera_pose, request.pelvis_pose)] == [
+                ('depth_frame', 5, 0), ('pelvis', 5, 0)]
+    assert json.loads(told.content[0].text) == {
+        'message': 'so it is', 'position': [1.5, 0.0, 0.0], 'size': [0.0, 0.0, 0.25]}
+    assert agent.sent == []
+
+
+def test_points_at_nothing_it_cannot_place(served, monkeypatch):
+    """No such picture, no box, no depth, no pose or the skills' own no: an error that says why."""
+    agent, toolbox, server = served
+    monkeypatch.setattr(tools_module, 'FRAME_WAIT_SEC', 0.0)
+    toolbox.look()
+    agent.latest['head_depth'] = _image('depth_frame', 0.2, b'png')
+    toolbox.look()
+    agent.latest['head_depth'] = _image('depth_frame', 0.0, b'png')
+    agent.located = False
+    toolbox.look()
+    agent.found = False
+    box = {'name': 'mug', 'box': [1, 2, 3, 4]}
+    answers = _talk(server, ('point_at', {'frame_id': 9, **box}),
+                    ('point_at', {'frame_id': 1, 'name': 'mug', 'box': [1, 2, 3]}),
+                    ('point_at', {'frame_id': 2, **box}), ('point_at', {'frame_id': 3, **box}),
+                    ('point_at', {'frame_id': 1, **box}))[2]
+    for answer, word in zip(answers, ('no picture 9', 'x1, y1', 'look again', 'look again',
+                                      'so it is')):
+        assert answer.isError and word in answer.content[0].text
+    assert len(agent.asked) == 1
+    for _ in range(tools_module.FRAMES_KEPT):
+        toolbox.look()
+    with pytest.raises(tools_module.Refused, match='no picture 1'):
+        toolbox.point_at(1, **box)
+
+
+def test_places_on_a_free_spot(served):
+    """The spot is pointed at as a surface, and place reads it by its name."""
+    agent, _, server = served
+    spot, place = _talk(
+        server, ('look', {}),
+        ('point_at', {'frame_id': 1, 'name': 'free corner', 'box': [1, 2, 3, 4],
+                      'surface': True}),
+        ('place', {'place_target': 'free corner', 'on_surface': True}))[2][1:]
+    assert agent.asked[0][1].surface and 'size' not in json.loads(spot.content[0].text)
+    assert not place.isError and agent.sent[0][1].use_pointing
 
 
 def test_lease_cancels_a_motion_nobody_follows():

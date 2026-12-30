@@ -15,9 +15,10 @@ from .locate import LocateSkill
 from .find_object import FindObject
 from .point_object import PointObject
 from .apply_wrench import ApplyWrenchSkill
+from .tuck_arms import TuckArmsSkill
 
 __all__ = [
     'NavigateSkill', 'GraspSkill', 'PlaceSkill',
     'FrontierExploreSkill', 'StepSkill', 'LocateSkill', 'FindObject',
-    'PointObject', 'ApplyWrenchSkill',
+    'PointObject', 'ApplyWrenchSkill', 'TuckArmsSkill',
 ]

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from custom_ros_messages.action import (
     GraspFrameTarget, SkillApplyWrench, SkillFrontierExplore, SkillGrasp, SkillLocate,
-    SkillNavigate, SkillPlace, SkillRetrieveMemory, SkillStep)
+    SkillNavigate, SkillPlace, SkillRetrieveMemory, SkillStep, SkillTuckArms)
 from custom_ros_messages.msg import DetectionBundle
 from custom_ros_messages.srv import (
     MarkMemoryStale, PointObject, SamSegment, SavePlace, SetHandPose)
@@ -128,7 +128,7 @@ def actions(robot):
     skills = {
         'navigate': SkillNavigate, 'grasp': SkillGrasp, 'place': SkillPlace,
         'frontier_explore': SkillFrontierExplore, 'step': SkillStep, 'locate': SkillLocate,
-        'apply_wrench': SkillApplyWrench,
+        'apply_wrench': SkillApplyWrench, 'tuck_arms': SkillTuckArms,
     }
     found = {name: Endpoint(kind, f'/skill/{name}', True) for name, kind in skills.items()}
     found.update({

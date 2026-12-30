@@ -534,7 +534,8 @@ class Toolbox:
         Walk to a pose on the map, round obstacles. See pose_map in get_state.
 
         The arms stay as they are, also with something in a hand. If a hand is over a table or
-        shelf, step back first: the walk does not start there. Nav2 ends near the pose: the
+        shelf, step back or call tuck_arms first: the walk does not start there. When a way is too
+        narrow with the arms as they are, tuck_arms helps too. Nav2 ends near the pose: the
         result's still_missing is what step would have to add.
         """
         target = PoseStamped()
@@ -640,6 +641,19 @@ class Toolbox:
         return self._start('apply_wrench', timeout=PUSH_SEC + hold_sec, arm=arm, wrench=wrench,
                            max_way=float(max_way_m),
                            hold_time=Duration(seconds=float(hold_sec)).to_msg())
+
+    def tuck_arms(self, time_limit_sec: float = 90.0) -> dict:
+        """
+        Draw both arms in close to the body, so that the robot gets through a narrow way.
+
+        Call it before the robot enters a narrow place, not in it: there the arms may have no room
+        to come in all the way, so step back out first. Call it too when a walk is refused because
+        an arm is over something, but not before every walk: the arms stay in until you move them.
+        It finds a free way for the arms, or says what stopped them. A hand that holds something
+        stays closed; if that does not fit before the chest, only the empty arm is drawn in. The
+        result says how wide the robot is now and was before.
+        """
+        return self._start('tuck_arms', timeout=time_limit_sec)
 
     def set_hand(self, arm: Arm, action: Literal['open', 'close']) -> dict:
         """Open or close a hand where it is. Opening drops what it holds."""

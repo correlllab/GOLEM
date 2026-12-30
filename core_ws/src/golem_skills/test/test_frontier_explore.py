@@ -427,7 +427,9 @@ class Explorer(Node, fe.FrontierExploreSkill):
         self._frontier_init()
         self.arms_ready_to_walk = lambda _gh: None  # SkillsNode's, from NavigateSkill
         self.doubt = None  # why the workspace allows no driving
-        self.workspace_bounds = SimpleNamespace(in_doubt=lambda: self.doubt)  # FindObject's
+        self.arms = None  # why no drive can start with the arms where they are
+        self.workspace_bounds = SimpleNamespace(  # FindObject's
+            in_doubt=lambda: self.doubt, arms_block=lambda: self.arms)
         self.server = ActionServer(
             self, SkillFrontierExplore, '/skill/frontier_explore',
             execute_callback=self._exec_frontier_explore,
@@ -595,10 +597,11 @@ def test_node_does_not_call_a_map_explored_that_it_could_not_drive_in(ros):
     assert f'Nav2 status {GoalStatus.STATUS_ABORTED}' in message
 
 
-def test_node_stops_at_the_first_goal_the_workspace_does_not_allow(ros):
+@pytest.mark.parametrize('cause', ['doubt', 'arms'])
+def test_node_stops_at_the_first_goal_the_workspace_does_not_allow(ros, cause):
     """A drive ended by the workspace ends the exploration with its reason, tries no other goal."""
     explorer = Explorer()
-    explorer.doubt = 'the map jumped 0.40 m'
+    setattr(explorer, cause, 'the map jumped 0.40 m')
     fake = FakeStack(_two_rooms(), (1.0, 1.0), trap=lambda _x, _y: True)
     _, handle, _ = _explore(ros, fake, explorer=explorer)
     result = handle.get_result_async()

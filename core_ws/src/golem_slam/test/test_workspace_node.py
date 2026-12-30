@@ -475,7 +475,8 @@ def test_a_drive_does_not_start_with_a_hand_over_something(world, yaw):
     time.sleep(0.4)
     world.driving = True
     assert world.wait(lambda: world.cancels > 0) and not any(world.passed)
-    assert 'step away from it first' in world.node.state().stopped
+    state = world.node.state()
+    assert 'step away from it first' in state.stopped and state.arms_block
     world.driving = False
     time.sleep(1.1)
     world.velocity, world.driving = -0.15, True
@@ -569,7 +570,9 @@ def test_drawing_the_arms_in_is_advised_only_where_that_helps(door, half, home, 
 def test_the_state_tells_of_the_narrow_way_until_it_is_old(world):
     """Whoever sent the drive reads it from the state, for PATH_MAX_AGE after the last path."""
     world.node.narrow, world.node.path_came = 'too narrow', time.monotonic()
-    assert world.node.state().stopped == 'too narrow'
+    state = world.node.state()
+    # another goal may have a wider way
+    assert state.stopped == 'too narrow' and not state.arms_block
     world.node.path_came -= PATH_MAX_AGE + 1.0
     assert world.node.state().stopped == ''
 

@@ -174,6 +174,8 @@ class _Search:
         self._now, self._start = now, now()
         self.walked, self.explored, self.remembered = 0.0, 0, 0
         self._last = None
+        # why no other walk can start either, or None
+        self.arms_block = None
 
     def on_walk(self, feedback_msg):
         """Add the way since the last Nav2 feedback of this walk."""
@@ -302,7 +304,7 @@ class FindObject:
         budget = max(1, int(self.get_parameter('memory_max_views').value))
         left, skipped, explorer, end, unrecorded = budget, [], None, None, 0
         while True:
-            why = self._stopped(run, gh)
+            why = self._stopped(run, gh) or search.arms_block
             if why is None and end is not None and self.robot_now() >= end:
                 why = f'the {explore_timeout:.0f} s explore limit was reached'
             if why:
@@ -427,6 +429,7 @@ class FindObject:
         why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk, limit=limit)
         if why is not None:
             self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
+            search.arms_block = self.workspace_bounds.arms_block()
             return None, False
         self._settle_after_walk(run, gh)
         # the observed grid is stamped by the camera's clock, not robot_now()'s

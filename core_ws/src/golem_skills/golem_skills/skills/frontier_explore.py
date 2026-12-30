@@ -554,7 +554,7 @@ class FrontierExploreSkill:
                     f'goal {sent}: failed ({reason}) after {last_end - start:.1f} s; '
                     'blacklisted'
                 )
-                doubt = self.workspace_bounds.in_doubt()
+                doubt = self.workspace_bounds.in_doubt() or self.workspace_bounds.arms_block()
                 if doubt is not None:
                     return run.abort(
                         f'not explored: the robot may not drive now: {doubt}; '

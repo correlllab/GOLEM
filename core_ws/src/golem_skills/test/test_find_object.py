@@ -41,6 +41,7 @@ class Skill(NavigateSkill, FindObject):
         self.clock, self.goal_end, self.halt = 0.0, 1e9, None
         self.walked, self.looks, self.stale, self.blocked = [], [], [], ()
         self.recording, self.held, self.prep = True, {}, 0
+        self.arms, self.sent = None, 0
         self.silent = False
         self.params = {'memory_navigate': enabled, 'memory_min_score': 0.025,
                        'memory_max_views': 3, 'explore_timeout': explore}
@@ -48,7 +49,8 @@ class Skill(NavigateSkill, FindObject):
         self.object_memory = SimpleNamespace(hint=lambda *_: (hint, 'none'),
                                              held_by=lambda arm: self.held.get(arm))
         self.workspace_bounds = SimpleNamespace(ready=lambda: (
-            (workspace, None) if workspace is not None else (None, why)))
+            (workspace, None) if workspace is not None else (None, why)),
+            arms_block=lambda: self.arms)
         self._frontier_lock = threading.Lock()
         free = np.full((60, 80), 0, dtype=np.int16)
         free[[0, -1]] = free[:, [0, -1]] = 100
@@ -146,6 +148,9 @@ class Skill(NavigateSkill, FindObject):
     def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
         """Get there, unless the place is blocked or more than `limit` s away."""
         assert ROOM.fits(x, y, yaw)[0]
+        self.sent += 1
+        if self.arms:
+            return self.arms
         if any(math.dist((x, y), b) < 0.6 for b in self.blocked):
             return 'the Nav2 goal ended with status 6'
         if math.dist(self.pose[:2], (x, y)) > limit:
@@ -442,6 +447,16 @@ def test_a_place_nav2_does_not_reach_is_not_called_empty():
     why = s.find()[1]
     assert not s.stale and (5.0, 3.0, 0.0) not in s.walked
     assert 'Nav2 did not reach' in why
+
+
+@pytest.mark.parametrize('frames', [(), [frame(5.0, 3.0, 0.0, 0.05, 'far')]])
+def test_an_arm_over_a_table_ends_the_search_at_the_first_walk(frames):
+    """No other place can be walked to either: the search says to step away and tries no more."""
+    s = Skill(frames=frames)
+    s.arms = 'an arm is over something mapped: step away from it first'
+    sighting, why = s.find()
+    assert sighting is None and s.arms in why
+    assert s.sent == 1 and not s.walked and not s.stale
 
 
 def test_a_memory_that_records_nothing_ends_it():

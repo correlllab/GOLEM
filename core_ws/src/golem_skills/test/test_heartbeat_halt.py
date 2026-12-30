@@ -355,19 +355,17 @@ def test_an_arm_goal_aborted_for_anything_else_halts_the_arms(skills, message):
 
 
 def test_a_planning_failure_in_arm_planner_does_not_halt_the_arms(skills):
-    """A planning failure in arm_planner fails only that move and records its flags."""
+    """A planning failure in arm_planner fails only that move and keeps the reason."""
     _beat(skills, True)
     skills.arm_planner = Mock()
     skills.arm_planner.plan.return_value = PlanOutcome(
-        ok=False, poses=[], message='goal brings left_grasp_frame within 0.02 m of an obstacle',
-        way_unchecked=False, goal_blocked=True)
+        ok=False, poses=[], message='goal brings left_grasp_frame within 0.02 m of an obstacle')
     pose = robot_profile('h12').prep_posture['left']
     target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
     assert not skills._send_split_or_planned(
         {'left': target}, {'left': None}, 5.0, None, True, 'posture', None, 0.01, 0.05)
     assert skills.arm_halt_reason() is None
-    assert skills._last_planning_failed and skills._last_goal_blocked
-    assert not skills._last_way_unchecked
+    assert skills._last_planning_failed and 'obstacle' in skills._last_plan_message
 
 
 @pytest.mark.parametrize('travel', [{'left': 0.21}, {}])
@@ -393,17 +391,16 @@ def test_a_goal_that_is_not_sent_leaves_no_word_of_the_one_before(skills):
     _beat(skills, True)
     skills.arm_planner = Mock()
     skills.arm_planner.plan.return_value = PlanOutcome(
-        ok=False, poses=[], message='goal brings x near an obstacle',
-        way_unchecked=False, goal_blocked=True)
+        ok=False, poses=[], message='goal brings x near an obstacle')
     pose = robot_profile('h12').prep_posture['left']
     target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
     assert not skills._send_split_or_planned(
         {'left': target}, {'left': None}, 5.0, None, True, 'move', None, 0.01, 0.05)
-    assert skills._last_planning_failed and skills._last_goal_blocked
+    assert skills._last_planning_failed
     _beat(skills, False)
     assert not skills._send_split_or_planned(
         {'left': target}, {'left': None}, 5.0, None, True, 'move', None, 0.01, 0.05)
-    assert not skills._last_planning_failed and not skills._last_goal_blocked
+    assert not skills._last_planning_failed and not skills._last_plan_message
 
 
 def test_the_planners_own_words_are_known():

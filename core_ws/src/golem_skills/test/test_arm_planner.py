@@ -8,8 +8,8 @@ from builtin_interfaces.msg import Time
 from custom_ros_messages.srv import PlanArmTrajectory
 from trajectory_msgs.msg import JointTrajectoryPoint
 from golem_skills.arm_planner import (
-    ArmPlanClient, OBSTACLES_UNKNOWN, goal_blocked, joint_travel, no_planner,
-    obstacles_unknown, sample_trajectory_poses, trajectory_to_poses,
+    ArmPlanClient, OBSTACLES_UNKNOWN, joint_travel, obstacles_unknown,
+    sample_trajectory_poses, trajectory_to_poses,
 )
 from golem_skills.grasp_synthesis.common import pose_at
 from golem_skills.perception_utils import pose_quat, pose_xyz, quat_geodesic
@@ -85,13 +85,10 @@ def test_joint_travel_is_the_farthest_from_the_start_and_shares_the_torso():
         {'left': 0.8, 'right': 0.3})
 
 
-def test_refusal_classifiers():
-    """Refusal helper classifiers recognize obstacles, missing planner, and goal blocks."""
+def test_a_refusal_for_missing_obstacles_is_told_from_one_for_an_obstacle():
+    """Only missing or stale clouds are worth asking the planner again."""
     assert obstacles_unknown(OBSTACLES_UNKNOWN + 'no cloud yet')
     assert not obstacles_unknown('goal brings left_wrist within 0.02 m of an obstacle')
-    assert goal_blocked('goal brings left_wrist within 0.02 m of an obstacle')
-    assert no_planner('the planner service /plan_arm_trajectory did not appear within 5 s')
-    assert not no_planner('no valid path found')
 
 
 def test_arm_plan_client_retries_once_on_obstacles_unknown():

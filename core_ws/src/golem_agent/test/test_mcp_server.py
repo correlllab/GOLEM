@@ -325,7 +325,9 @@ def _located(agent, toolbox, facing=True):
     result.anchored.header.stamp.sec = 4
     if facing:
         result.pose.header = result.anchored.header
-        result.pose.pose.position.x, result.pose.pose.orientation.z = 1.0, 1.0
+        result.pose.pose.position.x = 1.0
+        # half a turn about z
+        result.pose.pose.orientation.z, result.pose.pose.orientation.w = 1.0, 0.0
         result.surface_error = 0.1
     call.ended = call.succeeded = True
 

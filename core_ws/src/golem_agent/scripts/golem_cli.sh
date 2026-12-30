@@ -47,7 +47,7 @@ if [ "$DOMAIN" = 0 ]; then
 fi
 
 # toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)
-READ='get_state look wait_goal cancel recall get_robocasa_task give_feedback'
+READ='get_state look wait_goal cancel recall get_object_pose get_robocasa_task give_feedback'
 MOTION='step go_to navigate explore locate grasp place move_hand set_hand'
 ALLOWED=$READ
 [ "$YES" = 0 ] || ALLOWED="$READ $MOTION"

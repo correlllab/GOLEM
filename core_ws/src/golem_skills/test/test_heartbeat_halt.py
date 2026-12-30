@@ -324,7 +324,7 @@ def test_a_sliding_base_cancels_the_arm_goal_in_flight_until_the_next_goal(skill
     def move():
         """Move the arms under the watch."""
         with skills.watch_pelvis(np.eye(4)):
-            outcome.append(skills.goto_posture('prep', POSTURE, plan=False))
+            outcome.append(_straight_to_prep(skills))
 
     caller = threading.Thread(target=move)
     caller.start()

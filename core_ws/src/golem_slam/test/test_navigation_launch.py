@@ -39,10 +39,6 @@ PROFILES = {
            'finger_pairs': []},
 }
 
-# where each robot's hands are inside Nav2's outline, m in base_footprint
-HANDS = {'h12': [['left_grasp_frame', 0.466, 0.2095], ['right_grasp_frame', 0.466, -0.2095]],
-         'g1': []}
-
 
 def _description():
     """Return the installed navigation.launch.py's launch description."""
@@ -122,8 +118,8 @@ def test_robot_is_required_and_the_files_default_per_robot():
     declared = {a.name: a for a in _description().entities
                 if isinstance(a, DeclareLaunchArgument)}
     assert set(declared) == {'robot', 'use_sim_time', 'fast_lio_config', 'nav2_params_file',
-                             'octomap_params_file', 'slam_params_file', 'arm_footprint',
-                             'nav_cmd_vel_topic', 'places_dir', 'load_map'}
+                             'octomap_params_file', 'slam_params_file', 'nav_cmd_vel_topic',
+                             'places_dir', 'load_map'}
     assert declared['robot'].default_value is None
 
 
@@ -169,7 +165,9 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
     assert values['footprint'] == local_footprint(nav2)
     assert values['confirmed'] is False
     assert values['stop_margin'] > 0.0
-    assert yaml.safe_load(values['hands']) == HANDS[robot]
+    with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as source:
+        footprint = yaml.safe_load(source)['footprint']
+    assert all(values[k] == footprint[k] for k in ('reach_max', 'arms_home'))
     with open(nav2) as source:
         params = yaml.safe_load(source)
     for name in ('global', 'local'):
@@ -261,7 +259,7 @@ def test_profiles_drive_the_differences(robot):
         'self_filter': {'finger_pairs': profile['finger_pairs']},
         'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0, 'obstacle_min': 0.09,
                       'obstacle_max': profile['obstacle_max']},
-        'workspace': {'stop_margin': 0.5, 'hands': HANDS[robot]},
+        'workspace': {'stop_margin': 0.5},
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)
@@ -291,20 +289,6 @@ def test_profiles_drive_the_differences(robot):
     assert ('footprint', '/local_costmap/footprint') in remaps(context, footprint)
 
 
-def test_arm_footprint_false_leaves_the_costmap_its_own_footprint():
-    """
-    arm_footprint:=false starts no dynamic_footprint, so nothing rewrites Nav2's footprint.
-
-    Each footprint message can turn MPPI's commands into NaN (navigation_launch.py).
-    """
-    context, actions = pipeline('h12', arm_footprint='false')
-    without = nodes(context, actions)
-    assert not [name for name, (node, _, _) in without.items()
-                if any('footprint' in target for _, target in remaps(context, node))]
-    context, actions = pipeline('h12')
-    assert set(nodes(context, actions)) - set(without) == {'dynamic_footprint'}
-
-
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_a_stale_nav2_command_ends_within_half_a_second(robot):
     """
@@ -319,21 +303,24 @@ def test_a_stale_nav2_command_ends_within_half_a_second(robot):
     assert 0.3 < smoother['velocity_timeout'] <= 0.5
 
 
-def test_nav2_checks_the_whole_outline_against_obstacles():
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_nav2_checks_the_whole_outline_against_obstacles(robot):
     """
-    The local costmap's inflation reaches the H1-2's farthest footprint corner.
+    The local costmap's inflation reaches as far as the outline may with the arms.
 
     MPPI's ObstaclesCritic skips the footprint wherever the robot's centre has no cost, so with
     a smaller radius it drives a corner into an obstacle the costmap holds. The critic reads
     that costmap's cost back as a distance, so its two inflation values must be the costmap's.
     """
     padding = 0.01  # Nav2's default footprint_padding
-    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+    with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as f:
         config = yaml.safe_load(f)
+    with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as f:
+        reach_max = yaml.safe_load(f)['footprint']['reach_max']
     costmap = config['local_costmap']['local_costmap']['ros__parameters']
     inflation = costmap['inflation_layer']
-    corners = np.abs(yaml.safe_load(costmap['footprint'])) + padding
-    assert inflation['inflation_radius'] >= np.linalg.norm(corners, axis=1).max()
+    body = np.linalg.norm(yaml.safe_load(costmap['footprint']), axis=1).max()
+    assert body < reach_max <= inflation['inflation_radius'] - padding
     critic = config['controller_server']['ros__parameters']['FollowPath']['ObstaclesCritic']
     for key in ('inflation_radius', 'cost_scaling_factor'):
         assert critic[key] == inflation[key]

@@ -1,9 +1,15 @@
 """Test the footprint geometry and the arm-goal check of golem_slam.dynamic_footprint."""
-from action_msgs.msg import GoalStatus, GoalStatusArray
-from golem_slam.dynamic_footprint import (arm_goal_live, body_only_reason, box_corners,
-                                          convex_hull, footprint, moved, parse_polygon)
+from types import SimpleNamespace
+
+from geometry_msgs.msg import TransformStamped
+from golem_slam.dynamic_footprint import (
+    box_corners, circle, convex_hull, DynamicFootprint, footprint, moved, parse_polygon)
 import numpy as np
 import pytest
+import rclpy
+from rclpy.duration import Duration
+from rclpy.parameter import Parameter
+from visualization_msgs.msg import Marker
 
 BODY = parse_polygon('[[0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275]]')
 
@@ -71,30 +77,70 @@ def test_moved_by_tolerance():
     assert moved(BODY, BODY[:3], 0.03)
 
 
-def status_array(*states):
-    """Return a GoalStatusArray with one goal in each state."""
-    msg = GoalStatusArray()
-    msg.status_list = [GoalStatus(status=s) for s in states]
-    return msg
+def test_a_circle_is_never_cut():
+    """SAFETY: the polygon round a hand has the whole circle inside it."""
+    points = circle((0.4, -0.2), 0.3)
+    middle = (points + np.roll(points, 1, axis=0)) / 2.0 - (0.4, -0.2)
+    assert np.linalg.norm(middle, axis=1).min() >= 0.3 - 1e-9
 
 
-def test_live_goals_drop_the_arms():
-    """Accepted, executing and cancelling goals count as live; finished ones do not."""
-    assert not arm_goal_live([])
-    assert not arm_goal_live([status_array(GoalStatus.STATUS_SUCCEEDED,
-                                           GoalStatus.STATUS_ABORTED,
-                                           GoalStatus.STATUS_CANCELED)])
-    for state in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING,
-                  GoalStatus.STATUS_CANCELING):
-        assert arm_goal_live([status_array(GoalStatus.STATUS_SUCCEEDED),
-                              status_array(state)])
+@pytest.fixture
+def node():
+    """Yield the node with one arm link and a TF tree the test fills."""
+    rclpy.init()
+    made = DynamicFootprint(parameter_overrides=[
+        Parameter('arm_links', value=['hand']),
+        Parameter('body_footprint', value='[[0.2, 0.2], [0.2, -0.2], [-0.2, -0.2], [-0.2, 0.2]]')])
+    made.boxes = {'hand': (np.full(3, -0.05), np.full(3, 0.05))}
+    made.sent = []
+    made.pub = SimpleNamespace(publish=lambda msg: made.sent.append(
+        np.array([(p.x, p.y) for p in msg.points])))
+
+    def place(frame, x, y, age=0.0):
+        """Put `frame` at (x, y) in base_footprint, `age` s ago."""
+        t = TransformStamped()
+        t.header.frame_id, t.child_frame_id = 'base_footprint', frame
+        t.header.stamp = (made.get_clock().now() - Duration(seconds=age)).to_msg()
+        t.transform.translation.x, t.transform.translation.y = x, y
+        t.transform.rotation.w = 1.0
+        made.tf_buffer.set_transform(t, 'test')
+    made.place = place
+    yield made
+    made.destroy_node()
+    rclpy.shutdown()
 
 
-def test_the_arms_count_only_after_the_controller_starts_up():
-    """Before the ready topic's first message, or during a live arm goal, the body is alone."""
-    done = [status_array(GoalStatus.STATUS_SUCCEEDED)]
-    live = [status_array(GoalStatus.STATUS_EXECUTING)]
-    assert 'starting up' in body_only_reason(False, done, '/left_grasp_frame_pose')
-    assert '/left_grasp_frame_pose' in body_only_reason(False, done, '/left_grasp_frame_pose')
-    assert body_only_reason(True, live, '/left_grasp_frame_pose') == 'an arm goal is in flight'
-    assert body_only_reason(True, done, '/left_grasp_frame_pose') is None
+def _hold(node, reach):
+    """Say that the left hand reaches `reach` m from its frame, and the right one nothing."""
+    for topic, size in zip(node.hand_topics, (reach, 0.0)):
+        ball = Marker()
+        ball.header.frame_id, ball.scale.x = 'grasp', 2.0 * size
+        node.hands[topic] = ball
+
+
+def test_a_held_object_widens_the_outline(node):
+    """The outline reaches as far past the hand's frame as the skills say."""
+    node.place('hand', 0.4, 0.0)
+    node.place('grasp', 0.5, 0.0)
+    _hold(node, 0.3)
+    node._tick()
+    assert node.sent[-1][:, 0].max() == pytest.approx(0.8, abs=0.02)
+
+
+def test_hands_nobody_speaks_for_count_as_full(node):
+    """SAFETY: without the skills' word every arm box is unknown_padding wider."""
+    node.place('hand', 0.4, 0.0)
+    node._tick()
+    assert node.sent[-1][:, 0].max() == pytest.approx(0.4 + 0.05 + 0.15)
+
+
+@pytest.mark.parametrize('lost', ['old', 'none', 'hand frame'])
+def test_an_arm_nobody_can_place_gives_no_outline(node, lost):
+    """SAFETY: without the place of an arm nothing goes out, and so Nav2 is not let through."""
+    _hold(node, 0.1)
+    if lost != 'none':
+        node.place('hand', 0.4, 0.0, age=2.0 if lost == 'old' else 0.0)
+    if lost != 'hand frame':
+        node.place('grasp', 0.5, 0.0)
+    node._tick()
+    assert not node.sent

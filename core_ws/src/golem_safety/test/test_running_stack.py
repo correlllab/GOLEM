@@ -41,6 +41,13 @@ def test_each_topic_of_a_running_layer_is_found(publish, name, topic):
     assert running_stack.other_writers() == {topic: name}
 
 
+def test_other_topics_are_looked_for_when_named(publish):
+    """A caller's own topics replace the safety layer's."""
+    publish('safety_node', '/lowcmd')
+    publish('mapper', '/a_map')
+    assert running_stack.other_writers(topics=('/a_map',)) == {'/a_map': 'mapper'}
+
+
 def test_a_free_robot_is_looked_at_for_the_whole_time(publish):
     """Other topics don't count, and nothing found is only believed after LOOK_SECONDS."""
     publish('leg_node', '/safety/lowcmd_lower_in')

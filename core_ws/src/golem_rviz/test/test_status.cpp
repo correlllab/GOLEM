@@ -42,6 +42,8 @@ TEST(Status, ShowsLogEntriesAsText)
 {
   const QString html = golem_rviz::log_html(R"({"kind": "text", "text": "<b>a</b>\nb"})");
   EXPECT_TRUE(html.contains("agent: ") && html.contains("&lt;b&gt;a&lt;/b&gt;<br>b"));
+  const QString warning = golem_rviz::log_html(R"({"kind": "warning", "text": "w"})");
+  EXPECT_TRUE(warning.contains("warning: ") && !warning.contains("error: "));
   EXPECT_TRUE(golem_rviz::log_html("no json").contains("no json"));
 }
 

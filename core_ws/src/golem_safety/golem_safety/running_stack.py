@@ -27,9 +27,12 @@ UNANNOUNCED = ('NODE_NAME_UNKNOWN', 'CREATED_BY_BARE_DDS_APP')
 LOOKED = 'golem_safety_looked_for_another_stack'
 
 
-def other_writers(seconds: float = LOOK_SECONDS) -> dict[str, str]:
+def other_writers(seconds: float = LOOK_SECONDS,
+                  topics: tuple[str, ...] = TOPICS) -> dict[str, str]:
     """
-    Return {topic: its publishers' node names} of a safety layer that runs on this domain.
+    Return {topic: its publishers' node names} of the topics that are published on this domain.
+
+    By default the topics are those of a running safety layer.
 
     Looks for `seconds` of wall time, or until it finds one, with a node of its own that
     publishes none of these topics. A program that is no ROS node, Unitree's own among them, is
@@ -42,7 +45,7 @@ def other_writers(seconds: float = LOOK_SECONDS) -> dict[str, str]:
                                  enable_rosout=False, start_parameter_services=False)
         end = time.monotonic() + seconds
         while True:
-            found = {topic: _names(node.get_publishers_info_by_topic(topic)) for topic in TOPICS}
+            found = {topic: _names(node.get_publishers_info_by_topic(topic)) for topic in topics}
             found = {topic: names for topic, names in found.items() if names}
             if any(names != NOT_ROS for names in found.values()) or time.monotonic() >= end:
                 node.destroy_node()

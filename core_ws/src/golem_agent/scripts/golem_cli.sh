@@ -20,6 +20,8 @@ set -euo pipefail
 
 usage() { sed -n '2,/^#$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 fail() { echo "golem_cli.sh: $*" >&2; exit 1; }
+# chat.py tells a warning from an error by this prefix
+warn() { echo "golem_cli.sh: warning: $*" >&2; }
 
 AGENT=${1:-}
 case "$AGENT" in claude|agy|codex) shift ;; *) usage ;; esac
@@ -39,10 +41,10 @@ DOMAIN=$(sed -nE 's/^\{"domain": ?([0-9]+)\}$/\1/p' <<< "$ANSWER")
 [ -n "$DOMAIN" ] || fail "$BASE is not golem_agent"
 if [ "$DOMAIN" = 0 ]; then
     if [ "$UNATTENDED" = 1 ]; then
-        echo 'golem_cli.sh: DOMAIN 0, THE REAL ROBOT. It moves without asking: keep the estop in hand.' >&2
+        warn 'DOMAIN 0, THE REAL ROBOT. It moves without asking: keep the estop in hand.'
     else
         [ "$YES" = 0 ] || fail '--yes is refused on domain 0: a person confirms every motion of the real robot'
-        echo 'golem_cli.sh: DOMAIN 0, THE REAL ROBOT. Confirm a motion only with the estop in hand.' >&2
+        warn 'DOMAIN 0, THE REAL ROBOT. Confirm a motion only with the estop in hand.'
     fi
 fi
 

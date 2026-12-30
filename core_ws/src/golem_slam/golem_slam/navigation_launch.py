@@ -49,7 +49,7 @@ PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height')
                  ('floor_map', 'obstacle_min'), ('floor_map', 'obstacle_max'),
                  ('footprint', 'arm_links'), ('footprint', 'padding'),
                  ('footprint', 'reach_max'), ('footprint', 'arms_tucked'),
-                 ('workspace', 'stop_margin'))
+                 ('workspace', 'stop_margin'), ('workspace', 'max_speed'))
 
 
 def loaded_place(places_dir, name, robot):
@@ -287,6 +287,7 @@ def _pipeline(context):
                      'confirmed': confirmed,
                      'footprint': ParameterValue(body_footprint, value_type=str),
                      'stop_margin': float(profile['workspace']['stop_margin']),
+                     'max_speed': float(profile['workspace']['max_speed']),
                      'reach_max': float(profile['footprint']['reach_max']),
                      'arms_tucked': ParameterValue(profile['footprint']['arms_tucked'],
                                                    value_type=str),

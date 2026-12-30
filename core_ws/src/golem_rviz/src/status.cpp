@@ -57,7 +57,8 @@ QString log_html(const QString & entry)
   static const QMap<QString, QPair<QString, QString>> kinds = {
     {"prompt", {"you: ", "#1565c0"}}, {"text", {"agent: ", "#000000"}},
     {"tool", {"tool: ", "#6a1b9a"}}, {"result", {"result: ", "#616161"}},
-    {"error", {"error: ", "#c62828"}}, {"note", {"", "#2e7d32"}}};
+    {"warning", {"warning: ", "#e65100"}}, {"error", {"error: ", "#c62828"}},
+    {"note", {"", "#2e7d32"}}};
   const QJsonObject json = QJsonDocument::fromJson(entry.toUtf8()).object();
   const bool known = json["text"].isString();
   const auto style = kinds.value(json["kind"].toString(), {"", "#000000"});

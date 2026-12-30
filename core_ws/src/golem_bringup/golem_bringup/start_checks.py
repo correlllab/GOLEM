@@ -4,7 +4,7 @@ Say in the desktop's launch terminal what the skills would be missing on the rea
 Every CHECK_SEC the node looks at:
 - what drives the robot (the whole-body policy, the leg controller or neither, from their
   latched topics);
-- the map's publisher: another one means the robot's SLAM restarted (said once);
+- the map's publisher: another one means SLAM restarted (said once);
 - the robot's clock against this computer's, from the stamps it puts on /joint_states;
 - the arm planner's service;
 - the rate of each camera's colour and aligned depth, counted on the camera_info published
@@ -30,7 +30,7 @@ from sensor_msgs.msg import CameraInfo, JointState
 from std_msgs.msg import String
 
 # camera namespace -> its frames per second as cl_realsense's launch files set them
-CAMERAS = {'head': 15.0, 'left_hand': 30.0, 'right_hand': 30.0}
+CAMERAS = {'head': 15.0, 'left_hand': 15.0, 'right_hand': 15.0}
 # what is counted -> the camera_info topic under /realsense/<camera>/ beside it
 STREAMS = {'colour': 'color/camera_info', 'aligned depth': 'aligned_depth_to_color/camera_info'}
 PLAN_SERVICE = '/plan_arm_trajectory'

@@ -159,7 +159,7 @@ The sim bringup starts the state publishers, `estop_node` on the sim's estop box
 delays (3 s, 5 s), the RL lower-body controller and nav. `lmg_sim.launch.py` runs the
 whole-body policy instead. `h12_desktop.launch.py` starts the SAM, YOLO, GraspGen
 and embedding model servers, the skills node, the object memory and RViz beside either, on the sim's clock on any domain but
-0. Common arguments:
+0; on the real robot it runs SLAM and Nav2 as well. Common arguments:
 
 ```bash
 ros2 launch golem_bringup h12_sim.launch.py policy:=fame
@@ -167,7 +167,7 @@ ros2 launch golem_bringup h12_desktop.launch.py use_rviz:=false use_skills:=fals
 ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen
 ```
 
-Every bringup starts a new map unless `load_map` names a
+Every launch that navigates starts a new map unless `load_map` names a
 [saved place](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_slam/README.md#saved-places):
 then it starts with that place's obstacles and boundary polygon, and the robot finds itself
 in them.
@@ -279,8 +279,18 @@ ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 
 Both hand cameras start with the onboard launch, 15 s after the head camera
 (`use_hand_cameras:=false` leaves them out). The companion desktop runs
-`h12_desktop.launch.py` for the model servers, skills and RViz, the same command for
-every onboard launch. Its `start check:` lines name what the robot runs. After an estop restart it too.
+`h12_desktop.launch.py` for SLAM and Nav2, the model servers, skills and RViz. Its `start check:` lines name what the robot runs. After an estop restart it too.
+
+**SLAM and Nav2 run on the desktop**, to keep their load off the onboard computer. Give
+`load_map:=<place>` to the desktop launch; places are saved on the desktop too. The default suits
+`lmg_real.launch.py`; for `h12_real.launch.py` add `nav_cmd_vel_topic:=/cmd_vel`, or Nav2's
+velocities reach no controller. To run them onboard instead, start the onboard launch with
+`use_slam:=true` and the desktop with `use_slam:=false`: never both, as two Nav2s would command
+the robot. A second one is refused at the start, unless both start within 2 s.
+
+**Before any Nav2 goal the clocks of the two computers must agree** (no `start check: clock`
+warning): the navigation stops the robot by the age of its pose, which a wrong clock hides.
+Without the desktop or its cable the robot stops walking and stands.
 
 `bag_name:=<name>` on `h12_desktop.launch.py` also records the robot's state, commands, motion
 and log to `core_ws/src/golem_sys_id/bags/<name>` until Ctrl-C, without pictures or point

@@ -288,6 +288,11 @@ def test_lmg_sends_nav2_to_the_policys_second_input(monkeypatch):
     for launch_file in ('lmg_sim.launch.py', 'lmg_real.launch.py'):
         topic = _passed_to(launch_file, 'navigation.launch.py')['nav_cmd_vel_topic']
         assert topic == NAV_CMD_VEL_TOPIC, launch_file
+    # the desktop's default is lmg_real's topic; it is named for h12_real
+    assert _passed_to('h12_desktop.launch.py', 'navigation.launch.py')[
+        'nav_cmd_vel_topic'] == NAV_CMD_VEL_TOPIC
+    assert _passed_to('h12_desktop.launch.py', 'navigation.launch.py',
+                      nav_cmd_vel_topic='/cmd_vel')['nav_cmd_vel_topic'] == '/cmd_vel'
     for launch_file in ('h12_sim.launch.py', 'h12_real.launch.py'):
         passed = _passed_to(launch_file, 'navigation.launch.py')
         assert 'nav_cmd_vel_topic' not in passed, launch_file
@@ -297,6 +302,7 @@ def test_lmg_sends_nav2_to_the_policys_second_input(monkeypatch):
     ('h12_sim.launch.py', 'navigation.launch.py'), ('lmg_sim.launch.py', 'navigation.launch.py'),
     ('h12_real.launch.py', 'navigation.launch.py'), ('lmg_real.launch.py', 'navigation.launch.py'),
     ('h12_real_slam.launch.py', 'navigation.launch.py'),
+    ('h12_desktop.launch.py', 'navigation.launch.py'),
     ('h12_mac_sim.launch.py', 'h12_sim.launch.py'), ('g1_sim.launch.py', 'g1_core.launch.py'),
     ('g1_real_robot.launch.py', 'g1_core.launch.py')])
 def test_every_bringup_loads_a_map_only_when_told(monkeypatch, launch_file, included):

@@ -32,6 +32,7 @@ import threading
 
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import SkillFrontierExplore
+from golem_slam.drive_sign import DriveSign
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
@@ -286,6 +287,7 @@ class FrontierExploreSkill:
             self.tf_listener = TransformListener(self.tf_buffer, self)
         self._frontier_nav = ActionClient(
             self, NavigateToPose, '/navigate_to_pose', callback_group=cb_group)
+        self._frontier_sign = DriveSign(self)
         self._frontier_markers = self.create_publisher(
             MarkerArray, MARKER_TOPIC, 10)
         self._frontier_ready = True
@@ -364,12 +366,18 @@ class FrontierExploreSkill:
         arr.markers.append(wipe)
         self._frontier_markers.publish(arr)
 
-    def _frontier_wait(self, future, timeout, gh=None):
-        """Return future result, or None after timeout s (node clock) or on gh cancel."""
+    def _frontier_wait(self, future, timeout, gh=None, drive=None):
+        """
+        Return future result, or None after timeout s (node clock) or on gh cancel.
+
+        drive: the handle of a running Nav2 goal, to sign meanwhile (golem_slam.drive_sign).
+        """
         done = threading.Event()
         future.add_done_callback(lambda _: done.set())
         end = self.now() + timeout
         while not done.is_set():
+            if drive is not None:
+                self._frontier_sign.sign(drive)
             if (
                 (gh is not None and gh.is_cancel_requested)
                 or self.now() >= end
@@ -402,7 +410,7 @@ class FrontierExploreSkill:
         end, why, checked = self.now() + timeout, None, None
         while True:
             response = self._frontier_wait(
-                result, min(1.0, max(0.0, end - self.now())), gh)
+                result, min(1.0, max(0.0, end - self.now())), gh, drive=handle)
             if response is not None:
                 return response.status, None
             if gh.is_cancel_requested or self.now() >= end or not self.context.ok():

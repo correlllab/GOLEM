@@ -13,6 +13,7 @@ from custom_ros_messages.action import GraspFrameTarget, SkillRetrieveMemory, Sk
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from golem_agent.goals import Refused
 from golem_agent.node import AgentNode
+from golem_slam.drive_sign import SIGN_TOPIC
 from golem_slam.workspace import Workspace, WorkspaceState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
@@ -27,6 +28,7 @@ from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
+from unique_identifier_msgs.msg import UUID
 from unitree_hg.msg import LowState
 
 
@@ -233,6 +235,25 @@ def test_cancels_a_motion(robot, make_agent):
         assert step.wait(5.0) and not step.succeeded
     assert robot.ended == [('/skill/step', 'canceled')] * 2
     assert agent.cancel_motion() is None
+
+
+def test_signs_its_nav2_drive_and_no_skill(robot, make_agent):
+    """SAFETY: the drive's own id goes out several times a second until the drive has ended."""
+    agent, signs = make_agent(require_workspace=False), []
+    robot.node.create_subscription(UUID, SIGN_TOPIC, lambda m: signs.append(bytes(m.uuid)), 10)
+    step = agent.send_goal('step', SkillStep.Goal())
+    time.sleep(0.6)
+    agent.cancel_motion()
+    assert step.wait(5.0) and not signs
+    drive = agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
+    assert _until(lambda: len(signs) > 3, 3.0)
+    assert set(signs) == {bytes(drive.handle.goal_id.uuid)}
+    agent.cancel_motion()
+    assert drive.wait(5.0)
+    time.sleep(0.3)
+    count = len(signs)
+    time.sleep(0.6)
+    assert len(signs) == count
 
 
 def test_the_cancel_service_succeeds_once_nothing_moves(robot, make_agent):

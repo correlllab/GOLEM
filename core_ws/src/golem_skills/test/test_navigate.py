@@ -37,6 +37,7 @@ def test_viewpoints_aim_at_the_middle_of_a_view():
 def test_the_arms_stay_as_they_are_for_a_walk():
     """Nothing asks where the arms are; a guard's stop is told in the guard's own words."""
     skill = SimpleNamespace(
+        drive_sign=SimpleNamespace(sign=None),
         arm_halt_reason=lambda: None, workspace_bounds=SimpleNamespace(stopped=lambda: why),
         get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time)),
         _navigate_cli=SimpleNamespace(wait_for_server=lambda timeout_sec: True),

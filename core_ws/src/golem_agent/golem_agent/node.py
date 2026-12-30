@@ -26,6 +26,7 @@ import time
 
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import PoseStamped
+from golem_slam.drive_sign import DriveSign
 from golem_slam.workspace import WorkspaceState
 import rclpy
 from rclpy.action import ActionClient
@@ -134,6 +135,7 @@ class AgentNode(Node):
 
         self.create_service(Trigger, '/agent/cancel_motion', self._on_cancel_motion)
 
+        self._drive_sign = DriveSign(self)
         # SAFETY: steady timers: the heartbeat watch must run while a sim's /clock stands still
         steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(WATCH_PERIOD_SEC, self._watch_heartbeat, clock=steady)
@@ -334,7 +336,7 @@ class AgentNode(Node):
         return response
 
     def _watch_heartbeat(self):
-        """Cancel the running motion goal when motion must stop."""
+        """Cancel the running motion goal when motion must stop; sign a drive that may go on."""
         with self._motion_lock:
             if self._motion is None or self._motion.done():
                 return
@@ -343,6 +345,8 @@ class AgentNode(Node):
                 self.get_logger().error(f'canceling {self._motion.name}: {reason}',
                                         throttle_duration_sec=1.0)
                 self._motion.cancel()
+            elif self._motion.name in NAV2_GOALS and self._motion.handle is not None:
+                self._drive_sign.sign(self._motion.handle)
 
     def stop(self):
         """Refuse further motion and cancel the running goal; return its GoalCall or None."""

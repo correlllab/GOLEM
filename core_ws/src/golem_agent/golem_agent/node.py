@@ -30,6 +30,7 @@ from golem_slam.workspace import WorkspaceState
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
+from rclpy.duration import Duration
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -37,8 +38,9 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_ros import Buffer, LookupException, TransformException, TransformListener
 
+from .annotate import pose_matrix
 from .goals import GoalCall, Refused
 from .interfaces import actions, NAV2_GOALS, ROBOTS, services, streams
 
@@ -54,6 +56,8 @@ HEARTBEAT_TIMEOUT_SEC = 0.5
 WORKSPACE_MAX_AGE_SEC = 1.0
 # s between looks at the heartbeat while a goal runs
 WATCH_PERIOD_SEC = 0.05
+# s of ROS time a transform for a picture that is newer than TF is waited for
+TF_WAIT_SEC = 0.3
 # s of wall time the exit waits for a canceled motion to end; a skill can need 10 s
 EXIT_CANCEL_SEC = 12.0
 # m, rad: the farthest one hand goal may be from where the hand is, golem_skills'
@@ -167,6 +171,16 @@ class AgentNode(Node):
         heard = self._heard.get(name)
         return float('inf') if heard is None else time.monotonic() - heard
 
+    def since(self, stamp):
+        """
+        Return s of ROS time since `stamp` (builtin_interfaces Time), None for an empty one.
+
+        A stamp later than now, from another computer's clock, counts as 0.
+        """
+        if stamp.sec == 0 and stamp.nanosec == 0:
+            return None
+        return max(0.0, (self.get_clock().now() - Time.from_msg(stamp)).nanoseconds * 1e-9)
+
     def robot_pose(self, frame='map'):
         """
         Return the newest TransformStamped of base_footprint in `frame`, or None without one.
@@ -191,6 +205,21 @@ class AgentNode(Node):
         pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = at.x, at.y, at.z
         pose.pose.orientation = found.transform.rotation
         return pose
+
+    def frame_pose(self, frame, reference, stamp):
+        """
+        Return `frame`'s 4x4 pose in `reference` at `stamp` (builtin_interfaces Time, 0: newest).
+
+        Waits up to TF_WAIT_SEC of ROS time for the transform; raises Refused without one.
+        """
+        try:
+            found = self._tf_buffer.lookup_transform(
+                reference, frame, Time.from_msg(stamp), Duration(seconds=TF_WAIT_SEC))
+        except LookupException as error:
+            raise Refused(f'TF knows no {frame} here') from error
+        except TransformException as error:
+            raise Refused(f'no pose at that time ({error})') from error
+        return pose_matrix(found.transform.translation, found.transform.rotation)
 
     def available(self):
         """Return {action or service name: whether its server is up}."""

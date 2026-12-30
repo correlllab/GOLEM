@@ -17,20 +17,23 @@ import threading
 import time
 from typing import Literal
 
+from builtin_interfaces.msg import Time
 from custom_ros_messages.srv import PointObject
 from geometry_msgs.msg import PoseStamped, WrenchStamped
 from golem_slam.workspace import WorkspaceState
 from rclpy.duration import Duration
 from rosidl_runtime_py import message_to_ordereddict
 
+from .annotate import AXIS_M, draw, find_mark, pose_matrix
 from .goals import Refused
-from .interfaces import NAV2_GOALS
+from .interfaces import FRAMES, NAV2_GOALS
 
 Arm = Literal['left', 'right']
 # auto: the skill takes the closer one, or for place the one that holds; no empty string, which
 # Gemini refuses in a list of choices
 AutoArm = Literal['left', 'right', 'auto']
 Camera = Literal['head', 'left_hand', 'right_hand']
+Frame = Literal['left_grasp_frame', 'right_grasp_frame', 'pelvis', 'base_footprint', 'map']
 
 # s of wall time: the longest wait_goal holds its answer, below every terminal agent's own
 # timeout of a tool call
@@ -43,6 +46,8 @@ DEPTH_MAX_SKEW_SEC = 0.05
 FRAME_WAIT_SEC = 1.0
 # pictures point_at can still be asked about
 FRAMES_KEPT = 8
+# s of wall time /Odometry may be silent before a remembered place is no longer converted
+ODOMETRY_MAX_AGE_SEC = 1.0
 # s of wall time a hand's service may take
 HAND_CALL_SEC = 15.0
 # s one hand move may take
@@ -82,6 +87,21 @@ def yaw_deg(rotation):
     return math.degrees(2.0 * math.atan2(rotation.z, rotation.w))
 
 
+def _key(name):
+    """Return an object's name as it is compared: lower-case, single-spaced."""
+    return ' '.join(name.lower().split())
+
+
+def _matrix(stamped):
+    """Return a PoseStamped's 4x4 pose in its frame."""
+    return pose_matrix(stamped.pose.position, stamped.pose.orientation)
+
+
+def _rounded(vector):
+    """Return a vector as a list of three decimals."""
+    return [round(float(v), 3) + 0.0 for v in vector]
+
+
 def pose_2d(transform):
     """Return a level Transform as the tools give a pose: x, y (m) and heading_deg."""
     return {'x': round(transform.translation.x, 3), 'y': round(transform.translation.y, 3),
@@ -106,6 +126,7 @@ class Toolbox:
         self._goals = OrderedDict()    # number -> GoalCall
         self._frames = OrderedDict()   # number -> Shown
         self._last_frame = 0
+        self._located = {}             # number of a locate goal -> the object's name
         self._walks = {}               # number of a go_to -> its (x, y, heading_deg) on the map
         self._last_number = 0
         self._motion = None            # the last motion a tool started
@@ -146,11 +167,20 @@ class Toolbox:
             goal.timeout.sec = math.ceil(timeout)
         call = self._agent.send_goal(name, goal)
         with self._lock:
+            if name in ('grasp', 'place', 'apply_wrench'):
+                # it may move the object: where a locate saw it holds no longer. A place names
+                # its target, not what the hand sets down, and a push names nothing: both end
+                # them all
+                gone = _key(fields['target_object']) if name == 'grasp' else None
+                self._located = {number: known for number, known in self._located.items()
+                                 if gone is not None and known != gone}
             self._last_number += 1
             number = self._last_number
             self._goals[number] = call
             while len(self._goals) > GOALS_KEPT:
-                self._walks.pop(self._goals.popitem(last=False)[0], None)
+                old = self._goals.popitem(last=False)[0]
+                self._located.pop(old, None)
+                self._walks.pop(old, None)
             if moves:
                 self._motion = call
         return {'goal_id': number, 'status': 'started', 'next': 'call wait_goal until it ended'}
@@ -179,6 +209,7 @@ class Toolbox:
             'pose_map': None if pose is None else pose_2d(pose.transform),
             'walking_area': self._walking_area(),
             'hands': {},
+            'frames': FRAMES,
             'silent_sensors': agent.silent_streams(),
             'unavailable': [name for name, up in agent.available().items() if not up],
         }
@@ -206,30 +237,43 @@ class Toolbox:
         return {'corners_map': [[round(v, 2) for v in corner]
                                 for corner in state.workspace.polygon.tolist()]}
 
-    def look(self, camera: Camera = 'head') -> list:
+    def look(self, camera: Camera = 'head', annotated: list[str] | str | None = None) -> list:
         """
         Return what a camera sees now, as an image. The G1 has only the head camera.
 
         The text gives the picture's frame_id and size in pixels, for point_at.
+
+        `annotated`: a frame's name or a list of names, from get_state's frames, or an object
+        locate found and gave a direction. Each that lies in the picture is drawn as its three
+        axes, x red, y green, z blue, with its name.
         """
         name = f'{camera}_color'
         if name not in self._agent.latest:
             raise Refused(f'this robot has no {camera} camera')
-        age = self._agent.age(name)
-        if age > FRAME_MAX_AGE_SEC:
-            raise Refused(f'no picture from the {camera} camera' if age == math.inf else
-                          f'the {camera} camera stopped {age:.0f} s ago')
-        shown = self._keep_places(camera, self._agent.latest[name])
+        silent = self._agent.age(name)
+        if silent > FRAME_MAX_AGE_SEC:
+            raise Refused(f'no picture from the {camera} camera' if silent == math.inf else
+                          f'the {camera} camera stopped {silent:.0f} s ago')
+        picture = self._agent.latest[name]
+        # since it was taken, not since it arrived: a late picture shows where the robot was
+        age = self._agent.since(picture.header.stamp)
+        shown = self._keep_places(camera, picture)
         with self._lock:
             self._last_frame += 1
             number = self._last_frame
             self._frames[number] = shown
             while len(self._frames) > FRAMES_KEPT:
                 self._frames.popitem(last=False)
-        size = ('' if shown.info is None else
-                f', {shown.info.width} x {shown.info.height} pixels')
-        return [f'{camera} camera, {age:.1f} s old, frame_id {number}{size}',
-                bytes(shown.color.data)]
+        text = f'{camera} camera, ' + (
+            'taken at an unknown time' if age is None else f'taken {age:.1f} s ago')
+        text += f', frame_id {number}'
+        if shown.info is not None:
+            text += f', {shown.info.width} x {shown.info.height} pixels'
+        names = [annotated] if isinstance(annotated, str) else annotated or []
+        if not names:
+            return [text, bytes(picture.data)]
+        drawn, note = self._annotate(camera, picture, list(dict.fromkeys(names)))
+        return [f'{text}. {note}', drawn]
 
     def _keep_places(self, camera, color):
         """
@@ -288,6 +332,92 @@ class Toolbox:
         answer = {'message': response.message, 'position': [round(v, 3) for v in (p.x, p.y, p.z)]}
         if not surface:
             answer['size'] = [round(v, 3) for v in (size.x, size.y, size.z)]
+        return answer
+
+    def _annotate(self, camera, picture, names):
+        """Return (`picture` with the frames `names` drawn, as jpeg bytes, what was drawn)."""
+        info = self._agent.latest[f'{camera}_camera_info']
+        if info is None:
+            raise Refused(f'no camera_info from the {camera} camera: nothing can be drawn')
+        marks, missing = [], []
+        for name in names:
+            try:
+                # at the picture's own time, as the robot moves
+                pose = self._named_pose(name, picture.header.frame_id, picture.header.stamp)
+            except Refused as error:
+                missing.append(f'{name}: {error}')
+                continue
+            mark, why = find_mark(name, pose, info)
+            if mark is None:
+                missing.append(f'{name}: {why}')
+            else:
+                marks.append(mark)
+        note = 'No frame drawn.'
+        if marks:
+            seen = '; '.join(f'{m.name} at pixel ({m.origin[0]:.0f}, {m.origin[1]:.0f}), '
+                             f'{m.ahead_m:.2f} m ahead of the camera' for m in marks)
+            note = (f'Drawn, axes {AXIS_M * 100:.0f} cm long, x red, y green, z blue: {seen}. '
+                    'A frame is drawn even where something hides it.')
+        if missing:
+            note += f' Not drawn: {"; ".join(missing)}. Usable names: {", ".join(FRAMES)}.'
+        try:
+            return draw(bytes(picture.data), marks), note
+        except ValueError as error:
+            raise Refused(str(error)) from error
+
+    def _sighting(self, name):
+        """Return the result of the newest locate that found the object `name`, or Refused."""
+        key = _key(name)
+        with self._lock:
+            calls = [self._goals[n] for n, known in self._located.items() if known == key]
+        for call in reversed(calls):
+            if call.succeeded and call.result is not None and call.result.anchored.header.frame_id:
+                return call.result
+        raise Refused(f'locate has not found {name!r}; call it first')
+
+    def _named_pose(self, name, reference, stamp):
+        """Return the 4x4 pose in `reference` at `stamp` of a TF frame or a located object."""
+        if name in FRAMES:
+            return self._agent.frame_pose(name, reference, stamp)
+        seen = self._sighting(name)
+        if not seen.pose.header.frame_id:
+            raise Refused('locate found no direction of its surface')
+        return self._from_anchor(seen, reference, stamp) @ _matrix(seen.pose)
+
+    def _from_anchor(self, seen, reference, stamp):
+        """Return the 4x4 pose in `reference` of the frame the sighting `seen` is kept in."""
+        silent = self._agent.age('odometry')
+        if silent > ODOMETRY_MAX_AGE_SEC:
+            raise Refused('the robot does not know where it is: no odometry' + (
+                '' if silent == math.inf else f' for {silent:.0f} s'))
+        return self._agent.frame_pose(seen.anchored.header.frame_id, reference, stamp)
+
+    def get_object_pose(self, target_object: str, frame: Frame) -> dict:
+        """
+        Return where an object that locate found is in `frame`, now, and which way it faces.
+
+        position is in m. x_axis points straight out of the object's surface, z_axis as near up
+        as that allows; both are unit vectors in `frame`: minus x_axis pushes on the object,
+        x_axis pulls it. The direction has not been measured on real camera depth: check it in
+        a picture first (look with annotated). A grasp frame turns with the hand: its numbers
+        hold only for the hand's pose now, so ask again after a move. It is where the object
+        was seen, seen_ago_sec ago. A grasp of it, any place and any push end that: locate it
+        again.
+        """
+        seen = self._sighting(target_object)
+        anchor = self._from_anchor(seen, frame, Time())
+        point = seen.anchored.point
+        at = anchor[:3, :3] @ (point.x, point.y, point.z) + anchor[:3, 3]
+        ago = self._agent.since(seen.anchored.header.stamp)
+        answer = {'frame': frame, 'position': _rounded(at),
+                  'seen_ago_sec': None if ago is None else round(ago, 1)}
+        if not seen.pose.header.frame_id:
+            answer['direction'] = 'none: ' + seen.message
+            return answer
+        axes = anchor[:3, :3] @ _matrix(seen.pose)[:3, :3]
+        for i, axis in enumerate('xyz'):
+            answer[f'{axis}_axis'] = _rounded(axes[:, i])
+        answer['x_axis_unsure_deg'] = round(math.degrees(seen.surface_error), 1)
         return answer
 
     def wait_goal(self, goal_id: int, seconds: float = WAIT_MAX_SEC) -> dict:
@@ -425,8 +555,16 @@ class Toolbox:
 
     def locate(self, target_object: str, arm: AutoArm = 'auto',
                time_limit_sec: float = 120.0) -> dict:
-        """Find an object without walking; the arms may move to aim the hand cameras."""
-        return self._start('locate', timeout=time_limit_sec, target_object=target_object, arm=arm)
+        """
+        Find an object without walking; the arms may move to aim the hand cameras.
+
+        get_object_pose then tells where it is from a hand, and which way its surface faces.
+        """
+        started = self._start('locate', timeout=time_limit_sec, target_object=target_object,
+                              arm=arm)
+        with self._lock:
+            self._located[started['goal_id']] = _key(target_object)
+        return started
 
     def grasp(self, target_object: str, arm: AutoArm = 'auto', from_above: bool = False,
               time_limit_sec: float = 300.0) -> dict:

@@ -598,18 +598,18 @@ def test_a_narrow_door_farther_on_is_not_told_yet():
 
 @pytest.mark.parametrize('door, half, home, told', [
     (0.9, 0.46, 0.46, 'even with the arms drawn in: take another way'),
-    (1.1, 0.65, 0.46, "draw them in to 'home' first"),
+    (1.1, 0.65, 0.46, 'draw them in first with tuck_arms'),
     (0.9, 0.65, 0.46, 'even with the arms drawn in: take another way'),
     (0.9, 0.46, None, 'without; take another way')])
 def test_drawing_the_arms_in_is_advised_only_where_that_helps(door, half, home, told):
-    """At 'home', or before a door too narrow for it as well, the agent would go in circles."""
+    """Where drawing the arms in would not help, the agent would go in circles by it."""
     def reaching(y):
         """Return the outline with the arms `y` m out to each side."""
         return np.array([(0.49, -0.28), (0.49, 0.28), (0.2, y), (-0.2, y), (-0.2, -y), (0.2, -y)])
     grid = _door(door)
     node = SimpleNamespace(
         map_raw=serialize_message(grid), footprint=BODY, outline=reaching(half),
-        arms_home=None if home is None else reaching(home), outline_fault=lambda: '')
+        arms_tucked=None if home is None else reaching(home), outline_fault=lambda: '')
     path = Path()
     for x in (1.2, 3.5):
         pose = PoseStamped()

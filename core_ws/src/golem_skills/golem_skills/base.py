@@ -54,7 +54,7 @@ from custom_ros_messages.srv import SamSegment, GraspGen
 from custom_ros_messages.action import GraspFrameTarget
 from custom_ros_messages.action import (
     SkillNavigate, SkillGrasp, SkillPlace,
-    SkillStep, SkillFrontierExplore, SkillLocate, SkillApplyWrench,
+    SkillStep, SkillFrontierExplore, SkillLocate, SkillApplyWrench, SkillTuckArms,
 )
 from magpie_msgs.srv import SetGripperPosition, SetGripperForce
 from magpie_msgs.msg import GripperState
@@ -374,6 +374,7 @@ SKILL_ACTIONS = {
     'step':        (SkillStep,       '/skill/step'),
     'locate':      (SkillLocate,     '/skill/locate'),
     'apply_wrench': (SkillApplyWrench, '/skill/apply_wrench'),
+    'tuck_arms':   (SkillTuckArms,   '/skill/tuck_arms'),
 }
 
 
@@ -1169,12 +1170,15 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,
                          stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05, row=None,
-                         travel_max=None):
+                         travel_max=None, way_check=None, joints=None):
         """
         Move the pinch frames to `targets` (pelvis frame); return reached.
 
         `travel_max`: arm -> the most (rad) a plan may move any joint of it; a plan that moves
         one further is not sent and counts as a planning failure.
+        `way_check`: called with the plan's poses (each arm -> Pose, pelvis frame), returns why
+        the hands must not go that way, or None; a plan it objects to is not sent either.
+        `joints`: as in arm_planner.plan, for a planned move.
 
         SAFETY: every arm goal of the skills passes here, and an unplanned one
         that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
@@ -1202,7 +1206,8 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
         self._balance_trip = None
         self._contact_trip = None
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
-                                         stable_stop_msgs, lin_tol, ang_tol, row, travel_max)
+                                         stable_stop_msgs, lin_tol, ang_tol, row, travel_max,
+                                         way_check, joints)
         if self._balance_trip is not None:
             self._last_move_tripped = True
             self._retract_after_trip(starts, outer_gh, tag)
@@ -1221,7 +1226,8 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
         return None if got is None else got[0]
 
     def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
-                               stable_stop_msgs, lin_tol, ang_tol, row=None, travel_max=None):
+                               stable_stop_msgs, lin_tol, ang_tol, row=None, travel_max=None,
+                               way_check=None, joints=None):
         """Plan via golem_ompl (when `do_plan`) or lay a straight line, then send identically."""
         self._last_planning_failed = False
         self._last_plan_message = ''
@@ -1236,7 +1242,7 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
             plan = self.arm_planner.plan(
                 targets, self.latest_joint_state(), deadline,
                 BLEND_STEP_M, BLEND_STEP_RAD,
-                outer_gh=outer_gh, halt_check=self.arm_halt_reason)
+                outer_gh=outer_gh, halt_check=self.arm_halt_reason, joints=joints)
             if not plan.ok:
                 self._last_planning_failed = True
                 self._last_plan_message = plan.message
@@ -1246,9 +1252,11 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
             swung = [f'{arm} arm by {plan.travel.get(arm, math.inf):.2f} rad (at most {most:.2f})'
                      for arm, most in (travel_max or {}).items()
                      if plan.travel.get(arm, math.inf) > most]
-            if swung:
+            why = (f'the way swings the {" and the ".join(swung)}' if swung
+                   else way_check(plan.poses) if way_check else None)
+            if why:
                 self._last_planning_failed = True
-                self._last_plan_message = f'the way swings the {" and the ".join(swung)}'
+                self._last_plan_message = why
                 self.get_logger().warn(
                     f'arm move [{tag}] not sent: {self._last_plan_message}')
                 return False
@@ -1568,7 +1576,7 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
                 and bool(self.robot.hand_cameras))
 
     def goto_posture(self, name, posture, outer_gh=None, timeout_sec=POSTURE_TIMEOUT_SEC,
-                     travel_max=None):
+                     travel_max=None, way_check=None, joints=None):
         """
         Move both pinch frames to `posture`; return reached.
 
@@ -1580,7 +1588,7 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
         `outer_gh` so a skill cancel cancels the arm move.
 
         Without a plan the hands stay where they are, and _last_plan_message says
-        why. `travel_max`: as _send_grasp_move's.
+        why. `travel_max`, `way_check`, `joints`: as _send_grasp_move's.
 
         SAFETY: without a plan no hand goes to the posture: what stands there or on the way
         may be a person.
@@ -1593,7 +1601,7 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
         if self.balance_halt_reason() is not None:
             return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
         ok = self._posture_move(targets, timeout_sec, outer_gh, True, f'posture {name!r}',
-                                travel_max)
+                                travel_max, way_check, joints)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 
@@ -1635,12 +1643,13 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 
-    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag, travel_max=None):
+    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag, travel_max=None,
+                      way_check=None, joints=None):
         """Send one posture move (planned or not) at the posture tolerances; return reached."""
         return self._send_grasp_move(targets, timeout_sec, outer_gh, plan, tag=tag,
                                      stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
                                      lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL,
-                                     travel_max=travel_max)
+                                     travel_max=travel_max, way_check=way_check, joints=joints)
 
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, outer_gh=None,
                              duration_sec=10.0, *, max_iter, lin_tol, ang_tol,

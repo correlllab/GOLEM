@@ -235,6 +235,16 @@ def test_pushes_with_a_wrench_in_a_named_frame(served):
     assert goal.max_way == pytest.approx(0.05)
 
 
+def test_tucks_the_arms_for_a_narrow_way(served):
+    """The skill gets its goal and time limit; the tool says when to call it and when not."""
+    tools, (started,) = _talk(served[2], ('tuck_arms', {}))[1:]
+    assert not started.isError
+    (name, goal), = served[0].sent
+    assert name == 'tuck_arms' and goal.timeout.sec == 90
+    told, = (tool.description for tool in tools if tool.name == 'tuck_arms')
+    assert 'narrow way' in told and 'not before every walk' in told
+
+
 def test_moves_a_hand_from_where_it_is(served):
     """move_hand adds to the measured pose and leaves the other hand without a target."""
     agent = served[0]

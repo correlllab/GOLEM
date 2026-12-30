@@ -74,6 +74,10 @@ named_configs:
            0.7, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0]
   prep: [0.7, 0.35, 0.0, -0.7, 0.0, 0.0, 0.0,
          0.7, -0.35, 0.0, -0.7, 0.0, 0.0, 0.0]
+  # both arms drawn in for a narrow way (golem_skills' /skill/tuck_arms): Nav2's outline is then
+  # the body's own
+  tucked: [0.34, 0.0, 0.0, -0.48, 0.0, 0.0, -0.46,
+           0.34, 0.0, 0.0, -0.48, 0.0, 0.0, 0.46]
   staging_right: [0.7, 0.35, 0.0, -0.7, 0.0, 0.0, 0.0,
                   -1.0597, -0.8747, 1.5802, -0.5551, 2.4575, -0.0036, -1.1669]
   # Derived from staging_right mirrored across the sagittal plane; unmeasured on the real H1-2

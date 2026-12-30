@@ -60,8 +60,9 @@ walk the legs into the counter the hand is over.
 
 ROS parameters: polygon_file (path, '' for none), confirmed (true confirms the file at the
 start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin (m),
-reach_max (m from base_frame's origin), arms_home (the outline with the arms at 'home', Nav2's
-string form, m, or '' where it is not measured), resolution (m, the masks' cells), rate (Hz),
+reach_max (m from base_frame's origin), arms_tucked (the outline with the arms drawn in by
+/skill/tuck_arms, Nav2's string form, m, or '' where there is none), resolution (m, the masks'
+cells), rate (Hz),
 jump_distance (m), jump_angle (rad), map_timeout (s without /projected_map after which nothing
 is confirmed or ready), map_max_age (s without a new one after which Nav2's drive is stopped),
 base_frame.
@@ -310,8 +311,8 @@ class WorkspaceNode(Node):
         self.stop_margin = float(self.declare_parameter('stop_margin', 0.5).value)
         self.resolution = float(self.declare_parameter('resolution', 0.05).value)
         self.reach_max = float(self.declare_parameter('reach_max', 1.0).value)
-        home = self.declare_parameter('arms_home', '').value
-        self.arms_home = convex_hull(parse_polygon(home)) if home else None
+        tucked = self.declare_parameter('arms_tucked', '').value
+        self.arms_tucked = convex_hull(parse_polygon(tucked)) if tucked else None
         rate = float(self.declare_parameter('rate', 10.0).value)
         self.jump_distance = float(self.declare_parameter('jump_distance', 0.3).value)
         self.jump_angle = float(self.declare_parameter('jump_angle', 0.17).value)
@@ -472,9 +473,9 @@ class WorkspaceNode(Node):
         if far is None:
             return
         advice = 'take another way'
-        if self.arms_home is not None:
-            advice = ("draw them in to 'home' first, or take another way"
-                      if too_narrow_for_the_arms(grid, path, self.arms_home, body) is None
+        if self.arms_tucked is not None:
+            advice = ('draw them in first with tuck_arms, or take another way'
+                      if too_narrow_for_the_arms(grid, path, self.arms_tucked, body) is None
                       else 'it is too narrow even with the arms drawn in: take another way')
         self.narrow = (f'the way is too narrow for the arms {far:.1f} m along it: the robot is '
                        f'{np.ptp(self.outline[:, 1]):.2f} m wide with them as they are and '
@@ -510,7 +511,8 @@ class WorkspaceNode(Node):
         if self.started or (not order[2] and (cells @ order[:2] < 0.0).all()):
             return ''
         return (f'an arm is over something mapped {cells[0, 0]:+.2f} m ahead and '
-                f'{cells[0, 1]:+.2f} m to the left of the robot: step away from it first')
+                f'{cells[0, 1]:+.2f} m to the left of the robot: step away from it first, or draw '
+                'the arms in with tuck_arms')
 
     def map_quiet(self):
         """Return why the map the costmaps are made from is not live, or ''."""

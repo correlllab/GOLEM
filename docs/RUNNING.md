@@ -282,6 +282,10 @@ Both hand cameras start with the onboard launch, 15 s after the head camera
 `h12_desktop.launch.py` for the model servers, skills and RViz, the same command for
 every onboard launch. Its `start check:` lines name what the robot runs. After an estop restart it too.
 
+`bag_name:=<name>` on `h12_desktop.launch.py` also records the robot's state, commands, motion
+and log to `core_ws/src/golem_sys_id/bags/<name>` until Ctrl-C, without pictures or point
+clouds. Nothing starts if that bag exists: give each start its own name.
+
 ## The G1
 
 Simulator and stack wrappers run the Unitree G1 instead of the H1-2 with `--g1`

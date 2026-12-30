@@ -8,15 +8,17 @@ publishes odom -> base_footprint, smooth where `map` can jump. The skill:
   map -> golem_slam's OctoMap must have arrived within `step_map_max_age` and the base must have a
       place in it as fresh as that, or the goal is refused: a missing or an old map would read as
       nothing being near (_step_await_map);
-  prep -> both arms to 'prep' (a held object rides there), unless they are already there;
+  arms -> they stay where they are, with whatever they hold; a goal is refused while the place of
+      one is not known (_step_arms);
   room -> the move is shortened, or refused when nothing is left, so the pelvis keeps
       `step_forward_clearance` from the nearest obstacle ahead in golem_slam's OctoMap
       (corridor_room) or the head camera (reach_model.support_edges, only beyond its blind
       range), `step_back_clearance` behind and `step_side_clearance` beside (bound_move);
       with no evidence ahead, a forward move is capped at `step_forward_blind_max`;
-  way -> a move whose straight way would bring the body (step_way.py: the legs, and the arms
-      as the elbows stand) into anything mapped is refused, sideways, diagonal and turning
-      included;
+  way -> a move whose straight way would bring the body (step_way.py: the legs, the arms as they
+      are held, the hands and what they hold, each at its height) into anything mapped is
+      refused, sideways, diagonal and turning included; so is a large turn without
+      `step_turn_room` round it, and a side step without `step_side_drift` ahead;
   workspace -> with an operator's polygon confirmed, a move that leaves it is refused
       (_step_in_workspace); without one nothing is checked;
   length -> what is left over the caps (`step_max_lin`, `step_max_ang`) is refused;
@@ -70,7 +72,7 @@ import threading
 import time
 
 from custom_ros_messages.action import SkillStep
-from geometry_msgs.msg import Pose, Quaternion, Twist
+from geometry_msgs.msg import Twist
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 import numpy as np
@@ -89,7 +91,7 @@ from ..odom_watch import OdomWatch
 from ..perception_utils import quat_geodesic, transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
-from ..step_way import arms_outline, cell_in_the_way, Outline
+from ..step_way import arm_balls, arms_outline, cell_in_the_way, hand_radius, Outline
 
 
 # m: cells within this of the nearest in the forward corridor form the near edge
@@ -127,6 +129,9 @@ MARGINAL_LOOK_SEC = 1.0
 # s of robot time the safety back-off may last, and m past the stop distance it ends at
 BACKOFF_MAX_SEC = 2.0
 BACKOFF_MARGIN_M = 0.05
+# m a step straight back may come nearer to what is ahead than it began before it is stopped: a
+# turn of the base as it sets off reads as that much on the map's 0.10 m cells
+LEAVE_DRIFT_M = 0.05
 # m that must be free behind for the guard's step back to go on: what the legs walk on after it
 # (0.06-0.15 m)
 BACKOFF_ROOM_M = 0.15
@@ -141,9 +146,14 @@ LMG_MAX_SEGMENTS = 6
 # ahead: above the floor's depth noise, below the head
 OBSTACLE_MIN_Z = 0.10
 OBSTACLE_MAX_Z = 1.60
-# m: scene points this close to a hand's pinch frame are the hand (at 'prep' the head
-# camera sees both, about 0.25 m ahead of the pelvis)
-HAND_CLEAR_M = 0.15
+# rad: a turn over this needs step_turn_room round it; the way of a smaller one is held to its
+# coast alone, though it drifts nearly as far, or no stance at a table could be corrected
+LARGE_TURN_RAD = 0.4
+# directions in which a turn's drift is looked for
+DRIFT_WAYS = 8
+# m past an arm's own reach a scene point still belongs to it (the head camera sees the hands
+# ahead of the pelvis)
+ARM_CLEAR_M = 0.04
 # m or rad a move may be over its cap: SkillStep's fields are 32-bit floats, so a caller's move of
 # exactly the cap arrives up to 1e-7 longer once it is turned into the base frame
 CAP_ROUNDING = 1e-4
@@ -303,7 +313,7 @@ STEP_PARAMS = {
               'the OctoMap missed a table\'s near 0.16 m at the spawn, and held it to 0.03 m '
               'after the robot backed off to 0.64 m)'),
     'step_side_clearance': (0.40, 'm the pelvis keeps sideways from a mapped obstacle beside '
-                                  'the body (the hips and the arms at prep reach about 0.3 m; '
+                                  'the body (the hips reach about 0.3 m; '
                                   'unmeasured)'),
     'step_back_clearance': (0.30, 'm the pelvis keeps from a mapped obstacle behind the body '
                                   '(unmeasured)'),
@@ -312,8 +322,8 @@ STEP_PARAMS = {
               'only the hips and legs are (unmeasured). With the full 0.30 m a robot turned '
               '0.44 rad from a table read its edge 0.19 m ahead when the pelvis was 0.36 m '
               'from it, at the corridor\'s corner'),
-    'step_arm_low_z': (1.0, 'm above the floor: the arms at prep are higher, so obstacles below '
-                            'it, a table top among them, count only in the hips\' corridor'),
+    'step_arm_low_z': (1.0, 'm above the floor: obstacles below it, a table top among them, '
+                            'count only in the hips\' corridor'),
     'step_body_front': (0.08, 'm ahead of the pelvis the body\'s corridor for a sideways move '
                               'reaches: a table edge 0.15 m or more ahead, whose cells centre '
                               '0.10 m or more ahead, is not beside the body'),
@@ -326,15 +336,23 @@ STEP_PARAMS = {
     'step_way_check': (
         True, 'SAFETY: refuse a step, and end one, whose straight way to the target would bring '
               'the body into anything mapped, diagonal and turning moves included. Not covered: '
-              'the hands, which reach farther ahead, and a recovery walk once it '
-              'has begun: from a marginal stance a stop is the greater danger'),
+              'a recovery walk once it has begun: from a marginal stance a stop is the '
+              'greater danger'),
+    'step_turn_room': (0.32, 'm the base may drift, to any side, while it turns more than '
+                             'LARGE_TURN_RAD, which must be free before the turn (the sim\'s own '
+                             'base went up to 0.28 m ahead and 0.29 m aside in 15 such turns of '
+                             'the whole-body policy; another policy or simulator may drift '
+                             'another way; unmeasured on the robot)'),
+    'step_side_drift': (0.15, 'm the base may drift ahead during a step to the side, which must '
+                              'be free before it (95 % of 19 such steps in the sim; the largest '
+                              '0.175 m; unmeasured on the robot)'),
     'step_way_legs': (
         [0.15, 0.25], 'm the legs and hips reach behind and beside the pelvis below '
                       'step_arm_low_z (the H1-2\'s collision model over 217 poses of walking in '
                       'the sim: 0.15 behind at the feet, 0.24-0.28 beside; unmeasured on the G1). '
                       'Ahead they count as step_stop_distance'),
     'step_way_arms': (
-        [0.11, 0.28, 0.55], 'm the torso and the arms at prep reach ahead, behind and beside '
+        [0.11, 0.28, 0.55], 'm the torso and the elbows reach ahead, behind and beside '
                             'above step_arm_low_z while an elbow\'s own place is unknown: '
                             'the farthest in the same poses'),
     'step_way_elbow': (0.07, 'm the arm reaches past the elbow\'s frame, behind and beside (0.05 '
@@ -426,12 +444,6 @@ STEP_PARAMS = {
         0.5, '1/s^2: rad/s the heading hold\'s yaw command gains per rad s of yaw error, '
              'within step_lmg_heading_max_wz (the legs turn one way on a straight walk, which '
              'the gain alone leaves as an offset of that rate over the gain)'),
-    'step_settle_before_prep': (
-        False, 'with the arms away from prep at the goal\'s start, publish zeros until the legs '
-               'stand steady (step_steady_sec, at most step_steady_wait) before the move to '
-               'prep, then move them whether or not they did (in the Blocks sim an ankle roll '
-               'went from 0.10 rad to its estop limit in 0.6 s when a prep move began 0.17 s '
-               'after a step ended BLOCKED on the stop-distance step back)'),
     'step_lmg_heading_max_wz': (0.30, 'rad/s: the most yaw command the heading hold adds'),
     'step_lmg_pose_gain': (
         0.0, '1/s: with step_lmg_heading_gain set, m/s of linear command per m the averaged '
@@ -535,6 +547,8 @@ class StepConfig:
     way_legs: tuple
     way_arms: tuple
     way_elbow: float
+    turn_room: float
+    side_drift: float
     way_clearance: float
     forward_clearance: float
     forward_blind_max: float
@@ -563,7 +577,6 @@ class StepConfig:
     lmg_coast_turn_right: tuple
     lmg_turn_first: float
     lmg_heading_gain: float
-    settle_before_prep: bool
     lmg_heading_ki: float
     lmg_heading_max_wz: float
     lmg_heading_period: float
@@ -1066,12 +1079,12 @@ class StallWatch:
         return t - self._since >= self.seconds
 
 
-def nearest_edge_ahead(points, hands, dy, cfg):
+def nearest_edge_ahead(points, arms, dy, cfg):
     """
     Return the x (m, base frame) of the nearest support edge in the corridor ahead, or None.
 
-    `points`: (N, 3) head-camera scene in base_footprint (z up from the floor); `hands`:
-    the hands' (x, y, z) in the same frame, whose points are left out; `dy`: the move's
+    `points`: (N, 3) head-camera scene in base_footprint (z up from the floor); `arms`:
+    step_way.arm_balls in the same frame, whose points are left out, or None; `dy`: the move's
     lateral part, which widens the corridor (|y| within cfg.body_half_width of the path).
     Edges are reach_model.support_edges' near x per y slice.
     """
@@ -1083,8 +1096,8 @@ def nearest_edge_ahead(points, hands, dy, cfg):
             & (pts[:, 0] > SELF_X_M)
             & (pts[:, 1] > min(0.0, dy) - cfg.body_half_width)
             & (pts[:, 1] < max(0.0, dy) + cfg.body_half_width))
-    for h in hands:
-        keep &= np.linalg.norm(pts - np.asarray(h, dtype=float), axis=1) > HAND_CLEAR_M
+    for *at, radius, _low in () if arms is None else arms:
+        keep &= np.linalg.norm(pts - np.asarray(at), axis=1) > radius + ARM_CLEAR_M
     edges = support_edges(pts[keep])
     if not edges:
         return None
@@ -1108,7 +1121,7 @@ def corridor_room(points, cfg):
     pts = pts[np.all(np.isfinite(pts), axis=1)
               & (pts[:, 2] > OBSTACLE_MIN_Z) & (pts[:, 2] < OBSTACLE_MAX_Z)]
     beside = (pts[:, 0] < cfg.body_front) & (pts[:, 0] > -cfg.body_back)
-    # the arms at prep reach the full width, but only above step_arm_low_z: below, at a
+    # the elbows reach the full width, but only above step_arm_low_z: below, at a
     # table top, only the hips and legs do
     width = np.where(pts[:, 2] >= cfg.arm_low_z, cfg.body_half_width, cfg.hip_half_width)
     in_line = np.abs(pts[:, 1]) < width
@@ -1245,6 +1258,23 @@ def bound_move(dx, dy, room, edge_x, trusted, cfg):
     return dx, dy, why
 
 
+def drift_ways(dx, dy, dyaw, cfg):
+    """
+    Return the ways [(poses...)] a move to (dx, dy, dyaw) may take when it drifts.
+
+    A turn over LARGE_TURN_RAD may end step_turn_room to any side of where it began, a step to the
+    side go step_side_drift ahead on its way.
+    """
+    ways = []
+    if abs(dyaw) > LARGE_TURN_RAD:
+        for k in range(DRIFT_WAYS):
+            a = 2.0 * math.pi * k / DRIFT_WAYS
+            ways.append(((cfg.turn_room * math.cos(a), cfg.turn_room * math.sin(a), dyaw),))
+    elif abs(dy) > max(cfg.lin_tol, abs(dx)):
+        ways.append(((dx / 2.0 + cfg.side_drift, dy / 2.0, dyaw / 2.0), (dx, dy, dyaw)))
+    return ways
+
+
 def way_poses(dx, dy, dyaw, cfg):
     """
     Return the poses the base goes through to (dx, dy, dyaw), from where it stands.
@@ -1353,6 +1383,12 @@ class StepSkill:
         self._step_seen = set()
         # the near edge's cells ahead at the last _step_map_room, map frame
         self._step_edge = []
+        # both arms' balls (step_way.arm_balls) where they were last known, or None
+        self._step_balls = None
+        # whether the goal is a step straight back
+        self._step_leaves = False
+        # m to the obstacle ahead where the goal began, inf without one
+        self._step_near = math.inf
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
@@ -1411,7 +1447,12 @@ class StepSkill:
         except TransformException:
             return None
         T = transform_to_matrix(tf.transform)
-        return pts @ T[:3, :3].T + T[:3, 3], pts
+        return self._step_over_floor(pts @ T[:3, :3].T + T[:3, 3]), pts
+
+    def _step_over_floor(self, points):
+        """Return (N, 3) `points` (base_footprint) with their z as the m over the floor there."""
+        # base_footprint stands on the floor, which counts as flat
+        return points
 
     def _step_elbows(self):
         """Return the left and the right elbow's (x, y) in base_footprint, None for one unknown."""
@@ -1425,28 +1466,60 @@ class StepSkill:
                 out.append(None)
         return out
 
-    def _step_way(self, cfg, clearance):
+    def _step_arms(self):
+        """
+        Return both arms' balls (step_way.arm_balls) as they are held now; None when unknown.
+
+        `self._step_balls` keeps the last known ones.
+
+        SAFETY: a hand that holds something, or may (a silent gripper, one neither open nor shut),
+        reaches as far as what it holds was measured to, or HELD_UNKNOWN_M more than an empty one.
+        """
+        balls = []
+        for arm in ARMS:
+            line = []
+            for frame in (f'{arm}_shoulder_pitch_link', f'{arm}_elbow_link',
+                          f'{arm}_wrist_pitch_link', self.robot.pinch_frames[arm]):
+                # SAFETY: no wait for a transform: the guard asks while the base walks
+                try:
+                    at = self.tf_buffer.lookup_transform(
+                        BASE_FRAME, frame, Time()).transform.translation
+                except TransformException:
+                    return None
+                line.append((at.x, at.y, at.z))
+            empty = self.object_memory.held_by(arm) is None and self._hand_empty(arm)
+            balls.append(arm_balls(line, self.robot.arm_size, hand_radius(
+                self.robot.hand_size, empty, self.object_memory.held_reach(arm)), not empty))
+        balls = np.concatenate(balls)
+        self._step_balls = np.column_stack((self._step_over_floor(balls[:, :3]), balls[:, 3:]))
+        return self._step_balls
+
+    def _step_way(self, cfg, clearance, leaves=None):
         """
         Return what tells of a way (poses from the base as it stands now) whether it is free.
 
         The answer is None on a free way, else (why not, the last free pose); None always without
         step_way_check or a map.
-        SAFETY: an elbow at prep stands 0.3 to 0.5 m beside the pelvis, a different one after each
-        arm move, so where it is counts, not where it was measured.
+        SAFETY: the arms count where they are now (_step_arms, _step_elbows), or were when last
+        known. `leaves`: whether the way is a step straight back (step_way.ball_gaps), None: as
+        the goal is.
         """
         got = self._step_map_cells() if cfg.way_check else None
         if got is None:
             return lambda *_way: None
         cells = got[0]
-        cells = cells[np.all(np.isfinite(cells), axis=1) & (cells[:, 2] > OBSTACLE_MIN_Z)
-                      & (cells[:, 2] < OBSTACLE_MAX_Z)]
+        cells = cells[np.all(np.isfinite(cells), axis=1) & (cells[:, 2] > OBSTACLE_MIN_Z)]
         behind, beside = cfg.way_legs
         legs = Outline(cfg.stop_distance, behind, beside, beside).grown(clearance)
         arms = arms_outline(*cfg.way_arms, self._step_elbows(), cfg.way_elbow).grown(clearance)
+        self._step_arms()
+        balls = self._step_balls
+        leaves = self._step_leaves if leaves is None else leaves
 
         def in_the_way(*way):
             """Return the text about the first cell on `way` and the last free pose, or None."""
-            hit = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset)
+            hit = cell_in_the_way(cells, way, legs, arms, cfg.arm_low_z, cfg.map_offset, balls,
+                                  clearance, OBSTACLE_MAX_Z, leaves)
             if hit is None:
                 return None
             x, y, z = hit.cell
@@ -1707,13 +1780,13 @@ class StepSkill:
         self._step_last_pose = pose
         return pose
 
-    def _step_arms_at_prep(self):
-        """Return whether both pinch frames are at the profile's 'prep' within tolerance."""
+    def arms_at(self, posture):
+        """Return whether both pinch frames are at `posture` (arm -> pose) within tolerance."""
         for arm in ARMS:
             p = self.measured_frame_pose(self.robot.pinch_frames[arm])
             if p is None:
                 return False
-            x, y, z, qx, qy, qz, qw = self.robot.prep_posture[arm]
+            x, y, z, qx, qy, qz, qw = posture[arm]
             lin = math.dist((p.position.x, p.position.y, p.position.z), (x, y, z))
             q = p.orientation
             if lin > POSTURE_LIN_TOL or quat_geodesic((q.x, q.y, q.z, q.w),
@@ -1726,13 +1799,9 @@ class StepSkill:
         cloud = self.scene_to_cloud(BASE_FRAME)
         if cloud is None:
             return None
-        hands = []
-        for arm in ARMS:
-            got = self._transform_pose(
-                Pose(orientation=Quaternion(w=1.0)), self.robot.pinch_frames[arm], BASE_FRAME)
-            if got is not None:
-                hands.append((got.position.x, got.position.y, got.position.z))
-        return nearest_edge_ahead(cloud, hands, dy, cfg)
+        self._step_arms()
+        return nearest_edge_ahead(self._step_over_floor(np.asarray(cloud, dtype=float)),
+                                  self._step_balls, dy, cfg)
 
     # --- phases ---------------------------------------------------------------
 
@@ -1788,12 +1857,16 @@ class StepSkill:
         end the goal; the exit's zero commands follow. It stops, and walks no step back, where
         the body has not BACKOFF_ROOM_M behind it. Anything that comes into the rest of the way
         to the target ends the goal too, but not a recovery walk: standing still in a marginal
-        stance is the greater danger there.
+        stance is the greater danger there. A step straight back that begins this near is what
+        takes the base away, so it walks on unless the base comes LEAVE_DRIFT_M nearer first.
         Once the map no longer tells what is near it raises HALTED, and walks no step back.
         """
         self._step_guard_map(cfg)
         ahead = self._step_map_room(cfg)['+x']
-        if ahead is None or ahead >= cfg.stop_distance:
+        nearest = cfg.stop_distance
+        if self._step_leaves and self._step_err(cfg)[0] < 0.0:
+            nearest = min(nearest, self._step_near - LEAVE_DRIFT_M)
+        if ahead is None or ahead >= nearest:
             if not self._step_recovery:
                 blocked = self._step_way(cfg, 0.0)(*way_poses(*self._step_err(cfg), cfg))
                 if blocked is not None:
@@ -1805,7 +1878,8 @@ class StepSkill:
         while self.robot_now() < end:
             self._step_check(run, cfg)
             self._step_guard_map(cfg)
-            blocked = self._step_way(cfg, 0.0)((-BACKOFF_ROOM_M, 0.0, 0.0))
+            blocked = self._step_way(cfg, 0.0, leaves=True)(
+                (-BACKOFF_ROOM_M, 0.0, 0.0))
             if blocked is not None:
                 raise _StepEnd(R.BLOCKED, 'stopped: an obstacle came '
                                           f'{cfg.stop_distance:.2f} m or nearer ahead of the '
@@ -2520,6 +2594,8 @@ class StepSkill:
         self._step_choose_topic()
         cfg = self._step_config()
         self._step_recovery = False
+        self._step_near = math.inf
+        self._step_leaves = dx < 0.0 and abs(dy) <= cfg.lin_tol and abs(dyaw) <= cfg.ang_tol
         # robot time since the skill commanded zero; standing before the goal counts as rest
         self._step_zero_since = -math.inf
         if not all(math.isfinite(v) for v in (dx, dy, dyaw)):
@@ -2546,26 +2622,14 @@ class StepSkill:
 
             self._step_check(run, cfg, nav=True)
             self._step_await_map(run, cfg)
-            self._step_feedback(run, 'prep', (dx, dy, dyaw), self._step_total)
-            if not self._step_arms_at_prep():
-                # SAFETY: an arm move that starts while the legs still sway out of the last
-                # walk leans a marginal stance onto its ankle limits (step_settle_before_prep)
-                if cfg.settle_before_prep and not self._step_hold_steady(run, cfg):
-                    worst, _rate = self._step_legs()
-                    self.get_logger().warn(
-                        f'step: legs not steady within {cfg.steady_wait:.1f} s before the '
-                        'move to prep' + ('' if worst is None else
-                                          f' ({worst[0]} {worst[1]:.3f} rad from its estop)')
-                        + '; moving the arms anyway')
-                if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
-                    self._step_check(run, cfg, nav=True)
-                    raise _StepEnd(R.HALTED, "move to 'prep' before the step failed")
-            # the arms may have moved for long since it was last asked for
-            self._step_await_map(run, cfg)
+            if cfg.way_check and self._step_arms() is None:
+                raise _StepEnd(R.REFUSED, 'the place of an arm is not known (no TF), so nor is '
+                                          'what it would come to')
             room = self._step_map_room(cfg)
             edge = self._step_edge_ahead(dy, cfg) if dx > 0.0 else None
             if edge is not None:
                 edge += cfg.camera_edge_offset
+            self._step_near = math.inf if room['+x'] is None else room['+x']
             rooms = ', '.join(f'{k} {"-" if v is None else f"{v:.2f}"}'
                               for k, v in room.items())
             self.get_logger().info(
@@ -2582,7 +2646,8 @@ class StepSkill:
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
             self._step_in_workspace(dx, dy, dyaw)
-            blocked = self._step_way(cfg, cfg.way_clearance)(*way_poses(dx, dy, dyaw, cfg))
+            in_the_way = self._step_way(cfg, cfg.way_clearance)
+            blocked = in_the_way(*way_poses(dx, dy, dyaw, cfg))
             if blocked is not None:
                 why, free = blocked
                 several = sum(abs(v) > tol for v, tol in (
@@ -2590,7 +2655,11 @@ class StepSkill:
                 if (several or abs(dyaw) > cfg.ang_tol
                         or math.hypot(free[0], free[1]) <= cfg.lin_tol):
                     raise _StepEnd(R.REFUSED, f'no room on the way: {why}' + (
-                        '; one direction after the other may be free' if several else ''))
+                        '; one direction after the other may be free' if several else
+                        '; a turn needs room all round, step away from it first'
+                        if abs(dyaw) > cfg.ang_tol else
+                        '; raise a hand that holds something over it first'
+                        if self._step_leaves else ''))
                 # a straight move ends where its way is still free, as one cut to the room does
                 text = (f'the way of {math.hypot(dx, dy):.2f} m cut to '
                         f'{math.hypot(free[0], free[1]):.2f} m ({why})')
@@ -2600,6 +2669,11 @@ class StepSkill:
                 self._step_target = compose(self._step_start, dx, dy, dyaw)
                 self._step_total = math.hypot(dx, dy) + abs(dyaw) * YAW_LEVER_M
                 self.get_logger().info(f'step: {self._step_cut}')
+            drifts = drift_ways(dx, dy, dyaw, cfg)
+            blocked = next(filter(None, (in_the_way(*way) for way in drifts)), None)
+            if blocked is not None:
+                raise _StepEnd(R.REFUSED, f'no room to drift on the way: {blocked[0]}; '
+                                          'step away from it first')
             if over_cap(math.hypot(dx, dy), cfg.max_lin):
                 raise _StepEnd(R.REFUSED, too_long(math.hypot(dx, dy), ang, cfg))
 

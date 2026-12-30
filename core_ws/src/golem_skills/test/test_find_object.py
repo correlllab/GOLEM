@@ -57,7 +57,9 @@ class Skill(NavigateSkill, FindObject):
         self._observed, self._arrived = Grid(self.seen, RES, (0.0, 0.0), 0.0), 0.0
         self.gh = SimpleNamespace(is_cancel_requested=False, request=SimpleNamespace(
             explore_timeout=SimpleNamespace(sec=0, nanosec=0)))
-        self.run = SimpleNamespace(remaining=lambda: max(0.0, self.goal_end - self.clock))
+        self.said = []
+        self.run = SimpleNamespace(remaining=lambda: max(0.0, self.goal_end - self.clock),
+                                   say=self.said.append)
 
     def get_parameter(self, name):
         """Return a scripted parameter."""
@@ -203,6 +205,7 @@ def test_an_object_never_seen_is_found_by_exploring():
     s = Skill(place=(7.0, 1.0))
     sighting, _ = s.find()
     assert sighting.how == 'explore' and s.walked
+    assert s.said[-1].startswith('searching: ') and 'm walked' in s.said[-1]
 
 
 def test_an_absent_object_ends_with_everything_observed():
@@ -468,6 +471,7 @@ def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
     s = Skill()
     s.goal_end, sent = left, []
     s.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=Time))
+    s.arms_ready_to_walk = lambda _gh: None
     s._navigate_cli = SimpleNamespace(wait_for_server=lambda timeout_sec: True)
     s._send_action = lambda *_a, result_timeout, **_k: sent.append(result_timeout)
     assert NavigateSkill._walk_to(s, 1.0, 2.0, 0.0, s.run, s.gh, limit=limit) is not None
@@ -478,8 +482,8 @@ def test_a_head_look_remembers_the_object_with_the_pose_its_cloud_is_in():
     """The memory and the caller get the pelvis pose detect_object_cloud names."""
     cloud, scene, seen_from, written = object(), object(), object(), []
     node = SimpleNamespace(
-        detect_object_cloud=lambda *_a: (cloud, scene, None, seen_from),
-        remember_seen=lambda *a: written.append(a) or 'entry')
+        detect_object_cloud=lambda *_a: (cloud, scene, None, seen_from, ['left']),
+        remember_seen=lambda *a, cut: written.append((*a, cut)) or 'entry')
     found = FindObject._head_look(node, 'cube', None, None)
-    assert written == [('cube', cloud, 'head', scene, seen_from)]
+    assert written == [('cube', cloud, 'head', scene, seen_from, True)]
     assert found.obj_cloud is cloud and found.seen_from is seen_from and found.entry == 'entry'

@@ -11,15 +11,20 @@ SAFETY: motion goes only through servers that keep their own checks, and only wh
 golem_safety's heartbeat is alive. The agent runs one motion goal at a time and cancels it when
 the heartbeat stops or the node exits.
 
+The service /agent/cancel_motion (std_srvs/Trigger) cancels that goal: success once nothing it
+started is moving, else the message names what still ends. Call it again until then.
+
 ROS parameters (launch/agent.launch.py describes each):
   robot, require_workspace, report_interval_sec, mcp, mcp_port, mcp_lease_sec
 """
 
 import math
+from pathlib import Path
 import signal
 import threading
 import time
 
+from ament_index_python.packages import get_package_prefix
 from golem_control.model.profile import load_profile
 from golem_slam.workspace import WorkspaceState
 import rclpy
@@ -31,6 +36,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .goals import GoalCall, Refused
@@ -48,8 +54,8 @@ HEARTBEAT_TIMEOUT_SEC = 0.5
 WORKSPACE_MAX_AGE_SEC = 1.0
 # s between looks at the heartbeat while a goal runs
 WATCH_PERIOD_SEC = 0.05
-# s of wall time the exit waits for a canceled motion to end
-EXIT_CANCEL_SEC = 3.0
+# s of wall time the exit waits for a canceled motion to end; a skill can need 10 s
+EXIT_CANCEL_SEC = 12.0
 # m, rad: the farthest one hand goal may be from where the hand is, golem_skills'
 # DIRECT_GOAL_MAX_*. The controller goes straight there, as fast as the joints allow: a longer
 # goal swings the arm hard enough to upset the balance
@@ -126,6 +132,8 @@ class AgentNode(Node):
                                 for name, end in self.action_table.items()}
         self._service_clients = {name: self.create_client(end.kind, end.name)
                                  for name, end in self.service_table.items()}
+
+        self.create_service(Trigger, '/agent/cancel_motion', self._on_cancel_motion)
 
         # SAFETY: steady timers: the heartbeat watch must run while a sim's /clock stands still
         steady = Clock(clock_type=ClockType.STEADY_TIME)
@@ -304,6 +312,14 @@ class AgentNode(Node):
             self._motion.cancel()
             return self._motion
 
+    def _on_cancel_motion(self, _request, response):
+        """Cancel the running motion goal; succeed once none runs."""
+        motion = self.cancel_motion()
+        response.success = motion is None
+        response.message = ('nothing the agent started is moving' if motion is None
+                            else f'{motion.name} is being canceled')
+        return response
+
     def _watch_heartbeat(self):
         """Cancel the running motion goal when motion must stop."""
         with self._motion_lock:
@@ -350,7 +366,9 @@ def start_mcp(node):
     # here, not at the top: the mcp package is needed only with the server
     from .mcp_server import McpServer
     from .tools import Toolbox
-    toolbox = Toolbox(node, lease)
+    # in the workspace, which outlives a container: <workspace>/install/golem_agent is the prefix
+    workspace = Path(get_package_prefix('golem_agent')).parents[1]
+    toolbox = Toolbox(node, lease, workspace / 'logs' / 'agent_feedback.md')
     server = McpServer(toolbox, port, node.context.get_domain_id())
     node.create_timer(0.5, toolbox.watch_lease, clock=Clock(clock_type=ClockType.STEADY_TIME))
     node.get_logger().info(f'MCP server on {server.url}')

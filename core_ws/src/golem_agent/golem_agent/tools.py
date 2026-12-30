@@ -39,6 +39,9 @@ HAND_CALL_SEC = 15.0
 HAND_MOVE_SEC = 15.0
 # m: the highest a tool lets place drop an object from
 DROP_MAX_M = 0.3
+# characters one give_feedback entry may have, and bytes at which the file takes no more
+FEEDBACK_MAX_CHARS = 4000
+FEEDBACK_FILE_MAX = 1_000_000
 # ended goals wait_goal can still be asked for
 GOALS_KEPT = 50
 
@@ -48,17 +51,29 @@ def yaw_deg(rotation):
     return math.degrees(2.0 * math.atan2(rotation.z, rotation.w))
 
 
+def pose_2d(transform):
+    """Return a level Transform as the tools give a pose: x, y (m) and heading_deg."""
+    return {'x': round(transform.translation.x, 3), 'y': round(transform.translation.y, 3),
+            'heading_deg': round(yaw_deg(transform.rotation), 1)}
+
+
 class Toolbox:
     """Hold the tools and the goals they started; tools are callable from any thread."""
 
-    def __init__(self, agent, lease):
-        """Serve AgentNode `agent`; lease (s) is the module docstring's, ValueError if not > 0."""
+    def __init__(self, agent, lease, feedback_file):
+        """
+        Serve AgentNode `agent`; give_feedback appends to the Path feedback_file.
+
+        lease (s) is the module docstring's, ValueError if not > 0.
+        """
         if not lease > 0.0:
             raise ValueError('mcp_lease_sec must be positive')
         self._agent = agent
         self._lease = lease
+        self._feedback_file = feedback_file
         self._lock = threading.Lock()
         self._goals = OrderedDict()    # number -> GoalCall
+        self._walks = {}               # number of a go_to -> its (x, y, heading_deg) on the map
         self._last_number = 0
         self._motion = None            # the last motion a tool started
         self._calls = 0                # tools running now
@@ -102,7 +117,7 @@ class Toolbox:
             number = self._last_number
             self._goals[number] = call
             while len(self._goals) > GOALS_KEPT:
-                self._goals.popitem(last=False)
+                self._walks.pop(self._goals.popitem(last=False)[0], None)
             if moves:
                 self._motion = call
         return {'goal_id': number, 'status': 'started', 'next': 'call wait_goal until it ended'}
@@ -122,14 +137,13 @@ class Toolbox:
             running = {number: call.name for number, call in self._goals.items()
                        if not call.done()}
         pose = agent.robot_pose()
+        policy = agent.latest.get('control_policy')
         state = {
             'robot': agent.robot,
             'may_move': agent.halt_reason() or 'yes',
+            'control_policy': policy.data if policy is not None else 'unknown',
             'running_goals': running,
-            'pose_map': None if pose is None else {
-                'x': round(pose.transform.translation.x, 3),
-                'y': round(pose.transform.translation.y, 3),
-                'heading_deg': round(yaw_deg(pose.transform.rotation), 1)},
+            'pose_map': None if pose is None else pose_2d(pose.transform),
             'walking_area': self._walking_area(),
             'hands': {},
             'silent_sensors': agent.silent_streams(),
@@ -190,7 +204,23 @@ class Toolbox:
             answer['error'] = call.error
         if call.result is not None:
             answer['result'] = message_to_ordereddict(call.result)
+        if goal_id in self._walks:
+            answer.update(self._short_of(self._walks[goal_id]))
         return answer
+
+    def _short_of(self, target):
+        """Return where the base is now and what it still lacks to target (x, y, heading)."""
+        pose = self._agent.robot_pose()
+        if pose is None:
+            return {'pose_map': None}
+        now = pose_2d(pose.transform)
+        dx, dy, heading = target[0] - now['x'], target[1] - now['y'], math.radians(
+            now['heading_deg'])
+        turn = (target[2] - now['heading_deg'] + 180.0) % 360.0 - 180.0
+        return {'pose_map': now, 'still_missing': {
+            'forward_m': round(math.cos(heading) * dx + math.sin(heading) * dy, 2),
+            'left_m': round(math.cos(heading) * dy - math.sin(heading) * dx, 2),
+            'turn_left_deg': round(turn, 1)}}
 
     def cancel(self) -> dict:
         """Cancel the running motion, whoever started it. Not an emergency stop."""
@@ -204,6 +234,46 @@ class Toolbox:
     def recall(self, query: str, count: int = 3) -> dict:
         """Search the pictures the robot has taken for `query`; return where it stood (goal)."""
         return self._start('retrieve_memory', moves=False, query=query, top_k=count)
+
+    def get_robocasa_task(self) -> dict:
+        """
+        Return the simulated kitchen's task: its name, and its instruction in words.
+
+        Carry it out only when the user asks for it. It does not say where things are or whether
+        the task is done: look. The real robot has no such task.
+        """
+        latest = self._agent.latest
+        name, goal = latest['robocasa_task_name'], latest['robocasa_task_goal']
+        if name is None or goal is None:
+            raise Refused('no RoboCasa task: this is the real robot, or the simulator is not up')
+        return {'name': name.data, 'instruction': goal.data}
+
+    def give_feedback(self, text: str) -> dict:
+        """
+        Write a remark on the robot's software to a file its developers read later.
+
+        For a tool that misled you, failed for no clear reason or is missing: say what you tried,
+        what you expected and what happened, one problem per call. Nobody reads it now, so tell
+        the user what matters to them yourself.
+        """
+        text = text.strip()
+        if not text or len(text) > FEEDBACK_MAX_CHARS:
+            raise Refused(f'the feedback must have 1 to {FEEDBACK_MAX_CHARS} characters')
+        agent, path = self._agent, self._feedback_file
+        policy = agent.latest.get('control_policy')
+        entry = (f"## {time.strftime('%Y-%m-%d %H:%M:%S')}, {agent.robot}, "
+                 f'domain {agent.context.get_domain_id()}, '
+                 f"policy {policy.data if policy is not None else 'unknown'}\n\n{text}\n\n")
+        try:
+            with self._lock:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.exists() and path.stat().st_size > FEEDBACK_FILE_MAX:
+                    raise Refused(f'{path} is full: its reader must empty it')
+                with path.open('a', encoding='utf-8') as file:
+                    file.write(entry)
+        except OSError as error:
+            raise Refused(f'cannot write the feedback: {error}') from error
+        return {'status': 'written', 'file': str(path)}
 
     # --- moving -----------------------------------------------------------------------------
 
@@ -223,14 +293,18 @@ class Toolbox:
         """
         Walk to a pose on the map, round obstacles. See pose_map in get_state.
 
-        Refused while the arms are out or a hand may hold something: navigate walks then.
+        Refused while the arms are out or a hand may hold something: navigate walks then. Nav2
+        ends near the pose: the result's still_missing is what step would have to add.
         """
         target = PoseStamped()
         target.header.frame_id = 'map'
         target.pose.position.x, target.pose.position.y = float(x), float(y)
         half = math.radians(heading_deg) / 2.0
         target.pose.orientation.z, target.pose.orientation.w = math.sin(half), math.cos(half)
-        return self._start('navigate_to_pose', pose=target)
+        started = self._start('navigate_to_pose', pose=target)
+        with self._lock:
+            self._walks[started['goal_id']] = (float(x), float(y), float(heading_deg))
+        return started
 
     def navigate(self, target_object: str, time_limit_sec: float = 600.0) -> dict:
         """Find an object, exploring if need be, and walk until it is in view."""

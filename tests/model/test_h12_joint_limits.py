@@ -24,6 +24,10 @@ LEG_POLICIES = SRC / 'golem_control' / 'config' / 'h12' / 'policies'
 # rad: the precision the configs write the offsets and bounds to
 TOL = 1e-6
 DEG = 0.017453
+# The preset the bringups start: contact may push a wrist onto its stop without a latch.
+WRISTS_REST = 'relax_safety_split.yaml'
+# rad: how far beyond its measured stop a wrist's angle latches there, as a broken reading
+WRIST_BEYOND = 0.3
 
 
 def load_table():
@@ -85,7 +89,10 @@ class SafetyTests(unittest.TestCase):
                              joint['name'])
 
     def test_every_preset_latches_at_the_estop_offset_and_clips_inside_the_target_clip(self):
-        """Each H1-2 preset's estop offset is the table's; its clip is at least the table's."""
+        """Each preset's estop offset is the table's, its clip at least the table's.
+
+        The wrists of WRISTS_REST latch WRIST_BEYOND outside their stops instead.
+        """
         table = load_table()
         offsets_e = [j['estop_offset'] for j in table.values()]
         offsets_c = [j['target_clip_offset'] for j in table.values()]
@@ -96,6 +103,8 @@ class SafetyTests(unittest.TestCase):
             estop = per_joint(limits['estop']['position_offset'], len(table))
             clip = per_joint(limits['clip']['position_offset'], len(table))
             for name, e, c, want_e, want_c in zip(table, estop, clip, offsets_e, offsets_c):
+                if path.name == WRISTS_REST and '_wrist_' in name:
+                    want_e = -WRIST_BEYOND
                 self.assertAlmostEqual(e, want_e, delta=TOL, msg=f'{path.name} {name}')
                 self.assertGreaterEqual(c, want_c - TOL, f'{path.name} {name}')
             if not path.name.startswith('tight'):

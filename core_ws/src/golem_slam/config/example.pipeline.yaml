@@ -26,6 +26,19 @@ self_filter:
   # links of a pair must be joined by fixed joints. Link names; []: none.
   finger_pairs: [lg_left_finger, lg_right_finger]
 
+# What the floor_map node takes for floor and for a drop below it.
+floor_map:
+  # m under the floor beside it from which a point belongs to a drop, within 3 m of the robot.
+  # > 0. The lidar's floor points scatter by about 0.03 m.
+  drop_max: 0.08
+  # deg, the steepest the floor may be, the tilt FAST-LIO gives the map included. 0 to 45.
+  slope_max_deg: 8.0
+  # m over the floor beside it, between which the centre of an occupied OctoMap voxel (0.1 m high)
+  # blocks its cell of /projected_map. obstacle_min > 0.05, half a voxel, or the floor's own voxels
+  # block; obstacle_max: the robot's height.
+  obstacle_min: 0.09
+  obstacle_max: 1.9
+
 # The local costmap's footprint (golem_slam/dynamic_footprint.py): the convex hull of
 # the local costmap's footprint in nav2.yaml (the body) and these links' collision
 # boxes on the floor, the body alone while an arm goal is in flight. The global
@@ -41,3 +54,6 @@ workspace:
   # still travels, in any direction, once its command drops to zero, and how far off
   # its pose in the map may be. Nav2's goals are canceled past it.
   stop_margin: 0.5
+  # [TF frame, x, y] of each hand, m in base_footprint, where Nav2's footprint covers
+  # the hand. A warning is logged while Nav2 drives with one elsewhere. []: no check.
+  hands: []

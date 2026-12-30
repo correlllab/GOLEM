@@ -201,7 +201,8 @@ before changing node order, flags or defaults.
 
 | Robot | Simulation | Hardware entry points |
 |---|---|---|
-| H1-2 | `h12_sim.launch.py` | `h12_real_robot.launch.py` onboard, `h12_real_desktop.launch.py` on the companion computer |
+| H1-2 robot side | `h12_sim.launch.py` or `lmg_sim.launch.py` | `h12_real.launch.py` or `lmg_real.launch.py` onboard |
+| H1-2 desktop side | `h12_desktop.launch.py` | `h12_desktop.launch.py` on the companion computer |
 | G1 | `g1_sim.launch.py` | `g1_real_robot.launch.py` on the wired laptop. **Blocked pending the [debug-mode procedure](docs/g1/first-session.md).** |
 
 - Coordinate before touching hardware. Verify the starting pose physically
@@ -269,7 +270,9 @@ and closed-loop acceptance. Use FAST-LIO for navigation. Record test truth
 inside the simulator. Only isolated experiments such as the
 [Blocks suite](tests/blocks/README.md) may opt into the measurement bridge.
 Never depend on simulator-only reward, success, task or truth topics in robot
-code. Do not add ungated truth publishers or per-step scene serialization.
+code. One exception: `golem_agent`'s `get_robocasa_task` tool may read the
+task's name and instruction, as words an operator could have said. Do not add
+ungated truth publishers or per-step scene serialization.
 
 ### Do NOT bump the `livox_ros_driver2` submodule
 

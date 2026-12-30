@@ -212,6 +212,27 @@ def test_cancels_a_motion(robot, make_agent):
     assert agent.cancel_motion() is None
 
 
+def test_the_cancel_service_succeeds_once_nothing_moves(robot, make_agent):
+    """/agent/cancel_motion cancels the running goal and says when it has ended."""
+    agent = make_agent()
+    client = robot.node.create_client(Trigger, '/agent/cancel_motion', callback_group=robot.group)
+    assert client.wait_for_service(5.0)
+
+    def cancel():
+        """Return the service's answer."""
+        future = client.call_async(Trigger.Request())
+        assert _until(future.done)
+        return future.result()
+
+    assert cancel().success
+    step = agent.send_goal('step', SkillStep.Goal())
+    assert _until(lambda: robot.started)
+    first = cancel()
+    assert not first.success and 'step' in first.message
+    assert _until(lambda: cancel().success) and step.done()
+    assert robot.ended == [('/skill/step', 'canceled')]
+
+
 def test_silent_heartbeat_cancels_and_refuses(robot, make_agent):
     """Without beats the running motion is canceled and none starts; beats allow it again."""
     agent = make_agent()

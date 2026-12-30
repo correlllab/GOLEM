@@ -332,7 +332,7 @@ class H12Sensors:
         self._last_cam_sim_t = 0.0
         self._last_imu_sim_t = 0.0
         # The scan thread publishes the lidar's topic; its GPU caster makes its
-        # EGL context here, before the passive viewer's window exists.
+        # EGL context here.
         self._lidar = _LidarScans(model, self.lidar_body_id, self.lidar_exclude_body_id,
                                   self.geom_is_robot, LIVOX_FRAME,
                                   self.pub_lidar.publish,
@@ -341,8 +341,7 @@ class H12Sensors:
         self._camera_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera")
         self._camera_pending = None
         if self.cameras:
-            # Make the EGL context now: once the passive viewer's GLFW window
-            # exists, a new EGL context can no longer be made current.
+            # Make the EGL context now, so a missing GL fails at startup.
             self._camera_worker.submit(self._ensure_renderer).result()
 
     def _make_camera_pub(self, spec) -> _CameraPub:

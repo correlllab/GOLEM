@@ -54,8 +54,6 @@
 #   --lmg-creep-tol M  golem_skills' step_lmg_creep_tol: the translation tolerance of an
 #                     approach's creep hold, so --coarse-stance's 0.08 m tolerance does not skip
 #                     a creep the creep band starts (default 0: step_lin_tol)
-#   --settle-before-prep on|off  golem_skills' step_settle_before_prep: a step whose arms start
-#                     away from prep waits for steady legs before moving them (default off)
 #   --reach-margin-from-clip on|off  golem_skills' reach_margin_from_clip: grasp and place rank
 #                     candidates by joint margin from the whole-body controller's installed target clip
 #                     (default off)
@@ -96,10 +94,9 @@
 #      with GOLEM_SIM_EXPERIMENT=1 (the opt-in /sim/ground_truth and /sim/reset_objects,
 #      read only by this suite's test-side programs) and GOLEM_SIM_ODOM=0;
 #   2. in the sim's network namespace, the ros container runs
-#      'ros2 launch golem_bringup h12_sim.launch.py use_rviz:=false use_vision:=false'
-#      (use_rviz:=true with GOLEM_TEST_VIDEO=1)
-#      (use_vision:=false: no gemini, sam or graspgen server and no golem_skills of the
-#      bringup's; this suite starts its own), the band release with the leg policy's
+#      'ros2 launch golem_bringup h12_sim.launch.py' (with GOLEM_TEST_VIDEO=1 also
+#      h12_desktop.launch.py for its RViz alone; no model server and no golem_skills of
+#      the bringup's: this suite starts its own), the band release with the leg policy's
 #      /control/confirm_engage (stack_harness.py engage), standin_perception.py
 #      (gemini_query and sam_segment from ground truth), golem_skills on sim time
 #      (robot h12, wait_for_services false, the H1-2's Nav2 footprint, grasp_method
@@ -142,8 +139,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The arguments.
 SEQUENCES=all RUNS=3 STEP_TIMEOUT=120 GRASP_TIMEOUT=300 KEEP=0 HARNESS=1 SERVO= GROUP=default NOSTANCE= TASK=Blocks BAND= STOL= ARM_STACK=upper_ik SEED= BAG=0
-IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SWEEP= SETTLE=off REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
-usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg|gait] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--settle-before-prep on|off] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--step-sweep rest|prep] [--keep] [--no-harness]" >&2; exit 2; }
+IN_BRINGUP=0 ARM_SIDE=on OPENING=on LOOK_GUARD=off STEP_PROFILE=almi COARSE=off EXTRA=off RETRIES=0 HOLD_MAX=0 HEADING=0 POSE=0 CREEP_TOL=0 SWEEP= REACH_CLIP=off GUARD=off GUARD_DEPTH=0 GUARD_SEC=0.05 VSERVO=off REORIENT=off SIDE_MAX=0.15 YAW_CAP=0 FAR_AIM= BASE_ROW=any
+usage() { echo "usage: $0 [--sequences a,b] [--runs N] [--step-timeout S] [--task NAME] [--stance-band MIN,MAX] [--stance-tol Y,YAW] [--group G] [--visual-servo] [--no-stance] [--grasp-timeout S] [--arm-side-stance on|off] [--opening-backoff on|off] [--look-guard on|off] [--step-profile almi|lmg|gait] [--coarse-stance on|off] [--extra-time on|off] [--stance-retries N] [--lmg-hold-max M] [--lmg-heading-gain K] [--lmg-pose-gain K] [--lmg-creep-tol M] [--reach-margin-from-clip on|off] [--contact-guard off|observe|on] [--contact-guard-depth R] [--contact-guard-sec S] [--visual-servoing on|off] [--reoriented-releases on|off] [--yaw-cap RAD] [--far-row-place-aim M] [--base-row any|near] [--side-step-max M] [--in-bringup] [--step-sweep rest|prep] [--keep] [--no-harness]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sequences) SEQUENCES=${2:?}; shift 2 ;;
@@ -162,7 +159,6 @@ while [ $# -gt 0 ]; do
         --lmg-heading-gain) HEADING=${2:?}; shift 2 ;;
         --lmg-pose-gain) POSE=${2:?}; shift 2 ;;
         --lmg-creep-tol) CREEP_TOL=${2:?}; shift 2 ;;
-        --settle-before-prep) SETTLE=${2:?}; shift 2 ;;
         --reach-margin-from-clip) REACH_CLIP=${2:?}; shift 2 ;;
         --contact-guard) GUARD=${2:?}; shift 2 ;;
         --contact-guard-depth) GUARD_DEPTH=${2:?}; shift 2 ;;
@@ -207,7 +203,6 @@ done
 [[ "$HEADING" =~ ^[0-9]*\.?[0-9]+$ ]] || usage
 [[ "$POSE" =~ ^[0-9]*\.?[0-9]+$ ]] || usage
 [[ "$CREEP_TOL" =~ ^[0-9]*\.?[0-9]+$ ]] || usage
-[[ "$SETTLE" =~ ^(on|off)$ ]] || usage
 [[ "$REACH_CLIP" =~ ^(on|off)$ ]] || usage
 [[ "$GUARD" =~ ^(off|observe|on)$ ]] || usage
 [[ "$GUARD_DEPTH" =~ ^[0-9]*\.?[0-9]+$ ]] || usage
@@ -238,7 +233,7 @@ if [ "$IN_BRINGUP" != 1 ] && [ "${BLOCKS_ONE_BRINGUP:-0}" != 1 ] && [ "$HARNESS"
         for seq in $names; do
             echo "[test_blocks_stack] bringup: $seq, run $i of $RUNS"
             BLOCKS_ONE_BRINGUP=1 BLOCKS_SKIP_BUILD=$skip_build OUT="$OUT/$seq-$i" "$0" --sequences "$seq" --runs 1 \
-                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --step-profile "$STEP_PROFILE" --coarse-stance "$COARSE" --extra-time "$EXTRA" --stance-retries "$RETRIES" --lmg-hold-max "$HOLD_MAX" --lmg-heading-gain "$HEADING" --lmg-pose-gain "$POSE" --lmg-creep-tol "$CREEP_TOL" --settle-before-prep "$SETTLE" --reach-margin-from-clip "$REACH_CLIP" --contact-guard "$GUARD" --contact-guard-depth "$GUARD_DEPTH" --contact-guard-sec "$GUARD_SEC" --visual-servoing "$VSERVO" --reoriented-releases "$REORIENT" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
+                --task "$TASK" --step-timeout "$STEP_TIMEOUT" --grasp-timeout "$GRASP_TIMEOUT" --arm-side-stance "$ARM_SIDE" --opening-backoff "$OPENING" --look-guard "$LOOK_GUARD" --step-profile "$STEP_PROFILE" --coarse-stance "$COARSE" --extra-time "$EXTRA" --stance-retries "$RETRIES" --lmg-hold-max "$HOLD_MAX" --lmg-heading-gain "$HEADING" --lmg-pose-gain "$POSE" --lmg-creep-tol "$CREEP_TOL" --reach-margin-from-clip "$REACH_CLIP" --contact-guard "$GUARD" --contact-guard-depth "$GUARD_DEPTH" --contact-guard-sec "$GUARD_SEC" --visual-servoing "$VSERVO" --reoriented-releases "$REORIENT" --yaw-cap "$YAW_CAP" ${FAR_AIM:+--far-row-place-aim "$FAR_AIM"} --base-row "$BASE_ROW" --side-step-max "$SIDE_MAX" \
                 ${BAND:+--stance-band "$BAND"} ${STOL:+--stance-tol "$STOL"} $SERVO $NOSTANCE --arm-stack "$ARM_STACK" --shuffle-seed "${SEED:-$((1000 + i))}" $([ "$BAG" = 1 ] && echo --bag) > "$OUT/$seq-$i.log" 2>&1 || true
             if [ ! -s "$OUT/$seq-$i/blocks/runs/$seq-0.json" ]; then
                 echo "[test_blocks_stack] No verdict for $seq-$i. See $OUT/$seq-$i.log" >&2
@@ -279,8 +274,10 @@ if [ "$SIM_TEST_VIDEO" = 1 ]; then
 fi
 sim_test_shell_knobs GOLEM_CAMERAS GOLEM_CAMERA_SCALE GOLEM_SIM_RATE
 
-RVIZ=false
-[ "$SIM_TEST_VIDEO" != 1 ] || RVIZ=true
+# RViz only for the video.
+RVIZ=:
+[ "$SIM_TEST_VIDEO" != 1 ] ||
+    RVIZ="ros2 launch golem_bringup h12_desktop.launch.py use_model_servers:=false use_skills:=false"
 
 # The run's settings, compose overlay and build lock (suite 'blocks'), then tests/blocks
 # mounted read-only into both containers, which common.sh's overlay does not mount.
@@ -316,8 +313,8 @@ BUDGET=$((1200 + RUNS * NSEQ * (4 * (3 * STEP_TIMEOUT + 60) + 120)))
 # the whole-body controller's policy on all 27 joints (lmg_sim, its own confirm service), golem_skills
 # started by this script for both
 case "$ARM_STACK" in
-    upper_ik) LAUNCH_ARGS="h12_sim.launch.py use_rviz:=$RVIZ use_vision:=false" CONFIRM=/control/confirm_engage ;;
-    lmg) LAUNCH_ARGS="lmg_sim.launch.py start_position_verified:=true use_rviz:=false use_skills:=false" CONFIRM=/control/confirm_engage ;;
+    upper_ik) LAUNCH_ARGS="h12_sim.launch.py agent:=none" CONFIRM=/control/confirm_engage ;;
+    lmg) LAUNCH_ARGS="lmg_sim.launch.py agent:=none" CONFIRM=/control/confirm_engage ;;
     *) echo "[test_blocks_stack] --arm-stack must be upper_ik or lmg" >&2; exit 2 ;;
 esac
 HARNESS_CMD=true
@@ -346,6 +343,8 @@ fi
 sim_test_run_ros "$BUDGET" "ros2 launch golem_bringup $LAUNCH_ARGS \
         > /out/launch.log 2>&1 &
     LAUNCH=\$!
+    $RVIZ > /out/rviz.log 2>&1 &
+    RVIZ=\$!
     # The legs: confirm the policy and wait for the band's release.
     python3 -u /home/code/tests/blocks/stack_harness.py engage --out /out --confirm-service $CONFIRM 2>&1 | tee /out/engage.log
     [ \${PIPESTATUS[0]} = 0 ] || { touch /out/stop; kill -INT \$LAUNCH; wait \$LAUNCH; exit 1; }
@@ -392,7 +391,6 @@ print(yaml.safe_dump({'golem_skills': {'ros__parameters': {
         'step_lmg_heading_gain': float('$HEADING'),
         'step_lmg_pose_gain': float('$POSE'),
         'step_lmg_creep_tol': float('$CREEP_TOL')}),
-    'step_settle_before_prep': $([ "$SETTLE" = on ] && echo True || echo False),
     'reach_margin_from_clip': $([ "$REACH_CLIP" = on ] && echo True || echo False),
     'contact_guard': '$GUARD',
     'contact_guard_depth': float('$GUARD_DEPTH'),
@@ -411,7 +409,7 @@ PY
     fi
     touch /out/stop
     sleep 5
-    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG_PID 2>/dev/null
+    kill -INT \$SKILLS \$STANDIN \$TORSO \$BAG_PID \$RVIZ 2>/dev/null
     kill -INT \$LAUNCH
     wait \$LAUNCH
     exit \$rc"

@@ -1,7 +1,7 @@
 """Check the H1-2's collision shapes: every link has one, and no start posture brings two together.
 
 Both MJCFs are read, the hand-written source with its grippers and the robot.xml generated from
-it. The postures are the sim's own: the spawn, the limp upper body and the controller's start-up
+it. The postures are spawn_room's: the spawn, the limp upper body and the controller's start-up
 arm moves. Needs MuJoCo, NumPy and h12_robot's imports: run it with
 tests/robocasa/run_in_container.sh.
 """
@@ -10,8 +10,8 @@ import unittest
 
 import mujoco
 
-import robosuite_common
 from sim_names import LEG_JOINT_RENAME, ROS_MOTOR_ORDER
+from spawn_room import start_poses
 from spawn_scene import import_h12_robot
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'CL_Assets')
@@ -73,13 +73,9 @@ class SelfContactTests(unittest.TestCase):
         h12_robot = import_h12_robot()
         for name, model, motors in self._models():
             spawn = h12_robot._initial_motor_qpos()
-            poses = [(motors, spawn)]
-            poses += h12_robot._limp_upper_body_poses(model, motors, spawn)
-            poses += robosuite_common.startup_arm_poses(
-                motors, spawn, h12_robot.STARTUP_ARM_STAGES, h12_robot._ARMS[0])
             data, links = mujoco.MjData(model), _links(model)
             touching = set()
-            for index, values in poses:
+            for index, values in start_poses("h12", model, motors, spawn):
                 mujoco.mj_resetData(model, data)
                 data.qpos[2] = LIFT
                 data.qpos[index] = values

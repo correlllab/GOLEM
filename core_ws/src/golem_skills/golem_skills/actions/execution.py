@@ -48,6 +48,11 @@ class GoalRun:
         self._gh.publish_feedback(self.feedback)
         return True
 
+    def say(self, text):
+        """Publish `text` as the feedback's phase, its progress kept; the goal's state stays."""
+        self.feedback.phase = text
+        self._gh.publish_feedback(self.feedback)
+
     def _abort(self, message):
         """Publish a failure without adding motion-specific recovery advice."""
         self.result.success = False

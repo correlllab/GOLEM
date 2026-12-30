@@ -52,16 +52,10 @@ TASKS = ("Battery",)
 
 # Pelvis spawn (m, world) and orientation (euler rad): facing +x, 0.24 m short
 # of the battery's near wall (x = 0.444), within arm reach of the near modules
-# and the screw row. Each runner's spawn placement fits the floor clearance and
-# backs the robot off along -x until it clears the cell.
+# and the screw row, until the runner puts the robot at its start (spawns.yaml),
+# as close to the cell as its hanging arms allow.
 ROBOT_BASE_POS = (0.20, 0.0, 1.03)
 ROBOT_BASE_ORI = (0.0, 0.0, 0.0)
-
-# m, the H1-2's spawn clearance for this task when GOLEM_SPAWN_MARGIN is unset
-# (the G1 sim does not read it). The kitchen default of 0.20 would hold the
-# robot ~0.45 m further back: the binding pose is the sagged, unpowered arms,
-# whose grippers hang ~2 cm above the module tops from this spawn.
-SPAWN_MARGIN = 0.015
 
 # Top-level sections of an object file: merged into the scene, or only for
 # standalone viewing and skipped. Any other section is refused.
@@ -255,7 +249,6 @@ class Battery(FixedTask, ManipulationEnv):
     ROBOT_BASE_POS = ROBOT_BASE_POS
     ROBOT_BASE_ORI = ROBOT_BASE_ORI
     GOAL = "battery workcell: manipulate the parts on the battery pack"
-    spawn_margin = SPAWN_MARGIN
 
     def make_arena(self):
         """Return a BatteryArena."""

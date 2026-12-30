@@ -25,7 +25,8 @@ docker/scripts/docker_stack.sh stop robocasa
 
 Use `isaac` instead of `robocasa` for Isaac. For RoboCasa, replace `--h12` with `--g1` to run the G1 instead
 of the H1-2 ([The G1](#the-g1)). `--gui` selects desktop mounts;
-RViz follows GUI mode unless `GOLEM_USE_RVIZ` overrides it. The stack wrapper
+The G1's RViz follows GUI mode unless `GOLEM_USE_RVIZ` overrides it; the H1-2's starts
+with `h12_desktop.launch.py` ([Bringup](#bringup)). The stack wrapper
 prepares workspaces, starts both containers, and gates bringup on a fresh DDS
 sample. Caches persist across stop/restart. Do not restart only the simulator
 while ROS is using its clock. See [Docker testing](DOCKER_TESTING.md).
@@ -43,11 +44,14 @@ ros2 launch golem_bringup h12_sim.launch.py  # bringup is a manual step
 # (ENTER in terminal 1 or in its viewer presses it; golem_safety then latches until
 # you restart the bringup), and the legs hold their pre-pose until the confirm:
 #   ros2 service call /control/confirm_engage std_srvs/srv/Trigger
+# or Confirm engage in the GOLEM panel of RViz (terminal 3).
 
-# Terminal 3 — drive the robot from inside the running ROS container
+# Terminal 3 — the model servers, skills and RViz, in the running ROS container; open
+# another such shell to drive the robot
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash
 source /home/code/core_ws/install/setup.bash
+ros2 launch golem_bringup h12_desktop.launch.py
 ```
 
 ## `docker_run.sh`
@@ -98,8 +102,10 @@ coloured 5 cm blocks on it, in two rows of three, at the same poses every run
 (`golem_robocasa/blocks_env.py`); it has no success check and refuses
 `--layout` and `--style` too. Its table top is 0.85 m high; `--task Blocks75`,
 `Blocks80` and `Blocks90` (any case) are the same scene with the top at 0.75, 0.80 and
-0.90 m. The spawn backs the robot off until it clears the table, so it stands further
-back at a taller table; whether its arms reach the blocks depends on that stance.
+0.90 m. Each robot has its own start per table height
+(`golem_robocasa/spawns.yaml`); whether its arms reach the blocks depends on it.
+In a kitchen the robot always starts at its layout's place in the same file, whatever
+the task, style and seed; it may have to walk to the task's fixture.
 
 ### Isaac
 
@@ -150,13 +156,58 @@ then, and install the version pinned there.
 
 The sim bringup starts the state publishers, `estop_node` on the sim's estop box,
 `safety_node` and `upper_control_node` (Pink IK) with the real robot's configs and
-delays (3 s, 5 s), the Gemini/SAM/GraspGen model servers (`golem_vision_models.launch.py`),
-the RL lower-body controller, the skills node, nav (always), and RViz. Common arguments:
+delays (3 s, 5 s), the RL lower-body controller and nav. `lmg_sim.launch.py` runs the
+whole-body policy instead. `h12_desktop.launch.py` starts the Gemini, SAM, YOLO, GraspGen
+and embedding model servers, the skills node, the object memory and RViz beside either, on the sim's clock on any domain but
+0. Common arguments:
 
 ```bash
-ros2 launch golem_bringup h12_sim.launch.py \
-  use_rviz:=false use_skills:=false policy:=fame
+ros2 launch golem_bringup h12_sim.launch.py policy:=fame
+ros2 launch golem_bringup h12_desktop.launch.py use_rviz:=false use_skills:=false
+ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen
 ```
+
+Every bringup starts a new map unless `load_map` names a
+[saved place](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_slam/README.md#saved-places):
+then it starts with that place's obstacles and boundary polygon, and the robot finds itself
+in them.
+
+The model servers save no pictures unless started with `model_logging:=true` or
+`model_visualization:=true`; YOLO then saves some several times a second. The object memory
+does keep pictures, under `~/.ros/golem_object_memory`; `use_memory:=false` turns it off.
+
+## The agent
+
+`h12_sim`, `lmg_sim`, `h12_real` and `lmg_real` start the agent (Claude) and its
+[tool server](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_agent/README.md)
+beside the controllers. Type to it in the GOLEM panel at the bottom of RViz.
+
+**It moves the robot without asking, the real one too.** Keep the estop in hand. Stop motion in
+the panel ends its turn and its motion; it is not an emergency stop. `agent:=none` starts neither
+the agent nor the tools.
+
+Log in once on the computer that runs the bringup, as the user that starts it:
+
+```bash
+claude          # then /login, and /exit
+```
+
+In the simulator that is inside the running `golem_ros`. The login stays in `container_cache/claude`
+(under `GOLEM_CACHE_DIR` if set) for every later container; on a shared computer end it with `/logout`.
+The image needs Claude and the `mcp` package. `claude --version` says whether it has them; an
+older image is rebuilt with `docker/scripts/docker_build.sh ros`.
+
+A robot's onboard PC runs without Docker. Install there, in the versions that
+`docker/RosDockerfile` pins, Claude Code and `mcp`:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash -s 2.1.358
+python3 -m pip install --user -c docker/locks/ros-amd64-13.txt mcp==1.19.0   # in the checkout
+```
+
+Before the first walk with the agent on the robot, compare the controllers' timing with
+`agent:=claude` and `agent:=none` on the supported robot. `agent_cpus:=` keeps the agent on CPUs
+the controllers don't need.
 
 ## Worked example — grasp a fridge handle
 
@@ -169,6 +220,9 @@ docker/scripts/docker_run.sh ros
 ros2 launch golem_bringup h12_sim.launch.py
 
 # Terminal 3 (inside golem_ros, workspace sourced)
+ros2 launch golem_bringup h12_desktop.launch.py
+
+# Terminal 4 (inside golem_ros, workspace sourced)
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 # Wait for the robot to stand unsupported before sending arm goals.
 # optional: both grasp frames to their poses at golem_control's 'home'
@@ -201,7 +255,7 @@ robot goes limp. Don't press Ctrl-S in its terminal.
 ```bash
 export ROS_DOMAIN_ID=0
 source core_ws/install/setup.bash
-ros2 launch golem_bringup h12_real_robot.launch.py start_position_verified:=true
+ros2 launch golem_bringup h12_real.launch.py start_position_verified:=true
 ```
 
 Build the whole workspace there, as `launch_ros.sh` does in the container: the
@@ -223,10 +277,10 @@ for 1 s and the arm controller commands, holds until
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 ```
 
-The companion desktop runs `h12_real_desktop.launch.py` for the model
-servers, skills and rviz, the same command for every onboard launch. It starts
-the hand cameras when they are plugged into that computer, and its
-`start check:` lines name what the robot runs. After an estop restart it too.
+Both hand cameras start with the onboard launch, 15 s after the head camera
+(`use_hand_cameras:=false` leaves them out). The companion desktop runs
+`h12_desktop.launch.py` for the model servers, skills and RViz, the same command for
+every onboard launch. Its `start check:` lines name what the robot runs. After an estop restart it too.
 
 ## The G1
 

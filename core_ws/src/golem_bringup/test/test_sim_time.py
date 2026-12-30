@@ -28,16 +28,15 @@ SIM_DOMAIN = '221'
 # (launch file, its arguments, use_sim_time of every node): every top-level file, with the
 # arguments that start the most nodes.
 TOP_LEVEL = [
-    ('h12_sim.launch.py', {'use_skills': 'true', 'use_rviz': 'true'}, True),
-    ('lmg_sim.launch.py', {'start_position_verified': 'true', 'use_slam': 'true',
-                           'use_skills': 'true'}, True),
+    ('h12_sim.launch.py', {}, True),
+    ('lmg_sim.launch.py', {}, True),
+    ('h12_desktop.launch.py', {}, True),
     ('g1_sim.launch.py', {'use_skills': 'true', 'use_nav': 'true', 'use_rviz': 'true'}, True),
     ('h12_mac_sim.launch.py', {'use_rviz': 'true'}, True),
     ('g1_mac_sim.launch.py', {'use_rviz': 'true', 'use_hands': 'true'}, True),
-    ('h12_real_robot.launch.py', {'start_position_verified': 'true'}, False),
-    ('lmg_real.launch.py', {'start_position_verified': 'true', 'use_hand_cameras': 'true'},
-     False),
-    ('h12_real_desktop.launch.py', {'use_hand_cameras': 'true'}, False),
+    ('h12_real.launch.py', {'start_position_verified': 'true'}, False),
+    ('lmg_real.launch.py', {'start_position_verified': 'true'}, False),
+    ('h12_desktop.launch.py', {}, False),
     ('h12_safety_grippers.launch.py', {}, False),
     ('h12_real_slam.launch.py', {}, False),
     ('g1_real_robot.launch.py', {'start_position_verified': 'true', 'use_rviz': 'true'},
@@ -125,7 +124,7 @@ def _nodes(launch_file, args):
 
 
 @pytest.mark.parametrize('launch_file, args, sim_time', TOP_LEVEL,
-                         ids=[launch_file for launch_file, _, _ in TOP_LEVEL])
+                         ids=[f'{name}-{sim}' for name, _, sim in TOP_LEVEL])
 def test_every_node_runs_on_its_bringups_clock(launch_file, args, sim_time, monkeypatch):
     """Every node of a sim bringup runs with use_sim_time true, of a real one false or unset."""
     monkeypatch.setenv('ROS_DOMAIN_ID', SIM_DOMAIN if sim_time else '0')
@@ -147,20 +146,21 @@ def _packages(launch_file, args):
     return {package for package, _, _, _ in _nodes(launch_file, args)}
 
 
-@pytest.mark.parametrize('mac_file, sim_file, sim_args, core', [
-    ('h12_mac_sim.launch.py', 'h12_sim.launch.py', {'use_rviz': 'true'},
-     {'golem_safety', 'golem_control', 'golem_ompl', 'estop', 'fast_lio', 'golem_slam'}),
+@pytest.mark.parametrize('mac_file, sim_file, sim_args, core, own', [
+    ('h12_mac_sim.launch.py', 'h12_sim.launch.py', {},
+     {'golem_safety', 'golem_control', 'golem_ompl', 'estop', 'fast_lio', 'golem_slam'},
+     {'rviz2'}),
     ('g1_mac_sim.launch.py', 'g1_sim.launch.py', {'use_rviz': 'true'},
-     {'golem_safety', 'golem_control', 'golem_ompl', 'fast_lio', 'golem_slam'}),
+     {'golem_safety', 'golem_control', 'golem_ompl', 'fast_lio', 'golem_slam'}, set()),
 ])
-def test_mac_sim_is_the_sim_bringup_without_vision(mac_file, sim_file, sim_args, core,
+def test_mac_sim_is_the_sim_bringup_without_vision(mac_file, sim_file, sim_args, core, own,
                                                    monkeypatch):
     """A Mac sim bringup starts the command path, legs and navigation, but no model server."""
     monkeypatch.setenv('ROS_DOMAIN_ID', SIM_DOMAIN)
     mac = _packages(mac_file, {})
     assert core <= mac, mac
     assert mac.isdisjoint(VISION), mac & set(VISION)
-    assert mac <= _packages(sim_file, sim_args), mac
+    assert mac <= _packages(sim_file, sim_args) | own, mac
 
 
 def test_g1_mac_sim_leaves_the_hand_driver_out(monkeypatch):
@@ -170,8 +170,10 @@ def test_g1_mac_sim_leaves_the_hand_driver_out(monkeypatch):
     assert 'dex_3' in _packages('g1_mac_sim.launch.py', {'use_hands': 'true'})
 
 
-def test_h12_sim_defaults_keep_vision(monkeypatch):
-    """h12_sim.launch.py with its defaults still starts the model servers and skills."""
+@pytest.mark.parametrize('launch_file', ['h12_sim.launch.py', 'lmg_sim.launch.py'])
+def test_the_sims_leave_the_desktops_part_out(launch_file, monkeypatch):
+    """The robot's half starts no model server, skills or RViz: h12_desktop does."""
     monkeypatch.setenv('ROS_DOMAIN_ID', SIM_DOMAIN)
-    packages = _packages('h12_sim.launch.py', {})
-    assert {'fast_lio', 'model_server', 'golem_skills'} <= packages, packages
+    desktop = _packages('h12_desktop.launch.py', {})
+    assert desktop == {'model_server', 'golem_skills', 'golem_object_memory', 'rviz2'}
+    assert _packages(launch_file, {}).isdisjoint(desktop)

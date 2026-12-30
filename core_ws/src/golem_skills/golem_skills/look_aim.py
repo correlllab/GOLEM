@@ -41,7 +41,7 @@ AIM_XY = (0.224, 0.0)
 # x/z in the camera's optical frame of the edges of the band the open fingers leave:
 # measured on the RoboCasa hand cameras, unmeasured on the real H1-2
 VISIBLE_X = (0.0, 0.40)
-# px a cube's box must keep from the band's edges and the image's (place.EDGE_MARGIN_PX)
+# px a cube's box must keep from the band's edges and the image's (hand_camera.EDGE_MARGIN_PX)
 BOX_MARGIN_PX = 2
 # m: the depths along the optical axis a look keeps a point at: nearer, a cube's near
 # side comes within hand_look.LOOK_MIN_DEPTH_M (the fingers' reach) of the camera;

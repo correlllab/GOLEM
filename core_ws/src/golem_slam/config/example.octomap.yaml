@@ -1,7 +1,7 @@
 # Every key of config/<robot>/octomap.yaml, octomap_server's parameters
 # (octomap_server_node, ROS 2 Humble). octomap_server builds 3D occupancy from
-# /cloud_body_filtered and projects it to /projected_map, the static layer of both
-# Nav2 costmaps. Not installed. Upstream reference:
+# /cloud_body_filtered and projects it by z; floor_map makes /projected_map of it, the static
+# layer of both Nav2 costmaps. Not installed. Upstream reference:
 # https://wiki.ros.org/octomap_server (the ROS 2 node keeps the parameter names).
 octomap_server:
   ros__parameters:
@@ -28,7 +28,7 @@ octomap_server:
     point_cloud_min_z: -0.5
     point_cloud_max_z: 2.5
     # m in frame_id: only occupied voxels between these heights are lethal in
-    # /projected_map and drawn in /occupied_cells_vis_array.
+    # /octomap_projected_map and drawn in /occupied_cells_vis_array.
     occupancy_min_z: 0.15
     occupancy_max_z: 1.9
     # true: drop occupied voxels with no occupied neighbour (single-point noise).

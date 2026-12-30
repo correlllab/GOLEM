@@ -59,6 +59,7 @@ each configured per robot.
 | `golem_ros2_models` | Both robots' URDFs, meshes and self-collision models for ROS |
 | `model_server` | Gemini, SAM3, GraspGenX and YOLO behind ROS services |
 | `dex_3` | The G1's Dex3-1 hands |
+| `golem_rviz` | The RViz panel to engage the H1-2, confirm its workspace, stop a motion and talk to the agent |
 | `golem_agent` | Agent node: the robot's data, its skills, hands and Nav2 as Python calls and as MCP tools for `claude`, `agy` and `codex` |
 
 See the [developer guide](CLAUDE.md) for package boundaries, test requirements

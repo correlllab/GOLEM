@@ -2,11 +2,12 @@
 
 import asyncio
 import json
+import math
 from types import SimpleNamespace
 import urllib.error
 import urllib.request
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from golem_agent.interfaces import actions, services
 from golem_agent.mcp_server import McpServer
 from golem_agent.toolnames import MOTION_TOOLS, TOOLS
@@ -15,6 +16,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 import pytest
 from sensor_msgs.msg import CompressedImage
+from std_msgs.msg import String
 
 
 class _Call:
@@ -43,6 +45,7 @@ class _Agent:
     """Stand in for an H1-2 AgentNode that records the goals sent."""
 
     robot = 'h12'
+    context = SimpleNamespace(get_domain_id=lambda: 95)
 
     def __init__(self):
         """Hold a hand pose and a picture."""
@@ -50,6 +53,7 @@ class _Agent:
         hand = PoseStamped()
         hand.pose.position.x, hand.pose.orientation.w = 0.3, 1.0
         self.latest = {'left_hand_pose': hand, 'right_hand_pose': None, 'workspace': None,
+                       'robocasa_task_name': None, 'robocasa_task_goal': None,
                        'head_color': CompressedImage(data=b'jpeg')}
         self.ages = {}
         self.sent = []
@@ -83,10 +87,10 @@ class _Agent:
 
 
 @pytest.fixture
-def served():
+def served(tmp_path):
     """Yield (agent, toolbox, server) with the server up on a free port."""
     agent = _Agent()
-    toolbox = Toolbox(agent, 30.0)
+    toolbox = Toolbox(agent, 30.0, tmp_path / 'logs/feedback.md')
     server = McpServer(toolbox, 0, 95)
     yield agent, toolbox, server
     server.stop()
@@ -109,6 +113,7 @@ def test_lists_every_tool(served):
     """A client sees each tool with its description, its motions marked, and the instructions."""
     hello, tools, _ = _talk(served[2])
     assert 'wait_goal' in hello.instructions
+    assert 'Never publish to /lowcmd' in hello.instructions
     assert [tool.name for tool in tools] == list(TOOLS)
     assert all(tool.description for tool in tools)
     assert {t.name for t in tools if not t.annotations.readOnlyHint} == set(MOTION_TOOLS)
@@ -129,6 +134,20 @@ def test_starts_and_follows_a_motion(served):
     ended = json.loads(_talk(server, ('wait_goal', {'goal_id': 1}))[2][0].content[0].text)
     assert ended == {'goal_id': 1, 'goal': 'step', 'status': 'failed',
                      'error': 'the server rejected the goal'}
+
+
+def test_a_walk_says_where_it_ended_and_what_is_missing(served):
+    """The end of go_to gives the base's pose and the way left in the base's own frame."""
+    agent, toolbox, server = served
+    _talk(server, ('go_to', {'x': 2.0, 'y': 1.0, 'heading_deg': -175.0}))
+    toolbox._goals[1].ended = toolbox._goals[1].succeeded = True
+    stopped = TransformStamped()
+    stopped.transform.translation.x, stopped.transform.translation.y = 2.0, 0.6
+    stopped.transform.rotation.z = stopped.transform.rotation.w = math.sqrt(0.5)
+    agent.robot_pose = lambda: stopped
+    ended = json.loads(_talk(server, ('wait_goal', {'goal_id': 1}))[2][0].content[0].text)
+    assert ended['pose_map'] == {'x': 2.0, 'y': 0.6, 'heading_deg': 90.0}
+    assert ended['still_missing'] == {'forward_m': 0.4, 'left_m': 0.0, 'turn_left_deg': 95.0}
 
 
 def test_leaves_the_arm_to_the_skill(served):
@@ -163,6 +182,30 @@ def test_moves_a_hand_from_where_it_is(served):
     assert goal.timeout.sec > 0
 
 
+def test_tells_the_robocasa_task(served):
+    """The tool gives the sim's task name and instruction, and refuses where no sim says any."""
+    latest = served[0].latest
+    missing, = _talk(served[2], ('get_robocasa_task', {}))[2]
+    assert missing.isError and 'no RoboCasa task' in missing.content[0].text
+    latest['robocasa_task_name'] = String(data='OpenFridge')
+    latest['robocasa_task_goal'] = String(data='Open the fridge.')
+    told, = _talk(served[2], ('get_robocasa_task', {}))[2]
+    assert json.loads(told.content[0].text) == {'name': 'OpenFridge',
+                                                'instruction': 'Open the fridge.'}
+
+
+def test_keeps_feedback_in_a_file(served, tmp_path):
+    """Each remark is appended with the robot and the domain; an empty or huge one is refused."""
+    first, second, empty, huge = _talk(
+        served[2], ('give_feedback', {'text': 'look was dark'}),
+        ('give_feedback', {'text': 'no tool opens a door'}), ('give_feedback', {'text': ' '}),
+        ('give_feedback', {'text': 'x' * 5000}))[2]
+    assert not first.isError and not second.isError and empty.isError and huge.isError
+    written = (tmp_path / 'logs/feedback.md').read_text()
+    assert written.index('look was dark') < written.index('no tool opens a door')
+    assert written.count('h12, domain 95, policy unknown') == 2 and 'xxx' not in written
+
+
 def test_answers_a_refusal_as_an_error(served):
     """A motion without a distance, a bad argument and an old picture are errors that say why."""
     agent = served[0]
@@ -189,7 +232,7 @@ def test_shows_pictures_and_state(served):
 
 def test_lease_cancels_a_motion_nobody_follows():
     """Without a tool call for the lease the motion is canceled; a running tool holds it."""
-    toolbox = Toolbox(_Agent(), 10.0)
+    toolbox = Toolbox(_Agent(), 10.0, None)
     with toolbox.in_use():
         toolbox.step(forward_m=0.1)
         toolbox._last_call -= 60.0
@@ -201,7 +244,7 @@ def test_lease_cancels_a_motion_nobody_follows():
     toolbox.watch_lease()
     assert toolbox._motion.canceled
     with pytest.raises(ValueError):
-        Toolbox(_Agent(), 0.0)
+        Toolbox(_Agent(), 0.0, None)
 
 
 def test_refuses_web_pages_and_a_taken_port(served):

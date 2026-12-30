@@ -4,7 +4,8 @@ Name every data source, action and service the agent uses, per robot.
 SAFETY: these tables are all the agent can reach. They leave out joint and velocity commands
 (/lowcmd, /safety/*_in, /cmd_vel*), which belong to the controllers, and what only an operator
 may do: confirm the legs' engagement, release the elastic band, confirm or clear the workspace
-polygon. No simulator ground truth is listed either.
+polygon. Of the simulator only the task's name and instruction are listed, which the agent
+reads as it would an operator's words: no success, reward or ground truth.
 """
 
 from dataclasses import dataclass
@@ -85,6 +86,9 @@ def streams(robot):
         # golem_control's lifecycle state, and the policy that drives the robot, or idle
         'control_state': Stream(String, '/control/state', latched=True, steady=False),
         'control_policy': Stream(String, '/control/active_policy', latched=True, steady=False),
+        # the RoboCasa sim's scene task; the real robot has none
+        'robocasa_task_name': Stream(String, '/robocasa/task_name', latched=True, steady=False),
+        'robocasa_task_goal': Stream(String, '/robocasa/task_goal', latched=True, steady=False),
     }
     for camera in cameras(robot):
         base = f'/realsense/{camera}'
@@ -143,7 +147,7 @@ def services(robot):
         if robot == 'h12':
             hand, kinds = 'gripper', {
                 'open': Trigger, 'close': Trigger, 'set_position': SetGripperPosition,
-                'set_force': SetGripperForce, 'reset_overload': Trigger}
+                'set_force': SetGripperForce}
         else:
             hand, kinds = 'hand', {
                 'open': Trigger, 'close': Trigger, 'set_pose': SetHandPose, 'release': Trigger}

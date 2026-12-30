@@ -4,7 +4,7 @@ Importing this module makes ``robots="G1Dex3"`` resolvable; make_kitchen_env
 installs the RoboCasa placement patch (robosuite_common), which positions the
 legged robot by its pelvis free joint (RoboCasa's own placement writes
 mobile-base joints this robot lacks), and builds a task env.
-place_robot_collision_free keeps the robot clear of the floor and the fixtures.
+g1_robot.spawn puts it at its start.
 
 The robot MJCF is generated at import time from CL_Assets/g1's
 g1_29dof_with_hand_rev_1_0.xml and the sensor frames of its URDF into a temp
@@ -273,24 +273,6 @@ def lowest_robot_point_z(env):
 def place_robot_clear(env, pos, quat_wxyz, clearance=0.02):
     """Place the pelvis at pos, quat_wxyz, its lowest colliding geom clearance (m) above the floor."""
     robosuite_common.place_robot_clear(env, pos, quat_wxyz, clearance, colliding_only=True)
-
-
-def place_robot_collision_free(env, base_pos, base_quat, step=0.02, max_iters=50,
-                               clearance=0.02, extra_backoff=0.0, margin=0.0, poses=(),
-                               lateral_offsets=robosuite_common.LATERAL_OFFSETS):
-    """Place the G1 near its spawn with margin (m) of free space to every non-floor geom.
-
-    robosuite_common.place_robot_collision_free with the G1's placement: its
-    lowest colliding geom clearance (m) above the floor. Returns the gap.
-    """
-    def place(env, pos, quat):
-        """Put the pelvis at pos, its lowest colliding geom clearance above the floor."""
-        place_robot_clear(env, pos, quat, clearance)
-
-    return robosuite_common.place_robot_collision_free(
-        env, base_pos, base_quat, place, step=step, max_iters=max_iters, margin=margin,
-        poses=poses, extra_backoff=extra_backoff, lateral_offsets=lateral_offsets,
-        tag="g1_robosuite")
 
 
 # RoboCasa's placement offset (m): x, y along the fixture from its anchor,

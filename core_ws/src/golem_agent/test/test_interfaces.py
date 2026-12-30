@@ -24,7 +24,8 @@ def test_no_low_level_or_operator_interface(robot):
     """No joint or velocity command, operator gate or simulator truth is within reach."""
     names = [s.topic for s in streams(robot).values()]
     names += [e.name for e in (*actions(robot).values(), *services(robot).values())]
-    for word in ('lowcmd', 'cmd_vel', 'confirm', 'elastic_band', '/workspace/clear', '/sim/'):
+    for word in ('lowcmd', 'cmd_vel', 'confirm', 'elastic_band', '/workspace/clear', '/sim/',
+                 '/robocasa/success', '/robocasa/reward'):
         assert not [name for name in names if word in name]
 
 

@@ -17,7 +17,7 @@ bringup and navigation away from the lab machines; the closed-loop tests
 | Compose | `docker/docker-compose.yml` | the same, plus `docker/docker-compose.mac.yml` (no NVIDIA runtime) |
 | Sim rendering | EGL on the GPU (`GOLEM_RENDER=gpu`) | OSMesa on the CPU (`GOLEM_RENDER=cpu`); cameras off by default (`GOLEM_CAMERAS=0`) |
 | MID-360 lidar | cast on the GPU (`mid360.GpuCaster`), 20,000 points a frame | cast exactly on the CPU (`mid360.CpuCaster`); `GOLEM_LIDAR_POINTS` 6,000 (H1-2) or 10,000 (G1) a frame by default |
-| Bringup | `h12_sim`, `g1_sim` | `h12_mac_sim`, `g1_mac_sim`: the sim bringups without model servers or skills; the G1's without the hand driver (`use_hands:=true` adds it); RViz on a virtual display, in a browser at `localhost:6080` |
+| Bringup | `h12_sim`, `g1_sim` | `h12_mac_sim`, `g1_mac_sim`: the sim bringups, without model servers or skills; the G1's without the hand driver (`use_hands:=true` adds it); RViz on a virtual display, in a browser at `localhost:6080` |
 | Not available | — | Isaac, `golem_skills`, the model servers (GraspGenX has no CPU path) |
 
 The wrappers pick the Mac by themselves on Darwin arm64 (`GOLEM_PLATFORM=mac`;
@@ -50,13 +50,13 @@ before switching. Use a dedicated nonzero DDS domain.
 
 ```bash
 # The G1: the sim plus g1_mac_sim; the leg node releases the band by itself
-GOLEM_SPAWN_BACKOFF=2.0 docker/scripts/docker_stack.sh up robocasa --g1
+docker/scripts/docker_stack.sh up robocasa --g1
 docker/scripts/docker_stack.sh logs robocasa      # wait for "elastic band released"
 ```
 
 ```bash
 # The H1-2: the sim plus h12_mac_sim; the legs hold until the operator confirms
-GOLEM_SPAWN_BACKOFF=2.0 docker/scripts/docker_stack.sh up robocasa --h12
+docker/scripts/docker_stack.sh up robocasa --h12
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger

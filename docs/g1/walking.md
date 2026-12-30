@@ -31,8 +31,8 @@ standing, then it walks 5 s at 0.3 m/s. A passing run ends with
 ## Drive it yourself
 
 ```bash
-# terminal 1: the sim, the spawn backed 2 m into open floor
-GOLEM_SPAWN_BACKOFF=2.0 docker/scripts/docker_run.sh robocasa --g1 --layout 9 --style 9 --seed 42
+# terminal 1: the sim, in a kitchen with open floor ahead of the robot
+docker/scripts/docker_run.sh robocasa --g1 --layout 34 --style 9 --seed 42
 # wait for "[golem_sim] ROS bridges up"
 
 # terminal 2: wait for the leg node's "elastic band released" line
@@ -58,8 +58,8 @@ last command is older than `commands.timeout`
 steady rate. `/control/height` (`std_msgs/Float32`, m for HOMIE) sets the pelvis
 height (the package README's interfaces).
 
-`GOLEM_SPAWN_BACKOFF` backs the spawn off the counter into open floor, as the
-walk test does (its `WALK_BACKOFF`). The test is the tested path; this by-hand
+The robot starts at its layout's place in `golem_robocasa/spawns.yaml`; the walk
+test uses the same kitchen. The test is the tested path; this by-hand
 flow puts together the same parts.
 
 ## On the real robot

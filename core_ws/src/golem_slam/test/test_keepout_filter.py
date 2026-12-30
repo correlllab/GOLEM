@@ -46,6 +46,8 @@ class _Planner:
                                         lambda msg: setattr(self, 'costmap', msg), LATCHED)
         self.paths = ActionClient(self.helper, ComputePathToPose, 'compute_path_to_pose')
         self.node = workspace_node.WorkspaceNode()
+        # the test puts the robot elsewhere at once, which the odometry's watch takes for a fault
+        self.node.odometry.update = lambda *_: ''
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.helper)
         self.executor.add_node(self.node)
@@ -104,7 +106,7 @@ class _Planner:
 
     def confirm(self, polygon):
         """Confirm a polygon with no new map; the node counts the last one as live."""
-        self.node.map_timeout = 1e9
+        self.node.map_timeout = self.node.map_max_age = 1e9
         self.node.draft = list(polygon)
         self.node.confirm()
 

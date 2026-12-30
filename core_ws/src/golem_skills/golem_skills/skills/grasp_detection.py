@@ -88,6 +88,22 @@ class GraspDetection:
             f'closest to {where} ({best_d:.3f} m)')
         return best_box
 
+    def detect_whole(self, obj, run, gh, arm=None):
+        """
+        Return perception.head_sighting's tuple for the `obj` detect_object picks for `arm`.
+
+        One the picture's edge cuts is a failure: the middle and the size of the part in
+        view are not the object's, so a hand camera has to look.
+        """
+        box = self.detect_object(obj, run, gh, arm)
+        if gh.is_cancel_requested or run.remaining() <= 0.0:
+            return None, None, 'detection canceled or timed out', None, []
+        sighting = self.segment_object(obj, box, gh)
+        if sighting[-1]:
+            why = f'{obj!r} is cut off at the {" and ".join(sighting[-1])} edge of the picture'
+            return None, None, why, None, sighting[-1]
+        return sighting
+
     def _gemini_boxes(self, obj, run, gh):
         """
         Return every Gemini box (pixel xyxy) of `obj` in the head camera, one per instance.
@@ -140,5 +156,5 @@ class GraspDetection:
         """
         frame = self.head_frame()
         if frame is None:
-            return None, None, 'no head-camera frame', None
+            return None, None, 'no head-camera frame', None, []
         return self.head_sighting(obj, frame, box, gh, held=held)

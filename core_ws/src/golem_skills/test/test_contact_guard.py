@@ -172,6 +172,15 @@ def test_a_contact_stop_backs_the_hand_off_along_the_reverse_of_the_move():
     assert s._contact_trip is None
 
 
+def test_a_contact_stop_of_a_turn_in_place_moves_the_hand_nowhere():
+    """A move without a way has none to reverse: the hand stays and the move fails."""
+    s = FakeSkills((0.3, 0.2, 0.0))
+    s._contact_trip = ('left', 'left_wrist_yaw_joint', 0.0)
+    s._contact_back_off({'left': pose_at((0.3, 0.2, 0.0))}, {'left': pose_at((0.3, 0.2, 0.0))},
+                        'descent')
+    assert not s.sent
+
+
 def test_a_depth_needs_the_joint_that_far_past_the_clip():
     """With depth 0.07 a wrist 0.05 rad past its clip does not trip; 0.08 rad past does."""
     g = ContactGuard(JOINTS, INSET, 0.03, 0.15, 0.1, depth=0.07)

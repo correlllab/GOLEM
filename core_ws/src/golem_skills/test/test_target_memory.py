@@ -1,5 +1,6 @@
 """Test the object memory: what it remembers, holds and releases, and when it trusts a hint."""
 
+import numpy as np
 import pytest
 
 from golem_skills.target_memory import (
@@ -46,6 +47,18 @@ def test_a_new_hold_lets_go_of_what_the_hand_held_and_a_sighting_ends_a_hold():
     assert m.held_by('right') == 'b' and m.recall('a').held_by is None
     m.remember('b', (0, 0, 0), 'camera_init', 3.0, 'right_hand')
     assert m.held_by('right') is None
+
+
+def test_what_a_hand_holds_is_as_large_as_its_last_grasp_measured():
+    """The reach is the held object's; a grasp nobody measured, or an empty hand, has none."""
+    m = ObjectMemory()
+    m.hold('pan', 'right', 1.0, 0.3)
+    assert m.held_reach('right') == 0.3 and m.held_reach('left') is None
+    m.hold('pan', 'right', 2.0)
+    assert m.held_reach('right') is None
+    m.hold('pan', 'right', 3.0, 0.3)
+    m.release('right', (0.4, 0.0, -0.1), 'camera_init', 4.0)
+    assert m.held_reach('right') is None
 
 
 def test_an_unknown_source_is_refused():
@@ -138,3 +151,37 @@ def test_reset_memory_is_refused_while_a_goal_runs():
     r = SkillsNode._on_reset_memory(node, None, SimpleNamespace())
     assert not r.success and 'grasp is running' in r.message
     assert node.object_memory.held_by('left') == 'cube' and node._last_grasp_outcome is not None
+
+
+CORNERS = [(x, y, z) for x in (0.0, 0.1) for y in (0.0, 0.1) for z in (0.0, 0.1)]
+
+
+def test_an_entry_with_corners_says_which_object_is_meant():
+    """Not without corners, when doubted, held or too old; a new sighting ends the doubt."""
+    m = ObjectMemory()
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head')
+    assert m.known('cup', 11.0) is None
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head', corners=CORNERS, by_name=False)
+    assert m.known('cup', 11.0).by_name is False
+    assert m.known('cup', 10.0 + MEMORY_MAX_AGE_SEC + 1) is None
+    m.doubt('cup')
+    assert m.known('cup', 11.0) is None and m.hint('cup', 11.0)[0] is not None
+    m.remember('cup', (0, 0, 0), 'camera_init', 12.0, 'head', corners=CORNERS)
+    assert m.known('cup', 13.0) is not None
+    m.hold('cup', 'left', 14.0)
+    assert m.known('cup', 15.0) is None
+
+
+def test_a_placed_object_takes_its_corners_along():
+    """They are centred on the middle the place gives; at a bare pinch point there are none."""
+    m = ObjectMemory()
+    m.remember('cup', (0, 0, 0), 'camera_init', 10.0, 'head', corners=CORNERS, by_name=False)
+    m.hold('cup', 'left', 11.0)
+    m.release('left', (1.0, 2.0, 3.0), 'camera_init', 12.0, top=(1.0, 2.0, 3.05))
+    e = m.known('cup', 13.0)
+    assert np.mean(e.corners, axis=0) == pytest.approx([1.0, 2.0, 3.0])
+    assert np.ptp(e.corners, axis=0) == pytest.approx([0.1, 0.1, 0.1])
+    assert e.by_name is False
+    m.hold('cup', 'left', 14.0)
+    m.release('left', (1.0, 2.0, 3.0), 'camera_init', 15.0)
+    assert m.known('cup', 16.0) is None

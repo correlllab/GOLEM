@@ -5,7 +5,7 @@ sits at x=0, and clears it once the base is pushed back along -x. FakeEnv wraps 
 data the way the placement functions read a robosuite env. import_robot_module imports a robot's
 robosuite module, with stand-ins for the robosuite modules it imports where robosuite is not
 installed (the host), so the placement functions run on numpy and mujoco alone. Used by
-test_robosuite_common.py, test_h12_spawn_collision.py and g1/test_g1_spawn_collision.py.
+test_robosuite_common.py, test_spawns.py and g1/test_g1_model.py.
 import_h12_robot imports the H1-2's runner without its gripper bridge, for the tests that spawn
 the H1-2 in a real env (test_blank_env.py, test_fixture_collisions.py, test_mid360_gpu.py).
 """
@@ -46,12 +46,6 @@ def free_qadr(m):
     """Return the qpos address of the robot's free joint."""
     jid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, FREE_JOINT)
     return int(m.jnt_qposadr[jid])
-
-
-def total_penetration(m, d):
-    """Return the summed depth (m) of the robot's penetrating environment contacts."""
-    import robosuite_common
-    return sum(-c.dist for c in robosuite_common.robot_env_contacts(m, d))
 
 
 class _FakeSimModel:

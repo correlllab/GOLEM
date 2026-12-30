@@ -31,6 +31,12 @@ Walk relative to the starting base frame. Positive x is forward, y is left
 and yaw is counterclockwise. Stop competing velocity publishers and leave
 Nav2 idle. Check the path and mapped edge before moving. A step over 0.5 m (0.7 m
 with the whole-body policy) or 1 rad is refused. Send several short ones.
+The arms stay where they are, with what they hold. A step is refused when the body,
+an arm or a held object would come into anything mapped at its height. If something
+in a hand keeps the robot from stepping back, raise that hand first. The base
+drifts while it moves: a turn over 0.4 rad needs 0.32 m of free room to every side, a step to
+the side 0.15 m ahead. Near a table step back first. Smaller turns are not held to that room,
+and may bring the hips to a table less than 0.4 m ahead.
 
 ```bash
 ros2 action send_goal /skill/step custom_ros_messages/action/SkillStep \
@@ -75,8 +81,8 @@ ros2 action send_goal /skill/navigate custom_ros_messages/action/SkillNavigate \
   "{target_object: 'yellow block', explore_timeout: {sec: 300, nanosec: 0}}" --feedback
 ```
 
-Start Nav2, `embedding_server` and `object_memory` first. No bringup starts
-the last two. A failed search says what ended it:
+Nav2 runs with the robot's launch, and `embedding_server` and `object_memory` with
+`h12_desktop.launch.py` (`use_memory:=false` leaves both out). A failed search says what ended it:
 
 - everything reachable in the workspace has been observed
 - the explore limit was reached: `explore_timeout` in the goal, or the skills
@@ -184,19 +190,19 @@ Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
 only with feet loaded and the operator ready. A silent leg controller can
 leave the last targets active. A canceled action is not an emergency stop.
 
-Run `h12_real_desktop.launch.py` for perception and skills, with the same
+Run `h12_desktop.launch.py` for perception and skills, with the same
 command whatever runs onboard. It starts `golem_skills` and the model servers:
 don't start another `golem_skills` by hand, or two nodes answer the same goals.
-The hand cameras start with it when they are plugged into that computer.
+The hand cameras start with the robot's launch.
 
 Its `start check:` lines name the policy the robot runs and say when the
 robot's clock is off, the arm planner is missing, or a camera is lost, silent
 or slow. They stop nothing and don't see an image lost on the network, so read
 them before the first goal and still check the images.
 
-Under `lmg_real.launch.py` consider `step_gait:=whole_body`: the default step
-settings were measured for the ALMI legs. The policy's own were measured in
-simulation only, so try `/skill/step` on the gantry first.
+Under `lmg_real.launch.py` `/skill/step` uses the settings measured for the policy the
+robot runs, in simulation only, so try it on the gantry first. A policy without measured
+settings is refused.
 
 After an estop restart the desktop launch as well as the robot: `golem_skills`
 refuses every arm move until then.

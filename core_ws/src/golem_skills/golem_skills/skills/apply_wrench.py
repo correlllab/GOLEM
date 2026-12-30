@@ -244,6 +244,9 @@ class ApplyWrenchSkill:
 
     def _new_push(self, gh):
         """Check the goal and take the estimate at rest; return (Push, '') or (None, why)."""
+        # SAFETY: a wrench tips the robot, and this skill is unmeasured on the real H1-2
+        if not self._sim_time:
+            return None, 'not on the real robot: tried in the simulator only'
         goal = gh.request
         arm, frame = goal.arm.strip().lower(), goal.wrench.header.frame_id.strip().lstrip('/')
         f, t = goal.wrench.wrench.force, goal.wrench.wrench.torque

@@ -67,6 +67,7 @@ class Robot(ApplyWrenchSkill):
         self.goal, self.force = self.hand.copy(), np.zeros(3)
         self.extra, self.valid, self.pelvis = np.zeros(6), True, np.zeros(3)
         self.halt = self.balance = None
+        self._sim_time = True
         self.goals, self.canceled, self.ends, self.hook = [], 0, None, lambda: None
         self.tare = np.array([1.0, -2.0, 3.0, 0.1, 0.2, -0.1])   # the estimate's error at rest
         self._grasp_poses, self._hand_wrenches = {}, {}
@@ -290,3 +291,13 @@ def test_a_goal_that_ends_short_does_not_end_the_push(monkeypatch, ends):
     robot = Robot(monkeypatch)
     robot.ends = ends
     assert robot._exec_apply_wrench(Goal((0.0, 15.0, 0.0))).outcome == R.REACHED
+
+
+def test_the_real_robot_is_refused(monkeypatch):
+    """SAFETY: on hardware no goal goes to the arm."""
+    robot = Robot(monkeypatch)
+    robot._sim_time = False
+    goal = Goal(force=(10.0, 0.0, 0.0))
+    result = robot._exec_apply_wrench(goal)
+    assert result.outcome == R.REFUSED and goal.ended == 'aborted' and not robot.goals
+    assert 'real robot' in result.message

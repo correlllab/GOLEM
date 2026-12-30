@@ -166,8 +166,8 @@ ros2 run golem_sys_id collect_hand_calibration --cols 8 --rows 5 --square-mm 40 
 1. **Before the motors are on, mark the board's spot**, its centre at least 1.35 m in front of the
    middle of the robot. With its fingers an arm reaches at most 1.09 m from there. A step, a
    fall or a robot that swings on the gantry comes on top.
-2. **Nothing stands in front of the robot yet.** The first `go` takes both arms home, unchecked. It
-   is only offered when both are within one hop of home (`move.hop_m`, `hop_rad`), as after the
+2. **Nothing stands in front of the robot yet.** The first `go` takes both arms home, checked
+   only against the robot's own body. It is only offered when both are within one hop of home (`move.hop_m`, `hop_rad`), as after the
    bringup's start. From farther away the program ends without moving anything: support the robot
    and restart the bringup.
 3. The program asks for the board. Carry it to its spot from the far side, never between it and

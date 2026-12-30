@@ -11,8 +11,8 @@ agent node (node.py) alone, on this computer.
 - sub /agent/prompt (std_msgs/String): what the operator says. SAFETY: one that comes during a
   turn is refused and logged, not kept, so that a repeated message is not carried out later.
 - pub /agent/log (std_msgs/String, the last LOG_KEPT latched): JSON {"kind", "text"}; kind is
-  prompt, text (the agent's words), tool, result, error or note. An entry with pictures has also
-  "pictures", their ids
+  prompt, text (the agent's words), tool, result, warning, error or note. An entry with pictures
+  has also "pictures", their ids
 - pub /agent/picture (sensor_msgs/CompressedImage, the last PICTURES_KEPT latched): every picture
   a tool returned to the agent, unchanged; header.frame_id is its id, not a frame
 - pub /agent/state (std_msgs/String, latched): idle, working or stopping
@@ -47,6 +47,8 @@ from std_srvs.srv import Trigger
 
 # the agents whose output parse() reads
 AGENTS = ('claude',)
+# what golem_cli.sh puts before a warning; its other lines are errors
+WARNING = 'golem_cli.sh: warning: '
 # how hard the agent thinks before it acts (claude's --effort). Set here, as the agent does not
 # report the one it would choose itself
 EFFORT = 'medium'
@@ -112,9 +114,10 @@ def parse(line, calls=None):
     A result with pictures is (kind, text, [(format, bytes)]). calls: the turn's tool calls, id ->
     name, which this keeps so that a later line's result can name its tool.
 
-    A line that is not JSON is an error message of the agent or the script. The id comes with
-    the agent's own events, so a turn that never reached the model does not change it. The kind
-    model names the model that runs or answered; it is no entry of the log.
+    A line that is not JSON is a warning of the script (WARNING), or else an error message of the
+    agent or the script. The id comes with the agent's own events, so a turn that never reached
+    the model does not change it. The kind model names the model that runs or answered; it is no
+    entry of the log.
     """
     calls = {} if calls is None else calls
     try:
@@ -122,7 +125,10 @@ def parse(line, calls=None):
     except ValueError:
         event = None
     if not isinstance(event, dict):
-        return None, [('error', line.strip())] if line.strip() else []
+        text = line.strip()
+        if text.startswith(WARNING):
+            return None, [('warning', text[len(WARNING):])]
+        return None, [('error', text)] if text else []
     kind, out = event.get('type'), []
     message = event.get('message') if kind == 'assistant' else event
     model = message.get('model') if isinstance(message, dict) else None

@@ -32,12 +32,12 @@ LAUNCH = os.path.join(SHARE, 'launch', 'navigation.launch.py')
 PROFILES = {
     'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0,
             'hold_floor': True,
-            'obstacle_max': 1.9,
+            'obstacle_max': 1.9, 'workspace': {'stop_margin': 0.40, 'max_speed': 0.20},
             'finger_pairs': ['lg_left_finger', 'lg_right_finger',
                              'rg_left_finger', 'rg_right_finger']},
     'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5,
            'hold_floor': False,
-           'obstacle_max': 1.4,
+           'obstacle_max': 1.4, 'workspace': {'stop_margin': 0.5, 'max_speed': 0.30},
            'finger_pairs': []},
 }
 
@@ -167,6 +167,7 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
     assert values['footprint'] == local_footprint(nav2)
     assert values['confirmed'] is False
     assert values['stop_margin'] > 0.0
+    assert values['max_speed'] > 0.0
     with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as source:
         footprint = yaml.safe_load(source)['footprint']
     assert all(values[k] == footprint[k] for k in ('reach_max', 'arms_tucked'))
@@ -262,7 +263,7 @@ def test_profiles_drive_the_differences(robot):
         'self_filter': {'finger_pairs': profile['finger_pairs']},
         'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0, 'obstacle_min': 0.09,
                       'obstacle_max': profile['obstacle_max']},
-        'workspace': {'stop_margin': 0.5},
+        'workspace': profile['workspace'],
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)
@@ -451,3 +452,14 @@ def test_g1_motion_limits_and_static_map_source_agree():
     for name in ('global_costmap', 'local_costmap'):
         params = config[name][name]['ros__parameters']
         assert params['static_layer']['map_topic'] == '/projected_map'
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_nav2_may_reach_the_speed_the_margin_is_for_on_each_axis(robot):
+    """max_speed is the fastest of Nav2's axes: slower would drag, faster would not be checked."""
+    with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as source:
+        nav2 = yaml.safe_load(source)
+    with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as source:
+        workspace = yaml.safe_load(source)['workspace']
+    ahead, aside, _ = nav2['velocity_smoother']['ros__parameters']['max_velocity']
+    assert workspace['max_speed'] == max(ahead, aside)

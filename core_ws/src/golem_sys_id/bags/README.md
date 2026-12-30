@@ -3,6 +3,59 @@
 Recordings of the real H1-2 that its calibration and model are checked against, rosbag2 sqlite3.
 The `.db3` files are in Git LFS (`.gitattributes`); `metadata.yaml` stays plain text.
 
+## `PaperV3_100Hz` driven by the agent: steps, Nav2, arm moves, a grasp, 2026-12-30
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `1230_agent_nav_and_arms` | 2026-12-30 14:37 | 1266 s | `lmg_real` with SLAM, Nav2 and the agent onboard, `PaperV3_100Hz` agent_124800, started in the saved place `lab`; confirm at 17.5 s. The operator's prompts and the agent's answers are in `/rosout` (`agent_chat`). The bag ends with the robot engaged and the estop never pressed |
+
+Recorded with `h12_desktop.launch.py bag_name:=`: its topics are `golem_bringup/bag.py`'s, without
+pictures or point clouds. There is no `npz/` extraction yet.
+
+- **Control ticks were late in every minute: 2.4 to 17.8 % over 10 ms**, longest 64 ms, against the 1 %
+  above which `golem_control`'s README says not to walk or move the arms. The policy kept its balance.
+- The node's IMU check, after 5 s standing, read a pitch difference to the kinematics of +1.47 deg,
+  over its 1 deg warning; roll -0.62 deg.
+- `/skill/step`: two 0.5 m steps ahead (69 s, 80 s) settled 5.5 and 5.7 cm short. A step back of 0.3 m (666 s) needed
+  three corrections, and the skill did not see the base come to rest. A step 0.12 m back and 0.20 m to the
+  right beside a table (1019 s) went ahead instead and ended on a mapped obstacle; Nav2's guard also
+  reported the footprint 0.13 m from the workspace's edge. A step back of 0.24 m (1079 s) ended on an obstacle too.
+- Nav2: one goal of the agent's (633-638 s) succeeded, after a first plan refused with "Starting point in lethal space".
+- Grasps of a blue block with the left hand: the first closed on nothing (849 s), the second had no reachable approach
+  (904 s), the third held and lifted it 10 cm (974 s). It was never placed on the red block: no release pose was
+  reachable (999 s), and later the arm guard stopped the left wrist 3 mm from the torso (1123 s).
+- The operator moved the arms by hand before 534 s, so the arms' offsets from their targets around
+  480-534 s are not a control error.
+- The head camera failed to start and delivered nothing at first; it was slow or without depth at times later.
+
+## `PaperV3_100Hz` standing, and a Nav2 drive, 2026-12-30
+
+| Bag | Start (local) | Length | What it is |
+|---|---|---|---|
+| `1230_lmg_engage` | 2026-12-30 13:28 | 559 s | `lmg_real` with SLAM, no agent: confirm at 68.5 s, then standing for 490 s without a goal |
+| `1230_lmg_engage3` | 2026-12-30 14:29 | 328 s | three starts of `lmg_real` with SLAM, the agent's tool server not running; the third engages at 169.7 s and stands until the operator's estop at 313.8 s |
+| `1230_lmg_map2` | 2026-12-30 14:16 | 268 s | engaged at 11.7 s; one Nav2 drive (173-193 s) before any polygon was confirmed; polygon confirmed at 220 s, place `lab` saved at 253 s |
+
+Same topics as `1230_agent_nav_and_arms`, which ran 20 min later on the same policy. No `npz/` extraction yet.
+
+- **Late control ticks follow the cameras that deliver.** All four runs had SLAM and Nav2 onboard:
+
+  | Run | Hand cameras | Head camera | Agent | Ticks over 10 ms, per minute |
+  |---|---|---|---|---|
+  | `1230_lmg_engage` | no frames | on | off | 0.0-0.1 % |
+  | `1230_lmg_engage3` | no frames | off and on | off | 0.0-0.6 % |
+  | `1230_lmg_map2` | on | none until about 220 s | off | 0.4-1.1 % |
+  | `1230_agent_nav_and_arms`, to 419 s | on | none | on | 2.4-6.6 % |
+  | `1230_agent_nav_and_arms`, from 435 s | on | on, at times slow | on | 3.0-17.8 % |
+
+  These are different runs, not a controlled comparison, and no CPU load was recorded: the last two rows also have the
+  agent, its images and more motion.
+- Standing sway in `1230_lmg_engage`, from `/Odometry` in windows of 30 s after the first: at most 2.0 cm in x and 2.8 cm in y.
+  In `1230_lmg_map2` it was up to 7.6 and 3.6 cm before the drive. Whether the rope carried load is not recorded.
+- The IMU check, after 5 s standing, read pitch differences of +1.30, +1.23 and +1.40 deg to the kinematics, over
+  the 1 deg warning in each.
+- The Nav2 drive walked back and forth about 2.5 m in 20 s at up to 0.20 m/s per axis, torso roll within -2.4 to +4.4 deg.
+
 ## `PaperV3_100Hz` with the arm residual off: walks, arm goals and a grasp try, 2026-12-23
 
 | Bag | Start (local) | Length | What it is |

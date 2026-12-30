@@ -188,8 +188,12 @@ ros2 action send_goal /grasp_frame_target custom_ros_messages/action/GraspFrameT
 For interactive goals, run `ros2 run golem_bringup grasp_frame_target_gui`
 with a display. Use Sync to measured before adjusting position in metres
 or orientation in degrees. Goals are sent directly to `/grasp_frame_target`
-without obstacle planning, so keep the workspace clear. Goals sent while one
-runs wait their turn; Cancel ends all of them.
+without obstacle planning, so keep the workspace clear. On the H1-2, Randomize
+left, right and both load a random pose within the arms' reach, which can be
+behind or beside the robot. They leave the ticks as they are, turn live sending
+off and send nothing until you click Send, which sends only the ticked arms.
+Only the goal is checked for self-collision, not the way to it. Goals sent while
+one runs wait their turn; Cancel ends all of them.
 
 ### Frontier exploration
 
@@ -226,8 +230,8 @@ Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
 only with feet loaded and the operator ready. A silent leg controller can
 leave the last targets active. A canceled action is not an emergency stop.
 
-Run `h12_desktop.launch.py` for perception and skills, with the same
-command whatever runs onboard. It starts `golem_skills` and the model servers:
+Run `h12_desktop.launch.py` for navigation, perception and skills. Beside `h12_real.launch.py` add
+`nav_cmd_vel_topic:=/cmd_vel`. It starts `golem_skills` and the model servers:
 don't start another `golem_skills` by hand, or two nodes answer the same goals.
 The hand cameras start with the robot's launch.
 

@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 
+from golem_agent.chat import WARNING
 from golem_agent.toolnames import MOTION_TOOLS, READ_TOOLS
 import pytest
 
@@ -108,9 +109,10 @@ def test_real_robot_needs_a_person(cli):
     """On domain 0 --yes is refused; a chat and --unattended warn; no node, no agent."""
     refused = cli('claude', '--yes', on='0')
     assert refused.returncode == 1 and refused.stdout == ''
-    assert 'REAL ROBOT' in cli('claude', on='0').stderr
+    assert cli('claude', on='0').stderr.startswith(f'{WARNING}DOMAIN 0, THE REAL ROBOT')
     unattended = cli('claude', '--unattended', on='0')
-    assert 'REAL ROBOT' in unattended.stderr and 'mcp__golem__step' in unattended.stdout
+    assert unattended.stderr.startswith(f'{WARNING}DOMAIN 0, THE REAL ROBOT')
+    assert 'mcp__golem__step' in unattended.stdout
     assert cli('claude', port=1).returncode == 1
     assert cli('gpt').returncode == 2
 

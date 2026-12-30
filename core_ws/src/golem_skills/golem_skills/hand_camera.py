@@ -23,12 +23,12 @@ from .perception_utils import decode_compressed_depth_image, deproject_mask
 
 # s: the widest stamp gap between a colour frame and the aligned depth paired
 # with it. The sim renders both from one snapshot and stamps them alike (gap 0);
-# the real D405 driver runs with enable_sync false at 30 fps, so its two streams
-# can lie up to one frame period (33 ms) apart. Wider would let a depth image
+# the real D405 driver runs with enable_sync false at 15 fps, so the depth nearest a
+# colour frame can lie up to half a frame period (33 ms) from it. Wider would let a depth image
 # from another vantage point (before the hand moved) range a box measured on
 # this colour frame.
 HAND_PAIR_MAX_SKEW_SEC = 0.05
-# frames kept per stream and camera: about 2 s at the real 30 fps, so a box
+# frames kept per stream and camera: about 4 s at the real 15 fps, so a box
 # source whose answer refers to a slightly older frame still finds it
 HAND_FRAME_HISTORY = 60
 # frames kept of the head camera: only its newest pair is read, so enough for a depth

@@ -44,7 +44,7 @@ controller_server:
       iteration_count: 1
       temperature: 0.3
       gamma: 0.015
-      vx_max: 0.30
+      vx_max: 0.20
       vx_min: -0.20
       vy_max: 0.20
       wz_max: 0.50
@@ -139,7 +139,7 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.30, 0.20, 0.50]
+    max_velocity: [0.20, 0.20, 0.50]
     min_velocity: [-0.20, -0.20, -0.50]
     max_accel: [1.0, 1.0, 1.5]
     max_decel: [-1.0, -1.0, -1.5]

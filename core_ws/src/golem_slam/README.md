@@ -54,7 +54,11 @@ The same nodes, executables and remaps on every robot:
   cell is blocked by a voxel over the floor beside it (`floor_map.obstacle_min`), not over z = 0,
   and by a drop of two cells or more that three clouds have shown, 1 s after the first. OctoMap
   decides as before what is there and when it is gone. Beyond 2 m from known floor, and before any
-  is known, its own judgement by z stays. Where the map tilts down, a thing whose voxel lies under OctoMap's `occupancy_min_z` stays unseen;
+  is known, its own judgement by z stays. golem_skills' step measures
+  the height of OctoMap's voxels over the same floor, but not over one from a saved place that
+  nobody has seen since. Both lose an object 0.15 m high when the floor beside it was seen later
+  than the object and 6 cm higher.
+  Where the map tilts down, a thing whose voxel lies under OctoMap's `occupancy_min_z` stays unseen;
 - `level_cloud`: the filtered cloud in `base_footprint` (`/cloud_base_filtered`),
   with stamp-exact lookups and a bounded queue instead of a TF message filter,
   which can stall while the robot walks;

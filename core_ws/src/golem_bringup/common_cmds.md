@@ -63,6 +63,25 @@ Between episodes, `ros2 service call /golem_skills/reset_memory std_srvs/srv/Tri
 clears object and hold records without opening the grippers. It refuses
 while a skill is active. Restarting the skills node also clears memory.
 
+### Push, pull or turn with one hand
+
+`/skill/apply_wrench` raises a force (at most 20 N) or a torque (at most 2 N·m) at one hand
+until it is reached, holds it for `hold_time` and lets go. The feet stay. Bring the hand to
+the thing first: it moves at most `max_way` (5 cm by default). `frame_id` is required and says
+whose axes the wrench is in; it always acts at the hand's pinch point.
+
+```bash
+ros2 action send_goal /skill/apply_wrench custom_ros_messages/action/SkillApplyWrench \
+  "{arm: right, wrench: {header: {frame_id: pelvis}, wrench: {force: {x: 10.0}}}, hold_time: {sec: 2}}" \
+  --feedback
+```
+
+**A pull or a push can tip the robot, and pulling does it sooner.** The skill refuses on the
+real robot: it is tried in the simulator only. It needs `golem_safety`'s wrench estimate, so it
+refuses on the G1. It lets go once the robot has moved 5 cm from where the push began. The
+estimate takes any other touch of the hand or the arm for part of the push. Read `outcome` and
+`message`: after `ESTIMATE_LOST` or a message with `SAFETY`, the hand may still press.
+
 ### Navigate to a remembered object
 
 `/skill/navigate` looks for the object with the head camera. If it is not in

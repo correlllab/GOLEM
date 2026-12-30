@@ -16,8 +16,9 @@ import threading
 import time
 from typing import Literal
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, WrenchStamped
 from golem_slam.workspace import WorkspaceState
+from rclpy.duration import Duration
 from rosidl_runtime_py import message_to_ordereddict
 
 from .goals import Refused
@@ -38,6 +39,9 @@ FRAME_MAX_AGE_SEC = 2.0
 HAND_CALL_SEC = 15.0
 # s one hand move may take
 HAND_MOVE_SEC = 15.0
+# s: what a push may take besides holding the force, and the longest it may hold it
+PUSH_SEC = 60.0
+PUSH_HOLD_MAX_SEC = 30.0
 # m: the highest a tool lets place drop an object from
 DROP_MAX_M = 0.3
 # characters one give_feedback entry may have, and bytes at which the file takes no more
@@ -366,6 +370,30 @@ class Toolbox:
         target.pose.position.z = start.z + up_m
         target.pose.orientation = measured.pose.orientation
         return self._start('grasp_frame_target', timeout=HAND_MOVE_SEC, **{arm: target})
+
+    def apply_wrench(self, arm: Arm, frame: str, force_n: tuple[float, float, float] = (0, 0, 0),
+                     torque_nm: tuple[float, float, float] = (0, 0, 0), hold_sec: float = 0.0,
+                     max_way_m: float = 0.05) -> dict:
+        """
+        Push, pull or turn with one hand until a force or torque is reached, then let go.
+
+        Bring the hand to the thing first, or grasp it: the hand moves at most max_way_m and the
+        feet stay. force_n and torque_nm are (x, y, z) along the axes of the TF frame `frame`, what
+        the hand does to the thing, at most 20 N and 2 N*m; they act between the fingers whatever
+        the frame. Frames: pelvis (x forward, y left, z up), left_grasp_frame and
+        right_grasp_frame (they turn with the hand), map. Start with 5 to 10 N: the robot can tip,
+        and sooner when it pulls. The force is felt through the arm's motors, so another touch of
+        the hand or arm counts as part of it. Read outcome and message in the result.
+        """
+        wrench = WrenchStamped()
+        wrench.header.frame_id = frame
+        for part, values in ((wrench.wrench.force, force_n), (wrench.wrench.torque, torque_nm)):
+            part.x, part.y, part.z = (float(value) for value in values)
+        if not 0.0 <= hold_sec <= PUSH_HOLD_MAX_SEC:
+            raise Refused(f'hold_sec must be from 0 to {PUSH_HOLD_MAX_SEC:.0f}')
+        return self._start('apply_wrench', timeout=PUSH_SEC + hold_sec, arm=arm, wrench=wrench,
+                           max_way=float(max_way_m),
+                           hold_time=Duration(seconds=float(hold_sec)).to_msg())
 
     def set_hand(self, arm: Arm, action: Literal['open', 'close']) -> dict:
         """Open or close a hand where it is. Opening drops what it holds."""

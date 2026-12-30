@@ -11,8 +11,8 @@ reads as it would an operator's words: no success, reward or ground truth.
 from dataclasses import dataclass
 
 from custom_ros_messages.action import (
-    GraspFrameTarget, SkillFrontierExplore, SkillGrasp, SkillLocate, SkillNavigate,
-    SkillPlace, SkillRetrieveMemory, SkillStep)
+    GraspFrameTarget, SkillApplyWrench, SkillFrontierExplore, SkillGrasp, SkillLocate,
+    SkillNavigate, SkillPlace, SkillRetrieveMemory, SkillStep)
 from custom_ros_messages.msg import DetectionBundle
 from custom_ros_messages.srv import (
     GeminiPoint, GeminiQuery, MarkMemoryStale, SamSegment, SavePlace, SetHandPose)
@@ -118,6 +118,7 @@ def actions(robot):
     skills = {
         'navigate': SkillNavigate, 'grasp': SkillGrasp, 'place': SkillPlace,
         'frontier_explore': SkillFrontierExplore, 'step': SkillStep, 'locate': SkillLocate,
+        'apply_wrench': SkillApplyWrench,
     }
     found = {name: Endpoint(kind, f'/skill/{name}', True) for name, kind in skills.items()}
     found.update({

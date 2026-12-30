@@ -520,7 +520,9 @@ class Toolbox:
         """
         Walk a short way from here: at most 0.5 m and 57 deg. Negative is back, right, clockwise.
 
-        Stops short of mapped obstacles. The result says how far the base really moved.
+        Stops short of mapped obstacles. The result says how far the base really moved. The arms
+        stay as they are: before you step up to a table with things on it, raise the hands well
+        above them with move_hand, or the step is refused.
         """
         if not (forward_m or left_m or turn_left_deg):
             raise Refused('no distance given: set forward_m, left_m or turn_left_deg')
@@ -625,7 +627,9 @@ class Toolbox:
         the frame. Frames: pelvis (x forward, y left, z up), left_grasp_frame and
         right_grasp_frame (they turn with the hand), map. Start with 5 to 10 N: the robot can tip,
         and sooner when it pulls. The force is felt through the arm's motors, so another touch of
-        the hand or arm counts as part of it. Read outcome and message in the result.
+        the hand or arm counts as part of it, and can end the push early. Do not rely on the
+        number: in the simulator the hand really reached 60 to 75 % of the asked force, and 6 to
+        12 N stayed on it after letting go. Read outcome and message in the result.
         """
         wrench = WrenchStamped()
         wrench.header.frame_id = frame

@@ -8,8 +8,9 @@ directory.
   (`robot` is required; `h12` or `g1`). It needs the robot's state
   (robot_state_publisher with the joint states) and the MID-360's
   `/livox/lidar` and `/livox/imu`, stamped `livox_frame`. FAST-LIO is the only
-  odometry. The bringups include it: the H1-2's with `use_nav` (`use_slam` on
-  the `lmg_*` ones), the G1's `g1_core.launch.py` with `use_nav`.
+  odometry. The bringups include it: on the real H1-2 `h12_desktop.launch.py` on the
+  companion computer (`use_slam`; `use_slam:=true` on the onboard launch moves it there), in
+  simulation the sim's own launch, the G1's `g1_core.launch.py` with `use_nav`.
   `nav_cmd_vel_topic` (default `/cmd_vel`) is the topic Nav2's velocity
   smoother publishes on; the `lmg_*` bringups pass `/nav_cmd_vel`.
 
@@ -198,7 +199,7 @@ With the bringup running and the polygon green, save it, and start any later bri
 ros2 run golem_slam place save kitchen               # refuses a name that exists
 ros2 run golem_slam place save kitchen --overwrite   # replaces it
 ros2 run golem_slam place list
-ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen   # every bringup has load_map
+ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen   # real H1-2: on h12_desktop.launch.py
 ```
 
 **Read the save's answer**: it says whether the floor and the polygon were saved too, and why if
@@ -225,8 +226,9 @@ slam_toolbox does not match its scans to the octree. A pose found a little wrong
 later on, therefore stays: the scan then stands beside the walls in RViz.
 
 Places go to `places_dir`, by default `places/` in the workspace sourced (`core_ws/places`,
-which outlives the container; its files belong to root). Git ignores every place there but
-`lab`, the H1-2's map of the real lab (`load_map:=lab`). A save that
+which outlives the container; its files belong to root), on the computer that runs the
+navigation. Git ignores every place there but `lab`, the H1-2's map of the real lab
+(`load_map:=lab`): copy the folder to use another place on the other computer. A save that
 fails or is killed never leaves a broken place under a name. The one it was to replace stays
 whole; after a kill at the last moment `place list` says that the next bringup or save puts it
 back. Stopping the `place save` command does not stop the save. `golem_slam/places.py` describes

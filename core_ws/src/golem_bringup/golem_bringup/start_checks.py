@@ -4,7 +4,7 @@ Say in the desktop's launch terminal what the skills would be missing on the rea
 Every CHECK_SEC the node looks at:
 - what drives the robot (the whole-body policy, the leg controller or neither, from their
   latched topics);
-- the map's publisher: another one means the robot's SLAM restarted (said once);
+- the map's publisher: another one means SLAM restarted (said once);
 - the robot's clock against this computer's, from the stamps it puts on /joint_states;
 - the arm planner's service;
 - the rate of each camera's colour and aligned depth, counted on the camera_info published

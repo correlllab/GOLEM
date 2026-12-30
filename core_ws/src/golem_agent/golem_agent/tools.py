@@ -646,9 +646,10 @@ class Toolbox:
         """
         Draw both arms in close to the body, so that the robot gets through a narrow way.
 
-        Call it when a walk is refused or stopped because the way is too narrow for the arms or an
-        arm is over something, not before every walk: the arms stay in until you move them. It
-        finds a free way for the arms, or moves nothing and says why. A hand that holds something
+        Call it before the robot enters a narrow place, not in it: there the arms may have no room
+        to come in all the way, so step back out first. Call it too when a walk is refused because
+        an arm is over something, but not before every walk: the arms stay in until you move them.
+        It finds a free way for the arms, or says what stopped them. A hand that holds something
         stays closed; if that does not fit before the chest, only the empty arm is drawn in. The
         result says how wide the robot is now and was before.
         """

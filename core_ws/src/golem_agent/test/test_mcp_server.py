@@ -242,7 +242,9 @@ def test_tucks_the_arms_for_a_narrow_way(served):
     (name, goal), = served[0].sent
     assert name == 'tuck_arms' and goal.timeout.sec == 90
     told, = (tool.description for tool in tools if tool.name == 'tuck_arms')
+    told = ' '.join(told.split())
     assert 'narrow way' in told and 'not before every walk' in told
+    assert 'before the robot enters a narrow place, not in it' in told
 
 
 def test_moves_a_hand_from_where_it_is(served):

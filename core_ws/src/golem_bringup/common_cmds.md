@@ -230,8 +230,8 @@ Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
 only with feet loaded and the operator ready. A silent leg controller can
 leave the last targets active. A canceled action is not an emergency stop.
 
-Run `h12_desktop.launch.py` for perception and skills, with the same
-command whatever runs onboard. It starts `golem_skills` and the model servers:
+Run `h12_desktop.launch.py` for navigation, perception and skills. Beside `h12_real.launch.py` add
+`nav_cmd_vel_topic:=/cmd_vel`. It starts `golem_skills` and the model servers:
 don't start another `golem_skills` by hand, or two nodes answer the same goals.
 The hand cameras start with the robot's launch.
 

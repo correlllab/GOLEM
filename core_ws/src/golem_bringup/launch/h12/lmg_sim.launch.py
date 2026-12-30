@@ -32,11 +32,11 @@ import os
 from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
-from golem_bringup.maps import load_map_argument, load_map_value
+from golem_bringup.maps import load_map_argument
+from golem_bringup.navigation import navigation, use_slam_argument
 from golem_ros2_models.paths import urdf_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
 
@@ -57,6 +57,7 @@ def generate_launch_description():
         # The domain check above keeps this default off the real robot's bus.
         *game_arguments(start_position_verified='true'),
         *agent_arguments(),
+        use_slam_argument('true'),
         load_map_argument(),
 
         # TF of the body from /lowstate.
@@ -92,11 +93,7 @@ def generate_launch_description():
             'imu_calibration_robot': 'h12_sim',
         }),
         # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC.
-        include('golem_slam', 'navigation.launch.py',
-                {**sim_time, 'robot': 'h12',
-                 **load_map_value(),
-                 'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
-                condition=IfCondition(LaunchConfiguration('use_slam'))),
+        navigation({**sim_time, 'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC}),
         # The agent and its tool server, unless agent is none; it moves nothing before the
         # operator's first prompt.
         agent_block(sim_time),

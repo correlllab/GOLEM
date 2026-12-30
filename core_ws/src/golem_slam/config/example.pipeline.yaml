@@ -18,6 +18,9 @@ level_odom:
   # m below the lidar a point must be to count as a floor candidate: deeper than table
   # tops near lidar height, shallower than the floor in every stance. > 0.
   min_floor_depth: 1.0
+  # true: turn and lift odom slowly to the floor the lidar sees while the robot runs, against
+  # FAST-LIO's drift (golem_slam/floor_hold.py); false: level it once at startup.
+  hold_floor: true
 
 # What golem_slam/self_filter.py takes out of the cloud beyond the links' own boxes.
 self_filter:

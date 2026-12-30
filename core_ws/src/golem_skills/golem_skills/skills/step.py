@@ -73,6 +73,7 @@ import time
 
 from custom_ros_messages.action import SkillStep
 from geometry_msgs.msg import Twist
+from golem_slam.floor_map import ASSUMED, FLOOR, FloorMap
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 import numpy as np
@@ -142,10 +143,15 @@ QUIET_MAX_WAIT_SEC = 6.0
 MAP_WAIT_SEC = 3.0
 # translation holds one lmg drive may walk under step_lmg_hold_max before the settle judges it
 LMG_MAX_SEGMENTS = 6
-# m above the floor (base_footprint z) a scene point must be to count as an obstacle
-# ahead: above the floor's depth noise, below the head
-OBSTACLE_MIN_Z = 0.10
+# m above the floor (_step_over_floor) a scene point must be to count as an obstacle
+# ahead: golem_slam's floor_map.obstacle_min, below the head
+OBSTACLE_MIN_Z = 0.09
 OBSTACLE_MAX_Z = 1.60
+# golem_slam's floor heights, sent once a second, and the s of robot time one of them holds
+FLOOR_TOPIC = '/floor_map'
+FLOOR_MAX_AGE_SEC = 3.0
+# m over the floor below which a point is measured over the floor at its own place: under any hand
+LOW_Z = 0.30
 # s between two spheres round a hand and what it holds, for Nav2's outline
 HAND_EXTENT_SEC = 0.2
 # rad: a turn over this needs step_turn_room round it; the way of a smaller one is held to its
@@ -1399,12 +1405,35 @@ class StepSkill:
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PointCloud2, self.get_parameter('step_map_topic').value,
                                  self._step_on_map, latched, callback_group=self._cb_group)
+        # (frame, FloorMap, its heights(), robot time it arrived) of the latest floor, or None
+        self._step_floor = None
+        self.create_subscription(PointCloud2, FLOOR_TOPIC, self._step_on_floor, latched,
+                                 callback_group=self._cb_group)
 
     def _step_on_map(self, msg):
         """Keep the map's occupied cell centres in its own frame."""
         pts = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True)
         self._step_map = (msg.header.frame_id, np.asarray(pts, dtype=float).reshape(-1, 3))
         self._step_map_at = self.robot_now()
+
+    def _step_on_floor(self, msg):
+        """
+        Keep the floor's heights in the map's frame.
+
+        SAFETY: only floor seen in this run, or taken for floor round the robot at the start,
+        counts. A saved place's floor may lie higher than today's and would hide a low obstacle.
+        """
+        cells = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z', 'kind'),
+                                               skip_nans=True)
+        cells = np.asarray(cells, dtype=float).reshape(-1, 4)
+        cells = cells[np.isin(cells[:, 3], (FLOOR, ASSUMED)), :3]
+        here, _ = self._step_base_pose(msg.header.frame_id)
+        if here is None or not len(cells):
+            self._step_floor = None
+            return
+        floor = FloorMap()
+        floor.start_from(cells, here[0][:2])
+        self._step_floor = msg.header.frame_id, floor, floor.heights(), self.robot_now()
 
     def _step_map_fault(self, cfg):
         """
@@ -1456,9 +1485,41 @@ class StepSkill:
         return self._step_over_floor(pts @ T[:3, :3].T + T[:3, 3]), pts
 
     def _step_over_floor(self, points):
-        """Return (N, 3) `points` (base_footprint) with their z as the m over the floor there."""
-        # base_footprint stands on the floor, which counts as flat
-        return points
+        """
+        Return (N, 3) `points` (base_footprint) with their z as the m over the measured floor.
+
+        FAST-LIO's height drifts by 0.1 m and more, and the floor it maps with it: over
+        base_footprint, which takes the floor for level and at 0, the floor is an obstacle then.
+        Below LOW_Z a point's height is that over the floor at its own place. All others, the hands
+        among them, go up or down by one amount, the floor's height at the robot: the cells of one
+        table top stay level, by which step_way.ball_gaps tells it from what stands on it.
+        SAFETY: a low point keeps its z where the floor is not known, and every point does without
+        a floor at the robot or with one older than FLOOR_MAX_AGE_SEC. It is for what is as old as
+        the floor beside it: the map's cells and what is held against them, not a live camera.
+        """
+        got = self._step_floor
+        if got is None or self.robot_now() - got[3] > FLOOR_MAX_AGE_SEC:
+            return points
+        frame, floor, heights, _ = got
+        try:
+            tf = self.tf_buffer.lookup_transform(frame, BASE_FRAME, Time())
+        except TransformException:
+            return points
+        T = transform_to_matrix(tf.transform)
+        out = np.array(points, dtype=float).reshape(-1, 3)
+        rows = np.flatnonzero(np.isfinite(out).all(axis=1))
+        there = out[rows] @ T[:3, :3].T + T[:3, 3]
+        ij, on = floor.index(there[:, :2])
+        rows, there, (i, j) = rows[on], there[on], ij[on].T
+        (here,), (at_robot,) = floor.index(T[None, :2, 3])
+        if not at_robot or not np.isfinite(heights[tuple(here)]):
+            return points
+        over = there[:, 2] - heights[tuple(here)]
+        low = over < LOW_Z
+        local = there[low, 2] - heights[i[low], j[low]]
+        over[low] = np.where(np.isfinite(local), local, out[rows[low], 2])
+        out[rows, 2] = over
+        return out
 
     def _step_elbows(self):
         """Return the left and the right elbow's (x, y) in base_footprint, None for one unknown."""
@@ -1521,7 +1582,7 @@ class StepSkill:
             balls.append(arm_balls(line, self.robot.arm_size, self._hand_extent(arm),
                                    self._hand_full(arm)))
         balls = np.concatenate(balls)
-        self._step_balls = np.column_stack((self._step_over_floor(balls[:, :3]), balls[:, 3:]))
+        self._step_balls = balls
         return self._step_balls
 
     def _step_way(self, cfg, clearance, leaves=None):
@@ -1544,6 +1605,9 @@ class StepSkill:
         arms = arms_outline(*cfg.way_arms, self._step_elbows(), cfg.way_elbow).grown(clearance)
         self._step_arms()
         balls = self._step_balls
+        if balls is not None:
+            # over the same floor as the cells
+            balls = np.column_stack((self._step_over_floor(balls[:, :3]), balls[:, 3:]))
         leaves = self._step_leaves if leaves is None else leaves
 
         def in_the_way(*way):
@@ -1816,8 +1880,9 @@ class StepSkill:
         if cloud is None:
             return None
         self._step_arms()
-        return nearest_edge_ahead(self._step_over_floor(np.asarray(cloud, dtype=float)),
-                                  self._step_balls, dy, cfg)
+        # SAFETY: over base_footprint and not over the measured floor: the lidar saw the floor near
+        # the robot some time ago, and one that has seemed to sink since would hide a low thing
+        return nearest_edge_ahead(np.asarray(cloud, dtype=float), self._step_balls, dy, cfg)
 
     # --- phases ---------------------------------------------------------------
 

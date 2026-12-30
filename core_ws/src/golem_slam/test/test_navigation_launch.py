@@ -31,10 +31,12 @@ LAUNCH = os.path.join(SHARE, 'launch', 'navigation.launch.py')
 # The pipeline profiles' values (config/<robot>/pipeline.yaml).
 PROFILES = {
     'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0,
+            'hold_floor': True,
             'obstacle_max': 1.9,
             'finger_pairs': ['lg_left_finger', 'lg_right_finger',
                              'rg_left_finger', 'rg_right_finger']},
     'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5,
+           'hold_floor': False,
            'obstacle_max': 1.4,
            'finger_pairs': []},
 }
@@ -255,7 +257,8 @@ def test_profiles_drive_the_differences(robot):
     assert {k: v for k, v in loaded.items() if k != 'footprint'} == {
         'lidar_link': profile['lidar_link'],
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
-        'level_odom': {'min_floor_depth': profile['min_floor_depth']},
+        'level_odom': {'min_floor_depth': profile['min_floor_depth'],
+                       'hold_floor': profile['hold_floor']},
         'self_filter': {'finger_pairs': profile['finger_pairs']},
         'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0, 'obstacle_min': 0.09,
                       'obstacle_max': profile['obstacle_max']},

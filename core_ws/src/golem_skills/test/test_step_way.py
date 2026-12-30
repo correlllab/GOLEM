@@ -307,7 +307,11 @@ def test_an_arm_lost_on_the_way_counts_where_it_was():
 
 
 def _arm_node(profile=H12, empty=True, reach=None, held=None, lost=()):
-    """Return what _step_arms reads: arms straight ahead, what the memory and the grippers say."""
+    """
+    Return what _step_arms reads: arms straight ahead, what the memory and the grippers say.
+
+    SAFETY: not the measured floor: the arms are kept over base_footprint, as the camera sees.
+    """
     places = {'shoulder_pitch_link': (0.0, 0.2, 1.4), 'elbow_link': (0.1, 0.3, 1.1),
               'wrist_pitch_link': (0.3, 0.25, 1.1), 'grasp_frame': (0.5, 0.25, 1.1)}
 
@@ -325,7 +329,7 @@ def _arm_node(profile=H12, empty=True, reach=None, held=None, lost=()):
         robot=profile,
         object_memory=SimpleNamespace(held_by=lambda arm: held if arm == 'right' else None,
                                       held_reach=lambda arm: reach if arm == 'right' else None),
-        _hand_empty=lambda arm: empty or arm == 'left', _step_over_floor=lambda points: points)
+        _hand_empty=lambda arm: empty or arm == 'left')
     node._hand_extent = lambda arm: StepSkill._hand_extent(node, arm)
     node._hand_full = lambda arm: StepSkill._hand_full(node, arm)
     return node

@@ -43,7 +43,8 @@ from golem_slam import places
 DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
-                 ('level_odom', 'min_floor_depth'), ('self_filter', 'finger_pairs'),
+                 ('level_odom', 'min_floor_depth'), ('level_odom', 'hold_floor'),
+                 ('self_filter', 'finger_pairs'),
                  ('floor_map', 'drop_max'), ('floor_map', 'slope_max_deg'),
                  ('floor_map', 'obstacle_min'), ('floor_map', 'obstacle_max'),
                  ('footprint', 'arm_links'), ('footprint', 'padding'),
@@ -151,8 +152,9 @@ def _pipeline(context):
     )
 
     # Gravity-aligned, floor-referenced odom -> camera_init (static, computed
-    # once at startup: up from the IMU while the robot stands still, floor
-    # height from the floor plane in the self-filtered scan), then
+    # at startup: up from the IMU while the robot stands still, floor
+    # height from the floor plane in the self-filtered scan; with hold_floor
+    # corrected slowly by the floor seen since), then
     # odom -> base_footprint (pelvis on the floor, yaw only) per FAST-LIO
     # odometry. Costmap and OctoMap height bands are in odom/map, so they need
     # it; see golem_slam/level_odom.py.

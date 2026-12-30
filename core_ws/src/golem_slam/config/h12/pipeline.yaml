@@ -26,4 +26,6 @@ footprint:               # the local costmap's footprint (golem_slam/dynamic_foo
   arms_tucked: "[[0.50, -0.14], [0.50, 0.14], [0.49, 0.28], [0.41, 0.33], [-0.05, 0.315],
     [-0.20, 0.285], [-0.20, -0.285], [-0.05, -0.315], [0.41, -0.33], [0.49, -0.28]]"
 workspace:               # the bounds of Nav2's driving (golem_slam/workspace_node.py)
-  stop_margin: 0.5       # provisional: unmeasured on the real robot
+  # provisional: unmeasured on the real robot. At Nav2's 0.20 m/s, 0.7 s of late response
+  # is 0.14 m; the rest is for the coasting and the error of the pose
+  stop_margin: 0.25

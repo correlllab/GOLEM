@@ -100,6 +100,21 @@ def test_the_table_behind_a_held_block_does_not_make_the_grip_an_empty_one(yaw_d
     assert 'closed on nothing' in grip_failure(8.4, width)
 
 
+def test_a_held_object_reaches_to_its_farthest_end_without_the_table():
+    """SAFETY: a pan gripped at its handle reaches to its far rim, the table's strip is not it."""
+    import numpy as np
+    from golem_skills.skills.grasp import held_reach
+    rng = np.random.default_rng(0)
+    pan = rng.uniform((0.0, -0.1, 0.03), (0.35, 0.1, 0.06), (4000, 3))
+    table = rng.uniform((0.4, -0.2, 0.0), (0.6, 0.2, 0.0), (300, 3))
+    pinch = (0.0, 0.0, 0.05)
+    reach = held_reach(np.concatenate([pan, table]), None, pinch)
+    assert 0.33 < reach < 0.37
+    # a bottom no camera saw counts, and no cloud is no measure
+    assert held_reach(pan, (0.0, 0.0, -0.45), pinch) == pytest.approx(0.5)
+    assert held_reach(np.zeros((0, 3)), None, pinch) is None
+
+
 def _candidates_of(name, size):
     """Return get_grasp_candidates' answer of method `name` for a box of `size` (m)."""
     from types import SimpleNamespace

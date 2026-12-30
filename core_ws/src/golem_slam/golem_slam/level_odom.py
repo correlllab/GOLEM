@@ -45,23 +45,30 @@ base that rolls, pitches and sits above the floor makes the map frame bob and
 tilt with the robot's sway.
 """
 
-import numpy as np
-import rclpy
-from geometry_msgs.msg import TransformStamped
-from nav_msgs.msg import Odometry
-from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from rclpy.time import Time
-from sensor_msgs.msg import Imu, PointCloud2
-from tf2_ros import (
+import os
+
+# SAFETY: the floor is fitted in every scan. With a BLAS thread per core that takes the cores the
+# whole-body controller needs, and its ticks come late. Numpy reads this when it is imported.
+os.environ['OPENBLAS_NUM_THREADS'] = '1'
+os.environ['OMP_NUM_THREADS'] = '1'
+
+import numpy as np  # noqa: E402
+import rclpy  # noqa: E402
+from geometry_msgs.msg import TransformStamped  # noqa: E402
+from nav_msgs.msg import Odometry  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.qos import qos_profile_sensor_data  # noqa: E402
+from rclpy.time import Time  # noqa: E402
+from sensor_msgs.msg import Imu, PointCloud2  # noqa: E402
+from tf2_ros import (  # noqa: E402
     Buffer, StaticTransformBroadcaster, TransformBroadcaster, TransformException,
     TransformListener)
 
-from golem_slam import relocate
-from golem_slam.floor_hold import correction, FloorHold
-from golem_slam.robot_geometry import (
+from golem_slam import relocate  # noqa: E402
+from golem_slam.floor_hold import correction, FloorHold  # noqa: E402
+from golem_slam.robot_geometry import (  # noqa: E402
     matrix_to_quat, quat_to_matrix, rotation_aligning, transform_to_rt)
-from golem_slam.self_filter import cloud_points
+from golem_slam.self_filter import cloud_points  # noqa: E402
 
 
 def motion_spread(ups, chunks):

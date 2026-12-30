@@ -1,6 +1,8 @@
 """Tests of the floor map: tilted floors, steps, drops, the blind ring and clouds without floor."""
+from array import array
 import time
 
+from nav_msgs.msg import OccupancyGrid
 import numpy as np
 import pytest
 import rclpy
@@ -11,7 +13,7 @@ from std_msgs.msg import Header
 from tf2_msgs.msg import TFMessage
 from geometry_msgs.msg import TransformStamped
 
-from golem_slam.floor_map import ASSUMED, DROP, FLOOR, FloorMap
+from golem_slam.floor_map import ASSUMED, DROP, FLOOR, FloorMap, LOADED
 
 ROBOT = (0.0, 0.0)
 
@@ -171,6 +173,195 @@ def test_a_covered_pit_is_floor_again():
         floor.add(_scan(lambda x, y: 0.0 * x, seed=seed), ROBOT)
     assert _kind(floor, 1.85, 0.05) == FLOOR
     assert _share(floor, DROP) == 0.0
+
+
+def test_a_loaded_floor_is_marked_and_gives_way_at_the_first_look():
+    """A saved floor 6 cm wrong is there at once, and where it is seen nothing of it is left."""
+    floor = _map()
+    side = np.arange(-4.95, 5.0, 0.1)
+    xy = np.stack(np.meshgrid(side, side), axis=-1).reshape(-1, 2)
+    floor.start_from(np.column_stack([xy, np.full(len(xy), 0.06)]))
+    assert _kind(floor, 2.05, 0.05) == LOADED
+    floor.add(_scan(lambda x, y: 0.0 * x, reach=3.0), ROBOT)
+    places, height, kinds = floor.cells()
+    seen = height[kinds == FLOOR]
+    assert len(seen) > 2000 and abs(seen.mean()) < 0.015 and np.abs(seen).max() < 0.045
+    assert _kind(floor, 4.55, 0.05) == LOADED and _kind(floor, 0.05, 0.05) == LOADED
+
+
+def _voxels(x0, x1, y0, y1, z0, z1):
+    """Return the centres of OctoMap's 0.1 m voxels that a box between those m would fill."""
+    def centres(a, b):
+        """Return the voxels' centres along one axis."""
+        return np.arange(np.floor(a / 0.1 + 1e-6), np.ceil(b / 0.1 - 1e-6)) * 0.1 + 0.05
+    return np.stack(np.meshgrid(centres(x0, x1), centres(y0, y1), centres(z0, z1)),
+                    axis=-1).reshape(-1, 3)
+
+
+def _stands(floor, voxels, x, y):
+    """Return (whether something stands at (x, y) m, whether the floor there is known)."""
+    stands, known = floor.stands_on_floor(voxels, 0.09, 1.9)
+    (i, j), = floor.index([[x, y]])[0]
+    return bool(stands[i, j]), bool(known[i, j])
+
+
+def test_floor_that_lies_too_high_is_no_obstacle_and_a_box_on_it_is_one():
+    """At 2.5 deg the floor 3 m off fills voxels over 0.15 m, which z alone calls obstacles."""
+    floor, slope = _map(), np.tan(np.radians(2.5))
+    for seed in range(3):
+        floor.add(_scan(_box(2.0, 2.5, -0.3, 0.3, 0.3), tilt=(slope, 0.0), seed=seed), ROBOT)
+    ground = _voxels(3.0, 3.8, -1.0, 1.0, 0.13, 0.17)
+    assert ground[:, 2].max() > 0.14
+    box = _voxels(2.0, 2.5, -0.3, 0.3, 0.1, 0.4)
+    everything = np.vstack([ground, box])
+    assert _stands(floor, everything, 3.45, 0.05) == (False, True)
+    assert _stands(floor, everything, 2.25, 0.05) == (True, True)
+    lamp = _voxels(1.5, 1.7, -0.1, 0.1, 2.1, 2.3)
+    assert _stands(floor, lamp, 1.55, 0.05) == (False, True)
+
+
+@pytest.mark.parametrize('high', [0.15, 0.2])
+def test_a_low_thing_stays_blocked_where_the_floor_is_known_too_high(high):
+    """SAFETY: with the floor 5 cm too high beside it, a thing of 15 to 20 cm still stands."""
+    floor = _map()
+    for seed in range(3):
+        floor.add(_scan(lambda x, y: 0.0 * x + 0.05, seed=seed), ROBOT)
+    assert _stands(floor, _voxels(2.0, 2.3, 0.0, 0.3, 0.0, high), 2.15, 0.15) == (True, True)
+
+
+def test_far_from_known_floor_nothing_is_said():
+    """SAFETY: beyond 2 m from floor that was seen, OctoMap's own judgement has to stay."""
+    floor = _map()
+    assert _stands(floor, _voxels(1.0, 1.2, 0.0, 0.2, 0.0, 1.0), 1.05, 0.05) == (False, False)
+    floor.add(_scan(lambda x, y: 0.0 * x, reach=2.0), ROBOT)
+    assert _stands(floor, _voxels(3.0, 3.2, 0.0, 0.2, 0.0, 1.0), 3.05, 0.05) == (True, True)
+    assert _stands(floor, _voxels(5.0, 5.2, 0.0, 0.2, 0.0, 1.0), 5.05, 0.05) == (False, False)
+
+
+def test_the_node_judges_octomaps_map_anew():
+    """
+    Floor blocked by z is free, a thing and a drop are blocked, unknown stays unknown.
+
+    The grid's rows are y and its columns x, and its origin is not the floor map's.
+    """
+    from golem_slam.floor_map_node import FloorMapNode
+    rclpy.init()
+    node = FloorMapNode()
+    try:
+        sent = []
+        node.projection.publish = sent.append
+        tilt = (0.05, 0.0)
+        for seed in range(3):
+            node.map.add(_scan(_box(-2.5, -1.5, 1.0, 2.0, -0.3), tilt=tilt, seed=seed), ROBOT)
+        voxels = np.vstack([_voxels(3.0, 3.5, -1.0, 1.0, 0.13, 0.17),
+                            _voxels(1.5, 1.8, -1.5, -1.2, 0.1, 0.6)])
+        grid = OccupancyGrid()
+        grid.header.stamp.sec = 7
+        grid.info.resolution, grid.info.width, grid.info.height = 0.1, 80, 60
+        grid.info.origin.position.x, grid.info.origin.position.y = -4.0, -3.0
+        old = np.zeros((60, 80), np.int8)
+        old[:, :5] = -1
+        for x, y, _ in voxels:
+            old[int(np.floor((y + 3.0) / 0.1)), int(np.floor((x + 4.0) / 0.1))] = 100
+        grid.data = array('b', old.tobytes())
+        cloud = point_cloud2.create_cloud_xyz32(Header(frame_id='map'), voxels)
+        node.pair(voxels=cloud)
+        node.pair(grid=grid)
+        node.project()
+        assert not sent, 'the voxels of another update'
+        cloud.header.stamp.sec = 7
+        node.pair(voxels=cloud)
+        node.project()
+        node.project()
+        assert len(sent) == 1, 'once per update'
+        new = np.array(sent[0].data, np.int8).reshape(60, 80)
+
+        def at(x, y):
+            """Return what the new map says of a place in m."""
+            return new[int(np.floor((y + 3.0) / 0.1)), int(np.floor((x + 4.0) / 0.1))]
+
+        assert at(3.25, 0.05) == 0 and at(1.65, -1.35) == 100 and at(-1.95, 1.55) == 100
+        assert at(1.05, -0.05) == 0 and (new[:, :5] == -1).all()
+        assert (new == 100).sum() < 9 + 120
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_before_any_floor_is_known_the_map_is_octomaps():
+    """SAFETY: at the start there is no map or OctoMap's own, never an empty or a free one."""
+    from golem_slam.floor_map_node import FloorMapNode
+    rclpy.init()
+    node = FloorMapNode()
+    try:
+        sent = []
+        node.projection.publish = sent.append
+        node.project()
+        voxels = _voxels(1.5, 1.8, -1.5, -1.2, 0.1, 0.6)
+        grid = OccupancyGrid()
+        grid.info.resolution, grid.info.width, grid.info.height = 0.1, 40, 40
+        grid.info.origin.position.x = grid.info.origin.position.y = -2.0
+        old = np.random.default_rng(0).choice([-1, 0, 100], (40, 40)).astype(np.int8)
+        grid.data = array('b', old.tobytes())
+        node.pair(grid=grid)
+        node.project()
+        assert not sent
+        node.pair(voxels=point_cloud2.create_cloud_xyz32(Header(frame_id='map'), voxels))
+        node.project()
+        assert len(sent) == 1 and (np.array(sent[0].data, np.int8).reshape(40, 40) == old).all()
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_one_look_below_the_floor_blocks_nothing_and_three_do():
+    """SAFETY: a real edge blocks from the third cloud on, and until its floor is seen again."""
+    floor = _map()
+    pit = _box(1.5, 2.0, -0.5, 0.5, -0.3)
+    floor.add(_scan(lambda x, y: 0.0 * x), ROBOT)
+    here = tuple(floor.index(np.array([[1.75, 0.05]]))[0][0])
+    looks = []
+    for seed in range(4):
+        floor.add(_scan(pit, seed=seed), ROBOT)
+        looks.append(bool(floor.edges()[here]))
+    assert not looks[0] and not looks[1] and looks[3]
+    floor.add(_scan(lambda x, y: 0.0 * x, seed=9), ROBOT)
+    assert floor.edges()[here], 'one look at floor does not clear an edge'
+    for seed in range(8):
+        floor.add(_scan(lambda x, y: 0.0 * x, seed=20 + seed), ROBOT)
+    assert not floor.edges().any()
+    floor.edge[here] = True
+    assert not floor.edges().any(), 'one cell alone'
+
+
+def test_batches_lose_no_message_and_hide_no_error():
+    """All of a burst on one topic is handled, and what a callback raises ends the node."""
+    from golem_slam.floor_map_node import spin
+    rclpy.init()
+    node, other = rclpy.create_node('batches'), rclpy.create_node('other')
+    try:
+        heard = []
+
+        def on_message(msg):
+            """Keep it, and fail at the last one."""
+            heard.append(msg.frame_id)
+            if msg.frame_id == '29':
+                raise ValueError('the last one')
+
+        node.create_subscription(Header, 'burst', on_message, 100)
+        burst = other.create_publisher(Header, 'burst', 100)
+        end = time.monotonic() + 10.0
+        while not burst.get_subscription_count() and time.monotonic() < end:
+            time.sleep(0.05)
+        for k in range(30):
+            burst.publish(Header(frame_id=str(k)))
+        with pytest.raises(ValueError, match='the last one'):
+            spin(node)
+        assert heard == [str(k) for k in range(30)]
+    finally:
+        node.destroy_node()
+        other.destroy_node()
+        rclpy.try_shutdown()
 
 
 def test_the_node_publishes_what_it_saw():

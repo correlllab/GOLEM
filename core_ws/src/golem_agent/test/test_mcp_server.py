@@ -2,11 +2,12 @@
 
 import asyncio
 import json
+import math
 from types import SimpleNamespace
 import urllib.error
 import urllib.request
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from golem_agent.interfaces import actions, services
 from golem_agent.mcp_server import McpServer
 from golem_agent.toolnames import MOTION_TOOLS, TOOLS
@@ -133,6 +134,20 @@ def test_starts_and_follows_a_motion(served):
     ended = json.loads(_talk(server, ('wait_goal', {'goal_id': 1}))[2][0].content[0].text)
     assert ended == {'goal_id': 1, 'goal': 'step', 'status': 'failed',
                      'error': 'the server rejected the goal'}
+
+
+def test_a_walk_says_where_it_ended_and_what_is_missing(served):
+    """The end of go_to gives the base's pose and the way left in the base's own frame."""
+    agent, toolbox, server = served
+    _talk(server, ('go_to', {'x': 2.0, 'y': 1.0, 'heading_deg': -175.0}))
+    toolbox._goals[1].ended = toolbox._goals[1].succeeded = True
+    stopped = TransformStamped()
+    stopped.transform.translation.x, stopped.transform.translation.y = 2.0, 0.6
+    stopped.transform.rotation.z = stopped.transform.rotation.w = math.sqrt(0.5)
+    agent.robot_pose = lambda: stopped
+    ended = json.loads(_talk(server, ('wait_goal', {'goal_id': 1}))[2][0].content[0].text)
+    assert ended['pose_map'] == {'x': 2.0, 'y': 0.6, 'heading_deg': 90.0}
+    assert ended['still_missing'] == {'forward_m': 0.4, 'left_m': 0.0, 'turn_left_deg': 95.0}
 
 
 def test_leaves_the_arm_to_the_skill(served):

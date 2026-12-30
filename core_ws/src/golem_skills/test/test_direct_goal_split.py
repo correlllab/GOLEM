@@ -1,7 +1,7 @@
 """Test that a long unplanned arm goal is cut into short goals."""
 
 import math
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 
 from golem_skills.arm_planner import PlanOutcome
@@ -85,10 +85,10 @@ def test_a_direct_move_of_an_unmeasured_hand_is_not_sent(plan, starts, sent):
         arm_halt_reason=lambda: None, latest_joint_state=lambda: None,
         arm_planner=SimpleNamespace(
             plan=lambda goal, *_a, **_k: PlanOutcome(ok=True, poses=[goal])),
-        get_logger=lambda: log, robot_now=lambda: 0.0,
-        get_parameter=lambda _name: SimpleNamespace(value=False))
+        get_logger=lambda: log, robot_now=lambda: 0.0)
+    node._send_blended = MethodType(SkillsBase._send_blended, node)
     ok = SkillsBase._send_split_or_planned(node, targets, starts, 5.0, None, plan, 'move',
-                                           None, None, None)
+                                           None, 0.01, 0.05)
     assert len(goals) == sent and ok == bool(sent)
     assert log.error.called != bool(sent)
     assert sent or 'right hand is not measured' in log.error.call_args[0][0]

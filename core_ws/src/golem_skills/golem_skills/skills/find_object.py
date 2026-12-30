@@ -311,6 +311,7 @@ class FindObject:
             if why:
                 return None, self._ended(why, search, explorer, skipped)
             view = self._remembered_view(frames, looked, skipped) if left > 0 else None
+            run.say(f'searching: {search.text(None if explorer is None else explorer.share)}')
             if view is not None:
                 left -= 1
                 search.remembered += 1

@@ -86,7 +86,7 @@ The same nodes, executables and remaps on every robot:
 
 ## Holding the floor
 
-FAST-LIO's height and tilt wander: by 4 to 15 cm and 0.8 to 1.6 degrees in seven simulated runs of
+FAST-LIO's height and tilt wander: by 4 to 16 cm and 0.9 to 2 degrees in seven simulated runs of
 7 to 10 minutes. With `hold_floor`, `level_odom` corrects `odom → camera_init` by the floor each
 scan shows ([floor_hold.py](golem_slam/floor_hold.py)). Unmeasured on the real robots.
 

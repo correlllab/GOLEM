@@ -163,10 +163,12 @@ def test_a_loaded_octree_gives_odom_its_origin_or_no_odom(monkeypatch):
     stamp = rclpy.time.Time().to_msg()
     node = SimpleNamespace(
         up=np.array([0.0, 0.0, 1.0]), octree=object(), odom_from_world=None, cloud_sub=None,
+        hold=None,
         odom_frame='odom', world_frame='camera_init', get_logger=lambda: log,
         broadcaster=SimpleNamespace(sendTransform=sent.append),
         destroy_subscription=lambda _sub: None,
         get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: stamp)))
+    node._send = lambda *a: LevelOdom._send(node, *a)
     points = np.array([[1.0, 0.0, 0.5]])
     LevelOdom._publish(node, points, -1.2, 0.0)
     assert not sent and node.odom_from_world is None

@@ -110,6 +110,10 @@ def find_floor_height(points, up, sensor_height, min_depth, min_points,
     return float(np.median(inliers @ up))
 
 
+# s without a sure floor from which its return is logged
+AWAY = 5.0
+
+
 class LevelOdom(Node):
     """
     Publish the static odom -> camera_init, then odom -> base_footprint per odometry.
@@ -312,6 +316,8 @@ class LevelOdom(Node):
         _, xyz = cloud_points(msg)
         step, why = self.hold.add(stamp.nanoseconds * 1e-9,
                                   xyz @ r_ob.T + t_ob - [pelvis[0], pelvis[1], 0.0])
+        if not why and self.hold.away > AWAY:
+            self.get_logger().info(f'a sure floor again after {self.hold.away:.0f} s without')
         if self.hold.lost:
             self.get_logger().warn(f'odom is not held to the floor: {why}',
                                    throttle_duration_sec=10.0)

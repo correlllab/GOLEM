@@ -72,6 +72,18 @@ def test_a_jump_is_told_and_not_taken_up():
     assert not hold.lost and hold.total[0] > 0.02
 
 
+def test_the_time_without_a_floor_is_known():
+    """The node logs a spell without a floor by it."""
+    hold = FloorHold()
+    run(hold, 1.0, 0.0)
+    for k in range(10, 80):
+        hold.add(k * DT, ring(z=0.75))
+    hold.add(8.0, ring())
+    assert np.isclose(hold.away, 7.1)
+    hold.add(8.1, ring())
+    assert np.isclose(hold.away, DT)
+
+
 def test_all_corrections_together_have_a_limit():
     """SAFETY: a height that goes on and on is no drift."""
     hold = FloorHold()

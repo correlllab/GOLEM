@@ -86,6 +86,8 @@ class FloorHold:
         self._seen = deque(maxlen=CLOUDS)   # (stamp s, plane)
         self._stamp = None                  # s, of the last correction
         self.total = np.zeros(3)            # m, and slopes, of all corrections
+        self.away = 0.0                     # s since the cloud before that showed a floor
+        self._floor_at = None               # s, stamp of the last cloud that did
         self.lost = False                   # the floor is farther off than a drift can bring it
 
     def add(self, stamp, points):
@@ -99,6 +101,8 @@ class FloorHold:
         if plane is None:   # nothing is known of a lost floor either: it stays lost
             self._seen.clear()
             return None, why
+        self.away = 0.0 if self._floor_at is None else stamp - self._floor_at
+        self._floor_at = stamp
         self.lost = False
         if abs(plane[0]) > MAX_OFF or np.hypot(*plane[1:]) > np.tan(MAX_TILT):
             self._seen.clear()

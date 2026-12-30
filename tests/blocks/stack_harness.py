@@ -21,7 +21,7 @@
           DIR/report.md; exits 0 when at least PASS_RATE of the runs pass. A grasp step's
           "visual_servo": true, or --visual-servo for every grasp of the run, asks
           SkillGrasp for the hand-camera servo; each record and the report say which.
-          Once the run's first stance is reached (the arms at /skill/step's 'prep') the
+          Once the run's first stance is reached (the arms at the skills' 'prep') the
           record notes which blocks lie fully inside the head camera's image and each
           block's centre pixel in all three cameras ("head_view", "camera_views", from
           their camera_info, TF and ground truth).
@@ -865,6 +865,8 @@ class Harness:
         from custom_ros_messages.srv import PointObject
         self.point_cli = self.node.create_client(PointObject, "/blocks_standin/point")
         self.open_clis = {a: self.node.create_client(Trigger, f"/{a}/gripper/open") for a in ("left", "right")}
+        from custom_ros_messages.action import GraspFrameTarget
+        self.arm_cli = ActionClient(self.node, GraspFrameTarget, "/grasp_frame_target")
         # The step dispatch: skill -> (action client, goal builder). A new skill is one entry.
         self.skills = {
             "grasp": (ActionClient(self.node, SkillGrasp, "/skill/grasp"), self._grasp_goal),
@@ -1666,9 +1668,8 @@ class Harness:
         In order: open both grippers (/<arm>/gripper/open, the skills' open) and wait until
         both report at least GRIPPER_OPEN_MM; /sim/reset_objects and the blocks at rest at
         their start poses; the skills node's /golem_skills/reset_memory (object memory and
-        hold state), or a warning when the node has none; the robot standing. Nothing is
-        cancelled: the previous run's skill has returned. The arms go to 'prep' with the
-        first skill call (a locate moves there first).
+        hold state), or a warning when the node has none; the arms at 'prep' (raise_arms); the
+        robot standing. Nothing is cancelled: the previous run's skill has returned.
         """
         log["grippers_open"] = {a: bool(self.call(c)) for a, c in self.open_clis.items()}
         log["grippers_open_mm"] = None
@@ -1694,12 +1695,43 @@ class Harness:
         if r is None:
             print("[stack_harness] WARNING: no /golem_skills/reset_memory: the skills' memory and hold state "
                   "carry over from the last run (restart the bringup between runs)", flush=True)
-        log["prep"] = "left to the first skill call"
+        reason = self.raise_arms(log)
+        if reason is not None:
+            return reason
         if not self.standing():
             return "robot_fell"
         if place_robot and self.runs_started > 1:
             return self.reset_stance(log)  # a later run in the same bringup: undo the last run's drift
         return None
+
+    def raise_arms(self, log):
+        """Send both hands to the skills' 'prep' posture; return None once there, else the reason.
+
+        A step leaves the arms where they are, and with the hands where the controller starts
+        them, ahead and low, it rightly refuses the way over the blocks to the stance.
+        """
+        from custom_ros_messages.action import GraspFrameTarget
+        from golem_skills.robots import H12_PREP
+        goal = GraspFrameTarget.Goal()
+        for arm, pose in H12_PREP.items():
+            target = getattr(goal, arm)
+            target.header.frame_id = "pelvis"
+            for axis, value in zip("xyz", pose):
+                setattr(target.pose.position, axis, value)
+            for axis, value in zip("xyzw", pose[3:]):
+                setattr(target.pose.orientation, axis, value)
+        goal.timeout.sec = 10
+        log["prep"] = None
+        if not self.arm_cli.wait_for_server(timeout_sec=10.0):
+            return "no /grasp_frame_target"
+        sent = self.arm_cli.send_goal_async(goal)
+        if not self.wait_until(sent.done, 5.0) or not sent.result().accepted:
+            return "the arm controller did not take the goal to 'prep'"
+        result = sent.result().get_result_async()
+        if not self.wait_until(result.done, 15.0):
+            return "the arms' goal to 'prep' did not end"
+        log["prep"] = result.result().result.message
+        return None if result.result().result.success else f"the arms are not at 'prep': {log['prep']}"
 
     def reset_stance(self, log):
         """Bring the robot back to a known start: RESET_EDGE from the edge, squared; return None or the reason.

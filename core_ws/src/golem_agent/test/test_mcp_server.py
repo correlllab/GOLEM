@@ -269,6 +269,17 @@ def test_tells_the_robocasa_task(served):
                                                 'instruction': 'Open the fridge.'}
 
 
+def test_inspects_a_topic(served, monkeypatch):
+    """A value that is not a number stays visible, and nobody may listen for too long."""
+    monkeypatch.setattr(tools_module.topics, 'read', lambda *_: {'message': math.nan})
+    good, long, none = _talk(served[2], ('topic_echo', {'topic': '/x'}),
+                             ('topic_echo', {'topic': '/x', 'seconds': 11.0}),
+                             ('topic_hz', {'topic': '/x', 'seconds': 0.0}))[2]
+    assert 'NaN' in good.content[0].text
+    for refused in (long, none):
+        assert refused.isError and 'at most 10' in refused.content[0].text
+
+
 def test_keeps_feedback_in_a_file(served, tmp_path):
     """Each remark is appended with the robot and the domain; an empty or huge one is refused."""
     first, second, empty, huge = _talk(

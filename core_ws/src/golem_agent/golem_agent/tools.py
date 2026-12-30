@@ -24,6 +24,7 @@ from golem_slam.workspace import WorkspaceState
 from rclpy.duration import Duration
 from rosidl_runtime_py import message_to_ordereddict
 
+from . import topics
 from .annotate import AXIS_M, draw, find_mark, pose_matrix
 from .goals import Refused
 from .interfaces import FRAMES, NAV2_GOALS
@@ -60,6 +61,8 @@ DROP_MAX_M = 0.3
 # characters one give_feedback entry may have, and bytes at which the file takes no more
 FEEDBACK_MAX_CHARS = 4000
 FEEDBACK_FILE_MAX = 1_000_000
+# s of wall time a topic may be listened to
+LISTEN_MAX_SEC = 10.0
 # ended goals wait_goal can still be asked for
 GOALS_KEPT = 50
 
@@ -485,6 +488,49 @@ class Toolbox:
         if name is None or goal is None:
             raise Refused('no RoboCasa task: this is the real robot, or the simulator is not up')
         return {'name': name.data, 'instruction': goal.data}
+
+    def list_topics(self, contains: str = '') -> dict:
+        """
+        List the ROS topics with their types and how many publish and read each.
+
+        `contains` keeps those with that text in the name or the type, such as camera or Imu: there
+        are many, so give it. You can look at topics but not publish to them.
+        """
+        return topics.list_topics(self._agent, contains)
+
+    def topic_info(self, topic: str) -> dict:
+        """
+        Return who publishes and who reads a topic, its type and each one's QoS.
+
+        qos_problems names readers that get nothing because their QoS does not fit the publisher's.
+        """
+        return topics.describe(self._agent, topic)
+
+    def topic_hz(self, topic: str, seconds: float = 3.0) -> dict:
+        """
+        Measure how often a topic's messages arrive here, for up to `seconds` (at most 10).
+
+        gap_ms is the time between two messages: a longest far above the median is a stall.
+        newest_stamp_age_s is how old the newest message's own time stamp was. On a busy computer
+        messages can be lost on the way, large ones first, so the publisher may be faster.
+        """
+        return topics.rate(self._agent, topic, self._listen_time(seconds))
+
+    def topic_echo(self, topic: str, field: str = '', seconds: float = 3.0) -> dict:
+        """
+        Return one message of a topic; wait for it up to `seconds` (at most 10).
+
+        `field` gives only a part of it, such as pose.position or motor_state.3.q. Long arrays are
+        cut. Use look for pictures, and get_state for the robot's pose and hands.
+        """
+        return topics.read(self._agent, topic, field, self._listen_time(seconds))
+
+    @staticmethod
+    def _listen_time(seconds):
+        """Return `seconds` when a topic may be listened to for so long, else raise Refused."""
+        if not 0.0 < seconds <= LISTEN_MAX_SEC:
+            raise Refused(f'seconds must be above 0 and at most {LISTEN_MAX_SEC:.0f}')
+        return seconds
 
     def give_feedback(self, text: str) -> dict:
         """

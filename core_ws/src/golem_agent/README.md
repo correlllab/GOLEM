@@ -81,7 +81,9 @@ motion returns a `goal_id` at once and `wait_goal` follows it. `look` numbers it
 `point_at` boxes an object in one: `golem_skills` then knows which object the name means. `look`
 can also draw TF frames into its picture (`annotated`), as they stood when it was taken, and
 objects that `locate` gave a direction. `get_object_pose` converts such an object's pose into a
-hand's or the robot's frame; no object becomes a TF frame. `give_feedback` appends the agent's
+hand's or the robot's frame; no object becomes a TF frame. `list_topics`, `topic_info`,
+`topic_hz` and `topic_echo` inspect any topic like `ros2 topic` does ([topics.py](golem_agent/topics.py)),
+one at a time and for seconds only; `topic_echo` refuses what only a simulator knows. `give_feedback` appends the agent's
 remarks on the stack to `core_ws/logs/agent_feedback.md` (git-ignored, written as root:
 delete it from inside the container). The vision models, saved places and
 grip force are only in the Python interface.
@@ -101,6 +103,7 @@ login's default model at the effort set in [chat.py](golem_agent/chat.py) (`EFFO
 ## Safety and limitations
 
 - **A goal moves the robot.** On domain 0 follow [hardware startup](../../../docs/RUNNING.md#real-robot).
+- The agent can read topics but has no tool that publishes to one; do not add one.
 - There is no low-level command, `/cmd_vel` or operator gate (leg engagement, elastic band,
   workspace confirmation) to call. Keep new ones out of `interfaces.py`.
 - A motion goal needs a live `/safety/heartbeat` and is canceled when it stops or the node

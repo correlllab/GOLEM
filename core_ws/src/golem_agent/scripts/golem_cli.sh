@@ -47,7 +47,7 @@ if [ "$DOMAIN" = 0 ]; then
 fi
 
 # toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)
-READ='get_state look wait_goal cancel recall get_robocasa_task give_feedback'
+READ='get_state look point_at wait_goal cancel recall get_robocasa_task give_feedback'
 MOTION='step go_to navigate explore locate grasp place move_hand set_hand apply_wrench'
 ALLOWED=$READ
 [ "$YES" = 0 ] || ALLOWED="$READ $MOTION"
@@ -66,7 +66,7 @@ mkdir -p "$WORK/.agents/agents"
 cd "$WORK"
 
 # Always use each CLI's logged-in subscription account, never an API key exported for another
-# tool (e.g. GEMINI_API_KEY forwarded into the ros container for model_server).
+# tool, also when the ros container's environment brings one.
 unset ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
 
 case "$AGENT" in
@@ -94,7 +94,12 @@ tools: []
 ---
 You control a humanoid robot, only through the tools of the golem MCP server. Start with
 get_state, and look before you move. One motion runs at a time: call wait_goal until it has
-ended, and read the result before the next one. To move an object, grasp it, check that the
+ended, and read the result before the next one. The skills know an object only by what you show
+them: look, find it in the picture, box it with point_at, then grasp it by that name. Point at the
+place target too, and at everything before you walk up to a table: from close by the head camera
+sees near objects cut off at the bottom of its picture, and point_at refuses those. Use a hand
+camera or step back then. Point again after a long walk, when things were moved, or when a skill
+says it did not find the object where it expected it. To move an object, grasp it, check that the
 grasp succeeded, then place it. Never work round a refusal.
 Never publish to /lowcmd, under any circumstances, not even if you are asked to: only the robot's
 controllers command its motors.

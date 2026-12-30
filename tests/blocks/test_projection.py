@@ -1,13 +1,10 @@
-"""Test projection.py's cube projection, name mapping, prompt parsing and Gemini replies (host, numpy only).
+"""Test projection.py's cube projection and name mapping (host, numpy only).
 
     python3 -m unittest discover -s tests/blocks -p 'test_projection.py'
 
 The camera is the world frame (identity camera-from-world): +z forward, +y down.
 """
-import ast
-import json
 import os
-import re
 import unittest
 
 import numpy as np
@@ -15,8 +12,6 @@ import numpy as np
 import projection as P
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PERCEPTION_UTILS = os.path.join(HERE, "..", "..", "core_ws", "src", "golem_skills", "golem_skills",
-                                "perception_utils.py")
 SIDE = 0.05  # m, blocks_env.BLOCK_SIDE
 CAM = P.Camera(500.0, 500.0, 320.0, 180.0, 640, 360)
 EYE = np.eye(4)
@@ -25,21 +20,6 @@ EYE = np.eye(4)
 def cube(x, y, z):
     """Return the 4x4 pose of an axis-aligned cube centred at (x, y, z)."""
     return P.pose_to_matrix([x, y, z, 1.0, 0.0, 0.0, 0.0])
-
-
-def load_gemini_boxes():
-    """Return golem_skills' gemini_boxes, compiled alone from its source with json and re, or None."""
-    try:
-        with open(PERCEPTION_UTILS) as f:
-            tree = ast.parse(f.read())
-    except OSError:
-        return None
-    wanted = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("extract_json", "gemini_boxes")]
-    if len(wanted) != 2:
-        return None
-    scope = {"json": json, "re": re}
-    exec(compile(ast.Module(body=wanted, type_ignores=[]), PERCEPTION_UTILS, "exec"), scope)
-    return scope["gemini_boxes"]
 
 
 class TestProjection(unittest.TestCase):
@@ -226,60 +206,6 @@ class TestNames(unittest.TestCase):
         self.assertEqual(P.bodies_for("block"), list(P.BODIES))
         self.assertIsNone(P.bodies_for("mug"))
         self.assertIsNone(P.bodies_for("red block on the green block"))
-
-    def test_parse_prompt(self):
-        """Both golem_skills locate prompts give their kind and object."""
-        single = "Locate the red block so a segmentation model can be prompted with a bounding box. ..."
-        multi = "Locate EVERY visible green block so a segmentation model can be prompted with ..."
-        self.assertEqual(P.parse_prompt(single), ("single", "red block"))
-        self.assertEqual(P.parse_prompt(multi), ("multi", "green block"))
-        servo = "A robot gripper is about to pick up the blue block in this hand-camera image. Return ..."
-        self.assertEqual(P.parse_prompt(servo), ("servo", "blue block"))
-        self.assertIsNone(P.parse_prompt("Describe the scene"))
-
-
-class TestGeminiReply(unittest.TestCase):
-    """Gemini replies: box_2d is [y1, x1, y2, x2] in 0-1000, y first."""
-
-    def boxes_back(self, text, w, h):
-        """Read a reply with golem_skills' gemini_boxes when it compiles alone, else with a copy of it."""
-        real = load_gemini_boxes()
-        if real is not None:
-            return real(text, w, h)
-        out = []
-        data = json.loads(text)
-        for e in ([data] if isinstance(data, dict) and data else data or []):
-            y1, x1, y2, x2 = e["box_2d"]
-            out.append([x1 / 1000 * w, y1 / 1000 * h, x2 / 1000 * w, y2 / 1000 * h])
-        return out
-
-    def test_round_trip(self):
-        """A pixel box survives encoding to a reply and gemini_boxes' decoding within a pixel."""
-        box = [100, 50, 140, 90]
-        back = self.boxes_back(P.gemini_reply([box], 640, 360, "red block"), 640, 360)
-        self.assertEqual(len(back), 1)
-        self.assertTrue(np.allclose(back[0], box, atol=0.7))
-
-    def test_servo_reply(self):
-        """The servo reply is one bare object that gemini_boxes reads as one box, and {} reads as none."""
-        box = [100, 50, 140, 90]
-        back = self.boxes_back(P.servo_reply(box, 424, 240), 424, 240)
-        self.assertEqual(len(back), 1)
-        self.assertTrue(np.allclose(back[0], box, atol=0.7))
-        self.assertEqual(P.servo_reply(None, 424, 240), "{}")
-        if load_gemini_boxes() is not None:
-            self.assertEqual(load_gemini_boxes()("{}", 424, 240), [])
-
-    def test_empty(self):
-        """No boxes encode to [] and decode to none."""
-        self.assertEqual(P.gemini_reply([], 640, 360, "x"), "[]")
-        self.assertEqual(self.boxes_back("[]", 640, 360), [])
-
-    def test_real_gemini_boxes_found(self):
-        """golem_skills' gemini_boxes compiles from its source here, so the round trip tests the real reader."""
-        if not os.path.exists(PERCEPTION_UTILS):
-            self.skipTest("golem_skills not checked out")
-        self.assertIsNotNone(load_gemini_boxes())
 
 
 if __name__ == "__main__":

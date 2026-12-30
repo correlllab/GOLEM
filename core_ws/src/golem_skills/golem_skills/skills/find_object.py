@@ -173,6 +173,8 @@ class _Search:
         self._now, self._start = now, now()
         self.walked, self.explored, self.remembered = 0.0, 0, 0
         self._last = None
+        # why no other walk can start either, or None
+        self.arms_block = None
 
     def on_walk(self, feedback_msg):
         """Add the way since the last Nav2 feedback of this walk."""
@@ -303,7 +305,7 @@ class FindObject:
         budget = max(1, int(self.get_parameter('memory_max_views').value))
         left, skipped, explorer, end, unrecorded = budget, [], None, None, 0
         while True:
-            why = self._stopped(run, gh)
+            why = self._stopped(run, gh) or search.arms_block
             if why is None and end is not None and self.robot_now() >= end:
                 why = f'the {explore_timeout:.0f} s explore limit was reached'
             if why:
@@ -428,6 +430,7 @@ class FindObject:
         why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk, limit=limit)
         if why is not None:
             self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
+            search.arms_block = self.workspace_bounds.arms_block()
             return None, False
         self._settle_after_walk(run, gh)
         # the observed grid is stamped by the camera's clock, not robot_now()'s
@@ -443,14 +446,25 @@ class FindObject:
         return None, True
 
     def _head_look(self, obj, run, gh):
-        """Look for `obj` with the head camera; remember and return it as Found, or None."""
-        cloud, scene, err, seen_from, cut = self.detect_object_cloud(obj, run, gh)
-        if err is not None:
-            self.get_logger().info(f'find: {obj!r} not in view: {err}')
+        """
+        Look for `obj` with the head camera; remember and return it as Found, or None.
+
+        Any object of that name counts. When there are several, the memory keeps the best only
+        as a hint: a grasp then asks which one is meant.
+        """
+        frame, why = self.head_frame(), 'no head-camera frame'
+        boxed, cloud = None, None
+        if frame is not None:
+            boxed, why = self.find_box(obj, frame, gh, any_one=True)
+        if boxed is not None:
+            cloud, scene, why, seen_from, cut = self.head_sighting(obj, frame, boxed, gh)
+        if cloud is None:
+            self.get_logger().info(f'find: {obj!r} not in view: {why}')
             return None
-        return Found(cloud, scene, 'head', None,
-                     self.remember_seen(obj, cloud, 'head', scene, seen_from, cut=bool(cut)),
-                     seen_from)
+        entry = self.remember_seen(obj, cloud, 'head', scene, seen_from,
+                                   by_name=True if boxed.by_name else None,
+                                   doubted=boxed.several, cut=bool(cut))
+        return Found(cloud, scene, 'head', None, entry, seen_from)
 
     def _sighting(self, entry, how, found):
         """Return the ObjectSighting of a target_memory Entry, seen from where the robot is."""

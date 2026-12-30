@@ -16,6 +16,7 @@ from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
+from golem_skills.target_memory import ObjectMemory
 from golem_skills.skills.place import (_top_face_point, GRASP, PINCH, PLACE_HEIGHT,
                                        PLACE_HEIGHT_STEP, PLACE_HEIGHT_TRIES,
                                        PlaceSkill, PRE_RELEASE_CLEARANCE_M, RELEASE_LIN_TOL,
@@ -124,78 +125,13 @@ class _NoopLogger:
         pass
 
 
-def test_pixel_to_point_returns_median_and_rejects_bad_patches():
-    """pixel_to_point samples a clamped patch around (x, y) and rejects out-of-bounds/sparse."""
-    from types import SimpleNamespace
-    from golem_skills.base import SkillsBase
-
-    node = object.__new__(SkillsBase)
-    node.get_logger = lambda: _NoopLogger()
-    node.latest_caminfo = lambda: SimpleNamespace(width=100, height=80)
-    captured = {}
-
-    def _fake_depth_to_cloud(mask, target_frame):
-        captured['mask'] = mask
-        captured['frame'] = target_frame
-        return np.array([
-            [0.50, 0.10, -0.10],
-            [0.51, 0.10, -0.10],
-            [0.50, 0.11, -0.09],
-            [0.49, 0.09, -0.11],
-            [0.50, 0.10, -0.10],
-        ], dtype=np.float32)
-
-    node._depth_to_cloud = _fake_depth_to_cloud
-    pt = node.pixel_to_point(50.2, 40.4, target_frame='pelvis', radius_px=2)
-    assert captured['frame'] == 'pelvis'
-    assert captured['mask'].shape == (80, 100)
-    assert int(captured['mask'].sum()) == 25  # 5x5 patch
-    np.testing.assert_allclose(pt, [0.50, 0.10, -0.10], atol=1e-6)
-
-    # Edge clamping: (0, 0) with radius 2 -> 3x3 patch
-    assert node.pixel_to_point(0.0, 0.0, radius_px=2) is not None
-    assert int(captured['mask'].sum()) == 9
-
-    # Out of image bounds -> None
-    assert node.pixel_to_point(-1.0, 10.0) is None
-    assert node.pixel_to_point(100.0, 10.0) is None
-
-    # Too few valid depth samples -> None
-    node._depth_to_cloud = lambda _m, _f: np.array([[0.5, 0.0, -0.1]], dtype=np.float32)
-    assert node.pixel_to_point(50.0, 40.0) is None
-
-
-def test_detect_place_points_filters_missing_depth_and_handles_empty():
-    """detect_place_points keeps valid back-projected points in order and reports errors."""
-    from types import SimpleNamespace
-    from golem_skills.base import SkillsBase
-
-    node = object.__new__(SkillsBase)
-    node.get_logger = lambda: _NoopLogger()
-    run = SimpleNamespace(remaining=lambda: 60.0)
-    gh = SimpleNamespace(is_cancel_requested=False)
-
-    node.point_gemini = lambda *_a, **_kw: ([(10.0, 20.0), (30.0, 40.0)], ['bad', 'good'])
-    node.pixel_to_point = lambda x, y, target_frame='pelvis': (
-        None if x < 20.0 else np.array([0.45, -0.15, -0.08])
-    )
-    pts, labels, err = node.detect_place_points('empty table spot', run, gh)
-    assert err is None
-    assert len(pts) == 1
-    assert labels == ['good']
-    np.testing.assert_allclose(pts[0], [0.45, -0.15, -0.08])
-
-    node.point_gemini = lambda *_a, **_kw: ([], [])
-    pts, labels, err = node.detect_place_points('empty table spot', run, gh)
-    assert pts is None and 'no point found' in err
-
-    node.point_gemini = lambda *_a, **_kw: (None, None)
-    pts, labels, err = node.detect_place_points('empty table spot', run, gh)
-    assert pts is None and 'gemini_point failed' in err
-
-
-def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
-    """With use_pointing=True, PlaceSkill tries each pointed spot until one reaches."""
+@pytest.mark.parametrize('remembered, why', [
+    (dict(source='pointed'), None),
+    (dict(source='left_hand'), 'it is an object'),
+    (dict(source='pointed', stamp=-200.0), 'was seen 200 s ago'),
+    (None, 'not in memory')])
+def test_use_pointing_places_on_the_free_spot_a_caller_pointed_at(remembered, why):
+    """The spot is read from the memory; an object, an old spot or none ends the place."""
     from types import SimpleNamespace
     from builtin_interfaces.msg import Time as TimeMsg
     from custom_ros_messages.action import SkillPlace
@@ -224,11 +160,13 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
     node.gripper_aperture = lambda arm: HELD_MM if arm == 'left' else 106.0
     node._closest_arm = lambda _pt: 'left'
     node.open_gripper = lambda arm: True
-    node.detect_place_points = lambda prompt, run, gh: (
-        [np.array([0.80, 0.0, -0.10]), np.array([0.42, 0.15, -0.10])],
-        ['far spot', 'near spot'],
-        None,
-    )
+    node.object_memory = ObjectMemory()
+    spot = (0.42, 0.15, -0.10)
+    if remembered is not None:
+        node.object_memory.remember('Free corner', spot, 'odom', remembered.get('stamp', 0.0),
+                                    remembered['source'], (0.0, 0.0, 0.0), top=spot)
+    node.pelvis_in_world = lambda: (0.0, 0.0, 0.0)
+    node.memory_point_in_pelvis = lambda entry: np.asarray(entry.point)
     # the set-down flow around the carry: no head-view move, no tower under the spot, and a
     # release, retreat and memory that succeed without a look
     node.clear_head_view = lambda *_a, **_kw: True
@@ -243,14 +181,12 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
 
     def _fake_carry(run, gh, arm, place, aim_p, aim_w, height, mine):
         tried_points.append(tuple(aim_p.tolist()))
-        if aim_p[0] > 0.60:
-            return None, None, 'out of reach'
         return 'left_grasp_frame', 'top-down, 9cm above', None
 
     node._carry_to_release = _fake_carry
 
     goal = SkillPlace.Goal()
-    goal.place_target = 'empty spot on the table'
+    goal.place_target = 'free corner'
     goal.use_pointing = True
     ended = {}
     gh = SimpleNamespace(
@@ -262,10 +198,14 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
         canceled=lambda: ended.setdefault('state', 'canceled'),
     )
     result = node._place(gh)
+    if why is not None:
+        assert ended['state'] == 'aborted' and not tried_points
+        assert why in result.message and 'point at it' in result.message
+        return
     assert result.success
     assert ended['state'] == 'succeeded'
-    assert len(tried_points) == 2 and node._watched_from is None
-    assert 'near spot' in result.message
+    assert tried_points == [spot] and node._watched_from is None
+    assert 'who pointed at it' in result.message
     assert node._last_grasp_outcome is None
 
 
@@ -1043,7 +983,8 @@ def test_a_place_on_a_sliding_base_stops_without_opening_or_moving_the_hand():
     node._tower_aim = lambda place, top_p, top_w: (top_p, top_w)
     cloud = np.random.default_rng(0).uniform(-0.02, 0.02, (200, 3)) + (0.45, -0.2, -0.1)
     node.find_target = lambda *_a, **_kw: (SimpleNamespace(
-        camera='head', arm=None, obj_cloud=cloud, seen_from=np.eye(4)), None)
+        camera='head', arm=None, obj_cloud=cloud, seen_from=np.eye(4),
+        entry=SimpleNamespace(by_name=False)), None)
     gh = SimpleNamespace(
         request=SkillPlace.Goal(place_target='red block'), is_cancel_requested=False,
         publish_feedback=lambda _fb: None, abort=lambda: ended.append('aborted'))

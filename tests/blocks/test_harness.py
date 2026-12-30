@@ -5,6 +5,7 @@
 import json
 import math
 import os
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -336,11 +337,53 @@ class TestClassify(unittest.TestCase):
                          "left hand camera")
         self.assertEqual(H.found_by("released the right hand on 'blue block' (found by the fresh memory; set down)"),
                          "fresh memory")
+        self.assertEqual(H.found_by("grasped 'red block' (found by the head camera by its name only) with top_down"),
+                         "head camera by its name only")
         self.assertIsNone(H.found_by("no mask"))
+
+    def test_failed_pointing_is_reported(self):
+        """A goal whose block was not pointed at says so in its line, the summary and the report."""
+        steps = [{"skill": "grasp", "step": {"target_object": "red block"}, "success": True, "sim_s": 1.0,
+                  "pelvis_disp": 0.0, "pelvis_yaw_deg": 0.0, "pointed": p}
+                 for p in ((True, "block_red: remembered"), (False, "no visible block"))]
+        self.assertNotIn("pointed", H.step_line(steps[0]))
+        self.assertIn("not pointed at: no visible block", H.step_line(steps[1]))
+        tries = [("red block", False), ("blue block", False), ("red block", True)]
+        rec = {"passed": True, "run": 0, "sequence": "s", "steps": steps, "head_sees": None, "head_misses": None,
+               "pointed_ahead": [{"name": n, "ok": ok} for n, ok in tries]}
+        summary = H.summarise([rec])
+        self.assertEqual(summary["pointed"], {"asked": 2, "done": 1, "blocks": 2, "ahead": 1})
+        self.assertIn("Pointed at before walking up: 1 of 2 blocks", H.report_text(summary))
+        self.assertIn("Pointed at again before the goal: 1 of 2", H.report_text(summary))
+
+    def test_blocks_to_point_at_ahead(self):
+        """Every block a sequence names is pointed at once; moves and free spots name none."""
+        seq = {"steps": [{"skill": "locate", "target_object": "red block"}, {"skill": "step", "dx": 0.1},
+                         {"skill": "grasp", "target_object": "red block"},
+                         {"skill": "place", "place_target": "green block"},
+                         {"skill": "place", "place_target": "the table"}]}
+        self.assertEqual(H.block_names(seq), ["red block", "green block"])
+
+    def test_pointing_ahead_tries_a_missed_block_again(self):
+        """A block that was not seen whole from one stop is pointed at from the next, the others not again."""
+        node = SimpleNamespace(not_pointed=["red block", "blue block"], run_rec={"pointed_ahead": []},
+                               latest=lambda: (0.0, np.eye(4), {}), seen={"red block"})
+        node.point = lambda step: (step["target_object"] in node.seen, "")
+        H.Harness.point_ahead(node)
+        self.assertEqual(node.not_pointed, ["blue block"])
+        node.seen = {"blue block"}
+        H.Harness.point_ahead(node)
+        self.assertEqual(node.not_pointed, [])
+        self.assertEqual([(x["name"], x["ok"]) for x in node.run_rec["pointed_ahead"]],
+                         [("red block", True), ("blue block", False), ("blue block", True)])
 
     def test_messages(self):
         """golem_skills' messages map to their classes."""
-        self.assertEqual(H.message_class("no mask for 'red block'"), "detect")
+        for text in ("no mask for 'red block'", "SAM found no 'red block' where it was last seen",
+                     "3 objects in the picture are called 'block'; point at the one that is meant",
+                     "2 objects fit 'block' and the box alike", "its place is not in the picture",
+                     "expected 'red block' at pelvis (0.40, 0.10, 0.02), and did not find it there"):
+            self.assertEqual(H.message_class(text), "detect", text)
         self.assertEqual(H.message_class("the gripper closed on nothing (2.0 mm)"), "empty_grip")
         self.assertEqual(H.message_class("arm halted during the place: x"), "halt")
 

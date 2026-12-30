@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 
+from builtin_interfaces.msg import Time
 from custom_ros_messages.action import GraspFrameTarget, SkillRetrieveMemory, SkillStep
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from golem_agent.goals import Refused
@@ -178,6 +179,28 @@ def test_holds_the_newest_data(robot, make_agent):
     assert 'head_depth' in agent.silent_streams()
 
 
+def test_knows_where_a_frame_was(robot, make_agent):
+    """pose_at is the frame's pose in the odometry frame at a stamp, None where TF has none."""
+    agent = make_agent()
+    sent = TransformStamped()
+    sent.header.frame_id, sent.child_frame_id = 'camera_init', 'pelvis'
+    sent.header.stamp.sec = 5
+    sent.transform.translation.x, sent.transform.rotation.x = 1.5, 1.0
+    sent.transform.rotation.w = 0.0
+    broadcaster = TransformBroadcaster(robot.node)
+
+    def known():
+        """Send the pose again and ask for it."""
+        broadcaster.sendTransform(sent)
+        return agent.pose_at('pelvis', sent.header.stamp) is not None
+
+    assert _until(known)
+    pose = agent.pose_at('pelvis', sent.header.stamp)
+    assert pose.header.frame_id == 'camera_init' and pose.header.stamp.sec == 5
+    assert pose.pose.position.x == 1.5 and pose.pose.orientation.x == 1.0
+    assert agent.pose_at('pelvis', Time(sec=9)) is None
+
+
 def test_runs_one_motion_at_a_time(robot, make_agent):
     """A motion holds off other motions and hand calls, not queries, until it succeeds."""
     agent = make_agent()
@@ -262,7 +285,7 @@ def test_refuses_what_it_must_not_send(robot, make_agent):
     with pytest.raises(Refused, match='no server'):
         agent.send_goal('grasp', agent.action_table['grasp'].kind.Goal())
     with pytest.raises(Refused, match='no server'):
-        agent.call('gemini_query', agent.service_table['gemini_query'].kind.Request())
+        agent.call('sam_segment', agent.service_table['sam_segment'].kind.Request())
     with pytest.raises(Refused, match='no workspace state'):
         agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
     states = robot.node.create_publisher(String, '/workspace/state', 1)

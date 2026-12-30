@@ -1,4 +1,6 @@
 """Tests of the workspace polygon: validity, margins, moves, the masks and the state text."""
+
+import json
 import math
 
 import numpy as np
@@ -131,7 +133,14 @@ def test_a_way_in_leads_only_inwards(start):
 def test_the_state_survives_its_text_and_bad_text_is_not_ready():
     """A state reads back as it was; text that is not a state is never ready."""
     state = WorkspaceState.from_json(WorkspaceState(True, '', workspace()).to_json())
-    assert state.ready and state.workspace.fits(3, 3, 0.0)[0]
+    assert state.ready and state.workspace.fits(3, 3, 0.0)[0] and not state.arms_block
+    blocked = WorkspaceState(True, '', workspace(), 'an arm is over a table', True)
+    blocked = WorkspaceState.from_json(blocked.to_json())
+    assert blocked.stopped == 'an arm is over a table' and blocked.arms_block
+    # the guard may run on another computer, with a version that does not say it
+    given = json.loads(blocked.to_json())
+    del given['arms_block']
+    assert not WorkspaceState.from_json(json.dumps(given)).arms_block
     for text in ('', '{}', '{"ready": true, "reason": "", "workspace": null}',
                  '{"ready": true, "reason": "", "workspace": {"polygon": [[0, 0]], '
                  '"footprint": [[0, 0]], "stop_margin": 0.5}}'):

@@ -14,8 +14,8 @@ finds to the memory (target_memory.py). Each look moves the looking arms in one
 planned move, the looks whose IK solution is near the arm's configuration now first
 (an arm that does not look keeps its pose), takes each looking hand
 camera's first frame captured after the arms settled, and runs the head
-camera's pipeline on it: the node's box source (box_sources.py, boxes(): one
-box per instance, the instance nearest the looking hand kept), SAM's mask of
+camera's pipeline on it: the node's box source (box_sources.py, boxes():
+where the memory places the object, else what its name fits), SAM's mask of
 that box on that frame, and the mask lifted with the frame's aligned depth into
 the object cloud; the whole frame is the scene cloud. Both are in the pelvis
 frame at the frame's stamp (SkillsBase.frame_to_cloud).
@@ -230,6 +230,27 @@ class HandLook:
     """Look for a target with the hand cameras."""
 
     def find_target(self, obj, run, gh, arms, head, fresh_ok=False, fresh_last=False):
+        """
+        Find `obj` (_find_in_order); return (Found, None) or (None, why).
+
+        SAFETY: an object the memory knows is never replaced by another of its name in the
+        search that misses it: the reason then says where it was expected. Later searches
+        go by the name alone until someone points at the object again.
+        """
+        known = self.known_object(obj)
+        found, why = self._find_in_order(obj, run, gh, arms, head, fresh_ok, fresh_last)
+        if (found is not None or known is None or gh.is_cancel_requested
+                or run.remaining() <= 0.0 or self.arm_halt_reason() is not None):
+            return found, why
+        self.object_memory.doubt(obj)
+        p = self.memory_point_in_pelvis(known)
+        at = '' if p is None else f' at pelvis ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})'
+        return None, (f'expected {obj!r}{at}, its place '
+                      f'{self.robot_now() - known.stamp:.0f} s ago '
+                      f'({known.source.replace("_", " ")}), and did not find it there; '
+                      f'look there with the head or a hand camera and point at it again ({why})')
+
+    def _find_in_order(self, obj, run, gh, arms, head, fresh_ok, fresh_last):
         """
         Find `obj` by the detection order; return (Found, None) or (None, why).
 
@@ -834,7 +855,7 @@ class HandLook:
             frame = self.hand_frame(arm, after=after)
         return frame
 
-    def _sight(self, obj, arm, frame, after, gh, ref=None):
+    def _sight(self, obj, arm, frame, after, gh, ref=None, or_by_name=False):
         """
         Find `obj` in `arm`'s hand `frame`: (Sighting, None) or (None, why).
 
@@ -846,7 +867,7 @@ class HandLook:
         cut by the far link to 0.04 gave a 0-3 mm wide cloud that the grasp closed
         beside).
         """
-        readings = self.servo_box_source.boxes(arm, obj, frame.color, frame.info, after, gh)
+        readings = self.servo_box_source.boxes(arm, obj, frame, after, gh, or_by_name)
         if not readings:
             return None, 'no box'
         if readings[0].stamp != frame.stamp:
@@ -873,9 +894,9 @@ class HandLook:
         if idx is None:
             return None, f'{len(whole)} box(es), none with depth beyond {LOOK_MIN_DEPTH_M} m'
         box = whole[idx].box
-        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
+        mask, why = self.segment_one(obj, box, frame.color, gh)
         if mask is None:
-            return None, 'no mask'
+            return None, why
         mask_px = mask_array(mask)
         least = min_area_px(frame.info.k)
         if int(mask_px.sum()) < least:
@@ -890,6 +911,9 @@ class HandLook:
         if obj_cloud is None or len(obj_cloud) < MIN_GRASP_POINTS:
             return None, (f'the mask gave {0 if obj_cloud is None else len(obj_cloud)} points, '
                           f'fewer than {MIN_GRASP_POINTS}')
+        why = None if whole[idx].by_name else self.misplaced(obj, obj_cloud, now)
+        if why is not None:
+            return None, why
         scene = self.frame_to_cloud(frame, None, 'pelvis', LOOK_MIN_DEPTH_M, latest_ok=False,
                                     now=now)
         c = obj_cloud.mean(axis=0)
@@ -937,6 +961,11 @@ class HandLook:
             return None
         pts = self.frame_to_cloud(frame, mask, 'pelvis', LOOK_MIN_DEPTH_M, latest_ok=False)
         return None if pts is None or len(pts) == 0 else np.median(pts, axis=0)
+
+
+def picked_by(entry):
+    """Return the result's note on a memory Entry that nobody pointed at, else ''."""
+    return ' by its name only' if entry.by_name else ''
 
 
 def _stamp_text(stamp):

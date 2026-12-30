@@ -19,10 +19,10 @@ class Bounds(WorkspaceBounds):
         super().__init__(SimpleNamespace(create_subscription=lambda *_, **__: None),
                          clock=lambda: self.now)
 
-    def hear(self, ready, reason='', workspace=None):
+    def hear(self, ready, reason='', workspace=None, stopped='', arms_block=False):
         """Receive a state."""
         self.on_state(SimpleNamespace(
-            data=WorkspaceState(ready, reason, workspace).to_json()))
+            data=WorkspaceState(ready, reason, workspace, stopped, arms_block).to_json()))
 
 
 def test_nothing_confirmed_bounds_no_step_and_allows_no_search():
@@ -61,3 +61,15 @@ def test_doubt_and_silence_stop_both():
     b.now = 1.5
     assert b.ready()[0] is None
     assert b.inside_workspace(3.0, 3.0, 0.0) == (False, 'the workspace node has gone silent')
+
+
+def test_only_arms_in_the_way_end_every_drive():
+    """A way too narrow for the arms is one goal's; an arm over a table is every goal's."""
+    b = Bounds()
+    assert b.arms_block() is None
+    b.hear(True, '', SQUARE, 'too narrow')
+    assert b.stopped() == 'too narrow' and b.arms_block() is None
+    b.hear(True, '', SQUARE, 'an arm is over a table', True)
+    assert b.arms_block() == 'an arm is over a table'
+    b.now = 5.0
+    assert b.arms_block() is None

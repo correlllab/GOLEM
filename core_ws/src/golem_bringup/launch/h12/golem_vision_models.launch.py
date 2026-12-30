@@ -1,7 +1,7 @@
 """
 Start the perception model servers and the /skill/* action servers.
 
-All start at once: with use_model_servers gemini_server, sam_server, yolo_server, under
+All start at once: with use_model_servers sam_server and yolo_server, under
 use_memory embedding_server and, under use_skills, graspgen_server; golem_skills with
 use_skills. It waits up to 10 s in total for the perception and gripper services and the arm
 actions (a missing one is not fatal), then serves goals. A skills_params_file that is not
@@ -54,7 +54,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_model_servers', default_value='true',
             description='false: start no model server, only golem_skills: for a test that '
-                        'serves /gemini_query and /sam_segment itself'),
+                        'serves /sam_segment itself'),
         # Each node's debug output lands in its package's logs/<model>/.
         DeclareLaunchArgument('model_logging', default_value='false',
                               description="true: every node saves each call's inputs and "
@@ -101,17 +101,7 @@ def generate_launch_description():
     servers = LaunchConfiguration('use_model_servers')
 
     return LaunchDescription(args + [
-        # Gemini VLM queries (/gemini_query), which the skills use to find objects.
-        Node(
-            package='model_server',
-            executable='gemini_server',
-            name='gemini_server',
-            parameters=[sim_time_param, model_log_params],
-            output='screen',
-            emulate_tty=True,
-            condition=IfCondition(servers),
-        ),
-        # SAM3 segmentation (/sam_segment) of what Gemini found.
+        # SAM3 segmentation (/sam_segment), by which the skills find objects.
         Node(
             package='model_server',
             executable='sam_server',
@@ -148,7 +138,7 @@ def generate_launch_description():
 
         # GraspGenX grasp planning loads a heavy GPU model, so it starts only with
         # the skills that use it; the grasp skill chains
-        # gemini -> sam -> graspgen -> /grasp_frame_target.
+        # sam -> graspgen -> /grasp_frame_target.
         Node(
             package='model_server',
             executable='graspgen_server',

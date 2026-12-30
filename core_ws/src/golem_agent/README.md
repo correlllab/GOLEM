@@ -77,7 +77,8 @@ which only the chat uses). Keep the estop in hand. A prompt during a turn is ref
 
 The MCP tools are the methods of [tools.py](golem_agent/tools.py) that
 [toolnames.py](golem_agent/toolnames.py) lists; a tool's docstring is what the model reads. A
-motion returns a `goal_id` at once and `wait_goal` follows it. `give_feedback` appends the agent's
+motion returns a `goal_id` at once and `wait_goal` follows it. `look` numbers its pictures, and
+`point_at` boxes an object in one: `golem_skills` then knows which object the name means. `give_feedback` appends the agent's
 remarks on the stack to `core_ws/logs/agent_feedback.md` (git-ignored, written as root:
 delete it from inside the container). The vision models, saved places and
 grip force are only in the Python interface.

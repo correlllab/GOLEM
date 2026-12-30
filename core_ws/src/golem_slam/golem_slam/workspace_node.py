@@ -326,6 +326,8 @@ class WorkspaceNode(Node):
         # Nav2's commands are held at zero; when it last sent one that moves (monotonic s)
         self.held, self.moved_at = False, -math.inf
         self.held_why = ''
+        # whether held_why is where the arms are
+        self.arms_block = False
         # whether the drive under way started with no arm over anything
         self.started = False
         # where Nav2's path is too narrow for the arms alone, and when it said so (monotonic s)
@@ -583,18 +585,19 @@ class WorkspaceNode(Node):
     def state(self):
         """Return the WorkspaceState now."""
         now = time.monotonic()
-        stopped = self.held_why if now - self.moved_at <= STOPPED_SEC else ''
+        recent = now - self.moved_at <= STOPPED_SEC
+        stopped, arms = (self.held_why, self.arms_block) if recent else ('', False)
         if not stopped and now - self.path_came <= PATH_MAX_AGE:
             stopped = self.narrow
         if self.lost:
-            return WorkspaceState(False, self.lost, self.workspace, stopped)
+            return WorkspaceState(False, self.lost, self.workspace, stopped, arms)
         if self.workspace is None:
             return WorkspaceState(False, 'no workspace polygon is confirmed'
                                   + (' (a draft waits for ~/confirm)' if self.draft else ''),
-                                  stopped=stopped)
+                                  stopped=stopped, arms_block=arms)
         why = self.doubt or self.map_quiet() or self.map_stopped() or (
             "the planner's costmap does not show the workspace yet" if self.confirmed_at else '')
-        return WorkspaceState(not why, why, self.workspace, stopped)
+        return WorkspaceState(not why, why, self.workspace, stopped, arms)
 
     def _tick(self):
         """Publish the state and stop the drive when must_stop says so."""
@@ -625,10 +628,12 @@ class WorkspaceNode(Node):
         return self.lost or self.doubt or self.map_stopped() or ('' if ok else outside), pose
 
     def _drive_fault(self, order):
-        """Return why Nav2's velocity `order` must not go on ('' when it may)."""
+        """Return (why Nav2's velocity `order` must not go on or '', whether the arms are why)."""
         why, pose = self.must_stop()
-        why = why or self.outline_fault()
-        return why or ('' if self.started else self.start_fault(pose, order))
+        if why:
+            return why, False
+        why = self.outline_fault() or ('' if self.started else self.start_fault(pose, order))
+        return why, bool(why)
 
     def _on_command(self, msg):
         """
@@ -644,10 +649,11 @@ class WorkspaceNode(Node):
         # NaN counts as moving: a drive that is held stays held through it
         moving = any(order)
         if now - self.moved_at > DRIVE_OVER:
-            self.held, self.started, self.held_why = False, False, ''
-        why = self._drive_fault(order) if moving and whole else self.must_stop()[0]
+            self.held, self.started, self.held_why, self.arms_block = False, False, '', False
+        why, arms = (self._drive_fault(order) if moving and whole
+                     else (self.must_stop()[0], False))
         if why:
-            self._hold(why)
+            self._hold(why, arms)
         if moving:
             self.moved_at = now
         if not whole:
@@ -657,9 +663,9 @@ class WorkspaceNode(Node):
         self.order = (sent.linear.x, sent.linear.y)
         self.commands.publish(sent)
 
-    def _hold(self, why):
+    def _hold(self, why, arms=False):
         """Hold Nav2's commands at zero until its drive is over, and cancel its goals."""
-        self.held, self.held_why = True, why
+        self.held, self.held_why, self.arms_block = True, why, arms
         self._stop_nav2(why)
         self.state_pub.publish(String(data=self.state().to_json()))
 

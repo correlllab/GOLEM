@@ -17,6 +17,7 @@ from geometry_msgs.msg import PointStamped
 from custom_ros_messages.action import SkillLocate
 
 from ..actions.execution import MotionRun
+from .hand_look import picked_by
 from ..robots import ARMS
 
 
@@ -56,7 +57,7 @@ class LocateSkill:
         return run.succeed(
             f'found {obj!r} with the {found.camera.replace("_", " ")} camera at pelvis '
             f'({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}) m, {len(found.obj_cloud)} points; '
-            f'remembered in {e.frame}')
+            f'remembered in {e.frame}' + (f'; found{picked_by(e)}' if e.by_name else ''))
 
 
 def point_stamped(frame, p, stamp):

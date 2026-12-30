@@ -9,6 +9,7 @@ from golem_slam.workspace import Workspace
 import numpy as np
 import pytest
 
+from golem_skills.perception import Boxed
 from golem_skills.skills.find_object import (_Search, FindObject, first_obstacle,
                                              look_from_inside)
 from golem_skills.skills.frontier_explore import Grid
@@ -40,6 +41,7 @@ class Skill(NavigateSkill, FindObject):
         self.clock, self.goal_end, self.halt = 0.0, 1e9, None
         self.walked, self.looks, self.stale, self.blocked = [], [], [], ()
         self.recording, self.held, self.prep = True, {}, 0
+        self.arms, self.sent = None, 0
         self.silent = False
         self.params = {'memory_navigate': enabled, 'memory_min_score': 0.025,
                        'memory_max_views': 3, 'explore_timeout': explore}
@@ -47,7 +49,8 @@ class Skill(NavigateSkill, FindObject):
         self.object_memory = SimpleNamespace(hint=lambda *_: (hint, 'none'),
                                              held_by=lambda arm: self.held.get(arm))
         self.workspace_bounds = SimpleNamespace(ready=lambda: (
-            (workspace, None) if workspace is not None else (None, why)))
+            (workspace, None) if workspace is not None else (None, why)),
+            arms_block=lambda: self.arms)
         self._frontier_lock = threading.Lock()
         free = np.full((60, 80), 0, dtype=np.int16)
         free[[0, -1]] = free[:, [0, -1]] = 100
@@ -150,6 +153,9 @@ class Skill(NavigateSkill, FindObject):
     def _walk_to(self, x, y, yaw, run, gh, feedback_cb=None, limit=math.inf):
         """Get there, unless the place is blocked or more than `limit` s away."""
         assert ROOM.fits(x, y, yaw)[0]
+        self.sent += 1
+        if self.arms:
+            return self.arms
         if any(math.dist((x, y), b) < 0.6 for b in self.blocked):
             return 'the Nav2 goal ended with status 6'
         if math.dist(self.pose[:2], (x, y)) > limit:
@@ -448,6 +454,16 @@ def test_a_place_nav2_does_not_reach_is_not_called_empty():
     assert 'Nav2 did not reach' in why
 
 
+@pytest.mark.parametrize('frames', [(), [frame(5.0, 3.0, 0.0, 0.05, 'far')]])
+def test_an_arm_over_a_table_ends_the_search_at_the_first_walk(frames):
+    """No other place can be walked to either: the search says to step away and tries no more."""
+    s = Skill(frames=frames)
+    s.arms = 'an arm is over something mapped: step away from it first'
+    sighting, why = s.find()
+    assert sighting is None and s.arms in why
+    assert s.sent == 1 and not s.walked and not s.stale
+
+
 def test_a_memory_that_records_nothing_ends_it():
     """Without recorded frames nothing would ever count as observed."""
     s = Skill()
@@ -485,12 +501,30 @@ def test_a_walk_is_canceled_at_the_first_limit(limit, left, timeout):
     assert sent == [timeout]
 
 
-def test_a_head_look_remembers_the_object_with_the_pose_its_cloud_is_in():
-    """The memory and the caller get the pelvis pose detect_object_cloud names."""
+@pytest.mark.parametrize('boxed, by_name', [
+    (Boxed([0, 0, 9, 9]), None), (Boxed([0, 0, 9, 9], True), True),
+    (Boxed([0, 0, 9, 9], True, True), True)])
+def test_a_head_look_remembers_the_object_and_how_it_was_picked(boxed, by_name):
+    """Any object of the name ends the search; the best of several does not say which is meant."""
     cloud, scene, seen_from, written = object(), object(), object(), []
+    asked = []
     node = SimpleNamespace(
-        detect_object_cloud=lambda *_a: (cloud, scene, None, seen_from, ['left']),
-        remember_seen=lambda *a, cut: written.append((*a, cut)) or 'entry')
+        head_frame=lambda: 'frame',
+        find_box=lambda *a, **k: asked.append((a, k)) or (boxed, None),
+        head_sighting=lambda *_a: (cloud, scene, None, seen_from, ['left']),
+        remember_seen=lambda *a, **k: written.append((a, k)) or 'entry')
     found = FindObject._head_look(node, 'cube', None, None)
-    assert written == [('cube', cloud, 'head', scene, seen_from, True)]
+    assert asked == [(('cube', 'frame', None), {'any_one': True})]
+    assert written == [(('cube', cloud, 'head', scene, seen_from),
+                        {'by_name': by_name, 'doubted': boxed.several, 'cut': True})]
     assert found.obj_cloud is cloud and found.seen_from is seen_from and found.entry == 'entry'
+
+
+def test_a_head_look_without_a_frame_or_a_box_sees_nothing():
+    """Nothing is remembered then."""
+    node = SimpleNamespace(
+        head_frame=lambda: None, find_box=lambda *_a, **_k: (None, 'no cube'),
+        get_logger=lambda: SimpleNamespace(info=lambda _m: None))
+    assert FindObject._head_look(node, 'cube', None, None) is None
+    node.head_frame = lambda: 'frame'
+    assert FindObject._head_look(node, 'cube', None, None) is None

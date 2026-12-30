@@ -83,6 +83,11 @@ class WorkspaceBounds:
         state, recent = self._latest()
         return state.stopped if recent else ''
 
+    def arms_block(self):
+        """Return why no goal can be driven to with the arms where they are, or None."""
+        state, recent = self._latest()
+        return state.stopped if recent and state.arms_block else None
+
     def inside_workspace(self, x, y, yaw, start=None):
         """
         Return (True, '') when the base may move to (x, y, yaw) in map (m, rad), or (False, why).

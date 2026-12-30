@@ -18,20 +18,17 @@ git submodule update --init --recursive
 
 ## 2. Configure `docker/.env`
 
-Runtime settings live in `docker/.env`, which is git-ignored because it holds
-your API key. Copy the template once and edit it — nothing needs to be exported
-in your shell:
+Runtime settings live in `docker/.env`, which git ignores. Copy the template once and
+edit it — nothing needs to be exported in your shell:
 
 ```bash
 cp -n docker/.env.example docker/.env
-# GEMINI_API_KEY=...   # https://aistudio.google.com/apikey
 # ROS_DOMAIN_ID=1      # choose an unused domain from 1 to 232; 0 is reserved for the real robot
 ```
 
 Both `docker compose` and `docker/scripts/docker_run.sh` load the file, so every
 container and terminal sees the same values. `ROS_DOMAIN_ID` reaches all
-containers; `GEMINI_API_KEY` reaches only the `ros` container, where the vision
-servers and `golem_skills` need it. The wrappers load the file and preserve exported shell overrides, matching
+containers. The wrappers load the file and preserve exported shell overrides, matching
 Compose precedence. Optional `GOLEM_ASSETS_DIR` and `GOLEM_CACHE_DIR` relocate
 host mounts without editing YAML.
 

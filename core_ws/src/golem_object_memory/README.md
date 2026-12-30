@@ -14,8 +14,7 @@ each other's memories. The embedding model is `model_server`'s `embedding_server
 (`/embed`), which computes SigLIP as EmbodiedAgent does.
 
 Status: the Python core and the ROS node, which `h12_desktop.launch.py` starts with
-`embedding_server`. The Gemini rerank
-is not here yet: a goal asking for it gets the FAISS order (`fallback_reason`
+`embedding_server`. Reranking is not here yet: a goal asking for it gets the FAISS order (`fallback_reason`
 `rerank_unavailable`).
 
 ## The node

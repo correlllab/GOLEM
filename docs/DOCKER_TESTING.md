@@ -9,7 +9,7 @@ domain at once. Keep domain 0 reserved for the real robot.
 
 Initialize submodules and Git LFS assets as described in [SETUP.md](SETUP.md).
 Copy `docker/.env.example` to `docker/.env` if it does not exist. The full
-model-server bringup also needs the documented weights and API key. Optional
+model-server bringup also needs the documented weights. Optional
 mount roots (quote paths with spaces):
 
 ```bash

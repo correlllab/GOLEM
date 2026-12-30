@@ -82,7 +82,7 @@ DEFAULT_IMAGE_TOPICS = [
     "/realsense/right_hand/color/image_rect_raw/compressed",
 ]
 # default of `queries`: the battery-workcell classes YOLO_MODEL was fine-tuned
-# on, spelled exactly as its training labels; golem_skills' grasp_detection.GEMINI_NAMES
+# on, spelled exactly as its training labels; golem_skills' grasp_detection.LABEL_PHRASES
 # maps the same names to phrases
 DEFAULT_QUERIES = ["Bolt", "BusBar", "InteriorScrew", "Nut", "OrageCover",
                    "Screw", "ScrewHole"]

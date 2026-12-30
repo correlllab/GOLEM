@@ -25,6 +25,7 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_prefix
+from geometry_msgs.msg import PoseStamped
 from golem_slam.workspace import WorkspaceState
 import rclpy
 from rclpy.action import ActionClient
@@ -62,6 +63,8 @@ HAND_STEP_MAX_M = 0.10
 HAND_STEP_MAX_RAD = 0.35
 # s of wall time a measured hand pose (25 Hz) holds
 HAND_POSE_MAX_AGE_SEC = 0.5
+# the frame golem_skills remembers objects in: FAST-LIO's odometry
+ODOM_FRAME = 'camera_init'
 
 
 def pose_step(start, end):
@@ -176,6 +179,18 @@ class AgentNode(Node):
             return self._tf_buffer.lookup_transform(frame, 'base_footprint', Time())
         except TransformException:
             return None
+
+    def pose_at(self, frame, stamp):
+        """Return the PoseStamped of TF `frame` in ODOM_FRAME at `stamp`, or None without it."""
+        try:
+            found = self._tf_buffer.lookup_transform(ODOM_FRAME, frame, Time.from_msg(stamp))
+        except TransformException:
+            return None
+        pose = PoseStamped(header=found.header)
+        at = found.transform.translation
+        pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = at.x, at.y, at.z
+        pose.pose.orientation = found.transform.rotation
+        return pose
 
     def available(self):
         """Return {action or service name: whether its server is up}."""

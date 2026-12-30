@@ -1,13 +1,20 @@
 """Test /skill/tuck_arms: where the hands go, what is refused, and what it says after measuring."""
 
 import math
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 
+from ament_index_python.packages import get_package_share_directory
 from custom_ros_messages.action import SkillTuckArms
+from geometry_msgs.msg import Point, Pose, Quaternion
+from golem_control.controllers.whole_body import load_whole_body_config, WholeBodyController
+from golem_control.ik.goal_search import search_goal
 from golem_skills.base import SKILL_ACTIONS
+from golem_skills.perception_utils import line_waypoints, pose_quat, pose_xyz
 from golem_skills.robots import ARMS, ROBOTS
-from golem_skills.skills.tuck_arms import keeping_tilt, tucked, TuckArmsSkill, way_fault
+from golem_skills.skills.tuck_arms import (
+    ELBOW_OUT_M, keeping_tilt, tucked, TuckArmsSkill, way_fault)
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -17,6 +24,33 @@ TUCK, SIZE, CHEST = H12.tuck_posture, H12.hand_size, H12.tuck_chest_x
 PREP = H12.prep_posture
 EMPTY = {'left': None, 'right': None}
 NOTHING = np.empty((0, 3))
+# rad: torso, left arm, right arm
+MEASURED_OUT = (0.099,
+                -0.1, 0.664, -0.999, -0.432, -0.288, -0.154, 0.611,
+                0.405, -0.157, 0.122, -0.51, 0.065, -0.044, 0.194)
+
+
+def _controller():
+    """Return the H1-2's whole-body controller on the shipped export, its actors at rest."""
+    share = Path(get_package_share_directory('golem_control'))
+    level = {'roll_deg': 0.0, 'pitch_deg': 0.0, 'yaw_deg': 0.0, 'rotate_gyro': False}
+
+    def rest(joints):
+        """Return an actor that asks for nothing."""
+        def act(_obs):
+            return np.zeros(joints)
+        act.reset = lambda: None
+        return act
+    return WholeBodyController(
+        load_whole_body_config(str(share / 'policies' / 'lmg_h12'), robot='h12'),
+        imu_calibration=level, legs_runtime=rest(12), arms_runtime=rest(15))
+
+
+def _pose(at):
+    """Return (x, y, z, qx, qy, qz, qw) as a Pose."""
+    x, y, z, *q = map(float, at)
+    return Pose(position=Point(x=x, y=y, z=z),
+                orientation=Quaternion(**dict(zip('xyzw', q))))
 
 
 def _apart(goals):
@@ -117,11 +151,12 @@ class _Run:
 class _Node(TuckArmsSkill):
     """Stand in for the skills node: hands at 'prep' that go where goto_posture sends them."""
 
-    def __init__(self, robot=H12, full=None, no_way=(), elbow_out=0.0, halt=None):
+    def __init__(self, robot=H12, full=None, no_way=(), elbow_out=0.0, halt=None, brings_in=0.0):
         """`full`: arm -> m reach of what it holds; `no_way`: names of refused tries."""
+        self.brings_in = brings_in   # m each way by tuck_unwind brings the elbow in
         self.robot, self.full, self.no_way = robot, dict(full or {}), list(no_way)
         self.elbow_out, self.halt, self.sent, self.now = elbow_out, halt, [], 0.0
-        self.hands = dict(PREP)
+        self.hands, self.unwound = dict(PREP), []
         self._last_planning_failed, self._last_plan_message = False, ''
         self._tuck_wake, self.context = threading.Event(), SimpleNamespace(ok=lambda: True)
         self._outline = np.array([[0.3, 0.44], [0.3, -0.44]]), 0.0
@@ -181,6 +216,13 @@ class _Node(TuckArmsSkill):
     def goto_posture(self, name, goals, outer_gh=None, timeout_sec=None, way_check=None,
                      joints=None):
         """Send the hands there, unless the test has no way."""
+        if name == 'tuck_unwind':
+            self._last_planning_failed = name in self.no_way
+            self._last_plan_message = 'no free way for the elbows' if name in self.no_way else ''
+            self.unwound.append(goals)
+            self.hands.update({} if name in self.no_way else goals)
+            self.elbow_out -= self.brings_in
+            return name not in self.no_way
         assert name == 'tucked'
         self.joints = joints
         moving = [arm for arm in ARMS if arm in goals and goals[arm] != self.hands[arm]]
@@ -228,6 +270,81 @@ def test_an_elbow_that_stays_out_is_no_success():
     ended, result = _tuck(_Node(elbow_out=0.12))
     assert ended == 'aborted' and 'the left elbow stands 12 cm out' in result.message
     assert _tuck(_Node(elbow_out=0.03))[0] == 'succeeded'
+
+
+def test_an_elbow_that_is_out_is_brought_in_by_the_unwinding_posture():
+    """The hands go there and back until the elbow is in, at most twice, and only if one is out."""
+    for out, times in ((0.03, 0), (0.12, 1), (0.19, 2)):
+        node = _Node(elbow_out=out, brings_in=0.08)
+        assert _tuck(node)[0] == 'succeeded' and len(node.unwound) == times
+        assert node.hands == pytest.approx(TUCK)
+    node = _Node(elbow_out=0.30, brings_in=0.08)
+    assert _tuck(node)[0] == 'aborted' and len(node.unwound) == 2
+
+
+def test_without_a_way_to_unwind_the_reason_is_told():
+    """The hands stay at the posture, and the elbow that is out is no success."""
+    node = _Node(elbow_out=0.12, no_way=['tuck_unwind'])
+    ended, result = _tuck(node)
+    assert ended == 'aborted' and node.hands == pytest.approx(TUCK)
+    assert 'elbow stands 12 cm out (no free way for the elbows)' in result.message
+
+
+def test_an_arm_that_is_not_drawn_in_stays_while_the_other_unwinds():
+    """SAFETY: what the full hand holds has no room before the chest, so it does not move."""
+    node = _Node(full={'right': 0.26}, elbow_out=0.12, brings_in=0.1)
+    assert 'only the left arm is drawn in' in _tuck(node)[1].message
+    assert node.unwound == [{'left': H12.tuck_unwind['left'], 'right': PREP['right']}]
+
+
+def test_what_a_hand_holds_keeps_its_tilt_and_its_room_while_the_elbows_unwind():
+    """SAFETY: the way for the elbows holds an object as the posture does."""
+    node = _Node(full={'left': 0.17}, elbow_out=0.12, brings_in=0.1)
+    node.hands['left'] = (0.4, 0.2, 0.2, *Rotation.from_euler('ZYX', (0.4, 0.9, 0.0)).as_quat())
+    _tuck(node)
+    by, = node.unwound
+    assert by['left'][0] - 0.17 >= CHEST and _apart(by) >= 0.17 + SIZE + 0.03 - 1e-3
+    assert Rotation.from_quat(by['left'][3:]).as_euler('ZYX')[1] == pytest.approx(0.9)
+
+
+def test_the_unwinding_posture_brings_the_elbows_in_by_the_controllers_own_search():
+    """
+    With only hand poses sent, elbows that ended far out end inside what the skill accepts.
+
+    `out`: the arms' joints (rad) measured in the simulator after hand poses to the tuck posture:
+    from a counter the left elbow stood 18 cm out, the right one 6 cm.
+    """
+    controller = _controller()
+    out = np.array(MEASURED_OUT)
+    solver, arms = controller.search.solver, controller.upper_slots
+    body = controller.default.copy()
+    body[arms] = out
+    limit = H12.tuck_elbow_y + ELBOW_OUT_M
+
+    def elbows():
+        """Return how far each elbow stands to its side (m)."""
+        return [abs(controller.poses.get_frame_pose_body(f'{arm}_elbow_link', body)[0][1])
+                for arm in ARMS]
+
+    def hand(arm):
+        """Return the hand's pose (x, y, z, qx, qy, qz, qw)."""
+        pos, (w, *xyz) = controller.grasp_poses(body)[ARMS.index(arm)]
+        return (*pos, *xyz, w)
+    assert max(elbows()) > limit + 0.1
+    for posture in (H12.tuck_unwind, TUCK):
+        lines = [line_waypoints(_pose(hand(arm)), _pose(posture[arm]), 0.02, 0.07)
+                 for arm in ARMS]
+        for k in range(max(map(len, lines)) + 3):
+            wrists = []
+            for i, line in enumerate(lines):
+                at = line[min(k, len(line) - 1)]
+                x, y, z, w = pose_quat(at)
+                wrists.append(controller.grasp_to_wrist_pose(
+                    i, np.array(pose_xyz(at)), np.array([w, x, y, z])))
+            found = search_goal(solver, np.stack(wrists), body, near=True)
+            body[arms] = found.q
+    assert max(elbows()) < limit - 0.01
+    assert all(math.dist(hand(arm)[:3], TUCK[arm][:3]) < 0.005 for arm in ARMS)
 
 
 def test_without_a_way_nothing_moves():

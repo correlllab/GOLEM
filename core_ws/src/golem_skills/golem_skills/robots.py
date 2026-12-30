@@ -104,6 +104,9 @@ class RobotProfile:
     # arm -> pinch-frame pose (as prep_posture) with both arms drawn in to the body for a narrow
     # way (skills/tuck_arms.py); None: the robot has none
     tuck_posture: Optional[dict] = None
+    # the same form: the hands level a little farther apart, from where they come back to
+    # tuck_posture with the elbows in
+    tuck_unwind: Optional[dict] = None
     # m, pelvis frame: how far out to its side an elbow is in tuck_posture, and how far ahead the
     # chest reaches behind the hands there
     tuck_elbow_y: float = 0.0
@@ -126,6 +129,14 @@ H12_PREP = {
 H12_TUCK = {
     'left': (0.3379, 0.1392, 0.1761, 0.0274, -0.0712, -0.1857, 0.9796),
     'right': (0.3379, -0.1392, 0.1761, -0.0274, -0.0712, 0.1857, 0.9796),
+}
+# The arm controllers take hand poses only, and the turn of the elbow about the line from the
+# shoulder to the hand drifts with every move. Searched on golem_control's own goal search so that
+# the way here and back undoes it: elbows up to 20 cm out end within 3 cm, after a second time
+# within 1.5 cm. No joint comes within 0.25 rad of its limit.
+H12_TUCK_UNWIND = {
+    'left': (0.2308, 0.2645, 0.2038, 0.0292, -0.1055, -0.2773, 0.9545),
+    'right': (0.2308, -0.2645, 0.2038, -0.0292, -0.1055, 0.2773, 0.9545),
 }
 
 # The H1-2's hand-camera looks (look_aim.py), designed offline on golem_upper_ik's IK
@@ -169,6 +180,7 @@ H12 = RobotProfile(
     pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'},
     prep_posture=H12_PREP,
     tuck_posture=H12_TUCK,
+    tuck_unwind=H12_TUCK_UNWIND,
     tuck_elbow_y=0.238,
     tuck_chest_x=0.10,
     # 'staging_left' and 'staging_right': the grasping arm above the workspace

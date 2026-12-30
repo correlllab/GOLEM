@@ -11,9 +11,10 @@ about the vertical, and the sphere that takes in what it holds (`_hand_extent`) 
 chest, of the other hand and of the map. If both arms do not fit, the empty one is drawn in alone.
 
 SAFETY: the planned path ends in the posture's joints, but the arm controllers take hand poses
-only, so an elbow can end out to the side with the hand in place. The skill succeeds only once it
-has measured both hands and both elbows after the move; the width it tells is that of the outline
-Nav2 drives with (golem_slam's /nav_outline).
+only, so an elbow can end out to the side with the hand in place. Then the hands go by the robot's
+tuck_unwind and back, which brings the elbow in. The skill succeeds only once it has measured both
+hands and both elbows; the width it tells is that of the outline Nav2 drives with (golem_slam's
+/nav_outline).
 Unmeasured on the real H1-2.
 """
 
@@ -38,6 +39,8 @@ GAP_M = 0.03
 ASIDE_MOST_M = 0.07
 # m an elbow may stand farther out than in the tuck posture
 ELBOW_OUT_M = 0.05
+# the most times the hands go by tuck_unwind and back to bring an elbow in
+UNWIND_MOST = 2
 # s of robot time after the move until the outline is read: it shrinks once the arms have been
 # still for 1 s. And the most it may be old, and is waited for
 OUTLINE_SETTLE_SEC, OUTLINE_MAX_AGE_SEC, OUTLINE_WAIT_SEC = 1.6, 1.0, 5.0
@@ -155,12 +158,19 @@ class TuckArmsSkill:
             self._sleep_robot(0.1, self._tuck_wake)
         return None
 
+    def _elbows_out(self, arms):
+        """Return arm -> m its elbow stands farther out than it may, None if not measured."""
+        elbows = dict(zip(ARMS, self._step_elbows()))
+        aside = {arm: None if elbows[arm] is None
+                 else abs(elbows[arm][1]) - self.robot.tuck_elbow_y for arm in arms}
+        return {arm: m for arm, m in aside.items() if m is None or m > ELBOW_OUT_M}
+
     def _stands_out(self, arms, goals):
         """Return which of `arms` is not drawn in to `goals` (arm -> pinch pose), or None."""
-        out, elbows = [], dict(zip(ARMS, self._step_elbows()))
+        out, elbows = [], self._elbows_out(arms)
         for arm in arms:
             at = self.measured_frame_pose(self.robot.pinch_frames[arm])
-            if at is None or elbows[arm] is None:
+            if at is None or elbows.get(arm, 0.0) is None:
                 out.append(f'where the {arm} arm is, is not measured')
                 continue
             off = math.dist(pose_xyz(at), goals[arm][:3])
@@ -168,9 +178,8 @@ class TuckArmsSkill:
             if off > POSTURE_LIN_TOL or turned > POSTURE_ANG_TOL:
                 out.append(f'the {arm} hand is {100 * off:.0f} cm and {math.degrees(turned):.0f} '
                            'deg off its place')
-            aside = abs(elbows[arm][1]) - self.robot.tuck_elbow_y
-            if aside > ELBOW_OUT_M:
-                out.append(f'the {arm} elbow stands {100 * aside:.0f} cm out')
+            if arm in elbows:
+                out.append(f'the {arm} elbow stands {100 * elbows[arm]:.0f} cm out')
         return '; '.join(out) or None
 
     def _tuck_goals(self):
@@ -232,6 +241,29 @@ class TuckArmsSkill:
         cells = got[0][got[0][:, 2] > FLOOR_M]
         return cells @ base[:3, :3].T + base[:3, 3]
 
+    def _unwind_elbows(self, arms, goals, reach, move):
+        """
+        Bring in the elbows of `arms`, hands at `goals`; return why it was given up, or None.
+
+        `move`: sends the hands to (name, goals, joints) and returns reached. The caller measures
+        what came of it, and ends a goal that was canceled on the way.
+        """
+        robot = self.robot
+        for _ in range(UNWIND_MOST):
+            if not self._elbows_out(arms):
+                return None
+            by, why = tucked(robot.tuck_unwind, self.hand_poses(), reach, robot.hand_size,
+                             robot.tuck_chest_x)
+            if by is None:
+                return why
+            # an arm that is not drawn in is named with its place, so that it stays there
+            by = {arm: by[arm] if arm in arms else goal for arm, goal in goals.items()}
+            for name, to, joints in (('tuck_unwind', by, None),
+                                     ('tucked', goals, self._tuck_joints(arms, reach))):
+                if not move(name, to, joints):
+                    return self._last_plan_message or f'the hands did not reach {name}'
+        return None
+
     def _exec_tuck_arms(self, gh):
         """Draw the arms in; return the SkillTuckArms result."""
         run = MotionRun(self, gh, SkillTuckArms, 'tuck_arms')
@@ -247,11 +279,14 @@ class TuckArmsSkill:
         tries, reach, why = self._tuck_goals()
         whys = [f'both arms: {why}'] if why else []
         moved = None
-        for arms, goals in tries:
-            done = self.goto_posture('tucked', goals, outer_gh=gh,
-                                     joints=self._tuck_joints(arms, reach),
+
+        def move(name, goals, joints):
+            """Send the hands to `goals` by a planned path; return reached."""
+            return self.goto_posture(name, goals, outer_gh=gh, joints=joints,
                                      timeout_sec=min(run.remaining(), POSTURE_TIMEOUT_SEC),
                                      way_check=self._tuck_way_check(reach))
+        for arms, goals in tries:
+            done = move('tucked', goals, self._tuck_joints(arms, reach))
             if not run.check():
                 return run.result
             if done or not self._last_planning_failed:
@@ -261,6 +296,8 @@ class TuckArmsSkill:
         if moved is None:
             return run.abort('refused, the arms did not move: '
                              + ('; '.join(whys) or 'there is no room for the hands'))
+        arms, goals = moved
+        stuck = self._unwind_elbows(arms, goals, reach, move) if done else None
         if not run.phase('measure', 0.8):
             return run.result
         self._sleep_robot(OUTLINE_SETTLE_SEC, self._tuck_wake)
@@ -269,10 +306,10 @@ class TuckArmsSkill:
         wide = ("Nav2's outline is not known" if after is None else
                 f'the robot is {after:.2f} m wide now'
                 + ('' if before is None else f', {before:.2f} m before'))
-        arms, goals = moved
         out = self._stands_out(arms, goals)
         if out is not None:
-            return run.abort(f'the arms are not drawn in: {out}; {wide}')
+            return run.abort(f'the arms are not drawn in: {out}'
+                             + (f' ({stuck})' if stuck else '') + f'; {wide}')
         if arms != ARMS:
             return run.abort(f'only the {arms[0]} arm is drawn in ({"; ".join(whys)}); {wide}')
         if after is None:

@@ -48,6 +48,9 @@ class ArmPipelineConfig:
     freeze_rot_tol: float = 0.08726646259971647  # rad (5 deg)
     freeze_settle_s: float = 0.5  # s
     torque_headroom: float | None = 0.85
+    # Nm over the gravity torque: the most a joint hold brings a joint back into its IK range with
+    # (inf: no bound); None bounds no joint
+    hold_return_torque: np.ndarray | None = None
 
 
 class ArmPipeline:
@@ -70,6 +73,9 @@ class ArmPipeline:
         self.residual = np.zeros(self.n, dtype=np.float64)
         self.frozen = False
         self.settled_steps = 0
+        # a joint hold's joints that something holds off: they come back into their range by no
+        # torque of the hold's, whatever hold_return_torque says
+        self.held_off = np.zeros(self.n, dtype=bool)
 
     def reset(self, q_measured: np.ndarray) -> None:
         """
@@ -84,6 +90,7 @@ class ArmPipeline:
         self.residual[:] = 0.0
         self.frozen = False
         self.settled_steps = 0
+        self.held_off[:] = False
 
     def _synchronized_step(self) -> np.ndarray:
         """Step all upper-body joints together toward posture within max_vel and max_acc."""
@@ -96,6 +103,26 @@ class ArmPipeline:
         dv_max = max(float(np.abs(dv).max()), 1e-12)
         self.traj_v = self.traj_v + dv * min(1.0, c.trajectory_max_acc * c.dt / dv_max)
         return self.ik_q + self.traj_v * c.dt
+
+    def _hold_range(self, q_measured: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the lowest and highest angle (rad) a joint hold may order before its gravity offset.
+
+        Only a joint measured beyond its IK range is bounded, on the side the range lies.
+        """
+        c = self.cfg
+        low, high = np.full(self.n, -np.inf), np.full(self.n, np.inf)
+        if c.hold_return_torque is not None:
+            reach = np.divide(
+                c.hold_return_torque, c.kp, out=np.full(self.n, np.inf), where=c.kp > 0.0
+            )
+            reach[self.held_off & np.isfinite(reach)] = 0.0
+            # a reach that ends short of the range: from there on the range itself is the bound
+            below = q_measured + reach < c.ik_lower
+            above = q_measured - reach > c.ik_upper
+            high[below] = (q_measured + reach)[below]
+            low[above] = (q_measured - reach)[above]
+        return low, high
 
     def step(
         self,
@@ -117,6 +144,8 @@ class ArmPipeline:
         gravity_tau: gravity-holding torque (Pinocchio RNEA at zero vel/acc, Nm, upper order),
         so PD holds ik_q with position offset +gravity_tau / kp.
         integral_step: correction (rad) whose integral_gain share is added once arrived; None: 0.
+        joint_hold: the arms hold still; a joint bent out of its IK range comes back with no more
+        than hold_return_torque, and its trajectory waits there for the next goal.
         """
         c = self.cfg
         q_meas = np.asarray(q_measured, dtype=np.float64)
@@ -140,6 +169,13 @@ class ArmPipeline:
             np.minimum(c.lower, self.ik_q),
             np.maximum(c.upper, self.ik_q),
         )
+        if joint_hold:
+            # SAFETY: what bent the joint may still be there, and the hand would press on it. The
+            # trajectory waits too, so that the next goal starts at the joint without a jump
+            low, high = self._hold_range(q_meas)
+            waits = (self.ik_q < low) | (self.ik_q > high)
+            self.ik_q = np.clip(self.ik_q, low, high)
+            self.traj_v[waits] = 0.0
 
         arrived = bool(
             np.abs(self.ik_q - self.posture).max() < c.arrived_tol
@@ -162,6 +198,8 @@ class ArmPipeline:
         target = np.clip(
             target, np.minimum(c.lower, self.ik_q), np.maximum(c.upper, self.ik_q)
         )
+        if joint_hold:
+            target = np.clip(target, low + gravity_offset, high + gravity_offset)
         if c.torque_headroom is not None:
             target = torque_bounds(
                 target, q_meas, dq_meas, c.kp, c.kd, c.effort_limits, c.torque_headroom

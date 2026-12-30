@@ -82,6 +82,18 @@ STOPPED_SHORT = 0.015
 AT_REST = 0.01
 # Nm by which such a hand may go on pressing: the torso, then each arm's seven joints
 HOLD_TORQUE = np.array([5.0] + [5.0, 5.0, 5.0, 5.0, 2.5, 2.5, 2.5] * 2)
+# singular values of the hand's Jacobian under this share of the largest count as none: a stretched
+# arm's joint torques say little about the force along it
+LIFT_RCOND = 0.05
+# Nm over the gravity torque with which a hold brings a wrist joint back that something bent out
+# of the arm solution's range
+WRIST_RETURN_TORQUE = 1.0
+# How long (s) after a hold, and how far (rad), an arm that pressed down on something gives way:
+# arm, robot and obstacle spring back, and a stiff hold would press on against that
+GIVE_WAY_S = 1.0
+GIVE_WAY_RAD = 0.05
+# N down on the hand by the integral, which no load causes; as much up before the goal is a load
+PRESSING_N = 5.0
 
 
 @dataclass
@@ -300,6 +312,9 @@ class WholeBodyController:
             torque_headroom=(
                 None if self.torque_headroom is None else float(self.torque_headroom)
             ),
+            hold_return_torque=np.array([
+                WRIST_RETURN_TORQUE if 'wrist' in joint else np.inf for joint in self.upper_joints
+            ]),
         ))
 
         integral = arm_ik['integral']
@@ -354,6 +369,8 @@ class WholeBodyController:
         self.seed_error = 0.0
         self._goal_q = self.seed_q.copy()   # rad: the posture the goal was solved to
         self._integral_before = np.zeros(self.num_upper)   # rad: when the last goal began
+        self._give_way = np.zeros(self.num_upper, dtype=int)   # steps left of GIVE_WAY_S
+        self._held_q = self.seed_q.copy()   # rad: the measured joints when the hold began
         self.holds = 0   # hold_joints() calls so far, by which the arm guard knows its own
         # the goals still searched: {arm: wrist pose in the stance frame}
         self._wanted: dict[int, np.ndarray] = {}
@@ -499,6 +516,7 @@ class WholeBodyController:
         self.seed_error = 0.0
         self._goal_q = self.seed_q.copy()
         self._integral_before[:] = 0.0
+        self._give_way[:] = 0
         self.arm_pipeline.reset(q_init[self.upper_slots])
         self._held_legs = (
             None
@@ -573,6 +591,7 @@ class WholeBodyController:
             for arm in range(self.num_arms):
                 self.goal_v[arm] = _relative_frame(stance, self.believed[arm])
         self.joint_hold = False
+        self._give_way[:] = 0
         if not self._replaces:
             # goals that replace each other are one move: a hold goes back to before the first
             self._integral_before = self.arm_pipeline.integral.copy()
@@ -623,6 +642,79 @@ class WholeBodyController:
         fault, self._arm_fault = self._arm_fault, None
         return fault
 
+    def _hand_jacobian(self, arm: int, joints: np.ndarray, q: np.ndarray) -> np.ndarray:
+        """Return how arm's hand moves (3, joints; m/rad, pelvis axes) with joints at body q."""
+        return self.poses.jacobian(
+            self.ee_frames[arm], q, self._wrist_to_grasp[arm][0]
+        )[:3, self.upper_slots[joints]]
+
+    def _lift(self, arm: int, joints: np.ndarray, q: np.ndarray, integral: np.ndarray) -> float:
+        """Return the force (N) with which integral (upper joints, rad) lifts arm's hand at q."""
+        torque = (self.kp[self.upper_slots] * integral)[joints]
+        jac = self._hand_jacobian(arm, joints, q)
+        force = np.linalg.lstsq(jac.T, torque, rcond=LIFT_RCOND)[0]
+        return float(force @ self._pelvis_up(q))
+
+    def _let_go(
+        self, arm: int, joints: np.ndarray, q_measured: np.ndarray, blocked: bool
+    ) -> None:
+        """
+        Cut from the integral what arm's hand (joints: its mask) pushes with since its goal began.
+
+        Each joint keeps the smaller of what it carried when the goal began and carries now, and
+        of the rest what lifts the hand: a load only ever pulls down. blocked: nothing of the
+        rest, because something holds the hand off. q_measured: rad.
+        SAFETY: no joint keeps more than it carries now, or the other way round: a load set down
+        during the goal must not make the hand jump up. A hand that pushes up from below without
+        counting as blocked looks loaded and goes on pushing.
+        """
+        pipe, kp = self.arm_pipeline, self.kp[self.upper_slots][joints]
+        turned = ~np.array([joint.startswith(('left_', 'right_')) for joint in self.upper_joints])
+        before, now = self._integral_before, pipe.integral.copy()
+        kept = np.where(
+            before * now > 0.0, np.sign(now) * np.minimum(np.abs(before), np.abs(now)), 0.0
+        )
+        pipe.integral[turned] = kept[turned]   # the torso's yaw lifts nothing
+        if blocked:
+            pipe.integral[joints] = kept[joints]
+            return
+
+        jac, up = self._hand_jacobian(arm, joints, q_measured), self._pelvis_up(q_measured)
+        newton = self._lift(arm, joints, q_measured, now - kept)
+        lift = jac.T @ up * max(newton, 0.0) / kp
+        ends = np.stack([np.zeros(len(lift)), now[joints]])
+        pipe.integral[joints] = np.clip(kept[joints] + lift, ends.min(axis=0), ends.max(axis=0))
+
+    def _give_way_step(self, state: WholeBodyState) -> None:
+        """Let the joints that a hold lets give way (_give_way) rest where they are for now."""
+        joints = self._give_way > 0
+        if not joints.any():
+            return
+        self._give_way[joints] -= 1
+        # SAFETY: bounded, so that a wrong gravity torque cannot take the arm far
+        rest = np.clip(
+            np.asarray(state.q, dtype=np.float64)[self.upper_slots],
+            self._held_q - GIVE_WAY_RAD, self._held_q + GIVE_WAY_RAD,
+        )[joints]
+        self.arm_pipeline.ik_q[joints] = self.seed_q[joints] = self._goal_q[joints] = rest
+        self._believe_seed()
+
+    def _believe_seed(self) -> None:
+        """Take the wrists' poses at the joint solution for the arms' goals."""
+        q = self.default.copy()
+        q[self.upper_slots] = self.seed_q
+        for arm, frame in enumerate(self.ee_frames):
+            self.believed[arm] = np.concatenate(self.poses.get_frame_pose_body(frame, q))
+
+    def _pelvis_up(self, q: np.ndarray) -> np.ndarray:
+        """Return the upward unit vector in the pelvis frame at body q (rad), by the last state."""
+        up = np.array([0.0, 0.0, 1.0])
+        if self._last_state is None:
+            return up
+        _, imu = self.poses.get_frame_pose_body(self.robot_model.imu_frame, q)
+        quat = self.corrected_state(self._last_state).quat
+        return quat_apply(imu, quat_apply(quat_conjugate(quat), up))
+
     def hold_joints(self, q_measured: np.ndarray, arms: list[int] | None = None) -> None:
         """
         Stop the torso and arms (indices; None: both) at the measured joints until the next goal.
@@ -630,9 +722,11 @@ class WholeBodyController:
         q_measured: body joints (rad). Another arm keeps its commanded joints and its integral if
         it was at rest, so that a loaded hand does not sink with every cancel of the other one.
         SAFETY: the integral carries the arm's load but winds up against whatever stops the hand,
-        and would go on pressing. An arm that has arrived with its hand STOPPED_SHORT off keeps
-        the smaller of what each joint carried when the goal began and carries now, at most
-        HOLD_TORQUE. The price: a load picked up a moment ago can sag.
+        and would go on pressing: _let_go() cuts it. An arm that has arrived with its hand
+        STOPPED_SHORT off keeps at most HOLD_TORQUE. A wrist bent out of the solution's range
+        comes back with at most WRIST_RETURN_TORQUE over its gravity torque. An arm that pressed
+        down when it was held off gives way for GIVE_WAY_S, at most GIVE_WAY_RAD a joint, and its
+        bent wrist stays as it is until the next goal.
         """
         pipe = self.arm_pipeline
         q_measured = np.asarray(q_measured, dtype=np.float64)
@@ -648,11 +742,20 @@ class WholeBodyController:
             frame = self.ee_frames[arm]
             wanted, _ = self.poses.get_frame_pose_body(frame, q_ordered)
             hand, _ = self.poses.get_frame_pose_body(frame, q_measured)
-            if at_rest and np.linalg.norm(hand - wanted) > STOPPED_SHORT:
-                before, now = self._integral_before[joints], pipe.integral[joints]
+            blocked = at_rest and np.linalg.norm(hand - wanted) > STOPPED_SHORT
+            # SAFETY: a hand that carried a load before the goal would sink with it
+            pressing = (
+                blocked
+                and self._lift(arm, joints, q_measured, pipe.integral) < -PRESSING_N
+                and self._lift(arm, joints, q_measured, self._integral_before) < PRESSING_N
+            )
+            self._give_way[joints] = round(GIVE_WAY_S / self.dt) if pressing else 0
+            pipe.held_off[joints] = pressing
+            self._held_q[joints] = q_measured[self.upper_slots][joints]
+            self._let_go(arm, joints, q_measured, blocked)
+            if blocked:
                 bound = (HOLD_TORQUE / self.kp[self.upper_slots])[joints]
-                carried = np.minimum(np.minimum(np.abs(before), np.abs(now)), bound)
-                pipe.integral[joints] = np.where(before * now > 0.0, np.sign(now) * carried, 0.0)
+                pipe.integral[joints] = np.clip(pipe.integral[joints], -bound, bound)
         # SAFETY: the target steps back onto the measured angles, which only lowers the torque
         pipe.ik_q[stopped] = q_measured[self.upper_slots][stopped]
         pipe.traj_v[:] = 0.0
@@ -667,12 +770,7 @@ class WholeBodyController:
         self.holds += 1
         self.mode = Mode.ARM
         self.goal_arm[:] = True
-        q_held = q_measured.copy()
-        q_held[self.upper_slots] = self.seed_q
-        for arm, frame in enumerate(self.ee_frames):
-            self.believed[arm] = np.concatenate(
-                self.poses.get_frame_pose_body(frame, q_held)
-            )
+        self._believe_seed()
 
     def _compute_seed_error(self) -> float:
         """Return max position error (m) between Pink seed_q wrists and believed targets."""
@@ -720,6 +818,8 @@ class WholeBodyController:
         taken = self._searching and self._take_solution(state)
         arms = np.flatnonzero(self.goal_arm).tolist()
         if not arms or self.joint_hold:
+            if self.joint_hold:
+                self._give_way_step(state)
             self.seed_error = 0.0
             return
         stance = self.stance_frame(state)

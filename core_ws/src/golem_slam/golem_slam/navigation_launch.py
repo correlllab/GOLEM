@@ -11,7 +11,7 @@ smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names another 
 Every node starts at once, with no delays or conditions, except dynamic_footprint, which
 needs arm_footprint; each waits for its inputs (TF, clouds, the map) itself. Data flows:
 MID-360 -> FAST-LIO -> self_filter -> level_odom, OctoMap and level_cloud ->
-pointcloud_to_laserscan -> slam_toolbox, and Nav2 on OctoMap's /projected_map and the
+pointcloud_to_laserscan -> slam_toolbox, and Nav2 on /projected_map and the
 scan. The launch stops before any node starts when the robot has no config directory or
 its pipeline.yaml lacks a key.
 
@@ -45,6 +45,7 @@ DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
                  ('level_odom', 'min_floor_depth'), ('self_filter', 'finger_pairs'),
                  ('floor_map', 'drop_max'), ('floor_map', 'slope_max_deg'),
+                 ('floor_map', 'obstacle_min'), ('floor_map', 'obstacle_max'),
                  ('footprint', 'arm_links'), ('footprint', 'padding'),
                  ('workspace', 'stop_margin'), ('workspace', 'hands'))
 
@@ -195,8 +196,8 @@ def _pipeline(context):
         output='screen',
     )
 
-    # 3D occupancy (RViz: /occupied_cells_vis_array) and its 2D projection
-    # /projected_map, the static layer of both Nav2 costmaps.
+    # 3D occupancy (RViz: /occupied_cells_vis_array) and its 2D projection by z, which
+    # floor_map judges anew.
     octomap_node = Node(
         package='octomap_server',
         executable='octomap_server_node',
@@ -204,18 +205,22 @@ def _pipeline(context):
         output='screen',
         parameters=[LaunchConfiguration('octomap_params_file'),
                     {'octomap_path': octree, 'use_sim_time': use_sim_time}],
-        remappings=[('cloud_in', '/cloud_body_filtered')],
+        remappings=[('cloud_in', '/cloud_body_filtered'),
+                    ('projected_map', '/octomap_projected_map')],
     )
 
-    # The floor's height per cell and the drops below it (/floor_map, golem_slam/floor_map.py).
-    # For RViz: nothing else reads it.
+    # The floor's height per cell and the drops below it (/floor_map), and /projected_map, the
+    # static layer of both Nav2 costmaps: what stands on that floor (golem_slam/floor_map.py).
     floor_map_node = Node(
         package='golem_slam',
         executable='floor_map',
         name='floor_map',
         output='screen',
         parameters=[profile['floor_map'], {'floor_file': floor, 'use_sim_time': use_sim_time}],
-        remappings=[('cloud', '/cloud_body_filtered'), ('floor_map', '/floor_map')],
+        remappings=[('cloud', '/cloud_body_filtered'), ('floor_map', '/floor_map'),
+                    ('voxels', '/octomap_point_cloud_centers'),
+                    ('octomap_projected_map', '/octomap_projected_map'),
+                    ('projected_map', '/projected_map')],
     )
 
     # 2D scan for slam_toolbox and the local costmap obstacle layer.
@@ -318,7 +323,7 @@ def _pipeline(context):
     )
 
     # Nav2's navigation half only: slam_toolbox provides map -> odom and
-    # octomap_server the map (/projected_map), so no map_server or AMCL runs.
+    # floor_map the map (/projected_map), so no map_server or AMCL runs.
     # nav2_bringup's navigation_launch.py starts the servers under
     # lifecycle_manager_navigation with autostart.
     nav2_bringup_dir = get_package_share_directory('nav2_bringup')

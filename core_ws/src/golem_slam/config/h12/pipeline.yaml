@@ -11,6 +11,9 @@ self_filter:             # the Magpie grippers' fingers: a held block is between
 floor_map:               # the floor's height and the drops below it (golem_slam/floor_map.py)
   drop_max: 0.08         # the least without a false drop in 60 simulated kitchens: 0.05
   slope_max_deg: 8.0     # against a tilted map; no policy was tried on such a slope
+  obstacle_min: 0.09     # lower and floor counts as one: 142 cells in 60 simulated kitchens, 170
+                         # at 0.08; an object 0.15 m high stays one if the floor is 5 cm too high
+  obstacle_max: 1.9      # octomap.yaml's occupancy_max_z
 footprint:               # the local costmap's footprint (golem_slam/dynamic_footprint.py)
   arm_links: [left_elbow_link, left_wrist_roll_link, left_wrist_pitch_link,
               lg_left_finger, lg_right_finger,

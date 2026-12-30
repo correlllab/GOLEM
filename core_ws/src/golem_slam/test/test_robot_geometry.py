@@ -1,8 +1,9 @@
 """Test robot_geometry's link boxes and rotation helpers."""
 import numpy as np
+import pytest
 
 from golem_slam.robot_geometry import (
-    link_boxes, matrix_to_quat, points_in_box, quat_to_matrix, rotation_aligning,
+    close_gap, link_boxes, matrix_to_quat, points_in_box, quat_to_matrix, rotation_aligning,
     rpy_to_matrix)
 
 URDF = """<robot name="t">
@@ -50,3 +51,40 @@ def test_quaternion_round_trip():
     for rpy in ((0.1, -0.24, 2.0), (3.1, 0.0, -3.1), (0.0, 1.5, 0.0)):
         r = rpy_to_matrix(*rpy)
         np.testing.assert_allclose(quat_to_matrix(*matrix_to_quat(r)), r, atol=1e-9)
+
+
+FINGERS = """<robot name="t">
+  <link name="palm"/>
+  <link name="a"><collision><geometry><box size="0.1 0.1 0.1"/></geometry></collision></link>
+  <link name="b"><collision><geometry><box size="0.2 0.1 0.1"/></geometry></collision></link>
+  <joint name="ja" type="fixed"><origin xyz="0 0.2 0"/><parent link="palm"/><child link="a"/>
+  </joint>
+  <joint name="jb" type="{kind}"><origin xyz="{xyz}" rpy="0 0 1.5707963"/><parent link="palm"/>
+    <child link="b"/></joint>
+</robot>"""
+
+
+def test_close_gap_lengthens_one_box_to_the_other():
+    """The first box grows along the gap alone, up to the turned second box; that one stays."""
+    urdf = FINGERS.format(kind='fixed', xyz='0 -0.2 0')
+    boxes = link_boxes(urdf, 0.0)
+    other = boxes['b']
+    close_gap(boxes, urdf, 'a', 'b')
+    # b reaches 0.1 m along y after its turn: to y = -0.1, 0.3 m from a's origin
+    np.testing.assert_allclose(boxes['a'][0], [-0.05, -0.30, -0.05], atol=1e-6)
+    np.testing.assert_allclose(boxes['a'][1], [0.05, 0.05, 0.05], atol=1e-6)
+    assert boxes['b'] is other
+    before = boxes['a']
+    close_gap(boxes, urdf, 'a', 'b')
+    np.testing.assert_allclose(boxes['a'], before, atol=1e-9)
+
+
+@pytest.mark.parametrize('kind, xyz, link, why', (
+    ('revolute', '0 -0.2 0', 'b', 'fixed joints'),
+    ('fixed', '0.5 -0.2 0', 'b', 'face each other'),
+    ('fixed', '0 -0.2 0', 'palm', 'no collision geometry')))
+def test_close_gap_refuses_what_it_cannot_join(kind, xyz, link, why):
+    """A joint that moves, boxes apart on two axes and a link without a box are refused."""
+    urdf = FINGERS.format(kind=kind, xyz=xyz)
+    with pytest.raises(ValueError, match=why):
+        close_gap(link_boxes(urdf, 0.0), urdf, 'a', link)

@@ -109,12 +109,6 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - QT_X11_NO_MITSHM=1
       - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
-      # H1-2: m of clearance between the robot and any non-floor geom at
-      # spawn. Empty: the task's spawn_margin, else 0.20 (golem_sim.py).
-      - GOLEM_SPAWN_MARGIN=${GOLEM_SPAWN_MARGIN:-}
-      # Both robots: m the robot is backed off the spawn counter into open
-      # floor, for walking and navigation. Empty: 0, at the counter.
-      - GOLEM_SPAWN_BACKOFF=${GOLEM_SPAWN_BACKOFF:-}
       # H1-2: 0 keeps the robot's own links in its lidar scan as occluders.
       # Empty: they are filtered out (golem_sim.py).
       - GOLEM_LIDAR_SELF_FILTER=${GOLEM_LIDAR_SELF_FILTER:-}
@@ -127,7 +121,7 @@ services:
       # Head camera size as a fraction of the real 1280x720 (default 0.5).
       - GOLEM_CAMERA_SCALE=${GOLEM_CAMERA_SCALE:-}
       # H1-2: 0 drops depth/image_rect_raw; 0 on GOLEM_CAMERA_POINTCLOUD drops
-      # depth/color/points.
+      # the head's depth/color/points.
       - GOLEM_CAMERA_DEPTH=${GOLEM_CAMERA_DEPTH:-}
       - GOLEM_CAMERA_POINTCLOUD=${GOLEM_CAMERA_POINTCLOUD:-}
       # H1-2: <W>x<H> of both hand cameras (default 256x256).
@@ -136,6 +130,9 @@ services:
       # hip rolls' 20 Hz series elasticity, the command delay, the drivers' velocity
       # low-pass) unless 0, which gives the ideal motors of before.
       - GOLEM_H12_DRIVE_MODEL=${GOLEM_H12_DRIVE_MODEL:-}
+      # H1-2: leg/torso motor command delay in ms (empty draws randomly in 4-16 ms = 2-8 steps at 500 Hz
+      # per episode/reset; + ~4 ms ROS/DDS/safety stack ≈ 8-20 ms observed lag; accepts "ms" or "lo,hi").
+      - GOLEM_H12_CMD_DELAY_MS=${GOLEM_H12_CMD_DELAY_MS:-}
       # H1-2: arm/wrist bus (slots 13-26) 250 Hz sample-and-hold + 4 ms extra lag
       # (h12_drive.py, measured 2026-12-16) unless 0.
       - GOLEM_H12_ARM_BUS=${GOLEM_H12_ARM_BUS:-}
@@ -150,8 +147,6 @@ services:
       # /sim/reset_objects; measurement_bridge.py). Off by default, as ground
       # truth.
       - GOLEM_SIM_EXPERIMENT=${GOLEM_SIM_EXPERIMENT:-0}
-      # H1-2: "dx,dy", m in the world frame, added to the task's spawn.
-      - GOLEM_SPAWN_OFFSET=${GOLEM_SPAWN_OFFSET:-}
     volumes:
       - type: bind
         source: ../golem_robocasa
@@ -220,18 +215,26 @@ services:
       # so bursty camera and point-cloud traffic is not dropped. It only takes
       # effect once the host's net.core.rmem_max is raised (docs/DDS_TUNING.md).
       - CYCLONEDDS_URI=file:///home/code/cyclonedds.xml
-      # Gemini API key for model_server's gemini_server and golem_skills.
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       # graspgen_server's checkpoints, which come with model_server's weights
       # through the core_ws mount (the image's default is an empty directory).
       - GRASPGENX_CHECKPOINT_DIR=/home/code/core_ws/src/model_server/weights/graspgen
       # graspgen_server's gripper assets root, into which the Magpie gripper is
       # mounted below.
       - GRASPGENX_ASSETS_DIR=/opt/graspgenx/assets
+      # Claude Code keeps its login and settings here, all in the mount below.
+      - CLAUDE_CONFIG_DIR=/root/.claude
     volumes:
       - type: bind
         source: ../core_ws
         target: /home/code/core_ws
+        bind:
+          create_host_path: false
+      # Claude Code's login, kept across containers and image builds
+      # (prepare_mounts in docker_common.sh creates the host directory).
+      # SAFETY: it holds the account's credentials; never copy it into an image.
+      - type: bind
+        source: ${GOLEM_CACHE_DIR:-../container_cache}/claude
+        target: /root/.claude
         bind:
           create_host_path: false
       # The CycloneDDS configuration (CYCLONEDDS_URI), read-only at a fixed

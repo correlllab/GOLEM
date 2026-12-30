@@ -10,8 +10,8 @@ each a cube on a free joint, at the same poses every run. ``Blocks`` puts the
 table top at 0.85 m; ``Blocks75``, ``Blocks80`` and ``Blocks90`` are the same
 scene with the top at the height in cm their names give (TABLE_HEIGHTS). The
 table's near edge and the block layout are the same at every height; whether a
-robot's arms reach the blocks depends on where it stands, which the spawn
-search sets (it backs the robot off until it clears the table).
+robot's arms reach the blocks depends on where it stands
+(spawns.yaml).
 
 Importing this module registers one env class per name with robosuite
 (EnvMeta, which keys them by class name), so ``robosuite.make("Blocks",
@@ -37,23 +37,16 @@ TABLE_HEIGHTS = {
 TASKS = tuple(TABLE_HEIGHTS)
 
 # Pelvis spawn (m, world) and orientation (euler rad): at the origin, facing +x
-# and the table. Each runner's spawn placement fits the floor clearance and
-# backs the robot off along -x until it clears the table.
+# and the table, until the runner puts the robot at its start (spawns.yaml).
 ROBOT_BASE_POS = (0.0, 0.0, 1.0)
 ROBOT_BASE_ORI = (0.0, 0.0, 0.0)
-
-# m, the H1-2's spawn clearance for this task when GOLEM_SPAWN_MARGIN is unset
-# (the G1 sim uses its own, also 0.05). The kitchen default of 0.20 would stand
-# the robot too far back to reach the blocks.
-SPAWN_MARGIN = 0.05
 
 # The table (m, world): its top is a slab TABLE_SIZE (x, y) by TABLE_THICKNESS
 # whose upper face is at the task's height (TABLE_HEIGHT for Blocks) and whose near edge is at TABLE_NEAR_X;
 # it stands on four square legs of side TABLE_LEG, inset TABLE_LEG_INSET from
 # the slab's edges.
-# The near edge is closer than the spawn clearance allows, so the spawn search
-# backs each robot off to the nearest pose that clears the table; where that is
-# depends on the height, since the table meets a different part of the body.
+# How close to it each robot starts (spawns.yaml) depends on the height, since the
+# table meets a different part of the body.
 TABLE_NEAR_X = 0.20
 TABLE_SIZE = (0.80, 1.20)
 TABLE_HEIGHT = TABLE_HEIGHTS["Blocks"]
@@ -83,9 +76,8 @@ BLOCKS = (
 # The room's walls (m, world): the inner faces at x = ROOM_BACK_X and ROOM_FRONT_X and
 # y = ROOM_RIGHT_Y and ROOM_LEFT_Y, each wall ROOM_WALL_THICKNESS thick and ROOM_WALL_HEIGHT
 # high. They give the head MID-360 surfaces within the navigation scan's 3 m range in every
-# direction, so FAST-LIO and SLAM lock on as in the kitchens. The floor behind the origin
-# leaves room for GOLEM_SPAWN_BACKOFF (up to about 2 m) and a step back, and each side and
-# beyond the table (far edge x = 1.00) leaves about 2 m to step and turn. The distances
+# direction, so FAST-LIO and SLAM lock on as in the kitchens. The floor behind the origin,
+# to each side and beyond the table (far edge x = 1.00) leaves about 2 m to step and turn. The distances
 # differ left/right and front/back, so no rotation of the room maps it onto itself and a
 # scan matcher cannot confuse orientations.
 ROOM_BACK_X = -2.70
@@ -195,7 +187,6 @@ class Blocks(FixedTask, ManipulationEnv):
     ROBOT_BASE_POS = ROBOT_BASE_POS
     ROBOT_BASE_ORI = ROBOT_BASE_ORI
     GOAL = "blocks world: manipulate the coloured blocks on the table"
-    spawn_margin = SPAWN_MARGIN
     table_height = TABLE_HEIGHTS["Blocks"]
 
     def make_arena(self):

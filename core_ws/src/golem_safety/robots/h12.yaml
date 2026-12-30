@@ -36,11 +36,11 @@ joints:
   - {name: left_elbow_joint, slot: 16, position: [-0.965, 3.1471], velocity: 20.0, effort: 18.0}
   - {name: left_wrist_roll_joint, slot: 17, position: [-3.0334, 2.7809], velocity: 31.4, effort: 19.0}
   - {name: left_wrist_pitch_joint, slot: 18, position: [-0.4908, 0.4882], velocity: 31.4, effort: 19.0}
-  - {name: left_wrist_yaw_joint, slot: 19, position: [-1.228, 1.2299], velocity: 31.4, effort: 19.0}
+  - {name: left_wrist_yaw_joint, slot: 19, position: [-1.2227, 1.2188], velocity: 31.4, effort: 19.0}
   - {name: right_shoulder_pitch_joint, slot: 20, position: [-3.1597, 1.5638], velocity: 9.0, effort: 40.0}
   - {name: right_shoulder_roll_joint, slot: 21, position: [-3.4056, 0.2177], velocity: 9.0, effort: 40.0}
   - {name: right_shoulder_yaw_joint, slot: 22, position: [-3.0395, 2.6581], velocity: 20.0, effort: 18.0}
   - {name: right_elbow_joint, slot: 23, position: [-0.9856, 3.1372], velocity: 20.0, effort: 18.0}
   - {name: right_wrist_roll_joint, slot: 24, position: [-2.7842, 3.015], velocity: 31.4, effort: 19.0}
   - {name: right_wrist_pitch_joint, slot: 25, position: [-0.4605, 0.497], velocity: 31.4, effort: 19.0}
-  - {name: right_wrist_yaw_joint, slot: 26, position: [-1.2152, 1.2773], velocity: 31.4, effort: 19.0}
+  - {name: right_wrist_yaw_joint, slot: 26, position: [-1.2086, 1.2512], velocity: 31.4, effort: 19.0}

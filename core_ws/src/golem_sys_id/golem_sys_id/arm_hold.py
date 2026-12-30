@@ -1,7 +1,7 @@
 """
-Hold the H1-2's shoulders and elbows at 0 during a hung-robot sys-id run (hold_arms).
+Hold the H1-2's shoulders and elbows at 0 while joint_excite runs (hold_arms).
 
-wrist_step and joint_excite share this. With hold_arms a run has three stages: arms in (the
+With hold_arms a run has three stages: arms in (the
 eight ARM_JOINTS ramp their gains in at the angles they hang at, move to 0 on a smooth path
 and settle), the node's own test with the arms held at 0, and arms out (back to the hanging
 angles, then the gains ramp out). At 0 the upper arms hang down and the forearms point
@@ -10,6 +10,7 @@ forward, level, clear of the thighs that the hanging wrists otherwise touch.
 SAFETY: check_arms and check_targets refuse a hold before the node publishes anything:
 gains over ARM_KP_MAX or ARM_KD_MAX, a non-finite hanging angle, a move faster than
 ARM_SPEED_MAX on average, or a target, 0, less than the node's margin inside a joint's table.
+The arms fall to hanging when the hold ends early: at an estop, or when a node stops.
 """
 
 import math

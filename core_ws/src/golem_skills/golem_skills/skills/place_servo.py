@@ -23,6 +23,7 @@ import numpy as np
 from ..hand_camera import stamp_tuple
 from ..perception_utils import pose_xyz
 from ..robots import ARMS
+from .grasp import moved_points
 from .grasp_servo import footprint_yaw_error
 
 # s of robot time the whole servo may take before it hands over with its last estimate
@@ -144,7 +145,9 @@ class PlaceServo:
                     after = stamp_tuple(self.get_clock().now().to_msg())
                 continue
             from .place import top_face_centre, TOP_FACE_BAND
-            cloud = np.asarray(sight.obj_cloud, dtype=float)
+            # measured against the aim in the pelvis now, which the base swayed from since
+            cloud = moved_points(np.asarray(sight.obj_cloud, dtype=float),
+                                 self._pelvis_moved_since(sight.seen_from))
             top = top_face_centre(cloud)
             yaw = footprint_yaw_error(cloud[cloud[:, 2] > top[2] - TOP_FACE_BAND][:, :2], 0.0)
             aim_now = self._world_point_in_pelvis(top_w)

@@ -5,8 +5,9 @@ When no candidate of a grasp or a place is reachable from here, the caller hands
 search_step() a function that assesses its candidate set with the target moved as one
 base step would move it (the pelvis displaced by the step, so the target seen from the
 new pelvis is inv(step) @ target). The steps tried are those /skill/step executes
-reliably (STEP_CANDIDATES_M): it moves dependably only from about 6 cm, lands within
-about 5 cm, and keeps the pelvis STEP_MIN_EDGE_M from a table's near edge. The answer is
+reliably (STEP_CANDIDATES_M, less the ones StepSkill.walkable_steps rules out): it moves
+dependably only from about 6 cm, lands within about 5 cm, and keeps the pelvis
+STEP_MIN_EDGE_M from a table's near edge. The answer is
 the step after which a candidate passes with at least the margin floor however the step
 lands (LAND_ALONG_M, LAND_ACROSS_M), as the phrase 'step dx=+0.06 dy=+0.00' callers
 parse, or the reason no step helps.

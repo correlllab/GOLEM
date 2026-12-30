@@ -12,6 +12,7 @@ endif()
 # yaml-cpp reads the robot profiles and configs; zlib gives the npz writer its crc32 (the
 # archive is written stored, uncompressed).
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(unitree_hg REQUIRED)
@@ -39,19 +40,28 @@ add_executable(golem_safety_dump_config src/dump_config_main.cpp)
 target_link_libraries(golem_safety_dump_config golem_safety_core)
 install(TARGETS golem_safety_dump_config DESTINATION lib/${PROJECT_NAME})
 
-# safety_node, the only writer of /lowcmd; launch/safety.launch.py starts it.
+# safety_node, the only writer of /lowcmd; launch/safety_sim.launch.py and
+# launch/safety_real.launch.py start it.
 add_executable(safety_node src/safety_node.cpp)
 ament_target_dependencies(safety_node rclcpp std_msgs unitree_hg)
 target_link_libraries(safety_node golem_safety_core Threads::Threads)
 install(TARGETS safety_node DESTINATION lib/${PROJECT_NAME})
 
-# robots/<robot>.yaml are the robot profiles, which golem_upper_ik reads too; config/<robot>/
+# robots/<robot>.yaml are the robot profiles, which golem_control reads too; config/<robot>/
 # holds the safety configs a bare config name resolves against, and config/example.yaml
-# documents their keys; launch/ starts the node.
-install(DIRECTORY robots config launch DESTINATION share/${PROJECT_NAME})
+# documents their keys; hand_wrench/<robot>.yaml configures hand_wrench_node.py;
+# layers/<robot>.yaml says what runs beside safety_node
+# (config/example.layer.yaml documents its keys); launch/ starts the safety layer.
+install(DIRECTORY robots arm_guard hand_wrench config layers launch DESTINATION share/${PROJECT_NAME})
+
+# golem_safety (Python): builds the two launch files.
+ament_python_install_package(${PROJECT_NAME})
 
 # combine_chunks.py: concatenates a run's .npz chunks into one file.
 install(PROGRAMS scripts/combine_chunks.py DESTINATION lib/${PROJECT_NAME})
+
+# hand_wrench_node.py: publishes the wrench on each hand, from the joint torques.
+install(PROGRAMS scripts/hand_wrench_node.py DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
@@ -118,8 +128,20 @@ if(BUILD_TESTING)
   # No installed code imports the Unitree SDK.
   ament_add_pytest_test(test_no_sdk test/test_no_sdk.py TIMEOUT 60)
 
-  # The matching and statistics of tools/relay_latency_probe.py, on synthetic streams; no ROS.
-  ament_add_pytest_test(test_relay_latency_probe test/test_relay_latency_probe.py TIMEOUT 60)
+  # The nodes' log lines while nobody reads their terminal.
+  ament_add_pytest_test(test_console test/test_console.py TIMEOUT 120)
+
+  # The arm guard's model on the H1-2: what it sees, how fast it is, bad settings; no ROS.
+  ament_add_pytest_test(test_arm_guard test/test_arm_guard.py TIMEOUT 120)
+
+  # The hand wrench estimate on the H1-2's model: known loads, poses it refuses; no ROS.
+  ament_add_pytest_test(test_hand_wrench test/test_hand_wrench.py TIMEOUT 120)
+
+  # The check that a real robot runs no other stack, against real publishers.
+  ament_add_pytest_test(test_running_stack test/test_running_stack.py TIMEOUT 60)
+
+  # The nodes, parameters and delays of the two launch files, for each robot.
+  ament_add_pytest_test(test_safety_launch test/test_safety_launch.py TIMEOUT 60)
 
   # Runs the installed safety_node against a fake robot over ROS, on the package's own
   # test domain.

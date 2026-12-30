@@ -134,7 +134,7 @@ class LidarMountTests(unittest.TestCase):
         robot = model.body_rootid[model.geom_bodyid] == model.body_rootid[torso]
         published = []
         scans = h12_sensors._LidarScans(model, body('livox_link'), torso, robot, 'livox_frame',
-                                        published.append, lambda msg: None)
+                                        published.append)
         frames = []
         update = scans.scanner.update
 

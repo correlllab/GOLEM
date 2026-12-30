@@ -1,21 +1,25 @@
 """
 Build golem_slam's navigation graph, one for every robot (launch/navigation.launch.py).
 
-The robot argument picks a config directory, config/<robot>/: FAST-LIO
-(fastlio.yaml), Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline
-profile (pipeline.yaml: the lidar link, the scan's height band, level_odom's
-values and the arm links that widen the local costmap's footprint). The nodes,
-their executables and remaps are the same on every robot. Nav2's velocity
-smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names
-another topic.
+The robot argument picks a config directory, config/<robot>/: FAST-LIO (fastlio.yaml),
+Nav2 (nav2.yaml), OctoMap (octomap.yaml) and the pipeline profile (pipeline.yaml: the
+lidar link, the scan's height band, level_odom's values, the fingers self_filter joins,
+the arm links that widen the local costmap's footprint and the workspace's stop margin).
+The nodes, their executables and remaps are the same on every robot. Nav2's velocity
+smoother publishes on /cmd_vel, or on nav_cmd_vel_topic when that names another topic.
 
-Every node starts at once, with no delays or conditions; each waits for its inputs
-(TF, clouds, the map) itself. Data flows: MID-360 -> FAST-LIO -> self_filter ->
-level_odom, OctoMap and level_cloud -> pointcloud_to_laserscan -> slam_toolbox, and
-Nav2 on OctoMap's /projected_map and the scan. The launch stops before any node
-starts when the robot has no config directory or its pipeline.yaml lacks a key.
-It needs the robot's state (robot_state_publisher with joint states) from the
-including bringup.
+Every node starts at once, with no delays or conditions; each waits for its inputs (TF, clouds,
+the map) itself. Data flows:
+MID-360 -> FAST-LIO -> self_filter -> level_odom, OctoMap and level_cloud ->
+pointcloud_to_laserscan -> slam_toolbox, and Nav2 on /projected_map and the
+scan. The launch stops before any node starts when the robot has no config directory or
+its pipeline.yaml lacks a key.
+
+With load_map the map is not new: OctoMap starts with a saved place's octree and the workspace
+node with its polygon, and level_odom finds the robot in the octree, so that odom, and with it
+the map, has the place's origin. The place (golem_slam.places) is checked before any node starts.
+
+It needs the robot's state (robot_state_publisher with joint states) from the including bringup.
 """
 import os
 
@@ -28,17 +32,45 @@ from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDes
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node, SetRemap
+from launch_ros.parameter_descriptions import ParameterValue
 from nav2_common.launch import RewrittenYaml
 
 from golem_slam.body_to_pelvis import LIVOX_FRAME, static_transform_arguments, transform
+from golem_slam import places
 
 # Where Nav2's velocity smoother publishes unless nav_cmd_vel_topic names another
 # topic: the robot's /cmd_vel, which the leg controllers walk on.
 DEFAULT_NAV_CMD_VEL_TOPIC = '/cmd_vel'
 # pipeline.yaml's keys, every one required.
 PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height'),
-                 ('level_odom', 'min_floor_depth'), ('footprint', 'arm_links'),
-                 ('footprint', 'padding'))
+                 ('level_odom', 'min_floor_depth'), ('level_odom', 'hold_floor'),
+                 ('self_filter', 'finger_pairs'),
+                 ('floor_map', 'drop_max'), ('floor_map', 'slope_max_deg'),
+                 ('floor_map', 'obstacle_min'), ('floor_map', 'obstacle_max'),
+                 ('footprint', 'arm_links'), ('footprint', 'padding'),
+                 ('footprint', 'reach_max'), ('footprint', 'arms_tucked'),
+                 ('workspace', 'stop_margin'), ('workspace', 'max_speed'))
+
+
+def loaded_place(places_dir, name, robot):
+    """
+    Return the paths of a place's octree, polygon and floor, '' for each it has not.
+
+    name: the place, '' for none. RuntimeError, before any node starts: the place cannot be
+    used or was saved with another robot.
+    """
+    if not name:
+        return '', '', ''
+    try:
+        place = places.read_place(os.path.expanduser(places_dir), name)
+    except ValueError as error:
+        raise RuntimeError(f'golem_slam: load_map: {error}') from None
+    if place['robot'] != robot:
+        raise RuntimeError(f"golem_slam: load_map: {name!r} is the {place['robot']}'s map, not "
+                           f"the {robot}'s: their lidars see other heights")
+    return (os.path.join(place['path'], places.OCTREE),
+            os.path.join(place['path'], places.POLYGON) if place['polygon'] else '',
+            os.path.join(place['path'], places.FLOOR) if place['floor'] else '')
 
 
 def _config_dir():
@@ -82,7 +114,12 @@ def _pipeline(context):
     use_sim_time = LaunchConfiguration('use_sim_time')
     fast_lio_config = LaunchConfiguration('fast_lio_config').perform(context)
     body_footprint = local_footprint(LaunchConfiguration('nav2_params_file').perform(context))
-    arm_footprint = LaunchConfiguration('arm_footprint').perform(context).lower() == 'true'
+
+    octree, polygon, floor = loaded_place(LaunchConfiguration('places_dir').perform(context),
+                                          LaunchConfiguration('load_map').perform(context), robot)
+    # SAFETY: only a simulated robot drives inside a loaded polygon without the operator's look
+    # at whether the map fits the room
+    confirmed = bool(polygon) and use_sim_time.perform(context).lower() == 'true'
 
     # The driver and the sims stamp the lidar points and the IMU 'livox_frame', the
     # raw sensor frame, which the URDF's lidar link is; this joins it to the TF tree.
@@ -115,8 +152,9 @@ def _pipeline(context):
     )
 
     # Gravity-aligned, floor-referenced odom -> camera_init (static, computed
-    # once at startup: up from the IMU while the robot stands still, floor
-    # height from the floor plane in the self-filtered scan), then
+    # at startup: up from the IMU while the robot stands still, floor
+    # height from the floor plane in the self-filtered scan; with hold_floor
+    # corrected slowly by the floor seen since), then
     # odom -> base_footprint (pelvis on the floor, yaw only) per FAST-LIO
     # odometry. Costmap and OctoMap height bands are in odom/map, so they need
     # it; see golem_slam/level_odom.py.
@@ -125,7 +163,7 @@ def _pipeline(context):
         executable='level_odom',
         name='level_odom',
         output='screen',
-        parameters=[profile['level_odom'], {'use_sim_time': use_sim_time}],
+        parameters=[profile['level_odom'], {'octree': octree, 'use_sim_time': use_sim_time}],
         remappings=[('imu', '/livox/imu'), ('cloud', '/cloud_body_filtered'),
                     ('odometry', '/Odometry')],
     )
@@ -138,7 +176,9 @@ def _pipeline(context):
         executable='self_filter',
         name='self_filter',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
+        # ROS has no empty list of strings: [''] is none
+        parameters=[{'finger_pairs': profile['self_filter']['finger_pairs'] or [''],
+                     'use_sim_time': use_sim_time}],
         remappings=[
             ('cloud_in', '/cloud_registered_body'),
             ('cloud_out', '/cloud_body_filtered'),
@@ -158,16 +198,31 @@ def _pipeline(context):
         output='screen',
     )
 
-    # 3D occupancy (RViz: /occupied_cells_vis_array) and its 2D projection
-    # /projected_map, the static layer of both Nav2 costmaps.
+    # 3D occupancy (RViz: /occupied_cells_vis_array) and its 2D projection by z, which
+    # floor_map judges anew.
     octomap_node = Node(
         package='octomap_server',
         executable='octomap_server_node',
         name='octomap_server',
         output='screen',
         parameters=[LaunchConfiguration('octomap_params_file'),
-                    {'use_sim_time': use_sim_time}],
-        remappings=[('cloud_in', '/cloud_body_filtered')],
+                    {'octomap_path': octree, 'use_sim_time': use_sim_time}],
+        remappings=[('cloud_in', '/cloud_body_filtered'),
+                    ('projected_map', '/octomap_projected_map')],
+    )
+
+    # The floor's height per cell and the drops below it (/floor_map), and /projected_map, the
+    # static layer of both Nav2 costmaps: what stands on that floor (golem_slam/floor_map.py).
+    floor_map_node = Node(
+        package='golem_slam',
+        executable='floor_map',
+        name='floor_map',
+        output='screen',
+        parameters=[profile['floor_map'], {'floor_file': floor, 'use_sim_time': use_sim_time}],
+        remappings=[('cloud', '/cloud_body_filtered'), ('floor_map', '/floor_map'),
+                    ('voxels', '/octomap_point_cloud_centers'),
+                    ('octomap_projected_map', '/octomap_projected_map'),
+                    ('projected_map', '/projected_map')],
     )
 
     # 2D scan for slam_toolbox and the local costmap obstacle layer.
@@ -202,21 +257,52 @@ def _pipeline(context):
         ]
     )
 
-    # The local costmap's footprint, widened by the arms held ahead of the body (the
-    # body polygon alone during an arm goal); the global costmap keeps the fixed one
-    # (golem_slam/dynamic_footprint.py).
+    # The local costmap's footprint, widened by the arms held ahead of the body and what the
+    # hands hold; the global costmap keeps the fixed one (golem_slam/dynamic_footprint.py).
+    # SAFETY: in Humble every footprint message can make MPPI's commands NaN until it is reset.
+    # The node sends as few as it can; the workspace node sends zero in place of NaN and has
+    # MPPI reset.
     dynamic_footprint_node = Node(
         package='golem_slam',
         executable='dynamic_footprint',
         name='dynamic_footprint',
         output='screen',
         parameters=[{'body_footprint': body_footprint,
-                     # [''], not []: an empty list has no type for a ROS parameter
-                     'arm_links': (profile['footprint']['arm_links']
-                                   if arm_footprint else ['']),
+                     'arm_links': profile['footprint']['arm_links'],
                      'padding': profile['footprint']['padding'],
                      'use_sim_time': use_sim_time}],
         remappings=[('footprint', '/local_costmap/footprint')],
+    )
+
+    # Between Nav2 and its velocity smoother: stops the drive when the robot's pose is old or
+    # the arms are not where Nav2 can keep them clear.
+    # Also the workspace polygon the operator confirms: keepout masks for both costmaps, and
+    # the same stop past the stop margin. Nav2 is unbounded until then.
+    workspace_node = Node(
+        package='golem_slam',
+        executable='workspace',
+        name='workspace',
+        output='screen',
+        parameters=[{'polygon_file': polygon,
+                     'confirmed': confirmed,
+                     'footprint': ParameterValue(body_footprint, value_type=str),
+                     'stop_margin': float(profile['workspace']['stop_margin']),
+                     'max_speed': float(profile['workspace']['max_speed']),
+                     'reach_max': float(profile['footprint']['reach_max']),
+                     'arms_tucked': ParameterValue(profile['footprint']['arms_tucked'],
+                                                   value_type=str),
+                     'use_sim_time': use_sim_time}],
+    )
+
+    # Saves the map and the confirmed polygon as a named place, on /places/save only.
+    places_node = Node(
+        package='golem_slam',
+        executable='places',
+        name='places',
+        output='screen',
+        parameters=[{'places_dir': LaunchConfiguration('places_dir'),
+                     'robot': robot,
+                     'use_sim_time': use_sim_time}],
     )
 
     # 2D SLAM on the scan: the map frame and map -> odom.
@@ -240,7 +326,7 @@ def _pipeline(context):
     )
 
     # Nav2's navigation half only: slam_toolbox provides map -> odom and
-    # octomap_server the map (/projected_map), so no map_server or AMCL runs.
+    # floor_map the map (/projected_map), so no map_server or AMCL runs.
     # nav2_bringup's navigation_launch.py starts the servers under
     # lifecycle_manager_navigation with autostart.
     nav2_bringup_dir = get_package_share_directory('nav2_bringup')
@@ -261,10 +347,11 @@ def _pipeline(context):
     smoother_remap = ([] if nav_cmd_vel_topic == DEFAULT_NAV_CMD_VEL_TOPIC else
                       [SetRemap(src='velocity_smoother:cmd_vel_smoothed', dst=nav_cmd_vel_topic)])
     nav2_launch = GroupAction(actions=[
-        # Humble's navigation_launch remaps the controller's cmd_vel to the
-        # velocity smoother's input but not the recoveries'; this node-scoped rule
-        # sends every Nav2 command through the smoother and its limits.
-        SetRemap(src='behavior_server:cmd_vel', dst='cmd_vel_nav'),
+        # SAFETY: the controller's and the recoveries' velocities go to the workspace node,
+        # which passes them to the velocity smoother's input (cmd_vel_nav) only while the
+        # robot's pose is fresh. Node-scoped, they come before navigation_launch's own remap.
+        SetRemap(src='controller_server:cmd_vel', dst='cmd_vel_unchecked'),
+        SetRemap(src='behavior_server:cmd_vel', dst='cmd_vel_unchecked'),
         *smoother_remap,
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -279,13 +366,24 @@ def _pipeline(context):
     ])
 
     return [livox_frame_tf, fast_lio_node, body_to_pelvis_node, level_odom_node,
-            self_filter_node, level_cloud_node, octomap_node, pointcloud_to_laserscan_node,
-            slam_toolbox_node, dynamic_footprint_node, nav2_launch]
+            self_filter_node, level_cloud_node, octomap_node, floor_map_node,
+            pointcloud_to_laserscan_node, slam_toolbox_node, dynamic_footprint_node,
+            workspace_node, places_node, nav2_launch]
 
 
 def _robot_file(name):
     """Return config/<robot>/<name> for the robot argument, as a substitution."""
     return PathJoinSubstitution([_config_dir(), LaunchConfiguration('robot'), name])
+
+
+def load_map_argument():
+    """Return the declaration of the argument that loads a place, for the bringups too."""
+    return DeclareLaunchArgument(
+        'load_map', default_value='',
+        description='the saved place to start in: its octree and boundary polygon (ros2 run '
+                    'golem_slam place list); empty: a new map. The robot finds itself in the '
+                    'octree while it stands still. The simulator confirms the polygon at once; '
+                    'on the real robot confirm it once the scan fits the map')
 
 
 def generate_launch_description():
@@ -313,9 +411,9 @@ def generate_launch_description():
                                           '/cmd_vel (default) drives the legs directly; '
                                           'another (the lmg bringups: /nav_cmd_vel) is for '
                                           'a controller that arbitrates it with /cmd_vel'),
-        DeclareLaunchArgument('arm_footprint', default_value='true',
-                              description="true: the local costmap's footprint is widened by "
-                                          "the arms (pipeline.yaml's footprint.arm_links); "
-                                          'false: the body polygon alone'),
+        DeclareLaunchArgument('places_dir', default_value=places.storage_dir(),
+                              description='the folder of the saved places (path), which '
+                                          '/places/save writes to and load_map reads'),
+        load_map_argument(),
         OpaqueFunction(function=_pipeline),
     ])

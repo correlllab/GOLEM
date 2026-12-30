@@ -6,8 +6,9 @@ IMU) is then compared with the robot's model. In order, on the wall clock:
 
 1. at once, with record_bag (default false), the bag: ros2 bag record of BAG_TOPICS into
    <bag_dir>/<bag_name>;
-2. at once, estop_node, the hardware estop box (as every H1-2 bringup runs it);
-3. after safety_delay, golem_safety's safety_node (its safety.launch.py) on this package's
+2. at once, estop_node, the hardware estop box (golem_safety's safety_real.launch.py or
+   safety_sim.launch.py, which every H1-2 bringup includes, starts it and safety_node);
+3. after safety_delay, golem_safety's safety_node on this package's
    config/h12/zero_torque_full.yaml: full-body mode, kp, kd and tau clipped to 0 and the
    estop position range widened by 0.5 rad (the config's comments);
 4. after zero_torque_delay, set_zero_torque, which publishes the zero-torque command on
@@ -32,6 +33,7 @@ import os
 from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from golem_safety.running_stack import one_stack_only
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
 from launch.actions import OpaqueFunction, TimerAction
@@ -39,7 +41,6 @@ from launch.conditions import evaluate_condition_expression
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 
 ROBOT = 'h12'
 # The topics the bag keeps: the measured state the model is compared with, the commands that
@@ -60,9 +61,43 @@ def default_bag_dir() -> Path:
     return Path(get_package_prefix('golem_sys_id')).parents[1] / 'bags'
 
 
-def sim_estop_port() -> str:
-    """Return the H1-2 sims' estop box, socket://127.0.0.1:<15700 + ROS_DOMAIN_ID>."""
-    return f"socket://127.0.0.1:{15700 + int(os.environ.get('ROS_DOMAIN_ID') or 0)}"
+def estop_argument(sim: bool) -> DeclareLaunchArgument:
+    """Declare estop_serial_port, for the real robot (sim False) or a sim."""
+    box = 'the box the sim serves' if sim else 'the real box, found on USB serial'
+    return DeclareLaunchArgument(
+        'estop_serial_port', default_value='',
+        description=f"estop_node's serial_port: empty for {box}, or a port or "
+                    'socket://<host>:<port>')
+
+
+def safety_actions(text, sim: bool, config: str) -> list:
+    """Start the estop and the only body command relay before the test publisher."""
+    share = get_package_share_directory('golem_sys_id')
+    # SAFETY: safety_node refuses safety_sim on ROS domain 0, the real robot's bus.
+    launch_file = 'safety_sim.launch.py' if sim else 'safety_real.launch.py'
+    return [
+        # estop_node, and safety_node, the only writer of /lowcmd, on the selected test config.
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory('golem_safety'), 'launch', launch_file)),
+            launch_arguments={
+                'robot': ROBOT,
+                'config': os.path.join(share, 'config', ROBOT, config),
+                'estop_serial_port': text('estop_serial_port'),
+                'start_delay': text('safety_delay'),
+            }.items(),
+        ),
+    ]
+
+
+def record_bag(out: Path, use_sim_time: bool) -> ExecuteProcess:
+    """Record the same topics before any test commands are issued."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return ExecuteProcess(
+        cmd=['ros2', 'bag', 'record', '-o', str(out)] + BAG_TOPICS
+        + (['--use-sim-time'] if use_sim_time else []),
+        output='screen',
+    )
 
 
 def _actions(context: LaunchContext, sim: bool) -> list:
@@ -77,7 +112,6 @@ def _actions(context: LaunchContext, sim: bool) -> list:
 
     # The sim runs every node on its /clock; the real robot on the wall and boot clocks.
     use_sim_time = sim
-    share = get_package_share_directory('golem_sys_id')
     actions = []
 
     if flag('record_bag'):
@@ -86,42 +120,9 @@ def _actions(context: LaunchContext, sim: bool) -> list:
         out = bag_dir / bag_name
         if out.exists():
             raise RuntimeError(f'h12_zero_motors: not starting: the bag {out} already exists')
-        bag_dir.mkdir(parents=True, exist_ok=True)
-        # The bag, first, so it holds the robot's state from before the motors are commanded.
-        actions.append(ExecuteProcess(
-            cmd=['ros2', 'bag', 'record', '-o', str(out)] + BAG_TOPICS
-            + (['--use-sim-time'] if use_sim_time else []),
-            output='screen',
-        ))
-
+        actions.append(record_bag(out, use_sim_time))
+    actions += safety_actions(text, sim, 'zero_torque_full.yaml')
     actions += [
-        # The hardware estop box, published for safety_node.
-        Node(
-            package='estop',
-            executable='estop_node',
-            name='estop_node',
-            parameters=[{
-                'use_sim_time': use_sim_time,
-                'serial_port': ParameterValue(text('estop_serial_port'), value_type=str),
-            }],
-            output='screen',
-            emulate_tty=True,
-        ),
-        # The only writer of /lowcmd, on the zero-torque config.
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(os.path.join(
-                get_package_share_directory('golem_safety'), 'launch', 'safety.launch.py')),
-            launch_arguments={
-                'robot': ROBOT,
-                'config': os.path.join(share, 'config', ROBOT, 'zero_torque_full.yaml'),
-                # SAFETY: safety_node refuses sim:=true on ROS domain 0, the real robot's bus.
-                'sim': str(sim).lower(),
-                # SAFETY: the H1-2 always runs with its estop.
-                'use_estop': 'true',
-                'use_sim_time': str(use_sim_time).lower(),
-                'start_delay': text('safety_delay'),
-            }.items(),
-        ),
         # The zero-torque command on golem_safety's full-body input.
         TimerAction(period=float(text('zero_torque_delay')), actions=[
             Node(
@@ -143,13 +144,8 @@ def _actions(context: LaunchContext, sim: bool) -> list:
 
 def zero_motors_description(sim: bool) -> LaunchDescription:
     """Declare the arguments and return the zero-torque run, real (sim False) or sim."""
-    estop_port = sim_estop_port() if sim else ''
     return LaunchDescription([
-        DeclareLaunchArgument(
-            'estop_serial_port', default_value=estop_port,
-            description="estop_node's serial_port: empty to find the real box on USB "
-                        "serial, or a sim box's socket://127.0.0.1:<port> (default "
-                        f"'{estop_port}')"),
+        estop_argument(sim),
         DeclareLaunchArgument(
             'safety_delay', default_value='3.0',
             description='s (wall clock) before safety_node starts, >= 0; must cover the '
@@ -172,5 +168,7 @@ def zero_motors_description(sim: bool) -> LaunchDescription:
             'bag_name', default_value='',
             description='the bag\'s name, a directory <bag_dir>/<bag_name> that must not '
                         'exist yet; empty for h12_zero_motors_<YYYYmmdd-HHMMSS>'),
+        # SAFETY: before any process, the bag recorder's too, on a robot that is being driven.
+        *([] if sim else [one_stack_only()]),
         OpaqueFunction(function=_actions, args=[sim]),
     ])

@@ -1,27 +1,23 @@
 Panels:
   - Class: rviz_common/Displays
-    Help Height: 78
+    Help Height: 0
     Name: Displays
     Property Tree Widget:
       Expanded:
         - /Global Options1
         - /Status1
-        - /RobotModel1/Status1
         - /RobotModel1/Description Topic1
-        - /TF1
         - /TF1/Frames1
         - /cloud_body_filtered1/Topic1
         - /cloud_registered_body1/Topic1
+        - /LeftDepthImage1
+        - /LeftDepthImage1/Topic1
+        - /LeftColorImage1
+        - /RightDepthImage1
       Splitter Ratio: 0.5
-    Tree Height: 1085
+    Tree Height: 1149
   - Class: rviz_common/Selection
     Name: Selection
-  - Class: rviz_common/Tool Properties
-    Expanded:
-      - /2D Goal Pose1
-      - /Publish Point1
-    Name: Tool Properties
-    Splitter Ratio: 0.5886790156364441
   - Class: rviz_common/Views
     Expanded:
       - /Current View1
@@ -32,6 +28,8 @@ Panels:
     Name: Time
     SyncMode: 0
     SyncSource: cloud_body_filtered
+  - Class: golem_rviz/OperatorPanel
+    Name: GOLEM
 Visualization Manager:
   Class: ""
   Displays:
@@ -197,6 +195,10 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
+        livox_imu_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
         livox_link:
           Alpha: 1
           Show Axes: false
@@ -377,6 +379,16 @@ Visualization Manager:
           Value: true
         left_graspgenx_frame:
           Value: true
+        left_hand_color_frame:
+          Value: true
+        left_hand_color_optical_frame:
+          Value: true
+        left_hand_depth_frame:
+          Value: true
+        left_hand_depth_optical_frame:
+          Value: true
+        left_hand_link:
+          Value: true
         left_hip_pitch_link:
           Value: false
         left_hip_roll_link:
@@ -415,6 +427,10 @@ Visualization Manager:
           Value: false
         lg_right_rocker:
           Value: false
+        livox_frame:
+          Value: true
+        livox_imu_link:
+          Value: true
         livox_link:
           Value: true
         logo_link:
@@ -453,6 +469,16 @@ Visualization Manager:
           Value: true
         right_graspgenx_frame:
           Value: true
+        right_hand_color_frame:
+          Value: true
+        right_hand_color_optical_frame:
+          Value: true
+        right_hand_depth_frame:
+          Value: true
+        right_hand_depth_optical_frame:
+          Value: true
+        right_hand_link:
+          Value: true
         right_hip_pitch_link:
           Value: false
         right_hip_roll_link:
@@ -472,6 +498,8 @@ Visualization Manager:
         right_wrist_roll_link:
           Value: false
         right_wrist_yaw_link:
+          Value: true
+        stance:
           Value: true
         torso_link:
           Value: true
@@ -502,6 +530,8 @@ Visualization Manager:
                           right_ankle_pitch_link:
                             right_ankle_roll_link:
                               {}
+                  stance:
+                    {}
                   torso_link:
                     head_camera_link:
                       head_link:
@@ -525,6 +555,13 @@ Visualization Manager:
                                   left_graspgenx_frame:
                                     {}
                                   lg_mount:
+                                    left_hand_link:
+                                      left_hand_color_frame:
+                                        left_hand_color_optical_frame:
+                                          {}
+                                      left_hand_depth_frame:
+                                        left_hand_depth_optical_frame:
+                                          {}
                                     lg_base_bot:
                                       lg_base_top:
                                         lg_left_crank:
@@ -536,7 +573,10 @@ Visualization Manager:
                                             lg_right_rocker:
                                               {}
                     livox_link:
-                      {}
+                      livox_frame:
+                        {}
+                      livox_imu_link:
+                        {}
                     logo_link:
                       {}
                     right_shoulder_pitch_link:
@@ -557,6 +597,13 @@ Visualization Manager:
                                           rg_right_finger:
                                             rg_right_rocker:
                                               {}
+                                    right_hand_link:
+                                      right_hand_color_frame:
+                                        right_hand_color_optical_frame:
+                                          {}
+                                      right_hand_depth_frame:
+                                        right_hand_depth_optical_frame:
+                                          {}
                                   right_grasp_frame:
                                     {}
                                   right_graspgenx_frame:
@@ -596,6 +643,40 @@ Visualization Manager:
         Value: /projected_map_updates
       Use Timestamp: false
       Value: true
+    - Alpha: 0.5
+      Autocompute Intensity Bounds: false
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: kind
+      Class: rviz_default_plugins/PointCloud2
+      Color: 255; 255; 255
+      Color Transformer: Intensity
+      Decay Time: 0
+      Enabled: true
+      Invert Rainbow: true
+      Max Color: 255; 255; 255
+      Max Intensity: 3
+      Min Color: 0; 0; 0
+      Min Intensity: 0
+      Name: Floor_Map
+      Position Transformer: XYZ
+      Selectable: true
+      Size (Pixels): 3
+      Size (m): 0.09000000357627869
+      Style: Flat Squares
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /floor_map
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
@@ -611,7 +692,7 @@ Visualization Manager:
       Enabled: true
       Invert Rainbow: false
       Max Color: 255; 255; 255
-      Max Intensity: 255
+      Max Intensity: 155
       Min Color: 0; 0; 0
       Min Intensity: 0
       Name: cloud_body_filtered
@@ -709,40 +790,6 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 2.2247314453125
-        Min Value: -1.073204755783081
-        Value: true
-      Axis: Z
-      Channel Name: intensity
-      Class: rviz_default_plugins/PointCloud2
-      Color: 255; 255; 255
-      Color Transformer: AxisColor
-      Decay Time: 0
-      Enabled: false
-      Invert Rainbow: false
-      Max Color: 255; 255; 255
-      Max Intensity: 0
-      Min Color: 0; 0; 0
-      Min Intensity: 0
-      Name: LivoxPointCloud2
-      Position Transformer: XYZ
-      Selectable: true
-      Size (Pixels): 3
-      Size (m): 0.009999999776482582
-      Style: Flat Squares
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Value: /livox/pointcloud
-      Use Fixed Frame: true
-      Use rainbow: true
-      Value: false
-    - Alpha: 1
-      Autocompute Intensity Bounds: true
-      Autocompute Value Bounds:
         Max Value: 10
         Min Value: -10
         Value: true
@@ -837,7 +884,7 @@ Visualization Manager:
         Value: /realsense/head/color/image_raw/compressed
       Value: true
     - Class: rviz_default_plugins/Image
-      Enabled: false
+      Enabled: true
       Max Value: 1
       Median window: 5
       Min Value: 0
@@ -848,10 +895,10 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/left_hand/aligned_depth_to_color/image_raw
-      Value: false
+        Value: /realsense/left_hand/aligned_depth_to_color/image_raw/compressedDepth
+      Value: true
     - Class: rviz_default_plugins/Image
-      Enabled: false
+      Enabled: true
       Max Value: 1
       Median window: 5
       Min Value: 0
@@ -862,10 +909,10 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/left_hand/color/image_raw
-      Value: false
+        Value: /realsense/left_hand/color/image_rect_raw/compressed
+      Value: true
     - Class: rviz_default_plugins/Image
-      Enabled: false
+      Enabled: true
       Max Value: 1
       Median window: 5
       Min Value: 0
@@ -876,10 +923,10 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/right_hand/aligned_depth_to_color/image_raw
-      Value: false
+        Value: /realsense/right_hand/aligned_depth_to_color/image_raw/compressedDepth
+      Value: true
     - Class: rviz_default_plugins/Image
-      Enabled: false
+      Enabled: true
       Max Value: 1
       Median window: 5
       Min Value: 0
@@ -890,8 +937,8 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/right_hand/color/image_raw
-      Value: false
+        Value: /realsense/right_hand/color/image_rect_raw/compressed
+      Value: true
     - Alpha: 0.699999988079071
       Class: rviz_default_plugins/Map
       Color Scheme: map
@@ -912,7 +959,7 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /map_updates
       Use Timestamp: false
-      Value: true
+      Value: false
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
@@ -1169,7 +1216,7 @@ Visualization Manager:
       Color: 255; 255; 255
       Color Transformer: RGB8
       Decay Time: 0
-      Enabled: true
+      Enabled: false
       Invert Rainbow: false
       Max Color: 255; 255; 255
       Max Intensity: 4096
@@ -1188,74 +1235,6 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Best Effort
         Value: /realsense/head/depth/color/points
-      Use Fixed Frame: true
-      Use rainbow: true
-      Value: true
-    - Alpha: 1
-      Autocompute Intensity Bounds: true
-      Autocompute Value Bounds:
-        Max Value: 10
-        Min Value: -10
-        Value: true
-      Axis: Z
-      Channel Name: intensity
-      Class: rviz_default_plugins/PointCloud2
-      Color: 255; 255; 255
-      Color Transformer: RGB8
-      Decay Time: 0
-      Enabled: false
-      Invert Rainbow: false
-      Max Color: 255; 255; 255
-      Max Intensity: 4096
-      Min Color: 0; 0; 0
-      Min Intensity: 0
-      Name: LeftHandPC2
-      Position Transformer: XYZ
-      Selectable: true
-      Size (Pixels): 3
-      Size (m): 0.004999999888241291
-      Style: Flat Squares
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Value: /realsense/left_hand/depth/color/points
-      Use Fixed Frame: true
-      Use rainbow: true
-      Value: false
-    - Alpha: 1
-      Autocompute Intensity Bounds: true
-      Autocompute Value Bounds:
-        Max Value: 10
-        Min Value: -10
-        Value: true
-      Axis: Z
-      Channel Name: intensity
-      Class: rviz_default_plugins/PointCloud2
-      Color: 255; 255; 255
-      Color Transformer: RGB8
-      Decay Time: 0
-      Enabled: false
-      Invert Rainbow: false
-      Max Color: 255; 255; 255
-      Max Intensity: 4096
-      Min Color: 0; 0; 0
-      Min Intensity: 0
-      Name: RightHandPC2
-      Position Transformer: XYZ
-      Selectable: true
-      Size (Pixels): 3
-      Size (m): 0.004999999888241291
-      Style: Flat Squares
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Value: /realsense/right_hand/depth/color/points
       Use Fixed Frame: true
       Use rainbow: true
       Value: false
@@ -1285,7 +1264,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/left_hand/color/image_raw/compressed/annotated
+        Value: /realsense/left_hand/color/image_rect_raw/compressed/annotated
       Value: false
     - Class: rviz_default_plugins/Image
       Enabled: false
@@ -1299,7 +1278,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /realsense/right_hand/color/image_raw/compressed/annotated
+        Value: /realsense/right_hand/color/image_rect_raw/compressed/annotated
       Value: false
     - Class: rviz_default_plugins/Image
       Enabled: false
@@ -1314,6 +1293,77 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Best Effort
         Value: /skill/grasp/servo_image
+      Value: false
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: WorkSpaceMarkerArray
+      Namespaces:
+        workspace: true
+      Topic:
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /workspace/markers
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: FrontierMarkers
+      Namespaces:
+        {}
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /frontier_explore/frontiers
+      Value: true
+    - Class: rviz_default_plugins/Marker
+      Enabled: true
+      Name: L_Hand_Extent
+      Namespaces:
+        left: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /hand_extent/left
+      Value: true
+    - Class: rviz_default_plugins/Marker
+      Enabled: true
+      Name: R_Hand_Extent
+      Namespaces:
+        right: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /hand_extent/right
+      Value: true
+    - Alpha: 0.30000001192092896
+      Class: rviz_default_plugins/Map
+      Color Scheme: costmap
+      Draw Behind: false
+      Enabled: false
+      Name: WorkspaceKeepout
+      Topic:
+        Depth: 5
+        Durability Policy: Transient Local
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /workspace/global_keepout
+      Update Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /workspace/global_keepout_updates
+      Use Timestamp: false
       Value: false
   Enabled: true
   Global Options:
@@ -1361,28 +1411,30 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 3.4968740940093994
+      Distance: 6.680454730987549
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 0
-        Y: 0
-        Z: 0
+        X: -0.229458749294281
+        Y: 1.2065125703811646
+        Z: 0.10547094792127609
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.149796724319458
+      Pitch: 0.9847966432571411
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz)
-      Yaw: 0.24309346079826355
+      Yaw: 0.353089839220047
     Saved: ~
 Window Geometry:
   Displays:
+    collapsed: false
+  GOLEM:
     collapsed: false
   HeadAnnotatedImage:
     collapsed: false
@@ -1392,14 +1444,14 @@ Window Geometry:
     collapsed: false
   Height: 1376
   Hide Left Dock: false
-  Hide Right Dock: true
+  Hide Right Dock: false
   LeftColorImage:
     collapsed: false
   LeftDepthImage:
     collapsed: false
   LeftHandAnnotatedImage:
     collapsed: false
-  QMainWindow State: 000000ff00000000fd000000040000000000000156000004c6fc0200000008fb0000001200530065006c0065006300740069006f006e00000001e10000009b0000005c00fffffffb0000001e0054006f006f006c002000500072006f007000650072007400690065007302000001ed000001df00000185000000a3fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb000000100044006900730070006c006100790073010000003b000004c6000000c700fffffffb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261000000010000010f000004c6fc0200000003fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000041000000780000000000000000fb0000000a00560069006500770073000000003b000004c6000000a000fffffffb0000001200530065006c0065006300740069006f006e010000025a000000b200000000000000000000000200000490000000a9fc0100000001fb0000000a00560069006500770073030000004e00000080000002e10000019700000003000004dd0000003efc0100000002fb0000000800540069006d00650100000000000004dd0000025300fffffffb0000000800540069006d0065010000000000000450000000000000000000000381000004c600000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd0000000400000000000002530000050afc020000000dfb0000001200530065006c0065006300740069006f006e000000003b0000012c0000005c00fffffffb0000001e0054006f006f006c002000500072006f007000650072007400690065007302000001ed000001df00000185000000a3fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb000000100044006900730070006c006100790073010000003b000004b8000000c700fffffffb0000000800540069006d006501000004f90000004c0000003700fffffffb0000002c004c00650066007400480061006e00640041006e006e006f007400610074006500640049006d0061006700650000000000ffffffff0000002800fffffffb0000002e0052006900670068007400480061006e00640041006e006e006f007400610074006500640049006d0061006700650000000000ffffffff0000002800fffffffb0000002400480065006100640041006e006e006f007400610074006500640049006d0061006700650000000000ffffffff0000002800fffffffb000000140053006500720076006f0049006d0061006700650000000000ffffffff0000002800ffffff000000010000010f0000050afc0200000009fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000041000000780000000000000000fb0000001e005200690067006800740043006f006c006f00720049006d006100670065010000003b000000d20000002800fffffffb0000001e00520069006700680074004400650070007400680049006d0061006700650100000113000000d30000002800fffffffb0000001c004c0065006600740043006f006c006f00720049006d00610067006501000001ec000000d20000002800fffffffb0000001c004c006500660074004400650070007400680049006d00610067006501000002c4000000d30000002800fffffffb0000001c00480065006100640043006f006c006f00720049006d006100670065010000039d000000d00000002800fffffffb0000001c0048006500610064004400650070007400680049006d0061006700650100000473000000d20000002800fffffffb0000000a0056006900650077007300000002f70000020a000000a000fffffffb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000009ba000000a9fc0100000001fb0000000a00560069006500770073030000004e00000080000002e10000019700000003000009ba00000161fc0100000002fb0000000800540069006d00650100000000000004500000000000000000fb0000000a0047004f004c0045004d03000000000000002200000780000004160000064c0000050a00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   RightColorImage:
     collapsed: false
   RightDepthImage:
@@ -1412,10 +1464,8 @@ Window Geometry:
     collapsed: false
   Time:
     collapsed: false
-  Tool Properties:
-    collapsed: false
   Views:
-    collapsed: true
-  Width: 1245
+    collapsed: false
+  Width: 2490
   X: 1990
   Y: 27

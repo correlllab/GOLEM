@@ -2,8 +2,8 @@
 
     ros2 run golem_ompl arm_planner_server --ros-args -p robot:=h12 -p config:=safety_split
 
-Parameters: robot (required; a robot with data in golem_upper_ik's config/) and config
-(required; a golem_upper_ik controller config name under share/golem_upper_ik/config/<robot>/,
+Parameters: robot (required; a robot with data in golem_control's config/) and config
+(required; a golem_control IK config name under share/golem_control/config/<robot>/ik/,
 or a path), whose planner section, controller.d_min, controller.timeout and clip range the
 planner runs on (ArmPlanner).
 
@@ -16,8 +16,11 @@ obstacle_max_age (s of robot time, default 2.0) how old a cloud may be, and voxe
 obstacle_padding, self_filter_padding, endpoint_clearance (m) and obstacle_region (pelvis frame,
 m) the check's settings (voxel_obstacles.ObstacleSettings). Each plan transforms each topic's
 latest cloud into the pelvis frame through TF; a topic with no cloud yet, a cloud older than
-obstacle_max_age or one TF cannot place refuses the plan (ERROR), so a plan never runs on less
-than the obstacles it was configured with.
+obstacle_max_age or stamped over MAX_CLOCK_LEAD ahead, or one TF cannot place refuses the plan
+(ERROR), so a plan never runs on less than the obstacles it was configured with. A pose goal
+out of reach plans to the closest pose the IK reached (PLANNED_APPROXIMATE) against the same
+clouds checked with no clearance around the targets, only around the grasp frames' start
+(ArmPlanner.plan_pose_goal).
 
 At start the node builds the robot's models in the config's clip range, then serves
 /plan_arm_trajectory (custom_ros_messages/PlanArmTrajectory), so the service appearing means
@@ -28,7 +31,7 @@ budgets are s of steady time; the returned path is timed in s of robot time.
 """
 import os
 
-# One BLAS thread before numpy loads, as frame_task_server: the planner is single-threaded
+# One BLAS thread before numpy loads, as upper_control_node: the planner is single-threaded
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
@@ -53,9 +56,10 @@ from golem_ompl.arm_planner import (  # noqa: E402
     ARMS, ArmPlanner, NoSolutionFound, PlanRefused, unavailable_reason,
 )
 from golem_ompl.voxel_obstacles import DEFAULT_OBSTACLES, ObstacleSettings  # noqa: E402
-from golem_upper_ik.config import load_controller_config  # noqa: E402
-from golem_upper_ik.profile import load_profile  # noqa: E402
-from golem_upper_ik.ros2.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
+from golem_safety.console import never_wait_for_terminal  # noqa: E402
+from golem_control.lifecycle.ik_config import load_ik_config  # noqa: E402
+from golem_control.model.profile import load_profile  # noqa: E402
+from golem_control.ros.utility import pose_to_matrix, robot_parameter, run  # noqa: E402
 
 __all__ = ['PLAN_SERVICE', 'PlannerServer', 'main', 'parse_request']
 
@@ -63,11 +67,17 @@ __all__ = ['PLAN_SERVICE', 'PlannerServer', 'main', 'parse_request']
 PLAN_SERVICE = '/plan_arm_trajectory'
 # the frame every pose goal is in
 POSE_FRAME = 'pelvis'
+# SAFETY: s a cloud's stamp may be ahead of this node's clock. One further ahead, after a clock
+# reset or from another clock, would look fresh long after its publisher stopped. The
+# largest lead measured is 0.48 s, the robot's camera stamps against the desktop's clock; the
+# planner itself runs beside the sensors. This is twice that.
+MAX_CLOCK_LEAD = 1.0
 # the response's outcome for each ArmPlan outcome
 OUTCOMES = {
     'planned': PlanArmTrajectory.Response.PLANNED,
     'no_ik_solution': PlanArmTrajectory.Response.NO_IK_SOLUTION,
     'no_path': PlanArmTrajectory.Response.NO_PATH,
+    'planned_approximate': PlanArmTrajectory.Response.PLANNED_APPROXIMATE,
 }
 
 
@@ -108,14 +118,19 @@ def _non_negative(request, field):
 def parse_request(request, planner: ArmPlanner) -> dict:
     """Return a PlanArmTrajectory request as ArmPlanner's arguments; PlanRefused if malformed.
 
-    Returns measured_q (rad per body joint), start (rad per IK joint), limits ((body joints,
-    2) rad), timing (dt, frame_speed, max_acceleration, plan_timeout), ik_timeout, and either
-    targets ({arm: 4x4} for a pose goal) or goal and arms (a joint goal).
+    When start names the planner's torso_joints too, planning runs over upper_joints (torso/
+    waist + arms) for both pose goals and joint goals; otherwise it runs over arm_joints with
+    the torso/waist pinned at measured. Returns measured_q (rad per body joint), start (rad
+    per arm_joint or upper_joint), limits ((body joints, 2) rad), timing (dt, frame_speed,
+    max_acceleration, plan_timeout), ik_timeout, and either targets ({arm: 4x4} for a pose
+    goal) or goal and arms (a joint goal).
     """
     profile = planner.profile
     body = list(profile.body_joints)
     measured_q = _by_name(request.measured, body, 'measured')
-    start = _by_name(request.start, planner.arm_joints, 'start')
+    joints = (planner.upper_joints if set(request.start.name) & set(planner.torso_joints)
+              else planner.arm_joints)
+    start = _by_name(request.start, joints, 'start')
 
     lower, upper = list(request.position_lower), list(request.position_upper)
     if not lower and not upper:
@@ -168,10 +183,12 @@ def parse_request(request, planner: ArmPlanner) -> dict:
     arms = [arm for arm in ARMS
             if any(name in planner.arm_joint_names[arm] for name in named)]
     moving = [name for arm in arms for name in planner.arm_joint_names[arm]]
+    if joints is not planner.arm_joints and set(named) & set(planner.torso_joints):
+        moving = list(planner.torso_joints) + moving
     values = _by_name(request.goal_joints, moving, 'goal_joints')
     goal = start.copy()
     for name, value in zip(moving, values):
-        goal[planner.arm_joints.index(name)] = value
+        goal[joints.index(name)] = value
     parsed['goal'], parsed['arms'] = goal, arms
     return parsed
 
@@ -211,10 +228,10 @@ class PlannerServer(Node):
         self.config_name = self.declare_parameter('config', '').value
         if not self.config_name:
             raise ValueError(f'robot {self.robot}: the config parameter is required: a '
-                             'golem_upper_ik controller config name or path, e.g. '
+                             'golem_control IK config name or path, e.g. '
                              'config:=safety_split')
         self.summary = f'robot {self.robot}, config {self.config_name}'
-        self.config = load_controller_config(self.robot, self.config_name)
+        self.config = load_ik_config(self.robot, self.config_name)
         self._declare_obstacles()
         self.planner = None
         self.unavailable = None
@@ -263,8 +280,8 @@ class PlannerServer(Node):
     def obstacle_sources(self):
         """Return [(topic, points in the pelvis frame, inflation)], or None with no topics.
 
-        PlanRefused for a topic with no cloud yet, a cloud older than obstacle_max_age, or one
-        TF cannot place in the pelvis frame.
+        PlanRefused for a topic with no cloud yet, a cloud older than obstacle_max_age or
+        stamped over MAX_CLOCK_LEAD ahead, or one TF cannot place in the pelvis frame.
         """
         if not self.clouds:
             return None
@@ -277,6 +294,10 @@ class PlannerServer(Node):
             if age > self.obstacle_max_age:
                 raise PlanRefused(f'obstacles: the last cloud on {topic} is {age:.1f} s old '
                                   f'(obstacle_max_age {self.obstacle_max_age} s)')
+            if age < -MAX_CLOCK_LEAD:
+                raise PlanRefused(f'obstacles: the last cloud on {topic} is stamped {-age:.1f} s '
+                                  f'in the future (at most {MAX_CLOCK_LEAD} s), so its age is '
+                                  'unknown: check the clocks')
             try:
                 stamped = self.tf_buffer.lookup_transform(
                     POSE_FRAME, cloud.header.frame_id, Time(),
@@ -326,14 +347,19 @@ class PlannerServer(Node):
             if obstacles is not None:
                 kind += ' among ' + ', '.join(obstacles.summary)
             if 'targets' in parsed:
+                # SAFETY: the closest attempts of a target out of reach keep no clearance
+                # around the targets, so the hand never ends in an obstacle that excused
                 plan = self.planner.plan_pose_goal(
                     parsed['measured_q'], parsed['start'], parsed['targets'], parsed['timing'],
                     ik_timeout=parsed['ik_timeout'], log=self.get_logger().info,
-                    obstacles=obstacles)
+                    obstacles=obstacles,
+                    approximate_obstacles=lambda: self.planner.obstacle_checker(
+                        sources, parsed['measured_q'], parsed['start'], [],
+                        self.obstacle_settings))
             else:
                 plan = self.planner.plan_joint_goal(
-                    parsed['measured_q'], parsed['start'], parsed['goal'], parsed['arms'],
-                    parsed['timing'], obstacles=obstacles)
+                    parsed['measured_q'], parsed['start'], parsed['goal'], parsed['timing'],
+                    arms=parsed['arms'], obstacles=obstacles)
         except PlanRefused as error:
             return self._refuse(response, str(error))
         except NoSolutionFound as error:
@@ -348,9 +374,13 @@ class PlannerServer(Node):
         response.success = plan.outcome == 'planned'
         response.message = plan.message
         response.ik_seed = plan.seed
-        if response.success:
+        for arm, (distance, angle) in (plan.errors or {}).items():
+            setattr(response, f'{arm}_error_m', float(distance))
+            setattr(response, f'{arm}_error_rad', float(angle))
+        if plan.outcome in ('planned', 'planned_approximate'):
             dt = parsed['timing'][0]
-            names = list(self.planner.arm_joints)
+            upper = len(parsed['start']) == len(self.planner.upper_joints)
+            names = list(self.planner.upper_joints if upper else self.planner.arm_joints)
             response.trajectory.joint_names = names
             response.trajectory.points = [
                 JointTrajectoryPoint(positions=[float(value) for value in row],
@@ -373,7 +403,8 @@ class PlannerServer(Node):
 
 
 def main(args=None):
-    """Run the node until SIGINT or SIGTERM (golem_upper_ik's utility.run)."""
+    """Run the node until SIGINT or SIGTERM (golem_control's utility.run)."""
+    never_wait_for_terminal(1)  # OMPL's own lines; run() sees to stderr
     run('arm_planner_server', PlannerServer, args=args)
 
 

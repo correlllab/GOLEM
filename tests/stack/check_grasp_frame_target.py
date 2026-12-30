@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Move both H1-2 grasp frames forward and back through the real /grasp_frame_target server and score the motion.
 
-frame_task_server publishes /{left,right}_grasp_frame_pose in the pelvis frame (m, quaternion
+upper_control_node publishes /{left,right}_grasp_frame_pose in the pelvis frame (m, quaternion
 XYZW) for its grasp frames, the H1-2's left_grasp_frame and right_grasp_frame. LowState motor
 slots 13:20 and 20:27 are the left and right arm motors. The goal's timeout is robot time (sim
 time here), as are the phases, under a separate wall timeout. Writes a JSON report and exits 0
@@ -156,7 +156,6 @@ def main():
                 for pose in targets.values():
                     pose.position.x += args.offset
             goal = GraspFrameTarget.Goal()
-            goal.plan = False
             for side in ('left', 'right'):
                 target = PoseStamped(pose=targets[side])
                 target.header.frame_id = 'pelvis'

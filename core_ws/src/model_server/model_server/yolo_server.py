@@ -39,10 +39,9 @@ from functools import partial
 import numpy as np
 import torch
 
-import rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from model_server.lifecycle import spin_server
 from rclpy.qos import qos_profile_sensor_data
 
 from rcl_interfaces.msg import ParameterDescriptor, ParameterType
@@ -76,14 +75,14 @@ YOLO_NMS_IOU = 0.01
 YOLO_HALF = False
 
 # default of `image_topics`: the head and hand RealSense color streams
-# (cl_realsense's camera launch files enable their compressed transport)
+# (cl_realsense's camera launch files publish them, compressed too)
 DEFAULT_IMAGE_TOPICS = [
     "/realsense/head/color/image_raw/compressed",
-    "/realsense/left_hand/color/image_raw/compressed",
-    "/realsense/right_hand/color/image_raw/compressed",
+    "/realsense/left_hand/color/image_rect_raw/compressed",
+    "/realsense/right_hand/color/image_rect_raw/compressed",
 ]
 # default of `queries`: the battery-workcell classes YOLO_MODEL was fine-tuned
-# on, spelled exactly as its training labels; golem_skills' grasp_detection.GEMINI_NAMES
+# on, spelled exactly as its training labels; golem_skills' grasp_detection.LABEL_PHRASES
 # maps the same names to phrases
 DEFAULT_QUERIES = ["Bolt", "BusBar", "InteriorScrew", "Nut", "OrageCover",
                    "Screw", "ScrewHole"]
@@ -91,7 +90,7 @@ DEFAULT_PUBLISH_RATE_HZ = 5.0
 # appended to an image topic for its detection topic when `detection_topics` does not apply
 DETECTION_TOPIC_SUFFIX = "/detections"
 # The bundle's depth and intrinsics topics, derived from the image topic:
-#   /realsense/<cam>/color/image_raw/compressed
+#   /realsense/<cam>/color/image_raw/compressed (or image_rect_raw)
 #     -> /realsense/<cam>/aligned_depth_to_color/image_raw/compressedDepth
 #     -> /realsense/<cam>/color/camera_info
 # aligned_depth_to_color is depth resampled onto the COLOR grid, so the boxes
@@ -393,8 +392,7 @@ class YoloServer(Node):
         vis = self._draw_overlay(bgr, boxes, scores, class_ids, queries)
         if vis is not None:
             self._publish_annotated(channel, vis, msg.header)
-            if self.logger.visualize:
-                self._save_overlay_to_disk(rec, vis)
+            rec.save_overlay('overlay', vis)
         rec.finish(success=True, message="ok")
 
     def _build_bundle(self, channel, image_msg, boxes, scores, class_ids, queries):
@@ -457,30 +455,10 @@ class YoloServer(Node):
             self.get_logger().warn(
                 f'{channel.annotated_topic}: publish failed: {e}')
 
-    def _save_overlay_to_disk(self, rec, vis):
-        """Save the annotated frame to the model's log directory."""
-        try:
-            import cv2
-            cv2.imwrite(rec.path('overlay', 'png'), vis)
-        except Exception as e:
-            self.get_logger().warn(f'yolo overlay save failed: {e}')
-
 
 def RunYoloServer(args=None):
     """Spin a YoloServer on a MultiThreadedExecutor until interrupted."""
-    rclpy.init(args=args)
-    node = YoloServer()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    spin_server(YoloServer, args)
 
 
 if __name__ == "__main__":

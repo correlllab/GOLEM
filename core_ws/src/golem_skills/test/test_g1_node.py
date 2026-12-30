@@ -51,8 +51,8 @@ def _lookup(node, target, source):
 
 
 def test_g1_grasp_frames_are_on_tf_static(g1):
-    """golem_upper_ik's grasp frame on the palm and the convention frame on it are on TF."""
-    from golem_upper_ik.profile import load_profile
+    """golem_control's grasp frame on the palm and the convention frame on it are on TF."""
+    from golem_control.model.profile import load_profile
     left = load_profile('g1').grasp_frames[0]
     np.testing.assert_allclose(_lookup(g1, 'left_hand_palm_link', 'left_grasp_frame'),
                                left.offset, atol=1e-6)
@@ -70,14 +70,17 @@ def test_g1_grasp_frame_moves_target_the_pinch_frame(g1):
         sent.append(goal)
         return None
 
+    g1._last_leg_reading = g1._monotonic()
     _lookup(g1, 'left_dex3_grasp_frame', 'left_grasp_frame')
     g1._send_action = fake_send
     g1._last_beat = g1._monotonic()
     T = np.eye(4)
     T[:3, 3] = (0.35, 0.15, 0.05)
-    g1.move_frame_to('left_dex3_grasp_frame', matrix_to_pose(T), duration_sec=1.0)
+    offset = g1.robot.tool_frames['left_dex3_grasp_frame'].matrix()
+    # the hand is measured at the target, so the direct move is one goal
+    g1.measured_frame_pose = lambda _frame: matrix_to_pose(T @ np.linalg.inv(offset))
+    g1.move_frame_to('left_dex3_grasp_frame', matrix_to_pose(T), duration_sec=1.0, do_plan=False)
     assert len(sent) == 1
     goal = sent[0]
     assert goal.left.header.frame_id == 'pelvis' and goal.right.header.frame_id == ''
-    offset = g1.robot.tool_frames['left_dex3_grasp_frame'].matrix()
     np.testing.assert_allclose(pose_to_matrix(goal.left.pose) @ offset, T, atol=1e-9)

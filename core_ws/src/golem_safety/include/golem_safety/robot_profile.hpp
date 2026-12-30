@@ -42,7 +42,7 @@ const char * mode_name(Mode mode);
 
 // Hold everything the safety layer knows about one robot, read from
 // share/golem_safety/robots/<robot>.yaml (written by tools/generate_robot_data.py and read by
-// golem_upper_ik too).
+// golem_control too).
 struct RobotProfile
 {
   std::string robot;

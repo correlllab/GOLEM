@@ -1,11 +1,11 @@
 # Walking
 
-Walking uses HOMIE's pretrained policy, run by `golem_lowerbody_rl`'s leg node
-(`lowerbody_controller_node`, the H1-2's leg node too). These docs cover it in
+Walking uses HOMIE's pretrained policy, run by `golem_control`'s leg node
+(`lower_control_node`, the H1-2's leg node too). These docs cover it in
 the sim only.
 
 Every G1 sim bringup walks: `g1_sim.launch.py` always starts the leg node with
-policy `homie` and `golem_lowerbody_rl`'s `config/g1/sim.yaml` run config, with
+policy `homie` and `golem_control`'s `config/g1/sim.yaml` run config, with
 the safety layer on `sim_split` and the arm controller on its `sim_split`
 config. No launch argument turns it on or off. The robot starts hanging from
 the sim's elastic band, its leg motors off. Once `golem_safety` beats on
@@ -31,8 +31,8 @@ standing, then it walks 5 s at 0.3 m/s. A passing run ends with
 ## Drive it yourself
 
 ```bash
-# terminal 1: the sim, the spawn backed 2 m into open floor
-GOLEM_SPAWN_BACKOFF=2.0 docker/scripts/docker_run.sh robocasa --g1 --layout 9 --style 9 --seed 42
+# terminal 1: the sim, in a kitchen with open floor ahead of the robot
+docker/scripts/docker_run.sh robocasa --g1 --layout 34 --style 9 --seed 42
 # wait for "[golem_sim] ROS bridges up"
 
 # terminal 2: wait for the leg node's "elastic band released" line
@@ -49,15 +49,17 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.3}}"
 velocity and the default height 0.74`, then `elastic band released
 (/elastic_band/toggle: ...): the policy restarts from an empty history`;
 terminal 1 logs `[fall-logger] elastic band released at t=...`. The leg node
-drops a `/cmd_vel` that arrives before its policy starts. Once the band is
-off, the robot walks forward while the command is published. It stops once the
+drops a `/cmd_vel` that arrives before its policy starts, and logs `IGNORING`
+for one still being sent as the policy starts or the band lets go: stop
+publishing for a second, then start again. The robot walks forward while the
+command is published. It stops once the
 last command is older than `commands.timeout`
-(`core_ws/src/golem_lowerbody_rl/config/g1/sim.yaml`), so keep publishing at a
-steady rate. `/lowerbody/height` (`std_msgs/Float32`, m for HOMIE) sets the pelvis
+(`core_ws/src/golem_control/config/g1/sim.yaml`), so keep publishing at a
+steady rate. `/control/height` (`std_msgs/Float32`, m for HOMIE) sets the pelvis
 height (the package README's interfaces).
 
-`GOLEM_SPAWN_BACKOFF` backs the spawn off the counter into open floor, as the
-walk test does (its `WALK_BACKOFF`). The test is the tested path; this by-hand
+The robot starts at its layout's place in `golem_robocasa/spawns.yaml`; the walk
+test uses the same kitchen. The test is the tested path; this by-hand
 flow puts together the same parts.
 
 ## On the real robot
@@ -67,7 +69,7 @@ the leg node only with `start_position_verified:=true`, set after checking
 the robot's start pose; without it the leg motors stay off on the safety
 layer's zero-gain stream while the arms run. With it the node moves the legs to
 the default pose and holds them there until
-`ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger` starts the
+`ros2 service call /control/confirm_engage std_srvs/srv/Trigger` starts the
 policy, accepted once `rt/lowstate` has been steady for 1 s and the arm
 controller commands ([First real session](first-session.md)). The robot must be in Unitree's
 debug mode and on a gantry, since the split estop turns every motor off;
@@ -76,7 +78,7 @@ interlocks. A leg-node fault does not trip that estop: the safety layer
 holds the legs on the node's last command ([Safety layer](safety.md), Quiet
 inputs).
 
-More: the [golem_lowerbody_rl README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_lowerbody_rl/README.md)
+More: the [golem_control README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_control/README.md)
 (phases, faults, timing, run configs) and the
-[HOMIE README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_lowerbody_rl/policies/homie/README.md)
+[HOMIE README](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_control/policies/homie/README.md)
 (HOMIE, its credits and its non-commercial licence).

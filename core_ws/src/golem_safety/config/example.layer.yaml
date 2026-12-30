@@ -1,0 +1,10 @@
+# The keys of layers/<robot>.yaml: what a robot's safety layer runs beside safety_node.
+# safety_layer.py reads the file; every key is required and no other is allowed.
+
+# true|false: true for a robot with a hardware estop box. The layer then starts estop_node,
+# which reads the box, and safety_node runs with use_estop true.
+estop_box: true
+
+# true|false: true to start hand_wrench_node.py, which reports the wrench on each hand and stops
+# nothing. The robot then needs a hand_wrench/<robot>.yaml.
+hand_wrench: true

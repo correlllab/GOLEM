@@ -25,10 +25,9 @@ import torch
 import torch.nn.functional as F
 from PIL import Image as PILImage
 
-import rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from model_server.lifecycle import spin_server
 
 from cv_bridge import CvBridge
 
@@ -196,19 +195,7 @@ class EmbeddingServer(Node):
 
 def RunEmbeddingServer(args=None):
     """Spin an EmbeddingServer on a MultiThreadedExecutor until interrupted."""
-    rclpy.init(args=args)
-    node = EmbeddingServer()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    spin_server(EmbeddingServer, args)
 
 
 if __name__ == "__main__":

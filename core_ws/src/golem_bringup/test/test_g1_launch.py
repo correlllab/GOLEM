@@ -1,14 +1,14 @@
 """
 Test the G1's bringups: the leg node running HOMIE, and the configs they refuse.
 
-g1_core always starts golem_lowerbody_rl's leg node (lowerbody_controller_node, robot g1,
+g1_core always starts golem_control's leg node (lower_control_node, robot g1,
 policy homie) in the sim, and on the real robot only with start_position_verified:=true,
 as the H1-2's leg node is started. It runs the split-mode configs and refuses sim/real
 mixes, and the real and sim launches pass their settings on. g1_core starts golem_safety,
-golem_upper_ik, golem_ompl and golem_lowerbody_rl through their launch files, so the nodes are
+golem_control and golem_ompl through their launch files, so the nodes are
 read by walking those includes, as ros2 launch runs them. Needs the workspace built and
-sourced (golem_bringup, golem_ros2_models, golem_safety, golem_upper_ik, golem_ompl and
-golem_lowerbody_rl installed).
+sourced (golem_bringup, golem_ros2_models, golem_safety, golem_control and golem_ompl
+installed).
 """
 
 import importlib.util
@@ -33,20 +33,21 @@ def _package_launch(package, launch_file):
     return os.path.join(get_package_share_directory(package), 'launch', launch_file)
 
 
-SAFETY_LAUNCH = _package_launch('golem_safety', 'safety.launch.py')
-UPPER_IK_LAUNCH = _package_launch('golem_upper_ik', 'upper_ik.launch.py')
-ROBOT_STATE_LAUNCH = _package_launch('golem_upper_ik', 'robot_state.launch.py')
-LOWERBODY_LAUNCH = _package_launch('golem_lowerbody_rl', 'lowerbody.launch.py')
+SAFETY_LAUNCHES = {_package_launch('golem_safety', 'safety_sim.launch.py'),
+                   _package_launch('golem_safety', 'safety_real.launch.py')}
+UPPER_CONTROL_LAUNCH = _package_launch('golem_control', 'upper_control.launch.py')
+ROBOT_STATE_LAUNCH = _package_launch('golem_control', 'robot_state.launch.py')
+LOWER_CONTROL_LAUNCH = _package_launch('golem_control', 'lower_control.launch.py')
 PLANNER_LAUNCH = _package_launch('golem_ompl', 'planner.launch.py')
 # The shared packages' launch files, which the bringups include for their nodes.
-PACKAGE_LAUNCHES = {SAFETY_LAUNCH, UPPER_IK_LAUNCH, ROBOT_STATE_LAUNCH, LOWERBODY_LAUNCH,
-                    PLANNER_LAUNCH}
-LEGS = 'lowerbody_controller_node'
+PACKAGE_LAUNCHES = SAFETY_LAUNCHES | {UPPER_CONTROL_LAUNCH, ROBOT_STATE_LAUNCH,
+                                      LOWER_CONTROL_LAUNCH, PLANNER_LAUNCH}
+LEGS = 'lower_control_node'
 
 
 def _legs_started(config, delay, sim_time):
     """Return the leg node g1_core starts: HOMIE on run config config, delay s after launch."""
-    return Started('golem_lowerbody_rl', [], delay, {
+    return Started('golem_control', [], delay, {
         'robot': 'g1', 'config': config, 'policy': 'homie', 'use_sim_time': sim_time})
 
 
@@ -155,15 +156,15 @@ def _passed_to_core(launch_file, **args):
 
 def _configs(nodes):
     """
-    Return safety_node's and frame_task_server's config parameters, where started.
+    Return safety_node's and upper_control_node's config parameters, where started.
 
-    arm_planner_server runs on frame_task_server's config wherever both start.
+    arm_planner_server runs on upper_control_node's config wherever both start.
     """
-    if 'frame_task_server' in nodes:
+    if 'upper_control_node' in nodes:
         assert nodes['arm_planner_server'].parameters['config'] == \
-            nodes['frame_task_server'].parameters['config']
+            nodes['upper_control_node'].parameters['config']
     return {name: nodes[name].parameters['config']
-            for name in ('safety_node', 'frame_task_server') if name in nodes}
+            for name in ('safety_node', 'upper_control_node') if name in nodes}
 
 
 def _declared(launch_file):
@@ -176,8 +177,8 @@ def _refused(message, **args):
     """
     Assert that g1_core refuses to start with args, with message.
 
-    The pairing refusals are golem_upper_ik's (upper_ik: not starting: ...), the leg
-    node's golem_lowerbody_rl's (lowerbody: not starting: ...).
+    Both refusals are golem_control's: the pairing's (golem_control: not starting
+    upper_control_node: ...) and the leg node's (golem_control: not starting: ...).
     """
     with pytest.raises(RuntimeError, match='^' + re.escape(message)):
         _core_nodes(**args)
@@ -188,13 +189,13 @@ def test_sim_always_starts_the_legs():
     for args in (dict(), dict(start_position_verified='false'),
                  dict(start_position_verified='true')):
         nodes = _core_nodes(sim='true', **args)
-        assert _configs(nodes) == {'safety_node': 'sim_split', 'frame_task_server': 'sim_split'}
+        assert _configs(nodes) == {'safety_node': 'sim_split', 'upper_control_node': 'sim_split'}
         assert nodes[LEGS] == _legs_started('sim', 4.0, False)
 
     passed = _passed_to_core('g1_sim.launch.py')
     assert passed['sim'] == 'true'
     nodes = _core_nodes(**passed)
-    assert _configs(nodes) == {'safety_node': 'sim_split', 'frame_task_server': 'sim_split'}
+    assert _configs(nodes) == {'safety_node': 'sim_split', 'upper_control_node': 'sim_split'}
     assert nodes[LEGS] == _legs_started('sim', 4.0, True)
 
 
@@ -207,9 +208,9 @@ def test_real_starts_the_legs_only_when_verified():
         nodes = _core_nodes(**args)
         assert LEGS not in nodes
         assert {'robot_state_publisher', 'joint_state_publisher'} <= set(nodes)
-        assert _configs(nodes) == {'safety_node': 'split', 'frame_task_server': 'g1_split'}
+        assert _configs(nodes) == {'safety_node': 'split', 'upper_control_node': 'g1_split'}
     nodes = _core_nodes(start_position_verified='true')
-    assert _configs(nodes) == {'safety_node': 'split', 'frame_task_server': 'g1_split'}
+    assert _configs(nodes) == {'safety_node': 'split', 'upper_control_node': 'g1_split'}
     assert nodes[LEGS] == _legs_started('real', 4.0, False)
 
     # The real bringup passes the interlock on, false by default.
@@ -217,7 +218,7 @@ def test_real_starts_the_legs_only_when_verified():
     assert (passed['sim'], passed['start_position_verified']) == ('false', 'false')
     nodes = _core_nodes(**passed)
     assert LEGS not in nodes
-    assert _configs(nodes) == {'safety_node': 'split', 'frame_task_server': 'g1_split'}
+    assert _configs(nodes) == {'safety_node': 'split', 'upper_control_node': 'g1_split'}
     passed = _passed_to_core('g1_real_robot.launch.py', start_position_verified='true')
     assert passed['start_position_verified'] == 'true'
     assert _core_nodes(**passed)[LEGS] == _legs_started('real', 4.0, False)
@@ -227,20 +228,20 @@ def test_legs_start_after_the_controller():
     """The leg node starts locomotion_delay after the controller."""
     nodes = _core_nodes(start_position_verified='true')
     assert nodes['safety_node'].delay == 0.0
-    assert nodes['frame_task_server'].delay == 2.0
-    assert nodes[LEGS].delay == nodes['frame_task_server'].delay + 2.0
+    assert nodes['upper_control_node'].delay == 2.0
+    assert nodes[LEGS].delay == nodes['upper_control_node'].delay + 2.0
     nodes = _core_nodes(sim='true', controller_delay='1.0', locomotion_delay='1.5')
-    assert nodes['frame_task_server'].delay == 1.0
+    assert nodes['upper_control_node'].delay == 1.0
     assert nodes[LEGS].delay == 2.5
 
 
 def test_legs_get_their_own_arguments():
     """The leg include gets its own config and start_delay, not the ones an earlier include set."""
-    # upper_ik.launch.py and safety.launch.py set config and start_delay before it, and
+    # upper_control.launch.py and safety_sim.launch.py set config and start_delay before it, and
     # Humble includes are not scoped
     nodes = _core_nodes(sim='true', config='sim_split', start_delay='9.0', policy='almi')
     assert nodes[LEGS] == _legs_started('sim', 4.0, False)
-    path = os.path.join(get_package_share_directory('golem_lowerbody_rl'), 'config', 'g1',
+    path = os.path.join(get_package_share_directory('golem_control'), 'config', 'g1',
                         'sim.yaml')
     nodes = _core_nodes(sim='true', lowerbody_config=path)
     assert nodes[LEGS].parameters['config'] == path
@@ -251,7 +252,13 @@ def test_core_checks_the_legs_before_any_node():
     for sim, verified in (('true', 'false'), ('false', 'true')):
         actions = core._setup(_context(core.generate_launch_description(), sim=sim,
                                        start_position_verified=verified))
-        assert [_location(a) for a in actions[:2]] == [UPPER_IK_LAUNCH, LOWERBODY_LAUNCH]
+        assert [_location(a) for a in actions[:2]] == [UPPER_CONTROL_LAUNCH, LOWER_CONTROL_LAUNCH]
+
+
+def test_real_refuses_simulation_time():
+    """SAFETY: the real robot, which has no /clock, gets no safety layer with use_sim_time."""
+    _refused('golem_safety: safety_real.launch.py is not starting: use_sim_time is True',
+             sim='false', use_sim_time='true')
 
 
 def test_controller_config_follows_the_safety_config():
@@ -263,30 +270,31 @@ def test_controller_config_follows_the_safety_config():
         (dict(sim='true', safety_config='sim_split'), 'sim_split', 'sim_split'),
     ]:
         assert _configs(_core_nodes(**args)) == {'safety_node': safety,
-                                                 'frame_task_server': controller}
+                                                 'upper_control_node': controller}
 
 
 def test_custom_controller_config_is_refused():
     """A controller config other than the safety config's pair is refused."""
-    _refused('upper_ik: not starting: safety config "split" runs with controller config '
-             '"g1_split", not "custom"',
+    _refused('golem_control: not starting upper_control_node: safety config "split" runs with '
+             'controller config "g1_split", not "custom"',
              controller_config='custom', start_position_verified='true')
-    _refused('upper_ik: not starting: safety config "sim_split" runs with controller '
-             'config "sim_split", not "sim_custom"', sim='true', controller_config='sim_custom')
+    _refused('golem_control: not starting upper_control_node: safety config "sim_split" runs with '
+             'controller config "sim_split", not "sim_custom"',
+             sim='true', controller_config='sim_custom')
 
 
 @pytest.mark.parametrize('args, message', [
     (dict(safety_config='sim_split'),
-     'upper_ik: not starting: safety config "sim_split" is a sim config'),
+     'golem_control: not starting upper_control_node: safety config "sim_split" is a sim config'),
     (dict(controller_config='sim_split'),
-     'upper_ik: not starting: safety config "split" runs with controller config "g1_split", '
-     'not "sim_split"'),
+     'golem_control: not starting upper_control_node: safety config "split" runs with controller '
+     'config "g1_split", not "sim_split"'),
     (dict(controller_config='sim_fast'),
-     'upper_ik: not starting: safety config "split" runs with controller config "g1_split", '
-     'not "sim_fast"'),
+     'golem_control: not starting upper_control_node: safety config "split" runs with controller '
+     'config "g1_split", not "sim_fast"'),
     # The leg node's sim run config too, once the legs are verified.
     (dict(lowerbody_config='sim', start_position_verified='true'),
-     "lowerbody: not starting: run config 'sim' is for a simulator"),
+     "golem_control: not starting: run config 'sim' is for a simulator"),
 ])
 def test_real_refuses_sim_configs(args, message):
     """The real robot refuses every sim config, directly and through g1_real_robot."""
@@ -302,12 +310,13 @@ def test_real_refuses_sim_configs(args, message):
 
 @pytest.mark.parametrize('args, message', [
     (dict(safety_config='split'),
-     'upper_ik: not starting: safety config "split" is for the real robot'),
+     'golem_control: not starting upper_control_node: safety config "split" is for the real '
+     'robot'),
     (dict(controller_config='g1_split'),
-     'upper_ik: not starting: safety config "sim_split" runs with controller config '
-     '"sim_split", not "g1_split"'),
+     'golem_control: not starting upper_control_node: safety config "sim_split" runs with '
+     'controller config "sim_split", not "g1_split"'),
     (dict(lowerbody_config='real'),
-     "lowerbody: not starting: run config 'real' is for the real robot"),
+     "golem_control: not starting: run config 'real' is for the real robot"),
 ])
 def test_sim_refuses_real_configs(args, message):
     """The sim refuses every real config, directly and through g1_sim."""
@@ -323,16 +332,17 @@ def test_sim_refuses_real_configs(args, message):
 def test_core_refuses_a_safety_config_without_the_upper_body_channel():
     """The full safety config, with no upper-body input, is refused on both platforms."""
     for sim in ('false', 'true'):
-        _refused('upper_ik: not starting: safety config "full" is not one of the G1 pairs',
+        _refused('golem_control: not starting upper_control_node: safety config "full" is not '
+                 'one of the G1 pairs',
                  sim=sim, safety_config='full', start_position_verified='true')
 
 
 def test_core_checks_the_pairing_before_any_node():
-    """g1_core's first action is upper_ik.launch.py, whose pairing check refuses first."""
+    """g1_core's first action is upper_control.launch.py, whose pairing check refuses first."""
     for sim in ('false', 'true'):
         actions = core._setup(_context(core.generate_launch_description(), sim=sim))
         assert isinstance(actions[0], IncludeLaunchDescription)
-        assert _location(actions[0]) == UPPER_IK_LAUNCH
+        assert _location(actions[0]) == UPPER_CONTROL_LAUNCH
 
 
 def test_core_starts_the_shared_packages_through_their_launch_files():
@@ -348,7 +358,7 @@ def test_core_starts_the_shared_packages_through_their_launch_files():
         assert nodes['robot_state_publisher'].package == 'robot_state_publisher'
         assert nodes['robot_state_publisher'].delay == 0.0
         assert nodes['joint_state_publisher'] == Started(
-            'golem_upper_ik', [], 0.0, {'robot': 'g1', **sim_time})
+            'golem_control', [], 0.0, {'robot': 'g1', **sim_time})
         assert nodes['safety_node'] == Started('golem_safety', [], 0.0, {
             'robot': 'g1', 'config': 'sim_split' if sim == 'true' else 'split',
             'sim': sim == 'true', 'use_estop': False, **sim_time})

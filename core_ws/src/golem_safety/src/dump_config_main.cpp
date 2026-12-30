@@ -63,7 +63,8 @@ void print(const golem_safety::SafetyConfig & c, const golem_safety::RobotProfil
             << ", \"state_lag_ms\": " << number(c.control.state_lag_ms) << "},\n"
             << " \"stale\": {\"upper_seconds\": " << number(c.stale.upper_seconds)
             << ", \"lower_seconds\": " << number(c.stale.lower_seconds)
-            << ", \"state_seconds\": " << number(c.stale.state_seconds) << "},\n"
+            << ", \"state_seconds\": " << number(c.stale.state_seconds)
+            << ", \"fade_seconds\": " << number(c.stale.fade_seconds) << "},\n"
             << " \"single_writer\": {\"handover_seconds\": "
             << number(c.single_writer.handover_seconds) << "},\n"
             << " \"estop\": {\"triggered_topic\": " << json_string(c.estop.triggered_topic)

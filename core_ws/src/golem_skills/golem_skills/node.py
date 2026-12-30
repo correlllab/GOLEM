@@ -10,29 +10,46 @@ mixin under skills/.
 Skills run inside action-server execute callbacks and block there on inner
 service and action futures, so the node spins on a MultiThreadedExecutor with
 one reentrant callback group: the other threads keep the futures completing.
+
+SAFETY: one skill runs at a time (actions/slot.py). A goal that comes while another skill
+runs is aborted at once with 'busy: <skill> is running', before any of its code runs.
 """
 
-import threading
+import os
 
-import rclpy
-from rclpy.action import ActionServer
-from rclpy.executors import MultiThreadedExecutor
-from std_srvs.srv import Trigger
+# One BLAS thread before numpy loads, as frame_task_server; the grasp reach process
+# (skills/grasp_reach.py) inherits it. More make the reach check no faster and keep
+# cores busy that the leg policy may share.
+os.environ['OPENBLAS_NUM_THREADS'] = '1'
+os.environ['OMP_NUM_THREADS'] = '1'
 
-from .base import SkillsBase, SKILL_ACTIONS
-from .run_telemetry import describe_goal
-from model_server.model_logging import ModelLogger, declare_logging_params
-from .skills import (
-    OpenDoorSkill, CloseDoorSkill, OpenLidSkill, CloseLidSkill, NavigateSkill,
-    GraspSkill, PickPlaceSkill, PlaceSkill, PressSkill, SlideRackSkill, TurnSkill,
-    FrontierExploreSkill, StepSkill, LocateSkill,
+import time  # noqa: E402
+
+import rclpy  # noqa: E402
+from rclpy.action import ActionServer  # noqa: E402
+from rclpy.executors import MultiThreadedExecutor  # noqa: E402
+from custom_ros_messages.srv import PointObject as PointObjectSrv  # noqa: E402
+from std_srvs.srv import Trigger  # noqa: E402
+
+from .actions.slot import SkillSlot  # noqa: E402
+from .base import SkillsBase, SKILL_ACTIONS  # noqa: E402
+from .run_telemetry import describe_goal  # noqa: E402
+from model_server.model_logging import ModelLogger, declare_logging_params  # noqa: E402
+from .skills import (  # noqa: E402
+    NavigateSkill, GraspSkill, PlaceSkill,
+    FrontierExploreSkill, StepSkill, LocateSkill, FindObject,
+    PointObject, ApplyWrenchSkill, TuckArmsSkill,
 )
+from .skills.step import is_still  # noqa: E402
+
+# s of steady time: the longest an ended skill waits for the robot to stop before the next may run
+STOP_WAIT_SEC = 10.0
+STOP_POLL_SEC = 0.05
 
 
-class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
-                 CloseLidSkill, NavigateSkill, GraspSkill, PickPlaceSkill, PlaceSkill,
-                 PressSkill, SlideRackSkill, TurnSkill, FrontierExploreSkill,
-                 StepSkill, LocateSkill):
+class SkillsNode(SkillsBase, NavigateSkill, GraspSkill, PlaceSkill,
+                 FrontierExploreSkill, StepSkill, LocateSkill,
+                 FindObject, PointObject, ApplyWrenchSkill, TuckArmsSkill):
     """Serve every /skill/<name> action on top of SkillsBase."""
 
     def __init__(self):
@@ -42,30 +59,25 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
         log, viz, clear = declare_logging_params(self)
         self.logger = ModelLogger(self, 'skills', 'golem_skills', __file__,
                                   log=log, visualize=viz, clear=clear)
+        self._skill_slot = SkillSlot()
         self._frontier_init()
         self._step_init()
+        self._navigate_init()
+        self._find_init()
+        self._wrench_init()
+        self._tuck_init()
 
         executors = {
-            'open_door':  self._exec_open_door,
-            'close_door': self._exec_close_door,
-            'open_lid':   self._exec_open_lid,
-            'close_lid':  self._exec_close_lid,
             'navigate':   self._exec_navigate,
             'grasp':      self._exec_grasp,
-            'pick_place': self._exec_pick_place,
             'place':      self._exec_place,
-            'press':      self._exec_press,
-            'slide_rack': self._exec_slide_rack,
-            'turn_lever': self._exec_turn,
-            'twist_knob': self._exec_turn,
             'frontier_explore': self._exec_frontier_explore,
             'step':       self._exec_step,
             'locate':     self._exec_locate,
+            'apply_wrench': self._exec_apply_wrench,
+            'tuck_arms':  self._exec_tuck_arms,
         }
-        # frontier_explore validates its fields and runs one goal at a time
-        goal_callbacks = {
-            'frontier_explore': self._on_frontier_goal,
-        }
+        goal_callbacks = {'frontier_explore': self._on_frontier_goal}
         self.skill_servers = {
             name: ActionServer(
                 self, SKILL_ACTIONS[name][0], SKILL_ACTIONS[name][1],
@@ -79,34 +91,94 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
             for name in SKILL_ACTIONS
         }
 
-        # skill goals executing now (pick_place's inner grasp counts too), which
-        # reset_memory refuses to run under
-        self._active_goals = 0
-        self._active_lock = threading.Lock()
         self.reset_memory_srv = self.create_service(
             Trigger, '~/reset_memory', self._on_reset_memory, callback_group=self._cb_group)
+        self.point_object_srv = self.create_service(
+            PointObjectSrv, '~/point_object', self._on_point_object,
+            callback_group=self._cb_group)
 
         self.get_logger().info(
             f'golem_skills ready: serving {sorted(self.skill_servers)} on /skill/<name>')
 
+    def _wait_stopped(self, succeeded):
+        """
+        Wait until the ended skill's motion is over, at most STOP_WAIT_SEC.
+
+        Waits for the results of the goals the skill canceled, which come when the arms or
+        Nav2 have ended them, and, unless it succeeded, for the base to stand still by the
+        step skill's test: the legs carry the base on after a canceled walk.
+        """
+        end = time.monotonic() + STOP_WAIT_SEC
+        while self._open_results:
+            result = self._open_results.pop()
+            self._wait_future(result, end - time.monotonic())
+            if not result.done():
+                self.get_logger().error('the robot may still be moving: a canceled goal did '
+                                        'not end; the next skill may start')
+                return
+        if succeeded:
+            return
+        cfg, samples = self._step_config(), []
+        while time.monotonic() < end and self.context.ok():
+            got, _ = self._step_base_pose()
+            if got is None or got[1] > cfg.odom_timeout:
+                self.get_logger().warn('the robot may still be moving: no fresh odometry to '
+                                       'tell; the next skill may start')
+                return
+            samples.append((self.robot_now(), *got[0]))
+            if is_still(samples, cfg.still_sec, cfg.still_lin, cfg.still_ang):
+                return
+            time.sleep(STOP_POLL_SEC)
+        self.get_logger().error(
+            f'the robot may still be moving: its base is not still {STOP_WAIT_SEC:.0f} s after '
+            'the skill; the next skill may start')
+
     def _safe_exec(self, label, action_type, fn):
         """
-        Wrap a skill execute callback so an escaping exception aborts the goal.
+        Wrap a skill execute callback: one skill at a time, and an exception aborts the goal.
 
-        The wrapper logs the call (ModelLogger) and the run's telemetry, and an
-        exception (including a stub's NotImplementedError) aborts the goal with
-        'internal error: ...' instead of leaving it stuck in EXECUTING.
+        SAFETY: the slot is taken before anything of the skill runs, since starting one
+        clears the running one's halt reasons, and it is left only once the robot has
+        stopped, however the skill ended.
+
+        The wrapper logs the call (ModelLogger) and the run's telemetry, and any
+        escaping exception aborts the goal with 'internal error: ...' instead
+        of leaving it stuck in EXECUTING.
         """
+        def _refuse(goal_handle, why):
+            """Abort a goal that may not run now; nothing of its skill has run."""
+            result = action_type.Result()
+            result.success, result.message = False, why
+            if hasattr(result, 'outcome'):
+                result.outcome = action_type.Result.REFUSED
+            self.get_logger().warn(f'[{label}] refused a goal: {why}')
+            goal_handle.abort()
+            return result
+
+        def execute(goal_handle):
+            """Run the goal in the slot, or refuse it."""
+            refusal = self._skill_slot.enter(label)
+            if refusal is not None:
+                return _refuse(goal_handle, refusal)
+            succeeded = False
+            try:
+                result = _cb(goal_handle)
+                succeeded = bool(getattr(result, 'success', False))
+                return result
+            finally:
+                try:
+                    self._wait_stopped(succeeded)
+                finally:
+                    self._skill_slot.leave()
+
         def _cb(goal_handle):
             """Run `fn` on the goal and record its outcome."""
             rec = self.logger.start()
             rec.set(skill=label, request=describe_goal(goal_handle.request))
             self._log_head_frame(rec, f'{label}_start')
             # None unless recording is on, the skill is recorded and no
-            # recorder is active (pick_place's inner grasp shares the outer one)
+            # recorder is active
             run_rec = self._start_run_telemetry(label, goal_handle)
-            with self._active_lock:
-                self._active_goals += 1
             try:
                 result = fn(goal_handle)
                 success = bool(getattr(result, 'success', False))
@@ -124,28 +196,28 @@ class SkillsNode(SkillsBase, OpenDoorSkill, CloseDoorSkill, OpenLidSkill,
                 self._finish_run_telemetry(run_rec, success=False,
                                            message=result.message)
                 return result
-            finally:
-                with self._active_lock:
-                    self._active_goals -= 1
-        return _cb
+
+        return execute
 
     def _on_reset_memory(self, request, response):
         """
-        Forget every remembered object, hold and last grasp outcome; refuse while a goal runs.
+        Forget every remembered object, hold and last grasp outcome; refuse while a skill runs.
 
         For a new episode, or after objects were moved by hand: the object memory
         (target_memory.ObjectMemory) and the outcome /skill/place reads
         (_last_grasp_outcome) start empty. The grippers are not touched.
         """
-        with self._active_lock:
-            if self._active_goals > 0:
-                response.success = False
-                response.message = (f'refused: {self._active_goals} skill goal(s) executing; '
-                                    'reset when they have ended')
-                return response
+        refusal = self._skill_slot.enter('reset_memory')
+        if refusal is not None:
+            response.success = False
+            response.message = f'refused: {refusal}; reset when it has ended'
+            return response
+        try:
             objects, holds = self.object_memory.clear()
             outcome = self._last_grasp_outcome
             self._last_grasp_outcome = None
+        finally:
+            self._skill_slot.leave()
         response.success = True
         response.message = (
             f'cleared {objects} remembered object(s), {holds} hold(s) and '

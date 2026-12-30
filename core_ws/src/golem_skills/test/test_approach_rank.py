@@ -163,6 +163,10 @@ class _Node:
     _rank_by_margin = GraspSkill._rank_by_margin
     _search_step = GraspSkill._search_step
 
+    def walkable_steps(self, steps):
+        """Walk every step."""
+        return steps
+
     def __init__(self, results):
         """Answer reach_assess from `results`, {(pitch, yaw): ReachResult}, default a miss."""
         self.results = results
@@ -261,7 +265,7 @@ def test_the_lean_moves_a_far_middle_target_out_and_toward_the_reaching_arm_s_ot
 
 
 def test_only_the_waypoints_from_the_pre_grasp_on_are_leaned():
-    """The take-off and transit keep their poses; the pre-grasp, axis and lift move."""
+    """The transit keeps its poses; the pre-grasp, axis and lift move."""
     from golem_skills.skills.grasp import lean_transform, leaned
     cur = top_down_pose((0.25, -0.20, -0.05))
     g = top_down_pose((0.45, -0.10, -0.09), 60.0, 0.0)
@@ -394,6 +398,28 @@ def test_a_stop_within_the_depth_tolerance_closes():
     assert contact is not None and why is None
 
 
+@pytest.mark.parametrize('reached, tripped, closes', [
+    (True, False, True),
+    # a correction that only ends short still closes where the hand is
+    (False, False, True),
+    (False, True, False)])
+def test_no_grasp_closes_where_the_guard_pulled_the_hand_to(reached, tripped, closes):
+    """SAFETY: the balance guard stops the last correction: the candidate is missed."""
+    g = top_down_pose((0.45, -0.2, -0.09), 60.0, 0.0)
+    targets = SimpleNamespace(grasps_p=[g], approaches_p=[approach_pose(g, -0.10)],
+                              have_world=True, grasps_w=[g],
+                              approaches_w=[approach_pose(g, -0.10)])
+    node = _AxisNode(99, 0.0)
+    node.contact = approach_pose(g, -CONTACT_OFFSET)
+    node._live_pelvis_pose = lambda pose: pose
+    node.servo_frame_to_world = lambda *a, **k: reached
+    node._last_move_tripped = tripped
+    contact, why = node._move_in_along_axis(SimpleNamespace(is_cancel_requested=False), 'right',
+                                            targets, 0, strict_depth=True)
+    assert (contact is not None) is closes
+    assert why is None if closes else 'balance guard' in why
+
+
 def test_a_refusal_by_the_scene_alone_asks_for_the_other_arm_not_a_step():
     """Every approach hitting a neighbour: the abort says so and gives no step."""
     node = _Node({})
@@ -404,8 +430,22 @@ def test_a_refusal_by_the_scene_alone_asks_for_the_other_arm_not_a_step():
     assert 'no base step changes that: try the other arm' in err
 
 
+@pytest.mark.parametrize('height, planned', [(0.06, False), (-0.02, False), (-0.10, True)])
+def test_a_hand_lower_than_the_pre_grasp_gets_there_by_a_planned_way(height, planned):
+    """SAFETY: from below the straight way could lead through the table's edge."""
+    sent = []
+    node = SimpleNamespace(
+        _frame_pose_in_pelvis=lambda frame: top_down_pose((0.30, -0.18, height)),
+        move_frame_to=lambda *a, **kw: sent.append(kw['do_plan']) or True,
+        _straight_line_move=lambda *a, **kw: sent.append(False) or True)
+    assert GraspSkill._approach_pregrasp(
+        node, 'right_grasp_frame', top_down_pose((0.45, -0.10, 0.0)),
+        SimpleNamespace(remaining=lambda: 60.0), None)
+    assert sent == [planned]
+
+
 class _LeaveNode:
-    """Stand in for the node's hand, memory and retreat after a goal ends at the object."""
+    """Stand in for the node's hand and memory after a goal ends at the object."""
 
     _leave_contact = GraspSkill._leave_contact
 
@@ -446,24 +486,20 @@ class _LeaveNode:
         self.calls.append(('open', arm))
         return True
 
-    def _retreat_after_failure(self, arm, gh):
-        """Record the climb."""
-        self.calls.append(('climb', arm))
 
-
-def test_a_goal_that_ends_at_the_object_opens_the_hand_and_climbs():
-    """After a timeout at the close: open, then the unplanned climb; the hold is dropped."""
+def test_a_goal_that_ends_at_the_object_opens_the_hand_and_leaves_it_there():
+    """After a timeout at the close the hand opens and the hold is dropped; nothing moves."""
     node = _LeaveNode()
-    node._leave_contact('right', None, 'red block')
-    assert node.calls == [('open', 'right'), ('wait', 1.0, 49.7), ('climb', 'right')]
+    node._leave_contact('right', 'red block')
+    assert node.calls == [('open', 'right'), ('wait', 1.0, 49.7)]
     assert node._last_grasp_outcome is None and node.object_memory.held_by('right') is None
 
 
-def test_a_hand_that_does_not_read_open_after_the_goal_is_not_climbed():
-    """The gripper still on the object after the open: a warning, and no climb."""
+def test_a_hand_that_does_not_read_open_after_the_goal_is_warned_of():
+    """The gripper still on the object after the open: the operator is told."""
     node = _LeaveNode()
     node.released = False
-    node._leave_contact('right', None, 'red block')
+    node._leave_contact('right', 'red block')
     assert [c[0] for c in node.calls] == ['open', 'wait', 'warn']
     assert 'did not read open (49.7 mm)' in node.calls[-1][1]
 
@@ -486,78 +522,6 @@ def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
     assert m is not None and float(m.group(1)) > 0.0
 
 
-def test_a_plan_refused_at_the_goal_is_told_from_one_refused_on_the_way():
-    """'goal brings ... of an obstacle' is a blocked posture; a path or timeout failure is not."""
-    from golem_skills.base import goal_blocked
-    assert goal_blocked("Planning failed: goal brings left_wrist_yaw_link_sphere2 within "
-                        "0.030 m of an obstacle (/realsense/head/depth/color/points)")
-    assert not goal_blocked('Planning failed: OMPL failed to find a solution before timeout; '
-                            'direct path failed: path waypoint 13 brings right_wrist_yaw_link_'
-                            'sphere2 within 0.030 m of an obstacle')
-
-
-class _PostureNode:
-    """Stand in for goto_posture's moves: the plan refused at the goal, the route reaching it."""
-
-    def __init__(self):
-        """Record every move; the first plan fails for an obstacle at the goal."""
-        from golem_skills.base import SkillsBase
-        self.goto_posture = SkillsBase.goto_posture.__get__(self)
-        self._posture_fallback = SkillsBase._posture_fallback.__get__(self)
-        self._raised_route = SkillsBase._raised_route.__get__(self)
-        self.blocked_postures = set()
-        self.moves = []
-        self.log = _Log()
-        self.robot = SimpleNamespace(pinch_frames={'left': 'left_grasp_frame'})
-        self.t = 0.0
-
-    def get_logger(self):
-        """Return the collecting logger."""
-        return self.log
-
-    def balance_halt_reason(self):
-        """Report no balance warning."""
-        return None
-
-    def arm_halt_reason(self):
-        """Report no halt."""
-        return None
-
-    def robot_now(self):
-        """Return robot time, advancing 1 s a call."""
-        self.t += 1.0
-        return self.t
-
-    def measured_frame_pose(self, frame):
-        """Return the hand 20 cm from the posture."""
-        from golem_skills.grasp_synthesis.common import pose_at
-        return pose_at((0.10, 0.20, 0.0))
-
-    def _posture_move(self, targets, timeout, gh, plan, tag):
-        """Refuse every planned move for an obstacle at the goal."""
-        self.moves.append(('planned' if plan else 'direct', tag))
-        self._last_planning_failed = plan
-        self._last_goal_blocked = plan
-        return not plan
-
-    def _send_grasp_move(self, targets, left, gh, plan, tag, **k):
-        """Reach every unplanned move."""
-        self.moves.append(('planned' if plan else 'direct', tag))
-        return True
-
-
-def test_a_posture_blocked_at_the_goal_takes_the_raised_route_at_once_and_again():
-    """One refused plan, then the route; the reset later in the same goal plans nothing."""
-    node = _PostureNode()
-    posture = {'left': (0.303, 0.203, 0.056, 0.0, 0.0, 0.0, 1.0)}
-    assert node.goto_posture('staging left', posture)
-    assert [m[0] for m in node.moves] == ['planned', 'direct', 'direct', 'direct']
-    assert 'staging left' in node.blocked_postures
-    node.moves.clear()
-    assert node.goto_posture('staging left', posture)
-    assert [m[0] for m in node.moves] == ['direct', 'direct', 'direct']
-
-
 class _StageNode:
     """Stand in for the posture move, the halt and the logger of _stage_or_stay."""
 
@@ -568,6 +532,7 @@ class _StageNode:
         self.reached, self.halt, self.log = reached, halt, _Log()
         self.second = reached if second is None else second
         self.robot = SimpleNamespace(prep_posture={})
+        self._last_plan_message = ''
         self.moves = []
 
     def goto_posture(self, name, posture, outer_gh=None):
@@ -594,6 +559,12 @@ def test_a_staging_posture_not_reached_leaves_the_grasp_going_on_from_where_the_
     assert any('taken from where the hand is' in line for line in node.log.lines)
     assert _StageNode(True)._stage_or_stay('staging right', {}, gh) is None
     assert 'halted' in _StageNode(False, 'heartbeat lost')._stage_or_stay('staging right', {}, gh)
+    node = _StageNode(False)
+    node._last_plan_message = 'start is within 0.02 m of an obstacle'
+    why = node._stage_or_stay('staging right', {}, gh,
+                              must_arrive='the hand stays beside it')
+    assert why == ("'staging right' not reached (start is within 0.02 m of an obstacle); "
+                   'the hand stays beside it')
     gh.is_cancel_requested = True
     assert 'canceled' in _StageNode(False)._stage_or_stay('staging right', {}, gh)
 

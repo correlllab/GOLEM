@@ -3,6 +3,7 @@
 import math
 import types
 
+from golem_skills.arm_planner import PlanOutcome
 from golem_skills.balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                                         PULL_IN_MAX_M, arm_extension, relieves)
 from golem_skills.base import SkillsBase
@@ -10,6 +11,7 @@ from golem_skills.grasp_synthesis.common import pose_at
 from golem_skills.perception_utils import pose_xyz
 from golem_skills.robots import robot_profile
 import numpy as np
+import pytest
 
 
 class _Log:
@@ -37,9 +39,24 @@ class FakeSkills:
         self.trip_on_goal = trip_on_goal
         self.sent = []
         self._balance_trip = None
+        self._last_move_tripped = False
+        self.arm_planner = types.SimpleNamespace(
+            plan=lambda targets, *_a, **_k: PlanOutcome(ok=True, poses=[targets]))
         for name in ('_send_grasp_move', '_send_split_or_planned', '_retract_after_trip',
-                     '_send_relieving', '_latest_pinch_pose', '_arm_move_halt_reason'):
+                     '_send_relieving', '_latest_pinch_pose', '_arm_move_halt_reason',
+                     '_send_blended'):
             setattr(self, name, types.MethodType(getattr(SkillsBase, name), self))
+
+    def _move_halt_check(self, *_a):
+        """Return no halt check: _pass_goal consults the guard itself."""
+
+    def _pass_goal(self, targets, due, left, outer_gh, tag, *_a):
+        """Send a goal on the way like the last one; return (no handle, passed)."""
+        return None, self._send_one_grasp_goal(targets, left, outer_gh, False, tag)
+
+    def latest_joint_state(self):
+        """Return no joint state for the stub arm planner."""
+        return None
 
     def hand(self):
         """Return the right hand's position now."""
@@ -144,3 +161,45 @@ def test_place_retreat_steps_relieve():
     d = math.hypot(0.40, -0.20)
     inward = pose_at((0.40 - 0.08 * 0.40 / d, -0.20 + 0.08 * 0.20 / d, 0.04))
     assert relieves('right', up, inward, 0.0)
+
+
+class ServoSkills(FakeSkills):
+    """Stand in for the skills around servo_frame_to_world; the robot drifts 2 cm back once."""
+
+    world_frame = 'odom'
+    servo_frame_to_world = SkillsBase.servo_frame_to_world
+    move_frame_to = SkillsBase.move_frame_to
+
+    def _drift(self):
+        """Return how far [m] the pelvis stands behind its first place: 2 cm after one goal."""
+        return 0.02 if self.sent else 0.0
+
+    def _pinch_offset(self, frame):
+        """Return the pinch frame itself."""
+        return np.eye(4)
+
+    def _transform_pose(self, pose, _source, _target):
+        """Return the world `pose` in the pelvis frame."""
+        x, y, z = pose_xyz(pose)
+        return pose_at((x + self._drift(), y, z))
+
+    def _world_frame_error(self, _frame, target, _quat):
+        """Return how far [m] the hand is from the world point `target`, and no turn."""
+        return float(np.linalg.norm(self.hand() - (self._drift(), 0.0, 0.0) - target)), 0.0
+
+
+@pytest.mark.parametrize('stopped_goal, arrived', [(None, True), (1, False), (2, False)])
+def test_a_servo_the_guard_stops_is_no_arrival(stopped_goal, arrived):
+    """
+    SAFETY: a hand pulled in by the guard is not taken for one at the target and opened there.
+
+    Goal 1 is the move to the target, goal 2 the correction of the drift.
+    """
+    s = ServoSkills((0.36, -0.20, 0.05), margin=0.12, trip_on_goal=stopped_goal or 99)
+    target = pose_at((0.40, -0.20, 0.05))
+    frame = s.robot.pinch_frames['right']
+    assert s.servo_frame_to_world(frame, target, target, do_plan=False, max_iter=3,
+                                  lin_tol=0.005, ang_tol=0.05) is arrived
+    off = s._world_frame_error(frame, pose_xyz(target), None)[0]
+    assert off < 0.005 if arrived else off > 0.05
+    assert s._last_move_tripped is not arrived

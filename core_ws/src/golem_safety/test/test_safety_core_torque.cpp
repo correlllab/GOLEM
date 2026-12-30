@@ -14,6 +14,7 @@
 #include "golem_safety/lowcmd.hpp"
 #include "golem_safety/robot_profile.hpp"
 #include "golem_safety/safety_core.hpp"
+#include "safety_fixtures.hpp"
 #include "unitree_hg/msg/low_cmd.hpp"
 #include "unitree_hg/msg/low_state.hpp"
 
@@ -40,19 +41,8 @@ constexpr int kG1Ankle = 4;
 // N*m: float32 command positions round the predicted torque by up to kp times their ulp.
 constexpr double kTorqueTolerance = 1e-3;
 
-// Return the installed H1-2 profile.
-const RobotProfile & h12()
-{
-  static const RobotProfile profile = golem_safety::load_robot_profile("h12");
-  return profile;
-}
-
-// Return the installed G1 profile.
-const RobotProfile & g1()
-{
-  static const RobotProfile profile = golem_safety::load_robot_profile("g1");
-  return profile;
-}
+using safety_test::h12;
+using safety_test::g1;
 
 // Return the installed config `name` with total_torque_ratio `ratio` on every joint, or, with
 // no ratio, as installed.

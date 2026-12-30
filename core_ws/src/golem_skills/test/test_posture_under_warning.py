@@ -60,7 +60,7 @@ class FakeSkills:
         """Return the scripted warning."""
         return REASON if self.warning else None
 
-    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag):
+    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag, *_checks):
         """Record the posture move and report it reached."""
         self.moves.append((sorted(targets), plan))
         return True

@@ -2,12 +2,12 @@
 """
 Log each model call's inputs, outputs and overlays to disk, behind two ROS parameters.
 
-Each model node (gemini, sam, graspgen, yolo, and golem_skills' skills node)
+Each model node (sam, graspgen, yolo, and golem_skills' skills node)
 declares the parameters with declare_logging_params:
 
     enable_logging        save raw inputs/outputs and a per-call metadata record
     enable_visualization  save annotated overlay images
-    clear_logs            wipe this model's log directory at startup (default true)
+    clear_logs            wipe this model's log directory at startup (default false)
 
 Output goes to a package-relative tree, so it persists on the host through the
 core_ws bind mount and survives container restarts:
@@ -240,5 +240,5 @@ def declare_logging_params(node):
     """Declare enable_logging, enable_visualization and clear_logs on `node`; return the values."""
     log = node.declare_parameter('enable_logging', False).value
     viz = node.declare_parameter('enable_visualization', False).value
-    clear = node.declare_parameter('clear_logs', True).value
+    clear = node.declare_parameter('clear_logs', False).value
     return bool(log), bool(viz), bool(clear)

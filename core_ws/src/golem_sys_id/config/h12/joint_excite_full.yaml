@@ -39,7 +39,8 @@ limits:
     # N*m), 0.30 on the shoulder pitch and roll (12 N*m), wrists and ankles, and 0.50 on the
     # shoulder yaw and elbow (9 N*m: the hold's ~4.6 N*m of gravity on the elbow with the
     # forearm level, the URDF's, plus an excitation's PD torque), whatever an input asks; well
-    # under the estop torque limits. A clipped command shows in the relayed /lowcmd the analysis reads.
+    # under the estop torque limits. A clipped command shows in the relayed /lowcmd the
+    # analysis reads.
     total_torque_ratio:
       - 0.15 # left_hip_yaw_joint
       - 0.15 # left_hip_pitch_joint

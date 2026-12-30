@@ -14,10 +14,10 @@
 //     take() and calls step() at control.publish_hz of robot time, sleeping to absolute
 //     deadlines of it (under use_sim_time, from the first /clock on); on exit it calls
 //     exit_step() at the same rate on the boot clock until the core is done.
-//     It is the only thread that touches SafetyCore, except for estopped() and
+//     It is the only thread that touches SafetyCore, except for estopped(), fading() and
 //     relay_ready();
 //   - an executor thread (a Spinner) runs the 10 Hz /safety/heartbeat wall timer, which
-//     reads only estopped() and relay_ready(); the polled subscriptions are in a callback
+//     reads only the atomic status flags; the polled subscriptions are in a callback
 //     group no executor spins;
 //   - an EventLog thread writes every log line, so that stderr can never block the relay;
 //   - main() waits for SIGINT, SIGTERM or SIGHUP, which every thread blocks, or for the
@@ -636,15 +636,15 @@ int run(int argc, char ** argv, const sigset_t & exit_signals)
   }
 
   // SAFETY: a beat means relaying can begin, since its readers start driving on the first
-  // one: nothing until SafetyCore::relay_ready(), then true, and false once the estop has
-  // latched, even when it latched before the relay was ready. It runs on the steady clock,
+  // one. Send false during a fade or after an estop, even before the first true beat.
+  // The timer runs on the steady clock,
   // whatever use_sim_time says, so a paused sim cannot stop it.
   auto heartbeat = node->create_publisher<Bool>(kHeartbeatTopic, rclcpp::QoS(10));
   SafetyCore & safety = *core;
   auto heartbeat_timer = node->create_wall_timer(
     kHeartbeatPeriod, [&safety, &heartbeat] {
       Bool msg;
-      if (safety.estopped()) {
+      if (safety.estopped() || safety.fading()) {
         msg.data = false;
       } else if (safety.relay_ready()) {
         msg.data = true;

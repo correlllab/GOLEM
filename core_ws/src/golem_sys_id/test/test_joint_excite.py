@@ -8,7 +8,7 @@ import subprocess
 from ament_index_python.packages import get_package_prefix
 from golem_sys_id.arm_hold import ARM_JOINTS, check_targets
 from golem_sys_id.joint_excite import check_request, command, group_of, GROUPS, JointExcite
-from golem_sys_id.joint_excite import target_at
+from golem_sys_id.joint_excite import HEARTBEAT_TIMEOUT_SEC, target_at
 from launch import LaunchContext
 from launch.actions import IncludeLaunchDescription
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 import rclpy
 from rclpy.serialization import serialize_message
+from std_msgs.msg import Bool
 from unitree_hg.msg import LowState
 
 HERE = os.path.dirname(__file__)
@@ -126,12 +127,12 @@ def run(description, **overrides):
     return description.entities[-1].execute(context)
 
 
-@pytest.mark.parametrize('name, sim', [
-    ('h12_joint_excite.launch.py', 'false'),
-    ('h12_joint_excite_sim.launch.py', 'true'),
+@pytest.mark.parametrize('name, layer', [
+    ('h12_joint_excite.launch.py', 'safety_real.launch.py'),
+    ('h12_joint_excite_sim.launch.py', 'safety_sim.launch.py'),
 ])
-def test_launch_runs_safety_with_the_excite_config(name, sim, tmp_path):
-    """The real file runs safety_node with sim false, the sim file true, on the excite config."""
+def test_launch_runs_safety_with_the_excite_config(name, layer, tmp_path):
+    """SAFETY: each file runs its own platform's safety layer, on the excite config."""
     started = run(load(name), joint='right_elbow_joint', bag_dir=str(tmp_path))
     include = next(a for a in started if isinstance(a, IncludeLaunchDescription))
     context = LaunchContext()
@@ -141,7 +142,9 @@ def test_launch_runs_safety_with_the_excite_config(name, sim, tmp_path):
         return perform_substitutions(context, normalize_to_list_of_substitutions(value))
 
     arguments = {text(k): text(v) for k, v in include.launch_arguments}
-    assert arguments['sim'] == sim and arguments['use_sim_time'] == sim
+    include.launch_description_source.get_launch_description(context)
+    assert include.launch_description_source.location.endswith(f'/launch/{layer}')
+    assert arguments['robot'] == 'h12'
     assert arguments['config'].endswith('config/h12/joint_excite_full.yaml')
 
 
@@ -166,8 +169,12 @@ class FakeClock:
         return rclpy.time.Time(nanoseconds=int(self.t * 1e9))
 
 
-def drive(arguments, hanging, level, until=200.0):
-    """Run JointExcite on a fake clock from hanging, then level; return (node, [(stage, msg)])."""
+def drive(arguments, hanging, level, until=200.0, beat=lambda t: True):
+    """
+    Run JointExcite on a fake clock from hanging, then level; return (node, [(stage, msg)]).
+
+    beat(t) is the heartbeat at t s: True, False or None (silent, longer than the timeout).
+    """
     rclpy.init(args=['--ros-args'] + [a for k, v in arguments.items()
                                       for a in ('-p', f'{k}:={v}')])
     try:
@@ -176,9 +183,13 @@ def drive(arguments, hanging, level, until=200.0):
         node.get_clock = lambda: clock
         sent = []
         node._publisher.publish = lambda msg: sent.append((node.stage, msg))
-        node._on_state(hanging)
         while not node.done and clock.t < until:
-            node._on_state(level)
+            now = beat(clock.t)
+            if now is not None:
+                node._on_beat(Bool(data=now))
+            elif node.beat is not None:
+                node.beat -= HEARTBEAT_TIMEOUT_SEC
+            node._on_state(hanging if node.stage is None else level)
             clock.t += 0.01
             node._tick()
         node.destroy_node()
@@ -287,6 +298,43 @@ def test_a_bad_hold_is_refused_before_anything_is_published():
     assert node.done and node.exit_code == 1 and sent == []
 
 
+def test_held_arms_wait_for_the_relay():
+    """No heartbeat, as before the estop box reports: nothing is sent; then they start at rest."""
+    arguments = {'joint': 'left_hip_yaw_joint', 'hold_arms': 'true', 'cycles': 1, 'hold_s': 0.3}
+    node, sent = drive(arguments, hanging_state(), lowstate(), until=20.0, beat=lambda t: None)
+    assert not node.done and node.stage is None and sent == []
+    node, sent = drive(arguments, hanging_state(), lowstate(),
+                       beat=lambda t: True if t > 10.0 else None)
+    assert node.done and node.exit_code == 0
+    first = sent[0][1].motor_cmd[23]
+    assert first.q == pytest.approx(1.4) and first.kp == pytest.approx(0.0, abs=1.0)
+
+
+@pytest.mark.parametrize('beat', [False, None])
+@pytest.mark.parametrize('lost_at, stage', [(3.0, 'in'), (7.0, 'excite'), (12.0, 'out')])
+def test_a_lost_relay_ends_the_run_for_good(beat, lost_at, stage):
+    """A false or silent heartbeat in any stage: one zero command, exit 1, no restart."""
+    arguments = {'joint': 'left_hip_yaw_joint', 'hold_arms': 'true', 'cycles': 1, 'hold_s': 0.3}
+    node, sent = drive(arguments, hanging_state(), lowstate(),
+                       beat=lambda t: True if t < lost_at else beat)
+    assert node.done and node.exit_code == 1
+    assert sent[-2][0] == stage
+    assert all(m.kp == 0.0 and m.kd == 0.0 and m.mode in (0, 1) for m in sent[-1][1].motor_cmd)
+    before = len(sent)
+    node._on_beat(Bool(data=True))
+    node._on_state(hanging_state())
+    node._tick()
+    assert len(sent) == before
+
+
+def test_a_run_without_the_hold_needs_no_heartbeat():
+    """hold_arms false: the schedule runs to its end while the heartbeat is silent."""
+    state = hanging_state()
+    node, sent = drive({'joint': 'left_hip_yaw_joint', 'cycles': 1, 'hold_s': 0.3}, state, state,
+                       beat=lambda t: None)
+    assert node.done and node.exit_code == 0 and len(sent) > 100
+
+
 def test_a_hold_target_outside_the_table_is_refused():
     """0 less than the margin inside an arm joint's table refuses the hold."""
     table = {name: {'position': [-1.0, 1.0]} for name in ARM_JOINTS}
@@ -296,9 +344,9 @@ def test_a_hold_target_outside_the_table_is_refused():
 
 
 @pytest.mark.parametrize('name', ['h12_joint_excite.launch.py', 'h12_joint_excite_sim.launch.py'])
-def test_launch_holds_the_arms_by_default(name):
-    """Both files default to hold_arms true at kp 60, kd 2 and a 4 s move."""
+def test_launch_leaves_the_arms_off_by_default(name):
+    """Both files default to hold_arms false; a hold is at kp 60, kd 2 with a 4 s move."""
     defaults = {e.name: e.default_value[0].text for e in load(name).entities
                 if type(e).__name__ == 'DeclareLaunchArgument' and e.default_value}
     assert (defaults['hold_arms'], defaults['arm_kp'], defaults['arm_kd'],
-            defaults['arm_move_s']) == ('true', '60.0', '2.0', '4.0')
+            defaults['arm_move_s']) == ('false', '60.0', '2.0', '4.0')

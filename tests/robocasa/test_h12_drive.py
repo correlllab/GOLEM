@@ -86,10 +86,14 @@ class DriveInterfaceTests(unittest.TestCase):
             self.iface.after_step()
 
     def test_command_reaches_the_motors_delay_steps_late(self):
-        """Legs/torso act DELAY_STEPS late; arms act ARM_EXTRA_DELAY_STEPS later when GOLEM_H12_ARM_BUS is on."""
+        """Legs/torso act cmd_delay steps late (within DELAY_STEPS_RANGE); arms act ARM_EXTRA_DELAY_STEPS later."""
+        lo, hi = h12_drive.DELAY_STEPS_RANGE
+        self.assertGreaterEqual(self.iface.cmd_delay, lo)
+        self.assertLessEqual(self.iface.cmd_delay, hi)
         with contextlib.redirect_stdout(io.StringIO()):
             self.deliver(lowcmd(q=0.3, dq=0.0, kp=40.0, kd=2.0, tau=0.0))
-        arm_delay = h12_drive.DELAY_STEPS + h12_drive.ARM_EXTRA_DELAY_STEPS
+        leg_delay = self.iface.cmd_delay
+        arm_delay = leg_delay + h12_drive.ARM_EXTRA_DELAY_STEPS
         ctrl = []
         for _ in range(arm_delay + 1):
             self.iface.write_ctrl()
@@ -97,9 +101,9 @@ class DriveInterfaceTests(unittest.TestCase):
         arms = set(h12_drive.ARM_SLOTS)
         legs_rigid = [s for s in range(N) if s not in h12_drive.DRIVE_SLOTS and s not in arms]
         arm_slots = list(h12_drive.ARM_SLOTS)
-        for c in ctrl[:h12_drive.DELAY_STEPS]:
+        for c in ctrl[:leg_delay]:
             self.assertTrue(np.all(c[legs_rigid] == 0.0))
-        self.assertTrue(np.all(ctrl[h12_drive.DELAY_STEPS][legs_rigid] != 0.0))
+        self.assertTrue(np.all(ctrl[leg_delay][legs_rigid] != 0.0))
         for c in ctrl[:arm_delay]:
             self.assertTrue(np.all(c[arm_slots] == 0.0))
         self.assertTrue(np.all(ctrl[arm_delay][arm_slots] != 0.0))
@@ -147,7 +151,70 @@ class DriveInterfaceTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 iface_off = h12_drive.make_interface(self.model, self.data, self.r)
             self.assertFalse(iface_off.arm_bus)
-            self.assertEqual(iface_off.arm_cmds.maxlen, h12_drive.DELAY_STEPS + 1)
+            self.assertEqual(iface_off.arm_cmds.maxlen, iface_off.cmd_delay + 1)
+
+    def test_cmd_delay_default_random_range_and_env_override(self):
+        """Default delay draws randomly in DELAY_STEPS_RANGE on reset; GOLEM_H12_CMD_DELAY_MS pins 'ms' or 'lo,hi'."""
+        lo, hi = h12_drive.DELAY_STEPS_RANGE
+        draws = set()
+        for _ in range(64):
+            self.iface.physics_reset()
+            d = self.iface.cmd_delay
+            self.assertGreaterEqual(d, lo)
+            self.assertLessEqual(d, hi)
+            self.assertEqual(self.iface.cmds.maxlen, d + 1)
+            self.assertEqual(len(self.iface.cmds), d)
+            self.assertEqual(self.iface.arm_cmds.maxlen, d + h12_drive.ARM_EXTRA_DELAY_STEPS + 1)
+            self.assertEqual(len(self.iface.arm_cmds), d + h12_drive.ARM_EXTRA_DELAY_STEPS)
+            draws.add(d)
+        self.assertGreater(len(draws), 1)
+
+        arms = set(h12_drive.ARM_SLOTS)
+        legs_rigid = [s for s in range(N) if s not in h12_drive.DRIVE_SLOTS and s not in arms]
+        arm_slots = list(h12_drive.ARM_SLOTS)
+        for ms, want_steps in [('0', 0), ('4', 2), ('16', 8)]:
+            with mock.patch.dict(os.environ, {'GOLEM_H12_CMD_DELAY_MS': ms}):
+                data = mujoco.MjData(self.model)
+                mujoco.mj_forward(self.model, data)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    iface = h12_drive.make_interface(self.model, data, self.r)
+                self.assertEqual(iface.cmd_delay_range, (want_steps, want_steps))
+                self.assertEqual(iface.cmd_delay, want_steps)
+                want_arm = want_steps + h12_drive.ARM_EXTRA_DELAY_STEPS
+                self.assertEqual(iface.cmds.maxlen, want_steps + 1)
+                self.assertEqual(iface.arm_cmds.maxlen, want_arm + 1)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    FakeSubscriber.by_topic['rt/lowcmd'].handler(lowcmd(q=0.3, dq=0.0, kp=40.0, kd=2.0, tau=0.0))
+                ctrl = []
+                for _ in range(want_arm + 1):
+                    iface.write_ctrl()
+                    ctrl.append(data.ctrl[self.r.motor_ctrl].copy())
+                for c in ctrl[:want_steps]:
+                    self.assertTrue(np.all(c[legs_rigid] == 0.0))
+                self.assertTrue(np.all(ctrl[want_steps][legs_rigid] != 0.0))
+                for c in ctrl[:want_arm]:
+                    self.assertTrue(np.all(c[arm_slots] == 0.0))
+                self.assertTrue(np.all(ctrl[want_arm][arm_slots] != 0.0))
+                iface.physics_reset()
+                self.assertEqual(iface.cmd_delay, want_steps)
+                self.assertEqual(len(iface.cmds), want_steps)
+                self.assertEqual(len(iface.arm_cmds), want_arm)
+
+        with mock.patch.dict(os.environ, {'GOLEM_H12_CMD_DELAY_MS': '6,10'}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                iface_rng = h12_drive.make_interface(self.model, self.data, self.r)
+            self.assertEqual(iface_rng.cmd_delay_range, (3, 5))
+            seen = {iface_rng.cmd_delay}
+            for _ in range(40):
+                iface_rng.physics_reset()
+                self.assertIn(iface_rng.cmd_delay, (3, 4, 5))
+                seen.add(iface_rng.cmd_delay)
+            self.assertGreater(len(seen), 1)
+
+        for bad in ('-2', '10,4', 'nan', '1,2,3', '4,'):
+            with mock.patch.dict(os.environ, {'GOLEM_H12_CMD_DELAY_MS': bad}):
+                with self.assertRaises(ValueError):
+                    h12_drive.make_interface(self.model, self.data, self.r)
 
     def test_sim_tests_recorder_sees_every_step(self):
         """The drive publishes through SimInterface.after_step, which the sim tests' recorder wraps."""

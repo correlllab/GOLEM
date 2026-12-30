@@ -45,6 +45,10 @@ stale:
   lower_seconds: 0.2
   # /lowstate, once any input has engaged.
   state_seconds: 0.1
+  # Optional s to fade all active drive to damping after any quiet timeout. 0 disables.
+  # Requires positive state and active input timeouts and more than one publish period.
+  # SAFETY: loss of support can cause a fall. Validate in simulation before hardware.
+  fade_seconds: 0.0
 
 single_writer:
   # s of robot time the current writer of an input must be quiet before a command from

@@ -253,7 +253,7 @@ void SafetyCore::on_state(const LowState & state, double now)
 // The same conditions as refusal(), none of which depends on an input.
 void SafetyCore::update_relay_ready()
 {
-  const bool ready = state_ && state_->mode_machine == profile_.mode_machine &&
+  const bool ready = !fading() && state_ && state_->mode_machine == profile_.mode_machine &&
     state_->mode_pr == profile_.mode_pr && (!use_estop_ || estop_sample_time_.has_value());
   relay_ready_.store(ready, std::memory_order_release);
 }
@@ -773,7 +773,9 @@ LowCmd SafetyCore::bounded(LowCmd cmd, double now)
           python_float(limits.total_state_seconds) + "}";
         });
     }
-    return cmd;
+    // SAFETY: never replace a previously bounded target with the raw command in a gap.
+    // During a fade the command is already derived from that last output.
+    return config_.stale.fade_seconds > 0.0 && !fading() ? last_written_ : cmd;
   }
   if (bound_paused_) {
     bound_paused_ = false;
@@ -917,6 +919,34 @@ void SafetyCore::report_held(double now)
     });
 }
 
+LowCmd SafetyCore::fade_drive(double now)
+{
+  if (!fading()) {
+    fade_started_ = now;
+    fading_.store(true, std::memory_order_release);
+    relay_ready_.store(false, std::memory_order_release);
+    raise(
+      Event::Error, [&] {
+        return "{\"event\": \"stale_drive_fade\", \"seconds\": " +
+        json_number(config_.stale.fade_seconds) + "}";
+      });
+  }
+  // A clock rewind or recovered publisher must never restore drive.
+  const double previous = drive_scale_;
+  drive_scale_ = std::min(
+    drive_scale_, std::max(0.0, 1.0 - (now - fade_started_) / config_.stale.fade_seconds));
+  // Scale the last *sent* command so a second state gap cannot undo a torque cut.
+  const double ratio = previous > 0.0 ? drive_scale_ / previous : 0.0;
+  LowCmd out = last_written_;
+  for (auto & motor : out.motor_cmd) {
+    motor.kp *= ratio;
+    motor.dq *= ratio;
+    motor.tau *= ratio;
+    // SAFETY: unchanged kd preserves -kd * measured velocity even at zero drive.
+  }
+  return out;
+}
+
 std::optional<LowCmd> SafetyCore::step(double now)
 {
   if (exiting_) {
@@ -937,6 +967,13 @@ std::optional<LowCmd> SafetyCore::step(double now)
     return std::nullopt;
   }
   held_reported_.reset();
+  if (config_.stale.fade_seconds > 0.0 &&
+    (fading() || state_quiet_ || std::any_of(
+      mode_inputs_.begin(), mode_inputs_.end(),
+      [this](Input input) {return input_state(input).quiet;})))
+  {
+    return finish(bounded(fade_drive(now), now));
+  }
   return finish(bounded(merged(), now));
 }
 

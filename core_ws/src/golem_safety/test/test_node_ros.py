@@ -23,7 +23,8 @@ from pathlib import Path
 import pytest
 
 from conftest import (
-    HEARTBEAT, KNEE, KNEE_Q, SHOULDER_Q, Profile, SafetyNode, node_env, share_dir, write_config,
+    HEARTBEAT, KNEE, KNEE_Q, SHOULDER_Q, TEST_DOMAIN, Profile, SafetyNode, node_env, share_dir,
+    write_config,
 )
 
 UPPER = '/safety/lowcmd_upper_in'
@@ -374,55 +375,49 @@ def test_sim_time_exit_finishes_the_burst_with_clock_stopped(stack, sim_clock):
     assert len(rest) > 10 and gaps[len(gaps) // 2] > 0.0015, gaps
 
 
-def test_the_launch_file_starts_the_node_after_start_delay():
-    """safety.launch.py starts one safety_node after start_delay, with the launch arguments."""
-    import importlib.util
-    from launch import LaunchContext
-    from launch.actions import DeclareLaunchArgument, TimerAction
-    from launch_ros.actions import Node
-    from launch_ros.utilities import evaluate_parameters
-    spec = importlib.util.spec_from_file_location(
-        'safety_launch', share_dir() / 'launch' / 'safety.launch.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    description = module.generate_launch_description()
-    declared = {entity.name: entity for entity in description.entities
-                if isinstance(entity, DeclareLaunchArgument)}
-    assert set(declared) == {'robot', 'config', 'sim', 'use_estop', 'use_sim_time',
-                             'start_delay'}
-    assert declared['robot'].default_value is None
-    assert declared['config'].default_value is None
-    context = LaunchContext()
-    context.launch_configurations.update(robot='g1', config='sim_split', sim='true',
-                                         use_sim_time='true', start_delay='2.5')
-    started = []
-
-    def walk(entities, delay):
-        """Collect each Node under `entities`, with its total TimerAction delay."""
-        for entity in entities:
-            if isinstance(entity, Node):
-                started.append((delay, entity))
-            elif isinstance(entity, TimerAction):
-                walk(entity.actions, delay + float(entity.period))
-            else:
-                walk(entity.visit(context) or [], delay)
-
-    walk(description.entities, 0.0)
-    ((delay, node),) = started
-    assert (node.node_package, node.node_executable, node._Node__node_name, delay) == (
-        'golem_safety', 'safety_node', 'safety_node', 2.5)
-    parameters = {}
-    for params in evaluate_parameters(context, node._Node__parameters):
-        parameters.update(params)
-    assert parameters == {'robot': 'g1', 'config': 'sim_split', 'sim': True,
-                          'use_estop': False, 'use_sim_time': True}
+def udp_ports(root: int) -> set[int]:
+    """Return the local UDP ports held by process `root` and all its descendants."""
+    children = {}
+    for stat in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            # the parent is the second field after the name, which may itself hold spaces
+            parent = int(stat.read_text().rpartition(')')[2].split()[1])
+        except (OSError, IndexError):
+            continue
+        children.setdefault(parent, []).append(int(stat.parent.name))
+    inodes, waiting = set(), [root]
+    while waiting:
+        pid = waiting.pop()
+        waiting += children.get(pid, [])
+        for fd in Path(f'/proc/{pid}/fd').glob('*'):
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            if target.startswith('socket:['):
+                inodes.add(target[len('socket:['):-1])
+    rows = [line.split() for line in Path('/proc/net/udp').read_text().splitlines()[1:]]
+    return {int(row[1].rpartition(':')[2], 16) for row in rows if row[9] in inodes}
 
 
-def test_the_launch_file_runs_the_node():
-    """ros2 launch of safety.launch.py runs the node, which exits cleanly on SIGINT."""
-    command = ['ros2', 'launch', 'golem_safety', 'safety.launch.py', 'robot:=h12',
-               'config:=relax_safety_split', 'sim:=true', 'use_sim_time:=false',
-               'start_delay:=0.5']
+def domain_ports(domain: int) -> range:
+    """Return the UDP ports DDS derives from a domain number."""
+    return range(7400 + 250 * domain, 7400 + 250 * (domain + 1))
+
+
+@pytest.mark.parametrize('robot, args, started', [
+    ('g1', ['config:=sim_split'], ['safety_node-1']),
+    # no box answers on this port, so estop_node publishes unplugged and safety_node holds
+    ('h12', ['config:=relax_safety_split', 'estop_serial_port:=socket://127.0.0.1:1'],
+     ['estop_node-1', 'hand_wrench_node.py-2', 'safety_node-3'])])
+def test_the_launch_file_runs_the_layer(robot, args, started):
+    """
+    ros2 launch of safety_sim.launch.py runs the layer; safety_node exits cleanly on SIGINT.
+
+    SAFETY: no node of a sim's layer opens a port of domain 0, the real robot's bus.
+    """
+    command = ['ros2', 'launch', 'golem_safety', 'safety_sim.launch.py', f'robot:={robot}',
+               'start_delay:=0.5', *args]
     launch = subprocess.Popen(command, env=node_env(), text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, start_new_session=True)
     lines = []
@@ -436,9 +431,12 @@ def test_the_launch_file_runs_the_node():
     reader.start()
     try:
         deadline = time.monotonic() + 30.0
-        while not any('relay_started' in line for line in lines):
+        # estop_node logs its line after it has opened everything it opens.
+        ready = ['relay_started'] + ['Started estop node'] * (robot == 'h12')
+        while not all(any(text in line for line in lines) for text in ready):
             assert time.monotonic() < deadline and launch.poll() is None, ''.join(lines)
             time.sleep(0.05)
+        ports = udp_ports(launch.pid)
         launch.send_signal(signal.SIGINT)
         launch.wait(timeout=20.0)
     finally:
@@ -446,10 +444,14 @@ def test_the_launch_file_runs_the_node():
             os.killpg(launch.pid, signal.SIGKILL)
             launch.wait()
         reader.join(timeout=5.0)
+    assert ports & set(domain_ports(TEST_DOMAIN)), ports  # the search sees the nodes' sockets
+    assert not ports & set(domain_ports(0)), ports
     output = ''.join(lines)
-    assert '"robot": "h12"' in output and '"sim": true' in output, output
+    assert f'"robot": "{robot}"' in output and '"sim": true' in output, output
     assert 'Exit requested (SIGINT)' in output, output
-    assert 'process has finished cleanly' in output, output
+    for process in started:
+        assert f'[{process}]: process started' in output, output
+    assert f'[{started[-1]}]: process has finished cleanly' in output, output
 
 
 @pytest.mark.parametrize('robot', ['h12', 'g1'])
@@ -628,6 +630,29 @@ def test_nothing_before_the_first_lowstate(stack, robot):
     for msg in window:
         assert is_zeroed(msg, len(msg.motor_cmd))
         assert (msg.mode_pr, msg.mode_machine) == (0, mode_machine) and msg.crc == msg_crc(msg)
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_quiet_fade_retains_damping_and_blocks_reengagement(stack, robot):
+    """Exercise the opt-in fade over ROS with a fake robot and a returning publisher."""
+    run = stack(robot, FULL[robot], stale={'fade_seconds': 0.4, 'lower_seconds': 0.25})
+    ((pub, cmd),) = input_pairs(run)
+    cmd.motor_cmd[KNEE].kp = 20.0
+    cmd.motor_cmd[KNEE].kd = 2.0
+    last = run.robot.publish_for(0.5, (pub, cmd))
+    time.sleep(1.0)
+    run.robot.publish_for(0.3, (pub, cmd))
+    fade = [msg.motor_cmd[KNEE] for _, msg in run.outputs(since=last)]
+    assert any(0.0 < m.kp < 20.0 and m.kd == 2.0 for m in fade)
+    final = run.outputs(since=last + 0.9)
+    assert final
+    for _, msg in final:
+        knee = msg.motor_cmd[KNEE]
+        assert knee.kp == knee.dq == knee.tau == 0.0 and knee.kd == 2.0
+        assert msg.crc == msg_crc(msg)
+    beats = run.robot.outputs(HEARTBEAT, since=last + 0.9)
+    assert beats and not any(beat for _, beat in beats)
+    assert len(run.node.events('stale_drive_fade')) == 1
 
 
 @pytest.mark.parametrize('robot', ['h12', 'g1'])

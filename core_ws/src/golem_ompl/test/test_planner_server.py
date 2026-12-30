@@ -3,7 +3,8 @@
 parse_request turns a PlanArmTrajectory request into ArmPlanner's arguments, in the robot's
 joint order, and refuses a malformed one. The node, in this process on domain 93, serves a
 pose goal's timed trajectory, refuses a malformed request and a robot without a
-self-collision model (ERROR), and reports a goal it cannot reach. Last, the installed console
+self-collision model (ERROR), and plans a goal it cannot reach to the closest pose
+(PLANNED_APPROXIMATE, with each arm's remaining error). Last, the installed console
 script and the package's launch file start the node on a robot and config.
 """
 from dataclasses import replace
@@ -12,16 +13,22 @@ from pathlib import Path
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from custom_ros_messages.srv import PlanArmTrajectory
+from geometry_msgs.msg import TransformStamped
 from golem_ompl.arm_planner import ArmPlanner, PlanRefused
-from golem_ompl.planner_server import PLAN_SERVICE, parse_request
-from golem_upper_ik.config import load_controller_config
-from golem_upper_ik.profile import load_profile
-from golem_upper_ik.ros2.utility import matrix_to_pose
+from golem_ompl.planner_server import PLAN_SERVICE, PlannerServer, parse_request
+from golem_control.lifecycle.ik_config import load_ik_config
+from golem_control.model.profile import load_profile
+from golem_control.ros.utility import matrix_to_pose
+from rclpy.clock import ClockType
+from rclpy.duration import Duration
+from rclpy.time import Time
+from sensor_msgs_py import point_cloud2
 
 TEST_DOMAIN = 93
 CONFIGS = {'h12': 'safety_split', 'g1': 'sim_split'}
@@ -37,15 +44,15 @@ def planners():
         """Return robot's ArmPlanner on its sim config."""
         if robot not in built:
             built[robot] = ArmPlanner(load_profile(robot),
-                                      load_controller_config(robot, CONFIGS[robot]))
+                                      load_ik_config(robot, CONFIGS[robot]))
         return built[robot]
     return planner
 
 
 def body_q(planner, arms):
-    """Return a body q: 0, the IK joints at the named config arms."""
+    """Return a body q: 0, the arm joints at the named config arms."""
     q = np.zeros(len(planner.profile.body_joints))
-    q[planner.ik_model.reduced_mask] = planner.profile.named_configs[arms]
+    q[planner.arm_mask] = planner.profile.named_configs[arms]
     return q
 
 
@@ -62,7 +69,7 @@ def make_request(planner, measured_q, targets=None, goal=None, limits=None, dt=1
     request.measured.name = [body[i] for i in order]
     request.measured.position = [float(measured_q[i]) for i in order]
     arm = list(planner.arm_joints)
-    start = measured_q[planner.ik_model.reduced_mask]
+    start = measured_q[planner.arm_mask]
     arm_order = list(reversed(range(len(arm)))) if reverse else list(range(len(arm)))
     request.start.name = [arm[i] for i in arm_order]
     request.start.position = [float(start[i]) for i in arm_order]
@@ -101,7 +108,7 @@ def test_a_request_is_read_in_the_robots_joint_order(planners, robot):
     parsed = parse_request(make_request(planner, q, targets=targets_of(planner, q),
                                         limits=limits, reverse=True), planner)
     np.testing.assert_array_equal(parsed['measured_q'], q)
-    np.testing.assert_array_equal(parsed['start'], q[planner.ik_model.reduced_mask])
+    np.testing.assert_array_equal(parsed['start'], q[planner.arm_mask])
     np.testing.assert_array_equal(parsed['limits'], limits)
     assert list(parsed['targets']) == ['left']
     assert parsed['timing'] == (1.0 / 30.0, None, None, None)
@@ -118,7 +125,7 @@ def test_a_joint_goal_moves_the_arms_it_names(planners):
     goal = {name: 0.1 for name in planner.arm_joint_names['right']}
     parsed = parse_request(make_request(planner, q, goal=goal), planner)
     assert parsed['arms'] == ['right']
-    start = q[planner.ik_model.reduced_mask]
+    start = q[planner.arm_mask]
     for index, name in enumerate(planner.arm_joints):
         expected = 0.1 if name in goal else start[index]
         assert parsed['goal'][index] == expected
@@ -245,9 +252,76 @@ def test_the_node_serves_a_timed_trajectory(ros, planners, robot):
         seconds = point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
         assert seconds == pytest.approx(index * dt, abs=1e-9)
     np.testing.assert_array_equal(trajectory.points[0].positions,
-                                  q[planner.ik_model.reduced_mask])
+                                  q[planner.arm_mask])
     np.testing.assert_array_equal(response.goal.position, trajectory.points[-1].positions)
     assert server.planner is not planner
+
+
+def upper_request(planner, measured_q, goal, start=None, dt=1.0 / 30.0):
+    """Return a joint-goal request whose start names the torso joints with the arms'."""
+    request = make_request(planner, measured_q, goal=goal, dt=dt)
+    start = measured_q if start is None else start
+    request.start.name = list(planner.upper_joints)
+    request.start.position = [float(value) for value in start[planner.upper_index]]
+    return request
+
+
+def test_a_start_with_the_torso_plans_it_for_joint_and_pose_goals(planners):
+    """The torso joins start for both joint goals and pose goals."""
+    planner = planners('h12')
+    assert planner.torso_joints == ('torso_joint',)
+    q = body_q(planner, 'prep')
+    q[planner.upper_index[0]] = 0.2
+    arm = {name: 0.1 for name in planner.arm_joint_names['right']}
+    held = parse_request(upper_request(planner, q, arm), planner)
+    assert held['start'].shape == (15,) and held['goal'][0] == 0.2
+    turned = parse_request(upper_request(planner, q, {**arm, 'torso_joint': -0.3}), planner)
+    assert turned['goal'][0] == -0.3 and turned['arms'] == ['right']
+    with pytest.raises(PlanRefused, match='not goal_joints joints'):
+        parse_request(make_request(planner, q, goal={**arm, 'torso_joint': -0.3}), planner)
+    request = upper_request(planner, q, {})
+    request.goal_joints.name, request.goal_joints.position = [], []
+    pose = make_request(planner, q, targets=targets_of(planner, q))
+    request.left_pose = pose.left_pose
+    parsed_pose = parse_request(request, planner)
+    assert parsed_pose['start'].shape == (15,) and list(parsed_pose['targets']) == ['left']
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_the_node_plans_the_torso_with_the_arms(ros, planners, robot):
+    """The trajectory lists the torso joints first and takes them and one arm to the goal."""
+    server_of(ros, robot)
+    planner = planners(robot)
+    q = body_q(planner, START[robot])
+    goal = {name: float(q[planner.profile.body_joints.index(name)]) + 0.1
+            for name in planner.arm_joint_names['left']}
+    goal |= dict.fromkeys(planner.torso_joints, 0.1)
+    response = call(ros, upper_request(planner, q, goal))
+    assert response.outcome == PlanArmTrajectory.Response.PLANNED, response.message
+    assert tuple(response.trajectory.joint_names) == planner.upper_joints
+    first, last = (np.array(response.trajectory.points[i].positions) for i in (0, -1))
+    np.testing.assert_allclose(first, q[planner.upper_index])
+    for name, start, end in zip(planner.upper_joints, first, last):
+        assert end == pytest.approx(goal.get(name, start), abs=1e-6)
+
+
+def test_the_node_plans_a_pose_goal_with_the_torso(ros, planners):
+    """A pose goal with torso in start returns an upper_joints trajectory reaching the target."""
+    server_of(ros, 'h12')
+    planner = planners('h12')
+    q = body_q(planner, 'prep')
+    target_q = q.copy()
+    target_q[planner.torso_index[0]] = 0.2
+    targets = targets_of(planner, target_q, shift=(0.05, 0.0, 0.0), arms=('left',))
+    request = make_request(planner, q, targets=targets)
+    request.start.name = list(planner.upper_joints)
+    request.start.position = [float(value) for value in q[planner.upper_index]]
+    response = call(ros, request)
+    assert response.outcome == PlanArmTrajectory.Response.PLANNED, response.message
+    assert tuple(response.trajectory.joint_names) == planner.upper_joints
+    end = np.array(response.trajectory.points[-1].positions)
+    dist, ang = planner.frame_errors(q, end, targets)['left']
+    assert dist < 2e-3 and ang < 2e-2
 
 
 def test_the_node_refuses_a_malformed_request(ros, planners):
@@ -265,16 +339,58 @@ def test_the_node_refuses_a_malformed_request(ros, planners):
     assert call(ros, request).success
 
 
-def test_the_node_reports_a_target_out_of_reach(ros, planners):
-    """A pose goal no IK seed reaches comes back as NO_IK_SOLUTION."""
+def test_the_node_plans_a_target_out_of_reach_to_the_closest_pose(ros, planners):
+    """A pose goal no IK seed reaches comes back PLANNED_APPROXIMATE, not as a success.
+
+    Its trajectory ends at the closest pose; the targeted arm's errors are in the response
+    and its message, the other arm's are 0.
+    """
     server_of(ros, 'g1')
     planner = planners('g1')
     q = body_q(planner, 'home')
-    request = make_request(planner, q, targets=targets_of(planner, q, shift=(1.0, 0.0, 0.0)))
+    targets = targets_of(planner, q, shift=(0.4, 0.0, 0.0))
+    request = make_request(planner, q, targets=targets)
     request.ik_timeout = 0.2
     response = call(ros, request)
-    assert response.outcome == PlanArmTrajectory.Response.NO_IK_SOLUTION, response.message
-    assert response.message == 'IK failed to resolve current targets'
+    Response = PlanArmTrajectory.Response
+    assert response.outcome == Response.PLANNED_APPROXIMATE, response.message
+    assert not response.success
+    assert 'the target is out of reach' in response.message
+    assert len(response.trajectory.points) >= 2
+    np.testing.assert_array_equal(response.goal.position,
+                                  response.trajectory.points[-1].positions)
+    end = np.array(response.trajectory.points[-1].positions)
+    errors = planner.frame_errors(q, end, targets)
+    assert response.left_error_m == pytest.approx(errors["left"][0], abs=1e-6)
+    assert response.left_error_rad == pytest.approx(errors["left"][1], abs=1e-6)
+    assert 0.1 < response.left_error_m < 0.4
+    assert f'left {response.left_error_m:.3f} m' in response.message
+    assert response.right_error_m == response.right_error_rad == 0.0
+
+
+@pytest.mark.parametrize('age, refusal', [
+    (0.0, None), (1.9, None), (2.1, 'is 2.1 s old'),
+    (-0.48, None),  # the largest lead measured, robot against desktop
+    (-1.1, 'stamped 1.1 s in the future'), (-3600.0, 'stamped 3600.0 s in the future'),
+])
+def test_only_a_cloud_of_a_known_recent_age_is_used(age, refusal):
+    """A cloud too old, or stamped further ahead than clocks differ, refuses the plan."""
+    now = Time(seconds=10000, clock_type=ClockType.ROS_TIME)
+    transform = TransformStamped()
+    transform.header.stamp = (now - Duration(seconds=age)).to_msg()
+    transform.transform.rotation.w = 1.0
+    cloud = point_cloud2.create_cloud_xyz32(transform.header, [(1.0, 2.0, 3.0)])
+    server = SimpleNamespace(
+        clouds={'/cloud': cloud}, obstacle_max_age=2.0, obstacle_inflations={'/cloud': 0.05},
+        get_clock=lambda: SimpleNamespace(now=lambda: now),
+        tf_buffer=SimpleNamespace(lookup_transform=lambda *args, **kwargs: transform))
+    if refusal:
+        with pytest.raises(PlanRefused, match=refusal):
+            PlannerServer.obstacle_sources(server)
+    else:
+        (topic, points, inflation), = PlannerServer.obstacle_sources(server)
+        assert (topic, inflation) == ('/cloud', 0.05)
+        np.testing.assert_allclose(points, [(1.0, 2.0, 3.0)])
 
 
 def test_a_robot_without_a_self_collision_model_refuses_every_request(ros, planners,

@@ -33,17 +33,25 @@ request's during the ramps of steps 1 and 3.
 SAFETY: only joints in GROUPS are accepted, each with its own kp, kd, amplitude, chirp
 frequency and sweep speed caps, and the whole excursion (centre +- amplitude) must stay
 LIMIT_MARGIN inside golem_safety's joint table; the node refuses otherwise (exit 1) before it
-publishes; with hold_arms, golem_sys_id.arm_hold checks the hold before anything is
-published, and a request refused after the arms are in moves them back out first, then exits
-1. It never writes /lowcmd. On SIGINT it sends the zero command once and exits, and
-golem_safety keeps relaying that (every motor off: held forearms drop to hanging).
-config/h12/joint_excite_full.yaml bounds every joint's total torque independently of this
-node.
+publishes. It never writes /lowcmd. On SIGINT do not count on the zero command: rclpy may have
+shut the context down before it can be published. When only this node stops, golem_safety then
+keeps relaying the last command and the joint stays driven; in a launch golem_safety stops at
+the same moment. Use the estop box to stop (golem_safety's README, "Silence" and "Estop and
+exit"). config/h12/joint_excite_full.yaml bounds every joint's total torque independently of
+this node.
+
+SAFETY: with hold_arms, golem_sys_id.arm_hold checks the hold before anything is published, and
+a request refused after the arms are in moves them back out first, then exits 1. The arms start
+only once /safety/heartbeat is true, which golem_safety sends when it can relay (the estop box
+has reported): a relay that began in the middle of the arm move would jump the arms to it. When
+the heartbeat turns false or is silent for HEARTBEAT_TIMEOUT_SEC, the run ends for good, exit 1.
+Eight arm joints then stay driven, or fall, wherever the paragraph above says so of one.
 """
 
 import math
 import os
 import sys
+import time
 
 from ament_index_python.packages import get_package_share_directory
 from golem_sys_id.arm_hold import ARM_JOINTS, arm_phases, check_arms, check_targets, phase_at
@@ -51,6 +59,7 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool
 from unitree_hg.msg import LowCmd, LowState
 import yaml
 
@@ -75,6 +84,8 @@ GROUPS = {
 CHIRP_SPEED_MAX = 3.0
 LIMIT_MARGIN = 0.1      # rad inside golem_safety's joint table
 MODES = ('step', 'chirp', 'sweep')
+# s of steady time without /safety/heartbeat (10 Hz) after which held arms are let go
+HEARTBEAT_TIMEOUT_SEC = 0.5
 COMMAND_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
                          reliability=ReliabilityPolicy.RELIABLE)
 STATE_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
@@ -226,21 +237,27 @@ class JointExcite(Node):
         self.arm_start = None
         self.stage = None       # 'in', 'excite', 'out'
         self.q0 = None
+        self.beat = None        # steady time of the last true heartbeat, s
         self.done = False
         self.exit_code = 0
         self._publisher = self.create_publisher(LowCmd, '/safety/lowcmd_in', COMMAND_QOS)
         self.create_subscription(LowState, '/lowstate', self._on_state, STATE_QOS)
+        if self.hold_arms:
+            self.create_subscription(Bool, '/safety/heartbeat', self._on_beat, 10)
         self._timer = self.create_timer(1.0 / rate_hz, self._tick)
         self.get_logger().info(f'joint_excite: {self.joint} (slot {self.slot}) {self.mode}, '
-                               f'hold_arms {self.hold_arms}, waiting for /lowstate')
+                               f'hold_arms {self.hold_arms}, waiting for /lowstate'
+                               + (' and /safety/heartbeat' if self.hold_arms else ''))
 
     def _on_state(self, msg: LowState):
-        """Keep the latest /lowstate; on the first, start the first stage."""
+        """Keep the latest /lowstate; start the first stage, held arms not before a heartbeat."""
         self.state = msg
         if self.stage is not None or self.done:
             return
         if not self.hold_arms:
             self._start_excite()
+            return
+        if self.beat is None:
             return
         self.arm_start = [float(msg.motor_state[s].q) for s in self.arm_slots]
         reason = check_arms(self.arm_kp, self.arm_kd, self.arm_move_s, self.arm_start)
@@ -252,6 +269,19 @@ class JointExcite(Node):
             f'{q:+.3f}' for q in self.arm_start) + f' to 0 over {self.arm_move_s} s')
         self._begin('in', arm_phases(self.arm_start, self.p['ramp_s'], self.arm_move_s,
                                      self.settle_s, out=False))
+
+    def _on_beat(self, msg: Bool):
+        """Keep the time of a true heartbeat; end the run on a false one."""
+        if msg.data:
+            self.beat = time.monotonic()
+        elif not self.done:
+            self._relay_lost('golem_safety has latched its estop')
+
+    def _relay_lost(self, reason: str):
+        """End the run: a relay that resumed later would jump the arms to a far target."""
+        self.get_logger().error(f'joint_excite stops: {reason}; the held arms fall')
+        self.exit_code = 1
+        self.stop()
 
     def _begin(self, stage: str, phases):
         """Start stage (with its arm phases, if any) at the current robot time."""
@@ -294,6 +324,9 @@ class JointExcite(Node):
         """Publish the current stage's command for now; go on at the stage's end."""
         if self.stage is None or self.done:
             return
+        if self.hold_arms and time.monotonic() - self.beat > HEARTBEAT_TIMEOUT_SEC:
+            self._relay_lost(f'no /safety/heartbeat for {HEARTBEAT_TIMEOUT_SEC} s')
+            return
         t = (self.get_clock().now() - self.start).nanoseconds / 1e9
         if self.stage == 'excite':
             target, scale, finished = target_at(t, self.mode, self.p, self.q0)
@@ -320,14 +353,16 @@ class JointExcite(Node):
             self.stop()
 
     def stop(self):
-        """Send the zero command once and mark the run done."""
+        """Try to send the zero command once and mark the run done; log whether it was sent."""
+        outcome = 'done'
         if self.stage is not None and not self.done:
             try:
                 self._publisher.publish(command(self.slots, self.slot, 0.0, 0.0, 0.0))
+                outcome = 'done, zero command sent'
             except Exception as error:   # the context is gone after rclpy's SIGINT handler
                 self.get_logger().warn(f'joint_excite: zero command not sent: {error}')
         self.done = True
-        self.get_logger().info('joint_excite: done, zero command sent')
+        self.get_logger().info(f'joint_excite: {outcome}')
 
 
 def main(args=None):

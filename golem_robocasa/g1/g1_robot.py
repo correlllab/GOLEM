@@ -1,6 +1,5 @@
 """Define the G1 for golem_sim.sim_loop: its spawn, band, sensors and Dex3-1 hands' DDS interface."""
 import contextlib
-import os
 import threading
 
 import numpy as np
@@ -9,14 +8,14 @@ from . import g1_robosuite  # registers G1Dex3 and its gripper
 import battery_env  # registers the Battery env
 import blank_env  # registers the Blank env
 import blocks_env  # registers the Blocks env
-import robosuite_common
 from mujoco_env import BandLowering, ElasticBand, FallLogger
+from spawns import spawn_pose
 from .g1_sensors import G1Sensors, SensorConfig
 from .sim_names import BODY_JOINTS, NameResolver
 from .unitree_interface import SimInterface
 
 # The fall logger's test: the pelvis tilted more than 60 deg from upright (as
-# golem_lowerbody_rl's policies/homie/mujoco_deploy_g1.py tests it), or down on
+# golem_control's policies/homie/mujoco_deploy_g1.py tests it), or down on
 # the floor.
 FALL_UPRIGHTNESS = 0.5   # pelvis z-axis . world up
 FALL_PELVIS_HEIGHT = 0.2  # m
@@ -27,7 +26,7 @@ FALL_PELVIS_HEIGHT = 0.2  # m
 # above the shoulders, lifts the robot BAND_LIFT over BAND_LIFT_DURATION, then lowers it in two
 # stages. The waist is limp until the arm controller holds it, and a lower body standing under a
 # limp waist folds once the feet carry more than its own share (~53 %): with the feet at 56 % the
-# waist pitched to -0.17 rad and frame_task_server's start found the wrists inside the hips. So
+# waist pitched to -0.17 rad and upper_control_node's start found the wrists inside the hips. So
 # BAND_LOWER_DELAY after every leg motor is held the anchor comes down BAND_LOWER_DROP over
 # BAND_LOWER_DURATION, onto the feet with the rope still carrying ~75 % (waist -0.04 rad, as
 # hanging), and once the waist is held too, BAND_WAIST_DROP more over BAND_WAIST_DURATION, so the
@@ -56,30 +55,6 @@ LEG_SLOTS = range(12)
 LEG_WAIST_SLOTS = range(15)
 # m: the spawn puts the lowest collision geom this far above the floor.
 SPAWN_CLEARANCE = 0.001
-# m of free space the spawn keeps from every robot collision geom to any non-floor geom, in
-# the spawn pose, the limp poses and along the start-up arm moves (GOLEM_SPAWN_MARGIN
-# overrides it).
-SPAWN_MARGIN = 0.05
-# Slots in sim_names.BODY_JOINTS: 12-14 the waist (yaw, roll, pitch), 15-21 the left arm,
-# 22-28 the right, each arm shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw.
-_WAIST_PITCH, _ARMS = 14, (15, 22)
-# The poses (rad) the unpowered arms pass through under the band, as (shoulder pitch,
-# shoulder yaw outward, elbow, wrist pitch): where they come to rest, and the far end of
-# their first swing. Measured over 30 s limp in the Blank task and in a kitchen (the same
-# to the milliradian): the forearms drop from pointing forward, the elbows swinging to
-# 1.95 rad and resting at 1.31, the shoulders pitching to -0.37, the wrists to -0.59; the
-# waist stays within 0.08 rad.
-LIMP_ARM_POSES = ((-0.06, 0.07, 1.31, -0.10), (-0.37, 0.07, 1.95, -0.59))
-LIMP_WAIST_PITCH = (0.08, -0.07)   # rad, with each arm pose above
-# The arm postures (rad, left arm then right) golem_upper_ik's frame_task_server moves through
-# at start, while the band still holds the robot at its spawn: golem_upper_ik/config/g1/
-# robot.yaml's startup_sequence and named_configs, copied because the sim reads no controller
-# config (tests/docker/test_sim_startup_poses.py keeps them equal).
-STARTUP_ARM_STAGES = (
-    ("home", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
-)
-
-
 # s, Python's GIL switch interval while the sim runs (default 5 ms). The physics
 # loop sleeps between steps to keep its pace and needs the GIL back to wake;
 # at 5 ms the sensor threads' Python work (the head camera's messages) stalled
@@ -88,52 +63,21 @@ STARTUP_ARM_STAGES = (
 GIL_SWITCH_S = 0.0005
 
 
-def _limp_upper_body_poses(motor_qpos, spawn):
-    """Return the poses the unpowered upper body sags into, as (qpos indices, values) pairs.
-
-    The spawn clearance must hold in them too, since every motor is off until the first
-    command (LIMP_ARM_POSES).
-    """
-    poses = []
-    for (pitch, yaw, elbow, wrist), waist in zip(LIMP_ARM_POSES, LIMP_WAIST_PITCH):
-        q = np.array(spawn, dtype=float)
-        q[_WAIST_PITCH] = waist
-        for base, side in zip(_ARMS, (1.0, -1.0)):   # the right arm's yaw mirrors the left's
-            q[base + 0] = pitch
-            q[base + 2] = side * yaw
-            q[base + 3] = elbow
-            q[base + 5] = wrist
-        poses.append((motor_qpos, q))
-    return poses
-
-
-def spawn(env, resolver, backoff=0.0, margin=SPAWN_MARGIN):
-    """Put the robot at rest in g1_robosuite.STANCE, hands open, clear of the fixtures by margin, in the sagged poses too.
+def spawn(env, resolver):
+    """Put the robot at rest in g1_robosuite.STANCE, hands open, at the scene's start position (spawns.yaml).
 
     Call after env.reset(), whose zero-action settling folds the limp robot
-    (and whose initialization noise perturbs every joint). The robot is placed
-    at RoboCasa's spawn, its lowest collision geom SPAWN_CLEARANCE above the
-    floor, and backed off (its -x), shifting sideways where that is not enough
-    (robosuite_common.place_robot_collision_free), until every robot collision
-    geom is margin (m) from any non-floor geom, in the spawn pose, the poses the
-    unpowered upper body sags into and along the controller's start-up arm moves
-    (STARTUP_ARM_STAGES); backoff (m) then backs it up to that much further into
-    open floor. Zeroes every velocity in the scene.
+    (and whose initialization noise perturbs every joint). Its lowest collision geom ends
+    SPAWN_CLEARANCE above the floor. Zeroes every velocity in the scene.
     """
     data = env.sim.data._data
-    stance = np.array([g1_robosuite.STANCE.get(n, 0.0) for n in BODY_JOINTS], dtype=float)
-    data.qpos[resolver.body.qpos] = stance
+    data.qpos[resolver.body.qpos] = [g1_robosuite.STANCE.get(n, 0.0) for n in BODY_JOINTS]
     for hand in resolver.hands.values():
         data.qpos[hand.qpos] = 0.0
     data.qvel[:] = 0.0
-    g1_robosuite.place_robot_collision_free(
-        env, env.init_robot_base_pos,
-        robosuite_common.euler_to_wxyz(getattr(env, "init_robot_base_ori", None)),
-        clearance=SPAWN_CLEARANCE, extra_backoff=backoff, margin=margin,
-        poses=(_limp_upper_body_poses(resolver.body.qpos, stance)
-               + robosuite_common.startup_arm_poses(resolver.body.qpos, stance, STARTUP_ARM_STAGES,
-                                                    _ARMS[0])),
-    )
+    (x, y), quat = spawn_pose(env, "g1")
+    g1_robosuite.place_robot_clear(env, (x, y, g1_robosuite.POS_OFFSET[2]), quat, clearance=SPAWN_CLEARANCE)
+    print(f"[g1_robot] spawn at ({x:.3f}, {y:.3f}) m")
 
 
 def make_band(data, resolver, lowering=True):
@@ -184,16 +128,8 @@ class G1Robot:
         return NameResolver(env.sim.model._model, robot_prefix=env.robots[0].robot_model.naming_prefix)
 
     def spawn(self, env, resolver):
-        """Spawn the G1 (spawn above) with the spawn knobs.
-
-        GOLEM_SPAWN_BACKOFF (m, default 0: at the counter) backs the robot further into open
-        floor; Nav2 needs a free start cell to plan (~1.0). GOLEM_SPAWN_MARGIN (m, unset:
-        SPAWN_MARGIN) is the clearance to the fixtures.
-        """
-        margin = os.environ.get("GOLEM_SPAWN_MARGIN", "").strip()
-        spawn(env, resolver, backoff=float(os.environ.get("GOLEM_SPAWN_BACKOFF", "0") or 0),
-              margin=float(margin) if margin else SPAWN_MARGIN)
-        print("[g1_robot] initial stance: legs at Unitree's default angles, everything else at 0")
+        """Spawn the G1 (spawn above)."""
+        spawn(env, resolver)
 
     def make_band(self, data, resolver, lowering=True):
         """Return (band, torso body id): make_band above, hanging the robot or, lowering False, the fixed anchor."""

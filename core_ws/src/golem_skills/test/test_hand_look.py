@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from builtin_interfaces.msg import Time
-from geometry_msgs.msg import Point, Pose
+from geometry_msgs.msg import Point, Pose, TransformStamped
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from golem_skills.base import SKILL_ACTIONS
@@ -19,11 +19,13 @@ from golem_skills.box_sources import BoxReading
 from golem_skills.hand_camera import HandFrame, lift
 from golem_skills.robots import H12, G1
 from golem_skills.target_memory import ObjectMemory
+from golem_skills.perception import Perception
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.reach_model import ReachResult
 from golem_skills.skills.hand_look import (
-    AIM_MAX_MOVES, HandLook, LOOK_MIN_DEPTH_M, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index,
-    pick_sighting, posture_pose, Sighting)
+    AIM_MAX_MOVES, HandLook, LOOK_LOADED_MIN_X_M, LOOK_MIN_DEPTH_M, LOOK_NEAR_TRAVEL_RAD,
+    LOOK_STAY_TRAVEL_RAD, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index, pick_sighting,
+    posture_pose, Sighting)
 
 W, H = 80, 60
 # the RoboCasa hand camera the look poses are solved for: 256 px, fx 231 px, and
@@ -63,10 +65,10 @@ def test_the_nearest_instance_skips_ones_without_depth():
     assert nearest_index([None], (0, 0, 0)) is None
 
 
-def _frame(stamp_s=5, depth_m=0.30):
-    """Return a W x H HandFrame at `depth_m` everywhere, focal 100 px."""
+def _frame(stamp_s=5, depth_m=0.30, focal=0.9 * W):
+    """Return a W x H HandFrame at `depth_m` everywhere, `focal` px: by default 58 deg wide."""
     info = CameraInfo(width=W, height=H)
-    info.k = [100.0, 0.0, W / 2.0, 0.0, 100.0, H / 2.0, 0.0, 0.0, 1.0]
+    info.k = [focal, 0.0, W / 2.0, 0.0, focal, H / 2.0, 0.0, 0.0, 1.0]
     color = CompressedImage()
     color.header.stamp = Time(sec=stamp_s)
     color.header.frame_id = 'right_hand_color_optical_frame'
@@ -85,6 +87,47 @@ def test_the_lift_places_the_points_where_the_camera_was():
     assert pts.shape == (1, 3)
     assert pts[0] == pytest.approx([0.25, -0.2, 0.15 - 0.30], abs=1e-6)
     assert len(lift(_frame(depth_m=0.10), None, T, LOOK_MIN_DEPTH_M, 3.0)) == 0
+
+
+class _Sway(Perception):
+    """Lift a frame on a pelvis that stands at x = `stamp s` / 100 in the world, now at 10 s."""
+
+    world_frame = 'camera_init'
+
+    def __init__(self):
+        """Look down from 0.4 m above the pelvis's origin."""
+        self.tf_buffer = self
+
+    def lookup_transform(self, target, _source, when, timeout=None):
+        """Return the pelvis's world pose at `when`, or the camera's fixed pose on the pelvis."""
+        t = TransformStamped().transform
+        t.rotation.w = 1.0
+        if target == 'camera_init':
+            t.translation.x = (when.nanoseconds * 1e-9 or 10.0) / 100.0
+        else:
+            t.translation.z = 0.4
+            t.rotation.x, t.rotation.w = 1.0, 0.0
+        return SimpleNamespace(transform=t)
+
+
+def test_a_cloud_without_a_pose_to_carry_it_to_stays_in_the_pelvis_of_its_frame():
+    """What the robot holds sways with it, so its points are not moved by the base's sway."""
+    mask = np.zeros((H, W), bool)
+    mask[H // 2, W // 2] = True
+    pts = _Sway().frame_to_cloud(_frame(stamp_s=5), mask, 'pelvis', LOOK_MIN_DEPTH_M)
+    assert pts[0] == pytest.approx([0.0, 0.0, 0.1], abs=1e-6)
+
+
+def test_a_point_is_anchored_with_the_pose_its_cloud_was_carried_to():
+    """The base sways on after the lift; the anchor uses the pose the cloud is expressed in."""
+    mask = np.zeros((H, W), bool)
+    mask[H // 2, W // 2] = True
+    now = np.eye(4)
+    now[0, 3] = 0.08
+    pts = _Sway().frame_to_cloud(_frame(stamp_s=5), mask, 'pelvis', LOOK_MIN_DEPTH_M, now=now)
+    assert pts[0] == pytest.approx([-0.03, 0.0, 0.1], abs=1e-6)
+    w = HandLook.pelvis_point_in_world(None, pts[0], now)
+    assert (w.position.x, w.position.y, w.position.z) == pytest.approx((0.05, 0.0, 0.1), abs=1e-6)
 
 
 class _Clock:
@@ -120,8 +163,13 @@ class _Node(HandLook):
         self.robot = H12
         self.sees = sees
         self.moves = []
-        self.plans = []
         self.short = False
+        # names of the looks golem_ompl finds no way to
+        self.no_way = ()
+        self._last_planning_failed = False
+        self._last_plan_message = 'the sink is in the way'
+        # the travel_max of each move
+        self.travels = []
         self.opened = []
         self.halt = None
         self._log = _Logger()
@@ -159,12 +207,13 @@ class _Node(HandLook):
         """Return the stand-in's robot time."""
         return self.now
 
-    def goto_posture(self, name, posture, outer_gh=None, plan=True):
-        """Record the posture and whether it is planned; reach it unless the move stops short."""
+    def goto_posture(self, name, posture, outer_gh=None, travel_max=None):
+        """Record the posture; reach it unless there is no way or the move stops short."""
         self.moves.append((name, posture))
-        self.plans.append(plan)
+        self.travels.append(travel_max)
         self.now += 6.0
-        return not self.short
+        self._last_planning_failed = any(word in name for word in self.no_way)
+        return not (self.short or self._last_planning_failed)
 
     def _camera_model(self, arm):
         """Return the sim's hand-camera model."""
@@ -193,7 +242,7 @@ class _Node(HandLook):
         """Return a frame of `arm`'s camera."""
         return _frame()
 
-    def _boxes(self, arm, obj, image, info, after, gh):
+    def _boxes(self, arm, obj, frame, after, gh, or_by_name=False):
         """Box the target in the camera that sees it, and every other object anywhere."""
         if obj in self.others:
             return [BoxReading(self.others[obj], (5, 0))]
@@ -201,16 +250,29 @@ class _Node(HandLook):
             return []
         return [BoxReading([45.0, 20.0, 65.0, 40.0], (5, 0))] if self.sees[arm] else []
 
-    def segment(self, text='', positive_boxes=None, image=None, outer_gh=None):
+    def segment_one(self, name, box, image, outer_gh=None):
         """Return a mask of the box."""
         m = np.zeros((H, W), np.uint8)
         m[20:40, 45:65] = 255
-        return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes())
+        return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes()), None
 
-    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True):
-        """Lift with the camera 0.3 m above the pelvis origin, looking down."""
+    def misplaced(self, obj, cloud, now):
+        """Take whatever is found for the object."""
+
+    def known_object(self, obj):
+        """Return the memory's entry of an object it knows; the odometry is fine."""
+        return self.object_memory.known(obj, self.robot_now())
+
+    def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True,
+                       now=None):
+        """Lift with the camera 0.3 m above the pelvis origin, looking down; keep `now`."""
+        self.carried_to = [*getattr(self, 'carried_to', []), now]
         T = np.diag([1.0, -1.0, -1.0, 1.0])
         return lift(frame, mask, T, min_depth, 3.0)
+
+    def _pelvis_in_world(self, when=None):
+        """Return the stub base's world pose, None unless a test sets one."""
+        return getattr(self, 'base_pose', None)
 
     def _transform_pose(self, pose, src, dst):
         """Return the hand's pose: left at +y, right at -y."""
@@ -319,7 +381,10 @@ class _Finder(_Node):
         self.object_memory = ObjectMemory()
         self.world_frame = 'camera_init'
         self.head_sees, self.aimed_sees, self.fixed_sees = head_sees, aimed_sees, fixed_sees
+        self.head_cut = []
         self.aperture = None
+        # the pelvis's world pose the head's clouds are expressed in
+        self.head_from = None
         self.calls = []
 
     def gripper_aperture(self, arm):
@@ -334,7 +399,8 @@ class _Finder(_Node):
         """Return the head camera's result."""
         self.calls.append('head')
         cloud = np.full((40, 3), 0.3)
-        return (cloud, cloud, None) if self.head_sees else (None, None, 'no mask')
+        return ((cloud, cloud, None, self.head_from, self.head_cut) if self.head_sees
+                else (None, None, 'no mask', None, []))
 
     def aimed_look(self, obj, point_p, arms, run, gh):
         """Record the aim and return its sighting."""
@@ -357,6 +423,48 @@ def test_the_head_finds_it_first_and_the_memory_learns_it():
     assert f.object_memory.recall('cube').source == 'head'
 
 
+def test_a_cut_head_sighting_leaves_a_whole_one_in_the_memory():
+    """The part in view is the caller's answer, but the memory keeps the older, whole object."""
+    f = _Finder(True, True, True)
+    whole = f.find_target('cube', RUN, GH, ['left'], f.head)[0].entry
+    f.head_cut = ['bottom']
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert why is None and found.camera == 'head' and found.entry is whole
+    assert f.object_memory.recall('cube') is whole
+
+
+def test_a_cut_head_sighting_is_remembered_until_a_whole_one_comes():
+    """Without a whole sighting the part in view still says where to look."""
+    f = _Finder(True, True, True)
+    f.head_cut = ['bottom']
+    first = f.find_target('cube', RUN, GH, ['left'], f.head)[0].entry
+    assert first.cut and f.object_memory.recall('cube') is first
+    assert f.find_target('cube', RUN, GH, ['left'], f.head)[0].entry is not first
+    f.head_cut = []
+    f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert not f.object_memory.recall('cube').cut
+
+
+def test_a_head_sighting_is_anchored_with_the_pose_its_clouds_are_in():
+    """The memory and the caller get the pelvis pose of the sighting, not a later one."""
+    f = _Finder(True, True, True)
+    f.head_from = np.eye(4)
+    f.head_from[0, 3] = 0.02  # the pelvis was 2 cm ahead of where the world TF has it now
+    found, _ = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found.seen_from is f.head_from
+    assert found.entry.point == pytest.approx((0.32, 0.3, 0.3))
+
+
+def test_a_hand_sighting_carries_the_pose_its_clouds_are_in():
+    """A hand camera's sighting names the one pelvis pose its object and scene are in."""
+    node = _Node({'left': True, 'right': False})
+    node.base_pose = np.eye(4)
+    sight, _ = node.hand_look('red block', ['left'], RUN, GH)
+    assert sight.seen_from is node.base_pose
+    # the box's centre only picks the instance and stays uncarried; then the object and the scene
+    assert [now is node.base_pose for now in node.carried_to] == [False, True, True]
+
+
 def test_a_remembered_object_is_aimed_at_before_the_fixed_look():
     """The memory's point aims a hand camera; the sweep is not needed."""
     f = _Finder(False, True, True)
@@ -377,6 +485,44 @@ def test_a_failed_aim_falls_back_to_the_fixed_look_and_no_memory_skips_the_aim()
     found, why = g.find_target('ball', RUN, GH, ['right'], g.head)
     assert found is None and 'not in memory' in why and 'head camera: no mask' in why
     assert [c[0] for c in g.calls] == ['h', 'fixed']
+
+
+CORNERS = [(x, y, z) for x in (0.24, 0.30) for y in (0.17, 0.23) for z in (-0.22, -0.16)]
+
+
+def test_a_known_object_that_is_gone_is_expected_not_replaced():
+    """The reason says where it was; the next search goes by its name, no longer by its place."""
+    f = _Finder(False, False, False)
+    f.now = 40.0
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head',
+                             corners=CORNERS, by_name=False)
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found is None and why.startswith(
+        "expected 'cube' at pelvis (0.27, 0.20, -0.19), its place 40 s ago (head)")
+    assert 'point at it again' in why and 'head camera: no mask' in why
+    assert f.object_memory.recall('cube').doubted
+    assert not f.find_target('cube', RUN, GH, ['left'], f.head)[1].startswith('expected')
+
+
+def test_a_canceled_search_does_not_doubt_the_memory():
+    """Nobody looked to the end, so the object may still be there."""
+    f = _Finder(False, False, False)
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head',
+                             corners=CORNERS)
+    gone = SimpleNamespace(is_cancel_requested=True)
+    assert f.find_target('cube', RUN, gone, ['left'], f.head)[0] is None
+    assert not f.object_memory.recall('cube').doubted
+
+
+@pytest.mark.parametrize('by_name', [False, True])
+def test_a_sighting_keeps_how_the_object_was_picked(by_name):
+    """An object pointed at stays pointed at over later sightings; any other was named only."""
+    f = _Finder(True, False, False)
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head',
+                             corners=CORNERS, by_name=by_name)
+    found, _ = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found.entry.by_name is by_name and found.entry.corners is not None
+    assert f.find_target('ball', RUN, GH, ['left'], f.head)[0].entry.by_name
 
 
 def test_a_held_object_is_not_looked_for_until_its_gripper_reads_empty():
@@ -425,11 +571,34 @@ def test_a_target_cut_by_the_image_edge_is_no_sighting():
 
 
 def test_a_target_cut_by_the_far_finger_link_is_no_sighting():
-    """A box reaching the far finger link's edge (0.86 of the width) is refused."""
+    """A box reaching the far finger link's edge (0.4 of the depth off the axis) is refused."""
     node = _Node({'left': True, 'right': False})
     node.others = {'red block': [58.0, 20.0, 68.0, 40.0]}
     sight, why = node.hand_look('red block', ['left'], RUN, GH)
     assert sight is None and 'or the fingers' in why
+
+
+def test_the_far_finger_link_stays_in_its_direction_in_a_wider_picture():
+    """In an 89 deg wide picture the link lies nearer the middle than in a 58 deg wide one."""
+    node = _Node({'left': True, 'right': False})
+    node.hand_frame = lambda arm, after=None, stamp=None: _frame(focal=0.51 * W)
+    for u2, seen in ((52.0, True), (58.0, False)):
+        node.others = {'red block': [u2 - 8.0, 20.0, u2, 40.0]}
+        sight, _ = node.hand_look('red block', ['left'], RUN, GH)
+        assert (sight is not None) is seen
+
+
+def test_a_mostly_hidden_target_is_no_sighting_at_any_focal_length():
+    """A 60 px mask is enough at 72 px focal length and too small a part of the view at 135."""
+    strip = np.zeros((H, W), np.uint8)
+    strip[25:31, 50:60] = 255
+    for focal, seen in ((0.9 * W, True), (1.7 * W, False)):
+        node = _Node({'left': True, 'right': False})
+        node.hand_frame = lambda arm, after=None, stamp=None, f=focal: _frame(focal=f)
+        node.segment_one = lambda *_a: (Image(
+            height=H, width=W, encoding='mono8', step=W, data=strip.tobytes()), None)
+        sight, why = node.hand_look('red block', ['left'], RUN, GH)
+        assert (sight is not None) is seen and (seen or 'mostly hidden' in why)
 
 
 def test_a_fresh_entry_stands_in_for_a_place_detection_and_a_hint_does_not():
@@ -500,26 +669,26 @@ def _travel_by_roll(frame, pose):
                        travel_joint='x')
 
 
-def test_the_aimed_look_goes_to_the_nearest_look_first_as_a_direct_move():
-    """The look whose IK solution moves the arm least goes first, unplanned; nothing is far."""
+def test_the_aimed_look_goes_to_the_nearest_look_first():
+    """The look whose IK solution moves the arm least goes first; nothing is far."""
     node = _aim_node(_travel_by_roll)
     sight, why = node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
     assert sight is None and 'no box' in why
-    assert len(node.moves) == AIM_MAX_MOVES and not any(node.plans)
+    assert len(node.moves) == AIM_MAX_MOVES
     turns = [_travel_by_roll('right_grasp_frame', posture_pose(m[1]['right'])).travel
              for m in node.moves]
     assert turns == sorted(turns)
 
 
-def test_a_far_look_is_planned_and_refused_while_a_hand_holds():
-    """Far looks go planned with free hands; holding something, only near looks go."""
+def test_a_far_look_is_refused_while_a_hand_holds():
+    """Far looks go with free hands; holding something, only near looks go."""
     def far(frame, pose):
         """Return a passing reach whose arm swings 2.5 rad."""
         return ReachResult(None, 0.3, 'x', travel=2.5, travel_joint='y')
 
     node = _aim_node(far)
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
-    assert node.moves and all(node.plans)
+    assert node.moves
     node = _aim_node(far)
     node.object_memory.hold('ball', 'right', 0.0)
     sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
@@ -536,8 +705,8 @@ def test_a_look_that_would_dip_to_the_support_is_dropped():
 
 
 def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
-    """Every aimed pose puts the remembered point at the aim pixel, deep enough to frame it."""
-    from golem_skills.look_aim import AIM_PIXEL, project
+    """Every aimed pose puts the remembered point where it aims, deep enough to frame it."""
+    from golem_skills.look_aim import AIM_XY, project
     node = _aim_node(_travel_by_roll)
     point = (0.50, -0.20, -0.107)
     node.aimed_look('cube', point, ['right'], RUN, GH)
@@ -545,14 +714,38 @@ def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
     for _, posture in node.moves:
         pose = posture['right']
         u, v, d = project(point, pose[:3], quat_to_rot(*pose[3:]), SIM_T, SIM_K)
-        assert (u / 256, v / 256) == pytest.approx(AIM_PIXEL, abs=1e-6) and d > 0.2
+        xy = (u - SIM_K[2]) / SIM_K[0], (v - SIM_K[5]) / SIM_K[4]
+        assert xy == pytest.approx(AIM_XY, abs=1e-6) and d > 0.2
 
 
-def test_the_aimed_look_without_the_reach_model_plans_every_move():
-    """When the reach check cannot run, every look is far: planned, as the tries come."""
+def test_a_look_without_a_clear_way_is_skipped():
+    """SAFETY: nothing is looked for from where the hand stands when no way leads to the look."""
+    node = _aim_node(_travel_by_roll)
+    node.sees['right'], node.no_way = True, ('aimed look',)
+    sight, why = node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
+    assert sight is None
+    assert why.count('the sink is in the way') == len(node.moves) == AIM_MAX_MOVES
+    node.no_way = ()
+    assert node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)[0] is not None
+
+
+def test_the_way_to_a_look_swings_no_arm_while_a_hand_holds():
+    """SAFETY: the holding arm stays, the looking one keeps to a near move; else no bound."""
+    for held, most in ((False, None), (True, {'left': LOOK_STAY_TRAVEL_RAD,
+                                              'right': LOOK_NEAR_TRAVEL_RAD})):
+        node = _aim_node(_travel_by_roll)
+        node.sees['right'] = True
+        if held:
+            node.object_memory.hold('blue cube', 'left', 0.0)
+        node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
+        assert node.travels == [most]
+
+
+def test_the_aimed_look_without_the_reach_model_tries_every_look():
+    """When the reach check cannot run, every look is far and goes as the tries come."""
     node = _aim_node(None)
     node.aimed_look('cube', (0.45, 0.20, -0.107), ['left'], RUN, GH)
-    assert node.moves and all(node.plans)
+    assert node.moves
 
 
 def test_the_sweep_keeps_the_design_roll_while_it_is_near():
@@ -569,7 +762,7 @@ def test_the_sweep_keeps_the_design_roll_while_it_is_near():
     node.hand_look('red block', ['left'], RUN, GH)
     from golem_skills.perception_utils import quat_to_rot
     R = quat_to_rot(*node.moves[0][1]['left'][3:])
-    assert abs(R[2, 1]) < 1e-6 and not node.plans[0]
+    assert abs(R[2, 1]) < 1e-6
 
 
 def test_a_holding_hand_looks_last_and_never_opens():
@@ -579,7 +772,7 @@ def test_a_holding_hand_looks_last_and_never_opens():
     node.reach = lambda frame, pose: ReachResult(None, 0.3, 'x', travel=0.4, travel_joint='y')
     node.object_memory.hold('purple block', 'right', 0.0)
     found, why = node.find_target('blue block', RUN, GH, ['left'],
-                                  lambda: (None, None, 'no mask'))
+                                  lambda: (None, None, 'no mask', None, []))
     assert why is None and found.camera == 'right_hand'
     assert 'right' not in node.opened and 'left' in node.opened
     looks = [m for m in node.moves if m[1]['right'] != node.moves[0][1]['right']]
@@ -599,14 +792,14 @@ def test_a_refused_look_never_goes_and_the_assessment_reaches_a_later_near_one()
 
     node = _aim_node(reach)
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
-    assert len(calls) > 20 and node.moves and not any(node.plans)
+    assert len(calls) > 20 and node.moves
     node = _aim_node(lambda frame, pose: ReachResult('refused', residual=(0.1, 0.1)))
     sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
     assert sight is None and not node.moves
 
 
 def test_with_no_near_look_the_hand_goes_back_to_prep_first():
-    """No near look from where the hand is: a near direct move to 'prep', then the looks."""
+    """No near look from where the hand is: a near move to 'prep', then the looks."""
     def reach(frame, pose):
         """Only 'prep' and the looks after it pass near; a look from elsewhere swings far."""
         at_prep = node.moves and node.moves[-1][0] == 'left back to prep'
@@ -617,5 +810,73 @@ def test_with_no_near_look_the_hand_goes_back_to_prep_first():
     node = _aim_node(reach)
     node.object_memory.hold('ball', 'right', 0.0)
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
-    assert node.moves[0][0] == 'left back to prep' and node.plans[0] is False
+    assert node.moves[0][0] == 'left back to prep'
     assert node.moves[0][1]['left'] == H12.prep_posture['left'] and len(node.moves) > 1
+
+
+def test_while_a_hand_holds_no_sweep_step_puts_the_looking_hand_beside_the_body():
+    """At both supports the steps beside the body are left out at every roll; the others go."""
+    for table, beside in ((-0.132, [2]), (-0.232, [2, 5])):
+        node = _near_node(table, 'right')
+        _, why = node.hand_look('red block', ['left'], RUN, GH)
+        assert [name for name, _ in node.moves] == [
+            f'look sweep {i}/7' for i in range(1, 8) if i not in beside]
+        assert all(m[1]['left'][0] >= LOOK_LOADED_MIN_X_M for m in node.moves)
+        assert why.count('beside the body') == len(beside)
+
+
+def test_with_both_hands_empty_every_sweep_step_goes():
+    """Nothing held: the steps beside the body go as before, for one hand and for both."""
+    node = _near_node(-0.132, None)
+    node.hand_look('red block', ['left'], RUN, GH)
+    assert len(node.moves) == 7 and node.moves[1][1]['left'][0] < LOOK_LOADED_MIN_X_M
+    node = _near_node(-0.132, None)
+    node.hand_look('red block', ['left', 'right'], RUN, GH)
+    assert len(node.moves) == 5 and node.moves[1][1]['right'][0] < LOOK_LOADED_MIN_X_M
+
+
+@pytest.mark.parametrize('looking, holding', [('left', 'right'), ('right', 'right')])
+def test_while_a_hand_holds_no_aimed_look_goes_beside_the_body(looking, holding):
+    """A point near the body: tried from beside the body when empty, from ahead when loaded."""
+    side = 1.0 if looking == 'left' else -1.0
+    point = (0.24, side * 0.30, -0.107)
+    node = _near_node(-0.132, None)
+    node.aimed_look('cube', point, [looking], RUN, GH)
+    assert min(m[1][looking][0] for m in node.moves) < LOOK_LOADED_MIN_X_M
+    node = _near_node(-0.132, holding)
+    node.aimed_look('cube', point, [looking], RUN, GH, keep_closed=looking == holding)
+    assert node.moves
+    assert all(m[1][looking][0] >= LOOK_LOADED_MIN_X_M for m in node.moves)
+    point = (0.0, side * 0.45, -0.107)
+    node = _near_node(-0.132, holding)
+    sight, why = node.aimed_look('cube', point, [looking], RUN, GH)
+    assert sight is None and not node.moves and 'beside the body' in why
+
+
+def _near_node(table, holding):
+    """Return a stand-in that sees nothing, every look near, `holding` ('right', None) loaded."""
+    node = _aim_node(lambda frame, pose: ReachResult(
+        None, 0.3, 'x', travel=0.4 + pose.position.x, travel_joint='y'))
+    node.scene = _table(table)
+    if holding is not None:
+        node.object_memory.hold('ball', holding, 0.0)
+    return node
+
+
+def test_a_look_leaves_what_is_behind_the_object_out():
+    """The mask's last column shows the table 10 cm behind: the cloud ends at the object."""
+    node = _Node({'left': True, 'right': False})
+    frame = _frame()
+    frame.depth[:, 64] = 0.40
+    sight, why = node._sight('block', 'left', frame, (4, 0), GH)
+    assert why is None and len(sight.obj_cloud) == 20 * 19
+    assert sight.obj_cloud[:, 2].min() > -0.35
+
+
+def test_a_look_at_two_things_in_one_mask_finds_nothing():
+    """A mask half on something far nearer than the object gives no cloud."""
+    node = _Node({'left': True, 'right': False})
+    frame = _frame()
+    frame.depth[:, 48:58] = 0.17
+    sight, why = node._sight('block', 'left', frame, (4, 0), GH)
+    assert sight is None and 'on something else' in why

@@ -1,17 +1,18 @@
 """
 Start the core G1 stack, shared by g1_real_robot.launch.py and g1_sim.launch.py.
 
-Starts robot_state_publisher and golem_upper_ik's joint_state_publisher (the
-29 body joints; golem_upper_ik's robot_state.launch.py), golem_safety's
-safety_node, the only writer of /lowcmd (golem_safety's safety.launch.py), the
-arm controller (golem_upper_ik's frame_task_server, through its
-upper_ik.launch.py) and its planner (golem_ompl's arm_planner_server, through its
+Starts robot_state_publisher and golem_control's joint_state_publisher (the
+29 body joints; golem_control's robot_state.launch.py), golem_safety's
+safety_node, the only writer of /lowcmd (golem_safety's safety_sim.launch.py or
+safety_real.launch.py), the
+arm controller (golem_control's upper_control_node, through its
+upper_control.launch.py) and its planner (golem_ompl's arm_planner_server, through its
 planner.launch.py, on the controller config, at once, keeping its paths off the
 SLAM OctoMap with use_nav, with no obstacle check without it), the leg node running
-HOMIE (golem_lowerbody_rl's lowerbody_controller_node, through its
-lowerbody.launch.py; on the real robot only with start_position_verified:=true)
+HOMIE (golem_control's lower_control_node, through its
+lower_control.launch.py; on the real robot only with start_position_verified:=true)
 and, optionally, navigation (golem_slam), the Dex3-1 hands and RViz. The golem
-nodes get robot g1 as a ROS parameter, safety_node, frame_task_server and
+nodes get robot g1 as a ROS parameter, safety_node, upper_control_node and
 arm_planner_server their configs and the leg node its run config. safety_node also
 gets sim (it refuses sim:=true on ROS domain 0) and use_estop false: the G1
 stack has no hardware estop node.
@@ -37,7 +38,7 @@ must finish within controller.startup_move_timeout (30 s) of the gate opening;
 otherwise the controller stops with an error.
 
 The leg node starts `locomotion_delay` seconds after the controller (its
-launch file's start_delay), with policy homie and golem_lowerbody_rl's run
+launch file's start_delay), with policy homie and golem_control's run
 config for the platform (lowerbody_config, default config/g1/sim.yaml or
 real.yaml), and drives the legs through golem_safety's split mode. It sends
 nothing until golem_safety beats on /safety/heartbeat and rt/lowstate is
@@ -46,7 +47,7 @@ until 1 s of steady rt/lowstate and the controller's commands, and in the sim
 the controller's first /left_grasp_frame_pose (its start-up moves done; or band.max_wait
 after the pose was reached). In the sim it then starts the policy and releases
 the sim's elastic band; on the real robot it holds the pose until the operator
-calls /lowerbody/confirm_engage (golem_lowerbody_rl's README has the details).
+calls /control/confirm_engage (golem_control's README has the details).
 The controller holds the waist as stiffly as golem_safety allows (every G1
 controller config in pairing.yaml), as the policy expects.
 
@@ -68,26 +69,28 @@ leg node releases it once its policy runs and the controller's start-up moves
 are done (or band.max_wait after the policy started).
 use_skills:=true starts golem_skills on its G1 profile (robot: g1; serving
 /skill/*, including /skill/frontier_explore and, with the Dex3-1 driver and the
-perception services, /skill/grasp and /skill/pick_place) without waiting for
+perception services, /skill/grasp and /skill/place) without waiting for
 those services. use_hands starts dex3_hands, the Dex3-1 driver, which writes
 rt/dex3/<side>/cmd directly, outside golem_safety. use_rviz starts RViz on
 rviz/g1/g1.rviz.
 
 The launch refuses to start, before any node, on these settings: g1_core
-includes golem_upper_ik's upper_ik.launch.py first, whose pairing check
-(golem_upper_ik.pairing's rules for robot g1) runs before any node starts, and
-then, when the legs start, golem_lowerbody_rl's lowerbody.launch.py, whose
-check (golem_lowerbody_rl.launch_check) runs before any node starts too:
-- The safety config must be one of the G1's pairs, which golem_upper_ik's
+includes golem_control's upper_control.launch.py first, whose pairing check
+(golem_control.lifecycle.pairing's rules for robot g1) runs before any node starts, and
+then, when the legs start, golem_control's lower_control.launch.py, whose
+check (golem_control.lifecycle.launch_check) runs before any node starts too:
+- The safety config must be one of the G1's pairs, which golem_control's
   config/g1/pairing.yaml lists.
 - Each safety config runs with the controller config pairing.yaml pairs it
   with, and no other; controller_config defaults to that one.
 - Sim and real configs do not mix: the real robot (sim:=false) refuses every
   sim_* safety or controller config, and the sim refuses the real ones
-  (golem_upper_ik.pairing). The leg node's run config must be for the
+  (golem_control.lifecycle.pairing). The leg node's run config must be for the
   platform (its sim key), and on the real robot wait for the operator's
   confirm and release no band. A real robot whose legs are not verified starts
   no leg node, so its lowerbody_config is not checked.
+golem_safety's safety_real.launch.py, included after other nodes, stops the launch when
+use_sim_time is true: a real robot has no /clock.
 start_position_verified refuses nothing: it decides whether the real robot's
 leg node starts.
 
@@ -100,7 +103,8 @@ is the operator's word, not a measurement.
 import os
 
 from ament_index_python.packages import get_package_share_directory
-from golem_bringup.include import include
+from golem_bringup.include import include, include_safety
+from golem_bringup.maps import load_map_argument, load_map_value
 from golem_ompl.voxel_obstacles import OCTOMAP_CLOUD, obstacles_text
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -108,7 +112,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from golem_upper_ik.pairing import default_controller_config
+from golem_control.lifecycle.pairing import default_controller_config
 
 ROBOT = 'g1'
 # sim -> the default golem_safety config and controller config; the controller
@@ -117,7 +121,7 @@ DEFAULT_CONFIGS = {
     False: ('split', 'g1_split'),
     True: ('sim_split', 'sim_split'),
 }
-# The leg node's policy, one of golem_lowerbody_rl's config/g1/robot.yaml.
+# The leg node's policy, one of golem_control's config/g1/robot.yaml.
 POLICY = 'homie'
 
 
@@ -141,14 +145,14 @@ def _setup(context):
     default_safety, default_controller = DEFAULT_CONFIGS[sim]
     safety_config = _config(context, 'safety_config') or default_safety
     # The controller config pairing.yaml pairs the safety config with. A safety
-    # config in none of the pairs keeps the default, and upper_ik.launch.py
+    # config in none of the pairs keeps the default, and upper_control.launch.py
     # refuses it.
     try:
         default_controller = default_controller_config(ROBOT, safety_config)
     except ValueError:
         pass
     controller_config = _config(context, 'controller_config') or default_controller
-    # golem_lowerbody_rl's run config: config/g1/sim.yaml or real.yaml, or a path
+    # golem_control's run config: config/g1/sim.yaml or real.yaml, or a path
     lowerbody_config = _config(context, 'lowerbody_config') or ('sim' if sim else 'real')
     delay = float(LaunchConfiguration('controller_delay').perform(context))
     locomotion_delay = float(LaunchConfiguration('locomotion_delay').perform(context))
@@ -159,11 +163,11 @@ def _setup(context):
     # Every argument of the included launch files is passed, even at its default:
     # Humble includes are not scoped, so an included launch file sees every launch
     # configuration set so far, and an argument left out would take a value set
-    # elsewhere (upper_ik.launch.py's start_delay would delay safety_node).
+    # elsewhere (upper_control.launch.py's start_delay would delay safety_node).
     actions = [
         # SAFETY: first, so its pairing check refuses before any node starts; then
-        # frame_task_server after controller_delay.
-        include('golem_upper_ik', 'upper_ik.launch.py', {
+        # upper_control_node after controller_delay.
+        include('golem_control', 'upper_control.launch.py', {
             'robot': ROBOT,
             'config': controller_config,
             'safety_config': safety_config,
@@ -177,16 +181,17 @@ def _setup(context):
     # so its check refuses before any node starts; the node starts locomotion_delay
     # after the controller.
     if sim or _as_bool(context, 'start_position_verified'):
-        actions.append(include('golem_lowerbody_rl', 'lowerbody.launch.py', {
+        actions.append(include('golem_control', 'lower_control.launch.py', {
             'robot': ROBOT,
             'config': lowerbody_config,
             'policy': POLICY,
             'sim': str(sim).lower(),
+            'start_position_verified': 'true',
             'use_sim_time': sim_time_arg,
             'start_delay': str(delay + locomotion_delay),
         }))
     actions += [
-        # The arm planner for frame_task_server's planned goals, at once (after the two
+        # The arm planner for upper_control_node's planned goals, at once (after the two
         # checks): it builds its models, then serves /plan_arm_trajectory.
         # Its obstacles are the SLAM OctoMap's (use_nav): the G1 publishes no head-camera
         # cloud, and a listed cloud that never comes refuses every planned goal.
@@ -197,18 +202,16 @@ def _setup(context):
             'obstacles': obstacles_text([OCTOMAP_CLOUD]) if use_nav else 'none',
         }),
         # TF: the 29 body joints from /lowstate; the finger joints come from dex3_hands.
-        include('golem_upper_ik', 'robot_state.launch.py', {
+        include('golem_control', 'robot_state.launch.py', {
             'robot': ROBOT,
             'use_sim_time': sim_time_arg,
             'urdf_file': '',
         }),
         # The only writer of rt/lowcmd, at once.
-        include('golem_safety', 'safety.launch.py', {
+        include_safety(sim, {
             'robot': ROBOT,
             'config': safety_config,
-            'sim': str(sim).lower(),
-            'use_estop': 'false',
-            'use_sim_time': sim_time_arg,
+            'estop_serial_port': '',
             'start_delay': '0.0',
         }),
         # The Dex3-1 hands and their finger joint states.
@@ -250,7 +253,7 @@ def _setup(context):
         # arguments golem_slam also declares are passed explicitly, as above.
         # FAST-LIO's config defaults to the real robot's, golem_slam's
         # config/g1/fastlio.yaml; the sim has its own.
-        navigation = {'robot': ROBOT, 'use_sim_time': sim_time_arg}
+        navigation = {'robot': ROBOT, 'use_sim_time': sim_time_arg, **load_map_value()}
         if sim:
             navigation['fast_lio_config'] = os.path.join(
                 get_package_share_directory('golem_slam'), 'config', ROBOT, 'fastlio_sim.yaml')
@@ -265,7 +268,9 @@ def generate_launch_description():
                               description='true for the G1 sim, false for the real robot: '
                                           'picks the default configs and the leg interlock'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
-                              description='true: every node runs on the simulator /clock'),
+                              description='true: every node runs on the simulator /clock; refused '
+                                          'without sim. The safety layer always runs on /clock '
+                                          'with sim'),
         DeclareLaunchArgument('use_rviz', default_value='true',
                               description='true: start RViz on rviz/g1/g1.rviz'),
         DeclareLaunchArgument('use_hands', default_value='true',
@@ -276,7 +281,7 @@ def generate_launch_description():
                         '(default: split, or sim_split in sim)'),
         DeclareLaunchArgument(
             'controller_config', default_value='',
-            description='golem_upper_ik controller config, a name under its config/g1/ or '
+            description='golem_control controller config, a name under config/g1/ik/ or '
                         'a path (default: the one its config/g1/pairing.yaml pairs with '
                         'safety_config)'),
         DeclareLaunchArgument('controller_delay', default_value='2.0',
@@ -284,7 +289,7 @@ def generate_launch_description():
                                           'controller; >= 0'),
         DeclareLaunchArgument(
             'lowerbody_config', default_value='',
-            description="the leg node's run config, sim or real (golem_lowerbody_rl's "
+            description="the leg node's run config, sim or real (golem_control's "
                         'config/g1/<name>.yaml) or a path; its sim must match sim '
                         "(default: the platform's)"),
         DeclareLaunchArgument('locomotion_delay', default_value='2.0',
@@ -302,5 +307,6 @@ def generate_launch_description():
             'start_position_verified', default_value='false',
             description="true only after checking the robot is in a safe start pose: "
                         "starts the real robot's leg node"),
+        load_map_argument(),
         OpaqueFunction(function=_setup),
     ])

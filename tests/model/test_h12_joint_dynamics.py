@@ -23,15 +23,15 @@ def _load_module(name, path):
 
 
 class ImuCalibrationParityTests(unittest.TestCase):
-    """lmg_deploy and golem_lowerbody_rl agree on the real H1-2 torso IMU calibration."""
+    """golem_control's whole-body and leg configs agree on the real H1-2 torso IMU calibration."""
 
-    def test_lmg_deploy_and_lowerbody_real_imu_calibration_agree(self):
-        """h12 imu_calibration.yaml matches golem_lowerbody_rl h12 real.yaml imu_trim_deg."""
+    def test_whole_body_and_leg_real_imu_calibration_agree(self):
+        """h12 imu_calibration.yaml matches the leg node's h12 real.yaml imu_trim_deg."""
         lmg = yaml.safe_load(
-            (SRC / 'lmg_deploy' / 'config' / 'imu_calibration.yaml').read_text()
+            (SRC / 'golem_control' / 'config' / 'imu_calibration.yaml').read_text()
         )['h12']
         lb = yaml.safe_load(
-            (SRC / 'golem_lowerbody_rl' / 'config' / 'h12' / 'real.yaml').read_text()
+            (SRC / 'golem_control' / 'config' / 'h12' / 'real.yaml').read_text()
         )['imu_trim_deg']
         self.assertAlmostEqual(float(lmg['roll_deg']), float(lb[0]), places=2)
         self.assertAlmostEqual(float(lmg['pitch_deg']), float(lb[1]), places=2)
@@ -51,6 +51,7 @@ class DriveModelParityTests(unittest.TestCase):
         self.assertEqual(drive.DRIVE_SLOTS, (2, 8))
         self.assertEqual(drive.LAG_SLOTS, (0, 1, 2, 3, 6, 7, 8, 9, 12))
         self.assertEqual(drive.ARM_SLOTS, tuple(range(13, 27)))
+        self.assertEqual(drive.DELAY_STEPS_RANGE, (2, 8))
         self.assertEqual(drive.ARM_HOLD_STEPS, 2)
         self.assertEqual(drive.ARM_EXTRA_DELAY_STEPS, 2)
         self.assertAlmostEqual(drive.LAG_HZ, 20.0, places=3)

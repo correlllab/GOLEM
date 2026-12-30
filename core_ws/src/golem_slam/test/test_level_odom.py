@@ -1,5 +1,6 @@
 """Test level_odom's floor search, stillness check and odom -> base_footprint."""
 import numpy as np
+import rclpy.time
 
 from golem_slam.level_odom import find_floor_height, motion_spread
 from golem_slam.robot_geometry import rpy_to_matrix
@@ -137,3 +138,95 @@ def test_level_odom_follows_base():
 def test_motion_spread_accepts_sample_lists():
     """motion_spread takes a plain list of samples."""
     assert motion_spread([[0, 0, 9.81]] * 8, 4) == 0.0
+
+
+def test_a_loaded_octree_gives_odom_its_origin_or_no_odom(monkeypatch):
+    """
+    With an octree odom -> camera_init carries the pose found in it.
+
+    SAFETY: a robot that is not found gets no odom, so nothing drives on a wrong place.
+    """
+    from types import SimpleNamespace
+    from golem_slam import relocate
+    from golem_slam.level_odom import LevelOdom
+
+    sent, clouds = [], []
+
+    def find(_octree, cloud):
+        """Refuse the first cloud and find the second."""
+        clouds.append(cloud)
+        if len(clouds) == 1:
+            raise ValueError('two spots look alike')
+        return relocate.Found(1.0, 2.0, np.pi / 2, 0.98, 0.3)
+    monkeypatch.setattr(relocate, 'find_pose', find)
+    log = SimpleNamespace(info=lambda *a, **kw: None, error=lambda *a, **kw: None)
+    stamp = rclpy.time.Time().to_msg()
+    node = SimpleNamespace(
+        up=np.array([0.0, 0.0, 1.0]), octree=object(), odom_from_world=None, cloud_sub=None,
+        hold=None,
+        odom_frame='odom', world_frame='camera_init', get_logger=lambda: log,
+        broadcaster=SimpleNamespace(sendTransform=sent.append),
+        destroy_subscription=lambda _sub: None,
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: stamp)))
+    node._send = lambda *a: LevelOdom._send(node, *a)
+    points = np.array([[1.0, 0.0, 0.5]])
+    LevelOdom._publish(node, points, -1.2, 0.0)
+    assert not sent and node.odom_from_world is None
+    LevelOdom._publish(node, points, -1.2, 0.0)
+    assert np.allclose(clouds[1], [[1.0, 0.0, 1.7]])  # level, on the floor
+    rot, trans = node.odom_from_world
+    assert np.allclose(rot @ points[0] + trans, [1.0, 3.0, 1.7])
+    moved = sent[0].transform
+    assert np.allclose([moved.translation.x, moved.translation.y, moved.translation.z],
+                       [1.0, 2.0, 1.2])
+    assert np.isclose(moved.rotation.z, np.sqrt(0.5))
+
+
+def test_level_odom_holds_the_floor():
+    """
+    A scan that shows the floor 5 cm off lifts odom -> camera_init back, slowly.
+
+    The frame sent stays the one static transform; without the scan's own pose nothing is sent.
+    """
+    from types import SimpleNamespace
+    from geometry_msgs.msg import TransformStamped
+    from golem_slam.floor_hold import FloorHold
+    from golem_slam.level_odom import LevelOdom
+    from sensor_msgs_py import point_cloud2
+    from std_msgs.msg import Header
+    from tf2_ros import Buffer
+
+    sent, buffer = [], Buffer()
+    log = SimpleNamespace(info=lambda *a, **kw: None, warn=lambda *a, **kw: None)
+    node = SimpleNamespace(
+        hold=FloorHold(), up=np.array([0.0, 0.0, 1.0]), tf_buffer=buffer,
+        odom_from_world=(np.eye(3), np.array([0.0, 0.0, 1.45])),
+        odom_frame='odom', world_frame='camera_init', body_frame='body', base_frame='pelvis',
+        broadcaster=SimpleNamespace(sendTransform=sent.append), get_logger=lambda: log,
+        get_clock=lambda: rclpy.clock.Clock())
+    node._send = lambda *a: LevelOdom._send(node, *a)
+    node._hold_floor = lambda msg: LevelOdom._hold_floor(node, msg)
+
+    def scan(tenths):
+        """Send one scan at this many tenths of a second; the floor is 1.4 m under the lidar."""
+        r, a = RNG.uniform(1.0, 3.5, 1500), RNG.uniform(-np.pi, np.pi, 1500)
+        points = np.column_stack([r * np.cos(a), r * np.sin(a), RNG.normal(-1.4, 0.01, 1500)])
+        header = Header(frame_id='body')
+        header.stamp.sec, header.stamp.nanosec = tenths // 10, tenths % 10 * 100000000
+        LevelOdom._on_cloud(node, point_cloud2.create_cloud_xyz32(
+            header, points.astype(np.float32)))
+        return header.stamp
+
+    scan(10)
+    assert not sent
+    for tenths in range(10, 110):
+        for parent, child in (('camera_init', 'body'), ('body', 'pelvis')):
+            t = TransformStamped()
+            t.header.frame_id, t.child_frame_id = parent, child
+            t.header.stamp.sec, t.header.stamp.nanosec = tenths // 10, tenths % 10 * 100000000
+            t.transform.rotation.w = 1.0
+            buffer.set_transform(t, 'test')
+        scan(tenths)
+    heights = [t.transform.translation.z for t in sent]
+    assert abs(heights[-1] - 1.4) < 0.005 and np.abs(np.diff(heights)).max() < 0.0011
+    assert {(t.header.frame_id, t.child_frame_id) for t in sent} == {('odom', 'camera_init')}

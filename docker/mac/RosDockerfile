@@ -63,7 +63,7 @@ RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2 && \
     ldconfig && \
     rm -rf /tmp/Livox-SDK2
 
-# 3. Python: golem_upper_ik's controller stack and open3d (0.18.0 here: 0.19.0
+# 3. Python: golem_control's controller stack and open3d (0.18.0 here: 0.19.0
 #    has no linux/aarch64 wheel). Base's NumPy-2 pinocchio closure goes first,
 #    as on x86 (docker/RosDockerfile step 3 says why).
 RUN pip uninstall -y pin libpinocchio coal libcoal eigenpy \
@@ -128,7 +128,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The G1's additions: joint_state_publisher_gui (golem_ros2_models'
 # display.launch.py) and onnxruntime 1.23.2, which runs HOMIE's walking policy
-# in golem_lowerbody_rl.
+# in golem_control.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-joint-state-publisher-gui \
     && rm -rf /var/lib/apt/lists/*
@@ -140,6 +140,13 @@ RUN pip install -c /opt/golem-locks/ros-arm64-11.txt --no-cache-dir onnxruntime=
 RUN apt-get update && apt-get install -y --no-install-recommends python3-serial \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -c "import serial; serial.serial_for_url('loop://')"
+
+# -----------------------------------------------------------------------------
+# mcp 1.19.0: the MCP Python SDK golem_agent serves its tools to terminal agents
+# with. The newest release that runs on apt's PyJWT 2.3.0.
+# -----------------------------------------------------------------------------
+RUN pip install -c /opt/golem-locks/ros-arm64-13.txt --no-cache-dir mcp==1.19.0 \
+    && python3 -c "import mcp.server.fastmcp, uvicorn"
 
 # 6. Clamp numpy, setuptools and wheel to what colcon and the ABI need, last, so
 #    it covers every pip step above (docker/RosDockerfile steps 6 and 8 say

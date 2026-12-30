@@ -10,8 +10,8 @@ import pytest
 
 from golem_ompl.arm_planner import ArmPlanner, planner_config_of
 from golem_ompl.voxel_obstacles import ArmSpheres, ObstacleChecker, ObstacleSettings, VoxelGrid
-from golem_upper_ik.config import load_controller_config
-from golem_upper_ik.profile import load_profile
+from golem_control.lifecycle.ik_config import load_ik_config
+from golem_control.model.profile import load_profile
 
 ROBOTS = ('h12', 'g1')
 CONFIGS = {'h12': 'safety_split', 'g1': 'sim_split'}
@@ -27,15 +27,15 @@ def planners():
         """Return robot's ArmPlanner on its sim config."""
         if robot not in built:
             built[robot] = ArmPlanner(load_profile(robot),
-                                      load_controller_config(robot, CONFIGS[robot]))
+                                      load_ik_config(robot, CONFIGS[robot]))
         return built[robot]
     return planner
 
 
 def body_q(planner, name):
-    """Return a body q: 0, the IK joints at the named config name."""
+    """Return a body q: 0, the arm joints at the named config name."""
     q = np.zeros(len(planner.profile.body_joints))
-    q[planner.ik_model.reduced_mask] = planner.profile.named_configs[name]
+    q[planner.arm_mask] = planner.profile.named_configs[name]
     return q
 
 
@@ -61,6 +61,19 @@ def test_only_points_within_reach_count():
     corner = 0.10 / np.sqrt(3) * 1.5  # in the 0.10 m cube, 0.15 m from the point
     assert grid.within([[0.50 + corner, corner, corner], [0.55, 0.0, 0.0]],
                        [0.10, 0.10]).tolist() == [False, True]
+
+
+def test_the_nearest_point_decides_as_every_point_would():
+    """SAFETY: over a cloud, each sphere's answer is the one of its distances to all points."""
+    rng = np.random.default_rng(0)
+    points = rng.uniform(-0.5, 0.5, (2000, 3))
+    grid = VoxelGrid(points, 0.04, (-1.0, 1.0, -1.0, 1.0, -1.0, 1.0))
+    centers = rng.uniform(-0.8, 0.8, (500, 3))
+    reaches = rng.uniform(0.01, 0.15, 500)
+    distances = np.linalg.norm(points[None] - centers[:, None], axis=2)
+    expected = (distances <= reaches[:, None]).any(axis=1)
+    assert 0 < expected.sum() < len(expected)
+    np.testing.assert_array_equal(grid.within(centers, reaches), expected)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -98,7 +111,7 @@ def test_the_robot_and_its_grasp_frames_are_not_obstacles(planners, robot):
     planner = planners(robot)
     q = body_q(planner, 'home')
     spheres = ArmSpheres(planner.profile)
-    grasp = planner.grasp_positions(q, q[planner.ik_model.reduced_mask])
+    grasp = planner.grasp_positions(q, q[planner.arm_mask])
     points = np.vstack([spheres.centers(q), grasp])
     checker = ObstacleChecker(spheres, [('cloud', points, 0.0)], q, grasp, SETTINGS)
     assert checker.summary == ['cloud: 0 voxels']
@@ -110,18 +123,18 @@ def test_a_plan_keeps_off_an_obstacle_on_its_direct_path(planners, robot):
     """An obstacle on the direct path is planned around, or the plan names it."""
     planner = planners(robot)
     measured = body_q(planner, 'home')
-    start = measured[planner.ik_model.reduced_mask]
-    goal = body_q(planner, 't_pose')[planner.ik_model.reduced_mask].copy()
+    start = measured[planner.arm_mask]
+    goal = body_q(planner, 't_pose')[planner.arm_mask].copy()
     goal[:7] = start[:7]  # the right arm alone moves
     config = planner_config_of(planner.config)
     timing = (config.dt, config.moving_speed, 5.0, 2.0)
 
-    clear = planner.plan_joint_goal(measured, start, goal, ['right'], timing)
+    clear = planner.plan_joint_goal(measured, start, goal, timing, arms=['right'])
     assert clear.outcome == 'planned'
     # an obstacle where the right arm's spheres are halfway along the free path
     spheres = ArmSpheres(planner.profile)
     halfway = measured.copy()
-    halfway[planner.ik_model.reduced_mask] = clear.path[len(clear.path) // 2]
+    halfway[planner.arm_mask] = clear.path[len(clear.path) // 2]
     right = [i for i, link in enumerate(spheres.links)
              if spheres.arm[i] and link.startswith('right_')]
     center = spheres.centers(halfway)[right].mean(axis=0)
@@ -130,12 +143,13 @@ def test_a_plan_keeps_off_an_obstacle_on_its_direct_path(planners, robot):
         planner.grasp_positions(measured, goal), SETTINGS)
     assert obstacles.failure(halfway, 'halfway')
 
-    plan = planner.plan_joint_goal(measured, start, goal, ['right'], timing, obstacles=obstacles)
+    plan = planner.plan_joint_goal(measured, start, goal, timing, arms=['right'],
+                                   obstacles=obstacles)
     if plan.outcome == 'planned':
         assert plan.message != 'direct path'
         for row in plan.path:
             q = measured.copy()
-            q[planner.ik_model.reduced_mask] = row
+            q[planner.arm_mask] = row
             assert obstacles.failure(q, 'waypoint') == ''
     else:
         assert 'obstacle (cloud)' in plan.message
@@ -147,12 +161,12 @@ def test_a_goal_inside_an_obstacle_fails(planners, robot):
     """A goal whose elbow sits in an obstacle is refused before any planning."""
     planner = planners(robot)
     measured = body_q(planner, 'home')
-    start = measured[planner.ik_model.reduced_mask]
+    start = measured[planner.arm_mask]
     goal_q = body_q(planner, 't_pose')
-    goal_q[planner.ik_model.reduced_mask][:7] = start[:7]
-    goal = goal_q[planner.ik_model.reduced_mask]
+    goal_q[planner.arm_mask][:7] = start[:7]
+    goal = goal_q[planner.arm_mask]
     goal[:7] = start[:7]
-    goal_q[planner.ik_model.reduced_mask] = goal
+    goal_q[planner.arm_mask] = goal
     spheres = ArmSpheres(planner.profile)
     elbow = [i for i, link in enumerate(spheres.links)
              if spheres.arm[i] and link.startswith('right_') and 'elbow' in link][0]
@@ -160,9 +174,9 @@ def test_a_goal_inside_an_obstacle_fails(planners, robot):
         [('cloud', cube(spheres.centers(goal_q)[elbow]), 0.0)], measured, start,
         planner.grasp_positions(measured, goal), SETTINGS)
     config = planner_config_of(planner.config)
-    plan = planner.plan_joint_goal(measured, start, goal, ['right'],
+    plan = planner.plan_joint_goal(measured, start, goal,
                                    (config.dt, config.moving_speed, 5.0, 1.0),
-                                   obstacles=obstacles)
+                                   arms=['right'], obstacles=obstacles)
     planner.planner.obstacles = None
     assert plan.outcome == 'no_path'
     assert plan.message.startswith('goal brings right_') and 'obstacle (cloud)' in plan.message

@@ -38,7 +38,7 @@ class SimRobot(Protocol):
         """Return the robot's name resolver for the reset env's model."""
 
     def spawn(self, env, resolver):
-        """Put the robot at rest at its spawn, clear of the scene; reads the robot's spawn knobs."""
+        """Put the robot at rest at the scene's start position (spawns.yaml)."""
 
     def make_band(self, data, resolver, lowering=True):
         """Return (ElasticBand, body id) of the band that holds the robot at its spawn.
@@ -141,7 +141,7 @@ def sim_loop(robot, task, viewer=True, layout=None, style=None, seed=None, durat
     from mujoco_env import apply_band
     from mujoco_ros_bridge import RosSensorBridge, init_ros, shutdown_ros
     from sim_timing import RealtimePacer
-    from viewer_sync import close_viewer, open_viewer
+    from viewer_sync import open_viewer
 
     # A bad GOLEM_SIM_RATE stops the sim before the kitchen is built.
     sim_rate = sim_common.sim_rate_from_env()
@@ -158,10 +158,7 @@ def sim_loop(robot, task, viewer=True, layout=None, style=None, seed=None, durat
     data = env.sim.data._data
     resolver = robot.make_resolver(env)
 
-    try:
-        robot.spawn(env, resolver)
-    except Exception as e:
-        print(f"[{TAG}] clean reset skipped: {e}")
+    robot.spawn(env, resolver)
 
     # The band holds the robot from the first physics step; every motor is off until the
     # first valid rt/lowcmd.
@@ -215,13 +212,12 @@ def sim_loop(robot, task, viewer=True, layout=None, style=None, seed=None, durat
     for node in nodes:
         executor.add_node(node)
 
-    # The viewer draws its own MjData, refreshed from data by the viewer thread, with the
-    # band while it is enabled; its mouse perturbation forces come back through
-    # view_sync.apply_perturbation().
-    handle = view_sync = None
+    # The viewer's window lives in its own process, fed by a thread, with the band while it is
+    # enabled; its mouse perturbation forces come back through apply_perturbation().
+    window = None
     if viewer:
-        handle, view_sync = open_viewer(model, data, physics_lock, band, band_body, TAG,
-                                        sim_rate=sim_rate, key_callbacks=key_callbacks)
+        window = open_viewer(model, data, physics_lock, band, band_body, TAG,
+                             sim_rate=sim_rate, key_callbacks=key_callbacks)
     # Logs the band's release and the robot's first fall.
     fall_logger = robot.make_fall_logger(resolver, band_body)
     # RoboCasa updates its fixtures and checks success once per control step (20 Hz) of sim
@@ -242,11 +238,11 @@ def sim_loop(robot, task, viewer=True, layout=None, style=None, seed=None, durat
     print(f"[{TAG}] ROS bridges up: {robot.surface()}, /robocasa/*, /elastic_band/toggle")
     try:
         while max_steps is None or steps < max_steps:
-            if viewer and not handle.is_running():
+            if window is not None and not window.is_running():
                 break
             with physics_lock:
-                if view_sync is not None:
-                    view_sync.apply_perturbation()
+                if window is not None:
+                    window.apply_perturbation()
                 if lowering is not None:
                     lowering.step(float(data.time), sim_interface)
                 apply_band(model, data, band, band_body, band_vel)
@@ -293,7 +289,8 @@ def sim_loop(robot, task, viewer=True, layout=None, style=None, seed=None, durat
         # The extras first: a DeliGrasp settle waits on the sim clock, which no longer
         # advances, and must end before the executor's worker thread can exit.
         robot.stop_extras()
-        close_viewer(handle, view_sync)
+        if window is not None:
+            window.close()
         executor.shutdown()
         ros_bridge.shutdown()
         for node in (*nodes, ros_bridge):

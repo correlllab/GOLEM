@@ -1,10 +1,10 @@
-"""Serve gemini_query and sam_segment for the Blocks task from the sim's ground truth (ros container).
+"""Serve sam_segment, and point at blocks, for the Blocks task from the sim's ground truth (ros container).
 
     python3 standin_perception.py [--ros-args -p jitter_px:=2.0 -p mask_grow_px:=-1 -p latency_s:=1.0]
 
-A test-side stand-in for model_server's gemini_server and sam_server, so golem_skills'
-motion can be developed without Gemini and SAM noise; golem_skills is unchanged and
-calls these services as it calls the real ones. It reads /sim/ground_truth, which the
+A test-side stand-in for model_server's sam_server and for the agent that points at
+objects, so golem_skills' motion can be developed without a model's noise; golem_skills is
+unchanged and is called as in use. It reads /sim/ground_truth, which the
 sim publishes only with the opt-in GOLEM_SIM_EXPERIMENT=1 (test_blocks_stack.sh sets it);
 nothing in core_ws runs or imports this file.
 
@@ -20,14 +20,12 @@ hand camera's 0.1-0.4 m; min_pixels (30) is far below a cube's area in either (a
 camera at its default 256x256 sees a cube at 0.4 m as about 30x30 px), so it only drops
 slivers.
 
-  gemini_query  the three golem_skills locate prompts (base.GEMINI_GRASP_PROMPT, one box;
-                grasp_detection.GEMINI_MULTI_GRASP_PROMPT, a box per instance;
-                grasp_servo.GEMINI_SERVO_PROMPT on a hand image, one bare object); the reply
-                is perception_utils.gemini_boxes' format, [] (the servo's {}) when no cube
-                of the name shows at least min_pixels.
-  sam_segment   `text` picks the cube(s); with a positive box the mask is the candidate
-                lying in it (at least box_inside of its pixels), so "block" plus a box
-                resolves to one cube. mono8 0/255, the image's size, step == width.
+  sam_segment   `text` picks the cube(s); which of them is the answer, and how many are
+                alike, is sam_server's own rule (model_server/mask_choice.py) with every
+                score 1. mono8 0/255, the image's size, step == width.
+  /blocks_standin/point   (PointObject.srv, only `name` is read) boxes the cube the name
+                means in the newest head picture, as an agent would, and passes picture, depth,
+                poses and box on to /golem_skills/point_object; the reply is golem_skills'.
 
 Start-up self-check, on the head camera: it serves nothing until, in one live frame, of the cubes with at
 least min_pixels projected, at least two (or all, if fewer are in view) have check_fraction
@@ -44,10 +42,10 @@ each cube's centre pixel and serves (every cube then answers as not visible). Ea
 camera's first frame logs its size and each cube's centre pixel in it.
 Readiness is latched on /blocks_standin/ready (std_msgs/Bool, transient local).
 
-Parameters (all off by default): jitter_px (px, uniform box jitter on Gemini boxes),
+Parameters (all off by default): jitter_px (px, uniform jitter on the boxes it points with),
 mask_grow_px (px, >0 dilates, <0 erodes the SAM mask), latency_s (s of wall time added
 before each reply), overlay_dir (each answer's image with its masks and boxes drawn,
-saved as NNN_<camera>_<kind>_<object>.png); min_pixels, hue_tol_deg, min_saturation, check_fraction, box_inside.
+saved as NNN_<camera>_<kind>_<object>.png); min_pixels, hue_tol_deg, min_saturation, check_fraction.
 """
 import json
 import os
@@ -66,12 +64,16 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.duration import Duration
 from rclpy.time import Time
+from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import projection as P  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "core_ws", "src",
+                                "model_server", "model_server"))
+import mask_choice  # noqa: E402
 
 # The Blocks task's cubes, copied from golem_robocasa/blocks_env.py (BLOCK_SIDE, BLOCKS'
 # names and RGBA), which the ros container does not mount; keep them in step.
@@ -93,23 +95,30 @@ CAMERAS = {
 }
 FRAME_CAMERA = {frame: cam for cam, frame in CAMERAS.items()}
 BASE_FRAME = "pelvis"
-COLOR_TOPIC = "/realsense/{}/color/image_raw/compressed"
+# The hand cameras publish their colour under another name than the head's.
+COLOR_TOPICS = {cam: f"/realsense/{cam}/color/image_{'' if cam == 'head' else 'rect_'}raw/compressed"
+                for cam in CAMERAS}
 INFO_TOPIC = "/realsense/{}/color/camera_info"
+HEAD_DEPTH_TOPIC = "/realsense/head/aligned_depth_to_color/image_raw/compressedDepth"
+ODOM_FRAME = "camera_init"
 READY_TOPIC = "/blocks_standin/ready"
+POINT_SERVICE = "/blocks_standin/point"
+DEPTH_MAX_SKEW_S = 0.05  # s of sim time between a picture and its depth, as golem_agent allows
+POINT_WAIT_S = 20.0  # s of wall time for a picture with its depth and poses, and for golem_skills' answer
 GT_KEEP_S = 5.0  # s of sim time of ground truth kept for stamp matching
 GT_MAX_SKEW_S = 0.1  # s of sim time: a farther ground-truth sample does not match an image
 
 
 class StandinPerception(Node):
-    """Serve gemini_query and sam_segment from the cubes' ground-truth poses."""
+    """Serve sam_segment and point at cubes from their ground-truth poses."""
 
     def __init__(self):
-        """Declare the knobs, subscribe to ground truth, the camera and TF, and offer both services."""
+        """Declare the knobs, subscribe to ground truth, the cameras and TF, and offer both services."""
         # Sim time: image stamps and /sim/ground_truth's "t" are both on the sim's /clock.
         super().__init__("standin_perception",
                          parameter_overrides=[Parameter("use_sim_time", value=True)])
         p = {"jitter_px": 0.0, "mask_grow_px": 0, "latency_s": 0.0, "min_pixels": 30,
-             "hue_tol_deg": 15.0, "min_saturation": 0.3, "table_saturation": 0.6, "check_fraction": 0.5, "box_inside": 0.8,
+             "hue_tol_deg": 15.0, "min_saturation": 0.3, "table_saturation": 0.6, "check_fraction": 0.5,
              "overlay_dir": ""}
         for k, v in p.items():
             self.declare_parameter(k, v)
@@ -118,6 +127,7 @@ class StandinPerception(Node):
         self.gt = deque()  # (sim t, pelvis 4x4, {body: 4x4})
         self.info = {}  # camera -> CameraInfo
         self.last_image = {}  # camera -> the latest CompressedImage
+        self.head_pairs = deque(maxlen=60)  # the head's latest pictures and depths, as they came
         self.hand_logged = set()  # hand cameras whose block projections were logged
         self.ready = False
         self.checks = 0  # self-check attempts with a scene
@@ -135,11 +145,16 @@ class StandinPerception(Node):
             self.create_subscription(CameraInfo, INFO_TOPIC.format(cam),
                                      lambda m, c=cam: self.info.__setitem__(c, m),
                                      qos_profile_sensor_data, callback_group=group)
-            self.create_subscription(CompressedImage, COLOR_TOPIC.format(cam),
+            self.create_subscription(CompressedImage, COLOR_TOPICS[cam],
                                      lambda m, c=cam: self.last_image.__setitem__(c, m),
                                      qos_profile_sensor_data, callback_group=group)
-        from custom_ros_messages.srv import GeminiQuery, SamSegment
-        self.create_service(GeminiQuery, "gemini_query", self._on_gemini, callback_group=group)
+        for topic in (COLOR_TOPICS["head"], HEAD_DEPTH_TOPIC):
+            self.create_subscription(CompressedImage, topic,
+                                     lambda m, d=topic == HEAD_DEPTH_TOPIC: self.head_pairs.append((d, m)),
+                                     qos_profile_sensor_data, callback_group=group)
+        from custom_ros_messages.srv import PointObject, SamSegment
+        self.point_cli = self.create_client(PointObject, "/golem_skills/point_object", callback_group=group)
+        self.create_service(PointObject, POINT_SERVICE, self._on_point, callback_group=group)
         self.create_service(SamSegment, "sam_segment", self._on_sam, callback_group=group)
         self.create_timer(2.0, self._self_check, callback_group=group)
         self.get_logger().info("stand-in perception up; serving once the self-check passes")
@@ -276,7 +291,7 @@ class StandinPerception(Node):
                                    "colour: the robot's hands or arms)")
         self.ready = True
         self.ready_pub.publish(Bool(data=True))
-        self.get_logger().info(f"self-check passed ({', '.join(checked)}); serving gemini_query and sam_segment")
+        self.get_logger().info(f"self-check passed ({', '.join(checked)}); serving")
 
     def _where(self, scene):
         """Return where each block's centre projects in a scene's camera, as log text."""
@@ -330,53 +345,77 @@ class StandinPerception(Node):
         if self._param("latency_s") > 0:
             time.sleep(self._param("latency_s"))
 
-    def _on_gemini(self, req, resp):
-        """Answer a locate prompt with the named cubes' boxes in Gemini's reply format."""
-        self._delay()
-        resp.success = True
-        parsed = P.parse_prompt(req.prompt)
-        if not self.ready:
-            resp.success, resp.message, resp.response = False, "stand-in self-check has not passed", ""
-            self.get_logger().error("gemini_query refused: the self-check has not passed")
-            return resp
-        if parsed is None:
-            resp.response, resp.message = "[]", "unrecognised prompt"
-            self.get_logger().warn(f"gemini_query: unrecognised prompt {req.prompt[:60]!r} -> []")
-            return resp
-        kind, obj = parsed
-        bodies = P.bodies_for(obj) or []
-        scene, why = self._scene(req.image)
-        if scene is None:
-            resp.response, resp.message = ("{}" if kind == "servo" else "[]"), why
-            self.get_logger().warn(f"gemini_query {kind} {obj!r}: {why} -> {resp.response}")
-            return resp
-        cam = scene[0]
-        found = []
-        for b, (gated, _) in self._masks(scene, bodies).items():
-            n = int(gated.sum())
-            if n >= self._param("min_pixels"):
-                box = np.array(P.mask_box(gated), float)
-                j = self._param("jitter_px")
-                if j > 0:
-                    box += self.rng.uniform(-j, j, 4)
-                found.append((n, b, [float(v) for v in box]))
-        found.sort(key=lambda f: -f[0])
-        if kind != "multi":
-            found = found[:1]
-        masks = self._masks(scene, [f[1] for f in found])
-        self._overlay(scene[3], scene[4], "gemini", obj, [(masks[b][0], box) for _, b, box in found])
-        if kind == "servo":
-            resp.response = P.servo_reply(found[0][2] if found else None, cam.width, cam.height)
-        else:
-            resp.response = P.gemini_reply([f[2] for f in found], cam.width, cam.height, obj)
-        resp.message = "stand-in"
-        self.get_logger().info(
-            f"gemini_query {kind} {obj!r} ({scene[4]}, {self._age()}): " + (", ".join(
-                f"{b} {n} px box {[round(v) for v in box]}" for n, b, box in found) or "none visible -> []"))
+    def _newest_view(self):
+        """Return (picture, depth, camera pose, pelvis pose) of the newest head picture that has them all, or None."""
+        seen = list(self.head_pairs)
+        for color in (m for is_depth, m in reversed(seen) if not is_depth):
+            t = Time.from_msg(color.header.stamp)
+            near = [m for is_depth, m in seen if is_depth
+                    and abs((Time.from_msg(m.header.stamp) - t).nanoseconds) <= DEPTH_MAX_SKEW_S * 1e9]
+            if not near:
+                continue
+            depth = min(near, key=lambda m: abs((Time.from_msg(m.header.stamp) - t).nanoseconds))
+            poses = [self._pose_at(f, t) for f in (depth.header.frame_id, BASE_FRAME)]
+            if None not in poses:
+                return color, depth, *poses
+        return None
+
+    def _pose_at(self, frame, t):
+        """Return the PoseStamped of TF `frame` in the odometry frame at Time t, or None without it."""
+        try:
+            tf = self.tf.lookup_transform(ODOM_FRAME, frame, t)
+        except TransformException:
+            return None
+        pose = PoseStamped(header=tf.header)
+        p, q = pose.pose.position, tf.transform.translation
+        p.x, p.y, p.z = q.x, q.y, q.z
+        pose.pose.orientation = tf.transform.rotation
+        return pose
+
+    def _on_point(self, req, resp):
+        """Point golem_skills at the cube `req.name` means; the reply says what came of it."""
+        resp.success, resp.message = self._point(req, resp)
+        self.get_logger().info(f"point {req.name!r}: {resp.message}")
         return resp
 
+    def _point(self, req, resp):
+        """Box the cube, ask golem_skills and copy its position and size; return (success, message)."""
+        if not self.ready:
+            return False, "stand-in self-check has not passed"
+        end = time.monotonic() + POINT_WAIT_S
+        view = self._newest_view()
+        while view is None and time.monotonic() < end:
+            time.sleep(0.05)
+            view = self._newest_view()
+        if view is None:
+            return False, "no head picture with its depth and the robot's pose"
+        color, depth, camera_pose, pelvis_pose = view
+        scene, why = self._scene(color)
+        if scene is None:
+            return False, why
+        # a name that means several cubes gets the one that shows most
+        shown = [(int(m.sum()), b, m) for b, (m, _) in self._masks(scene, P.bodies_for(req.name) or []).items()]
+        n, body, mask = max(shown, key=lambda s: s[0], default=(0, None, None))
+        if n < self._param("min_pixels"):
+            return False, f"no visible block for {req.name!r} in the head picture"
+        j = self._param("jitter_px")
+        box = [float(v) for v in np.array(P.mask_box(mask), float) + self.rng.uniform(-j, j, 4)]
+        self._overlay(scene[3], scene[4], "point", req.name, [(mask, box)])
+        ask = type(req)(name=req.name, camera="head", image=color, depth=depth, camera_info=self.info["head"],
+                        camera_pose=camera_pose, pelvis_pose=pelvis_pose, box=box)
+        if not self.point_cli.wait_for_service(timeout_sec=max(0.0, end - time.monotonic())):
+            return False, "no /golem_skills/point_object"
+        answered = threading.Event()
+        future = self.point_cli.call_async(ask)
+        future.add_done_callback(lambda _: answered.set())
+        if not answered.wait(POINT_WAIT_S):
+            return False, "golem_skills did not answer"
+        answer = future.result()
+        resp.position, resp.size = answer.position, answer.size
+        return answer.success, f"{body}: {answer.message}"
+
     def _on_sam(self, req, resp):
-        """Return the visible mask of the cube `text` names, the one inside the positive box when given."""
+        """Return the visible mask of the cube `text` names, the one that fits the positive box when given."""
         self._delay()
         resp.success, resp.score = False, 0.0
         if not self.ready:
@@ -391,27 +430,16 @@ class StandinPerception(Node):
             self.get_logger().warn(f"sam_segment {req.text!r}: {why}")
             return resp
         cam = scene[0]
-        best = None
-        for b, (gated, _) in self._masks(scene, bodies).items():
-            n = int(gated.sum())
-            if n < self._param("min_pixels"):
-                continue
-            if box is not None:
-                x1, y1, x2, y2 = box
-                inside = int(gated[max(int(y1), 0):int(np.ceil(y2)), max(int(x1), 0):int(np.ceil(x2))].sum())
-                if inside < self._param("box_inside") * n:
-                    continue
-                key = inside
-            else:
-                key = n
-            if best is None or key > best[0]:
-                best = (key, b, gated)
+        seen = [(b, m) for b, (m, _) in self._masks(scene, bodies).items() if m.sum() >= self._param("min_pixels")]
+        masks, scores, boxes = [m for _, m in seen], [1.0] * len(seen), [box] if box else []
+        best = mask_choice.choose_mask(masks, scores, boxes)
         if best is None:
             self._overlay(scene[3], scene[4], "sam_none", req.text or "none", [])
-            resp.message = f"no visible block for {req.text!r}" + (f" inside box {[round(v) for v in box]}" if box else "")
+            resp.message = f"no visible block for {req.text!r}" + (f" at box {[round(v) for v in box]}" if box else "")
             self.get_logger().info(f"sam_segment {req.text!r} box {box}: {resp.message}")
             return resp
-        _, body, mask = best
+        body, mask = seen[best]
+        resp.alike = mask_choice.count_alike(masks, scores, best, boxes)
         grow = int(self._param("mask_grow_px"))
         m8 = mask.astype(np.uint8) * 255
         if grow:

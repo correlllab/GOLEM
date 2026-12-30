@@ -14,7 +14,7 @@ test_sim_bringup.sh runs them; see it for the usage.
 
 Both tests start as the G1 starts in debug mode: the limp robot hangs from the
 sim's elastic band while golem_safety streams zero-gain rt/lowcmd, the leg node
-(golem_lowerbody_rl's lowerbody_controller_node, running HOMIE) pre-poses the
+(golem_control's lower_control_node, running HOMIE) pre-poses the
 legs and, once the arm controller is up, has the band released and starts its
 policy on the release (its G1 sim run config's band.release_before_policy). Both
 check that start-up: the band holds the robot upright, golem_safety latches no
@@ -25,14 +25,14 @@ off after the first /left_grasp_frame_pose the test sees, and the policy starts
 within BAND_POLL_SLACK_S after the release), and the robot stands for 5 s after it. The report also gives the pelvis and the feet
 around the release, for the record.
 
-The arm test (default), after the release: frame_task_server took the arms
+The arm test (default), after the release: upper_control_node took the arms
 to 'home' at startup, a /grasp_frame_target goal to the grasp frames' poses at
 the named config POSTURE (at the waist's measured angles) succeeds and the
-measured grasp frames reach them, /left/hand/close closes the left hand, and stopping frame_task_server
+measured grasp frames reach them, /left/hand/close closes the left hand, and stopping upper_control_node
 leaves the waist roll and pitch at their hold (its shutdown command keeps them
 stiff on rt/lowcmd) while the leg node keeps the robot standing. The walk
 test (--walk) stands 5 s after the release, walks on /cmd_vel 0.3 m/s forward
-for 5 s, and after the sensors stops frame_task_server alone, with the same
+for 5 s, and after the sensors stops upper_control_node alone, with the same
 waist check. Both tests listen to the sensors from the ros container for 10 s
 (after the release, or after the walk): every sensor topic at its rate in sim
 time throughout the window, with its frame_id and its message contents, the
@@ -128,14 +128,14 @@ OPTICAL_IN_LINK_XYZW = (-0.5, 0.5, -0.5, 0.5)   # rpy (-pi/2, 0, -pi/2), REP 103
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 # the sim's log line once the band is off (golem_robocasa/g1/g1_robot.py's fall logger)
 BAND_RELEASED_LINE = "elastic band released at t="
-# the leg node (golem_lowerbody_rl): its ROS logger, and its log lines: its run config,
+# the leg node (golem_control): its ROS logger, and its log lines: its run config,
 # the policy's start, each call of the band's toggle with its reason, and the toggle's
 # success
-LEG_NODE = "lowerbody_controller_node"
+LEG_NODE = "lower_control_node"
 RUN_CONFIG = re.compile(r"loaded run config (\S+\.yaml) and policy ")
 POLICY_STARTED = "policy started at zero velocity"
-# the bringup's refusals: golem_upper_ik's pairing check and golem_lowerbody_rl's
-LAUNCH_REFUSALS = ("upper_ik: not starting", "lowerbody: not starting")
+# the bringup's refusals: golem_control's pairing check and lower-body launch check
+LAUNCH_REFUSALS = ("golem_control: not starting upper_control_node", "golem_control: not starting")
 BAND_CALL = "releasing the elastic band: "
 # BandRelease's reason once /left_grasp_frame_pose has come; band.max_wait's names the maximum wait
 BAND_CALL_BY_POSE = BAND_CALL + "the policy runs and the arm controller is up (/left_grasp_frame_pose)"
@@ -152,16 +152,16 @@ ANSI_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def posture_targets(robot, name, held=None):
-    """Return {arm: [x, y, z, qx, qy, qz, qw]}: the grasp frames at golem_upper_ik's named config.
+    """Return {arm: [x, y, z, qx, qy, qz, qw]}: the grasp frames at golem_control's named config.
 
-    Forward kinematics of `name` (config/<robot>/robot.yaml) on golem_upper_ik's model of
+    Forward kinematics of `name` (config/<robot>/robot.yaml) on golem_control's model of
     `robot`, the held torso or waist joints at `held` ({joint: rad}) or 0; pelvis frame. Run
-    where golem_upper_ik is installed (the ros container).
+    where golem_control is installed (the ros container).
     """
     import numpy as np
     from pyquaternion import Quaternion
-    from golem_upper_ik.core.robot_model import RobotModel
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
+    from golem_control.model.robot_model import RobotModel
     profile = load_profile(robot)
     model = RobotModel(profile)
     joints = list(profile.body_joints)
@@ -502,7 +502,7 @@ class Driver:
         self.clocks = 0  # /clock messages heard
         self.node.create_subscription(Clock, "/clock", self._on_clock,
                                       QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT), raw=True)
-        # frame_task_server publishes /left_grasp_frame_pose (25 Hz) once its start-up moves are
+        # upper_control_node publishes /left_grasp_frame_pose (25 Hz) once its start-up moves are
         # done; the first one's stamp (sim time) is when the test saw the controller ready.
         # The drive spins in every wait, and the deep history keeps that first one
         # through a slow spin
@@ -592,7 +592,7 @@ class Driver:
         return True
 
     def wait_for_controller(self, timeout=240.0):
-        """Wait for /grasp_frame_target, which frame_task_server serves after its start-up move to 'home'."""
+        """Wait for /grasp_frame_target, which upper_control_node serves after its start-up move to 'home'."""
         from rclpy.action import ActionClient
         from custom_ros_messages.action import GraspFrameTarget
         self.grasp_target = ActionClient(self.node, GraspFrameTarget, "/grasp_frame_target")
@@ -605,7 +605,7 @@ class Driver:
     def wait_band_released(self, timeout=240.0):
         """Wait for the sim to log the band's release; return False on a timeout or a refused launch.
 
-        The leg node asks for the release once its policy runs and frame_task_server is up.
+        The leg node asks for the release once its policy runs and upper_control_node is up.
         Records the leg node's band.max_wait, from the run config it logged loading.
         """
         import yaml
@@ -644,7 +644,6 @@ class Driver:
             o = target.pose.orientation
             o.x, o.y, o.z, o.w = v[3:]
             setattr(goal, arm, target)
-        goal.plan = False
         goal.timeout.sec = int(timeout)
         self.mark(f"{name}_sent", targets=targets)
         handle = self.wait_future(self.grasp_target.send_goal_async(goal), 10.0)
@@ -674,11 +673,11 @@ class Driver:
                   message=None if response is None else response.message)
         return success
 
-    def stop_frame_task_server(self):
-        """Stop frame_task_server alone, with SIGINT to its process, as Ctrl-C would."""
+    def stop_upper_control_node(self):
+        """Stop upper_control_node alone, with SIGINT to its process, as Ctrl-C would."""
         import signal
         import subprocess
-        pids = subprocess.run(["pgrep", "-f", "lib/golem_upper_ik/frame_task_server"],
+        pids = subprocess.run(["pgrep", "-f", "lib/golem_control/upper_control_node"],
                               capture_output=True, text=True).stdout.split()
         for pid in pids:
             os.kill(int(pid), signal.SIGINT)  # as Ctrl-C
@@ -819,7 +818,7 @@ class Driver:
 def run_drive(out, walk):
     """Run the arm test's steps, or the walk test's; return 0 when they all ran."""
     from dex_3.dex3 import JOINT_NAMES, named_pose
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
 
     profile = load_profile("g1")
     d = Driver(out)
@@ -850,7 +849,7 @@ def run_drive(out, walk):
             d.trigger("/left/hand/close")
             d.spin_for(2.5)  # the hand check averages the last 0.5 s of it
         # The controller alone stops while the leg node balances the robot.
-        d.stop_frame_task_server()
+        d.stop_upper_control_node()
         d.spin_for(WAIST_HOLD_SECONDS)
         d.mark("end")
         return 0
@@ -993,7 +992,7 @@ class Report:
         """Check the G1's start-up; return the release's first sample, or None.
 
         The band holds the limp robot, golem_safety latches no estop, the leg node starts its policy
-        and releases the band once frame_task_server is up, and the robot stands after.
+        and releases the band once upper_control_node is up, and the robot stands after.
         """
         release = self.release()
         r = None if release is None else release[0]
@@ -1167,7 +1166,7 @@ class Report:
         s = self.s
         samples = len(s["t"])
         r = self.startup()
-        # frame_task_server took the arms to home at start-up, and commands it.
+        # upper_control_node took the arms to home at start-up, and commands it.
         rows = self.window("controller_up", f"{POSTURE}_sent", start_offset=1.0)
         err, worst, cmd_err, waist = self.arm_error("home", "home", rows)
         span = s["t"][rows[-1]] - s["t"][rows[0]]
@@ -1191,7 +1190,7 @@ class Report:
                    + ", ".join(f"{arm} {m * 1000:.1f} mm {a:.4f} rad" for arm, (m, a) in errs.items())
                    + f" (limits {POSE_TOL_M * 1000:.0f} mm, {POSE_TOL_RAD} rad)")
         # /left/hand/close closes the left hand: the last 0.5 s of sim time before
-        # frame_task_server is stopped, at least 2 s after the response.
+        # upper_control_node is stopped, at least 2 s after the response.
         response = self.events.get("/left/hand/close_response", {})
         rows = self.window("controller_stopped", "controller_stopped", start_offset=-0.5)
         settled = s["t"][rows[0]] - s["t"][self.at("/left/hand/close_response")]
@@ -1210,7 +1209,7 @@ class Report:
                    f"{err.max():.4f} rad, per joint {np.round(err, 4).tolist()} (from "
                    f"{np.round(before[left], 2).tolist()} before); the right hand moved {right_moved:.4f} "
                    f"rad meanwhile")
-        # Stopping frame_task_server leaves the waist at its hold, the leg node standing the robot.
+        # Stopping upper_control_node leaves the waist at its hold, the leg node standing the robot.
         self.waist_after_controller_stop()
         stop = self.at("controller_stopped")
         released = samples if r is None else r
@@ -1274,7 +1273,7 @@ class Report:
         self.sensors()
 
     def waist_after_controller_stop(self):
-        """Check the waist roll and pitch stay at their hold after frame_task_server stops.
+        """Check the waist roll and pitch stay at their hold after upper_control_node stops.
 
         Its last command keeps the waist at its hold (golem_safety relays it on rt/lowcmd), so
         the waist stays there instead of slumping onto the walking policy.
@@ -1296,7 +1295,7 @@ class Report:
             "sim_seconds": float(span)}
         self.check("waist held after the controller stops",
                    bool(pids) and span >= WAIST_HOLD_SECONDS - 0.5 and err.max() <= WAIST_HOLD_TOL,
-                   f"frame_task_server (pids {pids}) stopped at sim t {t[stop]:.2f} s; over the {span:.1f} s (sim) after, "
+                   f"upper_control_node (pids {pids}) stopped at sim t {t[stop]:.2f} s; over the {span:.1f} s (sim) after, "
                    f"waist roll / pitch within {err[0]:.4f} / {err[1]:.4f} rad of the hold "
                    f"{hold[0]:+.3f} / {hold[1]:+.3f} rad (limit {WAIST_HOLD_TOL}); the commanded waist "
                    f"moved {cmd_moved[0]:.4f} / {cmd_moved[1]:.4f} rad")

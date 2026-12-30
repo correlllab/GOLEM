@@ -310,7 +310,7 @@ sim_test_build_ros() {
 }
 
 # sim_test_start_sim PY [ARG...]: start tests/<suite>/PY's sim role for the
-# robot, headless in the layout 9 / style 9 / seed 42 kitchen, with the docker
+# robot, headless in the SIM_LAYOUT (default 9) / style 9 / seed 42 kitchen, with the docker
 # run ARGs (SIM_ENV), and waits until its bridges are up; its output goes to
 # <out>/sim.log. The robot's own knobs that the test does not set get the sim's
 # defaults. GOLEM_CMD_TIMEOUT is passed empty, which either sim reads as its
@@ -323,13 +323,13 @@ sim_test_start_sim() {
     shift
     local robot_env prepare=''
     if [ "$SIM_TEST_ROBOT" = g1 ]; then
-        robot_env=(-e GOLEM_CMD_TIMEOUT= -e GOLEM_SPAWN_MARGIN=)
+        robot_env=(-e GOLEM_CMD_TIMEOUT=)
     else
         prepare="GOLEM_PREPARE_ONLY=1 /home/code/h12_sim_scripts/launch_robocasa.sh && \
         source /home/code/msgs_ws/install/setup.bash && "
-        robot_env=(-e GOLEM_SPAWN_MARGIN= -e GOLEM_SPAWN_OFFSET= -e GOLEM_LIDAR_SELF_FILTER=
+        robot_env=(-e GOLEM_LIDAR_SELF_FILTER=
                    -e GOLEM_CAMERA_DEPTH= -e GOLEM_CAMERA_POINTCLOUD= -e GOLEM_HAND_CAMERA_RES=
-                   -e GOLEM_H12_DRIVE_MODEL= -e GOLEM_H12_IMPLICIT_KD=)
+                   -e GOLEM_H12_DRIVE_MODEL= -e GOLEM_H12_CMD_DELAY_MS= -e GOLEM_H12_ARM_BUS= -e GOLEM_H12_IMPLICIT_KD=)
     fi
     local headless=--headless video_env=()
     # The video: the viewer draws with Mesa's software renderer (GLX), whose frames x11grab can
@@ -343,7 +343,7 @@ sim_test_start_sim() {
         -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 -e MUJOCO_GL=egl -e GOLEM_SIM_EXPERIMENT=0 \
         "${robot_env[@]}" "${video_env[@]}" "$@" robocasa bash -c "$MULTICAST && source /opt/ros/humble/setup.bash && \
         source /opt/livox_ws/install/setup.bash && $prepare cd /home/code/golem_robocasa && \
-        exec python3 -u /home/code/tests/$SIM_TEST_SUITE/$py sim --out /out -- $headless --layout 9 --style 9 --seed 42" >/dev/null
+        exec python3 -u /home/code/tests/$SIM_TEST_SUITE/$py sim --out /out -- $headless --layout ${SIM_LAYOUT:-9} --style 9 --seed 42" >/dev/null
     docker logs -f "$SIM" > "$OUT/sim.log" 2>&1 9>&- &
     for _ in $(seq 1 300); do
         grep -q "ROS bridges up" "$OUT/sim.log" && break

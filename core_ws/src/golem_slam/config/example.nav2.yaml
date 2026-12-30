@@ -127,9 +127,9 @@ controller_server:
         # m from the goal inside which the repulsion is turned off.
         near_goal_distance: 0.5
         # m, equal to the local costmap's inflation_radius (the critic reads the local costmap).
-        inflation_radius: 0.3
-        # Equal to the costmaps' inflation layer cost_scaling_factor.
-        cost_scaling_factor: 3.0
+        inflation_radius: 0.6
+        # Equal to the local costmap's inflation layer cost_scaling_factor.
+        cost_scaling_factor: 1.0
       GoalCritic:
         # Pulls trajectories toward the goal position.
         enabled: true
@@ -210,8 +210,9 @@ velocity_smoother:
     max_decel: [-1.0, -1.0, -1.5]
     # m/s, m/s, rad/s: commands smaller than these are sent as zero.
     deadband_velocity: [0.0, 0.0, 0.0]
-    # s without an input command after which it sends zero.
-    velocity_timeout: 1.0
+    # s without a valid input command (NaN ones are dropped) after which it slows to zero at
+    # max_decel. SAFETY: until then it repeats the last command, so the robot walks on.
+    velocity_timeout: 0.4
 
 behavior_server:
   ros__parameters:
@@ -278,6 +279,15 @@ global_costmap:
       always_send_full_costmap: true
       # Names of the layers below, applied in order.
       plugins: ["static_layer", "inflation_layer"]
+      # Names of the costmap filters below, applied after the layers.
+      filters: ["keepout_filter"]
+      keepout_filter:
+        # Makes the cells outside a confirmed workspace lethal, and changes none without one.
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        # The filter info golem_slam's workspace node publishes, one per costmap: the
+        # global mask bounds the robot's centre, the local one in effect too (workspace.py).
+        filter_info_topic: /workspace/global_keepout_info
       # m, the robot's outline in base_footprint, a string of [x, y] points.
       footprint: "[ [0.20, 0.275], [0.20, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
       static_layer:
@@ -305,7 +315,9 @@ local_costmap:
     ros__parameters:
       update_frequency: 5.0
       publish_frequency: 5.0
-      global_frame: odom
+      # map or odom. In odom, Humble's static layer clears the footprint as far from the robot
+      # as map and odom are apart, and behavior_server's global_frame no longer fits.
+      global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: ${use_sim_time}
       # true: the costmap moves with the robot.
@@ -313,10 +325,17 @@ local_costmap:
       # m, size of the rolling window.
       width: 6
       height: 6
-      resolution: 0.05
+      # m, the size of a cell. octomap.yaml's value lets the static layer clear every cell of the
+      # footprint that MPPI checks; a finer one leaves cells on its edge solid.
+      resolution: 0.10
       track_unknown_space: false
       footprint: "[ [0.20, 0.275], [0.20, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        filter_info_topic: /workspace/local_keepout_info
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /projected_map
@@ -330,6 +349,9 @@ local_costmap:
         observation_sources: scan
         scan:
           topic: /converted_scan
+          # s without a scan in the costmap's frame after which the controller sends no more
+          # commands until the next one; 0.0 (Nav2's default): it never waits.
+          expected_update_rate: 0.5
           # LaserScan or PointCloud2.
           data_type: "LaserScan"
           # true: mark obstacles from it.
@@ -351,7 +373,9 @@ local_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         # Steepness of the cost's fall-off with distance from an obstacle.
         cost_scaling_factor: 1.0
-        # m around obstacles that carries cost; at least the largest inscribed
-        # radius dynamic_footprint publishes, or Nav2 logs an error per footprint.
-        inflation_radius: 0.3
+        # m around obstacles that carries cost. SAFETY: at least the distance from the robot's
+        # centre to its footprint's farthest corner plus footprint_padding (0.01 m). MPPI checks
+        # the footprint only where the centre has a cost, so an obstacle between this radius and
+        # that corner goes unchecked, and footprint_clearing_enabled then erases it.
+        inflation_radius: 0.6
       always_send_full_costmap: True

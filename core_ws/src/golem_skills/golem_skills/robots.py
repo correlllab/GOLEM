@@ -2,7 +2,7 @@
 Hold what the manipulation skills need to know about each robot they drive.
 
 The skills node's `robot` parameter (default 'h12') picks one RobotProfile from
-ROBOTS, once at start-up. Everything robot-specific the grasp and pick_place
+ROBOTS, once at start-up. Everything robot-specific the grasp and place
 skills read comes from it; the rest of the package is the same for every robot.
 
 This module imports no ROS package.
@@ -39,7 +39,7 @@ class ToolFrame:
 
 @dataclass(frozen=True)
 class RobotProfile:
-    """Name what the grasp and pick_place skills drive on one robot."""
+    """Name what the grasp and place skills drive on one robot."""
 
     # golem_upper_ik's robot name, also the node's `robot` parameter value
     name: str
@@ -49,7 +49,7 @@ class RobotProfile:
     grasp_frames: dict
     # arm -> pinch-point frame, at the finger contact point: the arm's grasp
     # frame in golem_upper_ik's config/<robot>/robot.yaml (grasp_frames), the
-    # frame /grasp_frame_target drives. pick_place's lift drives it.
+    # frame /grasp_frame_target drives. The grasp's lift drives it.
     pinch_frames: dict
     # arm -> pinch-frame pose (x, y, z m, qx, qy, qz, qw; pelvis frame) the
     # arms go to before the head camera looks: out of its view
@@ -63,11 +63,15 @@ class RobotProfile:
     hand: str
     # whether each hand carries a camera, which goal.visual_servo needs
     hand_cameras: bool
+    # (the left shoulder's x, y, z, and how far from it the centre of a graspable object can be),
+    # m, pelvis frame: the stretched arm from shoulder to pinch point, plus the lean. A grasp
+    # of something farther off is refused before the arm moves. None: not checked
+    grasp_reach: Optional[tuple] = None
     # frame name -> ToolFrame, for grasp frames neither the robot's URDF nor
     # golem_upper_ik has: SkillsBase broadcasts them as static TF
     tool_frames: dict = field(default_factory=dict)
     # arm -> its hand camera's RealSense namespace, under which the driver (and
-    # the sim) publish color/image_raw/compressed,
+    # the sim) publish color/image_rect_raw/compressed,
     # aligned_depth_to_color/image_raw/compressedDepth and color/camera_info;
     # empty without hand cameras
     hand_camera_ns: dict = field(default_factory=dict)
@@ -92,6 +96,21 @@ class RobotProfile:
     # standing pelvis moves when one arm reaches out over a table, which the grasp's reach
     # check allows for (skills/grasp.py, leaned); () for none
     reach_lean: tuple = ()
+    # m the arm reaches past the line shoulder - elbow - wrist - pinch point, and m the empty
+    # hand reaches from its pinch point, fingers open: what must stay clear when the base walks
+    # (step_way.arm_balls)
+    arm_size: float = 0.07
+    hand_size: float = 0.11
+    # arm -> pinch-frame pose (as prep_posture) with both arms drawn in to the body for a narrow
+    # way (skills/tuck_arms.py); None: the robot has none
+    tuck_posture: Optional[dict] = None
+    # the same form: the hands level a little farther apart, from where they come back to
+    # tuck_posture with the elbows in
+    tuck_unwind: Optional[dict] = None
+    # m, pelvis frame: how far out to its side an elbow is in tuck_posture, and how far ahead the
+    # chest reaches behind the hands there
+    tuck_elbow_y: float = 0.0
+    tuck_chest_x: float = 0.0
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -102,6 +121,22 @@ class RobotProfile:
 H12_PREP = {
     'left': (0.2498, 0.2810, 0.1802, 0.1638, 0.0037, -0.0282, 0.9861),
     'right': (0.2498, -0.2810, 0.1802, -0.1638, 0.0037, 0.0282, 0.9861),
+}
+
+# H1-2 'tucked': the hands level before the chest, 0.28 m between the pinch points. Of the postures
+# that keep every joint 0.2 rad inside its limits one with which Nav2's outline is no wider and no
+# longer than the body's own, by the model; to the torso the arms keep what they keep at 'home'.
+H12_TUCK = {
+    'left': (0.3379, 0.1392, 0.1761, 0.0274, -0.0712, -0.1857, 0.9796),
+    'right': (0.3379, -0.1392, 0.1761, -0.0274, -0.0712, 0.1857, 0.9796),
+}
+# The arm controllers take hand poses only, and the turn of the elbow about the line from the
+# shoulder to the hand drifts with every move. Searched on golem_control's own goal search so that
+# the way here and back undoes it: elbows up to 20 cm out end within 3 cm, after a second time
+# within 1.5 cm. No joint comes within 0.25 rad of its limit.
+H12_TUCK_UNWIND = {
+    'left': (0.2308, 0.2645, 0.2038, 0.0292, -0.1055, -0.2773, 0.9545),
+    'right': (0.2308, -0.2645, 0.2038, -0.0292, -0.1055, 0.2773, 0.9545),
 }
 
 # The H1-2's hand-camera looks (look_aim.py), designed offline on golem_upper_ik's IK
@@ -121,19 +156,20 @@ H12_LOOK_AIM_LADDER = ((45, 45, 0.32), (30, 30, 0.36), (75, 20, 0.26), (60, 45, 
 # 373 of the 378 block-stances above whole (look_aim.cube_box), at 0.75 m (0.23 m
 # below) 319 of 324, the misses at the band's edges; every pose reached from 'prep'
 # 0.10 rad or more inside the joint limits.
-# Near steps, before the sweep's design: the hand pitched 30 deg below horizontal from
-# 0.34 m behind the aim point, so the table's near edge falls in the image half the
-# fingers leave. Designed offline as the sweep (0.85 m table, the pelvis 0.21-0.28 m
-# from the edge, yaw +/-8 deg, 0.04 m sideways): the first two frame every near-row
-# block whole with both hands looking from 'prep'; with the third and fourth (across
-# the midline, one hand only) the free hand frames every near-row block while the
-# other holds (from its staging pose): the fourth, turned 60 deg, the far column.
-# Every pose at least 0.05 rad inside the joint limits, no joint moving more than
-# 1.5 rad. Unmeasured on the real H1-2.
-H12_LOOK_NEAR_STEPS = ((0.34, 0.10, 30.0, 30.0, 0.34, 0.0),
-                       (0.34, 0.20, 30.0, 0.0, 0.34, 0.0),
-                       (0.34, -0.10, 30.0, 45.0, 0.34, 0.0),
-                       (0.32, -0.15, 30.0, 60.0, 0.40, 0.0))
+# Near steps, before the sweep's design: each hand out to its side and pitched 35-40 deg
+# below horizontal, 0.42-0.48 m from the aim point, so the table's near edge falls in the
+# band the fingers leave. Designed offline (0.85 m table, the pelvis 0.21-0.27 m from
+# the edge, yaw +/-8 deg, 0.04 m sideways) with lmg_deploy's arm guard model: the first two
+# frame every near-row block whole with both hands looking; with the third and fourth
+# (across the midline, one hand only) the free hand frames every near-row block while the
+# other holds at its staging pose. From 'prep' and from step to step no pair the guard
+# watches comes within 50 mm; the joints stay 0.10 rad inside the policy's limits and
+# move at most 1.3 rad. A shorter look puts the wrist against the pelvis, where the guard
+# stops the arms. Unmeasured on the real H1-2.
+H12_LOOK_NEAR_STEPS = ((0.34, 0.06, 35.0, 40.0, 0.45, 0.0),
+                       (0.32, 0.18, 40.0, 20.0, 0.45, 0.0),
+                       (0.32, -0.14, 35.0, 75.0, 0.42, 0.0),
+                       (0.34, -0.18, 35.0, 75.0, 0.48, 0.0))
 H12_LOOK_SWEEP = ((-0.232, (0.26, 0.38, 0.50), 0.15, 45.0, 30.0, 0.48),
                   (-0.132, (0.38, 0.50, 0.62), 0.20, 35.0, 30.0, 0.48))
 
@@ -143,17 +179,23 @@ H12 = RobotProfile(
     grasp_frames={'left': 'left_graspgenx_frame', 'right': 'right_graspgenx_frame'},
     pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'},
     prep_posture=H12_PREP,
+    tuck_posture=H12_TUCK,
+    tuck_unwind=H12_TUCK_UNWIND,
+    tuck_elbow_y=0.238,
+    tuck_chest_x=0.10,
     # 'staging_left' and 'staging_right': the grasping arm above the workspace
     # for a steep top-down approach, the other arm at 'prep'. Their wrist yaw
     # sits 6.8 mrad inside golem_upper_ik's clip, and each side's own measured
     # stop places it, so the two are not mirror images.
     staging_postures={
-        'left': {'left': (0.3028, 0.1856, 0.0564, -0.0258, 0.6424, -0.0319, 0.7653),
+        'left': {'left': (0.3028, 0.1830, 0.0567, -0.0294, 0.6422, -0.0361, 0.7651),
                  'right': H12_PREP['right']},
         'right': {'left': H12_PREP['left'],
-                  'right': (0.3028, -0.1822, 0.0567, 0.0306, 0.6422, 0.0375, 0.7650)},
+                  'right': (0.3028, -0.1807, 0.0569, 0.0327, 0.6421, 0.0400, 0.7649)},
     },
     graspgen_gripper='magpie',
+    # the arm is .87 m long; the farthest object grasped in 80 simulated tries was .95 m off
+    grasp_reach=((0.0, 0.148, 0.423), 1.0),
     hand='magpie',
     hand_cameras=True,
     hand_camera_ns={'left': '/realsense/left_hand', 'right': '/realsense/right_hand'},
@@ -219,6 +261,8 @@ G1 = RobotProfile(
     hand='dex3',
     hand_cameras=False,
     tool_frames={f'{arm}_dex3_grasp_frame': _convention_frame(arm) for arm in ARMS},
+    arm_size=0.09,
+    hand_size=0.13,
 )
 
 ROBOTS = {p.name: p for p in (H12, G1)}

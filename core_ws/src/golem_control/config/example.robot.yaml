@@ -1,0 +1,86 @@
+# Every key of a robot's unified profile (config/<robot>/robot.yaml), with its meaning,
+# units and allowed values; read by golem_control.model.profile, which requires every key
+# and refuses any other. This file documents the schema: setup.py does not install it, and
+# test_example_configs.py checks that it loads as a robot.yaml would. Values are the H1-2's.
+
+# human-readable robot name used in logs and refusal messages (non-empty string)
+display_name: H1-2
+
+# leg joints commanded by lower-body / whole-body controllers, by URDF name, in policy action
+# order; must match golem_safety's lower_slots joints exactly, each once
+legs:
+  - left_hip_yaw_joint
+  - left_hip_pitch_joint
+  - left_hip_roll_joint
+  - left_knee_joint
+  - left_ankle_pitch_joint
+  - left_ankle_roll_joint
+  - right_hip_yaw_joint
+  - right_hip_pitch_joint
+  - right_hip_roll_joint
+  - right_knee_joint
+  - right_ankle_pitch_joint
+  - right_ankle_roll_joint
+
+# lower-body policies this robot may run, each once: names of config/<robot>/policies/<name>.yaml
+policies: [almi, walk, fame]
+
+# default policy when none is passed at launch; must be one of policies
+default_policy: almi
+
+# upper-body joints solved by Pink IK in split mode (named_configs order); together with
+# held_joints must match golem_safety's upper_slots joints exactly, each once
+enabled_joints:
+  - left_shoulder_pitch_joint
+  - left_shoulder_roll_joint
+  - left_shoulder_yaw_joint
+  - left_elbow_joint
+  - left_wrist_roll_joint
+  - left_wrist_pitch_joint
+  - left_wrist_yaw_joint
+  - right_shoulder_pitch_joint
+  - right_shoulder_roll_joint
+  - right_shoulder_yaw_joint
+  - right_elbow_joint
+  - right_wrist_roll_joint
+  - right_wrist_pitch_joint
+  - right_wrist_yaw_joint
+
+# upper-body joints held (not solved by split IK); empty list if none
+held_joints:
+  - torso_joint
+
+# true|false. SAFETY: true keeps held_joints at their hold, gains and torque in the upper
+# controller's shutdown command (e.g. G1 stiff waist for HOMIE); false turns them off
+shutdown_keeps_held_joints: false
+
+# [left, right] wrist/palm link names in the URDF
+ee_frames: [left_wrist_yaw_link, right_wrist_yaw_link]
+
+# [left, right] frame names used by planning / workspace checks
+planner_frames: [left_grasp_frame, right_grasp_frame]
+
+# left and right pinch-point grasp frames: either {frame: <urdf_frame>} or
+# {frame: <name>, parent: <urdf_link>, xyz: [x, y, z] (m), rot: 3x3 rotation matrix}
+grasp_frames:
+  left: {frame: left_grasp_frame}
+  right: {frame: right_grasp_frame}
+
+# URDF frame where the /lowstate IMU is mounted
+imu_frame: torso_link
+
+# named upper-body postures over enabled_joints (rad); must include home, t_pose, arms_front_45
+named_configs:
+  home: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  t_pose: [0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
+  arms_front_45: [-0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                  -0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+# ordered list of named_configs the upper controller moves through on startup
+startup_sequence: [home]
+
+# robot-specific default numbers for upper controller configs
+config_defaults:
+  controller.max_state_lag_ms: 50.0

@@ -5,6 +5,7 @@ node starts and no DDS traffic flows. The cameras and the lidar render through E
 the lidar's tests are skipped, naming why, without one.
 """
 import copy
+import dataclasses
 import functools
 import io
 import threading
@@ -25,7 +26,7 @@ import realsense_profile as rp
 import sim_common
 from h12_sensors import (
     H12Sensors, _CameraPub, _LidarScans, _camera_info, _serialize_livox_scan,
-    self_filter_geoms, PC2_DTYPE, _COMPRESSED_DEPTH_HEADER, _JPEG_QUALITY,
+    self_filter_geoms, _COMPRESSED_DEPTH_HEADER, _JPEG_QUALITY,
 )
 from mujoco_ros_bridge import RosSensorBridge, _sim_time_to_msg
 
@@ -198,6 +199,11 @@ class CameraSnapshotTests(unittest.TestCase):
         self.assertFalse(b.sim_lock.locked())
 
 
+def _depth_image(msg):
+    """Return a compressedDepth message's image (uint16, mm), without its 12-byte ConfigHeader."""
+    return np.asarray(PILImage.open(io.BytesIO(bytes(msg.data)[12:]))).astype(np.uint16)
+
+
 class SensorTests(unittest.TestCase):
     """Run H12Sensors' camera and lidar paths on a small scene."""
 
@@ -221,10 +227,10 @@ class SensorTests(unittest.TestCase):
         spec = rp.CameraSpec(
             ns='head', color_camera='head', depth_camera='head', color=color, depth_info=color,
             depth_image=color.scaled(16, 16), color_frame='optical', depth_frame='depth_optical',
-            T_color_depth=np.eye(4))
+            T_color_depth=np.eye(4), color_raw=True, points=True)
         b._camera_specs = [spec]
-        keys = ('color', 'color_jpeg', 'color_info', 'aligned', 'aligned_png', 'aligned_info',
-                'depth', 'depth_png', 'depth_info', 'points')
+        keys = ('color', 'color_jpeg', 'color_info', 'aligned_png', 'aligned_info',
+                'depth_png', 'depth_info', 'points')
         b.cameras = [_CameraPub(spec, 0, 0, _camera_info(spec.color, 'optical'),
                                 _camera_info(spec.depth_info, 'depth_optical'),
                                 {k: Recorder(b.sim_lock) for k in keys})]
@@ -291,7 +297,6 @@ class SensorTests(unittest.TestCase):
         self.publish(stamp)
         cam = b.cameras[0]
         rgb = cam.pubs['color'].messages[0]
-        depth = cam.pubs['aligned'].messages[0]
 
         def reference():
             """Rebuild the same scene separately for RGB and for depth; return both renders."""
@@ -308,24 +313,21 @@ class SensorTests(unittest.TestCase):
         reference_mm = np.clip(reference_depth * 1000, 0, 65535).astype(np.uint16)
         reference_mm[invalid] = 0
         self.assertEqual(bytes(rgb.data), reference_rgb.tobytes())
-        self.assertEqual(bytes(depth.data), reference_mm.tobytes())
         compressed = cam.pubs['aligned_png'].messages[0]
         self.assertEqual(bytes(compressed.data)[:12], _COMPRESSED_DEPTH_HEADER)
         self.assertEqual(compressed.format, '16UC1; compressedDepth')
-        decoded = np.asarray(PILImage.open(io.BytesIO(bytes(compressed.data)[12:])))
-        np.testing.assert_array_equal(decoded, reference_mm)
+        np.testing.assert_array_equal(_depth_image(compressed), reference_mm)
         expected_jpeg = io.BytesIO()
         PILImage.fromarray(reference_rgb, mode='RGB').save(expected_jpeg, format='JPEG', quality=_JPEG_QUALITY)
         self.assertEqual(bytes(cam.pubs['color_jpeg'].messages[0].data), expected_jpeg.getvalue())
         self.assertEqual(cam.pubs['color_jpeg'].messages[0].format, 'rgb8; jpeg compressed bgr8')
-        for key in ('color', 'color_jpeg', 'color_info', 'aligned', 'aligned_png', 'aligned_info'):
+        for key in ('color', 'color_jpeg', 'color_info', 'aligned_png', 'aligned_info'):
             self.assertEqual(cam.pubs[key].messages[0].header.stamp, stamp, key)
             self.assertEqual(cam.pubs[key].messages[0].header.frame_id, 'optical', key)
-        for key in ('depth', 'depth_png', 'depth_info', 'points'):
+        for key in ('depth_png', 'depth_info', 'points'):
             self.assertEqual(cam.pubs[key].messages[0].header.stamp, stamp, key)
             self.assertEqual(cam.pubs[key].messages[0].header.frame_id, 'depth_optical', key)
         self.assertEqual(rgb.encoding, 'rgb8')
-        self.assertEqual(depth.encoding, '16UC1')
         # The decimated depth stream is a separate render at the depth image size.
 
         def decimated():
@@ -335,13 +337,12 @@ class SensorTests(unittest.TestCase):
             rd.update_scene(b.data, camera=0, scene_option=b._scene_opt)
             return b._depth_mm(rd.render())
 
-        np.testing.assert_array_equal(
-            np.frombuffer(bytes(cam.pubs['depth'].messages[0].data), dtype=np.uint16).reshape(16, 16),
-            self.on_worker(decimated))
-        self.assertEqual((cam.pubs['depth_info'].messages[0].width, cam.pubs['depth'].messages[0].width), (32, 16))
+        # 16x16, while its camera_info keeps the undecimated size.
+        np.testing.assert_array_equal(_depth_image(cam.pubs['depth_png'].messages[0]), self.on_worker(decimated))
+        self.assertEqual(cam.pubs['depth_info'].messages[0].width, 32)
 
     def test_compressed_topics_encode_only_for_subscribers(self):
-        """Compressed topics are encoded only when they have subscribers; raw topics always publish."""
+        """Compressed topics are encoded only when they have subscribers; the others always publish."""
         b = self.bridge
         cam = b.cameras[0]
         for key in ('color_jpeg', 'aligned_png', 'depth_png'):
@@ -349,8 +350,31 @@ class SensorTests(unittest.TestCase):
         self.publish(_sim_time_to_msg(b.data.time))
         for key in ('color_jpeg', 'aligned_png', 'depth_png'):
             self.assertEqual(cam.pubs[key].messages, [], key)
-        for key in ('color', 'aligned', 'depth', 'points'):
+        for key in ('color', 'points', 'color_info', 'aligned_info', 'depth_info'):
             self.assertEqual(len(cam.pubs[key].messages), 1, key)
+
+    def test_only_the_robots_topics_are_made(self):
+        """Raw colour and the cloud need the camera's own switch; the depth images are never raw."""
+        b = self.bridge
+        base = b.cameras[0].spec
+        made = []
+        b.node = SimpleNamespace(create_publisher=lambda typ, topic, qos: made.append(topic))
+        compressed = {'color/image_raw/compressed', 'aligned_depth_to_color/image_raw/compressedDepth',
+                      'depth/image_rect_raw/compressedDepth'}
+        infos = {'color/camera_info', 'aligned_depth_to_color/camera_info', 'depth/camera_info'}
+        for raw, points, extra in ((False, False, set()), (True, False, {'color/image_raw'}),
+                                   (False, True, {'depth/color/points'})):
+            made.clear()
+            b._make_camera_pub(dataclasses.replace(base, color_raw=raw, points=points))
+            self.assertEqual({t.removeprefix('/realsense/head/') for t in made}, compressed | infos | extra)
+
+    def test_a_camera_without_raw_colour_or_cloud_publishes_the_rest(self):
+        """Without those two publishers a frame still goes out compressed, with its camera_info."""
+        cam = self.bridge.cameras[0]
+        del cam.pubs['color'], cam.pubs['points']
+        self.publish(_sim_time_to_msg(self.bridge.data.time))
+        for key, pub in cam.pubs.items():
+            self.assertEqual(len(pub.messages), 1, key)
 
     def test_point_cloud_matches_the_real_driver_layout(self):
         """The camera point cloud has the real driver's field layout and one point per valid depth pixel."""
@@ -360,7 +384,7 @@ class SensorTests(unittest.TestCase):
         self.assertEqual([(f.name, f.offset, f.datatype, f.count) for f in msg.fields],
                          [('x', 0, 7, 1), ('y', 4, 7, 1), ('z', 8, 7, 1), ('rgb', 16, 7, 1)])
         self.assertEqual((msg.height, msg.point_step, msg.is_dense), (1, 20, True))
-        depth = np.frombuffer(bytes(b.cameras[0].pubs['depth'].messages[0].data), dtype=np.uint16)
+        depth = _depth_image(b.cameras[0].pubs['depth_png'].messages[0])
         self.assertEqual(msg.width, int(np.count_nonzero(depth)))
         points = np.frombuffer(bytes(msg.data), dtype=rp.CLOUD_DTYPE)
         np.testing.assert_allclose(np.sort(points['z']), np.sort(depth[depth > 0] / 1000.0), rtol=1e-6)
@@ -385,7 +409,7 @@ class SensorTests(unittest.TestCase):
         self.assertIsNone(b._renderer)
         cam = b.cameras[0]
         self.assertEqual(len(cam.pubs['color'].messages), 2)
-        for key in ('color', 'aligned'):
+        for key in ('color', 'aligned_png'):
             self.assertEqual(bytes(cam.pubs[key].messages[0].data), bytes(cam.pubs[key].messages[1].data), key)
 
     def test_tick_preserves_sim_time_schedule_and_publication_order(self):
@@ -499,10 +523,10 @@ class LidarTests(unittest.TestCase):
         """
         if _no_gpu_reason():
             self.skipTest(_no_gpu_reason())
-        self.cloud, self.custom = Recorder(self.lock), Recorder(self.lock)
+        self.custom = Recorder(self.lock)
         scans = _LidarScans(self.model, self.lidar, self.torso,
                             self.robot if robot_geoms is None else robot_geoms, 'livox_frame',
-                            self.custom.publish, self.cloud.publish, self.lock)
+                            self.custom.publish, self.lock)
         self.addCleanup(scans.close)
         return scans
 
@@ -525,21 +549,19 @@ class LidarTests(unittest.TestCase):
             time.sleep(0.01)
         return frames
 
-    def test_frames_are_the_mid360_pattern_on_both_topics(self):
-        """Each 10 Hz frame fires 20,000 pattern rays on 4 lines; both topics carry it, stamped at its start.
+    def test_frames_are_the_mid360_pattern(self):
+        """Each 10 Hz frame fires 20,000 pattern rays on 4 lines, stamped at its start.
 
         Every ray hits the room, so the published points are the frame's rays in order: point k
         lies along pattern row 20,000 f + k, on line k % 4. offset_time rises within the frame
-        period (no cast waits here), and /livox/pointcloud holds the same points, lines and
-        offsets (its timestamp field) under the same header.
+        period (no cast waits here).
         """
         pattern = mid360.load_pattern()
         scans = self.scans()
         self.assertEqual(scans.interval, scans.caster.batch_s)
         frames = self.run_ticks(scans, 0.3, start=2.0)
         self.assertEqual(len(self.custom.messages), frames)
-        self.assertEqual(len(self.cloud.messages), frames)
-        for f, (raw, pc2) in enumerate(zip(self.custom.messages, self.cloud.messages)):
+        for f, raw in enumerate(self.custom.messages):
             msg = deserialize_message(raw, CustomMsg)
             points, lines, offsets = _points(msg)
             self.assertEqual(msg.point_num, 20_000)
@@ -553,13 +575,6 @@ class LidarTests(unittest.TestCase):
             np.testing.assert_array_equal(lines, np.arange(20_000) % 4)
             self.assertTrue(np.all(np.diff(offsets.astype(np.int64)) >= 0))
             self.assertLessEqual(int(offsets[-1]), 100_000_000)
-            cloud = np.frombuffer(bytes(pc2.data), dtype=PC2_DTYPE)
-            self.assertEqual(pc2.header, msg.header)
-            self.assertEqual((pc2.width, pc2.height, pc2.row_step), (20_000, 1, 20_000 * 26))
-            np.testing.assert_array_equal(np.stack([cloud['x'], cloud['y'], cloud['z']], 1),
-                                          points.astype(np.float32))
-            np.testing.assert_array_equal(cloud['line'], lines)
-            np.testing.assert_array_equal(cloud['timestamp'], offsets.astype(np.float64))
 
     def test_scan_thread_matches_live_casts(self):
         """The thread's messages are byte-identical to a scanner casting on the live data at the same times.

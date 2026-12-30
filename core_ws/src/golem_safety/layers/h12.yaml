@@ -1,0 +1,4 @@
+# The H1-2's safety layer beside safety_node; config/example.layer.yaml describes the keys.
+# SAFETY: the H1-2 always runs with its estop box, so no launch argument turns it off.
+estop_box: true
+hand_wrench: true

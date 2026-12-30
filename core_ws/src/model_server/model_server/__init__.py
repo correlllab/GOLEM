@@ -1,1 +1,1 @@
-"""Serve the perception models (Gemini, SAM3, GraspGenX, YOLO-World) over ROS 2."""
+"""Serve the perception models (SAM3, GraspGenX, YOLO-World, SigLIP) over ROS 2."""

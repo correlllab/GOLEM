@@ -926,7 +926,10 @@ public:
         {
             sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
         }
-        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 10, imu_cbk);
+        // 3 s of a 200 Hz IMU, more than the 20 scans (2 s) the lidar's queue holds. This node's one
+        // thread takes no messages while it is busy: a shorter queue loses the IMU of scans that are
+        // kept, and the stretch without it is then integrated in one step, which throws the pose off.
+        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 600, imu_cbk);
         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 20);
         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 20);
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 20);

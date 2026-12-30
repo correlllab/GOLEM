@@ -6,8 +6,7 @@ The node itself publishes:
                                (opt-in, GOLEM_SIM_ODOM)
 Everything else on the node comes from the sensor suite, which reproduces the
 robot's own sensor drivers (h12_sensors.H12Sensors, g1.g1_sensors.G1Sensors).
-The suite is built in the constructor, so a missing GL fails at startup and a
-camera's EGL context exists before the passive viewer's GLFW window.
+The suite is built in the constructor, so a missing GL fails at startup.
 
 tick() is called once per sim step from the physics thread: /clock, odom when
 due, then the suite's tick(sim_t, stamp). With sim_lock, the host holds it only

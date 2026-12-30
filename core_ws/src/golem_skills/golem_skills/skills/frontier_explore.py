@@ -11,7 +11,10 @@ expires:
   walkable cells to the robot.
 - The goal for each frontier cluster is the cluster cell nearest its centroid
   where Nav2's footprint, facing from the robot to the cell, covers no lethal
-  costmap cell; a cluster without one is skipped.
+  costmap cell; a cluster without one is skipped. When that cell is within
+  min_goal_distance of the robot, the goal is the next one farther than that
+  from the robot and from every goal reached so far, if the cluster has one:
+  a large frontier can outlast a visit to its middle.
 - A goal in flight is checked against each new /map and costmap. If fewer than
   min_frontier_cells frontier cells remain within GOAL_FRONTIER of it, the
   robot has seen that space on the way: the goal is canceled, not blacklisted,
@@ -29,6 +32,7 @@ import threading
 
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import SkillFrontierExplore
+from golem_slam.drive_sign import DriveSign
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
@@ -39,6 +43,9 @@ from rclpy.time import Time
 from scipy import ndimage
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
+
+from ..actions.clients import await_acceptance
+from ..actions.execution import GoalRun
 
 # defaults for goal fields left at 0 (SkillFrontierExplore.action)
 DEFAULT_MIN_CELLS = 6
@@ -168,8 +175,14 @@ def footprint_fits(costmap, x, y, yaw, footprint):
     return not np.any(sample(costmap, cx[covered], cy[covered]) >= COSTMAP_LETHAL)
 
 
-def find_frontiers(grid, costmap, robot_xy, min_cells, footprint, counts=None):
-    """Return reachable frontier clusters of at least min_cells cells as Frontiers, or None."""
+def find_frontiers(grid, costmap, robot_xy, min_cells, footprint, counts=None,
+                   min_goal_distance=0.0, reached=()):
+    """
+    Return reachable frontier clusters of at least min_cells cells as Frontiers, or None.
+
+    A cluster whose goal would lie within min_goal_distance [m] of the robot gets another of
+    its cells, farther than that from the robot and from the `reached` (x, y), if one fits.
+    """
     counts = {} if counts is None else counts
     reachable = reachable_mask(walkable_mask(grid, costmap), grid, robot_xy)
     if reachable is None:
@@ -187,13 +200,26 @@ def find_frontiers(grid, costmap, robot_xy, min_cells, footprint, counts=None):
             counts['small'] += 1
             continue
         x, y = cell_centres(grid, rows, cols)
-        for k in np.argsort(np.hypot(x - x.mean(), y - y.mean()), kind='stable'):
-            yaw = math.atan2(y[k] - robot_xy[1], x[k] - robot_xy[0])
-            if footprint_fits(costmap, x[k], y[k], yaw, footprint):
-                frontiers.append(Frontier(float(x[k]), float(y[k]), yaw, len(rows)))
-                break
-        else:
+        order = np.argsort(np.hypot(x - x.mean(), y - y.mean()), kind='stable')
+
+        def first_fit(cells):
+            """Return the first of `cells` where the footprint fits, as a Frontier, or None."""
+            for k in cells:
+                yaw = math.atan2(y[k] - robot_xy[1], x[k] - robot_xy[0])
+                if footprint_fits(costmap, x[k], y[k], yaw, footprint):
+                    return Frontier(float(x[k]), float(y[k]), yaw, len(rows))
+            return None
+
+        goal = first_fit(order)
+        if goal is None:
             counts['no_fit'] += 1
+            continue
+        if math.hypot(goal.x - robot_xy[0], goal.y - robot_xy[1]) <= min_goal_distance:
+            far = np.ones(len(x), bool)
+            for px, py in (robot_xy, *reached):
+                far &= np.hypot(x - px, y - py) > min_goal_distance
+            goal = first_fit(order[far[order]]) or goal
+        frontiers.append(goal)
     return frontiers
 
 
@@ -223,66 +249,6 @@ def choose(frontiers, robot_xy, blacklist, blacklist_radius, min_goal_distance):
     return min(candidates, key=distance, default=None), candidates
 
 
-class _Run:
-    """One exploration goal: feedback, result, cancel and ROS-clock deadline."""
-
-    def __init__(self, node, goal_handle, timeout):
-        """Start the goal's deadline `timeout` s from now on the node clock."""
-        self.node, self.gh = node, goal_handle
-        self.feedback = SkillFrontierExplore.Feedback()
-        self.result = SkillFrontierExplore.Result()
-        self.deadline = node.now() + timeout
-
-    def remaining(self):
-        """Return the seconds left before the deadline (node clock), at least 0."""
-        return max(0.0, self.deadline - self.node.now())
-
-    def _canceled(self):
-        """End the goal as canceled and return its result."""
-        self.result.success, self.result.message = False, 'canceled'
-        self.gh.canceled()
-        self.node.get_logger().info('canceled')
-        return self.result
-
-    def check(self):
-        """Return False (with the goal ended) on cancel or past the deadline."""
-        if self.gh.is_cancel_requested:
-            self._canceled()
-            return False
-        if self.node.now() > self.deadline:
-            self.abort('skill timeout')
-            return False
-        return True
-
-    def phase(self, name, progress):
-        """Publish the phase; return False (goal ended) on cancel or past the deadline."""
-        if not self.check():
-            return False
-        self.feedback.phase, self.feedback.progress = name, float(progress)
-        self.gh.publish_feedback(self.feedback)
-        return True
-
-    def abort(self, message):
-        """Abort the goal with `message`, or end it as canceled if a cancel was requested."""
-        if self.gh.is_cancel_requested:
-            return self._canceled()
-        self.result.success, self.result.message = False, message
-        self.node.get_logger().error(message)
-        self.gh.abort()
-        return self.result
-
-    def succeed(self, message):
-        """Succeed the goal with `message`, or end it as canceled if a cancel was requested."""
-        if self.gh.is_cancel_requested:
-            return self._canceled()
-        self.feedback.phase, self.feedback.progress = 'done', 1.0
-        self.gh.publish_feedback(self.feedback)
-        self.result.success, self.result.message = True, message
-        self.node.get_logger().info(message)
-        self.gh.succeed()
-        return self.result
-
-
 class FrontierExploreSkill:
     """Provide /skill/frontier_explore to SkillsNode (a mixin on the node that serves it)."""
 
@@ -305,7 +271,6 @@ class FrontierExploreSkill:
             self._cb_group = cb_group
         self._frontier_lock = threading.Lock()
         self._frontier_grids = {'map': None, 'costmap': None}
-        self._frontier_busy = False
         latched = QoSProfile(
             depth=1, history=HistoryPolicy.KEEP_LAST,
             reliability=ReliabilityPolicy.RELIABLE,
@@ -322,6 +287,7 @@ class FrontierExploreSkill:
             self.tf_listener = TransformListener(self.tf_buffer, self)
         self._frontier_nav = ActionClient(
             self, NavigateToPose, '/navigate_to_pose', callback_group=cb_group)
+        self._frontier_sign = DriveSign(self)
         self._frontier_markers = self.create_publisher(
             MarkerArray, MARKER_TOPIC, 10)
         self._frontier_ready = True
@@ -337,7 +303,7 @@ class FrontierExploreSkill:
             self._frontier_grids[key] = grid
 
     def _on_frontier_goal(self, request):
-        """Accept a goal with finite, non-negative fields while no exploration is running."""
+        """Accept a goal with finite, non-negative fields."""
         self._frontier_init()
         values = (
             request.min_frontier_cells, request.blacklist_radius,
@@ -348,11 +314,6 @@ class FrontierExploreSkill:
             self.get_logger().warn(
                 f'refused a goal with negative or non-finite fields: {values}')
             return GoalResponse.REJECT
-        with self._frontier_lock:
-            if self._frontier_busy:
-                self.get_logger().warn('refused a goal: already exploring')
-                return GoalResponse.REJECT
-            self._frontier_busy = True
         return GoalResponse.ACCEPT
 
     def _frontier_robot_xy(self):
@@ -405,12 +366,18 @@ class FrontierExploreSkill:
         arr.markers.append(wipe)
         self._frontier_markers.publish(arr)
 
-    def _frontier_wait(self, future, timeout, gh=None):
-        """Return future result, or None after timeout s (node clock) or on gh cancel."""
+    def _frontier_wait(self, future, timeout, gh=None, drive=None):
+        """
+        Return future result, or None after timeout s (node clock) or on gh cancel.
+
+        drive: the handle of a running Nav2 goal, to sign meanwhile (golem_slam.drive_sign).
+        """
         done = threading.Event()
         future.add_done_callback(lambda _: done.set())
         end = self.now() + timeout
         while not done.is_set():
+            if drive is not None:
+                self._frontier_sign.sign(drive)
             if (
                 (gh is not None and gh.is_cancel_requested)
                 or self.now() >= end
@@ -434,14 +401,16 @@ class FrontierExploreSkill:
         msg.pose.pose.position.x, msg.pose.pose.position.y = goal.x, goal.y
         msg.pose.pose.orientation.z = math.sin(goal.yaw / 2.0)
         msg.pose.pose.orientation.w = math.cos(goal.yaw / 2.0)
-        handle = self._frontier_wait(self._frontier_nav.send_goal_async(msg), 10.0)
+        handle = await_acceptance(
+            self._frontier_nav.send_goal_async(msg),
+            lambda pending: self._frontier_wait(pending, 10.0, gh), self.get_logger())
         if handle is None or not handle.accepted:
             return None, None
         result = handle.get_result_async()
         end, why, checked = self.now() + timeout, None, None
         while True:
             response = self._frontier_wait(
-                result, min(1.0, max(0.0, end - self.now())), gh)
+                result, min(1.0, max(0.0, end - self.now())), gh, drive=handle)
             if response is not None:
                 return response.status, None
             if gh.is_cancel_requested or self.now() >= end or not self.context.ok():
@@ -453,15 +422,16 @@ class FrontierExploreSkill:
                 why = outdated(grid, costmap, goal, self.footprint, min_cells)
                 if why is not None:
                     break
+        self._open_results.append(result)
         self._frontier_wait(handle.cancel_goal_async(), 2.0)
         return GoalStatus.STATUS_CANCELED, why
 
     def _exec_frontier_explore(self, gh):
-        """Run one exploration goal; an escaping exception aborts it and the busy flag is reset."""
+        """Run one exploration goal; an escaping exception aborts it."""
         self._frontier_init()
         request = gh.request
         timeout = request.timeout.sec + request.timeout.nanosec * 1e-9
-        run = _Run(self, gh, timeout or self.default_timeout)
+        run = GoalRun(self, gh, SkillFrontierExplore, self.now, timeout or self.default_timeout)
         try:
             return self._explore_loop(gh, run, request)
         except Exception as e:
@@ -469,8 +439,6 @@ class FrontierExploreSkill:
             return run.abort(f'internal error: {e}') if gh.is_active else run.result
         finally:
             self._clear_frontier_markers()
-            with self._frontier_lock:
-                self._frontier_busy = False
 
     def _explore_loop(self, gh, run, request):
         """
@@ -479,7 +447,9 @@ class FrontierExploreSkill:
         Each round waits up to MAP_WAIT for a /map newer than the last goal's
         end and a costmap COSTMAP_LAG newer than that map, then uses the latest
         it has. A failed or blocked goal is blacklisted; a goal reached or
-        seen on the way counts in goals_reached.
+        seen on the way counts in goals_reached. Aborts when a goal failed because the
+        workspace allows no driving now, and when goals were sent but none was reached:
+        the map is not explored then.
         """
         min_cells = request.min_frontier_cells or DEFAULT_MIN_CELLS
         blacklist_radius = request.blacklist_radius or DEFAULT_BLACKLIST_RADIUS
@@ -493,7 +463,8 @@ class FrontierExploreSkill:
             f'{blacklist_radius:.2f} m, min_goal_distance {min_goal_distance:.2f} m, '
             f'goal_timeout {goal_timeout:.0f} s, timeout {run.remaining():.0f} s'
         )
-        blacklist, sent, succeeded, failed, seen = [], 0, 0, 0, 0
+        blacklist, reached, sent, succeeded, failed, seen = [], [], 0, 0, 0, 0
+        reason = ''
         last_end = None
         round_start, grid = self.now(), None
         while True:
@@ -519,7 +490,8 @@ class FrontierExploreSkill:
                 return run.result
             counts = {}
             frontiers = find_frontiers(
-                grid, costmap, robot, min_cells, self.footprint, counts)
+                grid, costmap, robot, min_cells, self.footprint, counts,
+                min_goal_distance, reached)
             if frontiers is None:
                 return run.abort(
                     f'the robot at ({robot[0]:.2f}, {robot[1]:.2f}) is not on '
@@ -536,6 +508,10 @@ class FrontierExploreSkill:
                 f'candidates; robot at ({robot[0]:.2f}, {robot[1]:.2f}), /map and costmap '
                 f'{self.now() - grid.stamp:.1f} and {self.now() - costmap.stamp:.1f} s old'
             )
+            if goal is None and failed and not run.result.goals_reached:
+                return run.abort(
+                    f'not explored: none of {sent} frontier goal(s) reached, the last failed '
+                    f'({reason})')
             if goal is None:
                 return run.succeed(
                     f'map explored: {run.result.goals_reached} of {sent} frontier '
@@ -544,6 +520,9 @@ class FrontierExploreSkill:
                 )
             if not run.phase('navigating', 0.5):
                 return run.result
+            halt = self.arm_halt_reason()
+            if halt is not None:
+                return run.abort(f'not walking: {halt}')
             sent += 1
             log.info(
                 f'goal {sent}: ({goal.x:.2f}, {goal.y:.2f}) yaw {math.degrees(goal.yaw):.0f} '
@@ -561,6 +540,7 @@ class FrontierExploreSkill:
                 return run.abort(f'goal {sent}: Nav2 did not accept it')
             if status == GoalStatus.STATUS_SUCCEEDED:
                 succeeded += 1
+                reached.append((goal.x, goal.y))
                 run.result.goals_reached += 1
                 log.info(f'goal {sent}: reached after {last_end - start:.1f} s')
             elif why == 'seen':
@@ -575,9 +555,14 @@ class FrontierExploreSkill:
                 failed += 1
                 reason = (
                     'its footprint covers an obstacle now' if why == 'blocked'
-                    else f'Nav2 status {status}'
+                    else self.workspace_bounds.stopped() or f'Nav2 status {status}'
                 )
                 log.warn(
                     f'goal {sent}: failed ({reason}) after {last_end - start:.1f} s; '
                     'blacklisted'
                 )
+                doubt = self.workspace_bounds.in_doubt() or self.workspace_bounds.arms_block()
+                if doubt is not None:
+                    return run.abort(
+                        f'not explored: the robot may not drive now: {doubt}; '
+                        f'{run.result.goals_reached} of {sent} frontier goal(s) reached')

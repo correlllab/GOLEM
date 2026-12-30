@@ -2,9 +2,9 @@
 
 CL_Assets/robots/h1_2/joint_limits.yaml holds the measured stops and each joint's estop and
 target-clip offsets. Every package that bounds an H1-2 joint position must agree with it: the
-models (URDFs, MJCFs), golem_safety's joint table and presets, golem_upper_ik's clips,
-lmg_deploy's target bounds and golem_lowerbody_rl's leg target clips. golem_ompl and
-golem_skills' reach model take their limits from the URDF and golem_upper_ik, and the RoboCasa
+models (URDFs, MJCFs), golem_safety's joint table and presets, golem_control's IK
+clips, its whole-body policy's target bounds and its leg policies' target clips. golem_ompl and
+golem_skills' reach model take their limits from the URDF and golem_control, and the RoboCasa
 sim from robosuite_assets' MJCF. Needs PyYAML only (no ROS):
 
   python -m unittest discover -s tests/model -v
@@ -19,11 +19,15 @@ ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / 'CL_Assets' / 'robots' / 'h1_2' / 'joint_limits.yaml'
 SRC = ROOT / 'core_ws' / 'src'
 SAFETY_CONFIGS = SRC / 'golem_safety' / 'config' / 'h12'
-UPPER_IK_CONFIGS = SRC / 'golem_upper_ik' / 'config' / 'h12'
-LEG_POLICIES = SRC / 'golem_lowerbody_rl' / 'config' / 'h12' / 'policies'
+UPPER_IK_CONFIGS = SRC / 'golem_control' / 'config' / 'h12' / 'ik'
+LEG_POLICIES = SRC / 'golem_control' / 'config' / 'h12' / 'policies'
 # rad: the precision the configs write the offsets and bounds to
 TOL = 1e-6
 DEG = 0.017453
+# The preset the bringups start: contact may push a wrist onto its stop without a latch.
+WRISTS_REST = 'relax_safety_split.yaml'
+# rad: how far beyond its measured stop a wrist's angle latches there, as a broken reading
+WRIST_BEYOND = 0.3
 
 
 def load_table():
@@ -85,7 +89,10 @@ class SafetyTests(unittest.TestCase):
                              joint['name'])
 
     def test_every_preset_latches_at_the_estop_offset_and_clips_inside_the_target_clip(self):
-        """Each H1-2 preset's estop offset is the table's; its clip is at least the table's."""
+        """Each preset's estop offset is the table's, its clip at least the table's.
+
+        The wrists of WRISTS_REST latch WRIST_BEYOND outside their stops instead.
+        """
         table = load_table()
         offsets_e = [j['estop_offset'] for j in table.values()]
         offsets_c = [j['target_clip_offset'] for j in table.values()]
@@ -96,6 +103,8 @@ class SafetyTests(unittest.TestCase):
             estop = per_joint(limits['estop']['position_offset'], len(table))
             clip = per_joint(limits['clip']['position_offset'], len(table))
             for name, e, c, want_e, want_c in zip(table, estop, clip, offsets_e, offsets_c):
+                if path.name == WRISTS_REST and '_wrist_' in name:
+                    want_e = -WRIST_BEYOND
                 self.assertAlmostEqual(e, want_e, delta=TOL, msg=f'{path.name} {name}')
                 self.assertGreaterEqual(c, want_c - TOL, f'{path.name} {name}')
             if not path.name.startswith('tight'):
@@ -104,7 +113,7 @@ class SafetyTests(unittest.TestCase):
 
 
 class UpperIkTests(unittest.TestCase):
-    """golem_upper_ik's H1-2 configs clip at the table's target clip."""
+    """golem_control's H1-2 configs clip at the table's target clip."""
 
     def test_controller_clips_are_the_target_clip(self):
         """safety_split (torso and arms) and safety_full (every slot) clip at the table's."""
@@ -120,7 +129,7 @@ class UpperIkTests(unittest.TestCase):
 
 
 class LmgDeployTests(unittest.TestCase):
-    """lmg_deploy's H1-2 policy bounds its targets at the table's target clip."""
+    """golem_control's H1-2 policy bounds its targets at the table's target clip."""
 
     def test_target_limits_lie_inside_the_target_clip(self):
         """export.yaml's target_limits lie at or inside each stop less its target_clip_offset.
@@ -130,7 +139,7 @@ class LmgDeployTests(unittest.TestCase):
         """
         table = load_table()
         export = yaml.safe_load(
-            (SRC / 'lmg_deploy' / 'policies' / 'h12' / 'export.yaml').read_text())
+            (SRC / 'golem_control' / 'policies' / 'lmg_h12' / 'export.yaml').read_text())
         self.assertEqual(list(export['target_limits']), list(table))
         for name, (low, high) in export['target_limits'].items():
             joint = table[name]
@@ -142,7 +151,7 @@ class LmgDeployTests(unittest.TestCase):
 
 
 class LegPolicyTests(unittest.TestCase):
-    """golem_lowerbody_rl's H1-2 leg policies keep their targets inside the target clip."""
+    """golem_control's H1-2 leg policies keep their targets inside the target clip."""
 
     def test_leg_clip_targets_lie_inside_the_target_clip(self):
         """Every H1-2 policy's clip_targets lie within each leg joint's target clip."""

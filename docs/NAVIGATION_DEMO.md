@@ -22,8 +22,8 @@ Set up the host and build the images first ([`SETUP.md`](SETUP.md)).
   `policy:=almi`) and follows `/cmd_vel` directly (stands at zero, walks
   otherwise).
 - **Frontier exploration** — the `/skill/frontier_explore` action (the
-  `FrontierExploreSkill` in `golem_skills`, started with `use_skills`, on by
-  default) repeatedly sends the nearest unexplored frontier as a nav2 goal until
+  `FrontierExploreSkill` in `golem_skills`, started by `h12_desktop.launch.py`)
+  repeatedly sends the nearest unexplored frontier as a nav2 goal until
   the reachable space is mapped.
 
 ## Run it
@@ -33,7 +33,7 @@ workspace first and starts `h12_sim.launch.py` once the sim publishes:
 
 ```bash
 # from the repo root; --headless when there is no display
-GOLEM_CAMERAS=0 GOLEM_SPAWN_BACKOFF=1.5 docker/scripts/docker_stack.sh up robocasa --gui
+GOLEM_CAMERAS=0 docker/scripts/docker_stack.sh up robocasa --gui
 docker/scripts/docker_stack.sh logs robocasa     # wait for the leg node's "holding; the policy may start"
 ```
 
@@ -44,7 +44,8 @@ for the leg node's "elastic band released" in the logs, then send the explorer:
 ```bash
 docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
-ros2 service call /lowerbody/confirm_engage std_srvs/srv/Trigger
+ros2 service call /control/confirm_engage std_srvs/srv/Trigger
+ros2 launch golem_bringup h12_desktop.launch.py use_model_servers:=false   # leave running; the rest in another such shell
 ros2 action send_goal /skill/frontier_explore custom_ros_messages/action/SkillFrontierExplore \
   "{min_frontier_cells: 6, blacklist_radius: 0.6, min_goal_distance: 0.7, goal_timeout: 120.0, timeout: {sec: 1800, nanosec: 0}}" \
   --feedback
@@ -56,14 +57,14 @@ mark the counters and appliances, a plan appear to each frontier, and the robot
 walk to it. Unreachable frontiers are blacklisted after a timeout and the
 explorer moves on; the action succeeds with
 `map explored: X of N frontier goal(s) reached (A by Nav2, B seen on the way), F failed`
-when no frontiers remain.
+when no frontiers remain. It aborts with the reason when goals failed and none was reached,
+or as soon as a goal fails while the workspace allows no driving.
 
 ## The env knobs
 
 | Variable | For the nav demo | Notes |
 |---|---|---|
 | `GOLEM_SIM_ODOM` | unset or `0` | Leave it off: FAST-LIO's odometry already parents `pelvis`, and the sim's ground truth would give it a second parent. |
-| `GOLEM_SPAWN_BACKOFF` | `~1.5` | Metres to back the robot into open floor at spawn so nav2 has room. Read when the container is created (see gotchas). |
 | `GOLEM_CAMERAS` | `0` | Drops the 3 RGBD renders, the heaviest per-step CPU cost; the nav demo doesn't need them. |
 
 ## A single goal (without exploration)
@@ -79,21 +80,20 @@ MuJoCo (robocasa)                  ROS (golem_ros)
                                       level_odom (odom → base_footprint) ◄─────────────────────────────────┤
                                       OctoMap ─/projected_map─► nav2 costmaps ◄─────────────────────────────┤
                                       level_cloud + pointcloud_to_laserscan ─/converted_scan─► slam_toolbox ┘
-                                      nav2 ─ plan ─► controller ─/cmd_vel─► lowerbody_controller_node
+                                      nav2 ─ plan ─► controller ─/cmd_vel─► lower_control_node
   rt/lowcmd ◄─────────────────────────────────────────── safety_node ◄──────────────┘  (ALMI policy)
 ```
 
 ## Gotchas specific to the nav demo
 
-- **Change a sim knob with a restart of the pair.** `GOLEM_SPAWN_BACKOFF` and the
-  other knobs are read when the container is created; `docker restart` keeps the
+- **Change a sim knob with a restart of the pair.** The
+  knobs are read when the container is created; `docker restart` keeps the
   old values. Restart both containers through the wrapper:
   ```bash
-  GOLEM_CAMERAS=0 GOLEM_SPAWN_BACKOFF=1.5 docker/scripts/docker_stack.sh restart robocasa --gui
+  GOLEM_CAMERAS=0 docker/scripts/docker_stack.sh restart robocasa --gui
   ```
-  The layout is randomized each launch, so a restart also re-rolls the kitchen —
-  handy if the robot spawns cramped against a counter. `1.5`–`2.0` reliably
-  clears the fixtures.
+  The layout is randomized each launch, so a restart also re-rolls the kitchen.
+  The robot starts at the layout's place in `golem_robocasa/spawns.yaml`.
 - **Restart the two containers coherently.** The sim owns `/clock`; if you restart
   it, its sim time resets to 0 and the still-running ROS side sees the clock jump
   backward (TF extrapolation errors, a frozen `0x0` SLAM map). The stack

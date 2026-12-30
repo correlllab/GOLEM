@@ -2,17 +2,17 @@
 Locate the visual servo's target in a hand-camera frame: the pluggable box sources.
 
 A BoxSource answers one question: given the object's name and a hand
-camera's colour frame (CompressedImage) with its CameraInfo, where is the
-object, as a pixel box [x1, y1, x2, y2] on that camera's colour grid, and on
-which frame (its stamp)? box() gives the one box the servo
-(skills/grasp_servo.py) steers by; boxes() gives one per visible instance, for
-the hand-camera look that finds a grasp or place target (skills/hand_look.py).
-Both know only this interface; the node's `servo_box_source` parameter picks
-the implementation once, at start-up (make_box_source):
+camera's HandFrame, where is the object, as a pixel box [x1, y1, x2, y2] on
+that camera's colour grid, and on which frame (its stamp)? box() gives the one
+box the servo (skills/grasp_servo.py) steers by; boxes() gives one per visible
+instance, for the hand-camera look that finds a grasp or place target
+(skills/hand_look.py). Both know only this interface; the node's
+`servo_box_source` parameter picks the implementation once, at start-up
+(make_box_source):
 
-  * `gemini` (default): ask the gemini_query service for a box on the frame
-    (GEMINI_SERVO_PROMPT). Any server of that service that answers in the
-    reply format perception_utils.gemini_boxes parses works.
+  * `memory` (default): where the object memory places the object a caller
+    pointed at or a camera saw before, else SAM by its name alone
+    (Perception.find_box).
   * `detections`: take the boxes any detector publishes per hand camera as
     custom_ros_messages/DetectionBundle (yolo_server's topics by default).
 
@@ -29,21 +29,7 @@ from rclpy.qos import qos_profile_sensor_data
 from custom_ros_messages.msg import DetectionBundle
 
 from .hand_camera import stamp_tuple
-from .perception_utils import gemini_boxes
 
-
-# s per hand-camera Gemini query. A query takes seconds to minutes, far longer
-# than an arm move, so the servo is slow but works on any object Gemini can name.
-SERVO_GEMINI_TIMEOUT_SEC = 60.0
-
-# The hand-camera box. The servo only translates (it keeps the planned grasp's
-# orientation), so no grasp axis is asked for.
-GEMINI_SERVO_PROMPT = (
-    'A robot gripper is about to pick up the {obj} in this hand-camera image. '
-    'Return ONE JSON object and no prose: {{"box_2d": [y1, x1, y2, x2]}} where '
-    'box_2d FULLY ENCOMPASSES the {obj}. Coordinates are integers normalized to '
-    '0-1000 with y first. If the {obj} is not visible, return {{}}.'
-)
 
 # Suffix yolo_server appends to a colour topic for its DetectionBundle topic,
 # the `detections` source's default per hand camera
@@ -58,6 +44,10 @@ class BoxReading:
     box: list
     # (sec, nanosec), the colour frame's header stamp
     stamp: tuple
+    # whether the box was measured on that frame, not predicted from where the object was
+    measured: bool = True
+    # whether the object's name alone picked it (perception.Boxed)
+    by_name: bool = False
 
 
 class BoxSource:
@@ -66,57 +56,48 @@ class BoxSource:
     def reset(self, arm):
         """Forget what earlier measurements on `arm`'s camera chose (a servo run starts)."""
 
-    def box(self, arm, obj, image, info, after, gh):
+    def box(self, arm, obj, frame, after, gh):
         """
         Return the BoxReading of `obj` in `arm`'s hand camera, or None.
 
-        `image` is the newest colour frame (CompressedImage) and `info` its
-        CameraInfo. The reading may be for another frame of the same camera,
+        `frame` is the newest HandFrame. The reading may be for another frame of the same camera,
         named by its stamp, but never for one stamped at or before `after`
         ((sec, nanosec)): those predate the arm's last move. `gh` is the skill
         goal handle; a cancel ends a long wait.
         """
         raise NotImplementedError
 
-    def boxes(self, arm, obj, image, info, after, gh):
+    def boxes(self, arm, obj, frame, after, gh, or_by_name=False):
         """
         Return a BoxReading per visible instance of `obj` in `arm`'s hand camera ([] for none).
 
         The arguments are box()'s; every reading is for one frame. By default
         box()'s one reading; a source that can tell instances apart returns
-        them all.
+        them all. `or_by_name`: as in Perception.find_box.
         """
-        reading = self.box(arm, obj, image, info, after, gh)
+        reading = self.box(arm, obj, frame, after, gh)
         return [] if reading is None else [reading]
 
 
-class GeminiBoxSource(BoxSource):
-    """Ask the gemini_query service for the box on the given frame."""
+class MemoryBoxSource(BoxSource):
+    """Look where the object memory places the object, else for its name."""
 
     def __init__(self, node):
-        """Use `node`'s query_gemini (SkillsBase)."""
+        """Use `node`'s find_box (Perception)."""
         self._node = node
 
-    def box(self, arm, obj, image, info, after, gh):
-        """Return Gemini's box of `obj` on `image`, scaled by `info`'s size, or None."""
-        if info is None or not info.width or not info.height:
+    def box(self, arm, obj, frame, after, gh, or_by_name=False):
+        """Return find_box's box of `obj` on `frame`, or None."""
+        boxed, why = self._node.find_box(obj, frame, gh, or_by_name=or_by_name)
+        if boxed is None:
+            self._node.get_logger().info(f'{arm} hand camera: no box of {obj!r}: {why}')
             return None
-        txt = self._node.query_gemini(GEMINI_SERVO_PROMPT.format(obj=obj), image=image,
-                                      timeout_sec=SERVO_GEMINI_TIMEOUT_SEC, outer_gh=gh)
-        boxes = gemini_boxes(txt, info.width, info.height)
-        if not boxes:
-            return None
-        return BoxReading(list(boxes[0]), stamp_tuple(image.header.stamp))
+        return BoxReading(boxed.box, frame.stamp, boxed.by_name, boxed.by_name)
 
-    def boxes(self, arm, obj, image, info, after, gh):
-        """Return Gemini's box of every visible `obj` on `image` (the multi-instance prompt)."""
-        from .skills.grasp_detection import GEMINI_MULTI_GRASP_PROMPT
-        if info is None or not info.width or not info.height:
-            return []
-        txt = self._node.query_gemini(GEMINI_MULTI_GRASP_PROMPT.format(obj=obj), image=image,
-                                      timeout_sec=SERVO_GEMINI_TIMEOUT_SEC, outer_gh=gh)
-        stamp = stamp_tuple(image.header.stamp)
-        return [BoxReading(list(b), stamp) for b in gemini_boxes(txt, info.width, info.height)]
+    def boxes(self, arm, obj, frame, after, gh, or_by_name=False):
+        """Return box()'s reading in a list: a name that fits several objects gives none."""
+        reading = self.box(arm, obj, frame, after, gh, or_by_name)
+        return [] if reading is None else [reading]
 
 
 class DetectionsBoxSource(BoxSource):
@@ -164,7 +145,7 @@ class DetectionsBoxSource(BoxSource):
         return ([[d.bbox_min.x, d.bbox_min.y, d.bbox_max.x, d.bbox_max.y]
                  for d in bundle.detections if same_object(d.cls, obj)], bundle)
 
-    def boxes(self, arm, obj, image, info, after, gh):
+    def boxes(self, arm, obj, frame, after, gh, or_by_name=False):
         """Return every matching detection of the newest bundle stamped after `after`."""
         boxes, bundle = self._matches(arm, obj, after)
         if not boxes:
@@ -172,7 +153,7 @@ class DetectionsBoxSource(BoxSource):
         stamp = stamp_tuple(bundle.rgb_image.header.stamp)
         return [BoxReading([float(v) for v in b], stamp) for b in boxes]
 
-    def box(self, arm, obj, image, info, after, gh):
+    def box(self, arm, obj, frame, after, gh):
         """Return the matching detection of the newest bundle stamped after `after`, or None."""
         boxes, bundle = self._matches(arm, obj, after)
         if not boxes:
@@ -181,7 +162,7 @@ class DetectionsBoxSource(BoxSource):
         with self._lock:
             ref = self._last_centre.get(arm)
         if ref is None:
-            size = info if info is not None and info.width else bundle.camera_info
+            size = frame.info if frame.info.width else bundle.camera_info
             ref = (size.width / 2.0, size.height / 2.0)
         chosen = nearest_box(boxes, ref)
         with self._lock:
@@ -217,7 +198,7 @@ def nearest_box(boxes, ref):
 
 # `servo_box_source` value -> builder (node, detection topics, callback group)
 BOX_SOURCES = {
-    'gemini': lambda node, topics, group: GeminiBoxSource(node),
+    'memory': lambda node, topics, group: MemoryBoxSource(node),
     'detections': lambda node, topics, group: DetectionsBoxSource(node, topics, group),
 }
 

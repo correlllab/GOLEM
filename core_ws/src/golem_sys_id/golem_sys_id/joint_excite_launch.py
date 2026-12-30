@@ -14,9 +14,8 @@ order, on the wall clock:
    wrists, ankles) or 0.50 (shoulder yaw, elbows) of the effort;
 4. after step_delay, joint_excite on the joint and mode arguments (its caps per joint group
    are in golem_sys_id/joint_excite.py), which exits when the schedule ends; with hold_arms
-   (default true) it first moves the shoulders and elbows to 0 (upper arms down, forearms
-   forward and level), holds all but the joint under test through the run and moves them
-   back;
+   (default false) it first moves the shoulders and elbows to 0 (upper arms down, forearms
+   forward and level), holds all but the joint under test through the run and moves them back;
 5. when joint_excite exits (done, refused or interrupted), the launch shuts down: the bag
    is closed with its metadata.yaml, and safety_node and estop_node stop.
 
@@ -25,25 +24,25 @@ use_sim_time, and the estop box's default port.
 
 SAFETY: the robot must hang from its gantry, feet clear of the ground: every motor but the
 joint under test and, with hold_arms, the shoulders and elbows is off for the whole run.
-safety_node always reads the hardware estop and latches until restart on a triggered,
-unplugged or silent box. The launch shuts itself down once joint_excite has exited; if it
-does not, Ctrl-C it.
+safety_node always reads the hardware estop and
+latches until restart on a triggered, unplugged or silent box. The launch shuts itself
+down once joint_excite has exited; if it does not, press the estop box first, then Ctrl-C
+it.
 """
 
 from datetime import datetime
-import os
 from pathlib import Path
 
-from ament_index_python.packages import get_package_share_directory
-from golem_sys_id.zero_motors_launch import BAG_TOPICS, default_bag_dir, ROBOT, sim_estop_port
+from golem_safety.running_stack import one_stack_only
+from golem_sys_id.zero_motors_launch import (
+    default_bag_dir, estop_argument, record_bag, ROBOT, safety_actions)
 from launch import LaunchContext, LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument
 from launch.actions import EmitEvent, LogInfo, OpaqueFunction, RegisterEventHandler
 from launch.actions import TimerAction
 from launch.conditions import evaluate_condition_expression
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
-from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -67,7 +66,6 @@ def _actions(context: LaunchContext, sim: bool) -> list:
     if not joint:
         raise RuntimeError('h12_joint_excite: not starting: joint:= is required')
     use_sim_time = sim
-    share = get_package_share_directory('golem_sys_id')
     actions = []
     if flag('record_bag'):
         bag_dir = Path(text('bag_dir')) if text('bag_dir') else default_bag_dir()
@@ -76,42 +74,8 @@ def _actions(context: LaunchContext, sim: bool) -> list:
         out = bag_dir / bag_name
         if out.exists():
             raise RuntimeError(f'h12_joint_excite: not starting: the bag {out} already exists')
-        bag_dir.mkdir(parents=True, exist_ok=True)
-        # The bag, first, so it holds the joint hanging before the excitation.
-        actions.append(ExecuteProcess(
-            cmd=['ros2', 'bag', 'record', '-o', str(out)] + BAG_TOPICS
-            + (['--use-sim-time'] if use_sim_time else []),
-            output='screen',
-        ))
-    actions += [
-        # The hardware estop box, published for safety_node.
-        Node(
-            package='estop',
-            executable='estop_node',
-            name='estop_node',
-            parameters=[{
-                'use_sim_time': use_sim_time,
-                'serial_port': ParameterValue(text('estop_serial_port'), value_type=str),
-            }],
-            output='screen',
-            emulate_tty=True,
-        ),
-        # The only writer of /lowcmd, on the excitation config.
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(os.path.join(
-                get_package_share_directory('golem_safety'), 'launch', 'safety.launch.py')),
-            launch_arguments={
-                'robot': ROBOT,
-                'config': os.path.join(share, 'config', ROBOT, 'joint_excite_full.yaml'),
-                # SAFETY: safety_node refuses sim:=true on ROS domain 0, the real robot's bus.
-                'sim': str(sim).lower(),
-                # SAFETY: the H1-2 always runs with its estop.
-                'use_estop': 'true',
-                'use_sim_time': str(use_sim_time).lower(),
-                'start_delay': text('safety_delay'),
-            }.items(),
-        ),
-    ]
+        actions.append(record_bag(out, use_sim_time))
+    actions += safety_actions(text, sim, 'joint_excite_full.yaml')
     # The excitation on golem_safety's full-body input.
     joint_excite = Node(
         package='golem_sys_id',
@@ -134,8 +98,9 @@ def _actions(context: LaunchContext, sim: bool) -> list:
         # When joint_excite exits (done, refused or interrupted), shut the whole launch
         # down: the bag recorder then closes its bag and writes metadata.yaml, and
         # safety_node and estop_node stop.
-        # SAFETY: joint_excite has sent its zero command before it exits; golem_safety relays
-        # it until its own exit, then /lowcmd falls silent (as at any bringup's exit).
+        # SAFETY: joint_excite is only sure to have sent its zero command when its schedule ended.
+        # After Ctrl-C or a crash the last command may still hold the joint when golem_safety
+        # exits and /lowcmd falls silent (golem_safety's README, "Estop and exit").
         RegisterEventHandler(OnProcessExit(target_action=joint_excite, on_exit=[
             LogInfo(msg='joint_excite exited: shutting the launch down'),
             EmitEvent(event=Shutdown(reason='joint_excite exited')),
@@ -146,7 +111,6 @@ def _actions(context: LaunchContext, sim: bool) -> list:
 
 def joint_excite_description(sim: bool) -> LaunchDescription:
     """Declare the arguments and return the joint excitation, real (sim False) or sim."""
-    estop_port = sim_estop_port() if sim else ''
     return LaunchDescription([
         DeclareLaunchArgument(
             'joint',
@@ -190,25 +154,22 @@ def joint_excite_description(sim: bool) -> LaunchDescription:
             'speed', default_value='0.2',
             description="rad/s, the sweep speed; at most the group's cap"),
         DeclareLaunchArgument(
-            'hold_arms', default_value='true',
+            'hold_arms', default_value='false',
             description='true|false: hold the shoulders and elbows at 0 (upper arms down, '
                         'forearms forward and level) through the run, all but the joint under '
-                        'test; false leaves them off'),
+                        'test. SAFETY: both arms move before and after the test, and fall when '
+                        'it ends early'),
         DeclareLaunchArgument(
             'arm_kp', default_value='60.0',
-            description='N*m/rad, the arm hold\'s kp, (0, 60]'),
+            description="N*m/rad, the arm hold's kp, (0, 60]"),
         DeclareLaunchArgument(
             'arm_kd', default_value='2.0',
-            description='N*m*s/rad, the arm hold\'s kd, [0, 2]'),
+            description="N*m*s/rad, the arm hold's kd, [0, 2]"),
         DeclareLaunchArgument(
             'arm_move_s', default_value='4.0',
             description='s each arm move (in and out) takes; no arm joint moves faster than '
                         '0.5 rad/s on average'),
-        DeclareLaunchArgument(
-            'estop_serial_port', default_value=estop_port,
-            description="estop_node's serial_port: empty to find the real box on USB "
-                        "serial, or a sim box's socket://127.0.0.1:<port> (default "
-                        f"'{estop_port}')"),
+        estop_argument(sim),
         DeclareLaunchArgument(
             'safety_delay', default_value='3.0',
             description='s (wall clock) before safety_node starts, >= 0; must cover the '
@@ -226,5 +187,7 @@ def joint_excite_description(sim: bool) -> LaunchDescription:
             'bag_name', default_value='',
             description="the bag's name, a directory <bag_dir>/<bag_name> that must not "
                         'exist yet; empty for h12_joint_excite_<joint>_<mode>_<YYYYmmdd-HHMMSS>'),
+        # SAFETY: before any process, the bag recorder's too, on a robot that is being driven.
+        *([] if sim else [one_stack_only()]),
         OpaqueFunction(function=_actions, args=[sim]),
     ])

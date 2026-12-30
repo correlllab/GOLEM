@@ -7,21 +7,34 @@ pelvis frame's fixed axes x, y, z in that order), all in the pelvis frame, each 
 number field for an exact value. They start at the measured pose from
 /<arm>_grasp_frame_pose and follow it until a slider or field is changed. A goal carries
 only the ticked arms; an unticked arm stays where it is. Home puts the controls on the
-grasp frames' poses at the robot's ``home`` named configuration (golem_upper_ik's
+grasp frames' poses at the robot's ``home`` named configuration (golem_control's
 robot.yaml); the ``robot`` parameter (h12 or g1, default h12) picks the robot.
+
+Randomize left, right and both put those arms' controls on a random pose the arm can reach
+(random_arm_goals.py), both arms clear of each other. The other arm's controls and the ticks
+stay as they are. They send nothing and turn live sending off: the goal goes out only on
+Send. The way to it is not checked. The G1's model has no grasp frames, so there they are off.
 """
 import math
 import sys
 
+import numpy as np
+
+from golem_bringup.random_arm_goals import ARMS, RandomArmGoals
+
 # Slider ranges, pelvis frame: (min, max) in m for x, y, z and deg for roll, pitch, yaw.
 RANGES = {
-    'x': (-0.30, 0.80), 'y': (-0.90, 0.90), 'z': (-0.70, 0.80),
+    'x': (-0.30, 0.80), 'y': (-0.90, 0.90), 'z': (-0.70, 0.90),
     'roll': (-180.0, 180.0), 'pitch': (-90.0, 90.0), 'yaw': (-180.0, 180.0),
 }
 AXES = ('x', 'y', 'z', 'roll', 'pitch', 'yaw')
 STEPS_PER_UNIT = {'x': 1000, 'y': 1000, 'z': 1000, 'roll': 10, 'pitch': 10, 'yaw': 10}
-ARMS = ('left', 'right')
 OUTCOMES = {0: 'FAILED', 1: 'REACHED', 2: 'NOT_REACHED', 3: 'CANCELED'}
+
+
+def position_bounds():
+    """Return the sliders' position ranges as ((x, y, z) lowest, (x, y, z) highest), m."""
+    return tuple(zip(*(RANGES[axis] for axis in 'xyz')))
 
 
 def rpy_to_quaternion(roll, pitch, yaw):
@@ -82,13 +95,62 @@ def matrix_to_values(transform):
 
 def home_values(robot):
     """Return {arm: slider values} of each grasp frame at robot's home configuration."""
-    from golem_upper_ik.core.robot_model import RobotModel
-    from golem_upper_ik.profile import load_profile
+    from golem_control.model.profile import load_profile
+    from golem_control.model.robot_model import RobotModel
     profile = load_profile(robot)
     model = RobotModel(profile)
     return {arm: matrix_to_values(model.get_frame_transformation_reduced(
                 frame.name, profile.named_configs['home']))
             for arm, frame in zip(ARMS, profile.grasp_frames)}
+
+
+class GoalsInFlight:
+    """
+    Keep every goal from its sending to its end, so that cancel() reaches all of them.
+
+    SAFETY: the arm servers queue goals, so with only the newest one canceled the arms would go
+    on, or start again with the next.
+    """
+
+    def __init__(self):
+        """Start with no goal."""
+        self._goals = []  # [goal handle, or None until it is accepted; whether to cancel it]
+
+    def __len__(self):
+        """Return how many goals have not ended."""
+        return len(self._goals)
+
+    def sent(self):
+        """Note a goal as it is sent; return its entry, for accepted() and ended()."""
+        entry = [None, False]
+        self._goals.append(entry)
+        return entry
+
+    def accepted(self, entry, handle):
+        """Keep the goal's handle; cancel it now if that was asked for in the meantime."""
+        entry[0] = handle
+        if entry[1]:
+            handle.cancel_goal_async()
+
+    def ended(self, entry):
+        """Forget a goal that was rejected or has ended."""
+        self._goals = [goal for goal in self._goals if goal is not entry]
+
+    def cancel(self):
+        """
+        Cancel every goal, one not yet accepted as soon as it is; return how many.
+
+        The newest first, so that no waiting goal starts when the running one ends.
+        """
+        for entry in reversed(self._goals):
+            entry[1] = True
+            if entry[0] is not None:
+                entry[0].cancel_goal_async()
+        return len(self._goals)
+
+    def clear(self):
+        """Forget every goal: the server that had them is gone, and no result will come."""
+        self._goals = []
 
 
 def main(args=None):
@@ -108,46 +170,63 @@ def main(args=None):
             super().__init__('grasp_frame_target_gui')
             self.robot = self.declare_parameter('robot', 'h12').value
             self.home = home_values(self.robot)
+            self.random_goals, self.no_random = None, ''
+            try:
+                self.random_goals = RandomArmGoals(self.robot)
+            except (ImportError, ValueError) as e:
+                self.no_random = f'no random goals for {self.robot}: {e}'
+                self.get_logger().warn(self.no_random)
             self.measured = {arm: None for arm in ARMS}
             for arm in ARMS:
                 self.create_subscription(
                     PoseStamped, f'/{arm}_grasp_frame_pose',
                     lambda msg, a=arm: self.measured.__setitem__(a, msg.pose), 10)
             self.client = ActionClient(self, GraspFrameTarget, '/grasp_frame_target')
-            self.goal_handle = None
+            self.goals = GoalsInFlight()
             self.status = 'idle'
 
-        def send(self, targets, plan, timeout_s):
+        def send(self, targets, timeout_s):
             """Send one goal: targets maps a ticked arm to its slider values."""
-            if not self.client.server_is_ready():
-                self.status = 'no /grasp_frame_target server'
+            if self._server_gone():
                 return
             goal = GraspFrameTarget.Goal()
             for arm, values in targets.items():
                 stamped = getattr(goal, arm)
                 stamped.header.frame_id = 'pelvis'
                 values_to_pose(values, stamped.pose)
-            goal.plan = plan
             goal.timeout.sec = int(timeout_s)
             goal.timeout.nanosec = int((timeout_s % 1) * 1e9)
             self.status = 'sending'
+            entry = self.goals.sent()
             future = self.client.send_goal_async(goal, feedback_callback=self._on_feedback)
-            future.add_done_callback(self._on_accepted)
+            future.add_done_callback(lambda done: self._on_accepted(entry, done))
+
+        def _server_gone(self):
+            """Return whether no arm server runs; then say so and forget the goals it had."""
+            if self.client.server_is_ready():
+                return False
+            self.goals.clear()
+            self.status = 'no /grasp_frame_target server'
+            return True
 
         def cancel(self):
-            """Cancel the goal in flight, if any."""
-            if self.goal_handle is not None:
-                self.goal_handle.cancel_goal_async()
+            """Cancel every goal sent that has not ended."""
+            if self._server_gone():
+                return
+            count = self.goals.cancel()
+            self.status = f'canceling {count} goal(s)' if count else 'no goal to cancel'
 
-        def _on_accepted(self, future):
+        def _on_accepted(self, entry, future):
             """Record the goal handle and wait for its result."""
             handle = future.result()
             if not handle.accepted:
+                self.goals.ended(entry)
                 self.status = 'goal rejected'
                 return
-            self.goal_handle = handle
             self.status = 'running'
-            handle.get_result_async().add_done_callback(self._on_result)
+            handle.get_result_async().add_done_callback(
+                lambda done: self._on_result(entry, done))
+            self.goals.accepted(entry, handle)
 
         def _on_feedback(self, msg):
             """Show each arm's error from its target."""
@@ -157,11 +236,13 @@ def main(args=None):
                            f'right {f.right_error_m * 100:.1f} cm '
                            f'{math.degrees(f.right_error_rad):.1f} deg')
 
-        def _on_result(self, future):
-            """Show how the goal ended."""
+        def _on_result(self, entry, future):
+            """Show how the goal ended, and how many are still to run."""
+            self.goals.ended(entry)
             r = future.result().result
-            self.goal_handle = None
             self.status = f'{OUTCOMES.get(r.outcome, r.outcome)}: {r.message}'
+            if self.goals:
+                self.status += f'   ({len(self.goals)} more goal(s) to run)'
 
     class ArmPanel(QtWidgets.QGroupBox):
         """Six sliders, each with a number field, and a tick box for one arm."""
@@ -237,18 +318,20 @@ def main(args=None):
     layout.addLayout(arms_row)
 
     controls = QtWidgets.QHBoxLayout()
-    plan = QtWidgets.QCheckBox('plan (golem_ompl)')
     live = QtWidgets.QCheckBox('send on slider release or Enter')
     timeout = QtWidgets.QDoubleSpinBox()
-    plan.setChecked(True)
     timeout.setRange(0.0, 600.0)
-    timeout.setValue(120.0)  # long enough for a planned move across the workspace
+    timeout.setValue(30.0)
     timeout.setSuffix(' s timeout (0: controller default)')
     send_btn = QtWidgets.QPushButton('Send')
     cancel_btn = QtWidgets.QPushButton('Cancel')
     sync_btn = QtWidgets.QPushButton('Sync to measured')
     home_btn = QtWidgets.QPushButton('Home')
-    for w in (plan, live, timeout, home_btn, sync_btn, send_btn, cancel_btn):
+    for w in (live, timeout, home_btn):
+        controls.addWidget(w)
+    random_column = QtWidgets.QVBoxLayout()
+    controls.addLayout(random_column)
+    for w in (sync_btn, send_btn, cancel_btn):
         controls.addWidget(w)
     layout.addLayout(controls)
     status = QtWidgets.QLabel()
@@ -261,7 +344,7 @@ def main(args=None):
         if not targets:
             node.status = 'tick at least one arm'
             return
-        node.send(targets, plan.isChecked(), timeout.value())
+        node.send(targets, timeout.value())
 
     def sync():
         """Put every slider back on the measured pose and follow it again."""
@@ -273,6 +356,28 @@ def main(args=None):
         for arm, panel in panels.items():
             panel.touched = True
             panel.set_values(node.home[arm])
+
+    def randomize(arms):
+        """Put the controls of arms on a random goal, ticks unchanged (sends nothing)."""
+        live.setChecked(False)  # SAFETY: a later field edit must not send the random goal
+        goal = node.random_goals.draw(arms, position_bounds(), rng)
+        if goal is None:
+            node.status = 'no random goal found: try again'
+            return
+        for arm, pose in goal.items():
+            panels[arm].touched = True
+            panels[arm].set_values(matrix_to_values(pose))
+        node.status = f"randomized {' and '.join(arms)}: not sent, Send sends the ticked arms"
+
+    rng = np.random.default_rng()
+    for label, arms in (('left', ('left',)), ('right', ('right',)), ('both', ARMS)):
+        button = QtWidgets.QPushButton(f'Randomize {label}')
+        button.setEnabled(node.random_goals is not None)
+        # SAFETY: taking focus would end a field's edit, which sends when live sending is on.
+        button.setFocusPolicy(QtCore.Qt.NoFocus)
+        button.setToolTip(node.no_random or 'a random pose within reach; sends nothing')
+        button.clicked.connect(lambda _, a=arms: randomize(a))
+        random_column.addWidget(button)
 
     def on_released():
         """Send on a slider's release or a field's Enter when live sending is on."""

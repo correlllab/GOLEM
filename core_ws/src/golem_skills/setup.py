@@ -1,5 +1,7 @@
 """Install the golem_skills Python package and its `skills` executable."""
 
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'golem_skills'
@@ -12,6 +14,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/config/h12', glob('config/h12/*.yaml')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

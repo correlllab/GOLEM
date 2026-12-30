@@ -70,6 +70,7 @@ struct Stale
   double upper_seconds = 0.0;
   double lower_seconds = 0.2;
   double state_seconds = 0.1;
+  double fade_seconds = 0.0;  // s to reduce active drive to damping only; 0 keeps reporting only
 };
 
 // Hold the single-writer rule's setting (single_writer.*).

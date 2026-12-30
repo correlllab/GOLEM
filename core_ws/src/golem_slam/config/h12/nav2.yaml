@@ -40,11 +40,11 @@ controller_server:
       motion_model: "Omni"
       time_steps: 56
       model_dt: 0.05            # = 1 / controller_frequency
-      batch_size: 2000
+      batch_size: 1000         # with 2000 about 3 % of the cycles are late beside the rest of the stack
       iteration_count: 1
       temperature: 0.3
       gamma: 0.015
-      vx_max: 0.30
+      vx_max: 0.20
       vx_min: -0.20
       vy_max: 0.20
       wz_max: 0.50
@@ -56,8 +56,8 @@ controller_server:
       reset_period: 1.0
       regenerate_noises: false
       retry_attempt_limit: 1
-      # On while MPPI is being tuned; it costs controller CPU.
-      visualize: true
+      # It costs controller CPU: on only while MPPI is being tuned.
+      visualize: false
       TrajectoryVisualizer:
         trajectory_step: 5
         time_step: 3
@@ -84,8 +84,8 @@ controller_server:
         collision_cost: 10000.0
         collision_margin_distance: 0.10
         near_goal_distance: 0.5
-        inflation_radius: 0.3   # = the local costmap's inflation_radius
-        cost_scaling_factor: 3.0
+        inflation_radius: 1.05     # = the local costmap's inflation_radius
+        cost_scaling_factor: 1.0  # = the local costmap's cost_scaling_factor
       GoalCritic:
         enabled: true
         cost_power: 1
@@ -139,12 +139,12 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.30, 0.20, 0.50]
+    max_velocity: [0.20, 0.20, 0.50]
     min_velocity: [-0.20, -0.20, -0.50]
     max_accel: [1.0, 1.0, 1.5]
     max_decel: [-1.0, -1.0, -1.5]
     deadband_velocity: [0.0, 0.0, 0.0]
-    velocity_timeout: 1.0
+    velocity_timeout: 0.4  # longest gaps recorded on the real robot: 0.15 s moving, 0.29 s standing
 behavior_server:
   ros__parameters:
     use_sim_time: ${use_sim_time}
@@ -177,8 +177,8 @@ planner_server:
         w_data: 0.2
         tolerance: 1.0e-10
 
-# Both costmaps take obstacles from octomap_server: /projected_map (the 2D
-# projection of the 3D occupancy, see octomap.yaml) as the static layer, plus
+# Both costmaps take obstacles from floor_map: /projected_map (OctoMap's 2D projection,
+# its cells judged by the floor beside them, see floor_map_node.py) as the static layer, plus
 # the level scan in the local obstacle layer for immediate reaction.
 # Obstacle heights are in odom/map, gravity-aligned with the floor at z = 0
 # (level_odom), so the 0.15-1.9 m band matches octomap's occupancy band.
@@ -194,8 +194,14 @@ global_costmap:
       track_unknown_space: true
       always_send_full_costmap: true
       plugins: ["static_layer", "inflation_layer"]
-      # front edge 0.25 m past the body: the arms reach ahead of the torso
-      footprint: "[ [0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        filter_info_topic: /workspace/global_keepout_info
+      # The body and, at the front, the grippers with the arms at home. At prep they stick out
+      # 0.39 m to the side.
+      footprint: "[ [0.49, 0.28], [0.49, -0.28], [0.41, -0.33], [-0.20, -0.275], [-0.20, 0.275], [0.41, 0.33] ]"
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /projected_map
@@ -212,17 +218,27 @@ local_costmap:
     ros__parameters:
       update_frequency: 5.0
       publish_frequency: 5.0
-      global_frame: odom
+      # map, not odom: Humble's static layer clears the footprint in the map's grid at the pose
+      # it has in this frame, and the recoveries check their poses in map against this costmap.
+      global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: ${use_sim_time}
       rolling_window: true
       width: 6
       height: 6
-      resolution: 0.05
+      # = octomap.yaml's: the static layer clears the footprint in the map's cells. With finer
+      # ones here, cells on the footprint's edge stay solid and MPPI finds no way out.
+      resolution: 0.10
       track_unknown_space: false
-      # front edge 0.25 m past the body: the arms reach ahead of the torso
-      footprint: "[ [0.45, 0.275], [0.45, -0.275], [-0.20, -0.275], [-0.20, 0.275] ]"
+      # The body and, at the front, the grippers with the arms at home. At prep they stick out
+      # 0.39 m to the side.
+      footprint: "[ [0.49, 0.28], [0.49, -0.28], [0.41, -0.33], [-0.20, -0.275], [-0.20, 0.275], [0.41, 0.33] ]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        filter_info_topic: /workspace/local_keepout_info
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /projected_map
@@ -234,7 +250,7 @@ local_costmap:
       # object clears within a scan or two. A 3D VoxelLayer frees a column only
       # once rays have crossed every marked voxel in it, and the tilted MID-360
       # rarely crosses the low ones, so moved objects would stay. Obstacles
-      # outside the scan band still come from the OctoMap static layer above.
+      # outside the scan band still come from the static layer above.
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
@@ -242,6 +258,8 @@ local_costmap:
         observation_sources: scan
         scan:
           topic: /converted_scan
+          # SAFETY: without scans the controller waits instead of driving on old obstacles
+          expected_update_rate: 0.5
           data_type: "LaserScan"
           marking: True
           clearing: True
@@ -255,5 +273,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 1.0
-        inflation_radius: 0.3  # >= dynamic_footprint's inscribed radius (the arms hanging behind the pelvis: up to ~0.25 m seen in the sim)
+        # SAFETY: past pipeline.yaml's footprint.reach_max, the farthest the outline may
+        # reach with the arms, plus Nav2's 0.01 m footprint_padding, or MPPI drives it into obstacles it knows about.
+        inflation_radius: 1.05
       always_send_full_costmap: True

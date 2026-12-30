@@ -1,0 +1,59 @@
+# Every key of a run config (config/<robot>/sim.yaml and real.yaml), with its meaning,
+# units and allowed values; read by golem_control.lifecycle.run_config, which requires every
+# key and refuses any other. This file documents the schema: setup.py does not install it,
+# and test_example_configs.py checks that it loads as a run config would.
+
+# true for a simulator, false for the real robot; must match sim.yaml / real.yaml stem
+sim: true
+
+startup:
+  # true|false. SAFETY: true holds the pre-pose until /control/confirm_engage; every real.yaml has true
+  wait_for_confirm: false
+  # s (> 0): cosine ramp from measured leg positions to the policy pre-pose
+  ramp_seconds: 2.0
+  # rad (> 0): max leg error from pre-pose that counts as settled
+  settle_tolerance: 0.15
+  # integer > 0: consecutive policy steps within settle_tolerance to declare settled
+  settle_ticks: 10
+  # integer > 0: policy steps after the ramp before entering hold anyway (logging NOT SETTLED)
+  settle_max_ticks: 400
+  # s (> 0): duration start conditions must hold before the policy may engage
+  steady_seconds: 1.0
+  # [low, high] with 0 < low <= 1 <= high: accepted s of /lowstate tick per s of node clock
+  tick_rate: [0.9, 1.1]
+  # s of robot time (> 0): max age of /safety/lowcmd_upper_in that counts as live
+  upper_fresh_seconds: 0.5
+
+heartbeat:
+  # s of steady clock (> golem_safety's 0.1 s period): max silence before latching fault
+  timeout: 0.5
+
+band:
+  # true|false: true calls /elastic_band/toggle once in sim (always false on real robots)
+  release: true
+  # true|false (true requires release true and startup.wait_for_confirm false): release band
+  # before starting the policy, and start only on a confirmed release reply
+  release_before_policy: false
+  # s of robot time (> 0): max wait for /left_grasp_frame_pose before proceeding
+  max_wait: 34.0
+
+commands:
+  # s of robot time (> 0): a /cmd_vel older than this becomes zero velocity
+  timeout: 0.5
+  # [low, high] with low <= 0 <= high: deployment limits on vx (m/s), vy (m/s), yaw (rad/s)
+  vx: [-1.0, 1.0]
+  vy: [-1.0, 1.0]
+  yaw: [-1.0, 1.0]
+  # [vx, vy, yaw] (> 0; m/s^2, m/s^2, rad/s^2) or null for unlimited
+  accel: null
+  # m/s (> 0) or null for unlimited
+  height_rate: null
+
+faults:
+  # s of robot time (> 0): max gap between /lowstate samples once legs are commanded
+  max_state_gap: 0.5
+  # s of robot time (> 0) or null: max tick lag while policy runs (must be null when sim true)
+  max_latency: null
+
+# [roll, pitch, yaw] in deg within +-15 deg: static IMU orientation bias when body is level
+imu_trim_deg: [0.0, 0.0, 0.0]

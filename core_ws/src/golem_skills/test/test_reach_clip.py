@@ -2,7 +2,6 @@
 
 import types
 
-from golem_skills.goal_pool import load_target_limits
 from golem_skills.reach_model import ReachModel
 import numpy as np
 import pytest
@@ -32,13 +31,3 @@ def test_a_clip_wider_than_the_limit_changes_nothing():
     """The nearer bound counts: a clip outside the model's limit leaves the margin as it was."""
     assert _model({'left_wrist_pitch_joint': (-1.0, 1.0)}).joint_margin('left')[0] == \
         pytest.approx(0.09)
-
-
-def test_the_target_limits_are_read_from_the_installed_export(tmp_path):
-    """load_target_limits reads export.yaml's target_limits of the robot's policy folder."""
-    folder = tmp_path / 'policies' / 'h12'
-    folder.mkdir(parents=True)
-    (folder / 'export.yaml').write_text(
-        'target_limits:\n  left_wrist_pitch_joint:\n  - -0.387\n  - 0.3872\n')
-    assert load_target_limits(str(tmp_path), 'h12') == {
-        'left_wrist_pitch_joint': (-0.387, 0.3872)}

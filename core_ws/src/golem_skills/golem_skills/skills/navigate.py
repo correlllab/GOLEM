@@ -296,5 +296,6 @@ class NavigateSkill:
         if response is None:
             return 'the Nav2 goal was rejected or did not finish'
         if response.status != GoalStatus.STATUS_SUCCEEDED:
-            return f'the Nav2 goal ended with status {response.status}'
+            return (self.workspace_bounds.stopped()
+                    or f'the Nav2 goal ended with status {response.status}')
         return None

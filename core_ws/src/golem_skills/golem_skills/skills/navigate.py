@@ -30,6 +30,7 @@ from golem_control.model.profile import load_profile
 
 from ..actions.execution import MotionRun
 from ..base import GRASP_POSE_WAIT_SEC
+from ..grasp_synthesis.common import robust_extents
 from ..robots import ARMS
 from .step import MAP_FRAME, is_still, wrap_angle
 
@@ -108,6 +109,15 @@ def viewpoints(hits, looked_from, min_score, limit):
     return out
 
 
+def place_text(cloud):
+    """Return where an object's `cloud` ((N, 3) m, pelvis frame) lies and its size, in words."""
+    x, y, z = cloud.mean(axis=0)
+    lo, hi = robust_extents(cloud)
+    size = ' x '.join(f'{100 * v:.0f}' for v in hi - lo)
+    return (f'detected at pelvis ({x:.2f}, {y:.2f}, {z:.2f}) m, {size} cm large as seen: '
+            'if that does not fit it, something else was taken for it')
+
+
 class NavigateSkill:
     """Provide /skill/navigate's execute callback, and the parts of a search that walk."""
 
@@ -143,8 +153,10 @@ class NavigateSkill:
             return run.result
         if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
             return run.abort("move to 'prep' before looking failed")
-        if self._head_look(obj, run, gh) is not None:
-            return run.succeed(f'{obj!r} is in view; no walk needed')
+        found = self._head_look(obj, run, gh)
+        if found is not None:
+            return run.succeed(f'{obj!r} is in view, {place_text(found.obj_cloud)}; '
+                               'no walk needed')
         if not run.phase('navigating', 0.2):
             return run.result
         sighting, err = self.find_object(obj, run, gh, self.explore_limit(gh.request),
@@ -154,7 +166,8 @@ class NavigateSkill:
         x, y, yaw = sighting.robot_pose or (math.nan,) * 3
         return run.succeed(
             f'{obj!r} is in view from map ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} deg), '
-            + ('where it was remembered' if sighting.how == 'memory' else 'found by exploring'))
+            + ('where it was remembered' if sighting.how == 'memory' else 'found by exploring')
+            + f', {place_text(sighting.found.obj_cloud)}')
 
     def _settle_after_walk(self, run, gh):
         """

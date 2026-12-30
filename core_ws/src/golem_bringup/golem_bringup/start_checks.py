@@ -30,7 +30,7 @@ from sensor_msgs.msg import CameraInfo, JointState
 from std_msgs.msg import String
 
 # camera namespace -> its frames per second as cl_realsense's launch files set them
-CAMERAS = {'head': 15.0, 'left_hand': 30.0, 'right_hand': 30.0}
+CAMERAS = {'head': 15.0, 'left_hand': 15.0, 'right_hand': 15.0}
 # what is counted -> the camera_info topic under /realsense/<camera>/ beside it
 STREAMS = {'colour': 'color/camera_info', 'aligned depth': 'aligned_depth_to_color/camera_info'}
 PLAN_SERVICE = '/plan_arm_trajectory'

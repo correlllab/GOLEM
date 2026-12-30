@@ -11,11 +11,11 @@ reads as it would an operator's words: no success, reward or ground truth.
 from dataclasses import dataclass
 
 from custom_ros_messages.action import (
-    GraspFrameTarget, SkillFrontierExplore, SkillGrasp, SkillLocate, SkillNavigate,
-    SkillPlace, SkillRetrieveMemory, SkillStep)
+    GraspFrameTarget, SkillApplyWrench, SkillFrontierExplore, SkillGrasp, SkillLocate,
+    SkillNavigate, SkillPlace, SkillRetrieveMemory, SkillStep)
 from custom_ros_messages.msg import DetectionBundle
 from custom_ros_messages.srv import (
-    GeminiPoint, GeminiQuery, MarkMemoryStale, SamSegment, SavePlace, SetHandPose)
+    MarkMemoryStale, PointObject, SamSegment, SavePlace, SetHandPose)
 from geometry_msgs.msg import PoseStamped
 from magpie_msgs.action import DeliGrasp
 from magpie_msgs.msg import GripperState
@@ -28,6 +28,8 @@ from std_srvs.srv import Trigger
 from unitree_hg.msg import LowState
 
 ROBOTS = ('h12', 'g1')
+# the goals that drive Nav2 directly; the skills check the workspace themselves
+NAV2_GOALS = ('navigate_to_pose', 'navigate_through_poses')
 ARMS = ('left', 'right')
 # camera -> its colour topic under /realsense/<camera>/. The hands' D405s publish a
 # rectified colour image, the head's D435 a raw one.
@@ -35,6 +37,16 @@ COLOR_TOPICS = {
     'head': 'color/image_raw/compressed',
     'left_hand': 'color/image_rect_raw/compressed',
     'right_hand': 'color/image_rect_raw/compressed',
+}
+
+
+# the TF frames worth naming to an agent, on both robots, and what each is
+FRAMES = {
+    'left_grasp_frame': 'the left hand, where it pinches',
+    'right_grasp_frame': 'the right hand, where it pinches',
+    'pelvis': "the robot's hip: x forward, y left, z up",
+    'base_footprint': 'the robot on the floor: x forward, y left, z up',
+    'map': 'the map, on the floor where mapping began: z up',
 }
 
 
@@ -116,6 +128,7 @@ def actions(robot):
     skills = {
         'navigate': SkillNavigate, 'grasp': SkillGrasp, 'place': SkillPlace,
         'frontier_explore': SkillFrontierExplore, 'step': SkillStep, 'locate': SkillLocate,
+        'apply_wrench': SkillApplyWrench,
     }
     found = {name: Endpoint(kind, f'/skill/{name}', True) for name, kind in skills.items()}
     found.update({
@@ -135,11 +148,11 @@ def actions(robot):
 def services(robot):
     """Return {name: Endpoint} of the robot's services."""
     found = {
-        'gemini_query': Endpoint(GeminiQuery, '/gemini_query', False),
-        'gemini_point': Endpoint(GeminiPoint, '/gemini_point', False),
         'sam_segment': Endpoint(SamSegment, '/sam_segment', False),
         'mark_memory_stale': Endpoint(MarkMemoryStale, '/object_memory/mark_stale', False),
         'reset_memory': Endpoint(Trigger, '/golem_skills/reset_memory', False),
+        # tells the skills which object a name means, by a box in a camera picture
+        'point_object': Endpoint(PointObject, '/golem_skills/point_object', False),
         'save_place': Endpoint(SavePlace, '/places/save', False),
         'list_places': Endpoint(Trigger, '/places/list', False),
     }

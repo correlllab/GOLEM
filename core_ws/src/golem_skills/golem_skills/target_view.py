@@ -16,9 +16,9 @@ from .target_memory import AIM_MARGIN_M
 
 # m, a corner nearer the camera than this has no useful projection
 MIN_CORNER_DEPTH_M = 0.05
-# least part of the projected box inside the picture: cut in half it no longer tells the
-# object's size, and SAM's mask box would not fit it
-MIN_IN_PICTURE = 0.5
+# least part of the projected box inside the picture; SAM's mask is cut by the same edge, but
+# a sliver says little about what it belongs to
+MIN_IN_PICTURE = 0.25
 # an object found is at most this many times as long as remembered. A camera above sees the
 # top of what one in front saw the side of, so a found object may look smaller; one much
 # larger has taken in its support or its neighbour

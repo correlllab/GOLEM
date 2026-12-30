@@ -242,7 +242,7 @@ class _Node(HandLook):
         """Return a frame of `arm`'s camera."""
         return _frame()
 
-    def _boxes(self, arm, obj, image, info, after, gh):
+    def _boxes(self, arm, obj, frame, after, gh, or_by_name=False):
         """Box the target in the camera that sees it, and every other object anywhere."""
         if obj in self.others:
             return [BoxReading(self.others[obj], (5, 0))]
@@ -250,11 +250,18 @@ class _Node(HandLook):
             return []
         return [BoxReading([45.0, 20.0, 65.0, 40.0], (5, 0))] if self.sees[arm] else []
 
-    def segment(self, text='', positive_boxes=None, image=None, outer_gh=None):
+    def segment_one(self, name, box, image, outer_gh=None):
         """Return a mask of the box."""
         m = np.zeros((H, W), np.uint8)
         m[20:40, 45:65] = 255
-        return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes())
+        return Image(height=H, width=W, encoding='mono8', step=W, data=m.tobytes()), None
+
+    def misplaced(self, obj, cloud, now):
+        """Take whatever is found for the object."""
+
+    def known_object(self, obj):
+        """Return the memory's entry of an object it knows; the odometry is fine."""
+        return self.object_memory.known(obj, self.robot_now())
 
     def frame_to_cloud(self, frame, mask, target_frame, min_depth=0.1, latest_ok=True,
                        now=None):
@@ -480,6 +487,44 @@ def test_a_failed_aim_falls_back_to_the_fixed_look_and_no_memory_skips_the_aim()
     assert [c[0] for c in g.calls] == ['h', 'fixed']
 
 
+CORNERS = [(x, y, z) for x in (0.24, 0.30) for y in (0.17, 0.23) for z in (-0.22, -0.16)]
+
+
+def test_a_known_object_that_is_gone_is_expected_not_replaced():
+    """The reason says where it was; the next search goes by its name, no longer by its place."""
+    f = _Finder(False, False, False)
+    f.now = 40.0
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head',
+                             corners=CORNERS, by_name=False)
+    found, why = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found is None and why.startswith(
+        "expected 'cube' at pelvis (0.27, 0.20, -0.19), its place 40 s ago (head)")
+    assert 'point at it again' in why and 'head camera: no mask' in why
+    assert f.object_memory.recall('cube').doubted
+    assert not f.find_target('cube', RUN, GH, ['left'], f.head)[1].startswith('expected')
+
+
+def test_a_canceled_search_does_not_doubt_the_memory():
+    """Nobody looked to the end, so the object may still be there."""
+    f = _Finder(False, False, False)
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head',
+                             corners=CORNERS)
+    gone = SimpleNamespace(is_cancel_requested=True)
+    assert f.find_target('cube', RUN, gone, ['left'], f.head)[0] is None
+    assert not f.object_memory.recall('cube').doubted
+
+
+@pytest.mark.parametrize('by_name', [False, True])
+def test_a_sighting_keeps_how_the_object_was_picked(by_name):
+    """An object pointed at stays pointed at over later sightings; any other was named only."""
+    f = _Finder(True, False, False)
+    f.object_memory.remember('cube', (0.27, 0.2, -0.19), 'camera_init', 0.0, 'head',
+                             corners=CORNERS, by_name=by_name)
+    found, _ = f.find_target('cube', RUN, GH, ['left'], f.head)
+    assert found.entry.by_name is by_name and found.entry.corners is not None
+    assert f.find_target('ball', RUN, GH, ['left'], f.head)[0].entry.by_name
+
+
 def test_a_held_object_is_not_looked_for_until_its_gripper_reads_empty():
     """A hold the gripper still reads is refused; one it no longer reads is let go."""
     f = _Finder(True, True, True)
@@ -550,8 +595,8 @@ def test_a_mostly_hidden_target_is_no_sighting_at_any_focal_length():
     for focal, seen in ((0.9 * W, True), (1.7 * W, False)):
         node = _Node({'left': True, 'right': False})
         node.hand_frame = lambda arm, after=None, stamp=None, f=focal: _frame(focal=f)
-        node.segment = lambda **_kw: Image(height=H, width=W, encoding='mono8', step=W,
-                                           data=strip.tobytes())
+        node.segment_one = lambda *_a: (Image(
+            height=H, width=W, encoding='mono8', step=W, data=strip.tobytes()), None)
         sight, why = node.hand_look('red block', ['left'], RUN, GH)
         assert (sight is not None) is seen and (seen or 'mostly hidden' in why)
 

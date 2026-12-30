@@ -9,7 +9,7 @@ the real robot, on the wall clock; any other is a sim, on its /clock (use_sim_ti
 After an estop restart this file too: golem_skills keeps its arm halt until then.
 Start no golem_skills by hand beside this file: two nodes would serve the same actions.
 
-All start at once: the model servers (use_model_servers: Gemini, SAM, YOLO and, with
+All start at once: the model servers (use_model_servers: SAM, YOLO and, with
 use_skills, GraspGen), golem_skills (use_skills), the object memory with its embedding server
 (use_memory, not without the model servers), RViz (use_rviz) and, on the real robot,
 start_checks, whose `start check:` lines say what the robot runs and what it is not

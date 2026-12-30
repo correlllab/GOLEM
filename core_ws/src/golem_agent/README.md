@@ -77,7 +77,11 @@ which only the chat uses). Keep the estop in hand. A prompt during a turn is ref
 
 The MCP tools are the methods of [tools.py](golem_agent/tools.py) that
 [toolnames.py](golem_agent/toolnames.py) lists; a tool's docstring is what the model reads. A
-motion returns a `goal_id` at once and `wait_goal` follows it. `give_feedback` appends the agent's
+motion returns a `goal_id` at once and `wait_goal` follows it. `look` numbers its pictures, and
+`point_at` boxes an object in one: `golem_skills` then knows which object the name means. `look`
+can also draw TF frames into its picture (`annotated`), as they stood when it was taken, and
+objects that `locate` gave a direction. `get_object_pose` converts such an object's pose into a
+hand's or the robot's frame; no object becomes a TF frame. `give_feedback` appends the agent's
 remarks on the stack to `core_ws/logs/agent_feedback.md` (git-ignored, written as root:
 delete it from inside the container). The vision models, saved places and
 grip force are only in the Python interface.
@@ -104,9 +108,8 @@ login's default model at the effort set in [chat.py](golem_agent/chat.py) (`EFFO
 - One motion goal runs at a time, and the hands' services wait for it too. Hand services need
   no heartbeat, so a hand can let go after an estop.
 - Direct Nav2 goals need a [confirmed workspace](../golem_slam/README.md#workspace-polygon).
-- On the H1-2 a direct Nav2 goal also needs the arm joints at `home` and both grippers fully
-  open or shut, as Nav2's outline covers the arms only there. After arm work use the `navigate`
-  or `frontier_explore` skill.
+- A walk leaves the arms as they are, and does not start with a hand over a table or shelf:
+  step back first.
 - A hand goal goes straight to its target, without a check for obstacles or the leg balance
   guard that the skills keep. It may be 0.10 m and 0.35 rad from the measured pose at most:
   look first, and prefer a skill.
@@ -126,6 +129,8 @@ login's default model at the effort set in [chat.py](golem_agent/chat.py) (`EFFO
   the script then says so, and only its admin can allow this one. Codex also keeps some
   built-in tools (`apply_patch`, subagents), in a read-only sandbox.
 - `odometry` is the lidar's own frame, upside down on the H1-2. Use `robot_pose()`.
+- `look` draws a frame even where something hides it, and is only as right as the camera's mount and
+  `camera_info` are.
 - Data does not expire by itself: check `age()`, and the stamp of `robot_pose()`.
 
 ## Testing and troubleshooting

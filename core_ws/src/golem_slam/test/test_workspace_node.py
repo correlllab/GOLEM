@@ -7,12 +7,15 @@ from types import SimpleNamespace
 
 os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
+from action_msgs.msg import GoalStatus, GoalStatusArray  # noqa: E402
 from action_msgs.srv import CancelGoal  # noqa: E402
 from geometry_msgs.msg import (  # noqa: E402
     Point32, PointStamped, Polygon, PoseStamped, TransformStamped, Twist)
 from nav_msgs.msg import OccupancyGrid, Path  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from rcl_interfaces.msg import ParameterValue, SetParametersResult  # noqa: E402
+from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
@@ -20,8 +23,9 @@ from rclpy.parameter import Parameter  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
 from rclpy.serialization import serialize_message  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
+from unique_identifier_msgs.msg import UUID  # noqa: E402
 
-from golem_slam import places  # noqa: E402
+from golem_slam import drive_sign, places  # noqa: E402
 from golem_slam.workspace import FORBIDDEN, NO_SAY, WorkspaceState  # noqa: E402
 from golem_slam.workspace_node import (  # noqa: E402
     map_jump, MASK_CELLS, pad_mask, PATH_MAX_AGE, read_file, shows_keepout,
@@ -51,12 +55,14 @@ class _World:
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
         self.maps = self.helper.create_publisher(OccupancyGrid, '/projected_map', LATCHED)
-        self.outlines = self.helper.create_publisher(Polygon, '/local_costmap/footprint', 1)
+        self.outlines = self.helper.create_publisher(Polygon, '/nav_outline', 1)
         self.costmaps = self.helper.create_publisher(
             OccupancyGrid, '/global_costmap/costmap', LATCHED)
         self.helper.create_subscription(OccupancyGrid, '/workspace/global_keepout',
                                         lambda msg: setattr(self, 'mask', msg), 1)
         self.helper.create_timer(0.1, self._plan)
+        self.goals = self.helper.create_publisher(
+            GoalStatusArray, '/navigate_to_pose/_action/status', LATCHED)
         self.nav2 = self.helper.create_publisher(Twist, 'cmd_vel_unchecked', 1)
         self.helper.create_subscription(
             Twist, 'cmd_vel_nav', lambda msg: self.passed.append(msg.linear.x), 10)
@@ -329,6 +335,53 @@ def test_a_drive_ends_when_the_map_stops(world, bounded):
     assert world.wait(lambda: world.speed() == 0.3)
 
 
+def _goal(world, uuid, status):
+    """Say as Nav2 does how a goal stands; return its id."""
+    msg = GoalStatusArray(status_list=[GoalStatus(status=status)])
+    msg.status_list[0].goal_info.goal_id.uuid = uuid
+    world.goals.publish(msg)
+    return UUID(uuid=uuid)
+
+
+def test_a_drive_ends_when_its_sender_dies(world, monkeypatch):
+    """
+    SAFETY: signs that came for the running goal and stopped end the drive; the next one passes.
+
+    A sign for another goal does not help, and one that is only late ends nothing.
+    """
+    monkeypatch.setattr(drive_sign, 'SIGN_MAX_AGE', 1.0)
+    signs = world.helper.create_publisher(UUID, drive_sign.SIGN_TOPIC, 10)
+    goal = _goal(world, [1] * 16, GoalStatus.STATUS_EXECUTING)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3 and signs.get_subscription_count())
+    for pause in (0.2, 0.2, 0.7, 0.2):
+        signs.publish(goal)
+        time.sleep(pause)
+    assert world.speed() == 0.3 and not world.cancels
+    for _ in range(6):
+        signs.publish(UUID(uuid=[2] * 16))
+        time.sleep(0.2)
+    assert world.speed() == 0.0 and world.cancels
+    assert 'has not signed it' in world.node.must_stop()[0]
+    _goal(world, [1] * 16, GoalStatus.STATUS_CANCELED)
+    world.driving = False
+    time.sleep(1.2)
+    assert not world.node.must_stop()[0]
+    _goal(world, [3] * 16, GoalStatus.STATUS_EXECUTING)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+
+
+def test_a_goal_that_nobody_signs_runs_on(world, monkeypatch):
+    """A drive from RViz is as before: RViz signs nothing."""
+    monkeypatch.setattr(drive_sign, 'SIGN_MAX_AGE', 0.3)
+    _goal(world, [4] * 16, GoalStatus.STATUS_EXECUTING)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    time.sleep(1.0)
+    assert world.speed() == 0.3 and not world.cancels
+
+
 def test_a_map_that_comes_late_ends_no_drive(world):
     """Maps 1.2 s apart, more than a busy processor caused, let the drive go on."""
     world.driving, world.mapping = True, False
@@ -475,9 +528,13 @@ def test_a_drive_does_not_start_with_a_hand_over_something(world, yaw):
     time.sleep(0.4)
     world.driving = True
     assert world.wait(lambda: world.cancels > 0) and not any(world.passed)
-    assert 'step away from it first' in world.node.state().stopped
+    state = world.node.state()
+    assert 'step away from it first' in state.stopped and state.arms_block
     world.driving = False
     time.sleep(1.1)
+    world.node._hold('the map is old')
+    state = world.node.state()
+    assert state.stopped == 'the map is old' and not state.arms_block
     world.velocity, world.driving = -0.15, True
     assert world.wait(lambda: world.speed() == -0.15)
     # the walk after it is asked anew
@@ -569,7 +626,9 @@ def test_drawing_the_arms_in_is_advised_only_where_that_helps(door, half, home, 
 def test_the_state_tells_of_the_narrow_way_until_it_is_old(world):
     """Whoever sent the drive reads it from the state, for PATH_MAX_AGE after the last path."""
     world.node.narrow, world.node.path_came = 'too narrow', time.monotonic()
-    assert world.node.state().stopped == 'too narrow'
+    state = world.node.state()
+    # another goal may have a wider way
+    assert state.stopped == 'too narrow' and not state.arms_block
     world.node.path_came -= PATH_MAX_AGE + 1.0
     assert world.node.state().stopped == ''
 
@@ -601,6 +660,48 @@ def test_a_velocity_that_is_no_number_is_zero(world):
     world.velocity = 0.3
     assert world.wait(lambda: world.speed() == 0.3)
     assert set(world.passed) == {0.0, 0.3} and not world.cancels
+
+
+def test_a_controller_stuck_on_no_number_is_reset(world):
+    """SAFETY: MPPI goes on with NaN until a parameter is set; the robot stands meanwhile."""
+    asked, written, value = [], [], ParameterValue(type=3, double_value=1.0)
+
+    def read(request, response):
+        """Give the parameter's value."""
+        asked.append(request.names)
+        response.values = [value]
+        return response
+
+    def write(request, response):
+        """Forget the NaN, as MPPI does whichever parameter is set."""
+        written.append((time.monotonic(), request.parameters))
+        if len(written) > 1:
+            world.velocity = 0.3
+        response.results = [SetParametersResult(successful=True)]
+        return response
+
+    world.helper.create_service(GetParameters, '/controller_server/get_parameters', read)
+    world.helper.create_service(SetParameters, '/controller_server/set_parameters', write)
+    assert world.wait(world.node.read_parameters.service_is_ready)
+    assert world.wait(world.node.set_parameters_of.service_is_ready)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    time.sleep(0.3)
+    assert not asked
+    world.velocity = math.nan
+    assert world.wait(lambda: world.speed() == 0.0)
+    world.passed.clear()
+    assert world.wait(lambda: len(written) == 1)
+    assert not any(world.passed)
+    # the first reset did not help: another follows, but not at every command
+    assert world.wait(lambda: len(written) == 2)
+    assert written[1][0] - written[0][0] > 0.4
+    assert world.wait(lambda: world.speed() == 0.3)
+    assert set(world.passed) == {0.0, 0.3} and not world.cancels
+    for _, parameters in written:
+        assert [(p.name, p.value) for p in parameters] == [('FollowPath.reset_period', value)]
+    time.sleep(0.7)
+    assert len(written) == 2
 
 
 def test_a_clock_set_back_does_not_make_an_old_pose_fresh(world, monkeypatch):

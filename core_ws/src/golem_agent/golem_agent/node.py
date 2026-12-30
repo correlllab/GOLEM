@@ -25,11 +25,13 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_prefix
-from golem_control.model.profile import load_profile
+from geometry_msgs.msg import PoseStamped
+from golem_slam.drive_sign import DriveSign
 from golem_slam.workspace import WorkspaceState
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
+from rclpy.duration import Duration
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -37,10 +39,11 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_ros import Buffer, LookupException, TransformException, TransformListener
 
+from .annotate import pose_matrix
 from .goals import GoalCall, Refused
-from .interfaces import actions, ARMS, ROBOTS, services, streams
+from .interfaces import actions, NAV2_GOALS, ROBOTS, services, streams
 
 # a reader that falls behind gets the newest sample, never a queue of old ones
 NEWEST_ONLY = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
@@ -54,6 +57,8 @@ HEARTBEAT_TIMEOUT_SEC = 0.5
 WORKSPACE_MAX_AGE_SEC = 1.0
 # s between looks at the heartbeat while a goal runs
 WATCH_PERIOD_SEC = 0.05
+# s of ROS time a transform for a picture that is newer than TF is waited for
+TF_WAIT_SEC = 0.3
 # s of wall time the exit waits for a canceled motion to end; a skill can need 10 s
 EXIT_CANCEL_SEC = 12.0
 # m, rad: the farthest one hand goal may be from where the hand is, golem_skills'
@@ -61,15 +66,10 @@ EXIT_CANCEL_SEC = 12.0
 # goal swings the arm hard enough to upset the balance
 HAND_STEP_MAX_M = 0.10
 HAND_STEP_MAX_RAD = 0.35
-# s of wall time a measured hand pose (25 Hz), arm joint (100 Hz) or gripper state (10 Hz) holds
+# s of wall time a measured hand pose (25 Hz) holds
 HAND_POSE_MAX_AGE_SEC = 0.5
-# rad: how far an H1-2 arm joint may be from golem_control's 'home' for a direct Nav2 goal
-HOME_JOINT_TOL = 0.12
-# mm: a Magpie gripper between these openings may hold something, as golem_skills judges it
-GRIPPER_SHUT_MM = 2.0
-GRIPPER_OPEN_MM = 90.0
-# the goals that drive Nav2 directly; the skills check the workspace themselves
-NAV2_GOALS = ('navigate_to_pose', 'navigate_through_poses')
+# the frame golem_skills remembers objects in: FAST-LIO's odometry
+ODOM_FRAME = 'camera_init'
 
 
 def pose_step(start, end):
@@ -106,11 +106,11 @@ class AgentNode(Node):
         # stream name -> its newest message, None before the first
         self.stream_table = streams(self.robot)
         self.latest = dict.fromkeys(self.stream_table)
-        self._profile = load_profile(self.robot)
         # joint name -> (position rad, velocity rad/s or None). By name, as several nodes
         # publish /joint_states, each its own joints
         self.joints = {}
-        self._joint_heard = {}
+        # why the workspace node stopped the drive of the last motion, ''
+        self.drive_stopped = ''
         # stream name -> monotonic s its newest message arrived
         self._heard = {}
         self._silent = None
@@ -135,6 +135,7 @@ class AgentNode(Node):
 
         self.create_service(Trigger, '/agent/cancel_motion', self._on_cancel_motion)
 
+        self._drive_sign = DriveSign(self)
         # SAFETY: steady timers: the heartbeat watch must run while a sim's /clock stands still
         steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(WATCH_PERIOD_SEC, self._watch_heartbeat, clock=steady)
@@ -154,6 +155,9 @@ class AgentNode(Node):
             # a false beat is final: golem_safety's estop latches until it is restarted
             if name == 'heartbeat' and not message.data:
                 self._safety_latched = True
+            if name == 'workspace':
+                stopped = WorkspaceState.from_json(message.data).stopped
+                self.drive_stopped = stopped or self.drive_stopped
 
         return keep
 
@@ -163,12 +167,21 @@ class AgentNode(Node):
             if i < len(message.position):
                 self.joints[name] = (message.position[i], message.velocity[i]
                                      if i < len(message.velocity) else None)
-                self._joint_heard[name] = time.monotonic()
 
     def age(self, name):
         """Return s of wall time since stream `name` last spoke, inf before its first message."""
         heard = self._heard.get(name)
         return float('inf') if heard is None else time.monotonic() - heard
+
+    def since(self, stamp):
+        """
+        Return s of ROS time since `stamp` (builtin_interfaces Time), None for an empty one.
+
+        A stamp later than now, from another computer's clock, counts as 0.
+        """
+        if stamp.sec == 0 and stamp.nanosec == 0:
+            return None
+        return max(0.0, (self.get_clock().now() - Time.from_msg(stamp)).nanoseconds * 1e-9)
 
     def robot_pose(self, frame='map'):
         """
@@ -182,6 +195,33 @@ class AgentNode(Node):
             return self._tf_buffer.lookup_transform(frame, 'base_footprint', Time())
         except TransformException:
             return None
+
+    def pose_at(self, frame, stamp):
+        """Return the PoseStamped of TF `frame` in ODOM_FRAME at `stamp`, or None without it."""
+        try:
+            found = self._tf_buffer.lookup_transform(ODOM_FRAME, frame, Time.from_msg(stamp))
+        except TransformException:
+            return None
+        pose = PoseStamped(header=found.header)
+        at = found.transform.translation
+        pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = at.x, at.y, at.z
+        pose.pose.orientation = found.transform.rotation
+        return pose
+
+    def frame_pose(self, frame, reference, stamp):
+        """
+        Return `frame`'s 4x4 pose in `reference` at `stamp` (builtin_interfaces Time, 0: newest).
+
+        Waits up to TF_WAIT_SEC of ROS time for the transform; raises Refused without one.
+        """
+        try:
+            found = self._tf_buffer.lookup_transform(
+                reference, frame, Time.from_msg(stamp), Duration(seconds=TF_WAIT_SEC))
+        except LookupException as error:
+            raise Refused(f'TF knows no {frame} here') from error
+        except TransformException as error:
+            raise Refused(f'no pose at that time ({error})') from error
+        return pose_matrix(found.transform.translation, found.transform.rotation)
 
     def available(self):
         """Return {action or service name: whether its server is up}."""
@@ -212,32 +252,6 @@ class AgentNode(Node):
             return 'no workspace state: is golem_slam running?'
         state = WorkspaceState.from_json(self.latest['workspace'].data)
         return None if state.ready else f'no workspace to walk in: {state.reason}'
-
-    def _arms_reason(self):
-        """
-        Return why the H1-2's arms keep Nav2 from driving, or None; the G1's never do.
-
-        SAFETY: Nav2 keeps its outline off the walls, not the arms, and the outline fits them
-        only at 'home' with empty hands. The skills that walk bring them there themselves.
-        """
-        if self.robot != 'h12':
-            return None
-        now = time.monotonic()
-        profile = self._profile
-        for name, home in zip(profile.enabled_joints, profile.named_configs['home']):
-            if now - self._joint_heard.get(name, -math.inf) > HAND_POSE_MAX_AGE_SEC:
-                return f'the arms are not measured: no fresh {name}'
-            # not >, so that a NaN reading counts as off
-            if not abs(self.joints[name][0] - home) <= HOME_JOINT_TOL:
-                return (f"the arms are not at 'home' ({name}), where Nav2 allows for them; "
-                        'the navigate and frontier_explore skills walk with the arms as they need')
-        for arm in ARMS:
-            if self.age(f'{arm}_gripper') > HAND_POSE_MAX_AGE_SEC:
-                return f'the {arm} gripper is silent, so it may hold something'
-            opening = self.latest[f'{arm}_gripper'].position
-            if not (opening <= GRIPPER_SHUT_MM or opening >= GRIPPER_OPEN_MM):
-                return f'the {arm} hand may hold something: open or close it fully first'
-        return None
 
     def _hand_reason(self, goal):
         """Return why a /grasp_frame_target goal may not be sent, or None."""
@@ -280,11 +294,12 @@ class AgentNode(Node):
         with self._motion_lock:
             reason = self.halt_reason() or self._motion_reason()
             if reason is None and name in NAV2_GOALS:
-                reason = self._workspace_reason() or self._arms_reason()
+                reason = self._workspace_reason()
             if reason is None and name == 'grasp_frame_target':
                 reason = self._hand_reason(goal)
             if reason is not None:
                 raise Refused(f'{name}: {reason}')
+            self.drive_stopped = ''
             self._motion = GoalCall(name, client, goal, self.get_logger())
             return self._motion
 
@@ -321,7 +336,7 @@ class AgentNode(Node):
         return response
 
     def _watch_heartbeat(self):
-        """Cancel the running motion goal when motion must stop."""
+        """Cancel the running motion goal when motion must stop; sign a drive that may go on."""
         with self._motion_lock:
             if self._motion is None or self._motion.done():
                 return
@@ -330,6 +345,8 @@ class AgentNode(Node):
                 self.get_logger().error(f'canceling {self._motion.name}: {reason}',
                                         throttle_duration_sec=1.0)
                 self._motion.cancel()
+            elif self._motion.name in NAV2_GOALS and self._motion.handle is not None:
+                self._drive_sign.sign(self._motion.handle)
 
     def stop(self):
         """Refuse further motion and cancel the running goal; return its GoalCall or None."""

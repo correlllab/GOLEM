@@ -40,7 +40,7 @@ controller_server:
       motion_model: "Omni"
       time_steps: 56
       model_dt: 0.05            # = 1 / controller_frequency
-      batch_size: 2000
+      batch_size: 1000         # with 2000 about 3 % of the cycles are late beside the rest of the stack
       iteration_count: 1
       temperature: 0.3
       gamma: 0.015
@@ -56,8 +56,8 @@ controller_server:
       reset_period: 1.0
       regenerate_noises: false
       retry_attempt_limit: 1
-      # On while MPPI is being tuned; it costs controller CPU.
-      visualize: true
+      # It costs controller CPU: on only while MPPI is being tuned.
+      visualize: false
       TrajectoryVisualizer:
         trajectory_step: 5
         time_step: 3

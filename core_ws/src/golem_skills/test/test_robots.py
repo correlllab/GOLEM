@@ -48,8 +48,7 @@ def test_every_profile_covers_both_arms(name):
 def test_every_posture_is_a_pelvis_position_and_a_unit_quaternion(name):
     """Every posture pose is (x, y, z) in reach of the pelvis and a unit (qx, qy, qz, qw)."""
     p = ROBOTS[name]
-    for posture in (p.prep_posture, *p.staging_postures.values(),
-                    *filter(None, (p.walk_posture, p.walk_unwind))):
+    for posture in (p.prep_posture, *p.staging_postures.values()):
         for pose in posture.values():
             assert len(pose) == 7
             assert np.linalg.norm(pose[:3]) < 1.0
@@ -151,20 +150,3 @@ def test_g1_profile():
 def test_targets_are_anchored_in_fast_lios_odometry_frame():
     """The skills anchor a detected target in FAST-LIO's odometry origin, camera_init."""
     assert SLAM_FRAME == 'camera_init'
-
-
-def test_the_h12_walks_in_golem_controls_home():
-    """The posture Nav2's outline is drawn for is the arms' named config 'home', every joint 0."""
-    from golem_control.model.profile import load_profile
-    from golem_control.model.robot_model import RobotModel
-    profile = load_profile('h12')
-    assert not any(profile.named_configs['home'])
-    model = RobotModel(profile)
-    for arm, frame in zip(ARMS, profile.grasp_frames):
-        pose = np.asarray(model.get_frame_transformation_body(
-            frame.name, np.zeros(len(profile.body_joints))))
-        home = robot_profile('h12').walk_posture[arm]
-        assert frame.name == robot_profile('h12').pinch_frames[arm]
-        assert pose[:3, 3] == pytest.approx(home[:3], abs=1e-3)
-        assert pose[:3, :3] == pytest.approx(np.eye(3), abs=1e-3)
-    assert robot_profile('g1').walk_posture is None

@@ -27,8 +27,14 @@ POSE_MAX_AGE, or a workspace stops the drive, zero goes on instead and Nav2's go
 canceled; Nav2 is let through again only after its drive is over (DRIVE_OVER), so that the
 robot does not walk off by itself when the lidar comes back.
 
+SAFETY: a velocity of Nav2 that is no number goes on as zero, and after a few in a row Nav2's
+controller is reset: MPPI does not come out of NaN by itself while it is asked for velocities.
+
 SAFETY: the drive is stopped in the same way when no new /projected_map has come for map_max_age:
 Nav2 itself plans on with the last one, however old.
+
+SAFETY: it is stopped in the same way once the program that sent the drive no longer signs it
+(golem_slam.drive_sign), dead or out of reach. Goals from RViz are never signed and not held to it.
 
 SAFETY: FAST-LIO can leave the robot with fresh stamps (golem_slam.odometry_watch). Once it has,
 the pose and the map made with it are not trusted: the drive is stopped in the same way, and none
@@ -68,10 +74,13 @@ import time
 import numpy as np
 from scipy import ndimage
 import rclpy
+from action_msgs.msg import GoalStatusArray
 from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import Point, PointStamped, Polygon, Twist
 from nav2_msgs.msg import CostmapFilterInfo
 from nav_msgs.msg import OccupancyGrid, Path
+from rcl_interfaces.msg import Parameter
+from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
@@ -81,10 +90,12 @@ from rclpy.time import Time
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
+from unique_identifier_msgs.msg import UUID
 from visualization_msgs.msg import Marker, MarkerArray
 import yaml
 
-from golem_slam.dynamic_footprint import convex_hull, parse_polygon
+from golem_slam.drive_sign import SIGN_TOPIC, SIGNED_ACTIONS, SignedDrives
+from golem_slam.dynamic_footprint import convex_hull, OUTLINE_TOPIC, parse_polygon
 from golem_slam.odometry_watch import OdometryWatch
 from golem_slam.workspace import (
     BUFFER, contains, edge_distance, FORBIDDEN, MASK_BORDER, NO_SAY, polygon_error,
@@ -112,10 +123,14 @@ POSE_MAX_AGE = 0.5
 CLOCK_SLACK = 0.1
 # s without a moving command after which a stopped drive of Nav2 is over
 DRIVE_OVER = 1.0
+# Nav2's commands in a row that are no number before its controller is reset, and the wall s
+# between two resets; a parameter of the controller, any of which resets it when it is set
+INVALID_IN_A_ROW = 3
+RESET_PERIOD = 0.5
+RESET_NODE, RESET_PARAMETER = '/controller_server', 'FollowPath.reset_period'
 # s of wall time after a stopped drive its reason is still told, for those who sent the drive
 STOPPED_SEC = 3.0
-# the local costmap's outline, and s after which one is old: it comes at least once a second
-OUTLINE_TOPIC = '/local_costmap/footprint'
+# s after which the local costmap's outline is old; it comes several times a second
 OUTLINE_MAX_AGE = 2.5
 # cost from which a cell of the map is occupied: Nav2's lethal_cost_threshold for the raw map
 OCCUPIED = 65
@@ -326,6 +341,10 @@ class WorkspaceNode(Node):
         # Nav2's commands are held at zero; when it last sent one that moves (monotonic s)
         self.held, self.moved_at = False, -math.inf
         self.held_why = ''
+        # Nav2's commands in a row that were no number; when its controller was last reset
+        self.invalid, self.reset_at = 0, -math.inf
+        # whether held_why is where the arms are
+        self.arms_block = False
         # whether the drive under way started with no arm over anything
         self.started = False
         # where Nav2's path is too narrow for the arms alone, and when it said so (monotonic s)
@@ -355,11 +374,19 @@ class WorkspaceNode(Node):
         self.marker_pub = self.create_publisher(MarkerArray, '/workspace/markers', latched)
         self.cancels = [self.create_client(CancelGoal, f'/{name}/_action/cancel_goal')
                         for name in NAV2_ACTIONS]
+        self.read_parameters = self.create_client(GetParameters, f'{RESET_NODE}/get_parameters')
+        self.set_parameters_of = self.create_client(SetParameters, f'{RESET_NODE}/set_parameters')
         # raw: read only when a drive starts
         self.create_subscription(OccupancyGrid, MAP_TOPIC, self._on_map, latched, raw=True)
         self.create_subscription(Polygon, OUTLINE_TOPIC, self._on_outline, 1)
         self.create_subscription(Path, PATH_TOPIC, self._on_path, 1)
         self.create_subscription(PointStamped, '/clicked_point', self._on_click, 10)
+        self.drives = SignedDrives()
+        self.create_subscription(UUID, SIGN_TOPIC, self.drives.on_sign, 10)
+        for name in SIGNED_ACTIONS:
+            self.create_subscription(
+                GoalStatusArray, f'/{name}/_action/status',
+                lambda msg, name=name: self.drives.on_status(name, msg), latched)
         self.trigger_services = [
             self.create_service(Trigger, f'~/{name}', self._service(action))
             for name, action in (
@@ -583,18 +610,19 @@ class WorkspaceNode(Node):
     def state(self):
         """Return the WorkspaceState now."""
         now = time.monotonic()
-        stopped = self.held_why if now - self.moved_at <= STOPPED_SEC else ''
+        recent = now - self.moved_at <= STOPPED_SEC
+        stopped, arms = (self.held_why, self.arms_block) if recent else ('', False)
         if not stopped and now - self.path_came <= PATH_MAX_AGE:
             stopped = self.narrow
         if self.lost:
-            return WorkspaceState(False, self.lost, self.workspace, stopped)
+            return WorkspaceState(False, self.lost, self.workspace, stopped, arms)
         if self.workspace is None:
             return WorkspaceState(False, 'no workspace polygon is confirmed'
                                   + (' (a draft waits for ~/confirm)' if self.draft else ''),
-                                  stopped=stopped)
+                                  stopped=stopped, arms_block=arms)
         why = self.doubt or self.map_quiet() or self.map_stopped() or (
             "the planner's costmap does not show the workspace yet" if self.confirmed_at else '')
-        return WorkspaceState(not why, why, self.workspace, stopped)
+        return WorkspaceState(not why, why, self.workspace, stopped, arms)
 
     def _tick(self):
         """Publish the state and stop the drive when must_stop says so."""
@@ -620,15 +648,18 @@ class WorkspaceNode(Node):
         except ValueError as error:
             return self.lost or self.doubt or str(error), None
         if self.workspace is None:
-            return self.lost or self.map_stopped(), pose
+            return self.lost or self.map_stopped() or self.drives.abandoned(), pose
         ok, outside = self.workspace.fits(*pose)
-        return self.lost or self.doubt or self.map_stopped() or ('' if ok else outside), pose
+        return (self.lost or self.doubt or self.map_stopped() or self.drives.abandoned()
+                or ('' if ok else outside)), pose
 
     def _drive_fault(self, order):
-        """Return why Nav2's velocity `order` must not go on ('' when it may)."""
+        """Return (why Nav2's velocity `order` must not go on or '', whether the arms are why)."""
         why, pose = self.must_stop()
-        why = why or self.outline_fault()
-        return why or ('' if self.started else self.start_fault(pose, order))
+        if why:
+            return why, False
+        why = self.outline_fault() or ('' if self.started else self.start_fault(pose, order))
+        return why, bool(why)
 
     def _on_command(self, msg):
         """
@@ -644,12 +675,17 @@ class WorkspaceNode(Node):
         # NaN counts as moving: a drive that is held stays held through it
         moving = any(order)
         if now - self.moved_at > DRIVE_OVER:
-            self.held, self.started, self.held_why = False, False, ''
-        why = self._drive_fault(order) if moving and whole else self.must_stop()[0]
+            self.held, self.started, self.held_why, self.arms_block = False, False, '', False
+        why, arms = (self._drive_fault(order) if moving and whole
+                     else (self.must_stop()[0], False))
         if why:
-            self._hold(why)
+            self._hold(why, arms)
         if moving:
             self.moved_at = now
+        self.invalid = 0 if whole else self.invalid + 1
+        if self.invalid >= INVALID_IN_A_ROW and now - self.reset_at > RESET_PERIOD:
+            self.reset_at = now
+            self._reset_controller()
         if not whole:
             self.get_logger().warn('Nav2 sent a velocity that is no number; sent on as zero',
                                    throttle_duration_sec=2.0)
@@ -657,9 +693,33 @@ class WorkspaceNode(Node):
         self.order = (sent.linear.x, sent.linear.y)
         self.commands.publish(sent)
 
-    def _hold(self, why):
+    def _reset_controller(self):
+        """
+        Have Nav2's controller forget its plan of velocities, by setting a parameter to its value.
+
+        One NaN in that plan makes every later one NaN, and MPPI only forgets it when a
+        parameter is set or it has not been asked for reset_period.
+        """
+        def write(future):
+            """Set the parameter to what was read."""
+            answer = future.result()
+            if answer is None or not answer.values or not answer.values[0].type:
+                self.get_logger().error(f'{RESET_NODE} has no {RESET_PARAMETER}: not reset')
+                return
+            self.set_parameters_of.call_async(SetParameters.Request(
+                parameters=[Parameter(name=RESET_PARAMETER, value=answer.values[0])]))
+
+        if not (self.read_parameters.service_is_ready()
+                and self.set_parameters_of.service_is_ready()):
+            self.get_logger().error(f'{RESET_NODE} cannot be reset', throttle_duration_sec=2.0)
+            return
+        self.get_logger().warn('Nav2 only sends velocities that are no number: resetting it')
+        self.read_parameters.call_async(
+            GetParameters.Request(names=[RESET_PARAMETER])).add_done_callback(write)
+
+    def _hold(self, why, arms=False):
         """Hold Nav2's commands at zero until its drive is over, and cancel its goals."""
-        self.held, self.held_why = True, why
+        self.held, self.held_why, self.arms_block = True, why, arms
         self._stop_nav2(why)
         self.state_pub.publish(String(data=self.state().to_json()))
 

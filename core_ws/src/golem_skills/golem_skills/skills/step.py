@@ -87,9 +87,8 @@ from ..onboard import choose, Onboard, refusal
 from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TREND_RATE_RAD_S,
                              LeanTrend, lean_warning, worst_margin)
 from ..actions.execution import MotionRun
-from ..base import POSTURE_ANG_TOL, POSTURE_LIN_TOL
 from ..odom_watch import OdomWatch
-from ..perception_utils import quat_geodesic, transform_to_matrix
+from ..perception_utils import transform_to_matrix
 from ..reach_model import support_edges
 from ..robots import ARMS
 from ..step_way import arm_balls, arms_outline, cell_in_the_way, hand_radius, Outline
@@ -1810,20 +1809,6 @@ class StepSkill:
             raise _StepEnd(R.HALTED, jumped)
         self._step_last_pose = pose
         return pose
-
-    def arms_at(self, posture):
-        """Return whether both pinch frames are at `posture` (arm -> pose) within tolerance."""
-        for arm in ARMS:
-            p = self.measured_frame_pose(self.robot.pinch_frames[arm])
-            if p is None:
-                return False
-            x, y, z, qx, qy, qz, qw = posture[arm]
-            lin = math.dist((p.position.x, p.position.y, p.position.z), (x, y, z))
-            q = p.orientation
-            if lin > POSTURE_LIN_TOL or quat_geodesic((q.x, q.y, q.z, q.w),
-                                                      (qx, qy, qz, qw)) > POSTURE_ANG_TOL:
-                return False
-        return True
 
     def _step_edge_ahead(self, dy, cfg):
         """Return the nearest support edge ahead (m, base frame) the head camera sees, or None."""

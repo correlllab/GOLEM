@@ -1,8 +1,9 @@
 """Read camera frames, call vision models and project detections into robot frames."""
 
+from dataclasses import dataclass
 import threading
 
-from custom_ros_messages.srv import GeminiPoint, GeminiQuery, GraspGen, SamSegment
+from custom_ros_messages.srv import GraspGen, SamSegment
 import numpy as np
 from rclpy.duration import Duration as RclpyDuration
 from rclpy.time import Time
@@ -12,27 +13,10 @@ from std_msgs.msg import Header
 from tf2_ros import TransformException
 
 from .hand_camera import cut_sides, lift, mask_array, mask_box, own_pixels
-from .perception_utils import gemini_boxes, transform_to_matrix
+from .perception_utils import transform_to_matrix
+from .target_view import project_box, same_object_place
 
 
-# s, the gemini_query call timeout: the grasp-detection model can take minutes
-# to answer, far beyond _call_service's 30 s default
-GEMINI_TIMEOUT_SEC = 240.0
-
-# A box that FULLY ENCOMPASSES the object, because it prompts SAM, whose mask
-# must cover the whole object for the cloud that GraspGenX planning and the
-# place-target localization use. box_2d is [y1, x1, y2, x2] normalized to 0-1000.
-GEMINI_GRASP_PROMPT = (
-    'Locate the {obj} so a segmentation model can be prompted with a bounding box. '
-    'Return a JSON array with exactly one box that FULLY ENCOMPASSES the entire '
-    '{obj} — every visible part of it (including any handle, spout, lid, or other '
-    'protrusion) must fall inside the box, with the edges snug to the object\'s '
-    'outermost extent. Do not box just one part and do not crop the object: '
-    '[{{"box_2d": [y1, x1, y2, x2], "label": "{obj}", "score": 0.9}}], integer '
-    'coordinates normalized to 0-1000 with y first. Always return a 4-number '
-    '"box_2d" bounding box — never a single point. '
-    'If the {obj} is not visible, return [].'
-)
 # m, the depth range back-projected into clouds
 DEPTH_MIN_M = 0.1
 DEPTH_MAX_M = 3.0
@@ -40,13 +24,22 @@ DEPTH_MAX_M = 3.0
 # graspgen_server.MIN_OBJECT_POINTS so a cloud the server would refuse is
 # dropped here with an accurate message.
 MIN_GRASP_POINTS = 30
-# px: half-size of the square depth patch sampled around a /gemini_point pixel
-# (9x9 pixels: smooths depth speckle while staying tight on a surface spot)
-POINT_PATCH_RADIUS_PX = 4
 # s of robot time between two looks for a late head picture
 HEAD_POLL_SEC = 0.02
-# Fewest valid depth pixels required in that patch to accept a 3-D place point
+# Fewest valid depth pixels that place a free spot (skills/point_object.py)
 MIN_POINT_PATCH_SAMPLES = 5
+
+
+@dataclass(frozen=True)
+class Boxed:
+    """Hold where one picture shows an object, and how it was told from others."""
+
+    # px, [x1, y1, x2, y2] on the colour grid
+    box: list
+    # whether the name alone picked it; else the box is where the memory places the object
+    by_name: bool = False
+    # whether the name fitted several objects, of which this is the best
+    several: bool = False
 
 
 class Perception:
@@ -115,70 +108,6 @@ class Perception:
                                    throttle_duration_sec=2.0)
         return frame
 
-    def query_gemini(self, prompt, image=None, timeout_sec=GEMINI_TIMEOUT_SEC,
-                     outer_gh=None):
-        """
-        Ask the gemini_query service `prompt` about `image`; return Gemini's text or None.
-
-        `image` defaults to the latest head-camera frame. Latency-sensitive
-        callers pass a smaller `timeout_sec` (e.g. the skill's remaining
-        budget); pass the skill goal handle as `outer_gh` so a cancel ends the
-        possibly minutes-long call.
-        """
-        img = image if image is not None else self.latest_image()
-        if img is None:
-            self.get_logger().error('query_gemini: no head-camera image yet')
-            return None
-        req = GeminiQuery.Request()
-        req.image = img
-        req.prompt = prompt
-        resp = self._call_service(self.gemini_cli, req, 'GeminiQuery',
-                                  timeout_sec=timeout_sec, outer_gh=outer_gh)
-        if resp is None or not resp.success:
-            return None
-        return resp.response
-
-    def point_gemini(self, prompt, image=None, timeout_sec=GEMINI_TIMEOUT_SEC,
-                     outer_gh=None):
-        """
-        Ask the gemini_point service for pixel locations matching `prompt`.
-
-        `image` defaults to the latest head-camera frame. Returns
-        `(points_xy, labels)` where `points_xy` is a list of `(x_px, y_px)`
-        tuples and `labels` is a matching list of strings, or `(None, None)`
-        when the call fails.
-        """
-        img = image if image is not None else self.latest_image()
-        if img is None:
-            self.get_logger().error('point_gemini: no head-camera image yet')
-            return None, None
-        req = GeminiPoint.Request()
-        req.image = img
-        req.prompt = prompt
-        resp = self._call_service(self.gemini_point_cli, req, 'GeminiPoint',
-                                  timeout_sec=timeout_sec, outer_gh=outer_gh)
-        if resp is None or not resp.success:
-            if resp is not None and resp.message:
-                self.get_logger().error(f'point_gemini: {resp.message}')
-            return None, None
-        points_xy = [(float(p.x), float(p.y)) for p in resp.points]
-        labels = list(resp.labels)
-        if len(labels) < len(points_xy):
-            labels.extend([''] * (len(points_xy) - len(labels)))
-        return points_xy, labels[:len(points_xy)]
-
-    def segment(self, text='', positive_boxes=None, negative_boxes=None,
-                image=None, outer_gh=None):
-        """
-        Run the sam_segment service on `image`; return the mono8 mask (Image) or None.
-
-        `image` defaults to the latest head-camera frame. Prompts are a text
-        and/or pixel-xyxy box exemplars. Pass the skill goal handle as
-        `outer_gh` so a cancel ends the wait.
-        """
-        resp = self._ask_sam(text, positive_boxes, negative_boxes, image, outer_gh)
-        return None if resp is None or not resp.success else resp.mask
-
     def segment_one(self, name, box, image, outer_gh=None):
         """
         Return (mono8 mask, None) of the one object called `name`, or (None, why).
@@ -186,74 +115,131 @@ class Perception:
         `box`: pixel-xyxy around it, or None for the name alone, which must then fit only one
         object in the picture. SAM's count of what fits as well (SamSegment.alike) decides.
         """
-        resp = self._ask_sam(name, box, None, image, outer_gh)
-        if resp is None:
-            return None, 'SAM did not answer'
-        if not resp.success:
-            return None, f'SAM found no {name!r} ' + ('in the box' if box else 'in the picture')
-        if resp.alike > 1:
-            return None, (f'{resp.alike} objects fit {name!r} '
-                          + ('and the box ' if box else '')
+        mask, alike, why = self._segment_best(name, box, image, outer_gh)
+        if alike > 1:
+            return None, (f'{alike} objects fit {name!r} ' + ('and the box ' if box else '')
                           + 'alike; point at the one that is meant (~/point_object)')
-        return resp.mask, None
+        return mask, why
 
-    def _ask_sam(self, text, positive_boxes, negative_boxes, image, outer_gh):
-        """Call sam_segment (segment's arguments); return its response, or None."""
-        img = image if image is not None else self.latest_image()
-        if img is None:
-            self.get_logger().error('segment: no head-camera image yet')
-            return None
-        req = SamSegment.Request()
-        req.image = img
-        req.text = text or ''
-        req.positive_boxes = [float(v) for v in (positive_boxes or [])]
-        req.negative_boxes = [float(v) for v in (negative_boxes or [])]
-        return self._call_service(self.sam_cli, req, 'SamSegment', outer_gh=outer_gh)
+    def _segment_best(self, name, box, image, outer_gh):
+        """Return (mask of the best fit, how many fit as well, None), or (None, 0, why)."""
+        req = SamSegment.Request(image=image, text=name)
+        req.positive_boxes = [float(v) for v in (box or [])]
+        resp = self._call_service(self.sam_cli, req, 'SamSegment', outer_gh=outer_gh)
+        if resp is None:
+            return None, 0, 'SAM did not answer'
+        if not resp.success:
+            return None, 0, (f'SAM found no {name!r} ' + (
+                'where it was last seen' if box else 'in the picture'))
+        return resp.mask, resp.alike, None
 
-    def _gemini_box(self, obj, run, gh):
+    def known_object(self, obj):
+        """Return the memory's Entry of `obj` when it says which object is meant, else None."""
+        entry = self.object_memory.known(obj, self.robot_now(), self.pelvis_in_world())
+        # after a jump of the odometry the entry's place is somewhere else
+        return entry if entry is not None and self._step_look_at_odom() is None else None
+
+    def find_box(self, obj, frame, gh, held_at=None, any_one=False, or_by_name=False):
         """
-        Ask Gemini for one box around `obj` in the head camera; return pixel [x1, y1, x2, y2].
+        Return (Boxed, None): where a camera's HandFrame shows `obj`, or (None, why not).
 
-        Returns None when Gemini gives no usable box (SAM then uses the text
-        prompt alone). The call is capped at the skill's remaining budget and
-        GEMINI_TIMEOUT_SEC, and a cancel of `gh` ends it.
+        An object the memory knows is only looked for where it was last seen: the projection
+        of its corners (target_view.project_box). One nobody pointed at or saw yet is found
+        by its name, if that fits one object in the picture, or, with `any_one`, the best of
+        several. `held_at`: the pelvis-frame point where a hand holds it, in place of where
+        it was seen. With `any_one` or `or_by_name` (an object that may have fallen or been
+        moved) the name alone also stands in for one that is not where it was last seen.
         """
-        timeout = min(GEMINI_TIMEOUT_SEC, run.remaining())
-        txt = self.query_gemini(GEMINI_GRASP_PROMPT.format(obj=obj),
-                                timeout_sec=timeout, outer_gh=gh)
-        info = self.latest_caminfo()
-        if info is None or not info.width or not info.height:
+        known = self.known_object(obj) if held_at is None else self.object_memory.recall(obj)
+        if known is not None and known.corners is not None:
+            box = self._project_entry(known, frame, held_at)
+            if box is not None and (or_by_name or any_one):
+                mask, _ = self.segment_one(obj, box, frame.color, gh)
+                box = box if mask is not None else None
+            if box is not None:
+                return Boxed(box), None
+            if not (any_one or or_by_name):
+                return None, 'its place is not in the picture'
+        mask, alike, why = self._segment_best(obj, None, frame.color, gh)
+        if mask is not None and alike > 1 and not any_one:
+            return None, (f'{alike} objects in the picture are called {obj!r}; point at the '
+                          'one that is meant (~/point_object)')
+        box = None if mask is None else mask_box(mask_array(mask))
+        return (None, why or 'SAM\'s mask is empty') if box is None else (
+            Boxed(box, True, alike > 1), None)
+
+    def _project_entry(self, entry, frame, held_at=None):
+        """Return the pixel box of a memory Entry's corners on `frame`, or None."""
+        corners, source = np.asarray(entry.corners), entry.frame
+        if held_at is not None:
+            # its size, as it stood, around the point in the hand
+            now = self._pelvis_in_world() if source != 'pelvis' else np.eye(4)
+            if now is None:
+                return None
+            corners = (corners - corners.mean(axis=0)) @ now[:3, :3] + np.asarray(held_at)
+            source = 'pelvis'
+        for when in (Time.from_msg(frame.color.header.stamp), Time()):
+            try:
+                T = transform_to_matrix(self.tf_buffer.lookup_transform(
+                    frame.frame_id, source, when, timeout=RclpyDuration(seconds=0.5)).transform)
+            except TransformException:
+                continue
+            return project_box(corners @ T[:3, :3].T + T[:3, 3], frame.info.k,
+                               frame.info.width, frame.info.height)
+        return None
+
+    def misplaced(self, obj, cloud, now):
+        """
+        Return why a pelvis-frame `cloud` cannot be the object the memory knows, or None.
+
+        `now`: the pelvis's world pose the cloud is in. None too for an object not known.
+        """
+        known = self.known_object(obj)
+        if known is None or (known.frame != 'pelvis' and now is None):
             return None
-        boxes = gemini_boxes(txt, info.width, info.height)
-        return boxes[0] if boxes else None
+        corners = np.asarray(known.corners)
+        if known.frame != 'pelvis':
+            corners = (corners - now[:3, 3]) @ now[:3, :3]
+        return same_object_place(cloud, corners)
 
     def detect_object_cloud(self, obj, run, gh):
         """
         Locate `obj` in the head camera; return (obj_cloud, scene_cloud, None, seen_from, cut).
 
-        Gemini box -> SAM mask -> pelvis-frame object cloud, plus the
-        whole-frame scene cloud as obstacle context and the pelvis pose they
-        belong to (head_sighting); (None, None, reason, None, []) on failure.
-        The place skill uses it for the place target (the grasp skill has its own
-        detect_object / segment_object). SAM always gets the object name, and
-        Gemini's box too when there is one, so text and box together pick the
-        right instance. The mask and both clouds are of one frame.
+        find_box -> SAM mask -> pelvis-frame object cloud, plus the whole-frame scene cloud
+        as obstacle context and the pelvis pose they belong to (head_sighting);
+        (None, None, reason, None, []) on failure. The box, the mask and both clouds are of one
+        frame.
         """
-        box = self._gemini_box(obj, run, gh)
-        # None from Gemini is also a legitimate "no box", so tell a cancel or
-        # timeout apart here before spending the SAM call
-        if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, None, 'detection canceled or timed out', None, []
         frame = self.head_frame()
         if frame is None:
             return None, None, 'no head-camera frame', None, []
-        return self.head_sighting(obj, frame, box, gh)
+        boxed, why = self.find_box(obj, frame, gh)
+        if gh.is_cancel_requested or run.remaining() <= 0.0:
+            return None, None, 'detection canceled or timed out', None, []
+        if boxed is None:
+            return None, None, why, None, []
+        return self.head_sighting(obj, frame, boxed, gh)
 
-    def head_sighting(self, obj, frame, box, gh, held=False):
+    def detect_whole(self, obj, run, gh):
+        """
+        Return detect_object_cloud's tuple, but a failure for an object the picture's edge cuts.
+
+        The middle and the size of the part in view are not the object's, so a grasp leaves
+        such an object to a hand camera.
+        """
+        sighting = self.detect_object_cloud(obj, run, gh)
+        if sighting[-1]:
+            why = f'{obj!r} is cut off at the {" and ".join(sighting[-1])} edge of the picture'
+            return None, None, why, None, sighting[-1]
+        return sighting
+
+    def head_sighting(self, obj, frame, boxed, gh, held=False):
         """
         Segment `obj` on a head_frame; return (obj_cloud, scene_cloud, why not, seen_from, cut).
 
-        `box`: the pixel box SAM gets beside the name, or None. Both clouds are in the pelvis
+        `boxed`: find_box's answer on `frame`; what SAM finds there must be the object the
+        memory knows (misplaced), unless its name alone picked it. Both clouds are in the pelvis
         frame of one moment, `seen_from`: the pelvis's world pose then (_pelvis_in_world, None
         without the world TF). Anchor or move the points with it, not with a later lookup: a
         standing robot sways 1 to 2 cm in between. With `held` the object moves with the robot,
@@ -261,9 +247,9 @@ class Perception:
         `cut`: the picture's sides that cut the object (hand_camera.cut_sides); its cloud is
         then only the part in view, with another middle, size and perhaps top.
         """
-        mask = self.segment(text=obj, positive_boxes=box, image=frame.color, outer_gh=gh)
+        mask, why = self.segment_one(obj, boxed.box, frame.color, gh)
         if mask is None:
-            return None, None, f'no mask for {obj!r}', None, []
+            return None, None, why, None, []
         px, why = own_pixels(frame, mask_array(mask), DEPTH_MIN_M, DEPTH_MAX_M,
                              MIN_GRASP_POINTS)
         if px is None:
@@ -272,6 +258,9 @@ class Perception:
         obj_cloud = self.frame_to_cloud(frame, px, 'pelvis', now=now)
         if obj_cloud is None or len(obj_cloud) < MIN_GRASP_POINTS:
             return None, None, f'{obj!r} mask produced no usable cloud', None, []
+        why = None if held or boxed.by_name else self.misplaced(obj, obj_cloud, now)
+        if why is not None:
+            return None, None, why, None, []
         scene = self.scene_to_cloud(target_frame='pelvis', frame=frame, now=now)
         around = mask_box(mask_array(mask))
         cut = cut_sides(around, mask.width, mask.height) if around else []
@@ -409,67 +398,6 @@ class Perception:
         `now`: the pelvis pose a pelvis-frame cloud is carried to (frame_to_cloud).
         """
         return self._depth_to_cloud(None, target_frame, frame, now)
-
-    def pixel_to_point(self, x_px, y_px, target_frame='pelvis',
-                       radius_px=POINT_PATCH_RADIUS_PX):
-        """
-        Back-project a small depth patch around `(x_px, y_px)` into one 3-D point, or None.
-
-        Samples a `(2 * radius_px + 1)` square around `(x_px, y_px)` in the
-        latest head depth image, transforms valid points into `target_frame`,
-        and returns their component-wise median `(x, y, z)` when at least
-        MIN_POINT_PATCH_SAMPLES are valid.
-        """
-        info = self.latest_caminfo()
-        if info is None or not info.width or not info.height:
-            self.get_logger().error('pixel_to_point: missing caminfo')
-            return None
-        w, h = int(info.width), int(info.height)
-        u = int(round(float(x_px)))
-        v = int(round(float(y_px)))
-        if not (0 <= u < w and 0 <= v < h):
-            self.get_logger().warn(
-                f'pixel_to_point: ({x_px:.1f}, {y_px:.1f}) outside {w}x{h}')
-            return None
-        r = max(0, int(radius_px))
-        u0, u1 = max(0, u - r), min(w, u + r + 1)
-        v0, v1 = max(0, v - r), min(h, v + r + 1)
-        mask = np.zeros((h, w), dtype=bool)
-        mask[v0:v1, u0:u1] = True
-        pts = self._depth_to_cloud(mask, target_frame)
-        if pts is None or len(pts) < MIN_POINT_PATCH_SAMPLES:
-            n = 0 if pts is None else len(pts)
-            self.get_logger().warn(
-                f'pixel_to_point: only {n} valid depth point(s) near ({u}, {v})')
-            return None
-        return np.median(pts, axis=0)
-
-    def detect_place_points(self, prompt, run, gh, target_frame='pelvis'):
-        """
-        Point to place locations for `prompt` via /gemini_point and back-project them to 3-D.
-
-        Returns `(points_3d, labels, None)` where each point is a `(3,)` array
-        in `target_frame` (in Gemini's order, dropping pixels with invalid
-        depth), or `(None, None, reason)` on failure.
-        """
-        timeout = min(GEMINI_TIMEOUT_SEC, run.remaining())
-        points_xy, labels = self.point_gemini(
-            prompt, timeout_sec=timeout, outer_gh=gh)
-        if gh.is_cancel_requested or run.remaining() <= 0.0:
-            return None, None, 'pointing canceled or timed out'
-        if points_xy is None:
-            return None, None, f'gemini_point failed for {prompt!r}'
-        if not points_xy:
-            return None, None, f'no point found for {prompt!r}'
-        points_3d, kept_labels = [], []
-        for (x_px, y_px), label in zip(points_xy, labels):
-            pt = self.pixel_to_point(x_px, y_px, target_frame=target_frame)
-            if pt is not None:
-                points_3d.append(pt)
-                kept_labels.append(label)
-        if not points_3d:
-            return None, None, f'{prompt!r} pointed pixels produced no usable depth'
-        return points_3d, kept_labels, None
 
     def plan_grasp(self, cloud, frame, gripper_name, scene_cloud=None, arm=''):
         """

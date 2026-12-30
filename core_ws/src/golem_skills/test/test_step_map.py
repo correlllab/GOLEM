@@ -57,10 +57,9 @@ def test_an_arrival_is_timed_in_robot_time(monkeypatch):
 
 @pytest.mark.parametrize('goal', [{'dx': -0.3}, {'dy': 0.2}, {'dyaw': 0.4}, {'dx': 2.0}])
 def test_no_step_starts_without_a_map(goal):
-    """Every direction, and a leg of Nav2's, is refused; nothing moves, the arms neither."""
+    """Every direction, and a leg of Nav2's, is refused, and nothing moves."""
     node = StubNode()
     node.map_fault = 'no map has arrived'
-    node._step_arms_at_prep = lambda: pytest.fail('the arms were asked for')
     result, _ = _run(node, **goal)
     assert result.outcome == R.REFUSED and 'no map has arrived' in result.message
     assert set(node.sent) <= {(0.0, 0.0, 0.0)} and node.pose == [0.0, 0.0, 0.0]
@@ -73,21 +72,6 @@ def test_a_map_that_comes_within_the_wait_is_enough():
     node.hooks.append(lambda n: setattr(n, 'map_fault', None)
                       if n.t > 100.0 + MAP_WAIT_SEC / 2 else None)
     assert _run(node, dx=-0.2)[0].outcome == R.REACHED
-
-
-def test_a_map_lost_while_the_arms_moved_is_noticed():
-    """The map is asked for again after the move to prep."""
-    node = StubNode()
-    node.robot.prep_posture = None
-    node._step_arms_at_prep = lambda: False
-
-    def lose(*_a, **_k):
-        node.map_fault = 'the last map arrived 9.0 s ago'
-        return True
-    node.goto_posture = lose
-    result, _ = _run(node, dx=-0.3)
-    assert result.outcome == R.REFUSED and '9.0 s ago' in result.message
-    assert set(node.sent) <= {(0.0, 0.0, 0.0)}
 
 
 def test_a_map_lost_on_the_way_ends_on_zero_velocity():

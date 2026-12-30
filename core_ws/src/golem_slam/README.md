@@ -163,7 +163,7 @@ With the node dead nothing reaches the smoother and the legs stand. Velocities t
 come from Nav2 are not covered.
 
 The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
-footprint's radius inside the edge (0.91 m on the H1-2 with its 0.25 m margin). When the
+footprint's radius inside the edge (1.06 m on the H1-2 with its 0.40 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node stops the drive. Nav2 cannot then drive the robot back from the edge:
 walk it in by hand, or `/workspace/clear`. Between the planner's limit and that stop Nav2
@@ -242,7 +242,7 @@ config (`MID360_config.json`, read by the real robot's driver launch), Nav2
 (`nav2.yaml`), OctoMap (`octomap.yaml`) and `pipeline.yaml`, whose keys are all
 required: `lidar_link` (the URDF link of the raw sensor frame), `scan`
 (`min_height`, `max_height`: the scan band in m above the floor) and
-`level_odom` (`min_floor_depth`, `hold_floor`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
+`level_odom` (`min_floor_depth`, `hold_floor`), `workspace` (`stop_margin`; `max_speed`: the m/s Nav2's velocity is scaled down to, ahead and sideways together) and `footprint` (`arm_links`, `padding`: the links
 and the m of padding `dynamic_footprint` widens the local footprint by; `reach_max`: the m it may reach). The H1-2's FAST-LIO extrinsic is the URDF's
 `livox_link` in `livox_imu_link`; `test/test_navigation_launch.py` checks it
 against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: false`), as

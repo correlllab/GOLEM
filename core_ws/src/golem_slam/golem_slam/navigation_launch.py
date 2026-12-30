@@ -257,9 +257,9 @@ def _pipeline(context):
 
     # The local costmap's footprint, widened by the arms held ahead of the body and what the
     # hands hold; the global costmap keeps the fixed one (golem_slam/dynamic_footprint.py).
-    # SAFETY: in Humble every footprint message sets the costmap's inscribed radius to DBL_MAX
-    # for a moment, without a lock. If MPPI reads it then, its commands are NaN; the workspace
-    # node sends zero in their place.
+    # SAFETY: in Humble every footprint message can make MPPI's commands NaN until it is reset.
+    # The node sends as few as it can; the workspace node sends zero in place of NaN and has
+    # MPPI reset.
     dynamic_footprint_node = Node(
         package='golem_slam',
         executable='dynamic_footprint',

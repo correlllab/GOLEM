@@ -14,6 +14,8 @@ from geometry_msgs.msg import (  # noqa: E402
 from nav_msgs.msg import OccupancyGrid, Path  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from rcl_interfaces.msg import ParameterValue, SetParametersResult  # noqa: E402
+from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
@@ -53,7 +55,7 @@ class _World:
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
         self.maps = self.helper.create_publisher(OccupancyGrid, '/projected_map', LATCHED)
-        self.outlines = self.helper.create_publisher(Polygon, '/local_costmap/footprint', 1)
+        self.outlines = self.helper.create_publisher(Polygon, '/nav_outline', 1)
         self.costmaps = self.helper.create_publisher(
             OccupancyGrid, '/global_costmap/costmap', LATCHED)
         self.helper.create_subscription(OccupancyGrid, '/workspace/global_keepout',
@@ -658,6 +660,48 @@ def test_a_velocity_that_is_no_number_is_zero(world):
     world.velocity = 0.3
     assert world.wait(lambda: world.speed() == 0.3)
     assert set(world.passed) == {0.0, 0.3} and not world.cancels
+
+
+def test_a_controller_stuck_on_no_number_is_reset(world):
+    """SAFETY: MPPI goes on with NaN until a parameter is set; the robot stands meanwhile."""
+    asked, written, value = [], [], ParameterValue(type=3, double_value=1.0)
+
+    def read(request, response):
+        """Give the parameter's value."""
+        asked.append(request.names)
+        response.values = [value]
+        return response
+
+    def write(request, response):
+        """Forget the NaN, as MPPI does whichever parameter is set."""
+        written.append((time.monotonic(), request.parameters))
+        if len(written) > 1:
+            world.velocity = 0.3
+        response.results = [SetParametersResult(successful=True)]
+        return response
+
+    world.helper.create_service(GetParameters, '/controller_server/get_parameters', read)
+    world.helper.create_service(SetParameters, '/controller_server/set_parameters', write)
+    assert world.wait(world.node.read_parameters.service_is_ready)
+    assert world.wait(world.node.set_parameters_of.service_is_ready)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    time.sleep(0.3)
+    assert not asked
+    world.velocity = math.nan
+    assert world.wait(lambda: world.speed() == 0.0)
+    world.passed.clear()
+    assert world.wait(lambda: len(written) == 1)
+    assert not any(world.passed)
+    # the first reset did not help: another follows, but not at every command
+    assert world.wait(lambda: len(written) == 2)
+    assert written[1][0] - written[0][0] > 0.4
+    assert world.wait(lambda: world.speed() == 0.3)
+    assert set(world.passed) == {0.0, 0.3} and not world.cancels
+    for _, parameters in written:
+        assert [(p.name, p.value) for p in parameters] == [('FollowPath.reset_period', value)]
+    time.sleep(0.7)
+    assert len(written) == 2
 
 
 def test_a_clock_set_back_does_not_make_an_old_pose_fresh(world, monkeypatch):

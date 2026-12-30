@@ -61,17 +61,20 @@ The same nodes, executables and remaps on every robot:
 - `cloud_registered_to_laserscan` (pointcloud_to_laserscan) → `/converted_scan`
   → slam_toolbox (`map → odom`);
 - `dynamic_footprint`: the local costmap's footprint (`/local_costmap/footprint`,
-  `geometry_msgs/Polygon`) at 5 Hz, the convex hull on the floor of `nav2.yaml`'s
+  `geometry_msgs/Polygon`), the convex hull on the floor of `nav2.yaml`'s
   local footprint (the body, which it never shrinks below) and the padded collision
   boxes of `pipeline.yaml`'s `footprint.arm_links`, posed by TF, and of a sphere
   round each hand and what it holds (`/hand_extent/left`, `/hand_extent/right`,
   `visualization_msgs/Marker`, from `golem_skills`; until both have come every arm
-  box counts 0.15 m wider). While an arm link has no TF within 0.5 s nothing is
-  published, and Nav2 does not drive. The global costmap keeps `nav2.yaml`'s fixed
+  box counts 0.15 m wider). The costmap gets a new one only when the arms reach 4 cm past
+  the one it has, or have been still for 1 s inside it: Humble's MPPI can compute NaN while
+  its costmap takes one. The one it has goes out on `/nav_outline` at 5 Hz; while an arm link
+  has no TF within 0.5 s nothing does, and Nav2 does not drive. The global costmap keeps `nav2.yaml`'s fixed
   footprint: planned paths do not change with the arms and can lead through a gap
   they do not fit through, where the robot stops;
 - `workspace`: passes Nav2's velocities on while the robot's pose is fresh and the footprint
-  is known and reaches no farther than `footprint.reach_max`. A drive that starts with an arm
+  is known and reaches no farther than `footprint.reach_max`. A velocity that is no number goes
+  on as zero, and a controller that sends only such is reset. A drive that starts with an arm
   over something mapped is refused, but for one that leads away from it without a turn. It also keeps the
   polygon that bounds its driving, once confirmed (below);
 - `places`: saves the octree, the floor and the polygon as a named place, when asked (below);

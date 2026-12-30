@@ -295,9 +295,9 @@ most a fifth. `solve.py` has the method.
   enough for `golem_control`'s whole-body node to go on from the arm's present posture.
 - Every move, the first one home too, is first played on `golem_control`'s own whole-body
   controller, from the measured joints, and `golem_safety`'s arm guard judges it with 25 mm more
-  room than it keeps (`RESERVE_M` in `body_moves.py`). A move it could stop is not sent. In two
-  simulator runs the arms came up to 14 mm nearer to a stop than predicted; the reserve is
-  unmeasured on the real H1-2. A guard stop still ends the run with the arms held.
+  room than it keeps (`RESERVE_M` in `body_moves.py`). A move it could stop is not sent. In six
+  simulator runs the moves predicted to have less than 45 mm came up to 14 mm nearer to a stop than
+  that; the reserve is unmeasured on the real H1-2. A guard stop still ends the run with the arms held.
 - The prediction uses the arm settings of the default whole-body policy, so the program refuses to
   start with another policy, or without the whole-body controller.
 - Before an arm first moves the program counts the views within its reach, for up to three minutes.

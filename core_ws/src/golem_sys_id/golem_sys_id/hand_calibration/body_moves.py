@@ -22,8 +22,8 @@ from golem_safety.arm_guard import ArmGuard, spheres_path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-# SAFETY: m of room beyond the guard's. In two recorded simulator runs the arms came at most
-# 14 mm nearer to stopping the guard than predicted. Unmeasured on the real H1-2
+# SAFETY: m of room beyond the guard's. In six recorded simulator runs the moves predicted to
+# have less than 45 mm came at most 14 mm nearer to a stop. Unmeasured on the real H1-2
 RESERVE_M = 0.025
 ARM_INDEX = {'left': 0, 'right': 1}
 # rad/s: slower arms have arrived; s a goal's motion may take

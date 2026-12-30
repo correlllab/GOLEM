@@ -28,6 +28,8 @@ from std_srvs.srv import Trigger
 from unitree_hg.msg import LowState
 
 ROBOTS = ('h12', 'g1')
+# the goals that drive Nav2 directly; the skills check the workspace themselves
+NAV2_GOALS = ('navigate_to_pose', 'navigate_through_poses')
 ARMS = ('left', 'right')
 # camera -> its colour topic under /realsense/<camera>/. The hands' D405s publish a
 # rectified colour image, the head's D435 a raw one.

@@ -21,6 +21,7 @@ from golem_slam.workspace import WorkspaceState
 from rosidl_runtime_py import message_to_ordereddict
 
 from .goals import Refused
+from .interfaces import NAV2_GOALS
 
 Arm = Literal['left', 'right']
 # auto: the skill takes the closer one, or for place the one that holds; no empty string, which
@@ -202,6 +203,8 @@ class Toolbox:
                   'status': 'succeeded' if call.succeeded else 'failed'}
         if call.error:
             answer['error'] = call.error
+        elif not call.succeeded and call.name in NAV2_GOALS and self._agent.drive_stopped:
+            answer['error'] = self._agent.drive_stopped
         if call.result is not None:
             answer['result'] = message_to_ordereddict(call.result)
         if goal_id in self._walks:
@@ -293,8 +296,9 @@ class Toolbox:
         """
         Walk to a pose on the map, round obstacles. See pose_map in get_state.
 
-        Refused while the arms are out or a hand may hold something: navigate walks then. Nav2
-        ends near the pose: the result's still_missing is what step would have to add.
+        The arms stay as they are, also with something in a hand. If a hand is over a table or
+        shelf, step back first: the walk does not start there. Nav2 ends near the pose: the
+        result's still_missing is what step would have to add.
         """
         target = PoseStamped()
         target.header.frame_id = 'map'

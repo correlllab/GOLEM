@@ -22,7 +22,6 @@
   <depend>unitree_hg</depend>
   <exec_depend>ament_index_python</exec_depend>
   <!-- the arms' home posture -->
-  <exec_depend>golem_control</exec_depend>
   <!-- the workspace state's format -->
   <exec_depend>golem_slam</exec_depend>
   <exec_depend>launch</exec_depend>

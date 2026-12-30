@@ -25,7 +25,6 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_prefix
-from golem_control.model.profile import load_profile
 from golem_slam.workspace import WorkspaceState
 import rclpy
 from rclpy.action import ActionClient
@@ -40,7 +39,7 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .goals import GoalCall, Refused
-from .interfaces import actions, ARMS, ROBOTS, services, streams
+from .interfaces import actions, NAV2_GOALS, ROBOTS, services, streams
 
 # a reader that falls behind gets the newest sample, never a queue of old ones
 NEWEST_ONLY = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
@@ -61,15 +60,8 @@ EXIT_CANCEL_SEC = 12.0
 # goal swings the arm hard enough to upset the balance
 HAND_STEP_MAX_M = 0.10
 HAND_STEP_MAX_RAD = 0.35
-# s of wall time a measured hand pose (25 Hz), arm joint (100 Hz) or gripper state (10 Hz) holds
+# s of wall time a measured hand pose (25 Hz) holds
 HAND_POSE_MAX_AGE_SEC = 0.5
-# rad: how far an H1-2 arm joint may be from golem_control's 'home' for a direct Nav2 goal
-HOME_JOINT_TOL = 0.12
-# mm: a Magpie gripper between these openings may hold something, as golem_skills judges it
-GRIPPER_SHUT_MM = 2.0
-GRIPPER_OPEN_MM = 90.0
-# the goals that drive Nav2 directly; the skills check the workspace themselves
-NAV2_GOALS = ('navigate_to_pose', 'navigate_through_poses')
 
 
 def pose_step(start, end):
@@ -106,11 +98,11 @@ class AgentNode(Node):
         # stream name -> its newest message, None before the first
         self.stream_table = streams(self.robot)
         self.latest = dict.fromkeys(self.stream_table)
-        self._profile = load_profile(self.robot)
         # joint name -> (position rad, velocity rad/s or None). By name, as several nodes
         # publish /joint_states, each its own joints
         self.joints = {}
-        self._joint_heard = {}
+        # why the workspace node stopped the drive of the last motion, ''
+        self.drive_stopped = ''
         # stream name -> monotonic s its newest message arrived
         self._heard = {}
         self._silent = None
@@ -154,6 +146,9 @@ class AgentNode(Node):
             # a false beat is final: golem_safety's estop latches until it is restarted
             if name == 'heartbeat' and not message.data:
                 self._safety_latched = True
+            if name == 'workspace':
+                stopped = WorkspaceState.from_json(message.data).stopped
+                self.drive_stopped = stopped or self.drive_stopped
 
         return keep
 
@@ -163,7 +158,6 @@ class AgentNode(Node):
             if i < len(message.position):
                 self.joints[name] = (message.position[i], message.velocity[i]
                                      if i < len(message.velocity) else None)
-                self._joint_heard[name] = time.monotonic()
 
     def age(self, name):
         """Return s of wall time since stream `name` last spoke, inf before its first message."""
@@ -213,32 +207,6 @@ class AgentNode(Node):
         state = WorkspaceState.from_json(self.latest['workspace'].data)
         return None if state.ready else f'no workspace to walk in: {state.reason}'
 
-    def _arms_reason(self):
-        """
-        Return why the H1-2's arms keep Nav2 from driving, or None; the G1's never do.
-
-        SAFETY: Nav2 keeps its outline off the walls, not the arms, and the outline fits them
-        only at 'home' with empty hands. The skills that walk bring them there themselves.
-        """
-        if self.robot != 'h12':
-            return None
-        now = time.monotonic()
-        profile = self._profile
-        for name, home in zip(profile.enabled_joints, profile.named_configs['home']):
-            if now - self._joint_heard.get(name, -math.inf) > HAND_POSE_MAX_AGE_SEC:
-                return f'the arms are not measured: no fresh {name}'
-            # not >, so that a NaN reading counts as off
-            if not abs(self.joints[name][0] - home) <= HOME_JOINT_TOL:
-                return (f"the arms are not at 'home' ({name}), where Nav2 allows for them; "
-                        'the navigate and frontier_explore skills walk with the arms as they need')
-        for arm in ARMS:
-            if self.age(f'{arm}_gripper') > HAND_POSE_MAX_AGE_SEC:
-                return f'the {arm} gripper is silent, so it may hold something'
-            opening = self.latest[f'{arm}_gripper'].position
-            if not (opening <= GRIPPER_SHUT_MM or opening >= GRIPPER_OPEN_MM):
-                return f'the {arm} hand may hold something: open or close it fully first'
-        return None
-
     def _hand_reason(self, goal):
         """Return why a /grasp_frame_target goal may not be sent, or None."""
         targets = {'left': goal.left, 'right': goal.right}
@@ -280,11 +248,12 @@ class AgentNode(Node):
         with self._motion_lock:
             reason = self.halt_reason() or self._motion_reason()
             if reason is None and name in NAV2_GOALS:
-                reason = self._workspace_reason() or self._arms_reason()
+                reason = self._workspace_reason()
             if reason is None and name == 'grasp_frame_target':
                 reason = self._hand_reason(goal)
             if reason is not None:
                 raise Refused(f'{name}: {reason}')
+            self.drive_stopped = ''
             self._motion = GoalCall(name, client, goal, self.get_logger())
             return self._motion
 

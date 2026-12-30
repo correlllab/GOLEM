@@ -177,6 +177,9 @@ def test_parses_claudes_events():
     for model, entries in (('claude-y', [('model', 'claude-y')]), ('<synthetic>', [])):
         assert chat.parse(json.dumps({'type': 'assistant', 'session_id': 's', 'message': {
             'model': model, 'content': []}})) == ('s', entries)
+    assert chat.parse(f'{chat.WARNING}DOMAIN 0\n') == (None, [('warning', 'DOMAIN 0')])
+    assert chat.parse('golem_cli.sh: no node\n') == \
+        (None, [('error', 'golem_cli.sh: no node')])
     assert chat.parse('{"type":"system"}\n') == (None, []) == chat.parse('\n')
 
 

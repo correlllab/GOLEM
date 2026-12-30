@@ -240,6 +240,6 @@ class WorkspaceState:
             workspace = given['workspace']
             return cls(given['ready'] is True and workspace is not None, str(given['reason']),
                        None if workspace is None else Workspace(**workspace),
-                       str(given['stopped']), given['arms_block'] is True)
+                       str(given['stopped']), given.get('arms_block') is True)
         except (ValueError, TypeError, KeyError) as error:
             return cls(False, f'the workspace state cannot be read: {error}')

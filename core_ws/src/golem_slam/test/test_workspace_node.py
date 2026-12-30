@@ -478,6 +478,10 @@ def test_a_drive_does_not_start_with_a_hand_over_something(world, yaw):
     state = world.node.state()
     assert 'step away from it first' in state.stopped and state.arms_block
     world.driving = False
+    world.node._hold('the map is old')
+    state = world.node.state()
+    assert state.stopped == 'the map is old' and not state.arms_block
+    world.driving = False
     time.sleep(1.1)
     world.velocity, world.driving = -0.15, True
     assert world.wait(lambda: world.speed() == -0.15)

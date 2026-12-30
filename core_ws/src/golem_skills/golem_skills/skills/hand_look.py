@@ -11,8 +11,8 @@ first, look_aim.py),
 then a sweep (hand_look(): a few steps, both hands at once, solved for the
 support's height, stopping at the first that finds the target), writing what it
 finds to the memory (target_memory.py). Each look moves the looking arms in one
-move (direct when its IK solution is near the arm's configuration now, planned
-otherwise; an arm that does not look keeps its pose), takes each looking hand
+planned move, the looks whose IK solution is near the arm's configuration now first
+(an arm that does not look keeps its pose), takes each looking hand
 camera's first frame captured after the arms settled, and runs the head
 camera's pipeline on it: the node's box source (box_sources.py, boxes():
 where the memory places the object, else what its name fits), SAM's mask of
@@ -79,7 +79,7 @@ AIM_MAX_MOVES = 3
 # whose IK solution is nearest the arm's configuration now
 LOOK_ROLLS_DEG = (0.0, 90.0, -90.0, 180.0)
 # rad: a look whose IK solution moves no arm joint further than this from where it is
-# now is near, and goes as a direct (split, unplanned) move. On golem_upper_ik's IK
+# now is near: near looks go first, and only they go while a hand holds. On golem_upper_ik's IK
 # model from 'prep', the nearest roll of every Blocks look (both tables' stance
 # bands) moved its joint that moved most 1.23 rad at most (an elbow), where the
 # planner's IK for the hand-down looks swung the wrist roll about 3 rad and the
@@ -91,10 +91,11 @@ LOOK_TRAVEL_ENOUGH_RAD = 0.8
 # look has up to 32 per arm (7 rungs at 4 rolls, 4 no-turn tries), and in the Blocks sim
 # the first 12 by the hand's turn were all refused while a later one was near
 LOOK_ASSESS_MAX = 40
+# rad: the same for an arm that does not look: it stays, but for the planner's own rounding
+LOOK_STAY_TRAVEL_RAD = 0.2
 # rad: a near look keeps every arm joint at least this far inside its limits
 LOOK_MIN_MARGIN_RAD = 0.05
-# m: a direct look keeps the pinch point this far above the support at both ends of
-# its straight path (the split move goes about straight between them)
+# m: a look keeps the pinch point this far above the support at both ends of its way
 LOOK_SUPPORT_CLEARANCE_M = 0.08
 # m: half the side of the object the looks frame whole (the Blocks task's 5 cm cubes);
 # a larger object is cut sooner and found by a step further from it
@@ -448,8 +449,7 @@ class HandLook:
         The steps are the profile's sweep design for the support's height
         (look_aim.sweep_targets; the height from support_heights()), nearest first. Per
         step each looking arm takes the nearest look rank_looks finds among the rolls of
-        LOOK_ROLLS_DEG (roll 0, the design's, first while near); a step whose looks are
-        all near goes as a direct move, else planned; an arm with only far looks sits
+        LOOK_ROLLS_DEG (roll 0, the design's, first while near); an arm with only far looks sits
         the step out while a hand holds something. Arms that do not look keep their
         pose (others_posture). The sweep stops at the first step that finds `obj`
         (every frame on the way refreshes the memory) and takes no step after
@@ -477,7 +477,7 @@ class HandLook:
                 if self.robot_now() > deadline:
                     why.append(f'the sweep stopped after {LOOK_SWEEP_MAX_SEC:.0f} s')
                     return None, '; '.join(why)
-                chosen, plan = {}, False
+                chosen = {}
                 for arm, (point, (pitch, yaw), depth, roll) in step.items():
                     T = cams[arm][0]
                     rolls = [roll] + [roll + math.radians(r) for r in LOOK_ROLLS_DEG if r]
@@ -493,11 +493,10 @@ class HandLook:
                     pick = near[0] if near else (far[0] if far and far_ok else None)
                     if pick is None:
                         why.append(f'{arm}: no near look for sweep step {i} '
-                                   f'({len(far)} far, far looks '
-                                   f'{"allowed" if far_ok else "refused: a hand holds"})')
+                                   + (f'({len(far)} far, refused: a hand holds something)'
+                                      if far else '(none is in reach)'))
                         continue
                     chosen[arm] = pick[1]
-                    plan = plan or not near
                     self._log_choice(f'sweep {i}/{len(targets)} {arm}', pick, bool(near))
                 if not chosen:
                     continue
@@ -507,7 +506,7 @@ class HandLook:
                     obj, list(chosen), f'look sweep {i}/{len(targets)}',
                     self.others_posture(chosen),
                     f'sweep step {i}/{len(targets)} for a support at pelvis z '
-                    f'{support_z:.3f} ({source}; pelvis frame: {where})', run, gh, plan=plan,
+                    f'{support_z:.3f} ({source}; pelvis frame: {where})', run, gh,
                     keep_closed=keep_closed)
                 if sight is not None:
                     return sight, None
@@ -541,7 +540,7 @@ class HandLook:
 
     def recenter(self, arm, gh):
         """
-        Move `arm` back to 'prep' directly when that move is near; return whether it moved.
+        Move `arm` back to 'prep' when that move is near; return whether it moved.
 
         For when no look is near from where the hand is (a look before left it turned
         across the body): the looks are designed from 'prep'. The reach model must pass
@@ -560,10 +559,24 @@ class HandLook:
         self.get_logger().info(f'look: no near look from where the {arm} hand is; back to '
                                f"'prep' first (joint travel {r.travel:.2f} rad)")
         return self.goto_posture(f'{arm} back to prep', self.others_posture({arm: prep}),
-                                 outer_gh=gh, plan=False)
+                                 outer_gh=gh,
+                                 travel_max=self.look_travel_max([arm]))
+
+    def look_travel_max(self, arms):
+        """
+        Return the most (rad) a way to a look may move each arm, or None while no hand holds.
+
+        SAFETY: the planner knows nothing of what a hand holds. The pose of a look can be near
+        and the way to it still a detour that swings the arm: `arms`, which look, then keep to
+        LOOK_NEAR_TRAVEL_RAD, and an arm that does not look stays where it is.
+        """
+        if self.far_looks_allowed():
+            return None
+        return {arm: LOOK_NEAR_TRAVEL_RAD if arm in arms else LOOK_STAY_TRAVEL_RAD
+                for arm in ARMS}
 
     def far_looks_allowed(self):
-        """Return whether a far (planned, reconfiguring) look may go: no hand holds anything."""
+        """Return whether a far (reconfiguring) look may go: no hand holds anything."""
         return all(self.object_memory.held_by(a) is None for a in ARMS)
 
     def hand_poses(self):
@@ -595,14 +608,14 @@ class HandLook:
         `cands`: (arm, pose, rung) tries; `support_z`: the support's height (pelvis frame,
         m). A try whose pinch point would end under LOOK_SUPPORT_CLEARANCE_M above the
         support is dropped. The reach model (golem_upper_ik's IK stepped from the
-        measured joints, the path a direct move takes) assesses the rest in order of
+        measured joints) assesses the rest in order of
         the hand's turn from its pose now (with `in_order`, in the order given), at
         most LOOK_ASSESS_MAX, stopping at the first near one that moves no joint more
         than LOOK_TRAVEL_ENOUGH_RAD. Near: it passes, keeps LOOK_MIN_MARGIN_RAD inside
         the joint limits, moves no arm joint more than LOOK_NEAR_TRAVEL_RAD (its
         `travel`: the joint that moves most, which is what reconfigures the arm; a sum
         over joints would let many small motions hide one swing), and the hand starts
-        above the clearance too (a direct move goes about straight). Far: the other
+        above the clearance too. Far: the other
         tries it passes, by travel. A try it refuses is neither: the IK does not reach
         it. Without the reach model every try left is far, in the order given.
         """
@@ -642,9 +655,9 @@ class HandLook:
         """Log the look chosen for `what`: its travel, margin and how it moves."""
         r = pick[3]
         if r is None:
-            self.get_logger().info(f'look: {what} {pick[2]}: no reach model; planned move')
+            self.get_logger().info(f'look: {what} {pick[2]}: no reach model')
             return
-        how = 'direct' if near else 'planned (far)'
+        how = 'near' if near else 'far'
         self.get_logger().info(
             f'look: {what} {pick[2]}: joint travel '
             f'{"?" if r.travel is None else f"{r.travel:.2f}"} rad ({r.travel_joint}), '
@@ -682,7 +695,7 @@ class HandLook:
         LOOK_ROLLS_DEG, and the hand's pose now shifted without turning
         (look_from_pose), those that frame the point's cube whole, for the arm on the
         point's side, then the other. rank_looks orders them by the joint travel of
-        their IK solution; the near ones go first, as direct moves; far ones (planned)
+        their IK solution; the near ones go first, far ones
         only when no near one sees it and no hand holds anything. At most AIM_MAX_MOVES
         moves; the first that sees `obj` is returned.
         """
@@ -705,7 +718,8 @@ class HandLook:
         far_ok = self.far_looks_allowed()
         order = [(c, True) for c in near] + ([(c, False) for c in far] if far_ok else [])
         if not order:
-            why.append(f'no near aimed look ({len(far)} far, refused: a hand holds)')
+            why.append(f'no near aimed look, and {len(far)} far one(s) refused: a hand holds '
+                       'something' if far else 'no aimed look is in the arms\' reach')
             return None, '; '.join(why)
         for (arm, pose, rung, r), is_near in order[:AIM_MAX_MOVES]:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
@@ -716,7 +730,7 @@ class HandLook:
             sight, reason = self._look_from(
                 obj, [arm], label, self.others_posture({arm: pose}),
                 f'the {arm} hand aimed at pelvis ({point_p[0]:.2f}, {point_p[1]:.2f}, '
-                f'{point_p[2]:.2f})', run, gh, plan=not is_near, keep_closed=keep_closed)
+                f'{point_p[2]:.2f})', run, gh, keep_closed=keep_closed)
             if sight is not None:
                 return sight, None
             why.append(reason)
@@ -739,13 +753,16 @@ class HandLook:
         o = self._transform_pose(Pose(orientation=Quaternion(w=1.0)), child, parent)
         return None if o is None else pose_to_matrix(o)
 
-    def _look_from(self, obj, arms, name, posture, where, run, gh, plan=True,
+    def _look_from(self, obj, arms, name, posture, where, run, gh,
                    keep_closed=False):
         """
         Move to `posture` (`name` in the log) and look for `obj` with `arms`' cameras.
 
-        `plan`: whether the move is planned; else a direct move, split into short goals
-        (base._send_grasp_move); `keep_closed`: the looking hands hold something and
+        SAFETY: the move is planned: only the planner knows what stands beside the object, such
+        as the edge of the sink it lies in. Without a way there is no look from there, and the
+        hands stay where they are. Only while the balance guard warns do hands go straight,
+        inward (base.goto_posture).
+        `keep_closed`: the looking hands hold something and
         do not open. Returns (Sighting, None) or (None, why naming `where` the hands
         looked from).
         """
@@ -757,13 +774,16 @@ class HandLook:
         for arm in ([] if keep_closed else arms):
             if not self.open_gripper(arm):
                 return None, f'the {arm} gripper did not open for the look'
-        if not self.goto_posture(name, posture, outer_gh=gh, plan=plan):
+        if not self.goto_posture(name, posture, outer_gh=gh,
+                                 travel_max=self.look_travel_max(arms)):
             # The look needs the camera above the workspace, not the exact
             # posture: the wrist yaw can pin at its limit a few cm short, and
             # the frame's own TF places what it sees. Only a halt stops it.
             halt = self.arm_halt_reason()
             if halt is not None or gh.is_cancel_requested:
                 return None, f'the move to {name!r} failed: {halt or "canceled"}'
+            if self._last_planning_failed:
+                return None, f'no way to {name!r}: {self._last_plan_message}'
             self.get_logger().warn(
                 f'look: {name!r} was not reached; looking from where the hand stopped')
         self.get_clock().sleep_for(RclpyDuration(seconds=LOOK_SETTLE_SEC))

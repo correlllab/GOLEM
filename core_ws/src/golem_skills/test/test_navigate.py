@@ -141,3 +141,12 @@ def test_no_walk_with_the_arms_outside_nav2s_outline(state, reason):
     assert reason in arms._walk_to(1.0, 0.0, 0.0, None, None)
     if state.keys() & {'held', 'empty', 'halt', 'silent'}:
         assert arms.sent == []
+
+
+def test_a_find_says_where_and_how_large():
+    """The text has the detection's middle and size, which tell a wrong object from the right."""
+    import numpy as np
+    from golem_skills.skills.navigate import place_text
+    cloud = np.random.default_rng(0).uniform((1.0, 0.0, 0.0), (1.1, 0.4, 0.2), (4000, 3))
+    text = place_text(cloud)
+    assert 'pelvis (1.05, 0.20, 0.10) m' in text and '10 x 38 x 19 cm' in text

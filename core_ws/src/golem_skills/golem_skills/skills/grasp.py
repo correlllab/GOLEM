@@ -52,6 +52,7 @@ from ..grasp_synthesis.common import (above_support, EXTENT_PERCENTILE, pose_at,
                                       robust_extents)
 from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
+from ..pelvis_watch import pelvis_walked
 from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
                                 pose_quat, pose_to_matrix, pose_xyz, quat_geodesic,
                                 transform_to_matrix)
@@ -472,12 +473,6 @@ MIN_STEP_HINT_M = 0.06
 # stops farther from was not reached for its route (a joint pinned on the way), which
 # no step measures (Blocks sim: stops 17-34 cm out became 19-35 cm step hints)
 SHORTFALL_NEAR_M = 0.05
-# m, deg: the pelvis moving this far from where the grasp saw the object voids every
-# plan made since (the standing robot walked 32 cm toward the table under a reach in
-# the Blocks sim); the grasp stops. The turn bound is above the
-# lean a reach itself causes (6-12 deg measured; RobotProfile.reach_lean).
-PELVIS_WALK_MAX_M = 0.10
-PELVIS_WALK_MAX_DEG = 15.0
 # candidates, those that missed by the least, a no-reachable refusal re-checks at each
 # displacement step_search tries (at most 8 + 4 x 6): about 0.2 s a check, so at most
 # about 13 s
@@ -1490,20 +1485,14 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         Return why the grasp must stop because the pelvis walked off, or None.
 
         Against the pelvis's world pose when the grasp saw its object (self._seen_from,
-        set in _grasp): more than PELVIS_WALK_MAX_M or PELVIS_WALK_MAX_DEG voids every
-        plan since. None without the world TF or a sighting pose.
+        set in _grasp): a pelvis that left its place (pelvis_watch.pelvis_walked) voids
+        every plan since. None without the world TF or a sighting pose.
         """
         seen = getattr(self, '_seen_from', None)
-        now = self._pelvis_in_world() if seen is not None else None
-        if now is None:
-            return None
-        D = np.linalg.inv(seen) @ now
-        moved = float(np.linalg.norm(D[:2, 3]))
-        turned = abs(math.degrees(math.atan2(D[1, 0], D[0, 0])))
-        if moved <= PELVIS_WALK_MAX_M and turned <= PELVIS_WALK_MAX_DEG:
-            return None
-        return (f'the pelvis moved {moved * 100:.0f} cm and turned {turned:.0f} deg since the '
-                'object was seen (the robot walked): every plan is void, stopped')
+        walked = pelvis_walked(seen, self._pelvis_in_world()) if seen is not None else None
+        return None if walked is None else (
+            f'the pelvis {walked} since the object was seen (the robot walked): every plan is '
+            'void, stopped')
 
     def _stage_or_stay(self, name, posture, gh, must_arrive=''):
         """

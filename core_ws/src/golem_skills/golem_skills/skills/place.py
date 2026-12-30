@@ -809,6 +809,7 @@ class PlaceSkill(PlaceServo):
             if top_p is None:
                 return run.abort(f'place target: TF {entry.frame} -> pelvis unavailable')
             top_w, seen_by = pose_at(entry.point), 'caller, who pointed at it'
+            seen_from = None
         else:
             # the head camera, then the FREE hand's camera (aimed where the memory last
             # saw the target, else from its fixed look posture): the holding hand is not
@@ -827,7 +828,10 @@ class PlaceSkill(PlaceServo):
                 top_p = self.memory_point_in_pelvis(replace(found.entry, point=found.entry.top))
                 if top_p is None:
                     return run.abort(f'place target: TF {found.entry.frame} -> pelvis unavailable')
-            top_w = self.pelvis_point_in_world(top_p, found.seen_from)
+            seen_from = found.seen_from
+            top_w = self.pelvis_point_in_world(top_p, seen_from)
+        if seen_from is None:
+            seen_from = self._pelvis_in_world()
         self.publish_tf(approach_target_tf(
             self.world_frame if top_w is not None else 'pelvis',
             top_w if top_w is not None else pose_at(top_p),
@@ -852,8 +856,12 @@ class PlaceSkill(PlaceServo):
         # be biased onto a support under it)
         self._servo_top_w = top_w
         aim_p, aim_w = self._tower_aim(place, top_p, top_w)
-        frame, label, err = self._carry_to_release(
-            run, gh, arm, place, aim_p, aim_w, height, mine)
+        # SAFETY: the release pose stands still in the world, so on a base that slides the
+        # hand would reach after it, away from the body. Then the arms stop and hold still
+        # relative to the body, the object in the hand.
+        with self.watch_pelvis(seen_from):
+            frame, label, err = self._carry_to_release(
+                run, gh, arm, place, aim_p, aim_w, height, mine)
         if err:
             return run.abort(err)
 

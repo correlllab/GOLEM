@@ -91,6 +91,7 @@ class MotionRun(GoalRun):
         self._label = label
         node._arm_halt_reason = None
         node._stance_halt = None
+        node._slid = None
 
     def _message(self, text):
         """Identify the skill in a shared node log."""

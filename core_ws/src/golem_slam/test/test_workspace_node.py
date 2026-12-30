@@ -8,8 +8,9 @@ from types import SimpleNamespace
 os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
 from action_msgs.srv import CancelGoal  # noqa: E402
-from geometry_msgs.msg import PointStamped, TransformStamped, Twist  # noqa: E402
-from nav_msgs.msg import OccupancyGrid  # noqa: E402
+from geometry_msgs.msg import (  # noqa: E402
+    Point32, PointStamped, Polygon, PoseStamped, TransformStamped, Twist)
+from nav_msgs.msg import OccupancyGrid, Path  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import rclpy  # noqa: E402
@@ -17,12 +18,14 @@ from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
+from rclpy.serialization import serialize_message  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
 
 from golem_slam import places  # noqa: E402
 from golem_slam.workspace import FORBIDDEN, NO_SAY, WorkspaceState  # noqa: E402
 from golem_slam.workspace_node import (  # noqa: E402
-    map_jump, MASK_CELLS, pad_mask, read_file, shows_keepout, WorkspaceNode)
+    map_jump, MASK_CELLS, pad_mask, PATH_MAX_AGE, read_file, shows_keepout,
+    too_narrow_for_the_arms, WorkspaceNode)
 
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 SQUARE = [(0.0, 0.0), (6.0, 0.0), (6.0, 6.0), (0.0, 6.0)]
@@ -42,10 +45,13 @@ class _World:
         self.cancels, self.mapping, self.planning, self.mask = 0, True, True, None
         # TF goes on; Nav2 sends 0.3 m/s ahead; the speeds that came through the node
         self.tracking, self.driving, self.passed, self.velocity = True, False, [], 0.3
+        # how far ahead the outline reaches, m, or None for no outline; a mapped cell or None
+        self.reach, self.occupied = 0.49, None
         self.helper = rclpy.create_node('workspace_test_world')
         self.tf = TransformBroadcaster(self.helper)
         self.helper.create_timer(0.02, self._broadcast)
         self.maps = self.helper.create_publisher(OccupancyGrid, '/projected_map', LATCHED)
+        self.outlines = self.helper.create_publisher(Polygon, '/local_costmap/footprint', 1)
         self.costmaps = self.helper.create_publisher(
             OccupancyGrid, '/global_costmap/costmap', LATCHED)
         self.helper.create_subscription(OccupancyGrid, '/workspace/global_keepout',
@@ -68,7 +74,8 @@ class _World:
         self.executor.add_node(self.node)
         self.thread = threading.Thread(target=self.executor.spin, daemon=True)
         self.thread.start()
-        assert self.wait(self._located) and self.wait(lambda: not self.node.map_quiet())
+        assert self.wait(self._located) and self.wait(lambda: not (
+            self.node.map_quiet() or self.node.outline_fault()))
 
     def _located(self):
         """Return whether the node knows where the robot is."""
@@ -80,7 +87,17 @@ class _World:
     def _plan(self):
         """Send the map, and the mask as the planner's costmap."""
         if self.mapping:
-            self.maps.publish(OccupancyGrid())
+            grid = OccupancyGrid()
+            if self.occupied is not None:
+                grid.info.resolution, grid.info.width, grid.info.height = 0.1, 1, 1
+                grid.info.origin.position.x = self.occupied[0] - 0.05
+                grid.info.origin.position.y = self.occupied[1] - 0.05
+                grid.data = [100]
+            self.maps.publish(grid)
+        if self.reach is not None:
+            self.outlines.publish(Polygon(points=[
+                Point32(x=float(x), y=float(y)) for x, y in (
+                    (-0.2, -0.275), (self.reach, 0.0), (0.41, 0.33), (-0.2, 0.275))]))
         if self.planning and self.mask is not None:
             self.mask.header.stamp = self.helper.get_clock().now().to_msg()
             self.costmaps.publish(self.mask)
@@ -427,21 +444,151 @@ def test_the_stop_margin_holds_the_commands_too(world):
     assert world.wait(lambda: world.speed() == 0.0, timeout=1.0)
 
 
-def test_a_drive_with_the_arms_away_from_home_is_logged(world, monkeypatch):
-    """Nav2's outline covers the hands only at home: elsewhere each drive says so, and goes on."""
-    logged, hand = [], [0.466, 0.21]
-    lookup = world.node._lookup
-    monkeypatch.setattr(world.node, 'hands', [['left_grasp_frame', 0.466, 0.2095]])
-    monkeypatch.setattr(world.node, '_lookup', lambda parent, child: (
-        ((*hand, 0.0), None) if child == 'left_grasp_frame' else lookup(parent, child)))
-    monkeypatch.setattr(world.node, 'get_logger', lambda: SimpleNamespace(
-        warn=lambda text, **_: logged.append(text), info=lambda *_: None))
+def test_no_drive_with_an_arm_too_far_out(world):
+    """SAFETY: past reach_max Nav2 does not look, so the commands are zero until the arm is in."""
+    world.reach = 1.1
+    world.driving = True
+    assert world.wait(lambda: world.cancels > 0) and world.speed() == 0.0
+    assert '1.10 m' in world.node.outline_fault()
+    world.driving, world.reach = False, 0.6
+    assert world.wait(lambda: not world.node.outline_fault())
+    time.sleep(1.1)
     world.driving = True
     assert world.wait(lambda: world.speed() == 0.3)
-    assert not logged
-    hand[:] = 0.25, 0.28  # golem_skills' prep
-    assert world.wait(lambda: logged)
-    assert 'left_grasp_frame' in logged[0] and world.speed() == 0.3
+
+
+def test_no_drive_without_the_outline(world):
+    """SAFETY: once the outline stops coming nobody knows where the arms are."""
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    world.reach = None
+    assert world.wait(lambda: world.speed() == 0.0, timeout=4.0)
+    assert 'no outline' in world.node.outline_fault()
+
+
+@pytest.mark.parametrize('yaw', [0.0, 2.0])
+def test_a_drive_does_not_start_with_a_hand_over_something(world, yaw):
+    """SAFETY: Nav2 clears what the hand is over; only away from it may it go."""
+    world.robot = (3.0, 3.0, yaw)
+    world.reach = 0.8
+    world.occupied = (3.0 + 0.7 * math.cos(yaw), 3.0 + 0.7 * math.sin(yaw))
+    time.sleep(0.4)
+    world.driving = True
+    assert world.wait(lambda: world.cancels > 0) and not any(world.passed)
+    assert 'step away from it first' in world.node.state().stopped
+    world.driving = False
+    time.sleep(1.1)
+    world.velocity, world.driving = -0.15, True
+    assert world.wait(lambda: world.speed() == -0.15)
+    # the walk after it is asked anew
+    world.velocity = 0.3
+    assert world.wait(lambda: world.speed() == 0.0)
+    assert 0.3 not in world.passed
+
+
+@pytest.mark.parametrize('order, held', [
+    ((-0.1, 0.0, 0.0), False), ((-0.1, 0.05, 0.0), False), ((0.0, -0.1, 0.0), True),
+    ((0.0, 0.1, 0.0), True), ((0.1, 0.0, 0.0), True), ((-0.1, 0.0, 0.1), True)])
+def test_the_way_off_a_table_leads_away_from_all_of_it(order, held):
+    """SAFETY: a hand over a table's edge may leave it, but not turn there or go along it."""
+    grid = OccupancyGrid()
+    grid.info.resolution, grid.info.width, grid.info.height = 0.1, 1, 9
+    grid.info.origin.position.x, grid.info.origin.position.y = 0.6, -0.45
+    grid.data = [100] * 9
+    node = SimpleNamespace(map_raw=serialize_message(grid),
+                           outline=np.array([(0.8, -0.3), (0.8, 0.3), (-0.2, 0.2), (-0.2, -0.2)]),
+                           footprint=np.array([(0.2, -0.2), (0.2, 0.2), (-0.2, 0.2),
+                                               (-0.2, -0.2)]))
+    why = WorkspaceNode.start_fault(node, (0.0, 0.0, 0.0), order)
+    assert ('step away from it first' in why) == held and not node.started
+
+
+def _door(width, centre=0.0):
+    """Return a map (0.05 m cells) of a wall across x = 2 with a door `width` m wide."""
+    grid = OccupancyGrid()
+    grid.info.resolution, grid.info.width, grid.info.height = 0.05, 80, 120
+    grid.info.origin.position.y = -3.0
+    y = -3.0 + (np.arange(120) + 0.5) * 0.05 - centre
+    cells = np.zeros((120, 80), dtype=np.int8)
+    cells[np.abs(y) > width / 2.0, 39:41] = 100
+    grid.data = cells.ravel().tolist()
+    return grid
+
+
+BODY = np.array([(0.49, -0.28), (0.49, 0.28), (0.41, 0.33), (-0.2, 0.275), (-0.2, -0.275),
+                 (0.41, -0.33)])
+# the arms at 'prep', with their padding
+ARMS = np.array([(0.49, -0.28), (0.49, 0.28), (0.2, 0.46), (-0.2, 0.46), (-0.2, -0.46),
+                 (0.2, -0.46)])
+
+
+@pytest.mark.parametrize('width, told', [(0.6, False), (0.9, True), (1.2, False)])
+@pytest.mark.parametrize('beside', [0.0, 0.2])
+def test_a_door_only_the_arms_do_not_fit_through_is_told(width, told, beside):
+    """Not one the body does not fit through either, nor a wide one the path cuts close."""
+    path = np.array([(1.2, beside), (3.5, beside)])
+    far = too_narrow_for_the_arms(_door(width), path, ARMS, BODY)
+    assert (far is not None) == told
+    if told:
+        assert 0.0 < far < 1.0
+
+
+def test_a_narrow_door_farther_on_is_not_told_yet():
+    """What ended the drive is near: a door 1.5 m ahead did not."""
+    path = np.array([(0.0, 0.0), (3.5, 0.0)])
+    assert too_narrow_for_the_arms(_door(0.9), path, ARMS, BODY) is None
+
+
+@pytest.mark.parametrize('door, half, home, told', [
+    (0.9, 0.46, 0.46, 'even with the arms drawn in: take another way'),
+    (1.1, 0.65, 0.46, "draw them in to 'home' first"),
+    (0.9, 0.65, 0.46, 'even with the arms drawn in: take another way'),
+    (0.9, 0.46, None, 'without; take another way')])
+def test_drawing_the_arms_in_is_advised_only_where_that_helps(door, half, home, told):
+    """At 'home', or before a door too narrow for it as well, the agent would go in circles."""
+    def reaching(y):
+        """Return the outline with the arms `y` m out to each side."""
+        return np.array([(0.49, -0.28), (0.49, 0.28), (0.2, y), (-0.2, y), (-0.2, -y), (0.2, -y)])
+    grid = _door(door)
+    node = SimpleNamespace(
+        map_raw=serialize_message(grid), footprint=BODY, outline=reaching(half),
+        arms_home=None if home is None else reaching(home), outline_fault=lambda: '')
+    path = Path()
+    for x in (1.2, 3.5):
+        pose = PoseStamped()
+        pose.pose.position.x = x
+        path.poses.append(pose)
+    WorkspaceNode._on_path(node, path)
+    assert 'too narrow for the arms' in node.narrow and told in node.narrow
+    assert ('draw them in' in node.narrow) == told.startswith('draw')
+    path.poses[1].pose.position.x = -1.0
+    WorkspaceNode._on_path(node, path)
+    assert node.narrow == ''
+
+
+def test_the_state_tells_of_the_narrow_way_until_it_is_old(world):
+    """Whoever sent the drive reads it from the state, for PATH_MAX_AGE after the last path."""
+    world.node.narrow, world.node.path_came = 'too narrow', time.monotonic()
+    assert world.node.state().stopped == 'too narrow'
+    world.node.path_came -= PATH_MAX_AGE + 1.0
+    assert world.node.state().stopped == ''
+
+
+def test_a_hand_that_comes_over_something_later_does_not_end_the_drive(world):
+    """Only a start is asked: on the way Nav2 itself keeps the outline off the obstacles."""
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    world.reach, world.occupied = 0.8, (3.7, 3.0)
+    time.sleep(0.5)
+    assert world.speed() == 0.3 and not world.cancels
+
+
+def test_what_stands_against_the_body_does_not_hold_a_start(world):
+    """A cell under the body's own outline is not the arms': Nav2 may walk away from it."""
+    world.occupied = (3.3, 3.0)
+    time.sleep(0.4)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
 
 
 def test_a_velocity_that_is_no_number_is_zero(world):

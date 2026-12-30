@@ -320,12 +320,15 @@ def _arm_node(profile=H12, empty=True, reach=None, held=None, lost=()):
         t.transform.translation.x, t.transform.translation.z = x, z
         t.transform.translation.y = y if arm == 'left' else -y
         return t
-    return SimpleNamespace(
+    node = SimpleNamespace(
         tf_buffer=SimpleNamespace(lookup_transform=lookup), _step_balls=None,
         robot=profile,
         object_memory=SimpleNamespace(held_by=lambda arm: held if arm == 'right' else None,
                                       held_reach=lambda arm: reach if arm == 'right' else None),
         _hand_empty=lambda arm: empty or arm == 'left', _step_over_floor=lambda points: points)
+    node._hand_extent = lambda arm: StepSkill._hand_extent(node, arm)
+    node._hand_full = lambda arm: StepSkill._hand_full(node, arm)
+    return node
 
 
 @pytest.mark.parametrize('kw, radius', [
@@ -341,6 +344,17 @@ def test_the_arms_are_read_with_what_they_hold(kw, radius):
     assert hands[hands[:, 1] < 0.0][0] == pytest.approx(
         (0.5, -0.25, 1.1, radius, radius if kw else 0.0))
     assert node._step_balls is balls
+
+
+def test_nav2s_outline_is_told_what_each_hand_holds():
+    """A sphere in each hand's own frame, as wide as the step counts the hand."""
+    node, sent = _arm_node(held='pan', empty=False, reach=0.3), {}
+    node._hand_extent_pubs = {arm: SimpleNamespace(publish=lambda msg, arm=arm: sent.update(
+        {arm: msg})) for arm in ('left', 'right')}
+    StepSkill._publish_hand_extents(node)
+    assert sent['right'].header.frame_id == 'right_grasp_frame'
+    assert sent['right'].scale.x == pytest.approx(0.66)
+    assert sent['left'].scale.x == pytest.approx(2 * H12.hand_size)
 
 
 def test_a_g1s_arms_count_with_its_own_sizes():

@@ -10,9 +10,6 @@ directory.
   `/livox/lidar` and `/livox/imu`, stamped `livox_frame`. FAST-LIO is the only
   odometry. The bringups include it: the H1-2's with `use_nav` (`use_slam` on
   the `lmg_*` ones), the G1's `g1_core.launch.py` with `use_nav`.
-  `arm_footprint` (default `true`) widens the local costmap's footprint by the
-  arms (`dynamic_footprint`, below); `false` keeps it `nav2.yaml`'s body
-  polygon and leaves that node out, as the `lmg_*` bringups do.
   `nav_cmd_vel_topic` (default `/cmd_vel`) is the topic Nav2's velocity
   smoother publishes on; the `lmg_*` bringups pass `/nav_cmd_vel`.
 
@@ -66,13 +63,16 @@ The same nodes, executables and remaps on every robot:
 - `dynamic_footprint`: the local costmap's footprint (`/local_costmap/footprint`,
   `geometry_msgs/Polygon`) at 5 Hz, the convex hull on the floor of `nav2.yaml`'s
   local footprint (the body, which it never shrinks below) and the padded collision
-  boxes of `pipeline.yaml`'s `footprint.arm_links`, posed by TF. While a
-  `/grasp_frame_target` goal is accepted, executing or cancelling, before the arm
-  controller's first `/left_grasp_frame_pose` and while an arm link has no TF
-  within 0.5 s, it is the body alone, so a hand
-  reaching for a handle or a counter does not stop the base. The global costmap
-  keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
-- `workspace`: passes Nav2's velocities on while the robot's pose is fresh, and keeps the
+  boxes of `pipeline.yaml`'s `footprint.arm_links`, posed by TF, and of a sphere
+  round each hand and what it holds (`/hand_extent/left`, `/hand_extent/right`,
+  `visualization_msgs/Marker`, from `golem_skills`; until both have come every arm
+  box counts 0.15 m wider). While an arm link has no TF within 0.5 s nothing is
+  published, and Nav2 does not drive. The global costmap keeps `nav2.yaml`'s fixed
+  footprint: planned paths do not change with the arms and can lead through a gap
+  they do not fit through, where the robot stops;
+- `workspace`: passes Nav2's velocities on while the robot's pose is fresh and the footprint
+  is known and reaches no farther than `footprint.reach_max`. A drive that starts with an arm
+  over something mapped is refused, but for one that leads away from it without a turn. It also keeps the
   polygon that bounds its driving, once confirmed (below);
 - `places`: saves the octree, the floor and the polygon as a named place, when asked (below);
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
@@ -210,7 +210,7 @@ config (`MID360_config.json`, read by the real robot's driver launch), Nav2
 required: `lidar_link` (the URDF link of the raw sensor frame), `scan`
 (`min_height`, `max_height`: the scan band in m above the floor) and
 `level_odom` (`min_floor_depth`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
-and the m of padding `dynamic_footprint` widens the local footprint by). The H1-2's FAST-LIO extrinsic is the URDF's
+and the m of padding `dynamic_footprint` widens the local footprint by; `reach_max`: the m it may reach). The H1-2's FAST-LIO extrinsic is the URDF's
 `livox_link` in `livox_imu_link`; `test/test_navigation_launch.py` checks it
 against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: false`), as
 `body_to_pelvis` reads the file's value, not an estimate.

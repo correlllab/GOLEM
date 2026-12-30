@@ -211,18 +211,20 @@ class WorkspaceState:
     Hold what workspace_node says: whether the robot may search, and in what.
 
     ready: the workspace is confirmed and nothing has put it in doubt; reason: why it is not
-    ready; workspace: the bounds in force, also while not ready after a map jump, or None.
+    ready; workspace: the bounds in force, also while not ready after a map jump, or None;
+    stopped: why a drive was stopped a moment ago, or cannot go on where it is, or ''.
     """
 
     ready: bool
     reason: str
     workspace: Workspace = None
+    stopped: str = ''
 
     def to_json(self):
         """Return the state as the text workspace_node publishes."""
         w = self.workspace
         return json.dumps({
-            'ready': self.ready, 'reason': self.reason,
+            'ready': self.ready, 'reason': self.reason, 'stopped': self.stopped,
             'workspace': None if w is None else {
                 'polygon': w.polygon.tolist(), 'footprint': w.footprint.tolist(),
                 'stop_margin': w.stop_margin}})
@@ -234,6 +236,7 @@ class WorkspaceState:
             given = json.loads(text)
             workspace = given['workspace']
             return cls(given['ready'] is True and workspace is not None, str(given['reason']),
-                       None if workspace is None else Workspace(**workspace))
+                       None if workspace is None else Workspace(**workspace),
+                       str(given['stopped']))
         except (ValueError, TypeError, KeyError) as error:
             return cls(False, f'the workspace state cannot be read: {error}')

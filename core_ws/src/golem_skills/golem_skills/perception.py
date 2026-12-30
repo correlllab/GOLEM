@@ -325,11 +325,15 @@ class Perception:
                 f'frame_to_cloud: mask {mask.shape} != depth {frame.depth.shape}')
         return pts
 
-    def _pelvis_in_world(self, when=None):
-        """Return the pelvis's 4x4 pose in self.world_frame at Time `when` (None: now), or None."""
+    def _pelvis_in_world(self, when=None, wait_sec=0.5):
+        """
+        Return the pelvis's 4x4 pose in self.world_frame at Time `when` (None: now), or None.
+
+        `wait_sec`: s it waits at most for the TF.
+        """
         try:
             tf = self.tf_buffer.lookup_transform(self.world_frame, 'pelvis', when or Time(),
-                                                 timeout=RclpyDuration(seconds=0.5))
+                                                 timeout=RclpyDuration(seconds=wait_sec))
         except TransformException:
             return None
         return transform_to_matrix(tf.transform)

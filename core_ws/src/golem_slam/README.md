@@ -10,9 +10,6 @@ directory.
   `/livox/lidar` and `/livox/imu`, stamped `livox_frame`. FAST-LIO is the only
   odometry. The bringups include it: the H1-2's with `use_nav` (`use_slam` on
   the `lmg_*` ones), the G1's `g1_core.launch.py` with `use_nav`.
-  `arm_footprint` (default `true`) widens the local costmap's footprint by the
-  arms (`dynamic_footprint`, below); `false` keeps it `nav2.yaml`'s body
-  polygon and leaves that node out, as the `lmg_*` bringups do.
   `nav_cmd_vel_topic` (default `/cmd_vel`) is the topic Nav2's velocity
   smoother publishes on; the `lmg_*` bringups pass `/nav_cmd_vel`.
 
@@ -45,7 +42,19 @@ The same nodes, executables and remaps on every robot:
 - `level_odom`: gravity- and floor-aligned `odom`, and `odom → base_footprint`
   per FAST-LIO odometry, with `body → pelvis` at each odometry stamp. With `load_map`
   it gives `odom` the saved place's origin (below);
-- OctoMap (`/projected_map`, the static layer of both costmaps);
+- OctoMap (`/occupied_cells_vis_array`, and by z `/octomap_projected_map`);
+- `floor_map`: the floor's height per 10 cm cell of `map` and the drops below it (`/floor_map`,
+  `sensor_msgs/PointCloud2`, latched, 1 Hz; `kind` 0 floor, 1 assumed floor, 2 drop, 3 floor of
+  the loaded place, not seen since). It follows a map that FAST-LIO tilts by a degree or two,
+  and a ramp. It says how high the floor is, not that it is free. **It is no protection from a
+  stair:** a drop shows only where the lidar gets points below the edge, within 3 m, and a cell
+  that is not in it is unknown. Within about 1.3 m of the robot's first place nobody has seen the
+  floor (`kind` 1): look yourself that nothing lies there.
+  It also makes `/projected_map`, the static layer of both costmaps, from OctoMap's voxels: a
+  cell is blocked by a voxel over the floor beside it (`floor_map.obstacle_min`), not over z = 0,
+  and by a drop of two cells or more that three clouds have shown, 1 s after the first. OctoMap
+  decides as before what is there and when it is gone. Beyond 2 m from known floor, and before any
+  is known, its own judgement by z stays. Where the map tilts down, a thing whose voxel lies under OctoMap's `occupancy_min_z` stays unseen;
 - `level_cloud`: the filtered cloud in `base_footprint` (`/cloud_base_filtered`),
   with stamp-exact lookups and a bounded queue instead of a TF message filter,
   which can stall while the robot walks;
@@ -54,15 +63,18 @@ The same nodes, executables and remaps on every robot:
 - `dynamic_footprint`: the local costmap's footprint (`/local_costmap/footprint`,
   `geometry_msgs/Polygon`) at 5 Hz, the convex hull on the floor of `nav2.yaml`'s
   local footprint (the body, which it never shrinks below) and the padded collision
-  boxes of `pipeline.yaml`'s `footprint.arm_links`, posed by TF. While a
-  `/grasp_frame_target` goal is accepted, executing or cancelling, before the arm
-  controller's first `/left_grasp_frame_pose` and while an arm link has no TF
-  within 0.5 s, it is the body alone, so a hand
-  reaching for a handle or a counter does not stop the base. The global costmap
-  keeps `nav2.yaml`'s fixed footprint, so planned paths do not change with the arms;
-- `workspace`: passes Nav2's velocities on while the robot's pose is fresh, and keeps the
+  boxes of `pipeline.yaml`'s `footprint.arm_links`, posed by TF, and of a sphere
+  round each hand and what it holds (`/hand_extent/left`, `/hand_extent/right`,
+  `visualization_msgs/Marker`, from `golem_skills`; until both have come every arm
+  box counts 0.15 m wider). While an arm link has no TF within 0.5 s nothing is
+  published, and Nav2 does not drive. The global costmap keeps `nav2.yaml`'s fixed
+  footprint: planned paths do not change with the arms and can lead through a gap
+  they do not fit through, where the robot stops;
+- `workspace`: passes Nav2's velocities on while the robot's pose is fresh and the footprint
+  is known and reaches no farther than `footprint.reach_max`. A drive that starts with an arm
+  over something mapped is refused, but for one that leads away from it without a turn. It also keeps the
   polygon that bounds its driving, once confirmed (below);
-- `places`: saves the octree and the polygon as a named place, when asked (below);
+- `places`: saves the octree, the floor and the polygon as a named place, when asked (below);
 - Nav2's navigation half, with `behavior_server`'s `cmd_vel` remapped so every
   Nav2 command goes through the velocity smoother, which publishes on `/cmd_vel`,
   or on `nav_cmd_vel_topic` when that names another topic (the `lmg_*` bringups
@@ -89,21 +101,25 @@ ros2 service call /workspace/clear std_srvs/srv/Trigger     # Nav2 is unbounded 
 
 `confirm` is refused while `/projected_map` has been quiet for `map_timeout` (5 s). A
 confirmed polygon counts as ready in `/workspace/state` only once the planner's costmap
-shows it, and not while the map is quiet. Neither stops a goal that is already running.
+shows it, and not once no new map has come for 2 s.
 
 **The node also stands between Nav2 and the legs**, with or without a polygon: every velocity
 of Nav2 passes through it (`cmd_vel_unchecked` to `cmd_vel_nav`, then the velocity smoother).
 Nav2 does not look at how old the robot's pose is. Once `map` -> `base_footprint` is older
 than 0.5 s, because the lidar, the odometry or SLAM stopped, the node sends zero and cancels
 Nav2's goals. The same drive never goes on by itself: send a new goal once the pose is back.
+It does the same when no new `/projected_map` has come for 2 s, because the node that makes it
+died or hangs: Nav2 would drive on with the last map.
 It stops Nav2 in the same way once the odometry has left the robot with fresh stamps
 ([odometry_watch.py](golem_slam/odometry_watch.py)): the base jumped or moved faster than the
 robot walks, the pelvis changed its height by over 0.2 m in a second, or, while Nav2 drives, the
-base went off the way it was ordered by more than 0.25 m and 0.1 m/s over at most 3 s. The
+base went where its orders of the last 3 s cannot have led it, by more than 0.15 m and 0.1 m/s.
+The robot may follow an order up to 0.7 s late, and ahead and to the side to a different degree. The
 position and the map are then not trusted and **no drive is let through until
 `/workspace/confirm`**, with or without a polygon. The reason is in the log and in
 `/workspace/state`. Support the robot and restart the bringup, unless the scan still fits the
-map in RViz. A slower drift, and a turn that is wrong alone, are not noticed.
+map in RViz. A slower drift, and a turn that is wrong alone, are not noticed. On a diagonal order
+a slide of 0.3 m/s can stay unnoticed when it looks like a robot that follows only a part of it.
 
 Walking the robot faster than 0.5 m/s by any means, Unitree's remote included, looks the same: the
 state says that the position is not known. Mapping goes on, but a place saved then has no
@@ -141,7 +157,8 @@ read it with `golem_slam.workspace.WorkspaceState` and treat a silent one as not
 
 ## Saved places
 
-A place is one named folder with OctoMap's octree of a room and the polygon confirmed in it.
+A place is one named folder with OctoMap's octree of a room, the floor's heights in it and the
+polygon confirmed in it. A place saved before the floor map has no heights and loads as before.
 With the bringup running and the polygon green, save it, and start any later bringup in it:
 
 ```bash
@@ -151,7 +168,8 @@ ros2 run golem_slam place list
 ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen   # every bringup has load_map
 ```
 
-**Read the save's answer**: it says whether the polygon was saved too, and why if not. A save
+**Read the save's answer**: it says whether the floor and the polygon were saved too, and why if
+not. A save
 is refused when it would replace a place that has a polygon by one without. The services behind
 the command are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/places/list`
 (`std_srvs/srv/Trigger`).
@@ -159,7 +177,8 @@ the command are `/places/save` (`custom_ros_messages/srv/SavePlace`) and `/place
 Without `load_map` every bringup starts a new map. With it:
 
 1. OctoMap starts with the saved octree, so `/projected_map`, which Nav2 plans on, and the arm
-   planner's obstacles are there from the start and go on being updated.
+   planner's obstacles are there from the start and go on being updated. So does `floor_map` with
+   the saved heights; what is seen replaces them. The place's files change only with a save.
 2. `level_odom` looks for the robot in the octree with its first second of lidar, from anywhere
    in the room. **Let the robot stand still until it logs `found in the loaded map`.** While it
    logs `not found in the loaded map` there is no `odom` frame and Nav2 does not drive: the room
@@ -191,7 +210,7 @@ config (`MID360_config.json`, read by the real robot's driver launch), Nav2
 required: `lidar_link` (the URDF link of the raw sensor frame), `scan`
 (`min_height`, `max_height`: the scan band in m above the floor) and
 `level_odom` (`min_floor_depth`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
-and the m of padding `dynamic_footprint` widens the local footprint by). The H1-2's FAST-LIO extrinsic is the URDF's
+and the m of padding `dynamic_footprint` widens the local footprint by; `reach_max`: the m it may reach). The H1-2's FAST-LIO extrinsic is the URDF's
 `livox_link` in `livox_imu_link`; `test/test_navigation_launch.py` checks it
 against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: false`), as
 `body_to_pelvis` reads the file's value, not an estimate.

@@ -220,6 +220,7 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
     node.goto_posture = lambda *_a, **_kw: True
     node.publish_tf = lambda *_a, **_kw: None
     node._transform_pose = lambda *_a, **_kw: None
+    node._pelvis_in_world = lambda when=None, wait_sec=0.5: np.eye(4)
     node.gripper_aperture = lambda arm: HELD_MM if arm == 'left' else 106.0
     node._closest_arm = lambda _pt: 'left'
     node.open_gripper = lambda arm: True
@@ -263,7 +264,7 @@ def test_place_with_use_pointing_falls_back_to_second_pointed_spot():
     result = node._place(gh)
     assert result.success
     assert ended['state'] == 'succeeded'
-    assert len(tried_points) == 2
+    assert len(tried_points) == 2 and node._watched_from is None
     assert 'near spot' in result.message
     assert node._last_grasp_outcome is None
 
@@ -312,7 +313,7 @@ class _ArmNode:
         return self.lines.pop(0) if self.lines else True
 
     def _carry(self, frame, pre, run, gh, pre_w=None, order=None):
-        """Record the straight carry (take-off and transit) to `pre`; return the next answer."""
+        """Record the straight carry to `pre`; return the next answer."""
         self.moves.append(('carry', pre.position.z))
         return self.carry.pop(0) if self.carry else True
 
@@ -383,18 +384,17 @@ def test_without_a_world_anchor_there_are_no_drift_fixes():
     assert [m[0] for m in node.moves] == ['carry', 'line']
 
 
-def test_the_reach_check_follows_the_take_off_transit_and_descent():
-    """carry_waypoints rises to the pre-release height, then transit to pre, descent to release."""
+def test_the_reach_check_follows_the_transit_and_descent():
+    """carry_waypoints goes straight to the pre-release pose, then descends to the release."""
     cur = Pose(position=Point(x=0.2, y=-0.3, z=0.0), orientation=Quaternion(w=1.0))
     pre = Pose(position=Point(x=0.45, y=-0.15, z=PRE_Z), orientation=Quaternion(w=1.0))
     rel = Pose(position=Point(x=0.45, y=-0.15, z=RELEASE_Z), orientation=Quaternion(w=1.0))
     wps = carry_waypoints(cur, pre, rel)
     labels = [label for _, label, _, _ in wps]
-    assert labels[0] == 'take-off' and 'pre-release pose' in labels
+    assert labels[0].startswith('transit') and 'pre-release pose' in labels
     assert labels[-1] == 'release pose' and wps[-1][2] == (RELEASE_LIN_TOL, SERVO_ANG_TOL)
     # every transit step must be reached, so a wrist pinned on the way fails the check
     assert all(tol is not None for _, label, tol, _ in wps if label.startswith('transit'))
-    # no clearance above the pre-release pose's own: the take-off stops at its height
     top = max(p.position.z for p, _, _, _ in wps)
     assert top == pytest.approx(PRE_Z)
     i = labels.index('pre-release pose')
@@ -640,28 +640,15 @@ def test_a_climb_that_stops_short_does_not_look():
     assert [m[0] for m in node.moves] == ['line']
 
 
-def test_a_hand_above_the_pre_release_height_does_not_take_off():
-    """carry_height: from above the pre-release pose the carry goes straight across."""
-    from golem_skills.skills.place import carry_height
-    high = Pose(position=Point(x=0.25, y=-0.28, z=0.30), orientation=Quaternion(w=1.0))
-    low = Pose(position=Point(x=0.25, y=-0.28, z=0.05), orientation=Quaternion(w=1.0))
-    pre = Pose(position=Point(x=0.4, y=-0.2, z=PRE_Z), orientation=Quaternion(w=1.0))
-    assert carry_height(high, pre) == pytest.approx(0.30)
-    assert carry_height(low, pre) == pytest.approx(PRE_Z)
-    assert [label for _, label, _, _ in carry_waypoints(high, pre, pre)][0] != 'take-off'
-
-
-def test_the_carry_rises_to_the_pre_release_height_then_crosses():
-    """_carry: a take-off to the pre-release pose's height, then the transit; none from above."""
-    node = _RetreatNode()
+def test_the_carry_goes_straight_to_the_pre_release_pose():
+    """_carry: one straight way, from below as from above; False when it stops short."""
     pre = Pose(position=Point(x=0.4, y=-0.2, z=PRE_Z), orientation=Quaternion(w=1.0))
     run = SimpleNamespace(remaining=lambda: 600.0)
     gh = SimpleNamespace(is_cancel_requested=False)
-    assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre)
-    assert [(m[0], round(m[1], 3)) for m in node.moves] == [('line', PRE_Z), ('line', PRE_Z)]
-    node = _RetreatNode(lines=[False])
-    assert not PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre)
-    assert len(node.moves) == 1
+    for reached in (True, False):
+        node = _RetreatNode(lines=[reached])
+        assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre) == reached
+        assert [(m[0], round(m[1], 3)) for m in node.moves] == [('line', PRE_Z)]
 
 
 class _UnreachableNode:
@@ -771,13 +758,13 @@ def test_the_carry_can_turn_the_hand_before_or_after_crossing():
 
 
 def test_the_carry_moves_by_way_of_the_via_pose():
-    """_carry with a turn at the end: take-off, across to the via pose, then the turn."""
+    """_carry with a turn at the end: across to the via pose, then the turn."""
     node = _RetreatNode()
     pre = Pose(position=Point(x=0.4, y=-0.2, z=PRE_Z), orientation=Quaternion(w=1.0))
     run = SimpleNamespace(remaining=lambda: 600.0)
     gh = SimpleNamespace(is_cancel_requested=False)
     assert PlaceSkill._carry(node, 'right_graspgenx_frame', pre, run, gh, pre, 'turn at the end')
-    assert [m[0] for m in node.moves] == ['line', 'line', 'line']
+    assert [m[0] for m in node.moves] == ['line', 'line']
 
 
 class _AtLimitNode(_UnreachableNode):
@@ -1004,3 +991,64 @@ def test_the_climb_is_the_retreat_s_first_move_and_is_vertical():
                                climb=0.07) is None
     assert node.moves[0][:2] == ('line', pytest.approx(RELEASE_Z + 0.07))
     assert [m[0] for m in node.moves] == ['line', 'look', 'line', 'posture']
+
+
+def test_a_place_on_a_sliding_base_stops_without_opening_or_moving_the_hand():
+    """SAFETY: the base slides during the carry: the arms halt, the hand stays shut and still."""
+    from builtin_interfaces.msg import Time as TimeMsg
+    from custom_ros_messages.action import SkillPlace
+    from golem_skills.pelvis_watch import PelvisWatch
+
+    class _SlidingNode(_ArmNode, PelvisWatch):
+        """Run _place with the target seen by the head and a carry the base slides under."""
+
+        _place, _reach_release = PlaceSkill._place, PlaceSkill._reach_release
+
+        def __getattr__(self, name):
+            """Do nothing for the parts of the place this test is not about."""
+            if name.startswith('__') or name in ('leg_balance',):
+                raise AttributeError(name)
+            return lambda *_a, **_kw: None
+
+        def arm_halt_reason(self):
+            """Return the slide, as the node's halt check does."""
+            return self.slide_reason()
+
+        def _pelvis_in_world(self, when=None, wait_sec=0.5):
+            """Return the base, 12 cm to its left once the hand has moved."""
+            T = np.eye(4)
+            T[1, 3] = 0.12 if self.moves else 0.0
+            return T
+
+        def _carry_to_release(self, run, gh, arm, place, top_p, top_w, height, outcome):
+            """Carry as the skill does, then say how it ended."""
+            pre = Pose(position=Point(z=PRE_Z), orientation=Quaternion(w=1.0))
+            self.reached = self._reach_release(run, gh, 'right_graspgenx_frame', (pre, pre),
+                                               (pre, pre), 'test')
+            return None, None, f'arm halted during the place: {self.arm_halt_reason()}'
+
+    # the descent stops short, as a goal canceled by the halt does
+    node = _SlidingNode(lines=[False])
+    opened, ended = [], []
+    node.robot = SimpleNamespace(hand='magpie')
+    node.world_frame = 'camera_init'
+    node.robot_now = lambda: 0.0
+    node._timeout_sec = lambda goal: 60.0
+    node.get_logger = _NoopLogger
+    node._last_grasp_outcome = None
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=TimeMsg))
+    node.clear_head_view = lambda *_: True
+    node.gripper_aperture = lambda arm: HELD_MM if arm == 'right' else 106.0
+    node.open_gripper = lambda arm: opened.append(arm)
+    node._tower_aim = lambda place, top_p, top_w: (top_p, top_w)
+    cloud = np.random.default_rng(0).uniform(-0.02, 0.02, (200, 3)) + (0.45, -0.2, -0.1)
+    node.find_target = lambda *_a, **_kw: (SimpleNamespace(
+        camera='head', arm=None, obj_cloud=cloud, seen_from=np.eye(4)), None)
+    gh = SimpleNamespace(
+        request=SkillPlace.Goal(place_target='red block'), is_cancel_requested=False,
+        publish_feedback=lambda _fb: None, abort=lambda: ended.append('aborted'))
+    result = node._place(gh)
+    assert ended == ['aborted'] and not opened and node.reached is False
+    # the carry and the descent, and no move back up after the slide
+    assert [m[0] for m in node.moves] == ['carry', 'line']
+    assert 'moved 12 cm' in result.message and 'take a new stance' in result.message

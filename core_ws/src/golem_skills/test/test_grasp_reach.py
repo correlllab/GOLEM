@@ -116,14 +116,15 @@ def test_approach_waypoints_judge_the_pregrasp_and_the_first_quarter_of_the_axis
     contact = approach_pose(grasp, -0.025)
     wps = approach_waypoints(cur, pregrasp, contact)
     labels = [w[1] for w in wps]
-    assert labels[0] == 'take-off'
+    assert labels[0].startswith('transit')
+    assert max(w[0].position.z for w in wps) <= cur.position.z + 1e-9
     pre = wps[labels.index('pre-grasp')]
     assert pre[2][0] == APPROACH_LIN_TOL and pre[3]
     axis = [w for w in wps if w[1].startswith('axis')]
     assert len(axis) == math.ceil(0.075 / AXIS_APPROACH_STEP_M)
     assert axis[0][2][0] == SERVO_LIN_TOL and axis[-1][2] is None
     assert all(w[3] for w in axis)
-    assert not any(w[3] for w in wps if w[1].startswith(('take-off', 'transit')))
+    assert not any(w[3] for w in wps if w[1].startswith('transit'))
 
 
 @pytest.fixture(scope='module')

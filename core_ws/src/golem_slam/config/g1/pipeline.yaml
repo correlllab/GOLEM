@@ -8,12 +8,18 @@ level_odom:
   min_floor_depth: 0.5
 self_filter:
   finger_pairs: []       # the Dex3 fingers' boxes follow their measured joints
+floor_map:               # the H1-2's limits: untried on the G1
+  drop_max: 0.08
+  slope_max_deg: 8.0
+  obstacle_min: 0.09
+  obstacle_max: 1.4      # octomap.yaml's occupancy_max_z
 footprint:               # the local costmap's footprint (golem_slam/dynamic_footprint.py)
   arm_links: [left_elbow_link, left_wrist_roll_link, left_wrist_pitch_link,
               left_wrist_yaw_link, left_hand_palm_link,
               right_elbow_link, right_wrist_roll_link, right_wrist_pitch_link,
               right_wrist_yaw_link, right_hand_palm_link]
   padding: 0.05
+  reach_max: 0.7         # under nav2.yaml's local inflation_radius
+  arms_home: ''          # not measured
 workspace:               # the bounds of Nav2's driving (golem_slam/workspace_node.py)
   stop_margin: 0.5       # provisional: unmeasured on the real robot
-  hands: []              # the outline does not cover the G1's hands in any posture

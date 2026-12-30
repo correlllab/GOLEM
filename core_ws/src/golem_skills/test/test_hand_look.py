@@ -23,8 +23,9 @@ from golem_skills.perception import Perception
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.reach_model import ReachResult
 from golem_skills.skills.hand_look import (
-    AIM_MAX_MOVES, HandLook, LOOK_MIN_DEPTH_M, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index,
-    pick_sighting, posture_pose, Sighting)
+    AIM_MAX_MOVES, HandLook, LOOK_LOADED_MIN_X_M, LOOK_MIN_DEPTH_M, LOOK_NEAR_TRAVEL_RAD,
+    LOOK_STAY_TRAVEL_RAD, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index, pick_sighting,
+    posture_pose, Sighting)
 
 W, H = 80, 60
 # the RoboCasa hand camera the look poses are solved for: 256 px, fx 231 px, and
@@ -162,8 +163,13 @@ class _Node(HandLook):
         self.robot = H12
         self.sees = sees
         self.moves = []
-        self.plans = []
         self.short = False
+        # names of the looks golem_ompl finds no way to
+        self.no_way = ()
+        self._last_planning_failed = False
+        self._last_plan_message = 'the sink is in the way'
+        # the travel_max of each move
+        self.travels = []
         self.opened = []
         self.halt = None
         self._log = _Logger()
@@ -201,12 +207,13 @@ class _Node(HandLook):
         """Return the stand-in's robot time."""
         return self.now
 
-    def goto_posture(self, name, posture, outer_gh=None, plan=True):
-        """Record the posture and whether it is planned; reach it unless the move stops short."""
+    def goto_posture(self, name, posture, outer_gh=None, travel_max=None):
+        """Record the posture; reach it unless there is no way or the move stops short."""
         self.moves.append((name, posture))
-        self.plans.append(plan)
+        self.travels.append(travel_max)
         self.now += 6.0
-        return not self.short
+        self._last_planning_failed = any(word in name for word in self.no_way)
+        return not (self.short or self._last_planning_failed)
 
     def _camera_model(self, arm):
         """Return the sim's hand-camera model."""
@@ -617,26 +624,26 @@ def _travel_by_roll(frame, pose):
                        travel_joint='x')
 
 
-def test_the_aimed_look_goes_to_the_nearest_look_first_as_a_direct_move():
-    """The look whose IK solution moves the arm least goes first, unplanned; nothing is far."""
+def test_the_aimed_look_goes_to_the_nearest_look_first():
+    """The look whose IK solution moves the arm least goes first; nothing is far."""
     node = _aim_node(_travel_by_roll)
     sight, why = node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
     assert sight is None and 'no box' in why
-    assert len(node.moves) == AIM_MAX_MOVES and not any(node.plans)
+    assert len(node.moves) == AIM_MAX_MOVES
     turns = [_travel_by_roll('right_grasp_frame', posture_pose(m[1]['right'])).travel
              for m in node.moves]
     assert turns == sorted(turns)
 
 
-def test_a_far_look_is_planned_and_refused_while_a_hand_holds():
-    """Far looks go planned with free hands; holding something, only near looks go."""
+def test_a_far_look_is_refused_while_a_hand_holds():
+    """Far looks go with free hands; holding something, only near looks go."""
     def far(frame, pose):
         """Return a passing reach whose arm swings 2.5 rad."""
         return ReachResult(None, 0.3, 'x', travel=2.5, travel_joint='y')
 
     node = _aim_node(far)
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
-    assert node.moves and all(node.plans)
+    assert node.moves
     node = _aim_node(far)
     node.object_memory.hold('ball', 'right', 0.0)
     sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
@@ -666,11 +673,34 @@ def test_the_aimed_look_frames_the_point_where_the_fingers_leave_the_image():
         assert xy == pytest.approx(AIM_XY, abs=1e-6) and d > 0.2
 
 
-def test_the_aimed_look_without_the_reach_model_plans_every_move():
-    """When the reach check cannot run, every look is far: planned, as the tries come."""
+def test_a_look_without_a_clear_way_is_skipped():
+    """SAFETY: nothing is looked for from where the hand stands when no way leads to the look."""
+    node = _aim_node(_travel_by_roll)
+    node.sees['right'], node.no_way = True, ('aimed look',)
+    sight, why = node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
+    assert sight is None
+    assert why.count('the sink is in the way') == len(node.moves) == AIM_MAX_MOVES
+    node.no_way = ()
+    assert node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)[0] is not None
+
+
+def test_the_way_to_a_look_swings_no_arm_while_a_hand_holds():
+    """SAFETY: the holding arm stays, the looking one keeps to a near move; else no bound."""
+    for held, most in ((False, None), (True, {'left': LOOK_STAY_TRAVEL_RAD,
+                                              'right': LOOK_NEAR_TRAVEL_RAD})):
+        node = _aim_node(_travel_by_roll)
+        node.sees['right'] = True
+        if held:
+            node.object_memory.hold('blue cube', 'left', 0.0)
+        node.aimed_look('cube', (0.42, -0.20, -0.107), ['right'], RUN, GH)
+        assert node.travels == [most]
+
+
+def test_the_aimed_look_without_the_reach_model_tries_every_look():
+    """When the reach check cannot run, every look is far and goes as the tries come."""
     node = _aim_node(None)
     node.aimed_look('cube', (0.45, 0.20, -0.107), ['left'], RUN, GH)
-    assert node.moves and all(node.plans)
+    assert node.moves
 
 
 def test_the_sweep_keeps_the_design_roll_while_it_is_near():
@@ -687,7 +717,7 @@ def test_the_sweep_keeps_the_design_roll_while_it_is_near():
     node.hand_look('red block', ['left'], RUN, GH)
     from golem_skills.perception_utils import quat_to_rot
     R = quat_to_rot(*node.moves[0][1]['left'][3:])
-    assert abs(R[2, 1]) < 1e-6 and not node.plans[0]
+    assert abs(R[2, 1]) < 1e-6
 
 
 def test_a_holding_hand_looks_last_and_never_opens():
@@ -717,14 +747,14 @@ def test_a_refused_look_never_goes_and_the_assessment_reaches_a_later_near_one()
 
     node = _aim_node(reach)
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
-    assert len(calls) > 20 and node.moves and not any(node.plans)
+    assert len(calls) > 20 and node.moves
     node = _aim_node(lambda frame, pose: ReachResult('refused', residual=(0.1, 0.1)))
     sight, why = node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
     assert sight is None and not node.moves
 
 
 def test_with_no_near_look_the_hand_goes_back_to_prep_first():
-    """No near look from where the hand is: a near direct move to 'prep', then the looks."""
+    """No near look from where the hand is: a near move to 'prep', then the looks."""
     def reach(frame, pose):
         """Only 'prep' and the looks after it pass near; a look from elsewhere swings far."""
         at_prep = node.moves and node.moves[-1][0] == 'left back to prep'
@@ -735,8 +765,57 @@ def test_with_no_near_look_the_hand_goes_back_to_prep_first():
     node = _aim_node(reach)
     node.object_memory.hold('ball', 'right', 0.0)
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
-    assert node.moves[0][0] == 'left back to prep' and node.plans[0] is False
+    assert node.moves[0][0] == 'left back to prep'
     assert node.moves[0][1]['left'] == H12.prep_posture['left'] and len(node.moves) > 1
+
+
+def test_while_a_hand_holds_no_sweep_step_puts_the_looking_hand_beside_the_body():
+    """At both supports the steps beside the body are left out at every roll; the others go."""
+    for table, beside in ((-0.132, [2]), (-0.232, [2, 5])):
+        node = _near_node(table, 'right')
+        _, why = node.hand_look('red block', ['left'], RUN, GH)
+        assert [name for name, _ in node.moves] == [
+            f'look sweep {i}/7' for i in range(1, 8) if i not in beside]
+        assert all(m[1]['left'][0] >= LOOK_LOADED_MIN_X_M for m in node.moves)
+        assert why.count('beside the body') == len(beside)
+
+
+def test_with_both_hands_empty_every_sweep_step_goes():
+    """Nothing held: the steps beside the body go as before, for one hand and for both."""
+    node = _near_node(-0.132, None)
+    node.hand_look('red block', ['left'], RUN, GH)
+    assert len(node.moves) == 7 and node.moves[1][1]['left'][0] < LOOK_LOADED_MIN_X_M
+    node = _near_node(-0.132, None)
+    node.hand_look('red block', ['left', 'right'], RUN, GH)
+    assert len(node.moves) == 5 and node.moves[1][1]['right'][0] < LOOK_LOADED_MIN_X_M
+
+
+@pytest.mark.parametrize('looking, holding', [('left', 'right'), ('right', 'right')])
+def test_while_a_hand_holds_no_aimed_look_goes_beside_the_body(looking, holding):
+    """A point near the body: tried from beside the body when empty, from ahead when loaded."""
+    side = 1.0 if looking == 'left' else -1.0
+    point = (0.24, side * 0.30, -0.107)
+    node = _near_node(-0.132, None)
+    node.aimed_look('cube', point, [looking], RUN, GH)
+    assert min(m[1][looking][0] for m in node.moves) < LOOK_LOADED_MIN_X_M
+    node = _near_node(-0.132, holding)
+    node.aimed_look('cube', point, [looking], RUN, GH, keep_closed=looking == holding)
+    assert node.moves
+    assert all(m[1][looking][0] >= LOOK_LOADED_MIN_X_M for m in node.moves)
+    point = (0.0, side * 0.45, -0.107)
+    node = _near_node(-0.132, holding)
+    sight, why = node.aimed_look('cube', point, [looking], RUN, GH)
+    assert sight is None and not node.moves and 'beside the body' in why
+
+
+def _near_node(table, holding):
+    """Return a stand-in that sees nothing, every look near, `holding` ('right', None) loaded."""
+    node = _aim_node(lambda frame, pose: ReachResult(
+        None, 0.3, 'x', travel=0.4 + pose.position.x, travel_joint='y'))
+    node.scene = _table(table)
+    if holding is not None:
+        node.object_memory.hold('ball', holding, 0.0)
+    return node
 
 
 def test_a_look_leaves_what_is_behind_the_object_out():

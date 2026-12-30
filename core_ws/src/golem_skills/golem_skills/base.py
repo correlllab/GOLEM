@@ -24,7 +24,6 @@ services, the action accepts and the cancels: host and link latency, not robot t
 """
 
 import collections
-import copy
 import functools
 import math
 import threading
@@ -63,11 +62,10 @@ from std_srvs.srv import Trigger
 
 from .actions.clients import ROBOT_WAIT_POLL_SEC, SkillClients
 from .arm_planner import ArmPlanClient
+from .pelvis_watch import PelvisWatch
 from .perception import Perception
-from .perception_utils import (
-    transform_to_matrix, pose_to_matrix, matrix_to_pose, quat_geodesic,
-    line_waypoints, pose_quat,
-)
+from .perception_utils import (line_waypoints, matrix_to_pose, pose_quat, pose_to_matrix,
+                               pose_xyz, quat_geodesic, transform_to_matrix)
 from .box_sources import BOX_SOURCES, DETECTIONS_SUFFIX, make_box_source
 from .target_memory import ObjectMemory
 from .hand_camera import HandCameraCache, HEAD_FRAME_HISTORY
@@ -81,6 +79,7 @@ from .balance_guard import (LEG_FLOOR_MARGIN_RAD, LEG_RECOVERED_MARGIN_RAD,
                             PULL_IN_STEP_M, RELIEVE_SLACK_M, LeanTrend, arm_extension,
                             lean_warning, load_estop_limits, load_leg_limits, pull_in,
                             relieves, worst_margin)
+from .joint_log import OrderReader
 from .run_telemetry import RunRecorder, describe_goal, run_dir
 
 
@@ -111,17 +110,17 @@ GRIPPER_NS = {'left': '/left/gripper', 'right': '/right/gripper'}
 GRIP_FORCE_N = 25.7
 # Hz of the grip-hold loop (close_gripper, _grip_hold_loop). The magpie fingers
 # are Dynamixels that trip into OVERLOAD while holding against an object and
-# then go limp, dropping it; reset_overload clears that without opening the
-# fingers, so a thread per arm calls reset_overload then close every tick. The
-# loop prevents those gripper overload crashes. It outlives the skill that
-# started it (the object is still held after /skill/grasp returns) and stops
-# only when the gripper is commanded to an aperture again (open_gripper,
-# set_gripper) or the node exits (daemon thread).
+# then go limp, dropping it. reset_overload gives them their torque back and they
+# go on toward the last position ordered, so a thread per arm calls it every tick.
+# SAFETY: the loop orders no position itself: the gripper stays open when somebody
+# else opened it. It outlives the skill that started it (the object is still held
+# after /skill/grasp returns) and stops only when the gripper is commanded to an
+# aperture again (open_gripper, set_gripper) or the node exits (daemon thread).
 GRIP_HOLD_RATE_HZ = 5.0
 # s per service call inside the loop: well under the 1/rate period so a stalled
 # gripper service cannot drag the loop off cadence; a timed-out tick is retried
 GRIP_HOLD_CALL_TIMEOUT_SEC = 0.15
-# A dead gripper service fails two calls per tick; warn once per this many
+# A dead gripper service fails every tick; warn once per this many
 # consecutive failed ticks. Failures are never fatal: a flaky gripper service
 # must not turn a good grasp into a failed goal.
 GRIP_HOLD_WARN_EVERY = 25
@@ -202,6 +201,15 @@ ARM_MOVE_STABLE_EPS_ANG = 0.002     # rad
 # pass it to the moves they command.
 ARM_MOVE_STABLE_STOP_MSGS = 20
 
+# SAFETY: s of robot time a hand may come no nearer to its goal while it is farther off than
+# NO_PROGRESS_OFF_M / NO_PROGRESS_OFF_RAD; then the goal ends, so that a hand held by
+# furniture does not press on until the timeout. NEARER_M / NEARER_RAD: how much nearer counts
+NO_PROGRESS_SEC = 1.5
+NO_PROGRESS_OFF_M = 0.010
+NO_PROGRESS_OFF_RAD = 0.10
+NEARER_M = 0.002
+NEARER_RAD = 0.01
+
 # How an arm controller ended a /grasp_frame_target goal that did not reach its
 # target without a fault: its timeout or a hold pinned at a joint limit
 # (NOT_REACHED). Every other abort (outcome FAILED: a stale /lowstate, an
@@ -218,19 +226,19 @@ ARM_RESULT_MARGIN_SEC = 10.0
 # included (the controllers' default is 5 s)
 POSTURE_TIMEOUT_SEC = 60.0
 # m, rad: the largest step one UNPLANNED /grasp_frame_target goal may ask of a
-# pinch frame; a longer one is sent as a straight line of goals this size
+# pinch frame at once; a longer one is passed through at BLEND_ROW_SPEED
 # (_send_grasp_move). golem_upper_ik runs a direct goal as fast as its joint
 # limits allow: 0.5-1.15 m/s for a 0.3-0.4 m move, and two such returns from a
 # stretched reach made the ALMI-standing H1-2 walk 0.72 m and fall (RoboCasa
-# Blocks sim); 0.10 m goals keep the hand near 0.2 m/s and the lean as at 0.08
-# m/s. Planned goals are timed by the planner (0.30 m/s) and never split.
+# Blocks sim); a hand near 0.2 m/s keeps the lean as at 0.08 m/s. Planned
+# goals are timed by the planner (0.30 m/s).
 DIRECT_GOAL_MAX_M = 0.10
 DIRECT_GOAL_MAX_RAD = 0.35
-# m, rad: an intermediate goal of a split move counts as reached within these
-# (the straight-line approach's tolerances); only the last uses the caller's
+# m, rad: a hand that stops on the way of a move within these of its goal goes on to the
+# next one; only the last goal uses the caller's tolerance
 SPLIT_LIN_TOL = 0.025
 SPLIT_ANG_TOL = 0.10
-# m, rad: how far apart the goals of a planned path are with blend_planned_moves; each is
+# m, rad: how far apart the goals of an arm move are; each is
 # replaced by the next once every hand is within BLEND_NEAR_M / BLEND_NEAR_RAD of it.
 # The whole-body controller solves each goal from the arms' present posture: with goals 5 cm
 # apart it can stop at a joint limit up to 5 cm short, with 2 cm it follows the planned path
@@ -238,15 +246,21 @@ BLEND_STEP_M = 0.02
 BLEND_STEP_RAD = 0.07
 BLEND_NEAR_M = 0.02
 BLEND_NEAR_RAD = 0.10
-# s of robot time a hand may go without coming nearer to a goal that is due, and how much
-# nearer (m, rad) counts: a slow arm is waited for, one that stands is not
-BLEND_STALL_SEC = 3.0
-BLEND_PROGRESS_M = 0.002
-BLEND_PROGRESS_RAD = 0.01
+# m, rad: the last stretch of a way that is one goal. The arm controller refuses an end pose
+# in which the arm would touch the body; the hand then stands this far from it and not beside
+# it, where the next move could not start. SAFETY: no longer: a hand goes to a goal 0.10 m
+# off at 0.5 m/s in the sim, too fast for the arm guard near the hips.
+LAST_GOAL_M = 0.05
+LAST_GOAL_RAD = 0.175
 # s of robot time a whole move may fall behind its plan
 BLEND_LATE_MAX_SEC = 20.0
 # s of delay (feedback, a slow hand) the goals after it may make up; the rest shifts the plan
 BLEND_CATCH_UP_SEC = 0.1
+# m/s: the mean speed of a straight row of goals passed through, its rotation counted as an
+# arc of BLEND_ROT_RADIUS_M; it starts and stops slowly, so its peak is 1.5 times this: 0.30,
+# the mean speed golem_ompl plans at
+BLEND_ROW_SPEED = 0.20
+BLEND_ROT_RADIUS_M = 0.20
 # s of robot time each goal of a retraction after a balance trip may take
 RETRACT_GOAL_SEC = 6.0
 # the tag of the contact guard's back-off move, which the guard itself does not judge
@@ -271,10 +285,52 @@ def split_direct_goal(starts, targets, step_m=DIRECT_GOAL_MAX_M,
     return goals
 
 
-# m: after a posture's plan fails, each hand first climbs this far straight up
-# (pelvis +Z) and the plan is tried once more from there; the climb also lifts a
-# hand left low over the table.
-POSTURE_RETRY_CLIMB_M = 0.05
+def with_one_last_goal(goals, times):
+    """
+    Return a path's (goals, times) with one goal in place of its last short stretch.
+
+    `goals`: arm -> Pose dicts. Dropped are those before the last from which every hand has
+    at most LAST_GOAL_M / LAST_GOAL_RAD left to go.
+    """
+    first = len(goals) - 1
+    while first > 0 and all(pose_within(pose, goals[-1][arm], LAST_GOAL_M,
+                                        LAST_GOAL_RAD)
+                            for arm, pose in goals[first - 1].items()):
+        first -= 1
+    # a goal is due where its own time says, but nothing waits for the last one's
+    return [*goals[:first], goals[-1]], times[:first + 1]
+
+
+def row_times(count, start, target, speed=BLEND_ROW_SPEED):
+    """
+    Return when a hand is due at each of `count` poses evenly spaced from `start` to `target`.
+
+    s from the start, for a smoothstep in time of mean speed `speed` [m/s] along the line,
+    its turn counted as an arc of BLEND_ROT_RADIUS_M.
+    """
+    length = max(float(np.linalg.norm(pose_xyz(target) - pose_xyz(start))),
+                 BLEND_ROT_RADIUS_M * quat_geodesic(pose_quat(start), pose_quat(target)))
+    # where 3t^2 - 2t^3 reaches each share of the way
+    share = np.arange(1, count + 1) / count
+    return tuple(length / speed * (0.5 - np.sin(np.arcsin(1.0 - 2.0 * share) / 3.0)))
+
+
+class Progress:
+    """Watch whether the hands still come nearer to an arm goal."""
+
+    def __init__(self, since):
+        """Start at robot time `since` [s]; a later start does not count as standing."""
+        self.lin, self.ang, self.at = math.inf, math.inf, since
+
+    def add(self, lin, ang, now):
+        """Take the error (m, rad) read at robot time `now` [s]."""
+        if lin < self.lin - NEARER_M or ang < self.ang - NEARER_RAD:
+            self.lin, self.ang = min(self.lin, lin), min(self.ang, ang)
+            self.at = max(self.at, now)
+
+    def ends(self):
+        """Return the robot time [s] at which the hands have stood for NO_PROGRESS_SEC."""
+        return self.at + NO_PROGRESS_SEC
 
 
 def pose_within(pose, target, lin_tol, ang_tol):
@@ -306,7 +362,7 @@ GRASP_POSE_WAIT_SEC = 0.5
 HEARTBEAT_TIMEOUT_SEC = 0.5
 
 # Skills whose runs get a run_telemetry directory
-RECORDED_SKILLS = frozenset({'grasp'})
+RECORDED_SKILLS = frozenset({'grasp', 'place'})
 
 # skill name -> (action type, action server name); SkillsNode serves every
 # entry
@@ -320,7 +376,7 @@ SKILL_ACTIONS = {
 }
 
 
-class SkillsBase(SkillClients, Perception, Node):
+class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
     """Hold the clients, camera caches, call plumbing, perception and motion every skill uses."""
 
     def __init__(self, node_name='golem_skills'):
@@ -441,12 +497,6 @@ class SkillsBase(SkillClients, Perception, Node):
                 10, callback_group=self._cb_group)
             for arm in ARMS
         }
-        self.declare_parameter('blend_planned_moves', False, ParameterDescriptor(
-            description=('true: the pose goals of a planned arm move lie closer together and '
-                         'each replaces the one before it as the hand comes near, so the arms '
-                         'pass through them without stopping, no faster than the plan; needs '
-                         'an arm controller in which a newer goal replaces the running one; '
-                         'read per move')))
         # frame -> its 4x4 transform to its arm's pinch frame (fixed), read
         # from TF once (_pinch_offset)
         self._pinch_offsets = {}
@@ -474,12 +524,9 @@ class SkillsBase(SkillClients, Perception, Node):
         self._last_beat = None
         self._safety_latched = False
         self._arm_halt_reason = None
-        # whether the last arm goal ended in a planning failure (goto_posture's fallback),
-        # and whether that failure was an obstacle at the goal itself
+        # whether the last arm goal ended in a planning failure, and the planner's reason
         self._last_planning_failed = False
-        self._last_goal_blocked = False
-        # whether nobody checked its way against the obstacles (OBSTACLES_UNKNOWN, NO_PLANNER)
-        self._last_way_unchecked = False
+        self._last_plan_message = ''
         # {leg joint: (lower, upper)} [rad] where golem_safety latches its estop, which the
         # balance guard measures to (balance_guard.py)
         self._estop_limits = self._load_estop_limits()
@@ -652,6 +699,10 @@ class SkillsBase(SkillClients, Perception, Node):
         self._run_log_root = _log_root('golem_skills', __file__)
         self._run_lock = threading.Lock()
         self._active_run = None
+        # arm joint name -> its motor's slot; {} without golem_safety's profile
+        self._arm_slots = {name: joint[0] for joints in load_arm_joints(self.robot.name).values()
+                           for name, joint in joints.items()}
+        self._order_reader = OrderReader(self.context) if self._record_runs else None
 
         # read per goal, so `ros2 param set /golem_skills grasp_method <name>`
         # applies to the next grasp; _check_grasp_method refuses unknown names
@@ -795,6 +846,40 @@ class SkillsBase(SkillClients, Perception, Node):
                                      tag=tag, stable_stop_msgs=stable_stop_msgs,
                                      lin_tol=lin_tol, ang_tol=ang_tol)
 
+    def move_frame_along(self, frame, start, target, *, speed, duration_sec, outer_gh, label,
+                         lin_tol, ang_tol, live=None):
+        """
+        Move `frame` straight from Pose `start` to `target` without a stop; return reached.
+
+        Unplanned goals BLEND_STEP_M / BLEND_STEP_RAD apart, each replacing the one before
+        (_send_blended), at the mean `speed` [m/s] or as fast as the arm follows. `start`,
+        `target`: the pelvis frame, or the frame of `live`, a callable that returns such a
+        pose in the pelvis frame as it is now, or None; it is asked as each goal goes out.
+        The goals on the way count as reached within `lin_tol` / `ang_tol` [m, rad], and
+        the last one is a goal like move_frame_to's.
+        """
+        arm = arm_of(self.robot, frame)
+        offset = self._pinch_offset(frame) if arm is not None else None
+        if offset is None:
+            self.get_logger().error(f'arm move {frame} | {label}: no fixed transform from '
+                                    f'{frame!r} to its arm\'s pinch frame; not sent')
+            return False
+
+        def goal_at(pose):
+            """Return the pinch frame's goal for `frame` at `pose` now, or None."""
+            now = pose if live is None else live(pose)
+            return None if now is None else {arm: matrix_to_pose(pose_to_matrix(now) @ offset)}
+
+        poses = line_waypoints(start, target, BLEND_STEP_M, BLEND_STEP_RAD)
+        last = goal_at(target)
+        if last is None:
+            return False
+        row = ([functools.partial(goal_at, pose) for pose in poses],
+               row_times(len(poses), start, target, speed))
+        return self._send_grasp_move(last, duration_sec, outer_gh, False, f'{frame} | {label}',
+                                     stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
+                                     lin_tol=lin_tol, ang_tol=ang_tol, row=row)
+
     def _pinch_offset(self, frame):
         """
         Return `frame`'s fixed 4x4 transform to its arm's pinch frame, or None.
@@ -867,6 +952,7 @@ class SkillsBase(SkillClients, Perception, Node):
         node's life: golem_safety's estop latches until restart), before the
         first beat, while the last beat is older than `heartbeat_timeout`, before the
         first leg reading and while the leg readings are silent (_legs_silent_reason),
+        for the rest of the goal after the base slid while it was watched (slide_reason),
         and for the rest of the goal after a move the controller aborted for a fault
         (_note_arm_move_status) or a halt that canceled a move in flight.
         """
@@ -878,7 +964,7 @@ class SkillsBase(SkillClients, Perception, Node):
         silent = self._monotonic() - self._last_beat
         if silent > self.get_parameter('heartbeat_timeout').value:
             return f'safety heartbeat silent for {silent:.1f} s'
-        return self._arm_halt_reason or self._legs_silent_reason()
+        return self._arm_halt_reason or self._legs_silent_reason() or self.slide_reason()
 
     def _legs_silent_reason(self):
         """
@@ -1071,7 +1157,7 @@ class SkillsBase(SkillClients, Perception, Node):
 
         Latched when the controller aborted the move for anything but not
         reaching its target (NOT_REACHED), or when the move has no result
-        because a halt canceled it.
+        because a halt canceled it. A slide latches by itself (slide_reason).
         """
         if (response is not None and response.status == GoalStatus.STATUS_ABORTED
                 and response.result.outcome != NOT_REACHED):
@@ -1081,25 +1167,32 @@ class SkillsBase(SkillClients, Perception, Node):
         elif response is None:
             halt = self.arm_halt_reason()
             if halt is not None:
-                self._arm_halt_reason = halt
+                if halt != self._slid:
+                    self._arm_halt_reason = halt
                 self.get_logger().error(f'{what} canceled: {halt}')
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,
-                         stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05):
+                         stable_stop_msgs=None, lin_tol=0.01, ang_tol=0.05, row=None,
+                         travel_max=None):
         """
         Move the pinch frames to `targets` (pelvis frame); return reached.
+
+        `travel_max`: arm -> the most (rad) a plan may move any joint of it; a plan that moves
+        one further is not sent and counts as a planning failure.
 
         SAFETY: every arm goal of the skills passes here, and an unplanned one
         that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
         DIRECT_GOAL_MAX_RAD from its measured pose is sent as a straight line of
-        goals that size (split_direct_goal), each reached before the next, so
-        the arm controller never runs a long direct move at full speed. The
-        intermediate goals count as reached within SPLIT_LIN_TOL / SPLIT_ANG_TOL;
+        goals BLEND_STEP_M apart at BLEND_ROW_SPEED, so the arm controller never
+        runs a long direct move at full speed. A planned move goes as the waypoints
+        of its path (arm_planner.sample_trajectory_poses), at the plan's pace. The
+        last of either's way is one goal (with_one_last_goal). The
+        hands pass through all goals but the last without stopping (_send_blended);
         the last is `_send_one_grasp_goal` with the caller's arguments, sharing
-        the `duration_sec` budget. A planned move goes as the waypoints of its path
-        (arm_planner.sample_trajectory_poses). When the pose of an arm in `targets` is
+        the `duration_sec` budget. When the pose of an arm in `targets` is
         not measured within GRASP_POSE_WAIT_SEC, no unplanned goal is sent: how long
-        the move is, is not known.
+        the move is, is not known. `row`: (goals, times) of move_frame_along, sent in
+        place of that straight line; `lin_tol` / `ang_tol` then hold on the way too.
 
         SAFETY: when the balance guard stops the move (balance_halt_reason), the
         arms go back to the poses the move started from (_retract_after_trip) and
@@ -1113,7 +1206,7 @@ class SkillsBase(SkillClients, Perception, Node):
         self._balance_trip = None
         self._contact_trip = None
         ok = self._send_split_or_planned(targets, starts, duration_sec, outer_gh, do_plan, tag,
-                                         stable_stop_msgs, lin_tol, ang_tol)
+                                         stable_stop_msgs, lin_tol, ang_tol, row, travel_max)
         if self._balance_trip is not None:
             self._last_move_tripped = True
             self._retract_after_trip(starts, outer_gh, tag)
@@ -1132,35 +1225,41 @@ class SkillsBase(SkillClients, Perception, Node):
         return None if got is None else got[0]
 
     def _send_split_or_planned(self, targets, starts, duration_sec, outer_gh, do_plan, tag,
-                               stable_stop_msgs, lin_tol, ang_tol):
-        """Plan via golem_ompl (when `do_plan`) or split direct, then send poses identically."""
-        self._last_planning_failed = self._last_goal_blocked = self._last_way_unchecked = False
+                               stable_stop_msgs, lin_tol, ang_tol, row=None, travel_max=None):
+        """Plan via golem_ompl (when `do_plan`) or lay a straight line, then send identically."""
+        self._last_planning_failed = False
+        self._last_plan_message = ''
         halt = self.arm_halt_reason()
         if halt is not None:
             self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
             return False
         deadline = self.robot_now() + float(duration_sec)
         approximate = False
-        blend = do_plan and bool(self.get_parameter('blend_planned_moves').value)
+        way_tol = (max(lin_tol, SPLIT_LIN_TOL), max(ang_tol, SPLIT_ANG_TOL))
         if do_plan:
             plan = self.arm_planner.plan(
                 targets, self.latest_joint_state(), deadline,
-                BLEND_STEP_M if blend else DIRECT_GOAL_MAX_M,
-                BLEND_STEP_RAD if blend else DIRECT_GOAL_MAX_RAD,
+                BLEND_STEP_M, BLEND_STEP_RAD,
                 outer_gh=outer_gh, halt_check=self.arm_halt_reason)
             if not plan.ok:
                 self._last_planning_failed = True
-                self._last_way_unchecked = plan.way_unchecked
-                self._last_goal_blocked = plan.goal_blocked
+                self._last_plan_message = plan.message
                 self.get_logger().warn(
                     f'arm move [{tag}]: planning failed: {plan.message}; the arms did not move')
                 return False
-            goals = plan.poses
+            swung = [f'{arm} arm by {plan.travel.get(arm, math.inf):.2f} rad (at most {most:.2f})'
+                     for arm, most in (travel_max or {}).items()
+                     if plan.travel.get(arm, math.inf) > most]
+            if swung:
+                self._last_planning_failed = True
+                self._last_plan_message = f'the way swings the {" and the ".join(swung)}'
+                self.get_logger().warn(
+                    f'arm move [{tag}] not sent: {self._last_plan_message}')
+                return False
+            goals, times = plan.poses, plan.times
             approximate = plan.approximate
-            if len(goals) > 1:
-                self.get_logger().info(
-                    f'arm move [{tag}]: planned via golem_ompl, sent as {len(goals)} pose goals'
-                    + (', passed through' if blend else ''))
+            self.get_logger().info(
+                f'arm move [{tag}]: planned via golem_ompl, sent as {len(goals)} pose goal(s)')
         else:
             unmeasured = [arm for arm in targets if starts.get(arm) is None]
             if unmeasured:
@@ -1168,27 +1267,21 @@ class SkillsBase(SkillClients, Perception, Node):
                     f'arm move [{tag}] not sent: the pose of the {" and ".join(unmeasured)} hand '
                     'is not measured, so the move cannot be split into short goals')
                 return False
-            goals = split_direct_goal(starts, targets)
-            if len(goals) > 1:
+            if row is not None:
+                (goals, times), way_tol = row, (lin_tol, ang_tol)
+            elif len(split_direct_goal(starts, targets)) == 1:
+                goals, times = [targets], (0.0,)
+            else:
+                goals = split_direct_goal(starts, targets, BLEND_STEP_M, BLEND_STEP_RAD)
+                # as slow as the hand with the longest way needs
+                times = max((row_times(len(goals), starts[arm], targets[arm])
+                             for arm in targets), key=lambda due: due[-1])
                 self.get_logger().info(
-                    f'arm move [{tag}]: unplanned, sent as {len(goals)} goals of at most '
-                    f'{DIRECT_GOAL_MAX_M * 100:.0f}cm / {DIRECT_GOAL_MAX_RAD:.2f}rad')
-        if blend and len(goals) > 1:
-            ok = self._send_blended(goals, plan.times, deadline, outer_gh, tag, stable_stop_msgs,
-                                    lin_tol, ang_tol)
-        else:
-            for k, goal in enumerate(goals[:-1], 1):
-                left = deadline - self.robot_now()
-                if left <= 0.0 or not self._send_one_grasp_goal(
-                        goal, left, outer_gh, do_plan, f'{tag} {k}/{len(goals)}',
-                        ARM_MOVE_STABLE_STOP_MSGS, max(lin_tol, SPLIT_LIN_TOL),
-                        max(ang_tol, SPLIT_ANG_TOL)):
-                    return False
-            left = deadline - self.robot_now()
-            if left <= 0.0:
-                return False
-            ok = self._send_one_grasp_goal(goals[-1], left, outer_gh, do_plan, tag,
-                                           stable_stop_msgs, lin_tol, ang_tol)
+                    f'arm move [{tag}]: unplanned, sent as {len(goals)} pose goals')
+        if row is None:
+            goals, times = with_one_last_goal(goals, times)
+        ok = self._send_blended(goals, times, deadline, outer_gh, tag, do_plan, way_tol,
+                                stable_stop_msgs, lin_tol, ang_tol)
         # An approximate plan stops short of `targets` by design; judge against `targets`.
         if ok and approximate:
             return all(
@@ -1196,10 +1289,14 @@ class SkillsBase(SkillClients, Perception, Node):
                 for arm in targets)
         return ok
 
-    def _send_blended(self, goals, times, deadline, outer_gh, tag, stable_stop_msgs, lin_tol,
-                      ang_tol):
+    def _send_blended(self, goals, times, deadline, outer_gh, tag, planned, way_tol,
+                      stable_stop_msgs, lin_tol, ang_tol):
         """
-        Pass the arms through all but the last of a planned path's `goals`; return reached.
+        Pass the arms through all but the last of a path's `goals`; return reached.
+
+        A goal is arm -> Pose, or a callable that returns it as it is when its turn comes, or
+        None. `planned`: whether the path is golem_ompl's. `way_tol` (m, rad): how far off a
+        goal on the way a hand may stand and still go on to the next.
 
         Each goal goes out while the one before still runs, which the arm controller then ends
         as replaced: once every hand is within BLEND_NEAR_M / BLEND_NEAR_RAD of the running one
@@ -1211,9 +1308,13 @@ class SkillsBase(SkillClients, Perception, Node):
 
         SAFETY: whatever ends the move early, a goal that still runs then is canceled. One halt
         check judges the whole path, so that the contact guard's count goes on from goal to goal.
+        Each unplanned goal is judged from where the hands are as it goes out to its target,
+        so the balance guard lets the move go on only while it relieves.
         """
-        starts = {arm: self._latest_pinch_pose(arm) for arm in goals[-1]}
-        check = self._move_halt_check(goals[-1], True, starts, tag)
+        # the halt check reads both dicts, which change goal by goal
+        aim, starts = {}, {}
+        check = self._move_halt_check(aim, planned, starts, tag) if len(goals) > 1 else None
+        near = (min(BLEND_NEAR_M, way_tol[0]), min(BLEND_NEAR_RAD, way_tol[1]))
         began, running, ok = self.robot_now(), None, False
         late_at = began + BLEND_LATE_MAX_SEC
         try:
@@ -1222,30 +1323,37 @@ class SkillsBase(SkillClients, Perception, Node):
                 if left <= 0.0:
                     self.get_logger().warn(f'arm move [{tag}] ended on the way: out of time')
                     return False
+                goal = goal() if callable(goal) else goal
+                if goal is None:
+                    return False
+                aim.update(goal)
+                starts.update({arm: self._latest_pinch_pose(arm) for arm in goal})
                 handle, passed = self._pass_goal(
-                    goal, began + times[k], left, outer_gh, f'{tag} {k + 1}/{len(goals)}', check)
+                    goal, began + times[k], left, outer_gh, f'{tag} {k + 1}/{len(goals)}', check,
+                    near, way_tol)
                 running = handle or running
                 if not passed:
                     return False
                 late = self.robot_now() - (began + times[k])
                 began += max(0.0, late - BLEND_CATCH_UP_SEC)
             left = deadline - self.robot_now()
-            if left > 0.0:
-                ok = self._send_one_grasp_goal(goals[-1], left, outer_gh, True, tag,
+            last = goals[-1]() if callable(goals[-1]) else goals[-1]
+            if left > 0.0 and last is not None:
+                ok = self._send_one_grasp_goal(last, left, outer_gh, planned, tag,
                                                stable_stop_msgs, lin_tol, ang_tol)
             return ok
         finally:
             if not ok and running is not None and not running.get_result_async().done():
                 self._cancel_action(running)
 
-    def _pass_goal(self, targets, due, left, outer_gh, tag, halt_check):
+    def _pass_goal(self, targets, due, left, outer_gh, tag, halt_check, near_tol, stood_tol):
         """
         Send one goal of a path the arms pass through; return (its handle or None, passed).
 
-        Returns while the goal still runs, once every hand is near it and robot time `due` [s]
-        has come, or passed False when it ended elsewhere, was halted or not accepted. A hand
-        that is due and comes no nearer for BLEND_STALL_SEC has stopped there: passed if within
-        SPLIT_LIN_TOL / SPLIT_ANG_TOL, as the goals on the way of any split move.
+        Returns while the goal still runs, once every hand is within `near_tol` (m, rad) of it
+        and robot time `due` [s] has come, or passed False when it ended elsewhere, was halted
+        or not accepted. A hand that is due and comes no nearer for NO_PROGRESS_SEC has stopped
+        there: passed if within `stood_tol` (m, rad).
         `left`: s of robot time the goal may run.
         """
         halt = self.arm_halt_reason()
@@ -1253,7 +1361,7 @@ class SkillsBase(SkillClients, Perception, Node):
             self.get_logger().error(f'arm move [{tag}] not sent: {halt}')
             return None, False
         near, last, ended = threading.Event(), {}, Future()
-        best = {'lin': math.inf, 'ang': math.inf, 'at': max(due, self.robot_now())}
+        progress = Progress(max(due, self.robot_now()))
 
         def on_feedback(feedback_msg):
             """Note whether every hand is near its target and the plan's time has come."""
@@ -1262,11 +1370,8 @@ class SkillsBase(SkillClients, Perception, Node):
                       'right': (fb.right_error_m, fb.right_error_rad)}
             last['lin'] = max(float(errors[arm][0]) for arm in targets)
             last['ang'] = max(float(errors[arm][1]) for arm in targets)
-            if (last['lin'] < best['lin'] - BLEND_PROGRESS_M
-                    or last['ang'] < best['ang'] - BLEND_PROGRESS_RAD):
-                best.update(lin=min(best['lin'], last['lin']), ang=min(best['ang'], last['ang']),
-                            at=max(due, self.robot_now()))
-            if (last['lin'] < BLEND_NEAR_M and last['ang'] < BLEND_NEAR_RAD
+            progress.add(last['lin'], last['ang'], self.robot_now())
+            if (last['lin'] < near_tol[0] and last['ang'] < near_tol[1]
                     and self.robot_now() >= due and not near.is_set()):
                 near.set()
                 ended.set_result(None)
@@ -1282,14 +1387,14 @@ class SkillsBase(SkillClients, Perception, Node):
         until, stood = self.robot_now() + left, False
         while not ended.done():
             # it moves on while the hand comes nearer
-            end = min(until, best['at'] + BLEND_STALL_SEC)
+            end = min(until, progress.ends())
             # wakes at once for either: the goals are closer together than the wait's polls
             self._wait_future(ended, end - self.robot_now(), outer_gh, halt_check=halt_check,
                               robot_time=True)
             if self.robot_now() < end:
                 break   # ended, halted or canceled
-            if end < until and best['at'] + BLEND_STALL_SEC <= end:
-                stood = bool(last) and last['lin'] < SPLIT_LIN_TOL and last['ang'] < SPLIT_ANG_TOL
+            if end < until and progress.ends() <= end:
+                stood = bool(last) and last['lin'] < stood_tol[0] and last['ang'] < stood_tol[1]
                 break
             if end >= until:
                 break
@@ -1305,7 +1410,7 @@ class SkillsBase(SkillClients, Perception, Node):
         # the controller ended it by itself: at the goal, or held off it
         there = response.status == GoalStatus.STATUS_SUCCEEDED or (
             response.result.outcome == NOT_REACHED and bool(last)
-            and last['lin'] < BLEND_NEAR_M and last['ang'] < BLEND_NEAR_RAD)
+            and last['lin'] < near_tol[0] and last['ang'] < near_tol[1])
         if not there:
             self.get_logger().warn(
                 f'arm move [{tag}] ended on the way: {at}: {response.result.message}')
@@ -1356,11 +1461,12 @@ class SkillsBase(SkillClients, Perception, Node):
         # the latest streamed errors (max over the targeted arms), for the
         # throttled convergence log and the final reached test
         last = {}
-        stable_event = threading.Event() if stable_stop_msgs else None
+        stop_event = threading.Event()
         stable = {'ref': None, 'n': 0}
+        progress = Progress(self.robot_now())
 
         def _log_feedback(feedback_msg):
-            """Log the streamed convergence and count unchanged feedbacks for the early stop."""
+            """Log the streamed convergence; stop a hand that has settled or comes no nearer."""
             fb = feedback_msg.feedback
             errors = {'left': (fb.left_error_m, fb.left_error_rad),
                       'right': (fb.right_error_m, fb.right_error_rad)}
@@ -1370,7 +1476,14 @@ class SkillsBase(SkillClients, Perception, Node):
                 f'arm move [{tag}] converging: '
                 f'lin={last["lin"] * 1000:.1f}mm ang={last["ang"]:.3f}rad',
                 throttle_duration_sec=0.5)
-            if stable_event is not None and not stable_event.is_set():
+            progress.add(last['lin'], last['ang'], self.robot_now())
+            if (self.robot_now() >= progress.ends() and not stop_event.is_set()
+                    and (last['lin'] > NO_PROGRESS_OFF_M or last['ang'] > NO_PROGRESS_OFF_RAD)):
+                self.get_logger().warn(
+                    f'arm move [{tag}] stopped: the hand came no nearer for {NO_PROGRESS_SEC} s, '
+                    f'{last["lin"] * 1000:.1f}mm {last["ang"]:.3f}rad off')
+                stop_event.set()
+            if stable_stop_msgs and not stop_event.is_set():
                 # Within a band of the running reference, not exact equality:
                 # steady-state feedback jitters ~0.1 mm. The reference moves only
                 # when a reading leaves the band, so real motion keeps resetting
@@ -1389,15 +1502,15 @@ class SkillsBase(SkillClients, Perception, Node):
                         f'{ARM_MOVE_STABLE_EPS_ANG:.3f}rad) for {stable_stop_msgs} '
                         f'msgs (lin={last["lin"] * 1000:.1f}mm '
                         f'ang={last["ang"]:.3f}rad) — stopping early')
-                    stable_event.set()
+                    stop_event.set()
 
         response = self._send_action(
             self.grasp_target_cli, goal, feedback_cb=_log_feedback,
             result_timeout=float(duration_sec) + ARM_RESULT_MARGIN_SEC,
-            outer_gh=outer_gh, stop_event=stable_event,
+            outer_gh=outer_gh, stop_event=stop_event,
             halt_check=self._move_halt_check(targets, do_plan, goal_starts, tag))
         self._note_arm_move_status(response, f'arm move {tag!r}')
-        stable_stopped = stable_event is not None and stable_event.is_set()
+        stopped = stop_event.is_set()
         succeeded = (response is not None
                      and response.status == GoalStatus.STATUS_SUCCEEDED
                      and response.result.success)
@@ -1405,7 +1518,7 @@ class SkillsBase(SkillClients, Perception, Node):
                        and response.status == GoalStatus.STATUS_ABORTED
                        and response.result.outcome == NOT_REACHED)
         ok = succeeded or (
-            (stable_stopped or not_reached) and bool(last)
+            (stopped or not_reached) and bool(last)
             and last['lin'] < lin_tol and last['ang'] < ang_tol)
         if response is not None and response.result.message:
             self.get_logger().info(f'arm move [{tag}]: {response.result.message}')
@@ -1458,26 +1571,23 @@ class SkillsBase(SkillClients, Perception, Node):
         return (bool(self.get_parameter('visual_servoing').value)
                 and bool(self.robot.hand_cameras))
 
-    def goto_posture(self, name, posture, outer_gh=None, plan=True,
-                     timeout_sec=POSTURE_TIMEOUT_SEC):
+    def goto_posture(self, name, posture, outer_gh=None, timeout_sec=POSTURE_TIMEOUT_SEC,
+                     travel_max=None):
         """
         Move both pinch frames to `posture`; return reached.
 
         `posture`: arm -> pinch-frame pose (x, y, z, qx, qy, qz, qw) in the
         pelvis frame (the profile's prep_posture or staging_postures); `name`
-        names it in the log. Planned by default, since the arms start wherever
+        names it in the log. Planned, since the arms start wherever
         the last move left them. Reached within POSTURE_LIN_TOL /
         POSTURE_ANG_TOL. Pass the skill goal handle as
         `outer_gh` so a skill cancel cancels the arm move.
 
-        When the planned move ends in a planning failure (the arms have not
-        moved), each hand climbs POSTURE_RETRY_CLIMB_M straight up and the plan
-        is tried once more, unless an obstacle at the posture itself refused it,
-        which a climb does not change. All within `timeout_sec`.
+        Without a plan the hands stay where they are, and _last_plan_message says
+        why. `travel_max`: as _send_grasp_move's.
 
         SAFETY: without a plan no hand goes to the posture: what stands there or on the way
-        may be a person. The climb is unplanned, so it is made only when a planner looked at
-        the way and knew the obstacles (_last_way_unchecked).
+        may be a person.
         """
         targets = {}
         for arm, (x, y, z, qx, qy, qz, qw) in posture.items():
@@ -1486,11 +1596,8 @@ class SkillsBase(SkillClients, Perception, Node):
                 orientation=Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw)))
         if self.balance_halt_reason() is not None:
             return self._posture_under_warning(name, targets, timeout_sec, outer_gh)
-        deadline = self.robot_now() + float(timeout_sec)
-        ok = self._posture_move(targets, timeout_sec, outer_gh, plan, f'posture {name!r}')
-        if not ok and plan and self._last_planning_failed and not (
-                self._last_goal_blocked or self._last_way_unchecked):
-            ok = self._posture_fallback(name, targets, deadline, outer_gh)
+        ok = self._posture_move(targets, timeout_sec, outer_gh, True, f'posture {name!r}',
+                                travel_max)
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 
@@ -1532,48 +1639,12 @@ class SkillsBase(SkillClients, Perception, Node):
         self.get_logger().info(f'posture {name!r}: {"reached" if ok else "FAILED"}')
         return ok
 
-    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag):
+    def _posture_move(self, targets, timeout_sec, outer_gh, plan, tag, travel_max=None):
         """Send one posture move (planned or not) at the posture tolerances; return reached."""
         return self._send_grasp_move(targets, timeout_sec, outer_gh, plan, tag=tag,
                                      stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                                     lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL)
-
-    def _posture_fallback(self, name, targets, deadline, outer_gh):
-        """
-        Reach `targets` after a planning failure: climb and plan once more; return reached.
-
-        Only the hands not yet within POSTURE_LIN_TOL / POSTURE_ANG_TOL of their
-        posture climb; the others hold their posture. Stops at a halt or the
-        deadline.
-
-        SAFETY: every move here starts with the hands going up, so a posture that
-        cannot be planned leaves no hand lower over the table than it found it.
-        """
-        starts = {arm: self.measured_frame_pose(self.robot.pinch_frames[arm])
-                  for arm in targets}
-        if any(p is None for p in starts.values()):
-            return False
-        away = [arm for arm in targets if not pose_within(
-            starts[arm], targets[arm], POSTURE_LIN_TOL, POSTURE_ANG_TOL)]
-        if not away:
-            return True
-        self.get_logger().warn(
-            f'posture {name!r}: no plan from here; climbing {", ".join(away)} '
-            f'{POSTURE_RETRY_CLIMB_M * 100:.0f}cm and planning once more')
-        climb = {}
-        for arm in away:
-            climb[arm] = copy.deepcopy(starts[arm])
-            climb[arm].position.z += POSTURE_RETRY_CLIMB_M
-        left = deadline - self.robot_now()
-        if left <= 0.0 or not self._send_grasp_move(
-                climb, left, outer_gh, False, tag=f'posture {name!r} climb',
-                stable_stop_msgs=ARM_MOVE_STABLE_STOP_MSGS,
-                lin_tol=SPLIT_LIN_TOL, ang_tol=SPLIT_ANG_TOL):
-            return False
-        left = deadline - self.robot_now()
-        if left <= 0.0:
-            return False
-        return self._posture_move(targets, left, outer_gh, True, f'posture {name!r} re-plan')
+                                     lin_tol=POSTURE_LIN_TOL, ang_tol=POSTURE_ANG_TOL,
+                                     travel_max=travel_max)
 
     def servo_frame_to_world(self, frame, world_pose, fallback_pose, outer_gh=None,
                              duration_sec=10.0, *, max_iter, lin_tol, ang_tol,
@@ -1822,7 +1893,11 @@ class SkillsBase(SkillClients, Perception, Node):
         return f'contact: {joint} past its clip'
 
     def _contact_back_off(self, targets, starts, tag):
-        """Back the tripped arm's hand off along the reverse of its move (starts -> targets)."""
+        """
+        Back the tripped arm's hand off along the reverse of its move (starts -> targets).
+
+        A move without a direction, as a turn in place, has no way back: the hand stays.
+        """
         arm = self._contact_trip[0]
         cur = self._latest_pinch_pose(arm)
         if cur is None or arm not in targets:
@@ -1833,9 +1908,11 @@ class SkillsBase(SkillClients, Perception, Node):
         d = d - (c if start is None else np.array(
             [start.position.x, start.position.y, start.position.z]))
         n = float(np.linalg.norm(d))
-        # no direction to reverse: straight up, away from a support under the hand
-        back = c + (np.array([0.0, 0.0, 1.0]) * self.contact_guard_backoff_m if n < 1e-4
-                    else -d / n * self.contact_guard_backoff_m)
+        if n < 1e-4:
+            self.get_logger().warn(
+                f'contact guard: the {arm} hand stays, it had no way to reverse')
+            return
+        back = c - d / n * self.contact_guard_backoff_m
         goal = {arm: Pose(position=Point(x=float(back[0]), y=float(back[1]), z=float(back[2])),
                           orientation=cur.orientation)}
         self.get_logger().warn(
@@ -1843,6 +1920,11 @@ class SkillsBase(SkillClients, Perception, Node):
         self._send_one_grasp_goal(goal, RETRACT_GOAL_SEC, None, False,
                                   f'{CONTACT_BACKOFF_TAG} after [{tag}]',
                                   ARM_MOVE_STABLE_STOP_MSGS, SPLIT_LIN_TOL, SPLIT_ANG_TOL)
+
+    def _measured_joints(self):
+        """Return {name: (position [rad], s of robot time it came)} of every joint heard."""
+        with self._joints_lock:
+            return dict(self._joints)
 
     def latest_joint_state(self):
         """
@@ -1941,8 +2023,7 @@ class SkillsBase(SkillClients, Perception, Node):
         Command `arm`'s gripper to `position_mm` [mm]; return the driver's success.
 
         Every aperture command (open_gripper included) goes through here, and
-        it first stops the arm's grip-hold loop, so an explicit position always
-        wins over a hold that would keep re-closing on top of it.
+        it first stops the arm's grip-hold loop, which only a held object needs.
         """
         self._stop_grip_hold(arm)
         req = SetGripperPosition.Request()
@@ -2029,8 +2110,17 @@ class SkillsBase(SkillClients, Perception, Node):
         return True
 
     def _start_grip_hold(self, arm):
-        """Start `arm`'s grip-hold loop, stopping a running one first (one loop per arm)."""
+        """
+        Start `arm`'s grip-hold loop, stopping a running one first (one loop per arm).
+
+        A driver that serves no reset_overload (Isaac's sim) has no overload to clear: no loop.
+        """
         self._stop_grip_hold(arm)
+        if not self.gripper_reset_clis[arm].service_is_ready():
+            self.get_logger().warn(
+                f'gripper {arm}: no reset_overload service, so no grip-hold loop: an '
+                'overloaded gripper would drop what it holds')
+            return
         stop = threading.Event()
         thread = threading.Thread(target=self._grip_hold_loop, args=(arm, stop),
                                   name=f'grip_hold_{arm}', daemon=True)
@@ -2038,14 +2128,14 @@ class SkillsBase(SkillClients, Perception, Node):
         thread.start()
         self.get_logger().info(
             f'gripper {arm}: grip-hold loop started at {GRIP_HOLD_RATE_HZ:.0f} Hz '
-            '(reset_overload + close); runs until the gripper is opened')
+            '(reset_overload); runs until a skill opens the gripper')
 
     def _stop_grip_hold(self, arm):
         """
         Stop `arm`'s grip-hold loop and wait (2 s at most) for its thread to end.
 
         Waiting means no tick is in flight when the caller then commands the
-        gripper, so a stray re-close cannot race the open it is about to send.
+        gripper, so the two calls cannot overlap on the driver.
         """
         entry = self._grip_hold.pop(arm, None)
         if entry is None:
@@ -2062,45 +2152,36 @@ class SkillsBase(SkillClients, Perception, Node):
 
     def _grip_hold_loop(self, arm, stop):
         """
-        Re-assert the grip on `arm` every 1/GRIP_HOLD_RATE_HZ s of robot time until `stop`.
+        Clear overloads of `arm`'s gripper every 1/GRIP_HOLD_RATE_HZ s of robot time until `stop`.
 
-        This loop prevents gripper overload crashes: each tick calls
-        reset_overload (clears a Dynamixel overload without releasing) then
-        close (re-drives the fingers shut at the force close_gripper set), so
-        an overload cannot leave the fingers limp and drop the object.
+        reset_overload restores the torque limit close_gripper set, and the
+        servos go on toward the last position ordered: shut after a close, so an
+        overload cannot leave the fingers limp and drop the object.
+
+        SAFETY: never call close here. An open sent by an operator or an agent
+        directly to the driver would be undone within a tick.
 
         Runs on its own thread, which is safe because the node spins a
         MultiThreadedExecutor over one reentrant group, so blocking on a
         service future here does not deadlock it. It calls _wait_future
         directly, not _call_service, so failures can be logged throttled
         (GRIP_HOLD_WARN_EVERY). A failed tick is never fatal; the next one
-        tries again. A driver that serves no reset_overload (Isaac's sim)
-        gets the close alone.
+        tries again.
         """
         period = 1.0 / GRIP_HOLD_RATE_HZ
-        calls = ((self.gripper_reset_clis[arm], 'reset_overload'),
-                 (self.gripper_close_clis[arm], 'close'))
+        client = self.gripper_reset_clis[arm]
         fails = 0
         while not stop.is_set():
-            ok, failed = True, ''
-            for client, label in calls:
-                if stop.is_set():
-                    return
-                if label == 'reset_overload' and not client.service_is_ready():
-                    continue
-                result = None
-                if client.service_is_ready():
-                    result = self._wait_future(
-                        client.call_async(Trigger.Request()),
-                        GRIP_HOLD_CALL_TIMEOUT_SEC)
-                if result is None or not result.success:
-                    ok, failed = False, label
-            if ok:
+            result = None
+            if client.service_is_ready():
+                result = self._wait_future(
+                    client.call_async(Trigger.Request()), GRIP_HOLD_CALL_TIMEOUT_SEC)
+            if result is not None and result.success:
                 fails = 0
             else:
                 if fails % GRIP_HOLD_WARN_EVERY == 0:
                     self.get_logger().warn(
-                        f'gripper {arm}: grip-hold {failed} failed '
+                        f'gripper {arm}: grip-hold reset_overload failed '
                         f'({fails + 1} consecutive tick(s)); still retrying')
                 fails += 1
             if self._sleep_robot(period, stop):
@@ -2138,7 +2219,9 @@ class SkillsBase(SkillClients, Perception, Node):
                 rec = RunRecorder(
                     self, skill, out_dir, self.world_frame, self.robot.grasp_frames,
                     arm=arm if arm in ARMS else None,
-                    request=request).start()
+                    request=request, joints=(
+                        self._arm_slots, self._measured_joints, self._order_reader.latest,
+                        self.robot_now) if self._arm_slots else None).start()
             # recording must never break a skill
             except Exception as e:
                 self.get_logger().warn(f'run telemetry: start failed: {e}')

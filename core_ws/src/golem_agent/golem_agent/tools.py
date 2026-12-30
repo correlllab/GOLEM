@@ -72,6 +72,12 @@ def _rounded(vector):
     return [round(float(v), 3) + 0.0 for v in vector]
 
 
+def pose_2d(transform):
+    """Return a level Transform as the tools give a pose: x, y (m) and heading_deg."""
+    return {'x': round(transform.translation.x, 3), 'y': round(transform.translation.y, 3),
+            'heading_deg': round(yaw_deg(transform.rotation), 1)}
+
+
 class Toolbox:
     """Hold the tools and the goals they started; tools are callable from any thread."""
 
@@ -89,6 +95,7 @@ class Toolbox:
         self._lock = threading.Lock()
         self._goals = OrderedDict()    # number -> GoalCall
         self._located = {}             # number of a locate goal -> the object's name
+        self._walks = {}               # number of a go_to -> its (x, y, heading_deg) on the map
         self._last_number = 0
         self._motion = None            # the last motion a tool started
         self._calls = 0                # tools running now
@@ -138,7 +145,9 @@ class Toolbox:
             number = self._last_number
             self._goals[number] = call
             while len(self._goals) > GOALS_KEPT:
-                self._located.pop(self._goals.popitem(last=False)[0], None)
+                old = self._goals.popitem(last=False)[0]
+                self._located.pop(old, None)
+                self._walks.pop(old, None)
             if moves:
                 self._motion = call
         return {'goal_id': number, 'status': 'started', 'next': 'call wait_goal until it ended'}
@@ -164,10 +173,7 @@ class Toolbox:
             'may_move': agent.halt_reason() or 'yes',
             'control_policy': policy.data if policy is not None else 'unknown',
             'running_goals': running,
-            'pose_map': None if pose is None else {
-                'x': round(pose.transform.translation.x, 3),
-                'y': round(pose.transform.translation.y, 3),
-                'heading_deg': round(yaw_deg(pose.transform.rotation), 1)},
+            'pose_map': None if pose is None else pose_2d(pose.transform),
             'walking_area': self._walking_area(),
             'hands': {},
             'frames': FRAMES,
@@ -328,7 +334,23 @@ class Toolbox:
             answer['error'] = call.error
         if call.result is not None:
             answer['result'] = message_to_ordereddict(call.result)
+        if goal_id in self._walks:
+            answer.update(self._short_of(self._walks[goal_id]))
         return answer
+
+    def _short_of(self, target):
+        """Return where the base is now and what it still lacks to target (x, y, heading)."""
+        pose = self._agent.robot_pose()
+        if pose is None:
+            return {'pose_map': None}
+        now = pose_2d(pose.transform)
+        dx, dy, heading = target[0] - now['x'], target[1] - now['y'], math.radians(
+            now['heading_deg'])
+        turn = (target[2] - now['heading_deg'] + 180.0) % 360.0 - 180.0
+        return {'pose_map': now, 'still_missing': {
+            'forward_m': round(math.cos(heading) * dx + math.sin(heading) * dy, 2),
+            'left_m': round(math.cos(heading) * dy - math.sin(heading) * dx, 2),
+            'turn_left_deg': round(turn, 1)}}
 
     def cancel(self) -> dict:
         """Cancel the running motion, whoever started it. Not an emergency stop."""
@@ -401,14 +423,18 @@ class Toolbox:
         """
         Walk to a pose on the map, round obstacles. See pose_map in get_state.
 
-        Refused while the arms are out or a hand may hold something: navigate walks then.
+        Refused while the arms are out or a hand may hold something: navigate walks then. Nav2
+        ends near the pose: the result's still_missing is what step would have to add.
         """
         target = PoseStamped()
         target.header.frame_id = 'map'
         target.pose.position.x, target.pose.position.y = float(x), float(y)
         half = math.radians(heading_deg) / 2.0
         target.pose.orientation.z, target.pose.orientation.w = math.sin(half), math.cos(half)
-        return self._start('navigate_to_pose', pose=target)
+        started = self._start('navigate_to_pose', pose=target)
+        with self._lock:
+            self._walks[started['goal_id']] = (float(x), float(y), float(heading_deg))
+        return started
 
     def navigate(self, target_object: str, time_limit_sec: float = 600.0) -> dict:
         """Find an object, exploring if need be, and walk until it is in view."""

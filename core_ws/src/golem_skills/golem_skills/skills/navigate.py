@@ -21,6 +21,7 @@ import math
 import threading
 
 from action_msgs.msg import GoalStatus
+from golem_slam.drive_sign import DriveSign
 from nav2_msgs.action import NavigateToPose
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.action import ActionClient
@@ -137,6 +138,7 @@ class NavigateSkill:
                                           callback_group=self._cb_group)
         self._navigate_cli = ActionClient(self, NavigateToPose, NAVIGATE_ACTION,
                                           callback_group=self._cb_group)
+        self.drive_sign = DriveSign(self)
 
     def memory_navigate_on(self):
         """Return whether a grasp may walk to search for an object."""
@@ -292,7 +294,7 @@ class NavigateSkill:
         response = self._send_action(
             self._navigate_cli, goal, accept_timeout=NAV_ACCEPT_SEC,
             result_timeout=min(WALK_TIMEOUT_SEC, run.remaining(), limit), outer_gh=gh,
-            halt_check=self.arm_halt_reason, feedback_cb=feedback_cb)
+            halt_check=self.arm_halt_reason, feedback_cb=feedback_cb, sign=self.drive_sign.sign)
         if response is None:
             return 'the Nav2 goal was rejected or did not finish'
         if response.status != GoalStatus.STATUS_SUCCEEDED:

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 os.environ['ROS_DOMAIN_ID'] = '98'  # never 0 (the real robots) or 1 (the sim)
 
+from action_msgs.msg import GoalStatus, GoalStatusArray  # noqa: E402
 from action_msgs.srv import CancelGoal  # noqa: E402
 from geometry_msgs.msg import (  # noqa: E402
     Point32, PointStamped, Polygon, PoseStamped, TransformStamped, Twist)
@@ -20,8 +21,9 @@ from rclpy.parameter import Parameter  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
 from rclpy.serialization import serialize_message  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
+from unique_identifier_msgs.msg import UUID  # noqa: E402
 
-from golem_slam import places  # noqa: E402
+from golem_slam import drive_sign, places  # noqa: E402
 from golem_slam.workspace import FORBIDDEN, NO_SAY, WorkspaceState  # noqa: E402
 from golem_slam.workspace_node import (  # noqa: E402
     map_jump, MASK_CELLS, pad_mask, PATH_MAX_AGE, read_file, shows_keepout,
@@ -57,6 +59,8 @@ class _World:
         self.helper.create_subscription(OccupancyGrid, '/workspace/global_keepout',
                                         lambda msg: setattr(self, 'mask', msg), 1)
         self.helper.create_timer(0.1, self._plan)
+        self.goals = self.helper.create_publisher(
+            GoalStatusArray, '/navigate_to_pose/_action/status', LATCHED)
         self.nav2 = self.helper.create_publisher(Twist, 'cmd_vel_unchecked', 1)
         self.helper.create_subscription(
             Twist, 'cmd_vel_nav', lambda msg: self.passed.append(msg.linear.x), 10)
@@ -327,6 +331,53 @@ def test_a_drive_ends_when_the_map_stops(world, bounded):
     time.sleep(1.2)
     world.driving = True
     assert world.wait(lambda: world.speed() == 0.3)
+
+
+def _goal(world, uuid, status):
+    """Say as Nav2 does how a goal stands; return its id."""
+    msg = GoalStatusArray(status_list=[GoalStatus(status=status)])
+    msg.status_list[0].goal_info.goal_id.uuid = uuid
+    world.goals.publish(msg)
+    return UUID(uuid=uuid)
+
+
+def test_a_drive_ends_when_its_sender_dies(world, monkeypatch):
+    """
+    SAFETY: signs that came for the running goal and stopped end the drive; the next one passes.
+
+    A sign for another goal does not help, and one that is only late ends nothing.
+    """
+    monkeypatch.setattr(drive_sign, 'SIGN_MAX_AGE', 1.0)
+    signs = world.helper.create_publisher(UUID, drive_sign.SIGN_TOPIC, 10)
+    goal = _goal(world, [1] * 16, GoalStatus.STATUS_EXECUTING)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3 and signs.get_subscription_count())
+    for pause in (0.2, 0.2, 0.7, 0.2):
+        signs.publish(goal)
+        time.sleep(pause)
+    assert world.speed() == 0.3 and not world.cancels
+    for _ in range(6):
+        signs.publish(UUID(uuid=[2] * 16))
+        time.sleep(0.2)
+    assert world.speed() == 0.0 and world.cancels
+    assert 'has not signed it' in world.node.must_stop()[0]
+    _goal(world, [1] * 16, GoalStatus.STATUS_CANCELED)
+    world.driving = False
+    time.sleep(1.2)
+    assert not world.node.must_stop()[0]
+    _goal(world, [3] * 16, GoalStatus.STATUS_EXECUTING)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+
+
+def test_a_goal_that_nobody_signs_runs_on(world, monkeypatch):
+    """A drive from RViz is as before: RViz signs nothing."""
+    monkeypatch.setattr(drive_sign, 'SIGN_MAX_AGE', 0.3)
+    _goal(world, [4] * 16, GoalStatus.STATUS_EXECUTING)
+    world.driving = True
+    assert world.wait(lambda: world.speed() == 0.3)
+    time.sleep(1.0)
+    assert world.speed() == 0.3 and not world.cancels
 
 
 def test_a_map_that_comes_late_ends_no_drive(world):

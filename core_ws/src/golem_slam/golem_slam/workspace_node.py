@@ -30,6 +30,9 @@ robot does not walk off by itself when the lidar comes back.
 SAFETY: the drive is stopped in the same way when no new /projected_map has come for map_max_age:
 Nav2 itself plans on with the last one, however old.
 
+SAFETY: it is stopped in the same way once the program that sent the drive no longer signs it
+(golem_slam.drive_sign), dead or out of reach. Goals from RViz are never signed and not held to it.
+
 SAFETY: FAST-LIO can leave the robot with fresh stamps (golem_slam.odometry_watch). Once it has,
 the pose and the map made with it are not trusted: the drive is stopped in the same way, and none
 is let through until the operator calls ~/confirm, with or without a workspace.
@@ -68,6 +71,7 @@ import time
 import numpy as np
 from scipy import ndimage
 import rclpy
+from action_msgs.msg import GoalStatusArray
 from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import Point, PointStamped, Polygon, Twist
 from nav2_msgs.msg import CostmapFilterInfo
@@ -81,9 +85,11 @@ from rclpy.time import Time
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
+from unique_identifier_msgs.msg import UUID
 from visualization_msgs.msg import Marker, MarkerArray
 import yaml
 
+from golem_slam.drive_sign import SIGN_TOPIC, SIGNED_ACTIONS, SignedDrives
 from golem_slam.dynamic_footprint import convex_hull, parse_polygon
 from golem_slam.odometry_watch import OdometryWatch
 from golem_slam.workspace import (
@@ -360,6 +366,12 @@ class WorkspaceNode(Node):
         self.create_subscription(Polygon, OUTLINE_TOPIC, self._on_outline, 1)
         self.create_subscription(Path, PATH_TOPIC, self._on_path, 1)
         self.create_subscription(PointStamped, '/clicked_point', self._on_click, 10)
+        self.drives = SignedDrives()
+        self.create_subscription(UUID, SIGN_TOPIC, self.drives.on_sign, 10)
+        for name in SIGNED_ACTIONS:
+            self.create_subscription(
+                GoalStatusArray, f'/{name}/_action/status',
+                lambda msg, name=name: self.drives.on_status(name, msg), latched)
         self.trigger_services = [
             self.create_service(Trigger, f'~/{name}', self._service(action))
             for name, action in (
@@ -620,9 +632,10 @@ class WorkspaceNode(Node):
         except ValueError as error:
             return self.lost or self.doubt or str(error), None
         if self.workspace is None:
-            return self.lost or self.map_stopped(), pose
+            return self.lost or self.map_stopped() or self.drives.abandoned(), pose
         ok, outside = self.workspace.fits(*pose)
-        return self.lost or self.doubt or self.map_stopped() or ('' if ok else outside), pose
+        return (self.lost or self.doubt or self.map_stopped() or self.drives.abandoned()
+                or ('' if ok else outside)), pose
 
     def _drive_fault(self, order):
         """Return why Nav2's velocity `order` must not go on ('' when it may)."""

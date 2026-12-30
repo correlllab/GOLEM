@@ -289,6 +289,19 @@ def test_a_silent_heartbeat_cancels_the_arm_goal_in_flight(skills):
     assert skills.arm_halt_reason().startswith(SILENT)
 
 
+def test_a_goal_is_signed_while_it_runs_and_no_longer(skills):
+    """SAFETY: a Nav2 goal is signed by the wait that would cancel it, and no longer than that."""
+    client, signed = FakeArmClient(), []
+    assert skills._send_action(client, object(), result_timeout=0.55, sign=signed.append,
+                               halt_check=lambda: None) is None
+    count = len(signed)
+    assert count >= 5 and set(map(id, signed)) == {id(client.handle)}
+    time.sleep(0.3)
+    assert len(signed) == count
+    assert skills._send_action(client, object(), sign=signed.append,
+                               halt_check=lambda: 'halted') is None
+
+
 def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     """A false beat cancels the arm goal in flight."""
     client = FakeArmClient()

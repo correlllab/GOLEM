@@ -52,6 +52,12 @@ class GoalCall:
         """Return whether the action ended as succeeded."""
         return self.status == GoalStatus.STATUS_SUCCEEDED
 
+    @property
+    def handle(self):
+        """Return the client goal handle, None until the server has accepted."""
+        with self._lock:
+            return self._handle
+
     def cancel(self):
         """Ask the server to cancel, as soon as it has accepted; the goal ends later (done())."""
         with self._lock:

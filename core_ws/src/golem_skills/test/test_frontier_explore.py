@@ -24,6 +24,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.task import Future
 from scipy import ndimage
 from tf2_ros import TransformBroadcaster
 import yaml
@@ -697,3 +698,15 @@ def test_node_refuses_negative_fields(ros):
     assert action.wait_for_server(timeout_sec=10.0)
     sent = action.send_goal_async(SkillFrontierExplore.Goal(min_goal_distance=-1.0))
     assert _done(sent, 10.0) and not sent.result().accepted
+
+
+def test_a_frontier_goal_is_signed_while_it_is_waited_for():
+    """SAFETY: once the explorer is dead the signs stop, and the workspace node ends the drive."""
+    signed = []
+    node = SimpleNamespace(now=time.monotonic, context=SimpleNamespace(ok=lambda: True),
+                           _frontier_sign=SimpleNamespace(sign=signed.append))
+    assert fe.FrontierExploreSkill._frontier_wait(node, Future(), 0.3, drive='the goal') is None
+    assert len(signed) > 1 and set(signed) == {'the goal'}
+    count = len(signed)
+    assert fe.FrontierExploreSkill._frontier_wait(node, Future(), 0.1) is None
+    assert len(signed) == count

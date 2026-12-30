@@ -110,6 +110,11 @@ than 0.5 s, because the lidar, the odometry or SLAM stopped, the node sends zero
 Nav2's goals. The same drive never goes on by itself: send a new goal once the pose is back.
 It does the same when no new `/projected_map` has come for 2 s, because the node that makes it
 died or hangs: Nav2 would drive on with the last map.
+It does the same when the program that sent the drive dies, hangs or is out of reach: `golem_skills`
+and `golem_agent` sign the Nav2 goals they send with the goal's id on `/workspace/drive_sign`
+(`unique_identifier_msgs/UUID`, [drive_sign.py](golem_slam/drive_sign.py)) while they run, and the
+drive ends 2 s after the last sign. A goal from RViz or by hand is not signed and runs on. **An
+agent that dies while a skill of its own drives does not end that skill:** the skill signs.
 It stops Nav2 in the same way once the odometry has left the robot with fresh stamps
 ([odometry_watch.py](golem_slam/odometry_watch.py)): the base jumped or moved faster than the
 robot walks, the pelvis changed its height by over 0.2 m in a second, or, while Nav2 drives, the

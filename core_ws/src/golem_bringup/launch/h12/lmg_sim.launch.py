@@ -6,7 +6,8 @@ Start the loco-manipulation game against the sim: golem_control's whole-body MAR
 
 Start the simulator first. Everything starts at once: the state publishers (h12_state),
 the command path (h12_control without upper_control_node, with the sim's estop box and the
-real robot's delay), the policy (h12_locomanipulationgame: golem_control's policies/lmg_h12/),
+real robot's delay), the policy (h12_locomanipulationgame: the folder of golem_control's
+policies/ named by policy, lmg_h12 by default),
 the arm planner, navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy walks on
 only while the operator's /cmd_vel is quiet) and the agent with its tool server (agent).
 h12_desktop.launch.py starts the rest: the model servers, golem_skills and RViz.

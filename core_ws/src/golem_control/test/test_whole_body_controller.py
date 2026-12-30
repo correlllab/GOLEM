@@ -1,5 +1,6 @@
 """Verify WholeBodyController with exported H1-2 MARL LSTM actors and single Pink QP IK."""
 
+import glob
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -8,11 +9,41 @@ from golem_control.controllers.whole_body import (
     WholeBodyController,
     WholeBodyState,
     load_whole_body_config,
+    policy_key,
 )
 from golem_control.model.profile import load_profile
 from golem_control.sensors.imu import load_calibration
 import numpy as np
 import pytest
+
+
+POLICIES = sorted(
+    os.path.dirname(path) for path in glob.glob(os.path.join(
+        get_package_share_directory('golem_control'), 'policies', 'lmg_h12*', 'export.yaml')))
+
+
+@pytest.mark.parametrize('policy_dir', POLICIES, ids=os.path.basename)
+def test_every_installed_whole_body_policy_runs_on_the_real_robots_calibration(
+        policy_dir, torch_threads):
+    """
+    Each folder loads, stands for a tick and says which export it is.
+
+    The name is what the operator reads on /control/active_policy before the confirm.
+    """
+    pytest.importorskip('torch', reason='WholeBodyController runs TorchScript actors')
+    cfg = load_whole_body_config(policy_dir, robot='h12')
+    names = [policy_key(load_whole_body_config(path, robot='h12')['source'])
+             for path in POLICIES]
+    assert all(names) and len(set(names)) == len(names)
+    cal = load_calibration(os.path.join(get_package_share_directory('golem_control'), 'config',
+                                        'imu_calibration.yaml'), 'h12')
+    ctrl = WholeBodyController(cfg, profile=load_profile('h12'), imu_calibration=cal)
+    assert ctrl.imu_calibration['gravity_lead_s'] == cfg['imu'].get('gravity_lead_s', 0.0)
+    state = WholeBodyState(q=ctrl.default.copy(), dq=np.zeros(27),
+                           quat=np.array([1.0, 0.0, 0.0, 0.0]), gyro=np.zeros(3),
+                           gyro_raw=np.zeros(3))
+    ctrl.reset(state)
+    assert np.isfinite(ctrl.step(state).q).all()
 
 
 def test_whole_body_controller_steps_nav_and_pink_arm_goal(torch_threads):

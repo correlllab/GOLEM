@@ -31,6 +31,12 @@ def config_files():
     return entries
 
 
+def whole_body_policies():
+    """Return (install dir, files) for every folder of an H1-2 whole-body policy."""
+    return [(os.path.join('share', package_name, os.path.normpath(folder)), files(folder + '*'))
+            for folder in sorted(glob('policies/lmg_h12*/'))]
+
+
 setup(
     name=package_name,
     version='0.0.0',
@@ -47,13 +53,11 @@ setup(
             files('policies/fame/*')),
         (os.path.join('share', package_name, 'policies', 'almi'),
             files('policies/almi/*')),
-        (os.path.join('share', package_name, 'policies', 'lmg_h12'),
-            files('policies/lmg_h12/*')),
         # HOMIE's network with its licence (CC BY-NC-SA 4.0) and README isolated
         (os.path.join('share', package_name, 'policies', 'homie'),
             ['policies/homie/deploy.onnx', 'policies/homie/LICENSE',
              'policies/homie/README.md']),
-    ] + config_files(),
+    ] + whole_body_policies() + config_files(),
     package_data={'': ['py.typed']},
     install_requires=['setuptools'],
     zip_safe=True,

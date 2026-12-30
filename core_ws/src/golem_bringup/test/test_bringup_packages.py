@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ElementTree
 from ament_index_python.packages import get_package_share_directory
 from golem_bringup.drivers import DRIVERS
 from golem_bringup.h12_footprint import h12_footprint
-from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
+from golem_bringup.lmg import NAV_CMD_VEL_TOPIC, whole_body_policies
 from golem_control.lifecycle import launch_check
 from golem_control.lifecycle.supervisor import CONFIRM_CALL
 from golem_ros2_models.paths import urdf_path
@@ -324,22 +324,49 @@ def test_lmg_sim_is_not_guarded(monkeypatch):
     assert not any(isinstance(entity, OpaqueFunction) for entity in description.entities)
 
 
-def test_the_game_runs_the_h12_policy():
-    """whole_body_control_node runs golem_control's H1-2 policy, policies/lmg_h12 (no policy:=)."""
+WHOLE_BODY_LAUNCHES = ('lmg_sim.launch.py', 'lmg_real.launch.py')
+
+
+def test_the_game_runs_the_h12_policy(monkeypatch):
+    """SAFETY: without policy:= whole_body_control_node runs golem_control's policies/lmg_h12."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
     policy_dir = os.path.join(get_package_share_directory('golem_control'), 'policies', 'lmg_h12')
     assert os.path.isfile(os.path.join(policy_dir, 'h12.yaml'))
     node = _walk('h12_locomanipulationgame.launch.py',
                  start_position_verified='true')['whole_body_control_node']
     assert node.parameters['policy_dir'] == policy_dir
-    for launch_file in ('lmg_sim.launch.py', 'lmg_real.launch.py',
-                        'h12_locomanipulationgame.launch.py'):
-        assert 'policy' not in _declared_names(launch_file), launch_file
+    for launch_file in WHOLE_BODY_LAUNCHES:
+        passed = _passed_to(launch_file, 'h12_locomanipulationgame.launch.py')
+        assert passed['policy'] == 'lmg_h12', launch_file
 
 
-def _declared_names(launch_file):
-    """Return the names of the launch arguments launch_file declares."""
-    return {entity.name for entity in _load(launch_file).generate_launch_description().entities
-            if isinstance(entity, DeclareLaunchArgument)}
+@pytest.mark.parametrize('launch_file', WHOLE_BODY_LAUNCHES)
+@pytest.mark.parametrize('policy', whole_body_policies())
+def test_both_bringups_run_the_policy_they_are_given(launch_file, policy, monkeypatch):
+    """policy:= reaches whole_body_control_node, from the simulator's and the robot's bringup."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    game = 'h12_locomanipulationgame.launch.py'
+    passed = _passed_to(launch_file, game, policy=policy)
+    node = _walk(game, **{**passed, 'start_position_verified': 'true'})['whole_body_control_node']
+    assert node.parameters['policy_dir'] == os.path.join(
+        get_package_share_directory('golem_control'), 'policies', policy)
+
+
+@pytest.mark.parametrize('launch_file', (*WHOLE_BODY_LAUNCHES,
+                                         'h12_locomanipulationgame.launch.py'))
+@pytest.mark.parametrize('policy', ['', 'lmg_h12_typo', 'almi', '../policies/lmg_h12'])
+def test_an_unknown_policy_starts_no_node(launch_file, policy, monkeypatch):
+    """SAFETY: the launch refuses a policy that isn't installed ahead of every node and include."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    entities = _load(launch_file).generate_launch_description().entities
+    (at,) = [i for i, entity in enumerate(entities)
+             if isinstance(entity, DeclareLaunchArgument) and entity.name == 'policy']
+    assert not any(isinstance(entity, (Node, IncludeLaunchDescription, TimerAction))
+                   for entity in entities[:at])
+    context = LaunchContext()
+    context.launch_configurations['policy'] = policy
+    with pytest.raises(RuntimeError, match='policy'):
+        entities[at].execute(context)
 
 
 def test_the_desktop_starts_the_models_and_skills_for_the_h12():

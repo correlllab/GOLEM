@@ -157,7 +157,8 @@ then, and install the version pinned there.
 The sim bringup starts the state publishers, `estop_node` on the sim's estop box,
 `safety_node` and `upper_control_node` (Pink IK) with the real robot's configs and
 delays (3 s, 5 s), the RL lower-body controller and nav. `lmg_sim.launch.py` runs the
-whole-body policy instead. `h12_desktop.launch.py` starts the SAM, YOLO, GraspGen
+whole-body policy instead; `policy:=<name>` picks a folder of `golem_control`'s `policies/`
+(default `lmg_h12`), and `/control/active_policy` says which export runs. `h12_desktop.launch.py` starts the SAM, YOLO, GraspGen
 and embedding model servers, the skills node, the object memory and RViz beside either, on the sim's clock on any domain but
 0. Common arguments:
 

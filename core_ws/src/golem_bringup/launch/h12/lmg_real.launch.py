@@ -1,7 +1,7 @@
 """
 Start the loco-manipulation game on the real H1-2's onboard PC.
 
-    ros2 launch golem_bringup lmg_real.launch.py [start_position_verified:=true]
+    ros2 launch golem_bringup lmg_real.launch.py [start_position_verified:=true] [policy:=lmg_h12]
 
 The policy reads the torso IMU as /lowstate reports it, with the real robot's calibration
 removed (golem_control's config/imu_calibration.yaml).
@@ -14,6 +14,9 @@ the policy (h12_locomanipulationgame), navigation (use_slam) and the agent with 
 server (agent). Keep the lower-body RL
 controller off. h12_desktop.launch.py starts the rest on the companion computer: the model
 servers, golem_skills and RViz.
+
+SAFETY: /control/active_policy says which policy runs from the moment its node starts, so read
+it before the confirm.
 
 SAFETY: nothing commands the robot until both operator gates pass:
   1. start_position_verified:=true starts whole_body_control_node; it ramps all 27 joints to

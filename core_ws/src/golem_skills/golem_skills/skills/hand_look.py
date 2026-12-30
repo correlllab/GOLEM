@@ -97,6 +97,12 @@ LOOK_STAY_TRAVEL_RAD = 0.2
 LOOK_MIN_MARGIN_RAD = 0.05
 # m: a look keeps the pinch point this far above the support at both ends of its way
 LOOK_SUPPORT_CLEARANCE_M = 0.08
+# m ahead of the pelvis: the least a looking hand's pinch point keeps while a hand holds
+# something. SAFETY: with one hand loaded and the other 0.01 m ahead, beside the body, the
+# split stack ran backwards in 3 of 4 Blocks sim runs and fell in one, without a warning of
+# the balance guard; at 0.08 m the pelvis moved 4 cm at most (5 runs). Unmeasured on the
+# real H1-2.
+LOOK_LOADED_MIN_X_M = 0.05
 # m: half the side of the object the looks frame whole (the Blocks task's 5 cm cubes);
 # a larger object is cut sooner and found by a step further from it
 LOOK_HALF_SIZE_M = 0.025
@@ -428,10 +434,10 @@ class HandLook:
         The steps are the profile's sweep design for the support's height
         (look_aim.sweep_targets; the height from support_heights()), nearest first. Per
         step each looking arm takes the nearest look rank_looks finds among the rolls of
-        LOOK_ROLLS_DEG (roll 0, the design's, first while near); an arm with only far looks sits
-        the step out while a hand holds something. Arms that do not look keep their
-        pose (others_posture). The sweep stops at the first step that finds `obj`
-        (every frame on the way refreshes the memory) and takes no step after
+        LOOK_ROLLS_DEG (roll 0, the design's, first while near); while a hand holds something,
+        an arm sits a step out that is beside the body (_clear_of_body) or has only far looks.
+        Arms that do not look keep their pose (others_posture). The sweep stops at the first
+        step that finds `obj` (every frame on the way refreshes the memory) and takes no step after
         LOOK_SWEEP_MAX_SEC. With several support heights, each one's
         steps in turn. Opens the looking hands first, so a caller that holds
         something passes only its free arm. With two cameras finding `obj`, the
@@ -463,8 +469,15 @@ class HandLook:
                     cands = [(arm, aim_pose(point, look_rotation(pitch, yaw, r), depth, T),
                               ('sweep', i, round(math.degrees(r), 1)))
                              for r in rolls]
+                    # the design's own pose decides: a roll that brings the hand ahead has
+                    # not been tried with a loaded hand
+                    if not self._clear_of_body(cands[:1]):
+                        why.append(f'{arm}: sweep step {i} left out: beside the body while a '
+                                   'hand holds something')
+                        continue
                     # the step's design is for its own roll: it is assessed first and goes
                     # first while near
+                    cands = self._clear_of_body(cands)
                     near, far = self.rank_looks(cands, support_z, in_order=True)
                     if not near and self.recenter(arm, gh):
                         near, far = self.rank_looks(cands, support_z, in_order=True)
@@ -557,6 +570,17 @@ class HandLook:
     def far_looks_allowed(self):
         """Return whether a far (reconfiguring) look may go: no hand holds anything."""
         return all(self.object_memory.held_by(a) is None for a in ARMS)
+
+    def _clear_of_body(self, cands):
+        """
+        Return the look candidates (arm, pose, rung) the balance allows.
+
+        All while both hands are empty; while one holds something, those that keep the
+        looking hand LOOK_LOADED_MIN_X_M or more ahead of the pelvis.
+        """
+        if self.far_looks_allowed():
+            return cands
+        return [c for c in cands if c[1][0] >= LOOK_LOADED_MIN_X_M]
 
     def hand_poses(self):
         """Return arm -> its pinch pose now (x, y, z, qx, qy, qz, qw), pelvis frame, or None."""
@@ -676,7 +700,8 @@ class HandLook:
         point's side, then the other. rank_looks orders them by the joint travel of
         their IK solution; the near ones go first, far ones
         only when no near one sees it and no hand holds anything. At most AIM_MAX_MOVES
-        moves; the first that sees `obj` is returned.
+        moves; the first that sees `obj` is returned. While a hand holds something the
+        tries beside the body are left out (_clear_of_body).
         """
         arms = [a for a in arms if a in self.robot.look_postures]
         if not arms or not self.robot.look_aim_ladder:
@@ -689,6 +714,11 @@ class HandLook:
         if not tries:
             if cams:
                 why.append('no aimed pose frames the remembered point whole in a hand image')
+            return None, '; '.join(why)
+        tries = self._clear_of_body(tries)
+        if not tries:
+            why.append('every aimed pose is beside the body, left out while a hand holds '
+                       'something')
             return None, '; '.join(why)
         support_z = float(point_p[2]) - LOOK_HALF_SIZE_M
         near, far = self.rank_looks(tries, support_z)

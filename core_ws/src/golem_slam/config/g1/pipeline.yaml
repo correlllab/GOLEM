@@ -19,6 +19,7 @@ footprint:               # the local costmap's footprint (golem_slam/dynamic_foo
               right_elbow_link, right_wrist_roll_link, right_wrist_pitch_link,
               right_wrist_yaw_link, right_hand_palm_link]
   padding: 0.05
+  reach_max: 0.7         # under nav2.yaml's local inflation_radius
+  arms_home: ''          # not measured
 workspace:               # the bounds of Nav2's driving (golem_slam/workspace_node.py)
   stop_margin: 0.5       # provisional: unmeasured on the real robot
-  hands: []              # the outline does not cover the G1's hands in any posture

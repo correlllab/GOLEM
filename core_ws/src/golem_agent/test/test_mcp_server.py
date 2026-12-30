@@ -150,6 +150,15 @@ def test_a_walk_says_where_it_ended_and_what_is_missing(served):
     assert ended['still_missing'] == {'forward_m': 0.4, 'left_m': 0.0, 'turn_left_deg': 95.0}
 
 
+def test_says_why_a_walk_was_stopped(served):
+    """A walk the workspace node stopped ends with its reason, which Nav2's result lacks."""
+    agent, toolbox, server = served
+    _talk(server, ('go_to', {'x': 1.0, 'y': 0.0, 'heading_deg': 0.0}))
+    toolbox._goals[1].ended, agent.drive_stopped = True, 'an arm is over something'
+    ended = json.loads(_talk(server, ('wait_goal', {'goal_id': 1}))[2][0].content[0].text)
+    assert ended['status'] == 'failed' and ended['error'] == 'an arm is over something'
+
+
 def test_leaves_the_arm_to_the_skill(served):
     """No choice of the schema is empty, and arm 'auto' reaches the skill as its empty string."""
     tools = _talk(served[2], ('grasp', {'target_object': 'mug'}),

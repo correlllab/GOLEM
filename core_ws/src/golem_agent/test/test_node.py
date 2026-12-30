@@ -12,9 +12,7 @@ from custom_ros_messages.action import GraspFrameTarget, SkillRetrieveMemory, Sk
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from golem_agent.goals import Refused
 from golem_agent.node import AgentNode
-from golem_control.model.profile import load_profile
 from golem_slam.workspace import Workspace, WorkspaceState
-from magpie_msgs.msg import GripperState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 import pytest
@@ -287,8 +285,13 @@ def test_refuses_what_it_must_not_send(robot, make_agent):
     foot = [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]]
     say(WorkspaceState(True, '', Workspace(square, foot, 0.5)))
     robot.release.set()
-    _hold_arms(robot, agent)
     assert agent.send_goal('navigate_to_pose', NavigateToPose.Goal()).wait(5.0)
+    # why the workspace node stopped a drive is kept until the next motion
+    say(WorkspaceState(True, '', Workspace(square, foot, 0.5), 'an arm is over something'))
+    say(WorkspaceState(True, '', Workspace(square, foot, 0.5)))
+    assert agent.drive_stopped == 'an arm is over something'
+    assert agent.send_goal('navigate_to_pose', NavigateToPose.Goal()).wait(5.0)
+    assert agent.drive_stopped == ''
 
 
 def test_limits_a_hand_goal(robot, make_agent):
@@ -325,55 +328,10 @@ def test_limits_a_hand_goal(robot, make_agent):
     assert sent.wait(5.0) and sent.succeeded
 
 
-def _hold_arms(robot, agent, opening=108.0, **off):
-    """Publish the H1-2's arms at home but for `off` (rad), its grippers `opening` mm open."""
-    profile = load_profile('h12')
-    names = list(profile.enabled_joints)
-    angles = dict(zip(names, map(float, profile.named_configs['home'])), **off)
-    joints = robot.node.create_publisher(JointState, '/joint_states', 10)
-    grippers = [robot.node.create_publisher(GripperState, f'/{arm}/gripper/state', 10)
-                for arm in ('left', 'right')]
-
-    def say():
-        """Publish one round."""
-        joints.publish(JointState(name=names, position=[angles[name] for name in names]))
-        for gripper in grippers:
-            gripper.publish(GripperState(position=opening))
-
-    timer = robot.node.create_timer(0.05, say, callback_group=robot.group)
-    assert _until(lambda: set(names) <= set(agent.joints)
-                  and all(agent.age(f'{arm}_gripper') < 0.3 for arm in ('left', 'right')))
-    return timer, angles
-
-
-def test_drives_only_with_the_arms_home_and_empty(robot, make_agent):
-    """A direct Nav2 goal needs fresh arm joints at home and grippers open or shut."""
-    agent = make_agent(require_workspace=False)
-    robot.release.set()
-
-    def refusal():
-        """Return why the drive is refused."""
-        with pytest.raises(Refused) as refused:
-            agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
-        return str(refused.value)
-
-    assert 'not measured' in refusal()
-    timer, angles = _hold_arms(robot, agent, opening=50.0)
-    assert _until(lambda: agent.latest['left_gripper'].position == 50.0)
-    assert 'may hold something' in refusal()
-    for wrong in (0.3, math.nan):
-        angles['left_elbow_joint'] = wrong
-        assert _until(lambda: "not at 'home' (left_elbow_joint)" in refusal())
-    timer.cancel()
-    assert _until(lambda: 'not measured' in refusal())
-    assert robot.started == []
-
-
 def test_walks_without_a_workspace_when_told(robot, make_agent):
     """require_workspace false sends a Nav2 goal without a workspace state."""
     agent = make_agent(require_workspace=False)
     robot.release.set()
-    _hold_arms(robot, agent)
     goal = agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
     assert goal.wait(5.0) and goal.succeeded
 

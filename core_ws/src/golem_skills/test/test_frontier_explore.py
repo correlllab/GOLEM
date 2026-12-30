@@ -1,6 +1,5 @@
 """Test the frontier exploration skill on synthetic OccupancyGrids and over loopback DDS."""
 
-import functools
 import math
 import os
 import threading
@@ -11,9 +10,7 @@ from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
 from custom_ros_messages.action import SkillFrontierExplore
 from geometry_msgs.msg import TransformStamped
-from golem_skills.robots import robot_profile
 from golem_skills.skills import frontier_explore as fe
-from golem_skills.skills.navigate import NavigateSkill
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
@@ -425,9 +422,11 @@ class Explorer(Node, fe.FrontierExploreSkill):
         super().__init__('frontier_explore')
         self._open_results = []
         self._frontier_init()
-        self.arms_ready_to_walk = lambda _gh: None  # SkillsNode's, from NavigateSkill
+        self.halt = None
+        self.arm_halt_reason = lambda: self.halt  # SkillsBase's
         self.doubt = None  # why the workspace allows no driving
-        self.workspace_bounds = SimpleNamespace(in_doubt=lambda: self.doubt)  # FindObject's
+        self.workspace_bounds = SimpleNamespace(  # FindObject's
+            in_doubt=lambda: self.doubt, stopped=lambda: '')
         self.server = ActionServer(
             self, SkillFrontierExplore, '/skill/frontier_explore',
             execute_callback=self._exec_frontier_explore,
@@ -504,19 +503,15 @@ def _reachable(world, start):
     return labels == labels[row, col]
 
 
-def test_no_drive_with_a_block_in_the_hand(ros):
-    """SAFETY: the action ends before the first Nav2 goal and says which hand holds what."""
+def test_no_drive_without_the_heartbeat(ros):
+    """SAFETY: the action ends before the first Nav2 goal and says why."""
     fake, explorer = FakeStack(_two_rooms(), (1.0, 1.0)), Explorer()
-    explorer.robot, explorer.arm_halt_reason = robot_profile('h12'), lambda: None
-    explorer.object_memory = SimpleNamespace(
-        held_by=lambda arm: 'a blue block' if arm == 'right' else None)
-    explorer._hand_empty = lambda _arm: True
-    explorer.arms_ready_to_walk = functools.partial(NavigateSkill.arms_ready_to_walk, explorer)
+    explorer.halt = 'safety heartbeat silent'
     _, handle, _ = _explore(ros, fake, explorer=explorer)
     result = handle.get_result_async()
     assert _done(result, 30.0), 'no result in 30 s'
     assert result.result().status == GoalStatus.STATUS_ABORTED
-    assert "not walking: the right hand holds 'a blue block'" in result.result().result.message
+    assert "not walking: safety heartbeat silent" in result.result().result.message
     assert fake.goals == []
 
 

@@ -15,14 +15,14 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
 
 It ends with the object in the head camera's view, or with why not: everything reachable was
 observed, or what stopped it. Only the head camera looks after a walk; the caller's own look
-uses the hands. The arms go to 'prep' for the first look and to the robot's walk_posture
-before each walk (the H1-2's 'home'; the G1's stay), and stay where the search ends.
+uses the hands. The arms go to 'prep' for the first look, but for a hand that holds something,
+and stay there: Nav2's outline takes them in, and what the hands hold.
 
 SAFETY: it drives only inside a workspace polygon the operator has confirmed (golem_slam's
 workspace node), checked before each walk; without one it does not walk. Each walk is one Nav2
 goal, canceled on the server when the skill is canceled, its deadline passes or the safety
 heartbeat is lost. The step skill's slot is held during each walk, so no /skill/step drives
-the base at the same time. A hand that holds something is not walked around: it refuses.
+the base at the same time.
 """
 
 from dataclasses import dataclass
@@ -42,7 +42,6 @@ from .frontier_explore import (cell_centres, footprint_fits, FREE_BELOW, Grid, g
 from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
-from ..robots import ARMS
 from ..workspace_bounds import ARRIVAL_RESERVE, plannable, WorkspaceBounds
 
 OBSERVED_TOPIC = '/object_memory/observed'
@@ -245,16 +244,12 @@ class FindObject:
             found = self._head_look(obj, run, gh)
             if found is not None:
                 return self._sighting(found.entry, 'view', found), None
-        for arm in ARMS:
-            held = self.object_memory.held_by(arm)
-            if held is not None:
-                return None, f'not searching: the {arm} hand holds {held!r}'
         why = self._search_refusal()
         if why:
             return None, f'not searching: {why}'
         if explore_timeout is None:
             explore_timeout = float(self.get_parameter('explore_timeout').value)
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        if not self.clear_the_view(gh):
             return None, "move to 'prep' before the search failed"
         search = _Search(self.robot_now)
         sighting, why = self._search(obj, run, gh, explore_timeout, search)
@@ -264,6 +259,12 @@ class FindObject:
         if sighting is None:
             why = f'{obj!r} not found: {why} (the head camera only looked)'
         return sighting, why
+
+    def clear_the_view(self, gh):
+        """Move each hand that holds nothing to 'prep', out of the head camera's view."""
+        free = {arm: pose for arm, pose in self.robot.prep_posture.items()
+                if self.object_memory.held_by(arm) is None}
+        return not free or self.goto_posture('prep', self.others_posture(free), outer_gh=gh)
 
     def _search_refusal(self):
         """Return why the robot may not walk now, or None."""

@@ -226,8 +226,9 @@ slam_toolbox does not match its scans to the octree. A pose found a little wrong
 later on, therefore stays: the scan then stands beside the walls in RViz.
 
 Places go to `places_dir`, by default `places/` in the workspace sourced (`core_ws/places`,
-which Git ignores and which outlives the container; its files belong to root), on the computer
-that runs the navigation: copy the folder to use a place on the other one. A save that
+which outlives the container; its files belong to root), on the computer that runs the
+navigation. Git ignores every place there but `lab`, the H1-2's map of the real lab
+(`load_map:=lab`): copy the folder to use another place on the other computer. A save that
 fails or is killed never leaves a broken place under a name. The one it was to replace stays
 whole; after a kill at the last moment `place list` says that the next bringup or save puts it
 back. Stopping the `place save` command does not stop the save. `golem_slam/places.py` describes

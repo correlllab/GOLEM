@@ -12,6 +12,7 @@ from golem_skills.arm_planner import PlanOutcome, obstacles_unknown
 from golem_skills.base import SkillsBase
 from golem_skills.robots import robot_profile
 from golem_skills.skills.hand_look import posture_pose
+import numpy as np
 import pytest
 import rclpy
 from rclpy.task import Future
@@ -308,6 +309,41 @@ def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     assert outcome == [False]
     assert client.handle.canceled.is_set()
     assert skills.arm_halt_reason() == LATCHED
+
+
+def test_a_sliding_base_cancels_the_arm_goal_in_flight_until_the_next_goal(skills):
+    """SAFETY: a watched pelvis 12 cm from its place cancels the move and halts the arms."""
+    client = FakeArmClient()
+    skills.grasp_target_cli = client
+    skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
+    base = np.eye(4)
+    skills._pelvis_in_world = lambda when=None, wait_sec=0.5: base.copy()
+    _beat(skills, True)
+    outcome = []
+
+    def move():
+        """Move the arms under the watch."""
+        with skills.watch_pelvis(np.eye(4)):
+            outcome.append(_straight_to_prep(skills))
+
+    caller = threading.Thread(target=move)
+    caller.start()
+    deadline = time.monotonic() + 5.0
+    while not client.goals and time.monotonic() < deadline:
+        time.sleep(0.01)
+    base[0, 3] = 0.09
+    time.sleep(0.2)
+    assert not client.handle.canceled.is_set()
+    base[0, 3] = 0.12
+    caller.join(timeout=5.0)
+    assert outcome == [False] and client.handle.canceled.is_set() and len(client.goals) == 1
+    # back in its place and the watch over: still halted, for this goal only
+    base[0, 3] = 0.0
+    assert 'moved 12 cm' in skills.arm_halt_reason() and skills._arm_halt_reason is None
+    skills._slid = None
+    _beat(skills, True)
+    _joints(skills, 'left_ankle_roll_joint')
+    assert skills.arm_halt_reason() is None
 
 
 def test_waits_that_are_not_arm_goals_ignore_the_heartbeat(skills):

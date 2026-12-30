@@ -103,6 +103,11 @@ class RobotProfile:
     # standing pelvis moves when one arm reaches out over a table, which the grasp's reach
     # check allows for (skills/grasp.py, leaned); () for none
     reach_lean: tuple = ()
+    # m the arm reaches past the line shoulder - elbow - wrist - pinch point, and m the empty
+    # hand reaches from its pinch point, fingers open: what must stay clear when the base walks
+    # (step_way.arm_balls)
+    arm_size: float = 0.07
+    hand_size: float = 0.11
 
 
 # The postures are the pinch frames' poses at golem_upper_ik's named
@@ -252,6 +257,8 @@ G1 = RobotProfile(
     hand='dex3',
     hand_cameras=False,
     tool_frames={f'{arm}_dex3_grasp_frame': _convention_frame(arm) for arm in ARMS},
+    arm_size=0.09,
+    hand_size=0.13,
 )
 
 ROBOTS = {p.name: p for p in (H12, G1)}

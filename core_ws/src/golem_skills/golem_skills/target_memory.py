@@ -100,6 +100,8 @@ class Entry:
     doubted: bool = False
     # whether the picture's edge cut the object: the fields are those of the part in view
     cut: bool = False
+    # m the held object reaches from the hand's pinch point, as measured at its grasp, or None
+    reach: Optional[float] = None
 
     def corners_at(self, point):
         """Return `corners` moved so that their centre is `point` (in `frame`), or None."""
@@ -158,18 +160,23 @@ class ObjectMemory:
         with self._lock:
             return list(self._names.values())
 
-    def hold(self, name, arm, stamp):
-        """Mark `name` held by `arm`; any other object that arm held is released in place."""
+    def hold(self, name, arm, stamp, reach=None):
+        """
+        Mark `name` held by `arm`; any other object that arm held is released in place.
+
+        `reach`: m it reaches from the hand's pinch point, None when nobody measured it.
+        """
         key = memory_key(name)
         with self._lock:
             for k, e in list(self._entries.items()):
                 if e.held_by == arm and k != key:
                     self._entries[k] = replace(e, held_by=None)
             old = self._entries.get(key)
-            self._entries[key] = (replace(old, held_by=arm, stamp=float(stamp), source='grasped')
+            self._entries[key] = (replace(old, held_by=arm, stamp=float(stamp), source='grasped',
+                                          reach=reach)
                                   if old is not None else
                                   Entry(name, (np.nan,) * 3, '', float(stamp), 'grasped',
-                                        None, arm))
+                                        None, arm, reach=reach))
 
     def release(self, arm, point, frame, stamp, pelvis=None, top=None, bottom=None):
         """
@@ -208,6 +215,11 @@ class ObjectMemory:
             e = self._entries.get(key)
             if e is not None:
                 self._entries[key] = replace(e, doubted=True)
+
+    def held_reach(self, arm):
+        """Return the m what `arm` holds reaches from its pinch point, or None (hold())."""
+        with self._lock:
+            return next((e.reach for e in self._entries.values() if e.held_by == arm), None)
 
     def held_by(self, arm):
         """Return the name of the object `arm` holds, or None."""

@@ -32,35 +32,11 @@ PLAN_MAX_ACCEL = 5.0
 
 # Prefix golem_ompl starts a refusal with when obstacle clouds are missing, stale, or lack TF
 OBSTACLES_UNKNOWN = 'obstacles: '
-# Substrings indicating no planner checked the path against obstacles
-NO_PLANNER = (
-    'the planner service',
-    'planner shut down',
-    'Planning is unavailable',
-    'the planner failed',
-)
 
 
 def obstacles_unknown(message):
     """Return whether a planner refusal means obstacle clouds are unavailable right now."""
     return OBSTACLES_UNKNOWN in str(message)
-
-
-def no_planner(message):
-    """Return whether a planner refusal means no planner checked the path at all."""
-    text = str(message)
-    return any(token in text for token in NO_PLANNER)
-
-
-def goal_blocked(message):
-    """
-    Return whether a planner refusal names an obstacle at the goal pose itself.
-
-    golem_ompl reports 'goal brings <link> within <d> m of an obstacle' when the goal is
-    too close to an observed obstacle, which changing the start pose will not fix.
-    """
-    text = str(message)
-    return 'goal brings' in text and 'obstacle' in text
 
 
 @dataclass(frozen=True)
@@ -71,8 +47,6 @@ class PlanOutcome:
     poses: list
     approximate: bool = False
     message: str = ''
-    way_unchecked: bool = False
-    goal_blocked: bool = False
     # s from the path's start, one per pose: when the plan has the hands there
     times: tuple = ()
     # rad, arm -> how far the path takes the joint of that arm that moves most from its start
@@ -264,27 +238,24 @@ class ArmPlanClient:
             profile, model = self._ensure_model()
         except Exception as error:  # noqa: BLE001
             return PlanOutcome(
-                ok=False, poses=[], message=f'the planner failed: {error!r}',
-                way_unchecked=True)
+                ok=False, poses=[], message=f'the planner failed: {error!r}')
 
         measured_q = _extract_body_q(joint_state, profile.body_joints)
         if measured_q is None:
             return PlanOutcome(
                 ok=False, poses=[],
-                message='the planner failed: no complete finite /joint_states sample yet',
-                way_unchecked=True)
+                message='the planner failed: no complete finite /joint_states sample yet')
 
         wait_err = self._wait_ready(deadline, outer_gh, halt_check)
         if wait_err is not None:
             return PlanOutcome(
-                ok=False, poses=[], message=wait_err,
-                way_unchecked=no_planner(wait_err))
+                ok=False, poses=[], message=wait_err)
 
         req = self._build_request(targets, profile, measured_q)
         response, err = self._call_once(req, deadline, outer_gh, halt_check)
         if err is not None:
             return PlanOutcome(
-                ok=False, poses=[], message=err, way_unchecked=no_planner(err))
+                ok=False, poses=[], message=err)
 
         Resp = PlanArmTrajectory.Response
         if (response.outcome not in (Resp.PLANNED, Resp.PLANNED_APPROXIMATE)
@@ -298,20 +269,10 @@ class ArmPlanClient:
                 response, err = self._call_once(req, deadline, outer_gh, halt_check)
                 if err is not None:
                     return PlanOutcome(
-                        ok=False, poses=[], message=err, way_unchecked=no_planner(err))
+                        ok=False, poses=[], message=err)
 
         if response.outcome not in (Resp.PLANNED, Resp.PLANNED_APPROXIMATE):
-            msg = str(response.message)
-            return PlanOutcome(
-                ok=False,
-                poses=[],
-                message=msg,
-                way_unchecked=(
-                    response.outcome == Resp.ERROR
-                    or obstacles_unknown(msg)
-                    or no_planner(msg)),
-                goal_blocked=goal_blocked(msg),
-            )
+            return PlanOutcome(ok=False, poses=[], message=str(response.message))
 
         grasp_frames = {
             arm: frame.name for arm, frame in zip(('left', 'right'), profile.grasp_frames)}
@@ -320,8 +281,7 @@ class ArmPlanClient:
             response.trajectory.points, tuple(targets), grasp_frames)
         if not dense:
             return PlanOutcome(
-                ok=False, poses=[], message='the planner failed: empty trajectory',
-                way_unchecked=True)
+                ok=False, poses=[], message='the planner failed: empty trajectory')
         waypoints = sample_trajectory_poses(dense, max_lin, max_ang)
         at = {id(pose): k * PLAN_DT_SEC for k, pose in enumerate(dense)}
         times = tuple(at[id(pose)] for pose in waypoints)

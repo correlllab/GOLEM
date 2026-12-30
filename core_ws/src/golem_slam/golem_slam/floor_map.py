@@ -8,6 +8,9 @@ also clears what was moved away. No ROS here: golem_slam.floor_map_node feeds it
 """
 
 import numpy as np
+from scipy import ndimage
+from scipy.sparse import coo_array
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 # what a cell of the map is; the numbers go out in /floor_map
@@ -32,6 +35,11 @@ DROP_POINTS, DROP_RANGE = 3, 3.0
 # log-odds from which a drop counts: one look below the edge is enough, but not after two looks at
 # floor there, as when FAST-LIO's height moves
 DROP_SURE = 0.5
+# log-odds from which a drop also blocks: three looks below the edge. Single looks were wrong for a
+# second or two in simulated runs, and one blocked cell before the robot ends a drive
+DROP_BLOCKS = 2.0
+# m from known floor beyond which nothing is said of the floor's height
+REACH = 2.0
 # m: a robot stands on floor the lidar cannot see; it is taken for floor this far out
 BLIND = 1.3
 
@@ -54,7 +62,9 @@ class FloorMap:
         self.loaded = np.zeros(shape, bool)   # from a saved place and not seen since
         self.beside = np.full(shape, np.nan)  # m in map: the floor a drop was judged by
         self.drop = np.zeros(shape)           # log-odds
+        self.edge = np.zeros(shape, bool)     # drops seen often, until floor is seen there again
         self._started = False
+        self._plane_at = np.zeros(3), np.zeros(2)   # the last _plane, and the robot's place
 
     def index(self, xy):
         """Return the cells (n, 2) of places (n, 2) in m, and which of them are on the grid."""
@@ -90,6 +100,7 @@ class FloorMap:
             self.floor[i, j] = np.where(np.isfinite(old), 0.5 * (old + low), low)
             self.assumed[i, j] = self.loaded[i, j] = False
         plane = self._plane(xy, low, robot)
+        self._plane_at = plane, robot
         if found is not None and not self._started:
             self._started = True
             self._assume(xy, low, plane, robot)
@@ -119,6 +130,48 @@ class FloorMap:
                 np.where(np.isfinite(self.floor[i, j]), self.floor[i, j], self.beside[i, j]),
                 kind[i, j])
 
+    def heights(self):
+        """
+        Return the floor's height (m) in every cell, NaN more than REACH from known floor.
+
+        Beside known floor it is that floor's height, farther off the slope round the robot.
+        """
+        known = np.isfinite(self.floor)
+        if not known.any():
+            return np.full(self.floor.shape, np.nan)
+        way, (i, j) = ndimage.distance_transform_edt(~known, self.cell, return_indices=True)
+        plane, robot = self._plane_at
+        side = self.centre(np.arange(2 * self.half))
+        level = (plane[0] * (side - robot[0]))[:, None] + plane[1] * (side - robot[1]) + plane[2]
+        beside = (self.floor - level)[i, j]
+        return np.where(way <= REACH, level + beside * np.exp(-way / FADE), np.nan)
+
+    def stands_on_floor(self, voxels, low, high):
+        """
+        Return (cells where something stands on the floor, cells whose floor is known): masks.
+
+        voxels: (n, 3) m in map, the centres of OctoMap's occupied voxels; low, high: m over the
+        floor between which a centre must lie.
+        """
+        floor = self.heights()
+        ij, on = self.index(voxels[:, :2])
+        i, j = ij[on].T
+        over = voxels[on, 2] - floor[i, j]
+        stands = np.zeros(floor.shape, bool)
+        up = (over > low) & (over < high)
+        stands[i[up], j[up]] = True
+        return stands, np.isfinite(floor)
+
+    def edges(self):
+        """
+        Return the mask of the drops that block: three looks saw them, and one beside them.
+
+        A single cell is the lidar's noise at a piece of furniture's foot: a real edge is longer.
+        """
+        beside = ndimage.convolve(self.edge.astype(np.uint8), np.ones((3, 3), np.uint8),
+                                  mode='constant')
+        return self.edge & (beside > 1)
+
     def _grow(self, points, ij, robot):
         """Return (cells, places, heights) of the floor joined to where the robot stands."""
         width = 2 * self.half
@@ -137,17 +190,12 @@ class FloorMap:
         counts, edges = np.histogram(low[near], np.arange(base - JUMP, base + JUMP + 0.03, 0.03))
         start = edges[counts.argmax()] + 0.015
         floor = near & (np.abs(low - start) < NOISE)
-        front, tree = np.flatnonzero(floor), cKDTree(xy)
-        while len(front):
-            fresh = []
-            for cell, others in zip(front, tree.query_ball_point(xy[front], GAP)):
-                others = np.array(others)
-                others = others[~floor[others]]
-                way = np.hypot(*(xy[others] - xy[cell]).T)
-                others = others[np.abs(low[others] - low[cell]) < 0.6 * NOISE + self.slope * way]
-                floor[others] = True
-                fresh.append(others)
-            front = np.concatenate(fresh)
+        a, b = cKDTree(xy).query_pairs(GAP, output_type='ndarray').T
+        way = np.hypot(*(xy[a] - xy[b]).T)
+        joins = np.abs(low[a] - low[b]) < 0.6 * NOISE + self.slope * way
+        links = coo_array((joins[joins], (a[joins], b[joins])), shape=2 * (len(cells),))
+        _, patch = connected_components(links, directed=False)
+        floor = np.isin(patch, patch[floor])
         # cell by cell the floor could climb onto a foot or a plate: it must fit its neighbours too
         cells, xy, low = cells[floor], xy[floor], low[floor]
         way, beside = cKDTree(xy).query(xy, k=min(12, len(xy)), distance_upper_bound=GAP)
@@ -224,6 +272,7 @@ class FloorMap:
         flat = (self._count(ij, np.abs(over) <= self.drop_max) >= 1) & ~deep
         self.drop[deep] = np.minimum(self.drop[deep] + HIT, MOST)
         self.drop[flat] = np.maximum(self.drop[flat] + MISS, LEAST)
+        self.edge = (self.edge | (self.drop > DROP_BLOCKS)) & (self.drop > DROP_SURE)
         self.beside[ij[:, 0], ij[:, 1]] = floor
 
     def _count(self, ij, which):

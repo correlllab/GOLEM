@@ -63,7 +63,8 @@ class _Node:
         self.method = SimpleNamespace(name='m', staged=staged, reach_check=False,
                                       rank_by_margin=False)
         self.arrives, self.closest = arrives, closest
-        self.opened, self.moves, self.retreats = [], [], []
+        self.opened, self.moves = [], []
+        self._last_plan_message = ''
 
     def _validated_arm(self, goal):
         """Return the goal's arm, None for auto."""
@@ -99,10 +100,6 @@ class _Node:
 
     def _note_run_arm(self, arm):
         """Drop the telemetry."""
-
-    def _retreat_after_failure(self, arm, gh):
-        """Record the retreat."""
-        self.retreats.append(arm)
 
     def open_gripper(self, arm, percent):
         """Record the hand that opens."""

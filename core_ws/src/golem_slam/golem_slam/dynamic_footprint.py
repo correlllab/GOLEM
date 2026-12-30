@@ -1,70 +1,78 @@
 """
-Publish the local costmap's footprint from the arms' measured pose.
+Publish the local costmap's footprint from the arms' measured pose and what the hands hold.
 
 The footprint is the convex hull, on the floor (base_footprint's x-y plane), of
-the fixed body polygon (the local costmap's ``footprint`` from nav2.yaml) and
-the corners of the arm links' padded collision boxes (robot_geometry.link_boxes,
-posed by TF). It never shrinks inside the body polygon, so an arm held ahead
-of the robot (carrying, or between moves) widens it, and the arms at the sides
-change nothing.
+the fixed body polygon (the local costmap's ``footprint`` from nav2.yaml), the
+corners of the arm links' padded collision boxes (robot_geometry.link_boxes,
+posed by TF) and a circle round each hand that takes in what it holds. It never
+shrinks inside the body polygon, so an arm held ahead of the robot widens it, and
+the arms at the sides change nothing.
 
-While an arm goal is in flight on any of ``arm_action_status`` (accepted,
-executing or cancelling), the footprint is the body polygon alone: a hand
-reaching for a handle or a counter must not read as the robot colliding with
-it, or Nav2 would stop the base during a grasp. The same body polygon goes out
-until the first message on ``arms_ready_topic``, the arm controller's
-``/left_grasp_frame_pose``: golem_control's upper_control_node publishes it
-once its start-up moves are done (those moves swing the arms behind the
-pelvis, past the local costmap's inflation radius, while the robot cannot
-drive yet); golem_control's whole_body_control_node publishes it whenever /lowstate is
-fresh, so under it the arms count from its start. It also goes
-out while any arm link has no TF within ``max_tf_age``.
+SAFETY: nothing goes out while the place of an arm is not known; the workspace
+node lets Nav2 drive only on a fresh footprint.
+
+SAFETY: Humble's costmap replaces its footprint without a lock: for a moment its
+inscribed radius is DBL_MAX, and MPPI, which reads it for every point of its
+trajectories, then computes NaN and goes on doing so. So the costmap hears a
+footprint only when it has to: at once when the arms reach min_change past the one
+it has, which the padding covers, and then with all that one covered, or a sway from
+side to side would change it at every step; and once they have been still for a while
+when that is not theirs any more. The sway of a walk with still arms sends none. The
+footprint the costmap has goes out at ``rate`` on a topic of its own.
+
+Each of ``hand_topics`` carries a sphere (visualization_msgs/Marker, golem_skills
+publishes them) in a frame of the hand: the hand and what it holds, whichever way
+that is turned. SAFETY: until both have come nobody has said whether a hand holds
+something, and every arm link counts ``unknown_padding`` wider.
 
 Nav2's costmap reads a polygon on its ``footprint`` topic in place of its
 ``footprint`` parameter (nav2_costmap_2d's Costmap2DROS); the launch remaps
 ``footprint`` to the local costmap's. The global costmap keeps the fixed
 polygon, so the planner's paths do not change with the arms.
 
-Subscribes ``/robot_description`` (std_msgs/String, transient local), each
-``arm_action_status`` topic (action_msgs/GoalStatusArray) and
-``arms_ready_topic`` (geometry_msgs/PoseStamped); publishes
-``footprint`` (geometry_msgs/Polygon, in ``base_frame``: Humble's costmap takes a
-Polygon with no frame and reads it in its robot_base_frame).
+Subscribes ``/robot_description`` (std_msgs/String, transient local) and
+``hand_topics``; publishes ``/nav_outline`` (geometry_msgs/Polygon, the footprint the
+costmap has, while the arms' place is known) and ``footprint`` (geometry_msgs/Polygon, in
+``base_frame``: Humble's costmap takes a Polygon with no frame and reads it in its
+robot_base_frame).
 
 ROS parameters:
   base_frame          the costmap's robot frame
   body_footprint      the body polygon, Nav2's string form "[[x, y], ...]" (m)
   arm_links           URDF links whose boxes widen the footprint
   padding             m added on every side of each link box
+  hand_topics         the topics of the spheres round the hands
+  unknown_padding     m more on every side of each link box without them
   rate                Hz, how often the footprint is recomputed
-  min_change          m; a new polygon is published when a vertex of the hull
-                      moves by more than this, and at least once a second
-  max_tf_age          s; an arm link whose latest TF is older drops the arms
-  arm_action_status   action status topics whose live goals drop the arms
-  arms_ready_topic    the arms count from its first message on (empty: from the
-                      start)
+  min_change          m the arms may reach past the footprint the costmap has; under
+                      padding, and added to the circle round each hand
+  max_tf_age          s; with an older TF of an arm link nothing is published
 """
 
 import yaml
 
 import numpy as np
 import rclpy
-from action_msgs.msg import GoalStatus, GoalStatusArray
-from geometry_msgs.msg import Point32, Polygon, PoseStamped
+from geometry_msgs.msg import Point32, Polygon
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
+from visualization_msgs.msg import Marker
 
 from golem_slam.robot_geometry import link_boxes, transform_to_rt
 
-# Goal states in which an arm may still move.
-LIVE_GOAL_STATES = (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING,
-                    GoalStatus.STATUS_CANCELING)
-# s, the longest time between two publishes, for a costmap that starts late.
-REPUBLISH_PERIOD = 1.0
+# Corners of the polygon drawn round a hand's sphere.
+CIRCLE_POINTS = 12
+# The footprint the costmap has, sent on at every tick.
+OUTLINE_TOPIC = '/nav_outline'
+# m the hull may move in STILL_SEC (s) for the arms to count as still
+STILL_M = 0.01
+STILL_SEC = 1.0
+# s a costmap that has just come up is told the footprint again: its first copy can get lost
+GREET_SEC = 3.0
 
 
 def parse_polygon(text):
@@ -110,84 +118,73 @@ def footprint(body, arm_points):
     return convex_hull(np.vstack([body, np.asarray(arm_points)[:, :2]]))
 
 
-def moved(old, new, tolerance):
-    """Return whether polygon new differs from old by more than tolerance (m)."""
-    if old is None or len(old) != len(new):
-        return True
-    # Each vertex's distance to the nearest vertex of the other polygon.
-    d = np.linalg.norm(old[:, None, :] - new[None, :, :], axis=2)
-    return max(d.min(axis=0).max(), d.min(axis=1).max()) > tolerance
+def reaches_past(inner, outer):
+    """Return how far (m) the convex polygon inner reaches out of the convex polygon outer."""
+    start = np.asarray(outer, dtype=float)
+    edge = np.roll(start, -1, axis=0) - start
+    to = np.asarray(inner, dtype=float)[:, None, :] - start[None, :, :]
+    along = np.clip((to * edge).sum(axis=2) / (edge * edge).sum(axis=1), 0.0, 1.0)
+    away = np.linalg.norm(to - along[:, :, None] * edge, axis=2).min(axis=1)
+    side = edge[:, 0] * to[:, :, 1] - edge[:, 1] * to[:, :, 0]
+    inside = (side >= 0.0).all(axis=1) | (side <= 0.0).all(axis=1)
+    return float(np.where(inside, 0.0, away).max())
 
 
-def arm_goal_live(status_arrays):
-    """Return whether any goal in the GoalStatusArrays may still move an arm."""
-    return any(s.status in LIVE_GOAL_STATES
-               for array in status_arrays for s in array.status_list)
+def differs(one, other, tolerance):
+    """Return whether two convex polygons lie more than tolerance (m) apart anywhere."""
+    return max(reaches_past(one, other), reaches_past(other, one)) > tolerance
 
 
-def body_only_reason(arms_ready, status_arrays, ready_topic):
-    """
-    Return why the footprint is the body alone, or None when the arms count.
-
-    arms_ready is whether ready_topic has had a message; status_arrays are the arm
-    actions' latest GoalStatusArrays.
-    """
-    if not arms_ready:
-        return f'the arm controller is starting up (no {ready_topic} yet)'
-    if arm_goal_live(status_arrays):
-        return 'an arm goal is in flight'
-    return None
+def circle(centre, radius):
+    """Return a polygon of CIRCLE_POINTS points (x, y) [m] that has the circle inside it."""
+    turn = np.arange(CIRCLE_POINTS) * 2.0 * np.pi / CIRCLE_POINTS
+    out = radius / np.cos(np.pi / CIRCLE_POINTS)
+    return np.asarray(centre)[:2] + out * np.stack([np.cos(turn), np.sin(turn)], axis=1)
 
 
 class DynamicFootprint(Node):
     """Publish the local costmap's footprint widened by the arms."""
 
-    def __init__(self):
-        """Declare the parameters, subscribe to the description and arm goals, start the timer."""
-        super().__init__('dynamic_footprint')
+    def __init__(self, **node_kwargs):
+        """Declare the parameters, subscribe to the description and the hands, start the timer."""
+        super().__init__('dynamic_footprint', **node_kwargs)
         self.base_frame = self.declare_parameter('base_frame', 'base_footprint').value
         self.body = parse_polygon(self.declare_parameter(
             'body_footprint', '[[0.2, 0.2], [0.2, -0.2], [-0.2, -0.2], [-0.2, 0.2]]').value)
         self.arm_links = [n for n in self.declare_parameter('arm_links', ['']).value if n]
         self.padding = self.declare_parameter('padding', 0.05).value
         rate = self.declare_parameter('rate', 5.0).value
-        self.min_change = self.declare_parameter('min_change', 0.03).value
+        self.min_change = self.declare_parameter('min_change', 0.04).value
         self.max_tf_age = Duration(seconds=self.declare_parameter('max_tf_age', 0.5).value)
-        topics = [t for t in self.declare_parameter(
-            'arm_action_status',
-            ['/grasp_frame_target/_action/status']).value if t]
-        self.ready_topic = self.declare_parameter('arms_ready_topic',
-                                                  '/left_grasp_frame_pose').value
+        self.hand_topics = [t for t in self.declare_parameter(
+            'hand_topics', ['/hand_extent/left', '/hand_extent/right']).value if t]
+        self.unknown_padding = self.declare_parameter('unknown_padding', 0.15).value
 
         self.boxes = None
-        self.status = {}
+        # topic -> its last sphere
+        self.hands = {}
+        # the footprint the costmap has
         self.published = None
-        self.last_publish = None
+        # the hull the arms count as still at, and since when
+        self.still_at, self.still_since = None, None
+        # how many costmaps listen, and when the last one came
+        self.listeners, self.greeted = 0, None
         self.reason = None
-        self.arms_ready = not self.ready_topic
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.create_subscription(
             String, '/robot_description', self._on_description,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        # Action status is latched (transient local) by rclcpp/rclpy action servers.
-        status_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        for topic in topics:
+        for topic in self.hand_topics:
             self.create_subscription(
-                GoalStatusArray, topic,
-                lambda msg, topic=topic: self.status.__setitem__(topic, msg), status_qos)
-        if self.ready_topic:
-            self.create_subscription(PoseStamped, self.ready_topic, self._on_ready, 1)
+                Marker, topic, lambda msg, topic=topic: self.hands.__setitem__(topic, msg), 1)
         self.pub = self.create_publisher(Polygon, 'footprint', 10)
+        self.outline_pub = self.create_publisher(Polygon, OUTLINE_TOPIC, 1)
         self.create_timer(1.0 / rate, self._tick)
         self.get_logger().info(
             f'footprint from {len(self.arm_links)} arm links, body '
-            f'{self.body.tolist()}, dropping the arms during goals on {topics}')
-
-    def _on_ready(self, _msg):
-        """Count the arms from now on: the arm controller's start-up moves are done."""
-        self.arms_ready = True
+            f'{self.body.tolist()}, hands on {self.hand_topics}')
 
     def _on_description(self, msg):
         """Build the arm links' boxes from the URDF."""
@@ -202,47 +199,74 @@ class DynamicFootprint(Node):
                 f'arm links with no collision geometry, left out: {", ".join(missing)}')
         self.boxes = {n: boxes[n] for n in self.arm_links if n in boxes}
 
+    def _place(self, frame):
+        """Return `frame`'s (rotation, place) in base_frame; ValueError when not known now."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base_frame, frame, Time())
+        except TransformException:
+            raise ValueError(f'no TF {self.base_frame} -> {frame}') from None
+        if self.get_clock().now() - Time.from_msg(tf.header.stamp) > self.max_tf_age:
+            raise ValueError(f'TF {self.base_frame} -> {frame} older than max_tf_age')
+        return transform_to_rt(tf.transform)
+
     def _arm_points(self):
-        """Return the arm boxes' corners in base_frame, or (None, why) when any is missing."""
+        """Return points round the arms and hands in base_frame; ValueError when one is missing."""
         if self.boxes is None:
-            return None, 'no robot_description yet'
-        now = self.get_clock().now()
-        points = []
+            raise ValueError('no robot_description yet')
+        known = all(topic in self.hands for topic in self.hand_topics)
+        more = 0.0 if known else self.unknown_padding
+        points = [np.empty((0, 2))]
         for link, (lo, hi) in self.boxes.items():
-            try:
-                tf = self.tf_buffer.lookup_transform(self.base_frame, link, Time())
-            except TransformException:
-                return None, f'no TF {self.base_frame} -> {link}'
-            if now - Time.from_msg(tf.header.stamp) > self.max_tf_age:
-                return None, f'TF {self.base_frame} -> {link} older than max_tf_age'
-            rot, trans = transform_to_rt(tf.transform)
-            points.append(box_corners(lo, hi) @ rot.T + trans)
-        return np.vstack(points) if points else np.empty((0, 3)), None
+            rot, trans = self._place(link)
+            points.append((box_corners(lo - more, hi + more) @ rot.T + trans)[:, :2])
+        for hand in list(self.hands.values()):
+            _, trans = self._place(hand.header.frame_id)
+            points.append(circle(trans, hand.scale.x / 2.0 + self.min_change))
+        return np.vstack(points)
 
     def _tick(self):
-        """Recompute the footprint and publish it when it moved, or once a second."""
-        reason = body_only_reason(self.arms_ready, self.status.values(), self.ready_topic)
-        if reason:
-            arms = np.empty((0, 3))
-        else:
-            arms, reason = self._arm_points()
-            if arms is None:
-                arms = np.empty((0, 3))
+        """Recompute the footprint; send it to the costmap when it has to change, and say it."""
+        arms, reason = None, None
+        try:
+            arms = self._arm_points()
+        except ValueError as error:
+            reason = str(error)
         if reason != self.reason:
             self.reason = reason
             self.get_logger().info(
-                f'body footprint only: {reason}' if reason else 'footprint follows the arms')
+                f'no footprint: {reason}' if reason else 'the footprint follows the arms')
+        if arms is None:
+            return
         polygon = footprint(self.body, arms)
         now = self.get_clock().now()
-        due = self.last_publish is None or (
-            now - self.last_publish > Duration(seconds=REPUBLISH_PERIOD))
-        if not (due or moved(self.published, polygon, self.min_change)):
-            return
+        new, came = self._next(polygon, now), self._someone_came(now)
+        if new is not None:
+            self.published = new
         msg = Polygon()
-        msg.points = [Point32(x=float(x), y=float(y), z=0.0) for x, y in polygon]
-        self.pub.publish(msg)
-        self.published = polygon
-        self.last_publish = now
+        msg.points = [Point32(x=float(x), y=float(y), z=0.0) for x, y in self.published]
+        if new is not None or came:
+            self.pub.publish(msg)
+        self.outline_pub.publish(msg)
+
+    def _next(self, polygon, now):
+        """Return the footprint the costmap needs in place of the one it has, or None."""
+        if self.still_at is None or differs(polygon, self.still_at, STILL_M):
+            self.still_at, self.still_since = polygon, now
+        # SAFETY: what reaches past the costmap's footprint does not wait
+        if self.published is None:
+            return polygon
+        if reaches_past(polygon, self.published) > self.min_change:
+            return convex_hull(np.vstack([polygon, self.published]))
+        still = now - self.still_since > Duration(seconds=STILL_SEC)
+        return polygon if still and differs(polygon, self.published, STILL_M) else None
+
+    def _someone_came(self, now):
+        """Return whether a costmap has begun to listen within GREET_SEC."""
+        listeners = self.pub.get_subscription_count()
+        if listeners > self.listeners:
+            self.greeted = now
+        self.listeners = listeners
+        return self.greeted is not None and now - self.greeted < Duration(seconds=GREET_SEC)
 
 
 def main(args=None):

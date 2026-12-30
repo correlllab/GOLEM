@@ -98,3 +98,55 @@ def test_the_table_behind_a_held_block_does_not_make_the_grip_an_empty_one(yaw_d
     assert width == pytest.approx(closing_width(np.concatenate([top, front]), pose), abs=2.0)
     assert grip_failure(49.1, width) is None
     assert 'closed on nothing' in grip_failure(8.4, width)
+
+
+def test_a_held_object_reaches_to_its_farthest_end_without_the_table():
+    """SAFETY: a pan gripped at its handle reaches to its far rim, the table's strip is not it."""
+    import numpy as np
+    from golem_skills.skills.grasp import held_reach
+    rng = np.random.default_rng(0)
+    pan = rng.uniform((0.0, -0.1, 0.03), (0.35, 0.1, 0.06), (4000, 3))
+    table = rng.uniform((0.4, -0.2, 0.0), (0.6, 0.2, 0.0), (300, 3))
+    pinch = (0.0, 0.0, 0.05)
+    reach = held_reach(np.concatenate([pan, table]), None, pinch)
+    assert 0.33 < reach < 0.37
+    # a bottom no camera saw counts, and no cloud is no measure
+    assert held_reach(pan, (0.0, 0.0, -0.45), pinch) == pytest.approx(0.5)
+    assert held_reach(np.zeros((0, 3)), None, pinch) is None
+
+
+def _candidates_of(name, size):
+    """Return get_grasp_candidates' answer of method `name` for a box of `size` (m)."""
+    from types import SimpleNamespace
+    import numpy as np
+    from golem_skills.grasp_synthesis import METHODS
+    from golem_skills.skills.grasp import GraspSkill
+    rng = np.random.default_rng(0)
+    cloud = (rng.random((4000, 3)) - 0.5) * size + [0.45, 0.15, -0.2]
+    skill = SimpleNamespace(
+        plan_grasp=None, robot=SimpleNamespace(graspgen_gripper=None),
+        get_logger=lambda: SimpleNamespace(info=lambda *_: None))
+    goal = SimpleNamespace(min_downward_pitch_deg=0.0)
+    return GraspSkill.get_grasp_candidates(
+        skill, METHODS[name], goal, 'bar', 'left', cloud, None)
+
+
+def test_a_bar_is_not_closed_on_along_its_length():
+    """Of a 176 mm bar's grasps only those across it stay: the jaws open to 106 mm."""
+    cands, err = _candidates_of('heuristic', [0.02, 0.18, 0.02])
+    assert err is None
+    assert cands.labels == ['heuristic-az90-pitch45', 'heuristic-az90-pitch10']
+    assert len(cands.tiers) == len(cands.scores) == 2
+
+
+def test_every_grasp_of_a_small_block_stays():
+    """No grasp of a 5 cm block is left out."""
+    cands, err = _candidates_of('heuristic', [0.05, 0.05, 0.05])
+    assert err is None and len(cands.grasps) == 6
+
+
+def test_an_object_too_wide_every_way_is_refused_with_its_width():
+    """A 30 cm box gives no candidate, and the reason names its width and the jaws'."""
+    cands, err = _candidates_of('heuristic', [0.30, 0.30, 0.10])
+    assert cands is None
+    assert 'too wide for the gripper' in err and '106 mm' in err

@@ -91,11 +91,9 @@ def generate_launch_description():
             # Sim only: the sim's torso IMU is exact, so no offset is removed from it.
             'imu_calibration_robot': 'h12_sim',
         }),
-        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC. The local costmap's
-        # footprint is the body polygon alone (arm_footprint false), as the game has always
-        # run: the arms widening it is off until someone turns it on for the game.
+        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC.
         include('golem_slam', 'navigation.launch.py',
-                {**sim_time, 'robot': 'h12', 'arm_footprint': 'false',
+                {**sim_time, 'robot': 'h12',
                  **load_map_value(),
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),

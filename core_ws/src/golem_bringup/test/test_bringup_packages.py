@@ -351,7 +351,7 @@ def test_the_desktop_starts_the_models_and_skills_for_the_h12():
     """
     models = 'golem_vision_models.launch.py'
     nodes = _walk(models, **_passed_to('h12_desktop.launch.py', models))
-    assert set(nodes) == {'gemini_server', 'sam_server', 'yolo_server', 'graspgen_server',
+    assert set(nodes) == {'sam_server', 'yolo_server', 'graspgen_server',
                           'embedding_server', 'skills'}
     skills = nodes['skills'].parameters
     assert skills['footprint'] == h12_footprint()
@@ -502,7 +502,8 @@ def test_control_starts_safety_and_the_controller_after_their_delays(monkeypatch
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
     sim = _passed_to('h12_sim.launch.py', 'h12_control.launch.py')
     nodes = _walk('h12_control.launch.py', **sim)
-    assert set(nodes) == {'estop_node', 'safety_node', 'upper_control_node', 'arm_planner_server'}
+    assert set(nodes) == {'estop_node', 'hand_wrench_node.py', 'safety_node', 'upper_control_node',
+                          'arm_planner_server'}
     assert nodes['estop_node'] == Started('estop', [], 0.0, {
         'use_sim_time': True, 'serial_port': 'socket://127.0.0.1:15707',
         'raw_dds_enabled': False})

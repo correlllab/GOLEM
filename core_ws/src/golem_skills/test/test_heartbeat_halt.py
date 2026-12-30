@@ -11,6 +11,8 @@ from geometry_msgs.msg import Point, Pose, Quaternion
 from golem_skills.arm_planner import PlanOutcome, obstacles_unknown
 from golem_skills.base import SkillsBase
 from golem_skills.robots import robot_profile
+from golem_skills.skills.hand_look import posture_pose
+import numpy as np
 import pytest
 import rclpy
 from rclpy.task import Future
@@ -224,6 +226,12 @@ def test_without_leg_limits_the_guard_is_off(skills):
     assert skills.arm_halt_reason() is None
 
 
+def _straight_to_prep(skills):
+    """Send the hands to POSTURE as one direct move; return reached."""
+    return skills._send_grasp_move(
+        {arm: posture_pose(pose) for arm, pose in POSTURE.items()}, 60.0, None, False, 'prep')
+
+
 def test_silent_leg_readings_cancel_the_arm_goal_in_flight(skills):
     """SAFETY: a move on its way when the leg readings stop is canceled, and nothing retracts."""
     client = FakeArmClient()
@@ -233,7 +241,7 @@ def test_silent_leg_readings_cancel_the_arm_goal_in_flight(skills):
     skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
+        target=lambda: outcome.append(_straight_to_prep(skills)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:
@@ -263,7 +271,7 @@ def test_a_silent_heartbeat_cancels_the_arm_goal_in_flight(skills):
     skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
+        target=lambda: outcome.append(_straight_to_prep(skills)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:
@@ -281,6 +289,19 @@ def test_a_silent_heartbeat_cancels_the_arm_goal_in_flight(skills):
     assert skills.arm_halt_reason().startswith(SILENT)
 
 
+def test_a_goal_is_signed_while_it_runs_and_no_longer(skills):
+    """SAFETY: a Nav2 goal is signed by the wait that would cancel it, and no longer than that."""
+    client, signed = FakeArmClient(), []
+    assert skills._send_action(client, object(), result_timeout=0.55, sign=signed.append,
+                               halt_check=lambda: None) is None
+    count = len(signed)
+    assert count >= 5 and set(map(id, signed)) == {id(client.handle)}
+    time.sleep(0.3)
+    assert len(signed) == count
+    assert skills._send_action(client, object(), sign=signed.append,
+                               halt_check=lambda: 'halted') is None
+
+
 def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     """A false beat cancels the arm goal in flight."""
     client = FakeArmClient()
@@ -289,7 +310,7 @@ def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
     outcome = []
     caller = threading.Thread(
-        target=lambda: outcome.append(skills.goto_posture('prep', POSTURE, plan=False)))
+        target=lambda: outcome.append(_straight_to_prep(skills)))
     caller.start()
     deadline = time.monotonic() + 5.0
     while not client.goals and time.monotonic() < deadline:
@@ -301,6 +322,41 @@ def test_a_false_beat_cancels_the_arm_goal_in_flight(skills):
     assert outcome == [False]
     assert client.handle.canceled.is_set()
     assert skills.arm_halt_reason() == LATCHED
+
+
+def test_a_sliding_base_cancels_the_arm_goal_in_flight_until_the_next_goal(skills):
+    """SAFETY: a watched pelvis 12 cm from its place cancels the move and halts the arms."""
+    client = FakeArmClient()
+    skills.grasp_target_cli = client
+    skills.measured_frame_pose = lambda _frame: Pose(orientation=Quaternion(w=1.0))
+    base = np.eye(4)
+    skills._pelvis_in_world = lambda when=None, wait_sec=0.5: base.copy()
+    _beat(skills, True)
+    outcome = []
+
+    def move():
+        """Move the arms under the watch."""
+        with skills.watch_pelvis(np.eye(4)):
+            outcome.append(_straight_to_prep(skills))
+
+    caller = threading.Thread(target=move)
+    caller.start()
+    deadline = time.monotonic() + 5.0
+    while not client.goals and time.monotonic() < deadline:
+        time.sleep(0.01)
+    base[0, 3] = 0.09
+    time.sleep(0.2)
+    assert not client.handle.canceled.is_set()
+    base[0, 3] = 0.12
+    caller.join(timeout=5.0)
+    assert outcome == [False] and client.handle.canceled.is_set() and len(client.goals) == 1
+    # back in its place and the watch over: still halted, for this goal only
+    base[0, 3] = 0.0
+    assert 'moved 12 cm' in skills.arm_halt_reason() and skills._arm_halt_reason is None
+    skills._slid = None
+    _beat(skills, True)
+    _joints(skills, 'left_ankle_roll_joint')
+    assert skills.arm_halt_reason() is None
 
 
 def test_waits_that_are_not_arm_goals_ignore_the_heartbeat(skills):
@@ -348,19 +404,35 @@ def test_an_arm_goal_aborted_for_anything_else_halts_the_arms(skills, message):
 
 
 def test_a_planning_failure_in_arm_planner_does_not_halt_the_arms(skills):
-    """A planning failure in arm_planner fails only that move and records its flags."""
+    """A planning failure in arm_planner fails only that move and keeps the reason."""
     _beat(skills, True)
     skills.arm_planner = Mock()
     skills.arm_planner.plan.return_value = PlanOutcome(
-        ok=False, poses=[], message='goal brings left_grasp_frame within 0.02 m of an obstacle',
-        way_unchecked=False, goal_blocked=True)
+        ok=False, poses=[], message='goal brings left_grasp_frame within 0.02 m of an obstacle')
     pose = robot_profile('h12').prep_posture['left']
     target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
     assert not skills._send_split_or_planned(
         {'left': target}, {'left': None}, 5.0, None, True, 'posture', None, 0.01, 0.05)
     assert skills.arm_halt_reason() is None
-    assert skills._last_planning_failed and skills._last_goal_blocked
-    assert not skills._last_way_unchecked
+    assert skills._last_planning_failed and 'obstacle' in skills._last_plan_message
+
+
+@pytest.mark.parametrize('travel', [{'left': 0.21}, {}])
+def test_a_plan_that_swings_an_arm_too_far_is_not_sent(skills, travel):
+    """SAFETY: over travel_max, or with the travel unknown, no goal goes to the arms."""
+    _beat(skills, True)
+    pose = robot_profile('h12').prep_posture['left']
+    target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
+    skills.arm_planner = Mock()
+    skills.arm_planner.plan.return_value = PlanOutcome(
+        ok=True, poses=[{'left': target}], travel=travel)
+    skills.grasp_target_cli = Mock()
+    assert not skills._send_split_or_planned(
+        {'left': target}, {'left': None}, 5.0, None, True, 'look', None, 0.01, 0.05,
+        travel_max={'left': 0.2})
+    assert skills._last_planning_failed
+    assert 'swings the left arm' in skills._last_plan_message
+    skills.grasp_target_cli.send_goal_async.assert_not_called()
 
 
 def test_a_goal_that_is_not_sent_leaves_no_word_of_the_one_before(skills):
@@ -368,17 +440,16 @@ def test_a_goal_that_is_not_sent_leaves_no_word_of_the_one_before(skills):
     _beat(skills, True)
     skills.arm_planner = Mock()
     skills.arm_planner.plan.return_value = PlanOutcome(
-        ok=False, poses=[], message='goal brings x near an obstacle',
-        way_unchecked=False, goal_blocked=True)
+        ok=False, poses=[], message='goal brings x near an obstacle')
     pose = robot_profile('h12').prep_posture['left']
     target = Pose(position=Point(x=pose[0], y=pose[1], z=pose[2]), orientation=Quaternion(w=1.0))
     assert not skills._send_split_or_planned(
         {'left': target}, {'left': None}, 5.0, None, True, 'move', None, 0.01, 0.05)
-    assert skills._last_planning_failed and skills._last_goal_blocked
+    assert skills._last_planning_failed
     _beat(skills, False)
     assert not skills._send_split_or_planned(
         {'left': target}, {'left': None}, 5.0, None, True, 'move', None, 0.01, 0.05)
-    assert not skills._last_planning_failed and not skills._last_goal_blocked
+    assert not skills._last_planning_failed and not skills._last_plan_message
 
 
 def test_the_planners_own_words_are_known():

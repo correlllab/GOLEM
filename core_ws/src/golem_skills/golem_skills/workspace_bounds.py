@@ -65,6 +65,29 @@ class WorkspaceBounds:
             return None, f'no workspace state on {STATE_TOPIC} (is golem_slam running?)'
         return (state.workspace, None) if state.ready else (None, state.reason)
 
+    def in_doubt(self):
+        """
+        Return why nothing may drive now although a workspace was in force, or None.
+
+        None too while no polygon is confirmed: then nothing here bounds the robot.
+        """
+        state, recent = self._latest()
+        if state is None or state.workspace is None:
+            return None
+        if not recent:
+            return 'the workspace node has gone silent'
+        return None if state.ready else state.reason
+
+    def stopped(self):
+        """Return why the workspace node ended the last drive a moment ago, or ''."""
+        state, recent = self._latest()
+        return state.stopped if recent else ''
+
+    def arms_block(self):
+        """Return why no goal can be driven to with the arms where they are, or None."""
+        state, recent = self._latest()
+        return state.stopped if recent and state.arms_block else None
+
     def inside_workspace(self, x, y, yaw, start=None):
         """
         Return (True, '') when the base may move to (x, y, yaw) in map (m, rad), or (False, why).
@@ -73,12 +96,10 @@ class WorkspaceBounds:
         already past the margin may move inwards only. The margin is the workspace's stop
         margin: it has to cover how far the move can miss its target.
         """
-        state, recent = self._latest()
-        if state is None or (state.workspace is None and recent):
+        why = self.in_doubt()
+        if why is not None:
+            return False, why
+        state, _ = self._latest()
+        if state is None or state.workspace is None:
             return True, ''
-        if not recent:
-            return (True, '') if state.workspace is None else (
-                False, 'the workspace node has gone silent')
-        if not state.ready:
-            return False, state.reason
         return state.workspace.fits(x, y, yaw, start)

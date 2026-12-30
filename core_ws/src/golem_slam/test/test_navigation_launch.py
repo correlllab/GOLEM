@@ -31,15 +31,15 @@ LAUNCH = os.path.join(SHARE, 'launch', 'navigation.launch.py')
 # The pipeline profiles' values (config/<robot>/pipeline.yaml).
 PROFILES = {
     'h12': {'lidar_link': 'livox_link', 'scan': (0.25, 1.7), 'min_floor_depth': 1.0,
+            'hold_floor': True,
+            'obstacle_max': 1.9,
             'finger_pairs': ['lg_left_finger', 'lg_right_finger',
                              'rg_left_finger', 'rg_right_finger']},
     'g1': {'lidar_link': 'mid360_link', 'scan': (0.15, 1.3), 'min_floor_depth': 0.5,
+           'hold_floor': False,
+           'obstacle_max': 1.4,
            'finger_pairs': []},
 }
-
-# where each robot's hands are inside Nav2's outline, m in base_footprint
-HANDS = {'h12': [['left_grasp_frame', 0.466, 0.2095], ['right_grasp_frame', 0.466, -0.2095]],
-         'g1': []}
 
 
 def _description():
@@ -120,8 +120,8 @@ def test_robot_is_required_and_the_files_default_per_robot():
     declared = {a.name: a for a in _description().entities
                 if isinstance(a, DeclareLaunchArgument)}
     assert set(declared) == {'robot', 'use_sim_time', 'fast_lio_config', 'nav2_params_file',
-                             'octomap_params_file', 'slam_params_file', 'arm_footprint',
-                             'nav_cmd_vel_topic', 'places_dir', 'load_map'}
+                             'octomap_params_file', 'slam_params_file', 'nav_cmd_vel_topic',
+                             'places_dir', 'load_map'}
     assert declared['robot'].default_value is None
 
 
@@ -132,13 +132,30 @@ def test_one_graph():
     assert h12 == g1
     names = {entry[3] for entry in h12 if entry[0] == 'node'}
     assert names == {'livox_frame_tf', 'fast_lio', 'body_to_pelvis', 'level_odom',
-                     'self_filter', 'level_cloud', 'octomap_server',
+                     'self_filter', 'level_cloud', 'octomap_server', 'floor_map',
                      'cloud_registered_to_laserscan', 'slam_toolbox', 'dynamic_footprint',
                      'workspace', 'places'}
     # Everything Nav2 drives with goes to the workspace node first.
     for server in ('controller_server', 'behavior_server'):
         assert ('remap', f'{server}:cmd_vel', 'cmd_vel_unchecked') in h12
     assert ('include', 'navigation_launch.py') in h12
+
+
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_the_floor_map_has_octomaps_grid_and_cloud(robot):
+    """Its cells are those of OctoMap's voxels, from the same points."""
+    context, actions = pipeline(robot)
+    graph_nodes = nodes(context, actions)
+    node, values, _ = graph_nodes['floor_map']
+    with open(os.path.join(CONFIG, robot, 'octomap.yaml')) as source:
+        octomap = yaml.safe_load(source)['octomap_server']['ros__parameters']
+    assert octomap['resolution'] == 0.1   # FloorMapNode's cell
+    assert values['obstacle_max'] == octomap['occupancy_max_z']
+    assert ('cloud', '/cloud_body_filtered') in remaps(context, node)
+    # one publisher of what Nav2 plans on
+    assert ('projected_map', '/octomap_projected_map') in remaps(
+        context, graph_nodes['octomap_server'][0])
+    assert ('projected_map', '/projected_map') in remaps(context, node)
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
@@ -150,7 +167,9 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
     assert values['footprint'] == local_footprint(nav2)
     assert values['confirmed'] is False
     assert values['stop_margin'] > 0.0
-    assert yaml.safe_load(values['hands']) == HANDS[robot]
+    with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as source:
+        footprint = yaml.safe_load(source)['footprint']
+    assert all(values[k] == footprint[k] for k in ('reach_max', 'arms_home'))
     with open(nav2) as source:
         params = yaml.safe_load(source)
     for name in ('global', 'local'):
@@ -190,6 +209,20 @@ def test_load_map_starts_from_the_places_octree_and_polygon(tmp_path, sim, polyg
     assert ns['level_odom'][1]['octree'] == f'{path}/octree.ot'
     assert ns['workspace'][1]['polygon_file'] == (f'{path}/polygon.yaml' if polygon else '')
     assert ns['workspace'][1]['confirmed'] is (sim == 'true' and polygon)
+    assert ns['floor_map'][1]['floor_file'] == '', 'a place saved before the floor map'
+
+
+def test_load_map_starts_the_floor_map_from_the_places_floor(tmp_path):
+    """The heights saved with a place reach floor_map; without load_map none do."""
+    with places.new_place(str(tmp_path), 'hall') as (folder, map_id):
+        with open(os.path.join(folder, places.OCTREE), 'wb') as octree:
+            octree.write(b'tree')
+        places.write_floor(folder, [[0.05, 0.05, 0.01]])
+        places.finish_place(folder, map_id, 'hall', 'h12')
+    ns = nodes(*pipeline('h12', load_map='hall', places_dir=str(tmp_path)))
+    assert ns['floor_map'][1]['floor_file'] == f'{tmp_path}/hall/floor.npz'
+    ns = nodes(*pipeline('h12', places_dir=str(tmp_path)))
+    assert ns['floor_map'][1]['floor_file'] == ''
 
 
 @pytest.mark.parametrize('robot, name, said', [
@@ -224,9 +257,12 @@ def test_profiles_drive_the_differences(robot):
     assert {k: v for k, v in loaded.items() if k != 'footprint'} == {
         'lidar_link': profile['lidar_link'],
         'scan': dict(zip(('min_height', 'max_height'), profile['scan'])),
-        'level_odom': {'min_floor_depth': profile['min_floor_depth']},
+        'level_odom': {'min_floor_depth': profile['min_floor_depth'],
+                       'hold_floor': profile['hold_floor']},
         'self_filter': {'finger_pairs': profile['finger_pairs']},
-        'workspace': {'stop_margin': 0.5, 'hands': HANDS[robot]},
+        'floor_map': {'drop_max': 0.08, 'slope_max_deg': 8.0, 'obstacle_min': 0.09,
+                      'obstacle_max': profile['obstacle_max']},
+        'workspace': {'stop_margin': 0.5},
     }
     context, actions = pipeline(robot)
     ns = nodes(context, actions)
@@ -256,20 +292,6 @@ def test_profiles_drive_the_differences(robot):
     assert ('footprint', '/local_costmap/footprint') in remaps(context, footprint)
 
 
-def test_arm_footprint_false_leaves_the_costmap_its_own_footprint():
-    """
-    arm_footprint:=false starts no dynamic_footprint, so nothing rewrites Nav2's footprint.
-
-    Each footprint message can turn MPPI's commands into NaN (navigation_launch.py).
-    """
-    context, actions = pipeline('h12', arm_footprint='false')
-    without = nodes(context, actions)
-    assert not [name for name, (node, _, _) in without.items()
-                if any('footprint' in target for _, target in remaps(context, node))]
-    context, actions = pipeline('h12')
-    assert set(nodes(context, actions)) - set(without) == {'dynamic_footprint'}
-
-
 @pytest.mark.parametrize('robot', ROBOTS)
 def test_a_stale_nav2_command_ends_within_half_a_second(robot):
     """
@@ -284,21 +306,24 @@ def test_a_stale_nav2_command_ends_within_half_a_second(robot):
     assert 0.3 < smoother['velocity_timeout'] <= 0.5
 
 
-def test_nav2_checks_the_whole_outline_against_obstacles():
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_nav2_checks_the_whole_outline_against_obstacles(robot):
     """
-    The local costmap's inflation reaches the H1-2's farthest footprint corner.
+    The local costmap's inflation reaches as far as the outline may with the arms.
 
     MPPI's ObstaclesCritic skips the footprint wherever the robot's centre has no cost, so with
     a smaller radius it drives a corner into an obstacle the costmap holds. The critic reads
     that costmap's cost back as a distance, so its two inflation values must be the costmap's.
     """
     padding = 0.01  # Nav2's default footprint_padding
-    with open(os.path.join(CONFIG, 'h12', 'nav2.yaml')) as f:
+    with open(os.path.join(CONFIG, robot, 'nav2.yaml')) as f:
         config = yaml.safe_load(f)
+    with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as f:
+        reach_max = yaml.safe_load(f)['footprint']['reach_max']
     costmap = config['local_costmap']['local_costmap']['ros__parameters']
     inflation = costmap['inflation_layer']
-    corners = np.abs(yaml.safe_load(costmap['footprint'])) + padding
-    assert inflation['inflation_radius'] >= np.linalg.norm(corners, axis=1).max()
+    body = np.linalg.norm(yaml.safe_load(costmap['footprint']), axis=1).max()
+    assert body < reach_max <= inflation['inflation_radius'] - padding
     critic = config['controller_server']['ros__parameters']['FollowPath']['ObstaclesCritic']
     for key in ('inflation_radius', 'cost_scaling_factor'):
         assert critic[key] == inflation[key]
@@ -343,7 +368,7 @@ def test_the_h12_local_costmap_is_in_the_static_maps_frame():
 
 def test_the_h12_local_costmap_has_the_static_maps_cells():
     """
-    The H1-2's local costmap has the cells of /projected_map, which octomap_server publishes.
+    The H1-2's local costmap has the cells of /projected_map, which floor_map publishes.
 
     The static layer clears the footprint in the map's cells and MPPI checks it in the costmap's.
     With 0.05 m cells under a 0.10 m map, cells on the footprint's edge stayed solid, and a robot

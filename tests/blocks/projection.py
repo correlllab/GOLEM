@@ -11,7 +11,6 @@ before any other cube (an exact ray/box slab test per pixel, nearest hit wins). 
 the cubes occlude: the robot's arm and gripper are dropped by standin_perception's
 colour gate on the real image.
 """
-import json
 import re
 
 import numpy as np
@@ -21,14 +20,6 @@ COLOURS = ("red", "green", "blue", "yellow", "orange", "purple")
 BODIES = tuple(f"block_{c}" for c in COLOURS)
 # Words that name a block without a colour: such a name matches all six.
 GENERIC_WORDS = ("block", "blocks", "cube", "cubes")
-
-# The prompts golem_skills sends to gemini_query: base.GEMINI_GRASP_PROMPT (one box),
-# skills/grasp_detection.GEMINI_MULTI_GRASP_PROMPT (a box per instance) and
-# skills/grasp_servo.GEMINI_SERVO_PROMPT (one box as a bare object, {} when not visible,
-# on a hand-camera image); group 1 is {obj}.
-SINGLE_PROMPT = re.compile(r"^Locate the (.+?) so a segmentation model", re.S)
-MULTI_PROMPT = re.compile(r"^Locate EVERY visible (.+?) so a segmentation", re.S)
-SERVO_PROMPT = re.compile(r"^A robot gripper is about to pick up the (.+?) in this hand-camera image", re.S)
 
 # m, a ray nearer than this to the camera does not count as a hit.
 NEAR = 1e-3
@@ -210,38 +201,6 @@ def bodies_for(name, bodies=BODIES):
     if any(w in GENERIC_WORDS for w in words):
         return list(bodies)
     return None
-
-
-def parse_prompt(prompt):
-    """Return ("single" | "multi" | "servo", object name) for a golem_skills locate prompt, or None."""
-    for kind, pattern in (("multi", MULTI_PROMPT), ("single", SINGLE_PROMPT), ("servo", SERVO_PROMPT)):
-        m = pattern.match((prompt or "").strip())
-        if m:
-            return kind, m.group(1).strip()
-    return None
-
-
-def box_2d(box, width, height):
-    """Return pixel box [x1, y1, x2, y2] as Gemini's box_2d [y1, x1, y2, x2], integers 0-1000."""
-    def norm(v, size):
-        """Return pixel coordinate v as an integer 0-1000 of size."""
-        return int(np.clip(round(v / size * 1000.0), 0, 1000))
-    x1, y1, x2, y2 = box
-    return [norm(y1, height), norm(x1, width), norm(y2, height), norm(x2, width)]
-
-
-def servo_reply(box, width, height):
-    """Return the servo prompt's reply: one bare {"box_2d": ...} object, "{}" for no box."""
-    return json.dumps({} if box is None else {"box_2d": box_2d(box, width, height)})
-
-
-def gemini_reply(boxes, width, height, label):
-    """Return the Gemini reply text for pixel boxes [x1, y1, x2, y2]: box_2d [y1, x1, y2, x2] in 0-1000.
-
-    The convention perception_utils.gemini_boxes reads: y first, normalised to 0-1000 of
-    the image's height (y) and width (x), integers. No boxes give "[]".
-    """
-    return json.dumps([{"box_2d": box_2d(b, width, height), "label": label, "score": 0.99} for b in boxes])
 
 
 def fully_in_image(cam, T_cam_world, T_world_cube, side):

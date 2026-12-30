@@ -34,8 +34,7 @@ wrappers make the same docker calls as before.
   by default, so keep the checkout under `~`, and give its VM the disk and
   cores below (`colima start --cpu 12 --memory 16 --disk 150`; the disk only
   grows).
-- Submodules and LFS as in [Setup](SETUP.md) §1; `docker/.env` as in §2
-  (`GEMINI_API_KEY` is not needed).
+- Submodules and LFS as in [Setup](SETUP.md) §1; `docker/.env` as in §2.
 - About 70 GB of disk for the images (the RoboCasa image holds about 10 GB of
   kitchen assets), and every core and 8 GB of memory for the VM.
 

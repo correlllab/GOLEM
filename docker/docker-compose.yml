@@ -215,8 +215,6 @@ services:
       # so bursty camera and point-cloud traffic is not dropped. It only takes
       # effect once the host's net.core.rmem_max is raised (docs/DDS_TUNING.md).
       - CYCLONEDDS_URI=file:///home/code/cyclonedds.xml
-      # Gemini API key for model_server's gemini_server and golem_skills.
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       # graspgen_server's checkpoints, which come with model_server's weights
       # through the core_ws mount (the image's default is an empty directory).
       - GRASPGENX_CHECKPOINT_DIR=/home/code/core_ws/src/model_server/weights/graspgen

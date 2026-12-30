@@ -54,6 +54,8 @@ These are the default ROS names. DDS maps `/lowcmd` to `rt/lowcmd`.
 | pub | `/lowcmd` | `LowCmd` | reliable, keep-last 1 | always |
 | pub | `/safety/heartbeat` | `std_msgs/Bool` | reliable, depth 10 | 10 Hz on the steady clock once relaying can begin: true, then false once the estop latches |
 
+| pub | `/safety/left_hand_wrench`, `/safety/right_hand_wrench` | `custom_ros_messages/HandWrench` | reliable, depth 10 | H1-2, 40 to 50 Hz, from `hand_wrench_node.py` |
+
 Use either the full-body input or the two split inputs. The relay takes the
 newest command per input. Slots remain at zero gain until their input engages.
 Joint positions use radians, velocities rad/s and torque N·m.
@@ -94,6 +96,44 @@ which holds spheres over each link; only the H1-2 has one. After a mesh or
 finger change renew it with `tools/cover_links.py`. It sees no held objects,
 no hand cameras and nothing below the thighs.
 
+### Hand wrench
+
+`hand_wrench_node.py` estimates the force and torque that the outside applies to
+each hand: the arm's `tau_est` less gravity, motion and the drives' measured
+friction. **It is a report. It stops nothing, and nothing may rely on it to
+stop the robot.** The estop still judges each joint's torque alone.
+
+- **Frame.** At the origin of `left_grasp_frame` or `right_grasp_frame`, in its
+  axes; `header.frame_id` names it. A hand that presses with 20 N along +x reads
+  about -20 N in x.
+- **Not valid means unknown, never "no force".** The messages go on with `valid`
+  false, every number NaN and the cause in `reason`: a wrist or arm joint near its
+  mechanical stop, a hand faster than `hand_speed`, no fresh `/lowstate`, or a pose
+  in which some direction cannot be told. **Treat it as "may be pressing":** a hand
+  that presses hard often turns a wrist onto its stop, so the value goes missing
+  just when the load is large. In the simulator 20 N down or 2 N·m on an
+  outstretched hand did it.
+- **The whole wrench is uncertain.** At rest, joint friction hides up to
+  1.5 N·m at the elbow, and seven joints barely determine six numbers. Over
+  poses in front of the body the calculated error in the worst direction is 13 N
+  and 2.2 N·m (median). `covariance` holds it for the present pose. In the
+  simulator, whose drives have exactly the friction that is subtracted, loads of
+  up to 20 N and 2 N·m came back within 6 N and 1.2 N·m; expect worse on the robot.
+- **Noise.** While the robot stands, up to 1.4 N and 0.33 N·m (one sigma, per axis);
+  with the hand moving at about 0.1 m/s, 1.8 N and 0.43 N·m, at most 6.5 N and 1.4 N·m.
+- **One known direction is far more certain:** 1 to 3 N or 0.3 N·m.
+  `golem_safety.hand_wrench.along(wrench, covariance, commanded)` returns the
+  fraction of the commanded wrench that is there and its error. It assumes
+  that nothing else acts on the hand: a sideways contact can read as part of it.
+- **What it counts as load.** A held object's weight and a touch on the forearm.
+  Subtract the value from before a push, while the hand keeps its orientation.
+- **Rate, delay and cost.** 40 to 50 values a second, about 10 % of a desktop's core, in
+  a process of its own at nice 10. A slow change shows about 26 ms late (`cutoff_hz` in
+  [hand_wrench/h12.yaml](hand_wrench/h12.yaml)).
+
+The error is unmeasured on the real H1-2. A mounting error of the torso IMU of
+1.5 degrees, as measured there, is not corrected and reads as a small load.
+
 ## Safety and limitations
 
 ### Behavior
@@ -117,6 +157,10 @@ no hand cameras and nothing below the thighs.
 - **Limits.** Non-finite command fields on any body slot latch the estop.
   Measured position, velocity or torque outside estop limits or non-finite
   also latch it. The configured tick-lag check runs only on domain 0.
+  In `relax_safety_split`, which the bringups start, a wrist's angle latches only
+  0.3 rad beyond its mechanical stop, as a broken reading: contact may push a
+  wrist onto its stop and the robot keeps standing. The stop then carries load
+  that `tau_est` does not show, so the wrist's torque limit does not bound it.
 - **Clipping.** The relay clips position, velocity, feed-forward torque
   and gains. With `limits.clip.total_torque_ratio` it also checks predicted
   torque, `kp × (q_cmd − q) + kd × (dq_cmd − dq) + tau`, against effort times

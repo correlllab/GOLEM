@@ -11,7 +11,7 @@ import os
 import pytest
 import rclpy
 
-from golem_skills.box_sources import DetectionsBoxSource, GeminiBoxSource
+from golem_skills.box_sources import DetectionsBoxSource, MemoryBoxSource
 from test_heartbeat_halt import DDS_CONFIG
 
 TEST_DOMAIN = 95
@@ -43,10 +43,10 @@ def node_with(tmp_path):
     rclpy.shutdown()
 
 
-def test_the_default_source_is_gemini_with_masks(node_with):
-    """With no parameters the servo boxes with Gemini and segments with SAM."""
+def test_the_default_source_is_the_memory_with_masks(node_with):
+    """With no parameters the servo looks where the memory says and segments with SAM."""
     node = node_with()
-    assert isinstance(node.servo_box_source, GeminiBoxSource)
+    assert isinstance(node.servo_box_source, MemoryBoxSource)
     assert node.get_parameter('servo_box_only').value is False
 
 

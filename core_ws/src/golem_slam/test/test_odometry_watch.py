@@ -1,5 +1,6 @@
 """Tests of the odometry watch: jumps, runaways and drifts against good walks and turns."""
 import math
+import pathlib
 
 import pytest
 
@@ -118,9 +119,68 @@ def test_a_pose_that_is_no_number_is_a_fault():
     assert _run(lambda t: (math.nan if t > 1.0 else 0.0, 0.0, 0.0, 1.0))
 
 
-def test_stray_measures_from_the_way_ordered():
-    """Short of the way nothing, beside it the distance, behind the start all of it."""
-    assert stray((0.1, 0.0), (0.3, 0.0)) == pytest.approx(0.0)
-    assert stray((0.1, 0.2), (0.3, 0.0)) == pytest.approx(0.2)
-    assert stray((-0.2, 0.0), (0.3, 0.0)) == pytest.approx(0.2)
-    assert stray((0.0, 0.2), (0.0, 0.0)) == pytest.approx(0.2)
+def test_stray_judges_ahead_and_side_apart():
+    """Any part of either way, together or alone, is on it; beyond or behind is off."""
+    ahead, side = (0.3, 0.0), (0.0, 0.2)
+    for moved in ((0.3, 0.2), (0.3, 0.0), (0.0, 0.2), (0.39, 0.07), (0.0, 0.0)):
+        assert stray(moved, ahead, side) == pytest.approx(0.0), moved
+    assert stray((0.49, 0.1), ahead, side) == pytest.approx(0.1)
+    assert stray((0.1, 0.3), ahead, side) == pytest.approx(0.1)
+    assert stray((-0.2, 0.0), ahead, side) == pytest.approx(0.2)
+    assert stray((0.1, -0.2), ahead, (0.0, 0.0)) == pytest.approx(0.2)
+    assert stray((0.0, 0.2), (0.0, 0.0), (0.0, 0.0)) == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize('ahead, side', [(0.97, 0.35), (1.7, 0.5), (0.6, 0.8), (0.0, 1.0)])
+def test_a_diagonal_order_followed_unevenly_is_no_fault(ahead, side):
+    """Neither stack does as much of the one part as of the other."""
+    assert _run(lambda t: (ahead * 0.25 * t, side * 0.2 * t, 0.0, 1.0),
+                lambda t: (0.25, 0.2)) is None
+
+
+@pytest.mark.parametrize('late', [0.0, 0.3, 0.6])
+def test_an_order_that_acts_late_on_a_turn_back_is_no_fault(late):
+    """Ahead, then left, then back, each order carried out up to 0.6 s after it was sent."""
+    def order(t):
+        """Return the order at t, none before the drive."""
+        return ((0.0, 0.0) if t < 0.0 else (0.3, 0.0) if t < 2.0 else (0.0, 0.2) if t < 4.0
+                else (-0.2, 0.0) if t < 6.0 else (0.0, 0.0))
+
+    way = [(0.0, 0.0)]
+    for i in range(80):
+        v, u = order(i * DT - late)
+        way.append((way[-1][0] + v * DT, way[-1][1] + u * DT))
+    assert _run(lambda t: (*way[round(t / DT)], 0.0, 1.0), order, 8.0) is None
+
+
+def test_a_good_drive_that_strays_far_from_its_orders_is_no_fault():
+    """
+    A drive of the split stack in the simulator, 0.48 m off its orders in 2.4 s.
+
+    The odometry was within 18 mm of the truth. A slide of 0.3 m/s to the right laid over it from
+    its third second on is a fault within two seconds.
+    """
+    file = pathlib.Path(__file__).parent / 'data' / 'split_diagonal_drive.csv'
+    rows = [[int(v) / 1000.0 for v in line.split(',')]
+            for line in file.read_text().splitlines() if not line.startswith('#')]
+
+    def pose(t, slide=0.0):
+        """Return the recorded pose, moved to the robot's right by `slide` m/s after 3 s."""
+        x, y, yaw = rows[round(t / DT)][:3]
+        off = slide * max(0.0, t - 3.0)
+        return x + off * math.sin(yaw), y - off * math.cos(yaw), yaw, 1.0
+
+    seconds = len(rows) * DT - 0.01
+    assert _run(pose, lambda t: rows[round(t / DT)][3:5], seconds) is None
+    fault = _run(lambda t: pose(t, 0.3), lambda t: rows[round(t / DT)][3:5], seconds)
+    assert fault and 3.0 < fault[0] <= 5.0
+
+
+@pytest.mark.parametrize('order', [(0.3, 0.0), (0.0, 0.2), (0.0, 0.0)])
+def test_a_slide_of_half_a_metre_a_second_across_the_order_is_seen_within_a_second(order):
+    """The robot follows its order and the odometry slides at 0.5 m/s square to it."""
+    across = (1.0, 0.0) if order[1] else (0.0, -1.0)
+    fault = _run(lambda t: (order[0] * t + across[0] * 0.5 * max(0.0, t - 2.0),
+                            order[1] * t + across[1] * 0.5 * max(0.0, t - 2.0), 0.0, 1.0),
+                 lambda t: order)
+    assert fault and 2.0 < fault[0] <= 3.0

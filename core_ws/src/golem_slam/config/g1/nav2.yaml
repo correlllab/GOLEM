@@ -79,8 +79,8 @@ controller_server:
         collision_cost: 10000.0
         collision_margin_distance: 0.10
         near_goal_distance: 0.5
-        inflation_radius: 0.3   # = the local costmap's inflation_radius
-        cost_scaling_factor: 3.0
+        inflation_radius: 0.75    # = the local costmap's inflation_radius
+        cost_scaling_factor: 1.0  # = the local costmap's cost_scaling_factor
       GoalCritic:
         enabled: true
         cost_power: 1
@@ -170,8 +170,8 @@ planner_server:
         w_data: 0.2
         tolerance: 1.0e-10
 
-# Both costmaps take obstacles from octomap_server: /projected_map (the 2D
-# projection of the 3D occupancy, see octomap.yaml) as the static layer, plus
+# Both costmaps take obstacles from floor_map: /projected_map (OctoMap's 2D projection,
+# its cells judged by the floor beside them, see floor_map_node.py) as the static layer, plus
 # the level scan in the local obstacle layer for immediate reaction.
 # Obstacle heights are in odom/map, gravity-aligned with the floor at z = 0
 # (level_odom), so the 0.15-1.4 m band matches octomap's occupancy band.
@@ -235,7 +235,7 @@ local_costmap:
       # object clears within a scan or two. A 3D VoxelLayer frees a column only
       # once rays have crossed every marked voxel in it, and the tilted MID-360
       # rarely crosses the low ones, so moved objects would stay. Obstacles
-      # outside the scan band still come from the OctoMap static layer above.
+      # outside the scan band still come from the static layer above.
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
@@ -258,5 +258,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 1.0
-        inflation_radius: 0.3  # >= dynamic_footprint's inscribed radius (the arms hanging behind the pelvis push it past 0.2 m)
+        # SAFETY: past pipeline.yaml's footprint.reach_max, the farthest the outline may
+        # reach with the arms, plus Nav2's 0.01 m footprint_padding, or MPPI drives it into obstacles it knows about.
+        inflation_radius: 0.75
       always_send_full_costmap: True

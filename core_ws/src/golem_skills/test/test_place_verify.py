@@ -186,7 +186,7 @@ class _VerifyNode:
         """Return a stand-in frame."""
         return 'frame'
 
-    def _sight(self, obj, arm, frame, after, gh, ref=None):
+    def _sight(self, obj, arm, frame, after, gh, ref=None, or_by_name=False):
         """Record the look; return the scripted sighting."""
         self.calls.append(('sight', obj, tuple(np.round(ref, 3))))
         cloud = self.sights.pop(0) if self.sights else self.later

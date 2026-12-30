@@ -106,7 +106,7 @@ class _Planner:
 
     def confirm(self, polygon):
         """Confirm a polygon with no new map; the node counts the last one as live."""
-        self.node.map_timeout = 1e9
+        self.node.map_timeout = self.node.map_max_age = 1e9
         self.node.draft = list(polygon)
         self.node.confirm()
 

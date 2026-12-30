@@ -1,4 +1,4 @@
-"""Install the model_server Python package and its five server executables."""
+"""Install the model_server Python package and its four server executables."""
 
 from setuptools import find_packages, setup
 
@@ -27,11 +27,10 @@ setup(
     zip_safe=True,
     maintainer='max',
     maintainer_email='maxlconway@gmail.com',
-    description='ROS 2 model servers for Gemini, SAM3, GraspGenX, YOLO-World and SigLIP.',
+    description='ROS 2 model servers for SAM3, GraspGenX, YOLO-World and SigLIP.',
     license='MIT',
     entry_points={
         'console_scripts': [
-            'gemini_server = model_server.gemini_server:RunGeminiServer',
             'sam_server = model_server.sam_server:RunSamServer',
             'graspgen_server = model_server.graspgen_server:main',
             'yolo_server = model_server.yolo_server:RunYoloServer',

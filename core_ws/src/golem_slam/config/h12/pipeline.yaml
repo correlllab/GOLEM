@@ -6,16 +6,24 @@ scan:                    # above floor returns and FAST-LIO's z drift, below the
   max_height: 1.7
 level_odom:
   min_floor_depth: 1.0   # the lidar is at least ~1.4 m above the floor in every stance
+  hold_floor: true       # FAST-LIO's height drifted by 4 to 16 cm in seven simulated runs
 self_filter:             # the Magpie grippers' fingers: a held block is between them
   finger_pairs: [lg_left_finger, lg_right_finger, rg_left_finger, rg_right_finger]
+floor_map:               # the floor's height and the drops below it (golem_slam/floor_map.py)
+  drop_max: 0.08         # the least without a false drop in 60 simulated kitchens: 0.05
+  slope_max_deg: 8.0     # against a tilted map; no policy was tried on such a slope
+  obstacle_min: 0.09     # lower and floor counts as one: 142 cells in 60 simulated kitchens, 170
+                         # at 0.08; an object 0.15 m high stays one if the floor is 5 cm too high
+  obstacle_max: 1.9      # octomap.yaml's occupancy_max_z
 footprint:               # the local costmap's footprint (golem_slam/dynamic_footprint.py)
   arm_links: [left_elbow_link, left_wrist_roll_link, left_wrist_pitch_link,
               lg_left_finger, lg_right_finger,
               right_elbow_link, right_wrist_roll_link, right_wrist_pitch_link,
               rg_left_finger, rg_right_finger]
   padding: 0.05
+  reach_max: 1.0         # under nav2.yaml's local inflation_radius
+  # from the links' boxes with the arms at golem_control's 'home', in the sim
+  arms_home: "[[0.49, -0.28], [0.49, 0.28], [0.33, 0.45], [0.12, 0.46], [-0.31, 0.40],
+    [-0.31, -0.40], [0.12, -0.46], [0.33, -0.45]]"
 workspace:               # the bounds of Nav2's driving (golem_slam/workspace_node.py)
   stop_margin: 0.5       # provisional: unmeasured on the real robot
-  hands:                 # golem_skills' walk_posture, the arms at home
-    - [left_grasp_frame, 0.466, 0.2095]
-    - [right_grasp_frame, 0.466, -0.2095]

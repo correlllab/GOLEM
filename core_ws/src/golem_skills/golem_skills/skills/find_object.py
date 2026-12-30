@@ -15,14 +15,14 @@ FindObject is a mixin of SkillsNode. find_object() is the one search every skill
 
 It ends with the object in the head camera's view, or with why not: everything reachable was
 observed, or what stopped it. Only the head camera looks after a walk; the caller's own look
-uses the hands. The arms go to 'prep' for the first look and to the robot's walk_posture
-before each walk (the H1-2's 'home'; the G1's stay), and stay where the search ends.
+uses the hands. The arms go to 'prep' for the first look, but for a hand that holds something,
+and stay there: Nav2's outline takes them in, and what the hands hold.
 
 SAFETY: it drives only inside a workspace polygon the operator has confirmed (golem_slam's
 workspace node), checked before each walk; without one it does not walk. Each walk is one Nav2
 goal, canceled on the server when the skill is canceled, its deadline passes or the safety
 heartbeat is lost. The step skill's slot is held during each walk, so no /skill/step drives
-the base at the same time. A hand that holds something is not walked around: it refuses.
+the base at the same time.
 """
 
 from dataclasses import dataclass
@@ -42,7 +42,6 @@ from .frontier_explore import (cell_centres, footprint_fits, FREE_BELOW, Grid, g
 from .hand_look import Found
 from .navigate import LOOK_AGAIN_SEC, ARRIVAL_LOOKS, same_view, viewpoints
 from .step import MAP_FRAME
-from ..robots import ARMS
 from ..workspace_bounds import ARRIVAL_RESERVE, plannable, WorkspaceBounds
 
 OBSERVED_TOPIC = '/object_memory/observed'
@@ -174,6 +173,8 @@ class _Search:
         self._now, self._start = now, now()
         self.walked, self.explored, self.remembered = 0.0, 0, 0
         self._last = None
+        # why no other walk can start either, or None
+        self.arms_block = None
 
     def on_walk(self, feedback_msg):
         """Add the way since the last Nav2 feedback of this walk."""
@@ -245,16 +246,12 @@ class FindObject:
             found = self._head_look(obj, run, gh)
             if found is not None:
                 return self._sighting(found.entry, 'view', found), None
-        for arm in ARMS:
-            held = self.object_memory.held_by(arm)
-            if held is not None:
-                return None, f'not searching: the {arm} hand holds {held!r}'
         why = self._search_refusal()
         if why:
             return None, f'not searching: {why}'
         if explore_timeout is None:
             explore_timeout = float(self.get_parameter('explore_timeout').value)
-        if not self.goto_posture('prep', self.robot.prep_posture, outer_gh=gh):
+        if not self.clear_the_view(gh):
             return None, "move to 'prep' before the search failed"
         search = _Search(self.robot_now)
         sighting, why = self._search(obj, run, gh, explore_timeout, search)
@@ -264,6 +261,12 @@ class FindObject:
         if sighting is None:
             why = f'{obj!r} not found: {why} (the head camera only looked)'
         return sighting, why
+
+    def clear_the_view(self, gh):
+        """Move each hand that holds nothing to 'prep', out of the head camera's view."""
+        free = {arm: pose for arm, pose in self.robot.prep_posture.items()
+                if self.object_memory.held_by(arm) is None}
+        return not free or self.goto_posture('prep', self.others_posture(free), outer_gh=gh)
 
     def _search_refusal(self):
         """Return why the robot may not walk now, or None."""
@@ -302,7 +305,7 @@ class FindObject:
         budget = max(1, int(self.get_parameter('memory_max_views').value))
         left, skipped, explorer, end, unrecorded = budget, [], None, None, 0
         while True:
-            why = self._stopped(run, gh)
+            why = self._stopped(run, gh) or search.arms_block
             if why is None and end is not None and self.robot_now() >= end:
                 why = f'the {explore_timeout:.0f} s explore limit was reached'
             if why:
@@ -311,6 +314,7 @@ class FindObject:
             if why:
                 return None, self._ended(why, search, explorer, skipped)
             view = self._remembered_view(frames, looked, skipped) if left > 0 else None
+            run.say(f'searching: {search.text(None if explorer is None else explorer.share)}')
             if view is not None:
                 left -= 1
                 search.remembered += 1
@@ -426,6 +430,7 @@ class FindObject:
         why = self._walk_to(*pose, run, gh, feedback_cb=search.on_walk, limit=limit)
         if why is not None:
             self.get_logger().warn(f'find: ({pose[0]:.2f}, {pose[1]:.2f}) not reached: {why}')
+            search.arms_block = self.workspace_bounds.arms_block()
             return None, False
         self._settle_after_walk(run, gh)
         # the observed grid is stamped by the camera's clock, not robot_now()'s
@@ -441,14 +446,25 @@ class FindObject:
         return None, True
 
     def _head_look(self, obj, run, gh):
-        """Look for `obj` with the head camera; remember and return it as Found, or None."""
-        cloud, scene, err, seen_from, cut = self.detect_object_cloud(obj, run, gh)
-        if err is not None:
-            self.get_logger().info(f'find: {obj!r} not in view: {err}')
+        """
+        Look for `obj` with the head camera; remember and return it as Found, or None.
+
+        Any object of that name counts. When there are several, the memory keeps the best only
+        as a hint: a grasp then asks which one is meant.
+        """
+        frame, why = self.head_frame(), 'no head-camera frame'
+        boxed, cloud = None, None
+        if frame is not None:
+            boxed, why = self.find_box(obj, frame, gh, any_one=True)
+        if boxed is not None:
+            cloud, scene, why, seen_from, cut = self.head_sighting(obj, frame, boxed, gh)
+        if cloud is None:
+            self.get_logger().info(f'find: {obj!r} not in view: {why}')
             return None
-        return Found(cloud, scene, 'head', None,
-                     self.remember_seen(obj, cloud, 'head', scene, seen_from, cut=bool(cut)),
-                     seen_from)
+        entry = self.remember_seen(obj, cloud, 'head', scene, seen_from,
+                                   by_name=True if boxed.by_name else None,
+                                   doubted=boxed.several, cut=bool(cut))
+        return Found(cloud, scene, 'head', None, entry, seen_from)
 
     def _sighting(self, entry, how, found):
         """Return the ObjectSighting of a target_memory Entry, seen from where the robot is."""

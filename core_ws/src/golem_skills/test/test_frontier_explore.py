@@ -1,6 +1,5 @@
 """Test the frontier exploration skill on synthetic OccupancyGrids and over loopback DDS."""
 
-import functools
 import math
 import os
 import threading
@@ -11,9 +10,7 @@ from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
 from custom_ros_messages.action import SkillFrontierExplore
 from geometry_msgs.msg import TransformStamped
-from golem_skills.robots import robot_profile
 from golem_skills.skills import frontier_explore as fe
-from golem_skills.skills.navigate import NavigateSkill
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
@@ -24,6 +21,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.task import Future
 from scipy import ndimage
 from tf2_ros import TransformBroadcaster
 import yaml
@@ -425,7 +423,12 @@ class Explorer(Node, fe.FrontierExploreSkill):
         super().__init__('frontier_explore')
         self._open_results = []
         self._frontier_init()
-        self.arms_ready_to_walk = lambda _gh: None  # SkillsNode's, from NavigateSkill
+        self.halt = None
+        self.arm_halt_reason = lambda: self.halt  # SkillsBase's
+        self.doubt = None  # why the workspace allows no driving
+        self.arms = None  # why no drive can start with the arms where they are
+        self.workspace_bounds = SimpleNamespace(  # FindObject's
+            in_doubt=lambda: self.doubt, arms_block=lambda: self.arms, stopped=lambda: '')
         self.server = ActionServer(
             self, SkillFrontierExplore, '/skill/frontier_explore',
             execute_callback=self._exec_frontier_explore,
@@ -502,19 +505,15 @@ def _reachable(world, start):
     return labels == labels[row, col]
 
 
-def test_no_drive_with_a_block_in_the_hand(ros):
-    """SAFETY: the action ends before the first Nav2 goal and says which hand holds what."""
+def test_no_drive_without_the_heartbeat(ros):
+    """SAFETY: the action ends before the first Nav2 goal and says why."""
     fake, explorer = FakeStack(_two_rooms(), (1.0, 1.0)), Explorer()
-    explorer.robot, explorer.arm_halt_reason = robot_profile('h12'), lambda: None
-    explorer.object_memory = SimpleNamespace(
-        held_by=lambda arm: 'a blue block' if arm == 'right' else None)
-    explorer._hand_empty = lambda _arm: True
-    explorer.arms_ready_to_walk = functools.partial(NavigateSkill.arms_ready_to_walk, explorer)
+    explorer.halt = 'safety heartbeat silent'
     _, handle, _ = _explore(ros, fake, explorer=explorer)
     result = handle.get_result_async()
     assert _done(result, 30.0), 'no result in 30 s'
     assert result.result().status == GoalStatus.STATUS_ABORTED
-    assert "not walking: the right hand holds 'a blue block'" in result.result().result.message
+    assert "not walking: safety heartbeat silent" in result.result().result.message
     assert fake.goals == []
 
 
@@ -579,6 +578,32 @@ def test_node_blacklists_a_goal_that_fails(ros):
     ), message
     assert result.result().result.goals_reached == len(succeeded)
     assert fake.robot[0] < 2.7
+
+
+def test_node_does_not_call_a_map_explored_that_it_could_not_drive_in(ros):
+    """When Nav2 fails every goal the map is not explored, so the goal is aborted."""
+    fake = FakeStack(_two_rooms(), (1.0, 1.0), trap=lambda _x, _y: True)
+    _, handle, _ = _explore(ros, fake)
+    result = handle.get_result_async()
+    assert _done(result, 60.0), 'no result in 60 s'
+    message = result.result().result.message
+    assert result.result().status == GoalStatus.STATUS_ABORTED, message
+    assert f'none of {len(fake.goals)} frontier goal(s) reached' in message
+    assert f'Nav2 status {GoalStatus.STATUS_ABORTED}' in message
+
+
+@pytest.mark.parametrize('cause', ['doubt', 'arms'])
+def test_node_stops_at_the_first_goal_the_workspace_does_not_allow(ros, cause):
+    """A drive ended by the workspace ends the exploration with its reason, tries no other goal."""
+    explorer = Explorer()
+    setattr(explorer, cause, 'the map jumped 0.40 m')
+    fake = FakeStack(_two_rooms(), (1.0, 1.0), trap=lambda _x, _y: True)
+    _, handle, _ = _explore(ros, fake, explorer=explorer)
+    result = handle.get_result_async()
+    assert _done(result, 60.0), 'no result in 60 s'
+    message = result.result().result.message
+    assert result.result().status == GoalStatus.STATUS_ABORTED, message
+    assert 'may not drive now: the map jumped 0.40 m' in message and len(fake.goals) == 1
 
 
 def test_node_cancels_a_goal_seen_on_the_way(ros):
@@ -670,3 +695,15 @@ def test_node_refuses_negative_fields(ros):
     assert action.wait_for_server(timeout_sec=10.0)
     sent = action.send_goal_async(SkillFrontierExplore.Goal(min_goal_distance=-1.0))
     assert _done(sent, 10.0) and not sent.result().accepted
+
+
+def test_a_frontier_goal_is_signed_while_it_is_waited_for():
+    """SAFETY: once the explorer is dead the signs stop, and the workspace node ends the drive."""
+    signed = []
+    node = SimpleNamespace(now=time.monotonic, context=SimpleNamespace(ok=lambda: True),
+                           _frontier_sign=SimpleNamespace(sign=signed.append))
+    assert fe.FrontierExploreSkill._frontier_wait(node, Future(), 0.3, drive='the goal') is None
+    assert len(signed) > 1 and set(signed) == {'the goal'}
+    count = len(signed)
+    assert fe.FrontierExploreSkill._frontier_wait(node, Future(), 0.1) is None
+    assert len(signed) == count

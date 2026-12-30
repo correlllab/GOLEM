@@ -21,7 +21,7 @@
           DIR/report.md; exits 0 when at least PASS_RATE of the runs pass. A grasp step's
           "visual_servo": true, or --visual-servo for every grasp of the run, asks
           SkillGrasp for the hand-camera servo; each record and the report say which.
-          Once the run's first stance is reached (the arms at /skill/step's 'prep') the
+          Once the run's first stance is reached (the arms at the skills' 'prep') the
           record notes which blocks lie fully inside the head camera's image and each
           block's centre pixel in all three cameras ("head_view", "camera_views", from
           their camera_info, TF and ground truth).
@@ -120,6 +120,7 @@ FALL_SPEED = 0.2  # m/s down: a held block falling (the release fallback)
 GT_SAMPLE_S = 0.02  # s of sim time between kept ground-truth samples
 WALL_GUARD = 3.0  # wall s per sim s of a wait, plus WALL_SLACK, before it gives up
 WALL_SLACK = 60.0
+POINT_WAIT_S = 60.0  # s of wall time for the stand-in to point at a block
 STANDIN_WAIT_S = 60.0  # s of sim time for the stand-in's self-check to pass
 
 STANCE_MARGIN = 0.02  # m: how far outside the band (far side, or y) a stance still runs, flagged marginal
@@ -173,7 +174,8 @@ MESSAGE_CLASSES = (
     ("halt", ("halted", "estop", "heartbeat")),
     ("timeout", ("timed out", "skill timeout", "canceled")),
     ("detect", ("did not find", "no box", "place target:", "no mask", "detection", "no hand camera",
-                "no hand-camera frame", "not visible")),
+                "no hand-camera frame", "not visible", "found no ", "objects in the picture are called",
+                "objects fit ", "not in the picture")),
     ("out_of_reach", ("no reachable", "is reachable", "unreachable", "likely too", "across the body")),
     ("empty_grip", ("closed on nothing", "did not close")),
     ("lost_in_carry", ("lost in the lift",)),
@@ -649,6 +651,12 @@ def target_body(name):
     return bodies[0] if bodies and len(bodies) == 1 else None
 
 
+def block_names(seq):
+    """Return the names a sequence's steps give blocks, each once, in the order they are used."""
+    names = [s.get("target_object") or s.get("place_target") for s in seq["steps"]]
+    return list(dict.fromkeys(n for n in names if n and target_body(n)))
+
+
 # ---------------------------------------------------------------- scoring (pure)
 
 def needs_edge_backoff(outcome, message, dx):
@@ -780,6 +788,8 @@ NEAR_ROW_BASE = False
 class Harness:
     """Run sequences against the stack: ground truth, gripper states, TF and the skill actions."""
 
+    not_pointed = ()  # names of the run's blocks that point_ahead still has to point at
+
     def __init__(self, out, step_timeout, visual_servo=False, task="Blocks", grasp_timeout=GRASP_TIMEOUT):
         """Start the node (sim time), its subscriptions, TF and the action clients."""
         import rclpy
@@ -851,7 +861,12 @@ class Harness:
         self.tf_listener = TransformListener(self.tf, self.tf_node, spin_thread=True)
         self.reset_cli = self.node.create_client(Trigger, "/sim/reset_objects")
         self.memory_cli = self.node.create_client(Trigger, "/golem_skills/reset_memory")
+        # the stand-in points golem_skills at a goal's block (standin_perception.POINT_SERVICE)
+        from custom_ros_messages.srv import PointObject
+        self.point_cli = self.node.create_client(PointObject, "/blocks_standin/point")
         self.open_clis = {a: self.node.create_client(Trigger, f"/{a}/gripper/open") for a in ("left", "right")}
+        from custom_ros_messages.action import GraspFrameTarget
+        self.arm_cli = ActionClient(self.node, GraspFrameTarget, "/grasp_frame_target")
         # The step dispatch: skill -> (action client, goal builder). A new skill is one entry.
         self.skills = {
             "grasp": (ActionClient(self.node, SkillGrasp, "/skill/grasp"), self._grasp_goal),
@@ -1087,6 +1102,38 @@ class Harness:
         g.timeout.sec = int(self.step_timeout)
         return g
 
+    def point(self, step):
+        """Have the stand-in point at the block a step names; return (success, message), or None for no block."""
+        name = step.get("target_object") or step.get("place_target")
+        if not name:
+            return None
+        if not self.point_cli.wait_for_service(timeout_sec=10.0):
+            return False, "no /blocks_standin/point"
+        from custom_ros_messages.srv import PointObject
+        future = self.point_cli.call_async(PointObject.Request(name=name))
+        end = time.time() + POINT_WAIT_S
+        while not future.done() and time.time() < end:
+            self.spin()
+        if not future.done():
+            return False, f"no answer within {POINT_WAIT_S:.0f} s"
+        return bool(future.result().success), future.result().message
+
+    def point_ahead(self):
+        """Point at the run's blocks that were not pointed at yet, from where the robot stands.
+
+        As an agent does before it walks up to the table: from there the head camera sees the
+        blocks whole. Notes each try in the run's "pointed_ahead"; a block that fails is tried
+        again at the next stop.
+        """
+        for name in list(self.not_pointed):
+            ok, why = self.point({"target_object": name})
+            edge = stance_of(self.latest()[1])["edge_distance"]
+            self.run_rec["pointed_ahead"].append({"name": name, "ok": ok, "message": why, "edge_distance": edge})
+            print(f"[stack_harness] point ahead at {name}, {edge:.2f} m from the edge: "
+                  f"{'ok' if ok else 'FAILED'} {why!r}", flush=True)
+            if ok:
+                self.not_pointed.remove(name)
+
     def send(self, step):
         """Send a step's goal and wait for its result; return (success, message, wall_timeout, result or None)."""
         if step["skill"] not in self.skills:
@@ -1166,6 +1213,8 @@ class Harness:
                 rec = self.run_step({**step, "dx": c * dx - s * dy, "dy": s * dx + c * dy, "dyaw": 0.0}, state, ref)
                 rec["split_turn"] = {k: turn.get(k) for k in ("outcome", "message", "moved", "residual_gt")}
                 return rec
+        # as an agent does before each goal; a block it cannot see is left to the skill's own search
+        pointed = self.point(step)
         t0, pelvis0, cubes0 = self.latest()
         w0 = time.time()
         success, message, wall_timeout, result = self.send(step)
@@ -1174,7 +1223,7 @@ class Harness:
                "wall_timeout": wall_timeout, "wall0": w0, "wall_s": time.time() - w0, "sim_s": t1 - t0,
                "pelvis_disp": float(np.linalg.norm(pelvis1[:2, 3] - pelvis0[:2, 3])),
                "pelvis_yaw_deg": math.degrees(math.remainder(P.yaw(pelvis1) - P.yaw(pelvis0), 2 * math.pi)),
-               "loc_error": self.loc_error(ref)}
+               "loc_error": self.loc_error(ref), "pointed": pointed}
         span = self.samples_between(t0, t1)
         if step["skill"] in ("grasp", "place"):
             rec["found_by"] = found_by(message)
@@ -1341,6 +1390,7 @@ class Harness:
                   f"{s['stance_after']['y']:+.3f} yaw {s['stance_after']['yaw']:+.3f}", flush=True)
             return s
 
+        self.point_ahead()
         fresh = {"yaw": False, "back": False, "edge": 0, "y": 0, "y_blocked": False}
         done = dict(fresh)
         retries = 0 if edge_only else self.stance_retries
@@ -1358,6 +1408,7 @@ class Harness:
                 s = send("backoff", BACKOFF_DX, 0.0, 0.0)
                 self.backed_off = True
                 done["edge"] = 0  # the approach is still to come
+                self.point_ahead()
             else:
                 s = send(kind, dx, dy, dyaw)
                 stale = "odometry" in (s["message"] or "")
@@ -1617,9 +1668,8 @@ class Harness:
         In order: open both grippers (/<arm>/gripper/open, the skills' open) and wait until
         both report at least GRIPPER_OPEN_MM; /sim/reset_objects and the blocks at rest at
         their start poses; the skills node's /golem_skills/reset_memory (object memory and
-        hold state), or a warning when the node has none; the robot standing. Nothing is
-        cancelled: the previous run's skill has returned. The arms go to 'prep' with the
-        first skill call (a locate moves there first).
+        hold state), or a warning when the node has none; the arms at 'prep' (raise_arms); the
+        robot standing. Nothing is cancelled: the previous run's skill has returned.
         """
         log["grippers_open"] = {a: bool(self.call(c)) for a, c in self.open_clis.items()}
         log["grippers_open_mm"] = None
@@ -1645,12 +1695,43 @@ class Harness:
         if r is None:
             print("[stack_harness] WARNING: no /golem_skills/reset_memory: the skills' memory and hold state "
                   "carry over from the last run (restart the bringup between runs)", flush=True)
-        log["prep"] = "left to the first skill call"
+        reason = self.raise_arms(log)
+        if reason is not None:
+            return reason
         if not self.standing():
             return "robot_fell"
         if place_robot and self.runs_started > 1:
             return self.reset_stance(log)  # a later run in the same bringup: undo the last run's drift
         return None
+
+    def raise_arms(self, log):
+        """Send both hands to the skills' 'prep' posture; return None once there, else the reason.
+
+        A step leaves the arms where they are, and with the hands where the controller starts
+        them, ahead and low, it rightly refuses the way over the blocks to the stance.
+        """
+        from custom_ros_messages.action import GraspFrameTarget
+        from golem_skills.robots import H12_PREP
+        goal = GraspFrameTarget.Goal()
+        for arm, pose in H12_PREP.items():
+            target = getattr(goal, arm)
+            target.header.frame_id = "pelvis"
+            for axis, value in zip("xyz", pose):
+                setattr(target.pose.position, axis, value)
+            for axis, value in zip("xyzw", pose[3:]):
+                setattr(target.pose.orientation, axis, value)
+        goal.timeout.sec = 10
+        log["prep"] = None
+        if not self.arm_cli.wait_for_server(timeout_sec=10.0):
+            return "no /grasp_frame_target"
+        sent = self.arm_cli.send_goal_async(goal)
+        if not self.wait_until(sent.done, 5.0) or not sent.result().accepted:
+            return "the arm controller did not take the goal to 'prep'"
+        result = sent.result().get_result_async()
+        if not self.wait_until(result.done, 15.0):
+            return "the arms' goal to 'prep' did not end"
+        log["prep"] = result.result().result.message
+        return None if result.result().result.success else f"the arms are not at 'prep': {log['prep']}"
 
     def reset_stance(self, log):
         """Bring the robot back to a known start: RESET_EDGE from the edge, squared; return None or the reason.
@@ -1705,6 +1786,8 @@ class Harness:
         self.edge_backoff_done = False
         self.holding = False
         self.run_rec = rec
+        self.not_pointed = block_names(seq) if use_stance else []
+        rec["pointed_ahead"] = []
         rec["reset"] = {}
         why = self.reset(rec["reset"], place_robot=use_stance)
         if why is not None:
@@ -1887,6 +1970,8 @@ def step_line(x):
     what = st.get("target_object") or st.get("place_target") or ""
     ok = x.get("done") if x["skill"] == "step" else x.get("success")
     out = f"{x['skill']} {what}: {'ok' if ok else 'FAILED'}"
+    if x.get("pointed") and not x["pointed"][0]:
+        out += f" (not pointed at: {x['pointed'][1]})"
     if x["skill"] == "locate":
         e = x.get("error")
         out += f" ({x.get('camera')}" + (f", error xy {e['xy'] * 100:.1f} cm z {e['z'] * 100:+.1f} cm)" if e else ")")
@@ -1976,6 +2061,8 @@ def summarise(records):
     for x in grasps + places:
         key = f"{x['skill']}: {x.get('found_by') or 'not found'}"
         found[key] = found.get(key, 0) + 1
+    pointed = [bool(x["pointed"][0]) for x in steps if x.get("pointed")]
+    ahead = [{x["name"]: x["ok"] for x in r.get("pointed_ahead", [])} for r in records]
     locs = [x for x in steps if x["skill"] == "locate"]
     errs = [x["error"] for x in locs if x.get("error")]
     cams = {}
@@ -1995,6 +2082,8 @@ def summarise(records):
         k["passed"] += int(bool(r["passed"]))
     extra = {"reach_steps": by_steps,
              "skills": kinds, "found_by": found,
+             "pointed": {"asked": len(pointed), "done": sum(pointed),
+                         "blocks": sum(map(len, ahead)), "ahead": sum(sum(a.values()) for a in ahead)},
              "locate": {"cameras": cams, "xy": stats([e["xy"] for e in errs]), "z": stats([e["z"] for e in errs]),
                         "by_camera": {c: {"found": sum(1 for x in locs if x.get("camera") == c and x.get("error")),
                                           "xy": stats([x["error"]["xy"] for x in locs
@@ -2046,6 +2135,11 @@ def report_text(summary):
     lines += ["", "## Skill calls", "", "| skill | sent | succeeded |", "|---|---|---|"]
     lines += [f"| {k} | {v['sent']} | {v['success']} |" for k, v in summary.get("skills", {}).items()]
     lines += ["", f"Targets found by: {summary.get('found_by')}."]
+    if summary.get("pointed"):
+        lines.append(f"Pointed at before walking up: {summary['pointed']['ahead']} of "
+                     f"{summary['pointed']['blocks']} blocks.")
+        lines.append(f"Pointed at again before the goal: {summary['pointed']['done']} of {summary['pointed']['asked']}; "
+                     "the others kept their earlier place or were left to the skill's own search.")
     loc = summary.get("locate") or {}
     if loc.get("xy"):
         lines.append(f"Locate: cameras {loc['cameras']}; error xy mean {loc['xy']['mean'] * 100:.1f} cm, worst "

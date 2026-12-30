@@ -8,13 +8,13 @@ import sys
 import threading
 import time
 
+from builtin_interfaces.msg import Time
 from custom_ros_messages.action import GraspFrameTarget, SkillRetrieveMemory, SkillStep
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from golem_agent.goals import Refused
 from golem_agent.node import AgentNode
-from golem_control.model.profile import load_profile
+from golem_slam.drive_sign import SIGN_TOPIC
 from golem_slam.workspace import Workspace, WorkspaceState
-from magpie_msgs.msg import GripperState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 import pytest
@@ -28,6 +28,7 @@ from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
+from unique_identifier_msgs.msg import UUID
 from unitree_hg.msg import LowState
 
 
@@ -176,8 +177,32 @@ def test_holds_the_newest_data(robot, make_agent):
     assert agent.joints == {'knee': (0.5, 0.1), 'finger': (0.2, None)}
     assert agent.robot_pose().transform.translation.x == 2.0
     assert agent.age('low_state') < 5.0
+    assert 0.0 <= agent.since(transform.header.stamp) < 5.0
+    assert agent.since(CompressedImage().header.stamp) is None
     assert 'low_state' not in agent.silent_streams()
     assert 'head_depth' in agent.silent_streams()
+
+
+def test_knows_where_a_frame_was(robot, make_agent):
+    """pose_at is the frame's pose in the odometry frame at a stamp, None where TF has none."""
+    agent = make_agent()
+    sent = TransformStamped()
+    sent.header.frame_id, sent.child_frame_id = 'camera_init', 'pelvis'
+    sent.header.stamp.sec = 5
+    sent.transform.translation.x, sent.transform.rotation.x = 1.5, 1.0
+    sent.transform.rotation.w = 0.0
+    broadcaster = TransformBroadcaster(robot.node)
+
+    def known():
+        """Send the pose again and ask for it."""
+        broadcaster.sendTransform(sent)
+        return agent.pose_at('pelvis', sent.header.stamp) is not None
+
+    assert _until(known)
+    pose = agent.pose_at('pelvis', sent.header.stamp)
+    assert pose.header.frame_id == 'camera_init' and pose.header.stamp.sec == 5
+    assert pose.pose.position.x == 1.5 and pose.pose.orientation.x == 1.0
+    assert agent.pose_at('pelvis', Time(sec=9)) is None
 
 
 def test_runs_one_motion_at_a_time(robot, make_agent):
@@ -210,6 +235,25 @@ def test_cancels_a_motion(robot, make_agent):
         assert step.wait(5.0) and not step.succeeded
     assert robot.ended == [('/skill/step', 'canceled')] * 2
     assert agent.cancel_motion() is None
+
+
+def test_signs_its_nav2_drive_and_no_skill(robot, make_agent):
+    """SAFETY: the drive's own id goes out several times a second until the drive has ended."""
+    agent, signs = make_agent(require_workspace=False), []
+    robot.node.create_subscription(UUID, SIGN_TOPIC, lambda m: signs.append(bytes(m.uuid)), 10)
+    step = agent.send_goal('step', SkillStep.Goal())
+    time.sleep(0.6)
+    agent.cancel_motion()
+    assert step.wait(5.0) and not signs
+    drive = agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
+    assert _until(lambda: len(signs) > 3, 3.0)
+    assert set(signs) == {bytes(drive.handle.goal_id.uuid)}
+    agent.cancel_motion()
+    assert drive.wait(5.0)
+    time.sleep(0.3)
+    count = len(signs)
+    time.sleep(0.6)
+    assert len(signs) == count
 
 
 def test_the_cancel_service_succeeds_once_nothing_moves(robot, make_agent):
@@ -264,7 +308,7 @@ def test_refuses_what_it_must_not_send(robot, make_agent):
     with pytest.raises(Refused, match='no server'):
         agent.send_goal('grasp', agent.action_table['grasp'].kind.Goal())
     with pytest.raises(Refused, match='no server'):
-        agent.call('gemini_query', agent.service_table['gemini_query'].kind.Request())
+        agent.call('sam_segment', agent.service_table['sam_segment'].kind.Request())
     with pytest.raises(Refused, match='no workspace state'):
         agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
     states = robot.node.create_publisher(String, '/workspace/state', 1)
@@ -287,8 +331,13 @@ def test_refuses_what_it_must_not_send(robot, make_agent):
     foot = [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]]
     say(WorkspaceState(True, '', Workspace(square, foot, 0.5)))
     robot.release.set()
-    _hold_arms(robot, agent)
     assert agent.send_goal('navigate_to_pose', NavigateToPose.Goal()).wait(5.0)
+    # why the workspace node stopped a drive is kept until the next motion
+    say(WorkspaceState(True, '', Workspace(square, foot, 0.5), 'an arm is over something'))
+    say(WorkspaceState(True, '', Workspace(square, foot, 0.5)))
+    assert agent.drive_stopped == 'an arm is over something'
+    assert agent.send_goal('navigate_to_pose', NavigateToPose.Goal()).wait(5.0)
+    assert agent.drive_stopped == ''
 
 
 def test_limits_a_hand_goal(robot, make_agent):
@@ -325,55 +374,10 @@ def test_limits_a_hand_goal(robot, make_agent):
     assert sent.wait(5.0) and sent.succeeded
 
 
-def _hold_arms(robot, agent, opening=108.0, **off):
-    """Publish the H1-2's arms at home but for `off` (rad), its grippers `opening` mm open."""
-    profile = load_profile('h12')
-    names = list(profile.enabled_joints)
-    angles = dict(zip(names, map(float, profile.named_configs['home'])), **off)
-    joints = robot.node.create_publisher(JointState, '/joint_states', 10)
-    grippers = [robot.node.create_publisher(GripperState, f'/{arm}/gripper/state', 10)
-                for arm in ('left', 'right')]
-
-    def say():
-        """Publish one round."""
-        joints.publish(JointState(name=names, position=[angles[name] for name in names]))
-        for gripper in grippers:
-            gripper.publish(GripperState(position=opening))
-
-    timer = robot.node.create_timer(0.05, say, callback_group=robot.group)
-    assert _until(lambda: set(names) <= set(agent.joints)
-                  and all(agent.age(f'{arm}_gripper') < 0.3 for arm in ('left', 'right')))
-    return timer, angles
-
-
-def test_drives_only_with_the_arms_home_and_empty(robot, make_agent):
-    """A direct Nav2 goal needs fresh arm joints at home and grippers open or shut."""
-    agent = make_agent(require_workspace=False)
-    robot.release.set()
-
-    def refusal():
-        """Return why the drive is refused."""
-        with pytest.raises(Refused) as refused:
-            agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
-        return str(refused.value)
-
-    assert 'not measured' in refusal()
-    timer, angles = _hold_arms(robot, agent, opening=50.0)
-    assert _until(lambda: agent.latest['left_gripper'].position == 50.0)
-    assert 'may hold something' in refusal()
-    for wrong in (0.3, math.nan):
-        angles['left_elbow_joint'] = wrong
-        assert _until(lambda: "not at 'home' (left_elbow_joint)" in refusal())
-    timer.cancel()
-    assert _until(lambda: 'not measured' in refusal())
-    assert robot.started == []
-
-
 def test_walks_without_a_workspace_when_told(robot, make_agent):
     """require_workspace false sends a Nav2 goal without a workspace state."""
     agent = make_agent(require_workspace=False)
     robot.release.set()
-    _hold_arms(robot, agent)
     goal = agent.send_goal('navigate_to_pose', NavigateToPose.Goal())
     assert goal.wait(5.0) and goal.succeeded
 

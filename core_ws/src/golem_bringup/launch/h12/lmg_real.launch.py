@@ -80,11 +80,9 @@ def generate_launch_description():
             'engage_wait_for_confirm': 'true',
             'disable_elastic_band': 'false',
         }),
-        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC. The local costmap's
-        # footprint is the body polygon alone (arm_footprint false), as the game has always
-        # run: the arms widening it is off until someone turns it on for the game.
+        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC.
         include('golem_slam', 'navigation.launch.py',
-                {**wall_time, 'robot': 'h12', 'arm_footprint': 'false',
+                {**wall_time, 'robot': 'h12',
                  **load_map_value(),
                  'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
                 condition=IfCondition(LaunchConfiguration('use_slam'))),

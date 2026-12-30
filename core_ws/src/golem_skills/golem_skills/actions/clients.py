@@ -128,7 +128,7 @@ class SkillClients:
 
     def _send_action(self, client, goal, feedback_cb=None,
                      accept_timeout=10.0, result_timeout=120.0, outer_gh=None,
-                     stop_event=None, halt_check=None):
+                     stop_event=None, halt_check=None, sign=None):
         """
         Send an action goal, wait for acceptance, then for the result; return it or None.
 
@@ -136,8 +136,10 @@ class SkillClients:
         steady time, `result_timeout` s of robot time. When the result wait
         ends early (timeout, outer-skill cancel, `stop_event` set or
         `halt_check` returning a reason), the goal is canceled ON THE SERVER.
-        Arm goals pass `halt_check=self.arm_halt_reason`. Its result then stays in
-        _open_results: the cancel's answer does not say that the motion has ended.
+        Arm goals pass `halt_check=self.arm_halt_reason`. `sign` is called with the
+        goal's handle every 0.1 s while it runs (golem_slam.drive_sign, for Nav2 goals).
+        The result of a goal that was canceled stays in _open_results: the cancel's
+        answer does not say that the motion has ended.
         """
         if result_timeout <= 0.05:
             self.get_logger().error('no time left to send action goal')
@@ -146,6 +148,13 @@ class SkillClients:
                                     stop_event, halt_check)
         if handle is None:
             return None
+        if sign is not None:
+            halted = halt_check or (lambda: None)
+
+            def halt_check():
+                """Sign the goal from the loop that would also cancel it."""
+                sign(handle)
+                return halted()
         # the result comes when the robot has moved: robot time
         response = self._wait_future(handle.get_result_async(), result_timeout,
                                      outer_gh, stop_event=stop_event,

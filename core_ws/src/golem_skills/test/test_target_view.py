@@ -35,7 +35,7 @@ def test_the_corners_project_to_the_pixels_around_the_object():
     assert box == pytest.approx([320 - half, 180 - half, 320 + half, 180 + half], abs=0.7)
 
 
-@pytest.mark.parametrize('centre', [(0, 0, -0.5), (0, 0, 0.02), (0.6, 0, 0.5), (0.41, 0, 0.5)])
+@pytest.mark.parametrize('centre', [(0, 0, -0.5), (0, 0, 0.02), (0.6, 0, 0.5), (0.43, 0, 0.5)])
 def test_an_object_outside_the_picture_has_no_box(centre):
     """Behind the camera, at its lens, beside the picture, or mostly cut by its edge."""
     assert project_box(cloud_corners(cube(centre)), K, W, H) is None

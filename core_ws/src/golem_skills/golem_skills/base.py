@@ -62,6 +62,7 @@ from std_srvs.srv import Trigger
 
 from .actions.clients import ROBOT_WAIT_POLL_SEC, SkillClients
 from .arm_planner import ArmPlanClient
+from .pelvis_watch import PelvisWatch
 from .perception import Perception
 from .perception_utils import (line_waypoints, matrix_to_pose, pose_quat, pose_to_matrix,
                                pose_xyz, quat_geodesic, transform_to_matrix)
@@ -109,17 +110,17 @@ GRIPPER_NS = {'left': '/left/gripper', 'right': '/right/gripper'}
 GRIP_FORCE_N = 25.7
 # Hz of the grip-hold loop (close_gripper, _grip_hold_loop). The magpie fingers
 # are Dynamixels that trip into OVERLOAD while holding against an object and
-# then go limp, dropping it; reset_overload clears that without opening the
-# fingers, so a thread per arm calls reset_overload then close every tick. The
-# loop prevents those gripper overload crashes. It outlives the skill that
-# started it (the object is still held after /skill/grasp returns) and stops
-# only when the gripper is commanded to an aperture again (open_gripper,
-# set_gripper) or the node exits (daemon thread).
+# then go limp, dropping it. reset_overload gives them their torque back and they
+# go on toward the last position ordered, so a thread per arm calls it every tick.
+# SAFETY: the loop orders no position itself: the gripper stays open when somebody
+# else opened it. It outlives the skill that started it (the object is still held
+# after /skill/grasp returns) and stops only when the gripper is commanded to an
+# aperture again (open_gripper, set_gripper) or the node exits (daemon thread).
 GRIP_HOLD_RATE_HZ = 5.0
 # s per service call inside the loop: well under the 1/rate period so a stalled
 # gripper service cannot drag the loop off cadence; a timed-out tick is retried
 GRIP_HOLD_CALL_TIMEOUT_SEC = 0.15
-# A dead gripper service fails two calls per tick; warn once per this many
+# A dead gripper service fails every tick; warn once per this many
 # consecutive failed ticks. Failures are never fatal: a flaky gripper service
 # must not turn a good grasp into a failed goal.
 GRIP_HOLD_WARN_EVERY = 25
@@ -376,7 +377,7 @@ SKILL_ACTIONS = {
 }
 
 
-class SkillsBase(SkillClients, Perception, Node):
+class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
     """Hold the clients, camera caches, call plumbing, perception and motion every skill uses."""
 
     def __init__(self, node_name='golem_skills'):
@@ -952,6 +953,7 @@ class SkillsBase(SkillClients, Perception, Node):
         node's life: golem_safety's estop latches until restart), before the
         first beat, while the last beat is older than `heartbeat_timeout`, before the
         first leg reading and while the leg readings are silent (_legs_silent_reason),
+        for the rest of the goal after the base slid while it was watched (slide_reason),
         and for the rest of the goal after a move the controller aborted for a fault
         (_note_arm_move_status) or a halt that canceled a move in flight.
         """
@@ -963,7 +965,7 @@ class SkillsBase(SkillClients, Perception, Node):
         silent = self._monotonic() - self._last_beat
         if silent > self.get_parameter('heartbeat_timeout').value:
             return f'safety heartbeat silent for {silent:.1f} s'
-        return self._arm_halt_reason or self._legs_silent_reason()
+        return self._arm_halt_reason or self._legs_silent_reason() or self.slide_reason()
 
     def _legs_silent_reason(self):
         """
@@ -1156,7 +1158,7 @@ class SkillsBase(SkillClients, Perception, Node):
 
         Latched when the controller aborted the move for anything but not
         reaching its target (NOT_REACHED), or when the move has no result
-        because a halt canceled it.
+        because a halt canceled it. A slide latches by itself (slide_reason).
         """
         if (response is not None and response.status == GoalStatus.STATUS_ABORTED
                 and response.result.outcome != NOT_REACHED):
@@ -1166,7 +1168,8 @@ class SkillsBase(SkillClients, Perception, Node):
         elif response is None:
             halt = self.arm_halt_reason()
             if halt is not None:
-                self._arm_halt_reason = halt
+                if halt != self._slid:
+                    self._arm_halt_reason = halt
                 self.get_logger().error(f'{what} canceled: {halt}')
 
     def _send_grasp_move(self, targets, duration_sec, outer_gh, do_plan, tag,
@@ -2021,8 +2024,7 @@ class SkillsBase(SkillClients, Perception, Node):
         Command `arm`'s gripper to `position_mm` [mm]; return the driver's success.
 
         Every aperture command (open_gripper included) goes through here, and
-        it first stops the arm's grip-hold loop, so an explicit position always
-        wins over a hold that would keep re-closing on top of it.
+        it first stops the arm's grip-hold loop, which only a held object needs.
         """
         self._stop_grip_hold(arm)
         req = SetGripperPosition.Request()
@@ -2109,8 +2111,17 @@ class SkillsBase(SkillClients, Perception, Node):
         return True
 
     def _start_grip_hold(self, arm):
-        """Start `arm`'s grip-hold loop, stopping a running one first (one loop per arm)."""
+        """
+        Start `arm`'s grip-hold loop, stopping a running one first (one loop per arm).
+
+        A driver that serves no reset_overload (Isaac's sim) has no overload to clear: no loop.
+        """
         self._stop_grip_hold(arm)
+        if not self.gripper_reset_clis[arm].service_is_ready():
+            self.get_logger().warn(
+                f'gripper {arm}: no reset_overload service, so no grip-hold loop: an '
+                'overloaded gripper would drop what it holds')
+            return
         stop = threading.Event()
         thread = threading.Thread(target=self._grip_hold_loop, args=(arm, stop),
                                   name=f'grip_hold_{arm}', daemon=True)
@@ -2118,14 +2129,14 @@ class SkillsBase(SkillClients, Perception, Node):
         thread.start()
         self.get_logger().info(
             f'gripper {arm}: grip-hold loop started at {GRIP_HOLD_RATE_HZ:.0f} Hz '
-            '(reset_overload + close); runs until the gripper is opened')
+            '(reset_overload); runs until a skill opens the gripper')
 
     def _stop_grip_hold(self, arm):
         """
         Stop `arm`'s grip-hold loop and wait (2 s at most) for its thread to end.
 
         Waiting means no tick is in flight when the caller then commands the
-        gripper, so a stray re-close cannot race the open it is about to send.
+        gripper, so the two calls cannot overlap on the driver.
         """
         entry = self._grip_hold.pop(arm, None)
         if entry is None:
@@ -2142,45 +2153,36 @@ class SkillsBase(SkillClients, Perception, Node):
 
     def _grip_hold_loop(self, arm, stop):
         """
-        Re-assert the grip on `arm` every 1/GRIP_HOLD_RATE_HZ s of robot time until `stop`.
+        Clear overloads of `arm`'s gripper every 1/GRIP_HOLD_RATE_HZ s of robot time until `stop`.
 
-        This loop prevents gripper overload crashes: each tick calls
-        reset_overload (clears a Dynamixel overload without releasing) then
-        close (re-drives the fingers shut at the force close_gripper set), so
-        an overload cannot leave the fingers limp and drop the object.
+        reset_overload restores the torque limit close_gripper set, and the
+        servos go on toward the last position ordered: shut after a close, so an
+        overload cannot leave the fingers limp and drop the object.
+
+        SAFETY: never call close here. An open sent by an operator or an agent
+        directly to the driver would be undone within a tick.
 
         Runs on its own thread, which is safe because the node spins a
         MultiThreadedExecutor over one reentrant group, so blocking on a
         service future here does not deadlock it. It calls _wait_future
         directly, not _call_service, so failures can be logged throttled
         (GRIP_HOLD_WARN_EVERY). A failed tick is never fatal; the next one
-        tries again. A driver that serves no reset_overload (Isaac's sim)
-        gets the close alone.
+        tries again.
         """
         period = 1.0 / GRIP_HOLD_RATE_HZ
-        calls = ((self.gripper_reset_clis[arm], 'reset_overload'),
-                 (self.gripper_close_clis[arm], 'close'))
+        client = self.gripper_reset_clis[arm]
         fails = 0
         while not stop.is_set():
-            ok, failed = True, ''
-            for client, label in calls:
-                if stop.is_set():
-                    return
-                if label == 'reset_overload' and not client.service_is_ready():
-                    continue
-                result = None
-                if client.service_is_ready():
-                    result = self._wait_future(
-                        client.call_async(Trigger.Request()),
-                        GRIP_HOLD_CALL_TIMEOUT_SEC)
-                if result is None or not result.success:
-                    ok, failed = False, label
-            if ok:
+            result = None
+            if client.service_is_ready():
+                result = self._wait_future(
+                    client.call_async(Trigger.Request()), GRIP_HOLD_CALL_TIMEOUT_SEC)
+            if result is not None and result.success:
                 fails = 0
             else:
                 if fails % GRIP_HOLD_WARN_EVERY == 0:
                     self.get_logger().warn(
-                        f'gripper {arm}: grip-hold {failed} failed '
+                        f'gripper {arm}: grip-hold reset_overload failed '
                         f'({fails + 1} consecutive tick(s)); still retrying')
                 fails += 1
             if self._sleep_robot(period, stop):

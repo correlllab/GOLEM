@@ -80,6 +80,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from tf2_ros import TransformException
+from visualization_msgs.msg import Marker
 
 from .. import step_gaits
 from ..onboard import choose, Onboard, refusal
@@ -146,6 +147,8 @@ LMG_MAX_SEGMENTS = 6
 # ahead: above the floor's depth noise, below the head
 OBSTACLE_MIN_Z = 0.10
 OBSTACLE_MAX_Z = 1.60
+# s between two spheres round a hand and what it holds, for Nav2's outline
+HAND_EXTENT_SEC = 0.2
 # rad: a turn over this needs step_turn_room round it; the way of a smaller one is held to its
 # coast alone, though it drifts nearly as far, or no stance at a table could be corrected
 LARGE_TURN_RAD = 0.4
@@ -1373,6 +1376,10 @@ class StepSkill:
         # SAFETY: watched between steps too: a jump during a grasp moves the next step's map
         self._step_jump = OdomWatch()
         self.create_timer(ODOM_LOOK_SEC, self._step_look_at_odom, callback_group=self._cb_group)
+        self._hand_extent_pubs = {arm: self.create_publisher(Marker, f'/hand_extent/{arm}', 1)
+                                  for arm in ARMS}
+        self.create_timer(HAND_EXTENT_SEC, self._publish_hand_extents,
+                          callback_group=self._cb_group)
         # the least leg margin over the last seconds, for the step's own leg checks
         self._step_lean = LeanTrend()
         # (frame, (N, 3) occupied cell centres) of the latest map, or None
@@ -1466,14 +1473,39 @@ class StepSkill:
                 out.append(None)
         return out
 
+    def _hand_full(self, arm):
+        """
+        Return whether `arm`'s hand holds something, or may.
+
+        SAFETY: a silent gripper and one neither open nor shut count as full.
+        """
+        return self.object_memory.held_by(arm) is not None or not self._hand_empty(arm)
+
+    def _hand_extent(self, arm):
+        """
+        Return the m `arm`'s hand and what it holds reach from the pinch point.
+
+        SAFETY: a hand that holds something, or may (_hand_full), reaches as far as what it holds
+        was measured to, or HELD_UNKNOWN_M more than an empty one.
+        """
+        return hand_radius(self.robot.hand_size, not self._hand_full(arm),
+                           self.object_memory.held_reach(arm))
+
+    def _publish_hand_extents(self):
+        """Publish a sphere round each hand and what it holds, which Nav2's outline takes in."""
+        for arm, publisher in self._hand_extent_pubs.items():
+            ball = Marker(ns=arm, type=Marker.SPHERE, frame_locked=True)
+            ball.header.frame_id = self.robot.pinch_frames[arm]
+            ball.pose.orientation.w = 1.0
+            ball.scale.x = ball.scale.y = ball.scale.z = 2.0 * self._hand_extent(arm)
+            ball.color.b, ball.color.a = 1.0, 0.3
+            publisher.publish(ball)
+
     def _step_arms(self):
         """
         Return both arms' balls (step_way.arm_balls) as they are held now; None when unknown.
 
         `self._step_balls` keeps the last known ones.
-
-        SAFETY: a hand that holds something, or may (a silent gripper, one neither open nor shut),
-        reaches as far as what it holds was measured to, or HELD_UNKNOWN_M more than an empty one.
         """
         balls = []
         for arm in ARMS:
@@ -1487,9 +1519,8 @@ class StepSkill:
                 except TransformException:
                     return None
                 line.append((at.x, at.y, at.z))
-            empty = self.object_memory.held_by(arm) is None and self._hand_empty(arm)
-            balls.append(arm_balls(line, self.robot.arm_size, hand_radius(
-                self.robot.hand_size, empty, self.object_memory.held_reach(arm)), not empty))
+            balls.append(arm_balls(line, self.robot.arm_size, self._hand_extent(arm),
+                                   self._hand_full(arm)))
         balls = np.concatenate(balls)
         self._step_balls = np.column_stack((self._step_over_floor(balls[:, :3]), balls[:, 3:]))
         return self._step_balls

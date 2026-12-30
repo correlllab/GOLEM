@@ -46,11 +46,18 @@ unbounded). golem_slam.places_node saves the workspace in force with its map.
 Publishes /workspace/state (std_msgs/String, WorkspaceState's JSON) at `rate`: a reader
 treats a state it has not heard for a second as not ready.
 
-ROS parameters: polygon_file (path, '' for none), confirmed (true confirms the file at
-the start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin
-(m), resolution (m, the masks' cells), rate (Hz), jump_distance (m), jump_angle (rad),
-map_timeout (s without /projected_map after which nothing is confirmed or ready), map_max_age
-(s without a new one after which Nav2's drive is stopped),
+SAFETY: the local costmap's outline (golem_slam.dynamic_footprint, which takes in the arms and
+what the hands hold) must be known now and reach no farther than reach_max, up to which the
+costmap looks at it. And no drive starts with an arm over something mapped: Nav2 clears its
+costmaps under the whole outline, the strip between the body and the hand included, and would
+walk the legs into the counter the hand is over.
+
+ROS parameters: polygon_file (path, '' for none), confirmed (true confirms the file at the
+start; refused without use_sim_time), footprint (Nav2's string form, m), stop_margin (m),
+reach_max (m from base_frame's origin), arms_home (the outline with the arms at 'home', Nav2's
+string form, m, or '' where it is not measured), resolution (m, the masks' cells), rate (Hz),
+jump_distance (m), jump_angle (rad), map_timeout (s without /projected_map after which nothing
+is confirmed or ready), map_max_age (s without a new one after which Nav2's drive is stopped),
 base_frame.
 """
 from array import array
@@ -62,13 +69,14 @@ import numpy as np
 from scipy import ndimage
 import rclpy
 from action_msgs.srv import CancelGoal
-from geometry_msgs.msg import Point, PointStamped, Twist
+from geometry_msgs.msg import Point, PointStamped, Polygon, Twist
 from nav2_msgs.msg import CostmapFilterInfo
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.serialization import deserialize_message
 from rclpy.time import Time
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -76,7 +84,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 import yaml
 
-from golem_slam.dynamic_footprint import parse_polygon
+from golem_slam.dynamic_footprint import convex_hull, parse_polygon
 from golem_slam.odometry_watch import OdometryWatch
 from golem_slam.workspace import (
     BUFFER, contains, edge_distance, FORBIDDEN, MASK_BORDER, NO_SAY, polygon_error,
@@ -104,8 +112,22 @@ POSE_MAX_AGE = 0.5
 CLOCK_SLACK = 0.1
 # s without a moving command after which a stopped drive of Nav2 is over
 DRIVE_OVER = 1.0
-# m a hand may be from its place in `hands`: over the arms' swing, under any other posture
-HAND_SLACK = 0.1
+# s of wall time after a stopped drive its reason is still told, for those who sent the drive
+STOPPED_SEC = 3.0
+# the local costmap's outline, and s after which one is old: it comes at least once a second
+OUTLINE_TOPIC = '/local_costmap/footprint'
+OUTLINE_MAX_AGE = 2.5
+# cost from which a cell of the map is occupied: Nav2's lethal_cost_threshold for the raw map
+OCCUPIED = 65
+# Nav2's path, and wall s after which the last one says nothing of the drive under way
+PATH_TOPIC = '/plan'
+PATH_MAX_AGE = 10.0
+# m along the path, and to either side of it, looked at for a passage only the arms do not fit
+# through, and the m between two places; m round a place whose cells may touch the outline
+NARROW_AHEAD_M = 1.0
+NARROW_ASIDE_M = 0.3
+NARROW_STEP_M = 0.1
+NEAR_CELLS_M = 1.5
 # s between two cancels while the robot stays past the margin
 CANCEL_PERIOD = 0.5
 # m the robot moves past the planner's limit before the way back in is opened anew from there
@@ -191,6 +213,74 @@ def map_jump(before, after, robot):
             abs(math.atan2(math.sin(turn), math.cos(turn))))
 
 
+def inside_hull(hull, points, margin=0.0):
+    """
+    Return which (N, 2) points lie in the convex polygon `hull`, counter-clockwise.
+
+    Or up to `margin` (m) outside one of its sides.
+    """
+    side = np.roll(hull, -1, axis=0) - hull
+    off = points[:, None, :] - hull[None]
+    out = margin * np.linalg.norm(side, axis=1)
+    return (side[:, 0] * off[..., 1] - side[:, 1] * off[..., 0] >= -out).all(axis=1)
+
+
+def occupied_near(grid, pose):
+    """Return the occupied cells of the map as (N, 2) (ahead, left) m of `pose` (x, y, yaw)."""
+    info = grid.info
+    data = np.array(grid.data, dtype=np.int8).reshape(info.height, info.width)
+    rows, cols = np.nonzero(data >= OCCUPIED)
+    at = np.stack([info.origin.position.x + (cols + 0.5) * info.resolution - pose[0],
+                   info.origin.position.y + (rows + 0.5) * info.resolution - pose[1]], axis=1)
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return at @ np.array([[c, -s], [s, c]])
+
+
+def too_narrow_for_the_arms(grid, path, outline, body):
+    """
+    Return how far (m) along `path` only the arms keep the robot from going on, or None.
+
+    `path`: (N, 2) places in the map from the robot on, looked at up to NARROW_AHEAD_M; `grid`,
+    `outline`, `body`: as under_the_arms has them. Too narrow is a place where the robot, facing
+    along the path, fits without its arms and with them does not, wherever it stands up to
+    NARROW_ASIDE_M to either side: the path itself may run close to one wall of a wide passage.
+    """
+    steps = np.linalg.norm(np.diff(path, axis=0), axis=1)
+    way = np.concatenate([[0.0], np.cumsum(steps)])
+    places = np.arange(0.0, min(way[-1], NARROW_AHEAD_M) + 1e-9, NARROW_STEP_M)
+    at = np.stack([np.interp(places, way, path[:, k]) for k in (0, 1)], axis=1)
+    toward = np.stack([np.interp(places + NARROW_STEP_M * 2, way, path[:, k])
+                       for k in (0, 1)], axis=1) - at
+    aside = np.arange(-NARROW_ASIDE_M, NARROW_ASIDE_M + 1e-9, NARROW_STEP_M)
+    # as Nav2 judges it, a cell counts wherever the outline touches its square
+    edge = grid.info.resolution / 2.0
+    for place, xy, ahead in zip(places, at, toward):
+        if np.linalg.norm(ahead) < NARROW_STEP_M:
+            return None  # the end of the path, where it has no direction
+        cells = occupied_near(grid, (*xy, math.atan2(ahead[1], ahead[0])))
+        cells = cells[np.linalg.norm(cells, axis=1) < NEAR_CELLS_M]
+
+        def fits(shape):
+            """Return whether `shape` is free of every cell in one of the places aside."""
+            return any(not inside_hull(shape, cells - [0.0, y], edge).any() for y in aside)
+        if not fits(outline):
+            # what stops the body as well is not the arms' doing, nor is anything after it
+            return float(place) if fits(body) else None
+    return None
+
+
+def under_the_arms(grid, pose, outline, body):
+    """
+    Return the occupied cells under the arms, (N, 2) (ahead, left) m of the robot, nearest first.
+
+    `grid`: the map (OccupancyGrid); `pose`: the robot's (x, y, yaw) in it; `outline`, `body`:
+    the outline with and without the arms, (N, 2) in base_frame, convex, counter-clockwise.
+    """
+    at = occupied_near(grid, pose)
+    under = at[inside_hull(outline, at) & ~inside_hull(body, at)]
+    return under[np.argsort(np.linalg.norm(under, axis=1))]
+
+
 class WorkspaceNode(Node):
     """Hold the draft and the workspace in force, publish the masks, guard the drive."""
 
@@ -204,7 +294,9 @@ class WorkspaceNode(Node):
             '[-0.2, 0.275], [0.41, 0.33]]').value)
         self.stop_margin = float(self.declare_parameter('stop_margin', 0.5).value)
         self.resolution = float(self.declare_parameter('resolution', 0.05).value)
-        self.hands = yaml.safe_load(self.declare_parameter('hands', '[]').value)
+        self.reach_max = float(self.declare_parameter('reach_max', 1.0).value)
+        home = self.declare_parameter('arms_home', '').value
+        self.arms_home = convex_hull(parse_polygon(home)) if home else None
         rate = float(self.declare_parameter('rate', 10.0).value)
         self.jump_distance = float(self.declare_parameter('jump_distance', 0.3).value)
         self.jump_angle = float(self.declare_parameter('jump_angle', 0.17).value)
@@ -222,7 +314,10 @@ class WorkspaceNode(Node):
         self.workspace = None
         self.doubt = ''
         self.confirmed_at = None  # until the planner's costmap shows the workspace
+        self.map_raw = None
         self.map_heard, self.map_came = None, 0.0   # by the node's clock, and monotonic s
+        # the local costmap's outline and when it came
+        self.outline, self.outline_at = None, None
         self.costmap, self.costmap_sub = None, None
         self.map_to_odom = None
         self.last_cancel = None
@@ -230,6 +325,11 @@ class WorkspaceNode(Node):
         self.located, self.pose_stamp, self.pose_came = False, None, 0.0
         # Nav2's commands are held at zero; when it last sent one that moves (monotonic s)
         self.held, self.moved_at = False, -math.inf
+        self.held_why = ''
+        # whether the drive under way started with no arm over anything
+        self.started = False
+        # where Nav2's path is too narrow for the arms alone, and when it said so (monotonic s)
+        self.narrow, self.path_came = '', -math.inf
         # the velocity last sent on, (ahead, left) m/s
         self.order = (0.0, 0.0)
         self.odometry = OdometryWatch()
@@ -255,8 +355,10 @@ class WorkspaceNode(Node):
         self.marker_pub = self.create_publisher(MarkerArray, '/workspace/markers', latched)
         self.cancels = [self.create_client(CancelGoal, f'/{name}/_action/cancel_goal')
                         for name in NAV2_ACTIONS]
-        # raw: only its arrival matters
+        # raw: read only when a drive starts
         self.create_subscription(OccupancyGrid, MAP_TOPIC, self._on_map, latched, raw=True)
+        self.create_subscription(Polygon, OUTLINE_TOPIC, self._on_outline, 1)
+        self.create_subscription(Path, PATH_TOPIC, self._on_path, 1)
         self.create_subscription(PointStamped, '/clicked_point', self._on_click, 10)
         self.trigger_services = [
             self.create_service(Trigger, f'~/{name}', self._service(action))
@@ -308,8 +410,9 @@ class WorkspaceNode(Node):
             raise ValueError(f"the robot's pose in the map is {age:.1f} s old")
         return pose
 
-    def _on_map(self, _):
-        """Note that the map came."""
+    def _on_map(self, raw):
+        """Keep the map and note that it came."""
+        self.map_raw = raw
         self.map_heard, self.map_came = self.get_clock().now(), time.monotonic()
 
     def map_stopped(self):
@@ -324,6 +427,63 @@ class WorkspaceNode(Node):
         if age > self.map_max_age:
             return f'no new {MAP_TOPIC} for {age:.1f} s: what stands in the way now is not known'
         return ''
+
+    def _on_outline(self, msg):
+        """Keep the outline Nav2 drives with."""
+        self.outline = np.array([(p.x, p.y) for p in msg.points]).reshape(-1, 2)
+        self.outline_at = self.get_clock().now()
+
+    def _on_path(self, msg):
+        """Note whether the next of Nav2's path is too narrow only because of the arms."""
+        self.narrow, self.path_came = '', time.monotonic()
+        path = np.array([(p.pose.position.x, p.pose.position.y) for p in msg.poses])
+        if len(path) < 2 or self.map_raw is None or self.outline_fault():
+            return
+        body = convex_hull(self.footprint)
+        grid = deserialize_message(self.map_raw, OccupancyGrid)
+        far = too_narrow_for_the_arms(grid, path, self.outline, body)
+        if far is None:
+            return
+        advice = 'take another way'
+        if self.arms_home is not None:
+            advice = ("draw them in to 'home' first, or take another way"
+                      if too_narrow_for_the_arms(grid, path, self.arms_home, body) is None
+                      else 'it is too narrow even with the arms drawn in: take another way')
+        self.narrow = (f'the way is too narrow for the arms {far:.1f} m along it: the robot is '
+                       f'{np.ptp(self.outline[:, 1]):.2f} m wide with them as they are and '
+                       f'{np.ptp(body[:, 1]):.2f} m without; {advice}')
+
+    def outline_fault(self):
+        """Return why Nav2 cannot drive with the outline as it is, or ''."""
+        age = (None if self.outline_at is None
+               else (self.get_clock().now() - self.outline_at).nanoseconds * 1e-9)
+        if age is None or not -CLOCK_SLACK <= age <= OUTLINE_MAX_AGE or len(self.outline) < 3:
+            return ('the place of an arm is not known (no outline on '
+                    f'{OUTLINE_TOPIC}): is dynamic_footprint running?')
+        reach = float(np.linalg.norm(self.outline, axis=1).max())
+        if reach > self.reach_max:
+            return (f'an arm, or what it holds, reaches {reach:.2f} m from the middle of the '
+                    f'robot, over {self.reach_max:.2f} m: bring the hands nearer to the body')
+        return ''
+
+    def start_fault(self, pose, order):
+        """
+        Return why no drive may start from `pose` with the arms as they are, or ''.
+
+        `order`: the velocity (ahead, left m/s, turn rad/s). One without a turn that leads away
+        from every cell the arms are over is allowed, as Nav2's recoveries drive; the drive after
+        it is still asked for.
+        """
+        if self.map_raw is None:
+            return self.map_quiet()
+        cells = under_the_arms(deserialize_message(self.map_raw, OccupancyGrid), pose,
+                               self.outline, convex_hull(self.footprint))
+        self.started = len(cells) == 0
+        # SAFETY: from every cell: past the nearest one, a hand could still go along a table
+        if self.started or (not order[2] and (cells @ order[:2] < 0.0).all()):
+            return ''
+        return (f'an arm is over something mapped {cells[0, 0]:+.2f} m ahead and '
+                f'{cells[0, 1]:+.2f} m to the left of the robot: step away from it first')
 
     def map_quiet(self):
         """Return why the map the costmaps are made from is not live, or ''."""
@@ -422,14 +582,19 @@ class WorkspaceNode(Node):
 
     def state(self):
         """Return the WorkspaceState now."""
+        now = time.monotonic()
+        stopped = self.held_why if now - self.moved_at <= STOPPED_SEC else ''
+        if not stopped and now - self.path_came <= PATH_MAX_AGE:
+            stopped = self.narrow
         if self.lost:
-            return WorkspaceState(False, self.lost, self.workspace)
+            return WorkspaceState(False, self.lost, self.workspace, stopped)
         if self.workspace is None:
             return WorkspaceState(False, 'no workspace polygon is confirmed'
-                                  + (' (a draft waits for ~/confirm)' if self.draft else ''))
+                                  + (' (a draft waits for ~/confirm)' if self.draft else ''),
+                                  stopped=stopped)
         why = self.doubt or self.map_quiet() or self.map_stopped() or (
             "the planner's costmap does not show the workspace yet" if self.confirmed_at else '')
-        return WorkspaceState(not why, why, self.workspace)
+        return WorkspaceState(not why, why, self.workspace, stopped)
 
     def _tick(self):
         """Publish the state and stop the drive when must_stop says so."""
@@ -459,6 +624,12 @@ class WorkspaceNode(Node):
         ok, outside = self.workspace.fits(*pose)
         return self.lost or self.doubt or self.map_stopped() or ('' if ok else outside), pose
 
+    def _drive_fault(self, order):
+        """Return why Nav2's velocity `order` must not go on ('' when it may)."""
+        why, pose = self.must_stop()
+        why = why or self.outline_fault()
+        return why or ('' if self.started else self.start_fault(pose, order))
+
     def _on_command(self, msg):
         """
         Pass a velocity of Nav2 on, or zero in its place while the drive is held.
@@ -467,41 +638,30 @@ class WorkspaceNode(Node):
         outline that is just being replaced, and its smoother would drop that and repeat the last
         velocity.
         """
-        # NaN counts as moving: a drive that is held stays held through it
-        moving = bool(msg.linear.x or msg.linear.y or msg.angular.z)
-        if not all(map(math.isfinite, (msg.linear.x, msg.linear.y, msg.angular.z))):
-            self.get_logger().warn('Nav2 sent a velocity that is no number; sent on as zero',
-                                   throttle_duration_sec=2.0)
-            msg = Twist()
-        why, _ = self.must_stop()
         now = time.monotonic()
+        order = (msg.linear.x, msg.linear.y, msg.angular.z)
+        whole = all(map(math.isfinite, order))
+        # NaN counts as moving: a drive that is held stays held through it
+        moving = any(order)
+        if now - self.moved_at > DRIVE_OVER:
+            self.held, self.started, self.held_why = False, False, ''
+        why = self._drive_fault(order) if moving and whole else self.must_stop()[0]
         if why:
             self._hold(why)
-        elif self.held and now - self.moved_at > DRIVE_OVER:
-            self.held = False
         if moving:
             self.moved_at = now
-            self._watch_hands()
-        sent = Twist() if self.held else msg
+        if not whole:
+            self.get_logger().warn('Nav2 sent a velocity that is no number; sent on as zero',
+                                   throttle_duration_sec=2.0)
+        sent = msg if whole and not self.held else Twist()
         self.order = (sent.linear.x, sent.linear.y)
         self.commands.publish(sent)
 
-    def _watch_hands(self):
-        """Warn when Nav2 drives with a hand outside its outline: nothing keeps it off a wall."""
-        for frame, *home in self.hands:
-            try:
-                (x, y, _), _ = self._lookup(self.base_frame, frame)
-            except ValueError:
-                continue
-            if math.dist((x, y), home) > HAND_SLACK:
-                self.get_logger().warn(
-                    f"Nav2 drives with {frame} outside its outline: the arms are not at home",
-                    throttle_duration_sec=5.0)
-
     def _hold(self, why):
         """Hold Nav2's commands at zero until its drive is over, and cancel its goals."""
-        self.held = True
+        self.held, self.held_why = True, why
         self._stop_nav2(why)
+        self.state_pub.publish(String(data=self.state().to_json()))
 
     def _centre_room(self, x, y):
         """Return how far (m) inside the planner's limit a point of the workspace lies."""

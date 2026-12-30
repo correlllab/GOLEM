@@ -78,6 +78,11 @@ class WorkspaceBounds:
             return 'the workspace node has gone silent'
         return None if state.ready else state.reason
 
+    def stopped(self):
+        """Return why the workspace node ended the last drive a moment ago, or ''."""
+        state, recent = self._latest()
+        return state.stopped if recent else ''
+
     def inside_workspace(self, x, y, yaw, start=None):
         """
         Return (True, '') when the base may move to (x, y, yaw) in map (m, rad), or (False, why).

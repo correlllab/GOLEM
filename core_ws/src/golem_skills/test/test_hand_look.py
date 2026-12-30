@@ -23,8 +23,9 @@ from golem_skills.perception import Perception
 from golem_skills.perception_utils import quat_to_rot
 from golem_skills.reach_model import ReachResult
 from golem_skills.skills.hand_look import (
-    AIM_MAX_MOVES, HandLook, LOOK_MIN_DEPTH_M, LOOK_NEAR_TRAVEL_RAD, LOOK_STAY_TRAVEL_RAD,
-    LOOK_SWEEP_MAX_SEC, look_arms, nearest_index, pick_sighting, posture_pose, Sighting)
+    AIM_MAX_MOVES, HandLook, LOOK_LOADED_MIN_X_M, LOOK_MIN_DEPTH_M, LOOK_NEAR_TRAVEL_RAD,
+    LOOK_STAY_TRAVEL_RAD, LOOK_SWEEP_MAX_SEC, look_arms, nearest_index, pick_sighting,
+    posture_pose, Sighting)
 
 W, H = 80, 60
 # the RoboCasa hand camera the look poses are solved for: 256 px, fx 231 px, and
@@ -766,6 +767,55 @@ def test_with_no_near_look_the_hand_goes_back_to_prep_first():
     node.aimed_look('cube', (0.42, 0.20, -0.107), ['left'], RUN, GH)
     assert node.moves[0][0] == 'left back to prep'
     assert node.moves[0][1]['left'] == H12.prep_posture['left'] and len(node.moves) > 1
+
+
+def test_while_a_hand_holds_no_sweep_step_puts_the_looking_hand_beside_the_body():
+    """At both supports the steps beside the body are left out at every roll; the others go."""
+    for table, beside in ((-0.132, [2]), (-0.232, [2, 5])):
+        node = _near_node(table, 'right')
+        _, why = node.hand_look('red block', ['left'], RUN, GH)
+        assert [name for name, _ in node.moves] == [
+            f'look sweep {i}/7' for i in range(1, 8) if i not in beside]
+        assert all(m[1]['left'][0] >= LOOK_LOADED_MIN_X_M for m in node.moves)
+        assert why.count('beside the body') == len(beside)
+
+
+def test_with_both_hands_empty_every_sweep_step_goes():
+    """Nothing held: the steps beside the body go as before, for one hand and for both."""
+    node = _near_node(-0.132, None)
+    node.hand_look('red block', ['left'], RUN, GH)
+    assert len(node.moves) == 7 and node.moves[1][1]['left'][0] < LOOK_LOADED_MIN_X_M
+    node = _near_node(-0.132, None)
+    node.hand_look('red block', ['left', 'right'], RUN, GH)
+    assert len(node.moves) == 5 and node.moves[1][1]['right'][0] < LOOK_LOADED_MIN_X_M
+
+
+@pytest.mark.parametrize('looking, holding', [('left', 'right'), ('right', 'right')])
+def test_while_a_hand_holds_no_aimed_look_goes_beside_the_body(looking, holding):
+    """A point near the body: tried from beside the body when empty, from ahead when loaded."""
+    side = 1.0 if looking == 'left' else -1.0
+    point = (0.24, side * 0.30, -0.107)
+    node = _near_node(-0.132, None)
+    node.aimed_look('cube', point, [looking], RUN, GH)
+    assert min(m[1][looking][0] for m in node.moves) < LOOK_LOADED_MIN_X_M
+    node = _near_node(-0.132, holding)
+    node.aimed_look('cube', point, [looking], RUN, GH, keep_closed=looking == holding)
+    assert node.moves
+    assert all(m[1][looking][0] >= LOOK_LOADED_MIN_X_M for m in node.moves)
+    point = (0.0, side * 0.45, -0.107)
+    node = _near_node(-0.132, holding)
+    sight, why = node.aimed_look('cube', point, [looking], RUN, GH)
+    assert sight is None and not node.moves and 'beside the body' in why
+
+
+def _near_node(table, holding):
+    """Return a stand-in that sees nothing, every look near, `holding` ('right', None) loaded."""
+    node = _aim_node(lambda frame, pose: ReachResult(
+        None, 0.3, 'x', travel=0.4 + pose.position.x, travel_joint='y'))
+    node.scene = _table(table)
+    if holding is not None:
+        node.object_memory.hold('ball', holding, 0.0)
+    return node
 
 
 def test_a_look_leaves_what_is_behind_the_object_out():

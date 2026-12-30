@@ -158,8 +158,8 @@ class ArmPlanClient:
                 self._model = RobotModel(self._profile)
             return self._profile, self._model
 
-    def _build_request(self, targets, profile, measured_q):
-        """Build a PlanArmTrajectory request from `measured_q` to pelvis `targets`."""
+    def _build_request(self, targets, profile, measured_q, joints=None):
+        """Build a PlanArmTrajectory request from `measured_q` to `targets`, or to `joints`."""
         req = PlanArmTrajectory.Request()
         req.measured.header.stamp = self._node.get_clock().now().to_msg()
         req.measured.name = list(profile.body_joints)
@@ -170,7 +170,10 @@ class ArmPlanClient:
         req.start.name = start_joints
         req.start.position = [float(measured_q[body_index[name]]) for name in start_joints]
 
-        for arm, pose in targets.items():
+        if joints:
+            req.goal_joints.name = list(joints)
+            req.goal_joints.position = [float(rad) for rad in joints.values()]
+        for arm, pose in (() if joints else targets.items()):
             stamped = PoseStamped()
             stamped.header.frame_id = 'pelvis'
             stamped.pose = pose
@@ -227,9 +230,12 @@ class ArmPlanClient:
             return None, f'the planner failed: {error!r}'
 
     def plan(self, targets, joint_state, deadline, max_lin, max_ang,
-             outer_gh=None, halt_check=None):
+             outer_gh=None, halt_check=None, joints=None):
         """
         Plan a collision-free path to `targets` ({arm: Pose} in pelvis) and return PlanOutcome.
+
+        `joints` ({name: rad}, every joint of each moving arm): the posture `targets` are the
+        hands' poses of; the path then ends in it, and not in whichever one the planner's IK finds.
 
         Retries once after PLAN_RETRY_WAIT_SEC when golem_ompl reports missing/stale obstacle
         clouds (OBSTACLES_UNKNOWN).
@@ -251,7 +257,7 @@ class ArmPlanClient:
             return PlanOutcome(
                 ok=False, poses=[], message=wait_err)
 
-        req = self._build_request(targets, profile, measured_q)
+        req = self._build_request(targets, profile, measured_q, joints)
         response, err = self._call_once(req, deadline, outer_gh, halt_check)
         if err is not None:
             return PlanOutcome(

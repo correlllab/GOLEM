@@ -240,7 +240,7 @@ ros2 action send_goal /skill/grasp custom_ros_messages/action/SkillGrasp \
   --feedback
 ```
 
-The skills exposed by `golem_skills` are `grasp`, `place`,
+The skills exposed by `golem_skills` are `grasp`, `place`, `tuck_arms`,
 `step`, `locate`, `navigate` and `frontier_explore`. Inspect endpoints with
 `ros2 action list -t` and check the result of each goal before continuing.
 

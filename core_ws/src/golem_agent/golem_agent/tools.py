@@ -293,10 +293,11 @@ class Toolbox:
         Return where an object that locate found is in `frame`, now, and which way it faces.
 
         position is in m. x_axis points straight out of the object's surface, z_axis as near up
-        as that allows; both are unit vectors in `frame`: minus x_axis pushes on the object, x_axis
-        pulls it. A grasp frame turns with the hand: its numbers hold only for the hand's pose
-        now, so ask again after a move. It is where the object was seen, seen_ago_sec ago. A
-        grasp of it and any place end that: locate it again.
+        as that allows; both are unit vectors in `frame`: minus x_axis pushes on the object,
+        x_axis pulls it. The direction has not been measured on real camera depth: check it in
+        a picture first (look with annotated). A grasp frame turns with the hand: its numbers
+        hold only for the hand's pose now, so ask again after a move. It is where the object
+        was seen, seen_ago_sec ago. A grasp of it and any place end that: locate it again.
         """
         seen = self._sighting(target_object)
         anchor = self._from_anchor(seen, frame, Time())

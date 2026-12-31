@@ -39,6 +39,7 @@ so lidar and joint-state stamps share one clock), or check that level_odom logs 
 """
 
 from golem_bringup.agent import agent_arguments, agent_block
+from golem_bringup.cores import controller_cores, controller_cpus_argument
 from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.h12_legs import leg_check
 from golem_bringup.include import include
@@ -83,6 +84,7 @@ def generate_launch_description():
                                           'almi, fame or walk; any other is refused'),
         *driver_arguments(),
         *agent_arguments(),
+        controller_cpus_argument(),
         use_slam_argument('false'),
         load_map_argument(),
 
@@ -94,6 +96,8 @@ def generate_launch_description():
         one_stack_only(),
         # SAFETY: before any node too, so that a second Nav2 never commands the legs.
         one_navigation_only(),
+        # Before any node: the controllers get CPUs of their own, every other program the rest.
+        controller_cores(),
         # The MID-360, the head and hand cameras and the grippers.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', driver_values()),
         # SLAM and Nav2, driving the legs on /cmd_vel, unless the desktop runs them.

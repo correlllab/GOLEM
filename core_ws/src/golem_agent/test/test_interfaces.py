@@ -28,6 +28,11 @@ def test_no_low_level_or_operator_interface(robot):
         assert not [name for name in names if word in name]
 
 
+def test_leaves_the_500_hz_topic_alone():
+    """The agent does not unpack /lowstate beside the controllers; /joint_states has the joints."""
+    assert not [s for robot in ROBOTS for s in streams(robot).values() if 'lowstate' in s.topic]
+
+
 def test_listens_to_golem_control():
     """The controller's state and policy come from golem_control's latched topics."""
     for robot in ROBOTS:

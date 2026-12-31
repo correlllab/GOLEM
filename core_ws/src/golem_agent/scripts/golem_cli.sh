@@ -50,7 +50,7 @@ fi
 
 # toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)
 READ='get_state look point_at wait_goal cancel recall get_object_pose get_robocasa_task list_topics topic_info topic_hz topic_echo give_feedback'
-MOTION='step go_to navigate explore locate grasp place move_hand set_hand tuck_arms apply_wrench'
+MOTION='step go_to navigate explore locate grasp place move_hand set_hand apply_wrench'
 ALLOWED=$READ
 [ "$YES" = 0 ] || ALLOWED="$READ $MOTION"
 

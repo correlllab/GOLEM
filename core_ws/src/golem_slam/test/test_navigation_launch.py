@@ -170,7 +170,7 @@ def test_the_workspace_bounds_both_costmaps_and_starts_unconfirmed(robot):
     assert values['max_speed'] > 0.0
     with open(os.path.join(CONFIG, robot, 'pipeline.yaml')) as source:
         footprint = yaml.safe_load(source)['footprint']
-    assert all(values[k] == footprint[k] for k in ('reach_max', 'arms_tucked'))
+    assert all(values[k] == footprint[k] for k in ('reach_max', 'arms_home'))
     with open(nav2) as source:
         params = yaml.safe_load(source)
     for name in ('global', 'local'):

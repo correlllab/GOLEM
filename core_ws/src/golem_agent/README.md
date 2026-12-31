@@ -62,7 +62,7 @@ which only the chat uses). Keep the estop in hand. A prompt during a turn is ref
 
 | Member of `AgentNode` | What it gives |
 |---|---|
-| `latest[name]`, `age(name)` | newest message of a stream (None before the first) and the s since it came: low state, odometry, cameras, detections, maps, plan, workspace, hand poses, grippers, heartbeat, estop |
+| `latest[name]`, `age(name)` | newest message of a stream (None before the first) and the s since it came: odometry, cameras, detections, maps, plan, workspace, hand poses, grippers, heartbeat, estop |
 | `joints[name]` | (rad, rad/s) of every joint |
 | `robot_pose(frame='map')` | the base's `TransformStamped`, or None |
 | `available()` | which actions and services are up |

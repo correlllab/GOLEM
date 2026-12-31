@@ -29,7 +29,6 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
 from unique_identifier_msgs.msg import UUID
-from unitree_hg.msg import LowState
 
 
 def _until(done, timeout=10.0):
@@ -147,11 +146,13 @@ def test_holds_the_newest_data(robot, make_agent):
     grid = node.create_publisher(OccupancyGrid, '/map', latched)
     grid.publish(OccupancyGrid())
     agent = make_agent()
-    assert agent.latest['low_state'] is None and agent.age('low_state') == float('inf')
+    odometry = Odometry()
+    odometry.pose.pose.position.x = 7.0
+    assert agent.latest['odometry'] is None and agent.age('odometry') == float('inf')
     assert agent.robot_pose() is None
     sensors = [(node.create_publisher(type(message), topic, qos_profile_sensor_data), message)
                for topic, message in (
-                   ('/lowstate', LowState(tick=7)), ('/Odometry', Odometry()),
+                   ('/Odometry', odometry),
                    ('/realsense/head/color/image_raw/compressed', CompressedImage()),
                    ('/realsense/left_hand/color/image_rect_raw/compressed', CompressedImage()))]
     joints = node.create_publisher(JointState, '/joint_states', 10)
@@ -169,17 +170,17 @@ def test_holds_the_newest_data(robot, make_agent):
         transform.header.stamp = node.get_clock().now().to_msg()
         tf.sendTransform(transform)
         return (all(agent.latest[name] is not None for name in (
-            'low_state', 'odometry', 'head_color', 'left_hand_color', 'map'))
+            'odometry', 'head_color', 'left_hand_color', 'map'))
             and len(agent.joints) == 2 and agent.robot_pose() is not None)
 
     assert _until(arrived)
-    assert agent.latest['low_state'].tick == 7
+    assert agent.latest['odometry'].pose.pose.position.x == 7.0
     assert agent.joints == {'knee': (0.5, 0.1), 'finger': (0.2, None)}
     assert agent.robot_pose().transform.translation.x == 2.0
-    assert agent.age('low_state') < 5.0
+    assert agent.age('odometry') < 5.0
     assert 0.0 <= agent.since(transform.header.stamp) < 5.0
     assert agent.since(CompressedImage().header.stamp) is None
-    assert 'low_state' not in agent.silent_streams()
+    assert 'odometry' not in agent.silent_streams()
     assert 'head_depth' in agent.silent_streams()
 
 

@@ -25,7 +25,6 @@ from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from sensor_msgs.msg import CameraInfo, CompressedImage
 from std_msgs.msg import Bool, Float32MultiArray, String
 from std_srvs.srv import Trigger
-from unitree_hg.msg import LowState
 
 ROBOTS = ('h12', 'g1')
 # the goals that drive Nav2 directly; the skills check the workspace themselves
@@ -76,8 +75,9 @@ def cameras(robot):
 
 def streams(robot):
     """Return {name: Stream} of the robot's data sources."""
+    # /lowstate stays out: unpacking 500 messages a second takes about half a processor core, on
+    # the computer that runs the robot's controllers. AgentNode.joints has the joints
     found = {
-        'low_state': Stream(LowState, '/lowstate'),
         # FAST-LIO: camera_init -> body, the lidar's IMU, which is upside down on the H1-2.
         # AgentNode.robot_pose() gives the level base instead
         'odometry': Stream(Odometry, '/Odometry'),

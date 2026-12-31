@@ -281,6 +281,14 @@ Both hand cameras start with the onboard launch, 15 s after the head camera
 (`use_hand_cameras:=false` leaves them out). The companion desktop runs
 `h12_desktop.launch.py` for SLAM and Nav2, the model servers, skills and RViz. Its `start check:` lines name what the robot runs. After an estop restart it too.
 
+**The controllers have processor cores of their own.** The onboard launch gives the leg, arm and
+whole-body controllers and `golem_safety` the fast cores, and starts the drivers, the arm planner
+and the agent on the slow ones; its first lines name both (`CPUs: controllers 0,1,2,3, ...`).
+`controller_cpus:=2,3` picks others, `controller_cpus:=none` shares all. Programs started outside
+this launch (a desktop session, NoMachine, a build) can still use the controllers' cores: close
+them before a run. In the launch log a controller's process is called `taskset-<n>`; its lines still
+name the node.
+
 **SLAM and Nav2 run on the desktop**, to keep their load off the onboard computer. Give
 `load_map:=<place>` to the desktop launch; places are saved on the desktop too. The default suits
 `lmg_real.launch.py`; for `h12_real.launch.py` add `nav_cmd_vel_topic:=/cmd_vel`, or Nav2's

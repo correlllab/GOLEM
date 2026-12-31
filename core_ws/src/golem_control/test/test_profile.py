@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
-from golem_control.ik.solver import SEED_CONFIGS
 from golem_control.model.profile import known_robots, load_profile, robot_config
 import numpy as np
 import pytest
@@ -76,10 +75,3 @@ def test_installed_robot_yaml_matches_source():
     share = Path(get_package_share_directory('golem_control'))
     for robot in ('h12', 'g1'):
         assert (share / 'config' / robot / 'robot.yaml').is_file()
-
-
-def test_the_tucked_arms_are_a_posture_nothing_goes_to_by_itself():
-    """'tucked' is for golem_skills: neither a start nor the IK's seeds change by it."""
-    profile = load_profile('h12')
-    assert len(profile.named_configs['tucked']) == len(profile.enabled_joints)
-    assert 'tucked' not in profile.startup_sequence and 'tucked' not in SEED_CONFIGS

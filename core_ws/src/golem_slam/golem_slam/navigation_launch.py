@@ -48,7 +48,7 @@ PIPELINE_KEYS = (('lidar_link',), ('scan', 'min_height'), ('scan', 'max_height')
                  ('floor_map', 'drop_max'), ('floor_map', 'slope_max_deg'),
                  ('floor_map', 'obstacle_min'), ('floor_map', 'obstacle_max'),
                  ('footprint', 'arm_links'), ('footprint', 'padding'),
-                 ('footprint', 'reach_max'), ('footprint', 'arms_tucked'),
+                 ('footprint', 'reach_max'), ('footprint', 'arms_home'),
                  ('workspace', 'stop_margin'), ('workspace', 'max_speed'))
 
 
@@ -289,8 +289,8 @@ def _pipeline(context):
                      'stop_margin': float(profile['workspace']['stop_margin']),
                      'max_speed': float(profile['workspace']['max_speed']),
                      'reach_max': float(profile['footprint']['reach_max']),
-                     'arms_tucked': ParameterValue(profile['footprint']['arms_tucked'],
-                                                   value_type=str),
+                     'arms_home': ParameterValue(profile['footprint']['arms_home'],
+                                                 value_type=str),
                      'use_sim_time': use_sim_time}],
     )
 

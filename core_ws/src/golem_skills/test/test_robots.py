@@ -1,13 +1,10 @@
 """Test the per-robot profiles the manipulation skills read (robots.py)."""
 
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
-from ament_index_python.packages import get_package_share_directory
 import numpy as np
 import pytest
-import yaml
 
 from golem_skills.robots import (ARMS, CONVENTION_CONTACT_M, DEFAULT_ROBOT, ROBOTS,
                                  SLAM_FRAME, arm_of, robot_profile)
@@ -51,8 +48,7 @@ def test_every_profile_covers_both_arms(name):
 def test_every_posture_is_a_pelvis_position_and_a_unit_quaternion(name):
     """Every posture pose is (x, y, z) in reach of the pelvis and a unit (qx, qy, qz, qw)."""
     p = ROBOTS[name]
-    for posture in (p.prep_posture, *p.staging_postures.values(),
-                    *filter(None, (p.tuck_posture, p.tuck_unwind))):
+    for posture in (p.prep_posture, *p.staging_postures.values()):
         for pose in posture.values():
             assert len(pose) == 7
             assert np.linalg.norm(pose[:3]) < 1.0
@@ -154,54 +150,3 @@ def test_g1_profile():
 def test_targets_are_anchored_in_fast_lios_odometry_frame():
     """The skills anchor a detected target in FAST-LIO's odometry origin, camera_init."""
     assert SLAM_FRAME == 'camera_init'
-
-
-def test_the_tucked_arms_are_the_controllers_and_in_navigations_outline():
-    """
-    The tuck posture is golem_control's 'tucked', and golem_slam's arms_tucked holds it.
-
-    By arms_tucked navigation tells whether drawing the arms in would open a way.
-    """
-    pin = pytest.importorskip('pinocchio')
-    from golem_control.model.profile import load_profile
-    from golem_ros2_models.paths import urdf_path
-    from golem_slam.robot_geometry import link_collision_points
-    robot, joints = ROBOTS['h12'], load_profile('h12')
-    urdf = Path(urdf_path('h12', ros=True)).read_text()
-    model = pin.buildModelFromXML(urdf)
-    data, q = model.createData(), pin.neutral(model)
-    for name, angle in zip(joints.enabled_joints, joints.named_configs['tucked']):
-        q[model.joints[model.getJointId(name)].idx_q] = angle
-    pin.framesForwardKinematics(model, data, q)
-
-    def at(frame):
-        """Return a frame's pose in the pelvis."""
-        return data.oMf[model.getFrameId(frame)]
-    for arm in ARMS:
-        x, y, z, *quat = robot.tuck_posture[arm]
-        hand = at(robot.pinch_frames[arm])
-        assert np.allclose(hand.translation, (x, y, z), atol=1e-3)
-        assert abs(np.dot(pin.Quaternion(hand.rotation).coeffs(), quat)) > 1.0 - 1e-4
-        assert abs(at(f'{arm}_elbow_link').translation[1]) == pytest.approx(
-            robot.tuck_elbow_y, abs=2e-3)
-
-    share = Path(get_package_share_directory('golem_slam')) / 'config' / 'h12'
-    footprint = yaml.safe_load((share / 'pipeline.yaml').read_text())['footprint']
-    corners = np.array(yaml.safe_load(footprint['arms_tucked']))
-    edge = np.roll(corners, -1, axis=0) - corners
-    inward = np.stack([-edge[:, 1], edge[:, 0]], axis=1) / np.linalg.norm(edge, axis=1)[:, None]
-
-    def room(points):
-        """Return the least m that points (n, 2) lie inside the outline."""
-        return ((points[:, None] - corners[None]) * inward[None]).sum(axis=2).min()
-    shapes = link_collision_points(urdf)
-    for link in footprint['arm_links']:
-        placed = shapes[link] @ at(link).rotation.T + at(link).translation
-        assert room(placed[:, :2]) >= footprint['padding'] - 0.005, link
-    for arm in ARMS:
-        hand = at(robot.pinch_frames[arm]).translation[None, :2]
-        assert room(hand) >= robot.hand_size + 0.04
-    nav2 = yaml.safe_load((share / 'nav2.yaml').read_text())
-    body = np.array(yaml.safe_load(
-        nav2['local_costmap']['local_costmap']['ros__parameters']['footprint']))
-    assert np.ptp(corners[:, 1]) == pytest.approx(np.ptp(body[:, 1]), abs=0.01)

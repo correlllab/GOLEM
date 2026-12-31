@@ -164,28 +164,3 @@ def test_arm_plan_client_ensure_model_loads_golem_control():
     profile, model = planner._ensure_model()
     assert profile.robot == 'h12'
     assert tuple(model.body_joints) == tuple(profile.body_joints)
-
-
-def test_a_goal_in_joints_is_the_only_change_to_a_request():
-    """
-    Hand poses go out as ever; with joints the same request carries those and no pose.
-
-    The planner refuses a request with both kinds of goal.
-    """
-    node = Mock()
-    node.get_clock.return_value.now.return_value.to_msg.return_value = Time()
-    profile = SimpleNamespace(body_joints=('torso_joint', 'left_j0', 'right_j0'),
-                              enabled_joints=('left_j0', 'right_j0'))
-    client = ArmPlanClient.__new__(ArmPlanClient)
-    client._node = node
-    targets, measured = {'left': pose_at((0.3, 0.1, 0.2))}, np.array([0.0, 0.1, 0.2])
-    by_pose = client._build_request(targets, profile, measured)
-    assert by_pose.left_pose.header.frame_id == 'pelvis' and not by_pose.goal_joints.name
-    assert by_pose.left_pose.pose == targets['left'] and not by_pose.right_pose.header.frame_id
-
-    by_joints = client._build_request(targets, profile, measured, {'left_j0': -0.4})
-    assert by_joints.goal_joints.name == ['left_j0']
-    assert list(by_joints.goal_joints.position) == [-0.4]
-    assert not by_joints.left_pose.header.frame_id and not by_joints.right_pose.header.frame_id
-    by_joints.goal_joints, by_joints.left_pose = by_pose.goal_joints, by_pose.left_pose
-    assert by_joints == by_pose, 'everything else is the same'

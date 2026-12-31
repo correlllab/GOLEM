@@ -82,23 +82,6 @@ refuses on the G1. It lets go once the robot has moved 5 cm from where the push 
 estimate takes any other touch of the hand or the arm for part of the push. Read `outcome` and
 `message`: after `ESTIMATE_LOST` or a message with `SAFETY`, the hand may still press.
 
-### Draw the arms in for a narrow way
-
-`/skill/tuck_arms` brings both hands before the chest, so that the robot is hardly wider than its
-body to Nav2 (H1-2 in the simulator: about 0.68 m, 0.76 m with a 5 cm block in a hand, 0.92 m at
-'prep'). It takes 5 to 15 s: the hands may go a little apart and back, which brings the elbows in.
-No walk does it by itself: call it before a narrow place, not in it, where the arms may have no room
-to come in all the way, and when a walk is refused because an arm is over something.
-
-```bash
-ros2 action send_goal /skill/tuck_arms custom_ros_messages/action/SkillTuckArms \
-  "{timeout: {sec: 90}}" --feedback
-```
-
-The arms go by a planned path, or not at all. A hand that holds something stays closed; what does
-not fit before the chest is left where it is, and the message says so. It needs `golem_slam` for the
-width, and refuses on the G1. **Unmeasured on the real H1-2.**
-
 ### Navigate to a remembered object
 
 `/skill/navigate` looks for the object with the head camera. If it is not in

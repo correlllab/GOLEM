@@ -65,3 +65,6 @@ workspace:
   # still travels, in any direction, once its command drops to zero, and how far off
   # its pose in the map may be. Nav2's goals are canceled past it.
   stop_margin: 0.5
+  # m/s, > 0: the fastest Nav2 may drive over the floor, ahead and to the side together. A
+  # faster velocity is scaled down, its turn with it. nav2.yaml's limits hold for each axis alone.
+  max_speed: 0.30

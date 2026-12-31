@@ -10,10 +10,10 @@ What it starts, all at once and INSTEAD of h12_real.launch.py, never beside it: 
 (h12_real_drivers: the MID-360, the head and hand cameras and the grippers, each behind its
 use_* argument), the state publishers, the command path with the hardware estop but without
 upper_control_node, because whole_body_control_node owns both safety inputs, the arm planner,
-the policy (h12_locomanipulationgame), navigation (use_slam) and the agent with its tool
-server (agent). Keep the lower-body RL
-controller off. h12_desktop.launch.py starts the rest on the companion computer: the model
-servers, golem_skills and RViz.
+the policy (h12_locomanipulationgame) and the agent with its tool server (agent). Keep the
+lower-body RL controller off. h12_desktop.launch.py starts the rest on the companion computer:
+SLAM and Nav2, the model servers, golem_skills and RViz. use_slam:=true runs SLAM and Nav2 here
+instead; then start h12_desktop with use_slam:=false.
 
 SAFETY: nothing commands the robot until both operator gates pass:
   1. start_position_verified:=true starts whole_body_control_node; it ramps all 27 joints to
@@ -33,10 +33,10 @@ from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
-from golem_bringup.maps import load_map_argument, load_map_value
+from golem_bringup.maps import load_map_argument
+from golem_bringup.navigation import navigation, one_navigation_only, use_slam_argument
 from golem_safety.running_stack import one_stack_only
 from launch import LaunchDescription
-from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
 
@@ -49,9 +49,12 @@ def generate_launch_description():
         # SAFETY: first, so that a second bringup on a driven robot starts no node.
         one_stack_only(),
         *game_arguments(),
+        use_slam_argument('false'),
         *driver_arguments(),
         *agent_arguments(),
         load_map_argument(),
+        # SAFETY: before any node, so that a second Nav2 never commands the policy.
+        one_navigation_only(),
 
         # The MID-360, the head and hand cameras and the grippers, each unless turned off.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', driver_values()),
@@ -80,12 +83,8 @@ def generate_launch_description():
             'engage_wait_for_confirm': 'true',
             'disable_elastic_band': 'false',
         }),
-        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC.
-        include('golem_slam', 'navigation.launch.py',
-                {**wall_time, 'robot': 'h12',
-                 **load_map_value(),
-                 'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC},
-                condition=IfCondition(LaunchConfiguration('use_slam'))),
+        # SLAM and Nav2, driving the policy on NAV_CMD_VEL_TOPIC, unless the desktop runs them.
+        navigation({**wall_time, 'nav_cmd_vel_topic': NAV_CMD_VEL_TOPIC}),
         # The agent and its tool server, unless agent is none; it moves nothing before the
         # operator's first prompt.
         agent_block(wall_time),

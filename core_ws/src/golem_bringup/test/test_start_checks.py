@@ -33,9 +33,9 @@ def test_the_clock_is_judged_by_the_usual_delay(delays, fault, words):
 
 @pytest.mark.parametrize('camera, colour, depth, fault, words', [
     ('head', 14.8, 14.6, '', 'delivers'),
-    ('left_hand', 29.0, 0.0, 'silent aligned depth', 'no aligned depth'),
+    ('left_hand', 14.5, 0.0, 'silent aligned depth', 'no aligned depth'),
     ('right_hand', 0.0, 0.0, 'silent colour aligned depth', 'no colour and no aligned'),
-    ('left_hand', 15.0, 30.0, 'slow', 'only colour 15 Hz of 30'),
+    ('left_hand', 7.0, 15.0, 'slow', 'only colour 7 Hz of 15'),
 ])
 def test_the_silent_or_slow_stream_is_named(camera, colour, depth, fault, words):
     """Each camera is held to its own rate, and what is wrong is named."""

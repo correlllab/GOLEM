@@ -8,8 +8,9 @@ directory.
   (`robot` is required; `h12` or `g1`). It needs the robot's state
   (robot_state_publisher with the joint states) and the MID-360's
   `/livox/lidar` and `/livox/imu`, stamped `livox_frame`. FAST-LIO is the only
-  odometry. The bringups include it: the H1-2's with `use_nav` (`use_slam` on
-  the `lmg_*` ones), the G1's `g1_core.launch.py` with `use_nav`.
+  odometry. The bringups include it: on the real H1-2 `h12_desktop.launch.py` on the
+  companion computer (`use_slam`; `use_slam:=true` on the onboard launch moves it there), in
+  simulation the sim's own launch, the G1's `g1_core.launch.py` with `use_nav`.
   `nav_cmd_vel_topic` (default `/cmd_vel`) is the topic Nav2's velocity
   smoother publishes on; the `lmg_*` bringups pass `/nav_cmd_vel`.
 
@@ -163,7 +164,7 @@ With the node dead nothing reaches the smoother and the legs stand. Velocities t
 come from Nav2 are not covered.
 
 The robot needs room: the planner keeps its centre the stop margin, 0.10 m and the
-footprint's radius inside the edge (0.91 m on the H1-2 with its 0.25 m margin). When the
+footprint's radius inside the edge (1.06 m on the H1-2 with its 0.40 m margin). When the
 footprint comes nearer the edge than the stop margin, or the robot's pose in the map is
 lost, the node stops the drive. Nav2 cannot then drive the robot back from the edge:
 walk it in by hand, or `/workspace/clear`. Between the planner's limit and that stop Nav2
@@ -198,7 +199,7 @@ With the bringup running and the polygon green, save it, and start any later bri
 ros2 run golem_slam place save kitchen               # refuses a name that exists
 ros2 run golem_slam place save kitchen --overwrite   # replaces it
 ros2 run golem_slam place list
-ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen   # every bringup has load_map
+ros2 launch golem_bringup lmg_sim.launch.py load_map:=kitchen   # real H1-2: on h12_desktop.launch.py
 ```
 
 **Read the save's answer**: it says whether the floor and the polygon were saved too, and why if
@@ -225,7 +226,9 @@ slam_toolbox does not match its scans to the octree. A pose found a little wrong
 later on, therefore stays: the scan then stands beside the walls in RViz.
 
 Places go to `places_dir`, by default `places/` in the workspace sourced (`core_ws/places`,
-which Git ignores and which outlives the container; its files belong to root). A save that
+which outlives the container; its files belong to root), on the computer that runs the
+navigation. Git ignores every place there but `lab`, the H1-2's map of the real lab
+(`load_map:=lab`): copy the folder to use another place on the other computer. A save that
 fails or is killed never leaves a broken place under a name. The one it was to replace stays
 whole; after a kill at the last moment `place list` says that the next bringup or save puts it
 back. Stopping the `place save` command does not stop the save. `golem_slam/places.py` describes
@@ -242,7 +245,7 @@ config (`MID360_config.json`, read by the real robot's driver launch), Nav2
 (`nav2.yaml`), OctoMap (`octomap.yaml`) and `pipeline.yaml`, whose keys are all
 required: `lidar_link` (the URDF link of the raw sensor frame), `scan`
 (`min_height`, `max_height`: the scan band in m above the floor) and
-`level_odom` (`min_floor_depth`, `hold_floor`), `workspace` (`stop_margin`) and `footprint` (`arm_links`, `padding`: the links
+`level_odom` (`min_floor_depth`, `hold_floor`), `workspace` (`stop_margin`; `max_speed`: the m/s Nav2's velocity is scaled down to, ahead and sideways together) and `footprint` (`arm_links`, `padding`: the links
 and the m of padding `dynamic_footprint` widens the local footprint by; `reach_max`: the m it may reach). The H1-2's FAST-LIO extrinsic is the URDF's
 `livox_link` in `livox_imu_link`; `test/test_navigation_launch.py` checks it
 against the URDF. FAST-LIO keeps it fixed on both robots (`extrinsic_est_en: false`), as

@@ -30,8 +30,4 @@ def game_arguments(start_position_verified='false'):
         DeclareLaunchArgument('safety_config', default_value='relax_safety_split.yaml',
                               description='golem_safety config: a name under its config/h12/, '
                                           'or a path'),
-        DeclareLaunchArgument('use_slam', default_value='true',
-                              description="true: start golem_slam's navigation, which drives "
-                                          'the policy on NAV_CMD_VEL_TOPIC (/nav_cmd_vel) while '
-                                          "the operator's /cmd_vel is quiet"),
     ]

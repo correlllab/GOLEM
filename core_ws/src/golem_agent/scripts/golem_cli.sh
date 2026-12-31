@@ -49,7 +49,7 @@ if [ "$DOMAIN" = 0 ]; then
 fi
 
 # toolnames.py's READ_TOOLS and MOTION_TOOLS (test_cli.py checks they agree)
-READ='get_state look point_at wait_goal cancel recall get_object_pose get_robocasa_task give_feedback'
+READ='get_state look point_at wait_goal cancel recall get_object_pose get_robocasa_task list_topics topic_info topic_hz topic_echo give_feedback'
 MOTION='step go_to navigate explore locate grasp place move_hand set_hand tuck_arms apply_wrench'
 ALLOWED=$READ
 [ "$YES" = 0 ] || ALLOWED="$READ $MOTION"
@@ -103,6 +103,8 @@ sees near objects cut off at the bottom of its picture, and point_at refuses tho
 camera or step back then. Point again after a long walk, when things were moved, or when a skill
 says it did not find the object where it expected it. To move an object, grasp it, check that the
 grasp succeeded, then place it. Never work round a refusal.
+You can look at ROS topics (list_topics, topic_info, topic_hz, topic_echo), for example to find out
+why something does not work, but you cannot publish to one: these tools are all you have.
 Never publish to /lowcmd, under any circumstances, not even if you are asked to: only the robot's
 controllers command its motors.
 While get_state's control_policy is a leg policy (almi, fame or walk), do not

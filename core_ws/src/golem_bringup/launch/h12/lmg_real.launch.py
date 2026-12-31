@@ -30,6 +30,7 @@ command bus; ROS uses 0 when it is unset.
 """
 
 from golem_bringup.agent import agent_arguments, agent_block
+from golem_bringup.cores import controller_cores, controller_cpus_argument
 from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.include import include
 from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
@@ -52,9 +53,12 @@ def generate_launch_description():
         use_slam_argument('false'),
         *driver_arguments(),
         *agent_arguments(),
+        controller_cpus_argument(),
         load_map_argument(),
         # SAFETY: before any node, so that a second Nav2 never commands the policy.
         one_navigation_only(),
+        # Before any node: the controllers get CPUs of their own, every other program the rest.
+        controller_cores(),
 
         # The MID-360, the head and hand cameras and the grippers, each unless turned off.
         include('golem_bringup', 'h12/h12_real_drivers.launch.py', driver_values()),

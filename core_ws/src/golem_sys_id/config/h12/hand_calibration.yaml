@@ -1,0 +1,79 @@
+# Settings of golem_sys_id's hand-camera calibration collector on the H1-2.
+# Keys, units and allowed values: example.hand_calibration.yaml.
+robot: h12
+home_config: home
+base_frame: pelvis
+# a foot, not odom: robot_state_publisher gives it in every bringup, odom only comes with SLAM
+# once level_odom has found the floor. The left one, since the right ankle has about 1.5 deg of
+# play on the real robot.
+fixed_frame: left_ankle_roll_link
+odom_frame: odom
+feet: {left: left_ankle_roll_link, right: right_ankle_roll_link}
+arms:
+  left: {mount_frame: lg_mount, camera_ns: /realsense/left_hand}
+  right: {mount_frame: rg_mount, camera_ns: /realsense/right_hand}
+color_stream: color/image_rect_raw/compressed
+
+move:
+  # less than the 0.15 m and 0.5 rad within which golem_control's whole-body node goes on from the
+  # present posture; a longer goal may swing the elbows to another one. The first hop starts at the
+  # measured hand, up to 0.015 m and 0.1 rad off its last target
+  hop_m: 0.13
+  hop_rad: 0.4
+  hop_timeout_s: 20.0
+  home_timeout_s: 60.0
+  near_enough_m: 0.05
+  near_enough_rad: 0.2
+  back_off_m: [0.0, 0.06, 0.12]
+  reach_m: 0.01
+  reach_rad: 0.05
+  joint_margin_rad: 0.05
+  foot_moved_m: 0.015
+  foot_moved_rad: 0.05
+  foot_slipped_m: 0.03
+  foot_slipped_rad: 0.06
+
+clearance:
+  clearance_m: 0.03
+  mount_error_m: 0.02
+  watch_slack_m: 0.01
+
+scene:
+  plate_margin_m: 0.015
+  plate_margin_squares: 1.0
+  plate_depth_m: 0.01
+  post_side_m: 0.03
+  surface_below_m: null
+  surface_extent_m: null
+
+capture:
+  # the whole-body controller moves the arms with the stance: this much goes with a sway at the
+  # limit below, and an image stamped 20 ms wrong is then about 1 mm off at the board
+  still_rad: 0.02
+  still_s: 0.4
+  still_timeout_s: 8.0
+  frames: 5
+  frame_gap_s: 0.1
+  burst_timeout_s: 5.0
+  tf_wait_s: 1.0
+  min_frames: 3
+  home_looks: 3
+
+sway:
+  body_frame: livox_link
+  # two periods of the 0.7 Hz sway seen on the real robot
+  window_s: 3.0
+  # at 0.7 Hz about 0.045 m/s, so an image stamped 20 ms wrong is about 1 mm off
+  limit_m: 0.02
+  limit_rad: 0.0175
+  timeout_s: 60.0
+
+limits:
+  faults_in_a_row: 3
+  refusals_in_a_row: 8
+  return_retries: 6
+  return_wait_s: 5.0
+  candidates: 12
+  proposal_rounds: 20
+
+planner: {}

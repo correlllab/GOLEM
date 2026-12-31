@@ -1,0 +1,132 @@
+# Every key of the hand-camera calibration collector's settings file, hand_calibration.yaml
+# (golem_sys_id/hand_calibration/settings.py). All are required; an unknown one is refused.
+# Numbers are at least 0. Angles are rad.
+
+# the robot whose arm model and grasp frames are used: h12 (the G1 has no hand cameras)
+robot: h12
+# the posture each arm starts and ends at: a golem_control named_configs name (config/h12/robot.yaml)
+home_config: home
+# the frame goals are sent in, and the feet, mounts and joints hang from
+base_frame: pelvis
+# the frame the board is believed to stand still in: any TF frame with +Z up that does not sway
+# with the robot, a foot or odom. The collector does not start without it in TF
+fixed_frame: left_ankle_roll_link
+# the odometry frame saved with each image; images are kept, with a null, when TF lacks it
+odom_frame: odom
+# the feet's links, saved with each image; the belief is dropped when they move against each other
+feet:
+  left: left_ankle_roll_link
+  right: right_ankle_roll_link
+# per arm: the link the hand camera is mounted on, and its topics' namespace
+arms:
+  left:
+    mount_frame: lg_mount
+    camera_ns: /realsense/left_hand
+  right:
+    mount_frame: rg_mount
+    camera_ns: /realsense/right_hand
+# the compressed colour stream under camera_ns (sensor_msgs/CompressedImage). --color-stream
+# replaces it
+color_stream: color/image_rect_raw/compressed
+
+move:
+  # m, rad: the longest hop, each one goal; more than 0. Also how far from home the arms may be
+  # when a --real-robot run starts, since the first move home is not checked
+  hop_m: 0.13
+  hop_rad: 0.4
+  # s of robot time a hop, and the first move of both arms home, may take, the IK's search
+  # included; more than 0
+  hop_timeout_s: 20.0
+  home_timeout_s: 60.0
+  # m, rad: a hand that stops this near a hop's end goes on, and this near home is home
+  near_enough_m: 0.05
+  near_enough_rad: 0.2
+  # m the hand backs off along the camera's axis before it crosses, tried in order; 0 goes straight
+  back_off_m: [0.0, 0.06, 0.12]
+  # m, rad: how near each hop's end the arm's IK must get
+  reach_m: 0.01
+  reach_rad: 0.05
+  # rad every arm joint must stay from its position limit at a view
+  joint_margin_rad: 0.05
+  # m, rad the feet may move against each other before the board has to be found again
+  foot_moved_m: 0.015
+  foot_moved_rad: 0.05
+  # m, rad the left foot may move in the odometry, since the newest view and since the first one
+  # with this board pose, before the same is done: both feet may slip together. This is also how
+  # far apart the board poses of one board_epoch may be. Not checked without odometry
+  foot_slipped_m: 0.03
+  foot_slipped_rad: 0.06
+
+# SAFETY: the arm and hand keep clearance_m + mount_error_m, plus the belief's spread, from the
+# board, its stand and the surface.
+clearance:
+  # m, more than 0: also the floor under a move, whatever its route came to. A hand that is
+  # nearer already may only move away
+  clearance_m: 0.03
+  # m the board may be off because the nominal camera mount is
+  mount_error_m: 0.02
+  # m below the checked clearance at which a move under way is canceled
+  watch_slack_m: 0.01
+
+# What stands where the board is. Measure the real stand: nothing else around it is checked.
+scene:
+  # the plate reaches plate_margin_m, plus this many squares, beyond the outer squares on every
+  # side, and plate_depth_m behind the printed face
+  plate_margin_m: 0.015
+  plate_margin_squares: 1.0
+  plate_depth_m: 0.01
+  # m, the side of the upright square post that carries the plate, right behind the board's
+  # centre and from there down to the surface, or out of reach
+  post_side_m: 0.03
+  # m from the board's centre down to a table or other surface, 0 to 2. With null a run needs
+  # --surface-below-mm, which replaces it, or --no-surface
+  surface_below_m: null
+  # m from the board's centre to the surface's farthest corner, at least 0.1: a square of twice
+  # that side is checked, which covers a table however it is turned. Needed with
+  # surface_below_m; --surface-extent-mm replaces it
+  surface_extent_m: null
+
+capture:
+  # an arm is still when none of its joints, or the torso, moves more than still_rad in still_s
+  # of robot time; without that in still_timeout_s nothing is captured
+  still_rad: 0.02
+  still_s: 0.4
+  still_timeout_s: 8.0
+  # images per look (at least 1), s of robot time between them, and s to wait for them
+  frames: 5
+  frame_gap_s: 0.1
+  burst_timeout_s: 5.0
+  # s to wait for the transforms at an image's stamp before it is dropped
+  tf_wait_s: 1.0
+  # images that must show the board for the look to count, 1 to frames
+  min_frames: 3
+  # looks from home before the arm is given up
+  home_looks: 3
+
+# A look waits until the body stands quietly: body_frame's motion over the left foot, by the leg
+# joints, and over the floor, by the odometry when it is live, both end to end
+sway:
+  # the TF frame watched: the lidar, at the top of the body, where a sway is largest
+  body_frame: livox_link
+  # s of robot time looked back on, more than 0 and at most 8; longer than one sway
+  window_s: 3.0
+  # m, rad: the most it may have moved in that time
+  limit_m: 0.02
+  limit_rad: 0.0175
+  # s to wait for a quiet spell before the operator is asked whether to wait again
+  timeout_s: 60.0
+
+limits:
+  # failed goals in a row that stop the run, and goals refused before any motion that end the arm
+  faults_in_a_row: 3
+  refusals_in_a_row: 8
+  # a refused way home, or back to the last pose that saw the board, is tried this many times more,
+  # after a wait (s) each: the arm server solves it anew from where the body stands by then
+  return_retries: 6
+  return_wait_s: 5.0
+  # views asked of the planner at a time, and how often it is asked, for each move
+  candidates: 12
+  proposal_rounds: 20
+
+# any field of view_planner.PlannerConfig, by name; {} for its defaults
+planner: {}

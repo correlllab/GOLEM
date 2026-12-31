@@ -251,7 +251,8 @@ re-read in the Unitree app on the day.
 
 The `wrist_step` and `joint_excite` runs used the onboard PC's arm hold (`hold_arms`, default true:
 the 8 shoulder and elbow joints held at 0, the arms forward, at kp 60 and kd 2, around each test),
-committed there as 3a6dcb2 on `golem_sys_id/hold-arms` and not yet in this repo. In those runs
+committed there as 3a6dcb2 on `golem_sys_id/hold-arms`. `h12_joint_excite.launch.py` has it as
+`hold_arms:=true`, default false; `wrist_step` is not in this repo. In those runs
 (items 3-6) every body slot other than the test joint and the held arms carries mode 0, whose
 drivers brake the motors (below): the other joints were braked, not free, during the excitation.
 

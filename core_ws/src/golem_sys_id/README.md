@@ -58,7 +58,8 @@ lists recording conditions and incomplete runs.
 H1-2 sim) excite one joint of the hanging robot (including all six wrists) and record a bag:
 `mode:=step` (inertia, damping, friction), `chirp` (frequency response, actuation delay, the
 hip roll's series drive) or `sweep` (friction and damping with gravity separated). The robot
-hangs from its gantry with its feet clear; every other motor is off. Check the group caps in
+hangs from its gantry with its feet clear; every other motor is off, except the shoulders and
+elbows with `hold_arms:=true` (below). Check the group caps in
 `golem_sys_id/joint_excite.py` and the installed launch arguments with `--show-args`.
 
 ```bash
@@ -78,8 +79,8 @@ python3 analysis/excite.py step --bag "/tmp/excite_npz/$(basename "$bag").npz" -
 
 The launch starts the bag, `estop_node`, `golem_safety`'s `safety_node` (`use_estop: true`) on
 `config/h12/joint_excite_full.yaml` (kp up to 200 and kd up to 5 relayed, no feed-forward
-torque, the total-torque bound at 0.15 of the effort on hips, knees and torso and 0.30 on
-arms, wrists and ankles) after `safety_delay` (3 s), and `joint_excite`
+torque, the total-torque bound at 0.15 of the effort on hips, knees and torso, 0.30 on the
+shoulder pitch and roll, wrists and ankles, and 0.50 on the shoulder yaw and elbow) after `safety_delay` (3 s), and `joint_excite`
 (`golem_sys_id/joint_excite.py`) after `step_delay` (5 s). The node ramps the joint's gains in
 at its angle q0, moves to q0 + `center_offset`, runs the mode, moves back, ramps out, sends
 the zero command and exits. When it exits (done, refused or interrupted), the launch shuts
@@ -89,8 +90,22 @@ without `metadata.yaml` is recovered with `ros2 bag reindex <bag>`. It refuses, 
 publishes, a joint in no group of `joint_excite.GROUPS`, a gain, amplitude, chirp frequency
 (or peak chirp speed above 3 rad/s) or sweep speed over its group's cap, and an excursion
 within 0.1 rad of `golem_safety`'s joint limits. Its arguments: `joint`, `mode`, `kp`, `kd`,
-`amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed` (each
-launch argument's description gives units and meaning).
+`amplitude`, `center_offset`, `hold_s`, `cycles`, `f0`, `f1`, `duration_s`, `speed`,
+`hold_arms`, `arm_kp`, `arm_kd`, `arm_move_s` (each launch argument's description gives units and
+meaning).
+
+**Holding the arms.** With the motors off, the hanging arms rest the wrists 1.5-2 cm from the
+thighs, and a wrist under test can touch them. `hold_arms:=true` (default false) first moves the
+shoulders and elbows from where they hang to 0 over `arm_move_s` (4 s): upper arms down, forearms
+forward and level. It holds them there at `arm_kp` 60 and `arm_kd` 2, all but the joint under
+test, and moves them back after the run. The angle q0 is read once the arms are in.
+
+- **Keep everyone and everything clear of both arms from the launch on.** The forearms swing up
+  by about 1.4 rad, and back down at the end.
+- The arms start only when `/safety/heartbeat` is true, so when the estop box reports late they
+  wait. When the heartbeat turns false or stops for 0.5 s, the run ends and does not resume.
+- **An early end lets the arms fall**, and after Ctrl-C or a crash all eight joints can stay
+  driven for a while (`golem_safety`'s README, "Estop and exit"). Stop with the estop box.
 
 ## Hand-camera calibration views
 

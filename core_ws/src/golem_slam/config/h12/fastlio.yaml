@@ -59,7 +59,7 @@
         publish:
             path_en: true
             effect_map_en: false
-            map_en: true
+            map_en: false            # /Laser_map, the whole map every second; on only to inspect
             scan_publish_en:  true
             dense_publish_en: false
             scan_bodyframe_pub_en: true  # self_filter and level_odom read the body-frame scan

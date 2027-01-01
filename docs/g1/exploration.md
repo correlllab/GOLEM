@@ -21,8 +21,10 @@ with `PASSED: <n>/<n> checks` and exits 0.
 ## Run it yourself
 
 Start the sim as in [Navigation](navigation.md), then the bringup with skills
-enabled, and, once the walking node has released the elastic band, send a goal
-from a second shell in `golem_ros`:
+enabled, and, once the walking node has released the elastic band, confirm a
+[workspace polygon](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_slam/README.md#workspace-polygon)
+round the robot. Without one the explorer refuses to walk. Then send a goal from a
+second shell in `golem_ros`:
 
 ```bash
 ros2 launch golem_bringup g1_sim.launch.py use_nav:=true use_skills:=true

@@ -14,7 +14,8 @@ usage. Built on test_sim_nav.py.
   drive   in the ros container, beside 'ros2 launch golem_bringup g1_sim.launch.py
           use_nav:=true use_skills:=true': waits until the walking node walks, the
           sim's elastic band is released, Nav2 is active and /skill/frontier_explore is
-          served, stands STAND_S, sends one SkillFrontierExplore goal (timeout
+          served, stands STAND_S, confirms a workspace polygon round the robot as the
+          operator does (the explorer refuses to walk without one), sends one SkillFrontierExplore goal (timeout
           EXPLORE_TIMEOUT_S, the explorer's defaults otherwise) and waits for its result;
           records as the nav test's drive does (<out>/drive.npz, map.npz) and the
           explorer's feedback and result (<out>/events.json).
@@ -174,7 +175,7 @@ def run_drive(out):
         d.mark("drive_start")
         if d.wait_walking() and d.wait_band_released() and d.wait_nav() and d.wait_explorer():
             d.spin_for(STAND_S)
-            ok = d.explore()
+            ok = d.confirm_workspace() and d.explore()
             d.spin_for(SETTLE_S)
         return 0 if ok else 1
     finally:
@@ -242,7 +243,7 @@ class Report(nav.Report):
             self.check("stack up", False, "the sim's elastic band was never released: see sim.log and launch.log")
             return
         r = release[0]
-        for name in ("walking", "band_released", "nav_active", "explorer_up", "explore_sent"):
+        for name in ("walking", "band_released", "nav_active", "explorer_up", "workspace_ready", "explore_sent"):
             if name not in ev:
                 self.check("stack up", False, f"no '{name}' mark: see drive.log and launch.log")
                 return

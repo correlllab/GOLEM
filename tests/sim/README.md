@@ -23,8 +23,8 @@ tests/sim/test_lmg_explore.sh  # separate H1-2 frontier exploration test
   the outward move and return home must reach their targets. Check the
   report for goal clearance, final position, balance, contacts, FAST-LIO
   rate, transform age, scan gaps and map growth.
-- The [exploration test](test_lmg_explore.py) confirms LMG engagement,
-  sends `/skill/frontier_explore` and checks at least 95% reachable floor
+- The [exploration test](test_lmg_explore.py) confirms LMG engagement
+  and a workspace polygon, sends `/skill/frontier_explore` and checks at least 95% reachable floor
   coverage. Nav2 drives via `/nav_cmd_vel` when operator input is idle.
 - Both check for falls, estops, unexpected `/lowcmd` publishers and
   ground-truth `/odom`. Keep `run.json`, `report.json` and logs from the

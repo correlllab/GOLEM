@@ -110,7 +110,7 @@ login's default model at the effort set in [chat.py](golem_agent/chat.py) (`EFFO
   exits. After a false beat restart the node. A cancel is not an emergency stop.
 - One motion goal runs at a time, and the hands' services wait for it too. Hand services need
   no heartbeat, so a hand can let go after an estop.
-- Direct Nav2 goals need a [confirmed workspace](../golem_slam/README.md#workspace-polygon).
+- Direct Nav2 goals and exploring need a [confirmed workspace](../golem_slam/README.md#workspace-polygon).
 - A walk leaves the arms as they are, and does not start with a hand over a table or shelf:
   step back first.
 - A hand goal goes straight to its target, without a check for obstacles or the leg balance

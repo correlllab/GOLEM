@@ -180,7 +180,9 @@ one runs wait their turn; Cancel ends all of them.
 
 ### Frontier exploration
 
-Start with navigation active and no competing operator stream. Follow the
+Start with navigation active, a confirmed
+[workspace polygon](../golem_slam/README.md#workspace-polygon) and no competing operator
+stream. Without the polygon the goal is aborted before the robot walks. Follow the
 [navigation demo](../../../docs/NAVIGATION_DEMO.md) for map and goal checks.
 
 ```bash

@@ -81,6 +81,18 @@ class GoalRun:
         return self.result
 
 
+def clear_halts(node):
+    """
+    Forget the halts the preceding skill goal latched, as the next one starts.
+
+    SAFETY: call it before anything else of the skill, so that a halt that comes meanwhile
+    counts. The estop's latch and a silent heartbeat are not touched (arm_halt_reason).
+    """
+    node._arm_halt_reason = None
+    node._stance_halt = None
+    node._slid = None
+
+
 class MotionRun(GoalRun):
     """Apply motion-specific halt handling and robot time to one skill goal."""
 
@@ -89,9 +101,7 @@ class MotionRun(GoalRun):
         super().__init__(node, goal_handle, action_type, node.robot_now,
                          node._timeout_sec(goal_handle.request))
         self._label = label
-        node._arm_halt_reason = None
-        node._stance_halt = None
-        node._slid = None
+        clear_halts(node)
 
     def _message(self, text):
         """Identify the skill in a shared node log."""

@@ -629,6 +629,9 @@ class GraspOutcome:
     # the lift (the node's `held_look` parameter; held_bottom), in the GraspGenX frame
     # like bottom_in_hand; None when not measured or not seen
     bottom_in_hand_look: Optional[np.ndarray] = None
+    # the pelvis's 4x4 pose in self.world_frame the grasp was planned from, so a place knows
+    # how far the robot has turned since; None without the world TF
+    pelvis_w: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -897,7 +900,8 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             out_pose, out_frame = contact.pose_p, 'pelvis'
         outcome = GraspOutcome(
             arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx],
-            bottom_in_hand=self._bottom_in_hand(arm, bottom), height=held_height)
+            bottom_in_hand=self._bottom_in_hand(arm, bottom), height=held_height,
+            pelvis_w=planned_from)
         self._last_grasp_outcome = outcome
         self.object_memory.hold(obj, arm, self.robot_now(), self._held_reach(
             obj, arm, *self._follow_pelvis(planned_from, obj_cloud, scene, bottom_p,

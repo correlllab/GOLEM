@@ -142,6 +142,9 @@ ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
   "{place_target: 'purple block', timeout: {sec: 120, nanosec: 0}}" --feedback
 ```
 
+The hand keeps the heading it had at the grasp relative to the robot, within
+45 degrees either way: after a turn in between, the object turns with the robot.
+
 For set-down, leave `height` at zero. This needs the held object’s bottom
 recorded during grasp. Without that geometry the fallback can drop the
 object. A positive `height` requests a drop with the finger contact point

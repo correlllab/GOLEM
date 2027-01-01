@@ -741,7 +741,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             self.object_memory.let_go(held)
         # The head camera first; what it cannot see (below its image, behind an
         # edge) a hand camera looks for, aimed where the memory last saw it, else
-        # from the fixed look postures (hand_look.py). Hands that hold something
+        # in a sweep of looks over the table (hand_look.py). Hands that hold something
         # do not look.
 
         def find():

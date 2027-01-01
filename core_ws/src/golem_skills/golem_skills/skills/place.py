@@ -857,7 +857,7 @@ class PlaceSkill(PlaceServo):
             seen_from = None
         else:
             # the head camera, then the FREE hand's camera (aimed where the memory last
-            # saw the target, else from its fixed look posture): the holding hand is not
+            # saw the target, else in its sweep over the table): the holding hand is not
             # re-aimed, which would swing the held object
             found, err = self.find_target(
                 place, run, gh, self._free_arms(requested),

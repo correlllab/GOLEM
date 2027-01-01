@@ -330,9 +330,14 @@ python3 -c 'from livox_ros_driver2.msg import CustomMsg'
 - Preserve clipping and the total-torque bound on fresh state. It does not
   protect against stale state. Consult the [safety contract](core_ws/src/golem_safety/README.md#behavior)
   before changing startup, timing, limits, writer handover or shutdown.
-- Preserve the arm controller’s final zero-gain command on exit and failed
-  startup after first publication. The G1 waist keeps its hold. See
-  [golem_control](core_ws/src/golem_control/README.md).
+- Preserve the final zero-gain command of `upper_control_node` on exit and failed
+  startup after first publication. The G1 waist keeps its hold.
+  `whole_body_control_node` and `lower_control_node` send no last command, on
+  purpose: zero gains would drop a standing robot at once. Their last stiff
+  targets stay active and nothing balances the robot, so the gantry must carry it
+  before any of them is stopped. Do not add a final command there. See
+  [golem_control](core_ws/src/golem_control/README.md) and
+  [Stopping the real H1-2](docs/RUNNING.md#stopping-the-real-h1-2).
 - Keep simulation nodes on `use_sim_time`. Safety requires `sim:=true` for
   this mode. Keep heartbeat, silence watchdogs and exits independent of a
   paused simulation clock.

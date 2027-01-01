@@ -134,7 +134,9 @@ lift or lost object. Verify the measured pose before commanding more motion.
 To pick and place, send `/skill/grasp`, read its result, then send
 `/skill/place`. The hand keeps its grip between the two, and `/skill/step` may
 move the robot in between. `/skill/place` refuses while the last grasp's object
-was not lifted.
+was not lifted. It reads the gripper before it lowers the hand and before it opens
+it, and fails with the hand shut when the object is gone, when no gripper state
+comes, or when the arms are halted.
 
 ```bash
 # set what a hand holds down on the purple block; the skill finds the holding hand

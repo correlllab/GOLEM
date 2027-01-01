@@ -1660,7 +1660,8 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
 
         SAFETY: False as well once the balance guard stops a move (_last_move_tripped is True
         then): the hand was pulled in from where it stopped, so it is not at the target, and
-        the caller must not open or close it as if it were.
+        the caller must not open or close it as if it were. False too while the arms are
+        halted (arm_halt_reason), however near the hand then is: the move may not have run.
 
         With `world_pose` None (no world anchor: navigation or odometry down),
         or when the world TF drops mid-servo, it makes ONE direct pelvis-frame
@@ -1723,6 +1724,10 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
             if self._last_move_tripped:
                 self.get_logger().warn(
                     f'servo[{tag}]: the balance guard stopped the move; not at the target')
+                return False
+            halt = self.arm_halt_reason()
+            if halt is not None:
+                self.get_logger().warn(f'servo[{tag}]: arms halted, no arrival: {halt}')
                 return False
             lin, ang = self._world_frame_error(frame, tp, tq)
             # unmeasurable in the world frame: report the pelvis-frame result

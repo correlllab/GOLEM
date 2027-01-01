@@ -616,6 +616,9 @@ class GraspOutcome:
     # why the lift after the grasp did not finish, or None: the hand is
     # LIFT_HEIGHT above `pose`
     lift_error: Optional[str] = None
+    # mm: the object's width across the jaws the close was checked against (grip_failure),
+    # for the later checks that the hand still holds it; None when unknown
+    width_mm: Optional[float] = None
     # m: the point on the held object's bottom face under its centre, in the
     # GraspGenX frame as measured at the close (held_object_bottom,
     # point_in_hand); X is 0. Body-fixed to the hand, so it stays valid however
@@ -896,6 +899,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         else:
             out_pose, out_frame = contact.pose_p, 'pelvis'
         outcome = GraspOutcome(
+            width_mm=width_mm,
             arm=arm, pose=out_pose, frame=out_frame, score=cands.scores[contact.idx],
             bottom_in_hand=self._bottom_in_hand(arm, bottom), height=held_height)
         self._last_grasp_outcome = outcome

@@ -150,7 +150,8 @@ def test_use_pointing_places_on_the_free_spot_a_caller_pointed_at(remembered, wh
     node.postures = SimpleNamespace(prep={})
     node.world_frame = 'odom'
     node._arm_halt_reason = None
-    node._last_grasp_outcome = SimpleNamespace(arm='left', height=0.05, lift_error=None)
+    node._last_grasp_outcome = SimpleNamespace(arm='left', height=0.05, lift_error=None,
+                                               width_mm=50.0)
     node.arm_halt_reason = lambda: None
     node._reach_model_start = lambda: None
     node.goto_posture = lambda *_a, **_kw: True
@@ -158,6 +159,7 @@ def test_use_pointing_places_on_the_free_spot_a_caller_pointed_at(remembered, wh
     node._transform_pose = lambda *_a, **_kw: None
     node._pelvis_in_world = lambda when=None, wait_sec=0.5: np.eye(4)
     node.gripper_aperture = lambda arm: HELD_MM if arm == 'left' else 106.0
+    node._grip_check = lambda arm, since, width_mm: (None, 'gripper at 49.7 mm')
     node._closest_arm = lambda _pt: 'left'
     node.open_gripper = lambda arm: True
     node.object_memory = ObjectMemory()
@@ -731,7 +733,7 @@ def test_releases_reached_only_at_a_joint_limit_are_tried_last_and_backed_out_of
     node.balance_halt_reason = lambda: None
     tried = []
 
-    def pinned(run, gh, frame, pre, release, label, order):
+    def pinned(run, gh, frame, pre, release, label, order, **kwargs):
         """Stop every carry short, as a wrist pinned at its limit does."""
         tried.append(label)
         return None
@@ -751,7 +753,7 @@ def test_a_release_at_a_joint_limit_says_so_in_the_result():
     node = _AtLimitNode([])
     node._limit_where = lambda *a: 'at the release only'
     node.balance_halt_reason = lambda: None
-    node._reach_release = lambda *a: True
+    node._reach_release = lambda *a, **kw: True
     frame, label, err = PlaceSkill._carry_to_release(
         node, SimpleNamespace(remaining=lambda: 600.0), SimpleNamespace(is_cancel_requested=False),
         'right', 'yellow block', np.array([0.50, 0.02, -0.02]), None, 0.10, None)

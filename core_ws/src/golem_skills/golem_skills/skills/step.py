@@ -66,7 +66,7 @@ turn in place at the obstacle, and approaches again (_step_approach_aimed).
 """
 
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import make_dataclass, replace
 import math
 import threading
 import time
@@ -487,110 +487,8 @@ LMG_RETREAT_M = 0.35
 PROFILES = ('almi', 'lmg')
 
 
-@dataclass
-class StepConfig:
-    """Hold the skill's parameters (STEP_PARAMS, without the `step_` prefix)."""
-
-    gain_lin: float
-    gain_ang: float
-    max_vx: float
-    max_vx_back: float
-    max_vy: float
-    max_wz: float
-    lin_tol: float
-    ang_tol: float
-    min_cmd: tuple
-    max_lin: float
-    max_ang: float
-    odom_timeout: float
-    stall_sec: float
-    rearm_sec: float
-    rearm_pause: float
-    stall_lin: float
-    stall_ang: float
-    filter_sec: float
-    stop_lead: float
-    yaw_springback: float
-    forward_coast: float
-    camera_edge_offset: float
-    approach_far: float
-    creep_band: float
-    creep_pulse: float
-    creep_max: int
-    steady_sec: float
-    steady_wait: float
-    ramp_down_sec: float
-    pulse_below: float
-    pulse_below_yaw: float
-    walkon_margin: float
-    pulse_max: float
-    pulse_sec: float
-    recover_min: float
-    recover_floor: float
-    recover_abort: float
-    recover_below: float
-    recover_speed: float
-    trend_rest_sec: float
-    drift_ratio: float
-    max_corrections: int
-    zero_sec: float
-    still_sec: float
-    still_max_wait: float
-    still_lin: float
-    still_ang: float
-    quiet_sec: float
-    nav_cmd_vel_topic: str
-    map_topic: str
-    map_max_age: float
-    map_offset: float
-    map_seen_distance: float
-    side_clearance: float
-    back_clearance: float
-    hip_half_width: float
-    arm_low_z: float
-    body_front: float
-    body_back: float
-    stop_distance: float
-    way_check: bool
-    way_legs: tuple
-    way_arms: tuple
-    way_elbow: float
-    turn_room: float
-    side_drift: float
-    way_clearance: float
-    forward_clearance: float
-    forward_blind_max: float
-    forward_view_near: float
-    body_half_width: float
-    profile: str
-    lmg_speed: float
-    lmg_max_vy: float
-    lmg_turn: float
-    lmg_stop_lag: float
-    lmg_stop_lag_lateral: float
-    lmg_stop_lag_turn: float
-    lmg_stop_lag_back: float
-    lmg_stop_lag_right: float
-    lmg_stop_lag_turn_right: float
-    lmg_max_lin: float
-    lmg_hold_max: float
-    lmg_stall_sec: float
-    lmg_hold_gap: float
-    lmg_coast_sec: float
-    lmg_coast_forward: tuple
-    lmg_coast_back: tuple
-    lmg_coast_left: tuple
-    lmg_coast_right: tuple
-    lmg_coast_turn_left: tuple
-    lmg_coast_turn_right: tuple
-    lmg_turn_first: float
-    lmg_heading_gain: float
-    lmg_heading_ki: float
-    lmg_heading_max_wz: float
-    lmg_heading_period: float
-    lmg_pose_gain: float
-    lmg_pose_min_speed: float
-    lmg_creep_tol: float
+# The skill's parameters as attributes: STEP_PARAMS' names without the `step_` prefix
+StepConfig = make_dataclass('StepConfig', [k[len('step_'):] for k in STEP_PARAMS])
 
 
 def default_config():
